@@ -1,0 +1,4132 @@
+//! Core coroutine state-machine analysis, plan checking, and IR inversion
+//! (`docs/KOTLIN.md` §3.1, §4.2, §6.2; `docs/VERIFY.md` §6.1).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use dexrs_idioms::RefKey;
+use dexrs_ir::{
+    BinOp, BlockId, Catch, Cond, ConstValue, EdgeKind, InstId, InvokeKind, InvokeTarget, IrBuilder,
+    MethodIr, Op, Operands, SwitchCase, SwitchTable, Terminator, TypeHint, ValueId,
+};
+use dexrs_model::{ClassId, FieldId, MethodId, Program, TypeId};
+
+use super::builders::{BuilderRow, check_machineless_builder};
+use super::canon::{
+    DispatchSwitch, WorkScope, charge_work, compute_sentinel_vals, compute_value_aliases,
+    const_i32, def_op_any, edge_key, extract_dispatch_switch, find_invoke_suspend,
+    follow_empty_gotos, ir_pass_cost, is_label_or_id_field_type, is_library_suspend_function,
+    is_rbi_default_block, is_sentinel_op, is_sentinel_val, is_suspend_function, is_val_alias,
+    null_out_spill_call, throw_on_failure_arg, unwrap_cast,
+};
+use super::merged::{MergedMachineKind, extract_continuation_callback_owner, merged_machine_info};
+use crate::cx::{KotlinRefusal, PlanCx};
+use crate::kir::{DeletedRole, Inversion};
+use crate::plan::{RuntimeMap, RuntimeRole, shape};
+
+/// Maximum BFS steps in CFG traversals.
+const MAX_CFG_STEPS: usize = 1 << 16;
+
+/// Plan check for a coroutine state-machine class (`docs/KOTLIN.md` §6.2).
+///
+/// Runs the coroutine inversion step on the machine's owning function(s) or `invokeSuspend` and
+/// returns `None` when the machine inverts cleanly, or `Some(KotlinRefusal)` with
+/// `coroutine: <reason>` so its unit falls back cleanly to Java.
+#[must_use]
+pub(crate) fn plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<KotlinRefusal> {
+    let mc = cx.kotlin().facts().machine(class)?;
+
+    // Check R8-merged continuation or suspend-lambda class first.
+    if let Some(merged) = merged_machine_info(cx, class) {
+        if cx.exhausted() {
+            return Some(KotlinRefusal::new("budget"));
+        }
+        match merged.kind {
+            MergedMachineKind::Continuation { cases } => {
+                for (_, owner) in cases {
+                    let Some(ir) = cx.lift(owner) else {
+                        return Some(KotlinRefusal::new(if cx.exhausted() {
+                            "budget"
+                        } else {
+                            "coroutine: cannot lift owner function"
+                        }));
+                    };
+                    match invert(&ir, cx) {
+                        Ok(Some((new_ir, _))) => {
+                            if dexrs_ir::verify_with(&new_ir, cx.program().symbols()).is_err() {
+                                return Some(KotlinRefusal::new("coroutine: inverted IR invalid"));
+                            }
+                        }
+                        Ok(None) => {
+                            return Some(KotlinRefusal::new(
+                                "coroutine: merged owner function not a machine",
+                            ));
+                        }
+                        Err(r) => return Some(r),
+                    }
+                }
+                return None;
+            }
+            MergedMachineKind::SuspendLambda { .. } => {
+                let Some(ir) = cx.lift(merged.invoke_suspend) else {
+                    return Some(KotlinRefusal::new(if cx.exhausted() {
+                        "budget"
+                    } else {
+                        "coroutine: cannot lift invokeSuspend"
+                    }));
+                };
+                return match invert(&ir, cx) {
+                    Ok(Some((new_ir, _))) => {
+                        if dexrs_ir::verify_with(&new_ir, cx.program().symbols()).is_err() {
+                            Some(KotlinRefusal::new("coroutine: inverted IR invalid"))
+                        } else {
+                            None
+                        }
+                    }
+                    Ok(None) => Some(KotlinRefusal::new(
+                        "coroutine: merged suspend lambda not recognised",
+                    )),
+                    Err(r) => Some(r),
+                };
+            }
+        }
+    }
+
+    if mc.kind.is_suspend_lambda() {
+        let Some(invoke_suspend) = find_invoke_suspend(cx.program(), class) else {
+            return Some(KotlinRefusal::new(
+                "coroutine: suspend lambda missing invokeSuspend",
+            ));
+        };
+        let Some(ir) = cx.lift(invoke_suspend) else {
+            return Some(KotlinRefusal::new(if cx.exhausted() {
+                "budget"
+            } else {
+                "coroutine: cannot lift invokeSuspend"
+            }));
+        };
+        match invert(&ir, cx) {
+            Ok(Some((new_ir, _))) => {
+                if dexrs_ir::verify_with(&new_ir, cx.program().symbols()).is_err() {
+                    Some(KotlinRefusal::new("coroutine: inverted IR invalid"))
+                } else {
+                    None
+                }
+            }
+            Ok(None) => Some(KotlinRefusal::new(
+                "coroutine: suspend lambda has no state machine",
+            )),
+            Err(r) => Some(r),
+        }
+    } else {
+        // Single-owner ContinuationImpl / RestrictedContinuationImpl.
+        let owner = match find_single_continuation_owner(cx, class) {
+            Ok(m) => m,
+            Err(r) => return Some(r),
+        };
+        let Some(ir) = cx.lift(owner) else {
+            return Some(KotlinRefusal::new(if cx.exhausted() {
+                "budget"
+            } else {
+                "coroutine: cannot lift owner function"
+            }));
+        };
+        match invert(&ir, cx) {
+            Ok(Some((new_ir, _))) => {
+                if dexrs_ir::verify_with(&new_ir, cx.program().symbols()).is_err() {
+                    Some(KotlinRefusal::new("coroutine: inverted IR invalid"))
+                } else {
+                    None
+                }
+            }
+            Ok(None) => Some(KotlinRefusal::new(
+                "coroutine: owner function has no state machine",
+            )),
+            Err(r) => Some(r),
+        }
+    }
+}
+
+/// Plan check of the suspend functions of `class` that have no continuation class: the
+/// tail-call and no-point rows of `docs/KOTLIN.md` §4.2, and `suspendCoroutine` bodies
+/// (§6.2). `None` when every such function of `class` has a Kotlin form as a `suspend fun`,
+/// else the first refusal (`coroutine: <reason>`), so the unit falls back to Java.
+///
+/// For each such function it runs the coroutine step (§3.1) and requires of `kir_of(m)`
+/// what the AST rows require: the completion (the last parameter, and its casts) is used
+/// only as the continuation argument of a suspend call that holds (E6), as the receiver of
+/// `Continuation.getContext()`, or, in a `suspendCoroutine` body, as the argument of
+/// `intercepted` / `probeCoroutineSuspended` (when the runtime map resolves the row's three
+/// roles); and no `COROUTINE_SUSPENDED` test survives outside such a body.
+/// A body with `CancellableContinuationImpl` (`suspendCancellableCoroutine`, kotlinx's
+/// inlined builder) refuses with `coroutine: kotlinx builder`.
+#[must_use]
+pub(crate) fn suspend_fns_plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<KotlinRefusal> {
+    let program = cx.program();
+    let kp = cx.kotlin();
+    if kp.facts().machine(class).is_some() {
+        return None;
+    }
+    let def = program.get_class_by_id(class)?;
+    for md in &def.methods {
+        if md.code.is_none() {
+            continue;
+        }
+        let is_named_suspend = is_suspend_function(program, kp, md.id)
+            || (md.access.is_static() && is_renamed_suspend_impl(cx, class, md.id));
+        if !is_named_suspend {
+            continue;
+        }
+        let Some(ir) = cx.lift(md.id) else {
+            return Some(KotlinRefusal::new(if cx.exhausted() {
+                "budget"
+            } else {
+                "coroutine: cannot lift suspend function"
+            }));
+        };
+        // A function with a continuation class is judged by its machine's `plan_check`.
+        let has_machine = ir.insts.iter().any(|inst| match inst.op {
+            Op::NewInstance { ty, .. } | Op::InstanceOf { ty, .. } | Op::CheckCast { ty, .. } => {
+                program.class_id(ty).is_some_and(|c| {
+                    kp.facts()
+                        .machine(c)
+                        .is_some_and(|mc| mc.kind.is_continuation())
+                })
+            }
+            _ => false,
+        });
+        if has_machine {
+            continue;
+        }
+        let kir = match invert(&ir, cx) {
+            Ok(Some((new_ir, _))) => new_ir,
+            Ok(None) => ir,
+            Err(r) => return Some(r),
+        };
+        if let Err(r) = check_completion_uses(&kir, cx) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// The completion-use condition of [`suspend_fns_plan_check`] on `kir_of(m)`.
+fn check_completion_uses(ir: &MethodIr, cx: &PlanCx<'_>) -> Result<(), KotlinRefusal> {
+    let program = cx.program();
+    let runtime = cx.kotlin().runtime();
+    if !charge_work(ir_pass_cost(ir).saturating_mul(2)) || !cx.charge(ir_pass_cost(ir)) {
+        return Err(KotlinRefusal::new("budget"));
+    }
+    let Some(&completion) = ir.params.last() else {
+        return Ok(());
+    };
+    // The K4-8 builder rows (`suspendCoroutineUninterceptedOrReturn`,
+    // `suspendCancellableCoroutine`), each the function's tail.
+    let site = check_machineless_builder(ir, cx, completion)?;
+    let cancellable = program
+        .symbols()
+        .lookup_type("Lkotlinx/coroutines/CancellableContinuationImpl;");
+    let builder = ir
+        .insts
+        .iter()
+        .any(|inst| matches!(inst.op, Op::NewInstance { ty, .. } if Some(ty) == cancellable));
+    if builder
+        && !site
+            .as_ref()
+            .is_some_and(|b| b.row == BuilderRow::Cancellable)
+    {
+        return Err(KotlinRefusal::new("coroutine: kotlinx builder"));
+    }
+    // `suspendCoroutine` bodies are the SUSPEND_COROUTINE row's, which needs all three of its
+    // roles (R8 inlining `intercepted` or `getOrThrow` leaves the body to Java).
+    let sc_ty = runtime.safe_continuation().filter(|_| {
+        runtime.safe_continuation_get_or_throw().is_some() && runtime.intercepted().is_some()
+    });
+    let has_safe_cont = sc_ty.is_some_and(|sc| {
+        ir.insts
+            .iter()
+            .any(|inst| matches!(inst.op, Op::NewInstance { ty, .. } if ty == sc))
+    });
+    let aliases = compute_value_aliases(
+        ir,
+        &BTreeSet::from([completion]),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+    );
+    let intercepted_m = runtime.intercepted();
+    let probe_m = runtime.probe_coroutine_suspended();
+    let escapes = || KotlinRefusal::new("coroutine: completion stored or passed elsewhere");
+    for (ii, inst) in ir.insts.iter().enumerate() {
+        if !ir.uses_of(inst).any(|u| aliases.contains(&u)) {
+            continue;
+        }
+        if let Some(b) = &site {
+            // Every other completion use of a builder function refuses: the AST row prints
+            // only the builder (no `coroutineContext`, no other suspend call).
+            let id = u32::try_from(ii).ok().map(InstId);
+            if id.is_some_and(|id| b.k_insts.contains(&id)) {
+                continue;
+            }
+            match inst.op {
+                Op::CheckCast { dst, .. } | Op::Phi { dst, .. } if aliases.contains(&dst) => {
+                    continue;
+                }
+                _ => return Err(escapes()),
+            }
+        }
+        match inst.op {
+            Op::CheckCast { dst, .. } if aliases.contains(&dst) => {}
+            Op::Phi { dst, .. } if aliases.contains(&dst) => {}
+            Op::Invoke {
+                target: InvokeTarget::Method(callee),
+                args,
+                ..
+            } => {
+                let ops = ir.operands_of(args);
+                let only_arg = ops.len() == 1 && ops.first().is_some_and(|u| aliases.contains(u));
+                if only_arg && runtime.is_continuation_context_getter(callee) {
+                    continue;
+                }
+                if has_safe_cont
+                    && only_arg
+                    && (Some(callee) == intercepted_m || Some(callee) == probe_m)
+                {
+                    continue;
+                }
+                let Some(pos) = suspend_call_cont_arg_pos(program, cx.kotlin(), callee, ops) else {
+                    return Err(escapes());
+                };
+                let at_pos_only = ops.iter().enumerate().all(|(idx, u)| {
+                    if idx == pos {
+                        aliases.contains(u)
+                    } else {
+                        !aliases.contains(u)
+                    }
+                });
+                if !at_pos_only {
+                    return Err(escapes());
+                }
+                check_suspend_callee_e6(cx, callee)?;
+            }
+            _ => return Err(escapes()),
+        }
+    }
+    for (bi, blk) in ir.blocks.iter().enumerate() {
+        if blk
+            .term
+            .uses()
+            .into_iter()
+            .flatten()
+            .any(|u| aliases.contains(&u))
+        {
+            let b = u32::try_from(bi).ok().map(BlockId);
+            if site
+                .as_ref()
+                .is_some_and(|s| b.is_some_and(|b| s.k_terms.contains(&b)))
+            {
+                continue;
+            }
+            return Err(escapes());
+        }
+    }
+    if site.is_some() {
+        // `check_machineless_builder` accounted for every sentinel of the function.
+        return Ok(());
+    }
+    if !has_safe_cont
+        && ir
+            .insts
+            .iter()
+            .any(|inst| is_sentinel_op(&inst.op, program, runtime))
+    {
+        return Err(KotlinRefusal::new(
+            "coroutine: COROUTINE_SUSPENDED test not inverted",
+        ));
+    }
+    Ok(())
+}
+
+/// Finds the single owner function of a non-merged `ContinuationImpl` class `class` by inspecting
+/// its `invokeSuspend` body, following kotlinc's synthetic `access$f` forwarder for private
+/// suspend functions (e.g. `La1/m;->c` forwarding straight to `private static final f`).
+fn find_single_continuation_owner(
+    cx: &PlanCx<'_>,
+    class: ClassId,
+) -> Result<MethodId, KotlinRefusal> {
+    let program = cx.program();
+    let def = program
+        .get_class_by_id(class)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing continuation class"))?;
+    let invoke_suspend = find_invoke_suspend(program, class)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: continuation missing invokeSuspend"))?;
+    let ir = cx.lift(invoke_suspend).ok_or_else(|| {
+        KotlinRefusal::new(if cx.exhausted() {
+            "budget"
+        } else {
+            "coroutine: cannot lift continuation invokeSuspend"
+        })
+    })?;
+    let raw_owner = extract_continuation_callback_owner(
+        program,
+        cx.kotlin(),
+        def.ty,
+        &ir,
+        ir.entry,
+        false,
+        false,
+    )
+    .ok_or_else(|| KotlinRefusal::new("coroutine: non-canonical continuation invokeSuspend"))?;
+    Ok(unwrap_synthetic_suspend_forwarder(cx, raw_owner))
+}
+
+/// If `m` is a 1-call synthetic/bridge forwarder (same-class `access$f` or generic bridge,
+/// `invoke-super` bridge forwarding to a superclass method, or a `k = 4` `MultiFileClassFacade`
+/// static forwarder to its `k = 5` part — even when R8 renamed facade and part methods
+/// differently!), returns the forwarded target; otherwise returns `m`.
+fn unwrap_synthetic_suspend_forwarder(cx: &PlanCx<'_>, m: MethodId) -> MethodId {
+    unwrap_synthetic_suspend_forwarder_with(cx.program(), cx.kotlin(), &|id| cx.lift(id), m)
+}
+
+pub(crate) fn unwrap_synthetic_suspend_forwarder_with(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    lift: &dyn Fn(MethodId) -> Option<MethodIr>,
+    m: MethodId,
+) -> MethodId {
+    let mut cur = m;
+    for _ in 0..4 {
+        let next = unwrap_one_forwarder_with(program, kp, lift, cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+fn unwrap_one_forwarder_with(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    lift: &dyn Fn(MethodId) -> Option<MethodIr>,
+    m: MethodId,
+) -> MethodId {
+    let Some((c_def, m_def)) = shape::method_def(program, m) else {
+        return m;
+    };
+    let is_mf_facade = matches!(
+        kp.metadata(c_def.id).map(|meta| &meta.metadata),
+        Some(crate::metadata::KotlinMetadata::MultiFileClassFacade(_))
+    );
+    if (!m_def.access.is_synthetic() && !m_def.access.is_bridge() && !is_mf_facade)
+        || m_def.code.is_none()
+    {
+        return m;
+    }
+    let Some(ir) = lift(m) else {
+        return m;
+    };
+    if ir.blocks.len() != 1 {
+        return m;
+    }
+    let Some(blk) = ir.blocks.first() else {
+        return m;
+    };
+    if !blk.catches.is_empty() {
+        return m;
+    }
+    let calls: Vec<_> = shape::calls(&ir)
+        .filter(|(_, c, _, _)| crate::pass::lambdas::fold::is_unbox_method(program, *c).is_none())
+        .collect();
+    let [(kind, callee, _, Some(dst))] = calls.as_slice() else {
+        return m;
+    };
+    if *callee == m {
+        return m;
+    }
+    let target_ty = program.symbols().method(*callee).class;
+    let allowed_target = target_ty == c_def.ty
+        || (*kind == InvokeKind::Super && m_def.access.is_bridge())
+        || (*kind == InvokeKind::Static && is_mf_facade);
+    if !allowed_target {
+        return m;
+    }
+    if matches!(blk.term, Terminator::Return(Some(v)) if unwrap_cast(&ir, v) == *dst) {
+        return *callee;
+    }
+    m
+}
+
+/// Inverts the coroutine state machine of `ir` (`ir_of(m)`), returning:
+/// - `Ok(Some((new_ir, inversion)))` when `ir` is a recognised state machine (or tail-call suspend
+///   function with exit checks) that was inverted;
+/// - `Ok(None)` when `ir` is not a state machine (including suspend functions without points and
+///   pure tail-call suspend functions with no sentinel exit check);
+/// - `Err(refusal)` when `ir` is a state machine that cannot be inverted exactly.
+pub(crate) fn invert(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+) -> Result<Option<(MethodIr, Inversion)>, KotlinRefusal> {
+    if !cx.charge(1) {
+        return Err(KotlinRefusal::new("budget"));
+    }
+    // Every whole-IR pass of the inversion is charged to `cx` (`docs/KOTLIN.md` §2.1): the
+    // scope meters them against the fuel left and memoises the alias sets per IR.
+    let scope = WorkScope::open(cx.fuel_left());
+    let res = invert_metered(ir, cx);
+    if !scope.is_outer() {
+        // A nested inversion: the outer scope charges the shared meter once.
+        return res;
+    }
+    let (used, exhausted) = scope.usage();
+    if exhausted {
+        let _ = cx.charge(used);
+        return Err(KotlinRefusal::new("budget"));
+    }
+    if !cx.charge(used) {
+        return Err(KotlinRefusal::new("budget"));
+    }
+    res
+}
+
+fn invert_metered(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+) -> Result<Option<(MethodIr, Inversion)>, KotlinRefusal> {
+    let program = cx.program();
+    let kp = cx.kotlin();
+    let Some((class_def, _)) = shape::method_def(program, ir.method) else {
+        return Ok(None);
+    };
+
+    // 1. Is `ir.method` the `invokeSuspend` of a suspend-lambda class?
+    if let Some(mc) = kp.facts().machine(class_def.id) {
+        if mc.kind.is_suspend_lambda()
+            && find_invoke_suspend(program, class_def.id) == Some(ir.method)
+        {
+            return invert_suspend_lambda(ir, cx, class_def.id);
+        }
+        // A continuation class's own `invokeSuspend` is never inverted (it is hidden with the class).
+        return Ok(None);
+    }
+
+    // 2. Is `ir.method` a named `suspend` function (metadata, override, `$suspendImpl`, or
+    //    R8-renamed `$suspendImpl`)?
+    let is_named_suspend = is_suspend_function(program, kp, ir.method)
+        || shape::method_def(program, ir.method).is_some_and(|(cd, md)| {
+            md.access.is_static() && is_renamed_suspend_impl(cx, cd.id, ir.method)
+        });
+    if !is_named_suspend {
+        return Ok(None);
+    }
+
+    // Check if `ir` has a named-function continuation prologue.
+    if let Some(prologue) = match_named_prologue(ir, cx)? {
+        return invert_named_machine(ir, cx, &prologue);
+    }
+
+    // Otherwise check for a tail-call suspend function with sentinel exit checks to delete.
+    invert_tail_call(ir, cx)
+}
+
+// ---------------------------------------------------------------------------
+// Prologue matching for named suspend functions
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct NamedPrologue {
+    cont_class: ClassId,
+    cont_ty: TypeId,
+    cont_val: ValueId,
+    completion_val: ValueId,
+    label_field: FieldId,
+    result_field: Option<FieldId>,
+    result_val: Option<ValueId>,
+    result_read_inst: Option<InstId>,
+    class_id: Option<i32>,
+    /// The join block where `cont_val` is defined (entry of `kir_of`).
+    join_block: BlockId,
+    /// Prologue blocks strictly before `join_block` (skipped in `kir_of`, instructions marked
+    /// `DeletedRole::Prologue` in `Inversion`).
+    pre_join_blocks: BTreeSet<BlockId>,
+    /// Prologue instructions inside `join_block` itself (e.g., `K = phi(...)`).
+    join_prologue_insts: BTreeSet<InstId>,
+}
+
+/// Attempts to recognise a named suspend function's prologue at `ir.entry`.
+///
+/// Returns `Ok(None)` if `ir.entry` does not begin with a continuation `instanceof` check (so the
+/// function is a tail-call or no-point suspend function), `Ok(Some(..))` on match, or `Err(..)`
+/// if it begins with a continuation prologue that fails a condition.
+fn match_named_prologue(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+) -> Result<Option<NamedPrologue>, KotlinRefusal> {
+    let program = cx.program();
+    let kp = cx.kotlin();
+    let Some(&completion_val) = ir.params.last() else {
+        return Ok(None);
+    };
+    let Some(entry_blk) = ir.block(ir.entry) else {
+        return Ok(None);
+    };
+
+    // Find `instanceof C` on `completion_val` in `ir.entry`, where `C` is a continuation class.
+    let mut inst_of: Option<(ValueId, ClassId, TypeId)> = None;
+    for &ii in &entry_blk.insts {
+        let Some(inst) = ir.inst(ii) else { continue };
+        if let Op::InstanceOf { dst, obj, ty } = inst.op {
+            if unwrap_cast(ir, obj) == completion_val {
+                if let Some(cid) = program.class_id(ty) {
+                    if kp
+                        .facts()
+                        .machine(cid)
+                        .is_some_and(|m| m.kind.is_continuation())
+                    {
+                        inst_of = Some((dst, cid, ty));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let Some((inst_of_dst, cont_class, cont_ty)) = inst_of else {
+        return Ok(None);
+    };
+
+    // Entry must branch on `inst_of_dst == 0` / `!= 0`.
+    let Terminator::If {
+        cond,
+        lhs,
+        rhs: None,
+        then_,
+        else_,
+    } = entry_blk.term
+    else {
+        return Err(KotlinRefusal::new(
+            "coroutine: malformed prologue instanceof branch",
+        ));
+    };
+    if lhs != inst_of_dst {
+        return Err(KotlinRefusal::new(
+            "coroutine: malformed prologue instanceof test",
+        ));
+    }
+    let (check_blk, alloc_from_instof) = match cond {
+        Cond::Eq => (else_, then_),
+        Cond::Ne => (then_, else_),
+        _ => {
+            return Err(KotlinRefusal::new(
+                "coroutine: malformed prologue instanceof cond",
+            ));
+        }
+    };
+
+    // Walk `check_blk` (possibly 2 blocks if merged class-id check is separate from label-mask check).
+    let mut pre_join_blocks: BTreeSet<BlockId> = BTreeSet::new();
+    pre_join_blocks.insert(ir.entry);
+
+    let mut cur = check_blk;
+    let mut k_reuse_vals: BTreeSet<ValueId> = BTreeSet::new();
+    k_reuse_vals.insert(completion_val);
+    let mut label_field: Option<FieldId> = None;
+    let mut label_vals: BTreeSet<ValueId> = BTreeSet::new();
+    let mut masked_val: Option<ValueId> = None;
+    let mut alloc_blocks: BTreeSet<BlockId> = BTreeSet::new();
+    alloc_blocks.insert(alloc_from_instof);
+    let mut class_id: Option<i32> = None;
+    let mut reuse_blk: Option<BlockId> = None;
+
+    for _ in 0..4 {
+        if !pre_join_blocks.insert(cur) {
+            return Err(KotlinRefusal::new("coroutine: cycle in prologue"));
+        }
+        let Some(blk) = ir.block(cur) else {
+            return Err(KotlinRefusal::new("coroutine: missing prologue block"));
+        };
+        let mut id_read_val: Option<ValueId> = None;
+        for &ii in &blk.insts {
+            let Some(inst) = ir.inst(ii) else { continue };
+            match inst.op {
+                Op::CheckCast { dst, obj, ty }
+                    if ty == cont_ty && k_reuse_vals.contains(&unwrap_cast(ir, obj)) =>
+                {
+                    k_reuse_vals.insert(dst);
+                }
+                Op::InstanceGet {
+                    dst, obj, field, ..
+                } if k_reuse_vals.contains(&unwrap_cast(ir, obj))
+                    && program.symbols().field(field).class == cont_ty =>
+                {
+                    if program
+                        .symbols()
+                        .type_desc(program.symbols().field(field).ty)
+                        == "I"
+                    {
+                        // Could be `label` or `$r8$classId`. Disambiguated by `And` with `i32::MIN`.
+                        label_vals.insert(dst);
+                        if label_field.is_none() {
+                            label_field = Some(field);
+                        }
+                        id_read_val = Some(dst);
+                    } else if is_label_or_id_field_type(program, field) {
+                        id_read_val = Some(dst);
+                    }
+                }
+                Op::Binary {
+                    dst,
+                    op: BinOp::And,
+                    lhs: a,
+                    rhs: b,
+                    ..
+                } => {
+                    let is_min_a = const_i32(ir, a) == Some(i32::MIN);
+                    let is_min_b = const_i32(ir, b) == Some(i32::MIN);
+                    if (is_min_a && label_vals.contains(&b))
+                        || (is_min_b && label_vals.contains(&a))
+                    {
+                        masked_val = Some(dst);
+                        // Confirm exact `label_field` from the operand of `And`.
+                        let lbl_op = if is_min_a { b } else { a };
+                        if let Some(Op::InstanceGet { field, .. }) = shape::def_op(ir, lbl_op) {
+                            label_field = Some(*field);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        match blk.term {
+            Terminator::If {
+                cond,
+                lhs,
+                rhs: None,
+                then_,
+                else_,
+            } if Some(lhs) == masked_val => {
+                let (nz_target, z_target) = match cond {
+                    Cond::Eq => (else_, then_),
+                    Cond::Ne => (then_, else_),
+                    _ => {
+                        return Err(KotlinRefusal::new(
+                            "coroutine: malformed prologue mask cond",
+                        ));
+                    }
+                };
+                reuse_blk = Some(nz_target);
+                alloc_blocks.insert(z_target);
+                break;
+            }
+            // Optional merged `$r8$classId` equality test before the mask test.
+            Terminator::If {
+                cond: cond @ (Cond::Eq | Cond::Ne),
+                lhs,
+                rhs,
+                then_,
+                else_,
+            } if id_read_val.is_some_and(|v| v == lhs || rhs == Some(v)) => {
+                let id_const = match rhs {
+                    None => Some(0),
+                    Some(r) if Some(lhs) == id_read_val => const_i32(ir, r),
+                    Some(r) if Some(r) == id_read_val => const_i32(ir, lhs),
+                    _ => None,
+                };
+                class_id = id_const;
+                let (eq_t, ne_t) = if cond == Cond::Eq {
+                    (then_, else_)
+                } else {
+                    (else_, then_)
+                };
+                alloc_blocks.insert(ne_t);
+                cur = eq_t;
+            }
+            _ => return Err(KotlinRefusal::new("coroutine: malformed prologue check")),
+        }
+    }
+
+    let (Some(reuse_b), Some(label_field)) = (reuse_blk, label_field) else {
+        return Err(KotlinRefusal::new("coroutine: prologue missing mask check"));
+    };
+
+    // Inspect `reuse_b`: `k_reuse.label = label - MIN_VALUE` (or `+ MIN_VALUE` / `^ MIN_VALUE`),
+    // ending in `Goto(join_block)`.
+    pre_join_blocks.insert(reuse_b);
+    let Some(r_blk) = ir.block(reuse_b) else {
+        return Err(KotlinRefusal::new(
+            "coroutine: missing prologue reuse block",
+        ));
+    };
+    let mut saw_label_unmask = false;
+    let mut unmasked_vals: BTreeSet<ValueId> = BTreeSet::new();
+    let mut reuse_lbl_vals = label_vals;
+    for &ii in &r_blk.insts {
+        let Some(inst) = ir.inst(ii) else { continue };
+        match inst.op {
+            Op::InstanceGet {
+                dst, obj, field, ..
+            } if field == label_field && k_reuse_vals.contains(&unwrap_cast(ir, obj)) => {
+                reuse_lbl_vals.insert(dst);
+            }
+            Op::Binary {
+                dst,
+                op: BinOp::Sub | BinOp::Add | BinOp::Xor,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let is_min =
+                    const_i32(ir, lhs) == Some(i32::MIN) || const_i32(ir, rhs) == Some(i32::MIN);
+                let uses_lbl = reuse_lbl_vals.contains(&lhs) || reuse_lbl_vals.contains(&rhs);
+                if is_min && uses_lbl {
+                    unmasked_vals.insert(dst);
+                }
+            }
+            Op::InstancePut {
+                obj, field, value, ..
+            } if field == label_field
+                && k_reuse_vals.contains(&unwrap_cast(ir, obj))
+                && unmasked_vals.contains(&value) =>
+            {
+                saw_label_unmask = true;
+            }
+            Op::Const { .. } | Op::CheckCast { .. } => {}
+            _ => {
+                return Err(KotlinRefusal::new(
+                    "coroutine: unexpected inst in prologue reuse",
+                ));
+            }
+        }
+    }
+    if !saw_label_unmask {
+        return Err(KotlinRefusal::new(
+            "coroutine: prologue reuse missing label unmask",
+        ));
+    }
+    let Terminator::Goto(reuse_next) = r_blk.term else {
+        return Err(KotlinRefusal::new(
+            "coroutine: prologue reuse does not goto join",
+        ));
+    };
+    let join_block = follow_empty_gotos(ir, reuse_next);
+    // Add any intermediate empty goto blocks between reuse_b and join_block.
+    collect_goto_chain_into(ir, reuse_next, join_block, &mut pre_join_blocks);
+
+    // Inspect every allocation block: `k_new = new C; <init>(k_new, ...)`, reaching `join_block`.
+    let mut k_new_vals: BTreeSet<ValueId> = BTreeSet::new();
+    let bases = kp.runtime().machine_bases();
+    for alloc_b in alloc_blocks {
+        pre_join_blocks.insert(alloc_b);
+        let Some(ab) = ir.block(alloc_b) else {
+            return Err(KotlinRefusal::new(
+                "coroutine: missing prologue alloc block",
+            ));
+        };
+        let mut created: Option<ValueId> = None;
+        let mut saw_init = false;
+        for &ii in &ab.insts {
+            let Some(inst) = ir.inst(ii) else { continue };
+            match inst.op {
+                Op::Const { .. } | Op::CheckCast { .. } => {}
+                Op::NewInstance { dst, ty } if ty == cont_ty => {
+                    created = Some(dst);
+                    k_new_vals.insert(dst);
+                }
+                Op::Invoke {
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(m),
+                    args,
+                    dst: None,
+                    ..
+                } if shape::name(program, m) == "<init>" => {
+                    let ops = ir.operands_of(args);
+                    let cls = program.symbols().method(m).class;
+                    let valid_ctor_class = cls == cont_ty || bases.contains(&cls);
+                    if valid_ctor_class && ops.first().copied() == created && created.is_some() {
+                        // Must pass `completion_val` among constructor arguments.
+                        let passes_comp = ops
+                            .iter()
+                            .skip(1)
+                            .any(|&a| unwrap_cast(ir, a) == completion_val);
+                        if !passes_comp {
+                            return Err(KotlinRefusal::new(
+                                "coroutine: prologue ctor does not pass completion",
+                            ));
+                        }
+                        saw_init = true;
+                    } else {
+                        return Err(KotlinRefusal::new(
+                            "coroutine: unexpected call in prologue alloc",
+                        ));
+                    }
+                }
+                // R8 may inline a continuation constructor's field store (e.g., `this$0` or
+                // `$r8$classId`) directly into the allocation block before calling `Base.<init>`.
+                Op::InstancePut {
+                    obj, field, value, ..
+                } if Some(unwrap_cast(ir, obj)) == created
+                    && program.symbols().field(field).class == cont_ty =>
+                {
+                    if let Some(k) = const_i32(ir, value) {
+                        if class_id.is_none() {
+                            class_id = Some(k);
+                        }
+                    }
+                }
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "coroutine: unexpected inst in prologue alloc",
+                    ));
+                }
+            }
+        }
+        if !saw_init {
+            return Err(KotlinRefusal::new(
+                "coroutine: prologue alloc missing <init>",
+            ));
+        }
+        let Terminator::Goto(alloc_next) = ab.term else {
+            return Err(KotlinRefusal::new(
+                "coroutine: prologue alloc does not goto join",
+            ));
+        };
+        if follow_empty_gotos(ir, alloc_next) != join_block {
+            return Err(KotlinRefusal::new(
+                "coroutine: prologue branches do not join",
+            ));
+        }
+        collect_goto_chain_into(ir, alloc_next, join_block, &mut pre_join_blocks);
+    }
+
+    // Find the phi defining `cont_val` (joining `k_reuse` and `k_new`) in `join_block` OR in an
+    // intermediate phi-only goto block along `reuse_next -> ... -> join_block` (e.g. R8's
+    // `:goto_0: move-object v9, v1; goto :goto_1`).
+    let mut phi_search_blocks: Vec<BlockId> = Vec::new();
+    {
+        let mut cur_b = reuse_next;
+        for _ in 0..16 {
+            phi_search_blocks.push(cur_b);
+            if cur_b == join_block {
+                break;
+            }
+            if let Some(Terminator::Goto(n)) = ir.block(cur_b).map(|b| b.term) {
+                cur_b = n;
+            } else {
+                break;
+            }
+        }
+    }
+    let mut cont_val: Option<ValueId> = None;
+    let mut join_prologue_insts: BTreeSet<InstId> = BTreeSet::new();
+    for search_b in phi_search_blocks {
+        let Some(sb) = ir.block(search_b) else {
+            continue;
+        };
+        for &ii in &sb.insts {
+            let Some(inst) = ir.inst(ii) else { continue };
+            if let Op::Phi { dst, args } = inst.op {
+                let ops = ir.operands_of(args);
+                let all_cont = !ops.is_empty()
+                    && ops.iter().all(|v| {
+                        let u = unwrap_cast(ir, *v);
+                        k_reuse_vals.contains(&u) || k_new_vals.contains(&u)
+                    });
+                if all_cont {
+                    cont_val = Some(dst);
+                    if search_b == join_block {
+                        join_prologue_insts.insert(ii);
+                    }
+                    break;
+                }
+            }
+        }
+        if cont_val.is_some() {
+            break;
+        }
+    }
+    let Some(cont_val) = cont_val else {
+        return Err(KotlinRefusal::new(
+            "coroutine: prologue join missing continuation phi",
+        ));
+    };
+    let Some(jb) = ir.block(join_block) else {
+        return Err(KotlinRefusal::new("coroutine: missing prologue join block"));
+    };
+
+    // Find optional `$result = K.result` in `join_block` (an `Object` field of `cont_ty` read
+    // directly after the prologue).
+    let obj_ty = program.object_type();
+    let mut result_field = None;
+    let mut result_val = None;
+    let mut result_read_inst = None;
+    for &ii in &jb.insts {
+        let Some(inst) = ir.inst(ii) else { continue };
+        if let Op::InstanceGet {
+            dst, obj, field, ..
+        } = inst.op
+        {
+            if unwrap_cast(ir, obj) == cont_val
+                && program.symbols().field(field).class == cont_ty
+                && field != label_field
+                && program.symbols().field(field).ty == obj_ty
+            {
+                result_field = Some(field);
+                result_val = Some(dst);
+                result_read_inst = Some(ii);
+                break;
+            }
+        }
+    }
+
+    Ok(Some(NamedPrologue {
+        cont_class,
+        cont_ty,
+        cont_val,
+        completion_val,
+        label_field,
+        result_field,
+        result_val,
+        result_read_inst,
+        class_id,
+        join_block,
+        pre_join_blocks,
+        join_prologue_insts,
+    }))
+}
+
+fn collect_goto_chain_into(
+    ir: &MethodIr,
+    mut cur: BlockId,
+    stop: BlockId,
+    out: &mut BTreeSet<BlockId>,
+) {
+    for _ in 0..16 {
+        if cur == stop || !out.insert(cur) {
+            break;
+        }
+        let Some(blk) = ir.block(cur) else { break };
+        if let Terminator::Goto(next) = blk.term {
+            cur = next;
+        } else {
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// E5 check for ContinuationImpl classes
+// ---------------------------------------------------------------------------
+
+fn check_continuation_class_e5(
+    cx: &PlanCx<'_>,
+    cont_class: ClassId,
+    owner: MethodId,
+    expected_class_id: Option<i32>,
+) -> Result<BTreeSet<MethodId>, KotlinRefusal> {
+    let program = cx.program();
+    let def = program
+        .get_class_by_id(cont_class)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing continuation class"))?;
+
+    // `C` must have no `<clinit>`.
+    if def
+        .methods
+        .iter()
+        .any(|m| shape::name(program, m.id) == "<clinit>")
+    {
+        return Err(KotlinRefusal::new("coroutine: continuation has <clinit>"));
+    }
+
+    // `C`'s constructors (if any — R8 may remove them) must only store parameters and call super.
+    for m in &def.methods {
+        if shape::name(program, m.id) == "<init>" {
+            let Some(c_ir) = cx.lift(m.id) else {
+                return Err(KotlinRefusal::new(if cx.exhausted() {
+                    "budget"
+                } else {
+                    "coroutine: cannot lift continuation ctor"
+                }));
+            };
+            if !is_pure_storing_ctor(program, &c_ir, def.ty, def.superclass) {
+                return Err(KotlinRefusal::new(
+                    "coroutine: continuation ctor has side effects",
+                ));
+            }
+        }
+    }
+
+    // Collect allowed external referrers: the owner function(s) that share `cont_class`.
+    let mut allowed_owners: BTreeSet<MethodId> = BTreeSet::new();
+    if let Some(merged) = merged_machine_info(cx, cont_class) {
+        if let MergedMachineKind::Continuation { cases } = merged.kind {
+            let mut matched = false;
+            for (cid_opt, fn_id) in cases {
+                allowed_owners.insert(fn_id);
+                if fn_id == owner
+                    && (expected_class_id.is_none()
+                        || cid_opt.is_none()
+                        || cid_opt == expected_class_id)
+                {
+                    matched = true;
+                }
+            }
+            if !matched {
+                return Err(KotlinRefusal::new(
+                    "coroutine: merged continuation invokeSuspend mismatch",
+                ));
+            }
+        } else {
+            return Err(KotlinRefusal::new(
+                "coroutine: continuation class is merged suspend lambda",
+            ));
+        }
+    } else {
+        let single_owner = find_single_continuation_owner(cx, cont_class)?;
+        if single_owner != owner {
+            return Err(KotlinRefusal::new(
+                "coroutine: continuation invokeSuspend calls different function",
+            ));
+        }
+        allowed_owners.insert(owner);
+    }
+
+    // Check E5 xrefs: `C` is named only by `allowed_owners` and `C`'s own members.
+    let own_methods: BTreeSet<MethodId> = def.methods.iter().map(|m| m.id).collect();
+    for site in program.xrefs_to_type(def.ty) {
+        if !own_methods.contains(&site.method) && !allowed_owners.contains(&site.method) {
+            return Err(KotlinRefusal::new(
+                "coroutine: continuation class referenced externally",
+            ));
+        }
+    }
+    if let Some(added) = cx.added_refs() {
+        let allowed_classes: BTreeSet<ClassId> = std::iter::once(cont_class)
+            .chain(
+                allowed_owners
+                    .iter()
+                    .filter_map(|&m| shape::method_def(program, m).map(|(c, _)| c.id)),
+            )
+            .collect();
+        for &from_cid in added.of(RefKey::Class(def.ty)) {
+            if !allowed_classes.contains(&from_cid) {
+                return Err(KotlinRefusal::new(
+                    "coroutine: continuation class referenced by IR stage",
+                ));
+            }
+        }
+    }
+
+    Ok(allowed_owners)
+}
+
+/// Checks that constructor `ir` of `class_ty` only stores parameters/constants into fields of
+/// `class_ty` and calls one `super.<init>` (with `this` and parameter/constant args).
+pub(crate) fn is_pure_storing_ctor(
+    program: &Program<'_>,
+    ir: &MethodIr,
+    class_ty: TypeId,
+    super_ty: Option<TypeId>,
+) -> bool {
+    if ir.blocks.len() != 1 {
+        return false;
+    }
+    let Some(blk) = ir.blocks.first() else {
+        return false;
+    };
+    if !blk.catches.is_empty() || !matches!(blk.term, Terminator::Return(None)) {
+        return false;
+    }
+    let Some(this_val) = shape::param(ir, 0) else {
+        return false;
+    };
+    let mut saw_super = false;
+    for &ii in &blk.insts {
+        let Some(inst) = ir.inst(ii) else {
+            return false;
+        };
+        match inst.op {
+            Op::Const { .. } | Op::CheckCast { .. } => {}
+            Op::InstancePut {
+                obj, field, value, ..
+            } => {
+                if unwrap_cast(ir, obj) != this_val
+                    || program.symbols().field(field).class != class_ty
+                {
+                    return false;
+                }
+                let ok_val =
+                    ir.params.contains(&unwrap_cast(ir, value)) || const_i32(ir, value).is_some();
+                if !ok_val {
+                    return false;
+                }
+            }
+            Op::Invoke {
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(m),
+                args,
+                dst: None,
+                ..
+            } if !saw_super && shape::name(program, m) == "<init>" => {
+                let cls = program.symbols().method(m).class;
+                let ops = ir.operands_of(args);
+                if (Some(cls) == super_ty || cls == class_ty)
+                    && ops.first().copied().map(|v| unwrap_cast(ir, v)) == Some(this_val)
+                {
+                    saw_super = true;
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    saw_super
+}
+
+// ---------------------------------------------------------------------------
+// Named suspend function inversion
+// ---------------------------------------------------------------------------
+
+fn invert_named_machine(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+    prologue: &NamedPrologue,
+) -> Result<Option<(MethodIr, Inversion)>, KotlinRefusal> {
+    let allowed_owners =
+        check_continuation_class_e5(cx, prologue.cont_class, ir.method, prologue.class_id)?;
+
+    let mut ctx = MachineAnalyzeCtx {
+        ir,
+        cx,
+        cont_class: prologue.cont_class,
+        cont_ty: prologue.cont_ty,
+        cont_val: prologue.cont_val,
+        result_val: prologue.result_val,
+        result_field: prologue.result_field,
+        expected_label_field: Some(prologue.label_field),
+        is_lambda: false,
+        param_fields: BTreeSet::new(),
+        capture_fields: BTreeSet::new(),
+        allowed_field_readers: allowed_owners,
+    };
+
+    let arm = analyze_machine_arm(&mut ctx, prologue.join_block, None)?;
+
+    // Collect deleted edges, unreachable blocks `B_d`, and deleted instructions `I_d`.
+    let mut deleted_edges = arm.deleted_edges;
+    deleted_edges.sort_by_key(|(b, _)| *b);
+    deleted_edges.dedup();
+
+    let deleted_blocks = compute_unreachable_without(ir, ir.entry, &deleted_edges)?;
+
+    // Check E2: every non-0 dispatch target and default must be in `deleted_blocks`.
+    verify_e2_dispatch_unreachable(&arm.dispatch, &deleted_blocks)?;
+
+    // Build `deleted_insts` over remaining blocks (not in `deleted_blocks`).
+    let mut del_map: BTreeMap<InstId, DeletedRole> = BTreeMap::new();
+    for &b in &prologue.pre_join_blocks {
+        if deleted_blocks.contains(&b) {
+            continue;
+        }
+        if let Some(blk) = ir.block(b) {
+            for &ii in &blk.insts {
+                del_map.insert(ii, DeletedRole::Prologue);
+            }
+        }
+    }
+    for &ii in &prologue.join_prologue_insts {
+        del_map.insert(ii, DeletedRole::Prologue);
+    }
+    if let Some(rr) = prologue.result_read_inst {
+        del_map.insert(rr, DeletedRole::ResultRead);
+    }
+    for (ii, role) in arm.deleted_insts {
+        if let Some(inst) = ir.inst(ii) {
+            if !deleted_blocks.contains(&inst.block) {
+                del_map.entry(ii).or_insert(role);
+            }
+        }
+    }
+
+    // Check E4 (dead stores), E7 (continuation escape), and sentinel liveness.
+    finalize_arm_checks(
+        ir,
+        cx,
+        &ctx,
+        &deleted_blocks,
+        &deleted_edges,
+        &arm.matched_points,
+        &mut del_map,
+    )?;
+
+    // Rebuild `kir_of` starting at `prologue.join_block`, skipping `prologue.pre_join_blocks`.
+    let mut value_subst: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    value_subst.insert(prologue.cont_val, prologue.completion_val);
+
+    let mut term_overrides: BTreeMap<BlockId, Terminator> = BTreeMap::new();
+    // Replace the dispatch chain's first block terminator with `Goto(b_start)`.
+    if let Some(&first_disp) = arm.dispatch.chain_blocks.first() {
+        term_overrides.insert(first_disp, Terminator::Goto(arm.start_block));
+    }
+    for pt in &arm.matched_points {
+        term_overrides.insert(pt.if_block, Terminator::Goto(pt.fallthrough));
+    }
+
+    let (new_ir, remap) = build_inverted_ir(
+        ir,
+        cx.program(),
+        prologue.join_block,
+        &prologue.pre_join_blocks,
+        &deleted_blocks,
+        &del_map,
+        &term_overrides,
+        &value_subst,
+    )?;
+
+    let inversion = Inversion {
+        deleted_edges,
+        deleted_blocks: deleted_blocks.into_iter().collect(),
+        deleted_insts: del_map.into_iter().collect(),
+        remap,
+    };
+    Ok(Some((new_ir, inversion)))
+}
+
+// ---------------------------------------------------------------------------
+// Suspend lambda & merged suspend lambda inversion
+// ---------------------------------------------------------------------------
+
+/// Summary of a suspend lambda class's capture and parameter fields.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LambdaFieldLayout {
+    /// Capture fields stored by `<init>` (and copied in `create`).
+    pub capture_fields: BTreeSet<FieldId>,
+    /// Parameter fields stored by `create` from its non-completion parameters, in parameter order.
+    pub param_fields: Vec<(usize, FieldId)>,
+}
+
+/// Inspects a suspend-lambda class's constructors and `create` method to extract its capture
+/// fields and parameter fields (`docs/KOTLIN.md` §4.2).
+pub(crate) fn analyze_suspend_lambda_fields(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    class: ClassId,
+    lift: &dyn Fn(MethodId) -> Option<MethodIr>,
+) -> Result<LambdaFieldLayout, KotlinRefusal> {
+    let def = program
+        .get_class_by_id(class)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing lambda class"))?;
+    let mut layout = LambdaFieldLayout::default();
+
+    // 1. Inspect constructors: fields stored from constructor parameters are capture fields
+    //    (excluding `$r8$classId` if present, handled separately).
+    for m in &def.methods {
+        if shape::name(program, m.id) != "<init>" || m.code.is_none() {
+            continue;
+        }
+        let Some(c_ir) = lift(m.id) else {
+            return Err(KotlinRefusal::new("coroutine: cannot lift lambda ctor"));
+        };
+        if !is_pure_storing_ctor(program, &c_ir, def.ty, def.superclass) {
+            // R8 may call `ContinuationImpl.<init>` directly instead of `SuspendLambda.<init>`!
+            let bases = kp.runtime().machine_bases();
+            if !is_pure_storing_ctor_to_bases(program, &c_ir, def.ty, bases) {
+                return Err(KotlinRefusal::new(
+                    "coroutine: lambda ctor has side effects",
+                ));
+            }
+        }
+        let Some(this_v) = shape::param(&c_ir, 0) else {
+            continue;
+        };
+        for inst in &c_ir.insts {
+            if let Op::InstancePut {
+                obj, field, value, ..
+            } = inst.op
+            {
+                if unwrap_cast(&c_ir, obj) == this_v
+                    && program.symbols().field(field).class == def.ty
+                    && c_ir.params.contains(&unwrap_cast(&c_ir, value))
+                {
+                    layout.capture_fields.insert(field);
+                }
+            }
+        }
+    }
+
+    // 2. Inspect `create` method(s) (returning `Continuation` with trailing `Continuation` param)
+    //    AND `invoke` method(s) (returning `Object` with trailing `Continuation` param, when R8
+    //    inlined `create` directly into `invoke` as in `Function3`+ lambdas on mobywatel!).
+    let cont_types: BTreeSet<TypeId> = kp
+        .runtime()
+        .types(RuntimeRole::Continuation)
+        .into_iter()
+        .collect();
+    let obj_ty = program.object_type();
+    let invoke_suspend_id = find_invoke_suspend(program, class);
+    let create_methods: Vec<(MethodId, bool)> = def
+        .methods
+        .iter()
+        .filter_map(|m| {
+            if m.access.is_static()
+                || m.access.is_abstract()
+                || m.access.is_bridge()
+                || m.code.is_none()
+                || Some(m.id) == invoke_suspend_id
+            {
+                return None;
+            }
+            let (ps, ret) = shape::signature(program, m.id)?;
+            if ps.is_empty() || !ps.last().is_some_and(|t| cont_types.contains(t)) {
+                return None;
+            }
+            if cont_types.contains(&ret) {
+                Some((m.id, false))
+            } else if ret == obj_ty {
+                Some((m.id, true))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    for (cm, is_inlined_invoke) in create_methods {
+        let Some(c_ir) = lift(cm) else {
+            return Err(KotlinRefusal::new("coroutine: cannot lift lambda create"));
+        };
+        // Skip merged-lambda `create`/`invoke` (which switches on `$r8$classId`); handled per-case.
+        if c_ir
+            .blocks
+            .iter()
+            .any(|b| matches!(b.term, Terminator::Switch { .. } | Terminator::If { .. }))
+        {
+            continue;
+        }
+        let Some(this_v) = shape::param(&c_ir, 0) else {
+            continue;
+        };
+        if is_inlined_invoke && !shape::new_types(&c_ir).any(|t| t == def.ty) {
+            continue;
+        }
+        // Last param of `create`/`invoke` is `completion`; params `1..len-1` are the lambda's
+        // parameters.
+        let param_count = c_ir.params.len().saturating_sub(2);
+        let mut created_obj: Option<ValueId> = None;
+        let mut unboxed_from_param: BTreeMap<ValueId, usize> = BTreeMap::new();
+        for pi in 0..param_count {
+            if let Some(&pv) = c_ir.params.get(1 + pi) {
+                unboxed_from_param.insert(pv, pi);
+            }
+        }
+        for blk in &c_ir.blocks {
+            if !blk.catches.is_empty() {
+                if is_inlined_invoke {
+                    break;
+                }
+                return Err(KotlinRefusal::new(
+                    "coroutine: create has exception handler",
+                ));
+            }
+            for &ii in &blk.insts {
+                let Some(inst) = c_ir.inst(ii) else { continue };
+                match inst.op {
+                    Op::Const { .. } => {}
+                    Op::StaticGet { .. } if is_inlined_invoke => {}
+                    Op::CheckCast { dst, obj, .. } => {
+                        if let Some(&pi) = unboxed_from_param.get(&obj) {
+                            unboxed_from_param.insert(dst, pi);
+                        }
+                    }
+                    Op::NewInstance { dst, ty } if ty == def.ty => {
+                        created_obj = Some(dst);
+                    }
+                    Op::InstanceGet { obj, field, .. }
+                        if unwrap_cast(&c_ir, obj) == this_v
+                            && program.symbols().field(field).class == def.ty =>
+                    {
+                        layout.capture_fields.insert(field);
+                    }
+                    Op::Invoke {
+                        kind: InvokeKind::Direct,
+                        target: InvokeTarget::Method(m),
+                        args,
+                        dst: None,
+                        ..
+                    } if shape::name(program, m) == "<init>" => {
+                        let ops = c_ir.operands_of(args);
+                        if ops.first().copied() != created_obj {
+                            if is_inlined_invoke {
+                                break;
+                            }
+                            return Err(KotlinRefusal::new(
+                                "coroutine: create calls unexpected ctor",
+                            ));
+                        }
+                    }
+                    Op::Invoke {
+                        target: InvokeTarget::Method(m),
+                        args,
+                        ..
+                    } if is_inlined_invoke && Some(m) == invoke_suspend_id => {
+                        let ops = c_ir.operands_of(args);
+                        if ops.first().copied().map(|v| unwrap_cast(&c_ir, v)) != created_obj {
+                            break;
+                        }
+                    }
+                    // Unboxing a boxed `Object` parameter (e.g. `((Number) p1).intValue()`) before
+                    // storing into `I$0` (seen in `CoroutinesKt$viaLambda$2.create`).
+                    Op::Invoke {
+                        target: InvokeTarget::Method(m),
+                        args,
+                        dst: Some(dst),
+                        ..
+                    } if crate::pass::lambdas::fold::is_unbox_method(program, m).is_some() => {
+                        let ops = c_ir.operands_of(args);
+                        if let Some(&pi) = ops.first().and_then(|v| unboxed_from_param.get(v)) {
+                            unboxed_from_param.insert(dst, pi);
+                        } else if !is_inlined_invoke {
+                            return Err(KotlinRefusal::new(
+                                "coroutine: create does more than store",
+                            ));
+                        }
+                    }
+                    Op::InstancePut {
+                        obj, field, value, ..
+                    } if Some(unwrap_cast(&c_ir, obj)) == created_obj
+                        && program.symbols().field(field).class == def.ty =>
+                    {
+                        if let Some(&pi) = unboxed_from_param.get(&unwrap_cast(&c_ir, value)) {
+                            if !layout.param_fields.iter().any(|(_, f)| *f == field) {
+                                layout.param_fields.push((pi, field));
+                            }
+                        } else {
+                            // Could be an R8-inlined capture store from `this.<cap>`.
+                            let from_this_cap = matches!(
+                                shape::def_op(&c_ir, unwrap_cast(&c_ir, value)),
+                                Some(Op::InstanceGet { obj: g_obj, .. }) if unwrap_cast(&c_ir, *g_obj) == this_v
+                            );
+                            if from_this_cap {
+                                layout.capture_fields.insert(field);
+                            } else if !is_inlined_invoke {
+                                return Err(KotlinRefusal::new(
+                                    "coroutine: create does more than store",
+                                ));
+                            }
+                        }
+                    }
+                    _ => {
+                        if !is_inlined_invoke {
+                            return Err(KotlinRefusal::new(
+                                "coroutine: create does more than store",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    layout.param_fields.sort_by_key(|(pi, _)| *pi);
+    Ok(layout)
+}
+
+fn is_pure_storing_ctor_to_bases(
+    program: &Program<'_>,
+    ir: &MethodIr,
+    class_ty: TypeId,
+    bases: &BTreeSet<TypeId>,
+) -> bool {
+    if ir.blocks.len() != 1 {
+        return false;
+    }
+    let Some(blk) = ir.blocks.first() else {
+        return false;
+    };
+    if !blk.catches.is_empty() || !matches!(blk.term, Terminator::Return(None)) {
+        return false;
+    }
+    let Some(this_val) = shape::param(ir, 0) else {
+        return false;
+    };
+    let mut saw_super = false;
+    for &ii in &blk.insts {
+        let Some(inst) = ir.inst(ii) else {
+            return false;
+        };
+        match inst.op {
+            Op::Const { .. } | Op::CheckCast { .. } => {}
+            Op::InstancePut {
+                obj, field, value, ..
+            } => {
+                if unwrap_cast(ir, obj) != this_val
+                    || program.symbols().field(field).class != class_ty
+                {
+                    return false;
+                }
+                if !ir.params.contains(&unwrap_cast(ir, value)) && const_i32(ir, value).is_none() {
+                    return false;
+                }
+            }
+            Op::Invoke {
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(m),
+                args,
+                dst: None,
+                ..
+            } if !saw_super && shape::name(program, m) == "<init>" => {
+                let cls = program.symbols().method(m).class;
+                let ops = ir.operands_of(args);
+                if (cls == class_ty || bases.contains(&cls))
+                    && ops.first().copied().map(|v| unwrap_cast(ir, v)) == Some(this_val)
+                {
+                    saw_super = true;
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    saw_super
+}
+
+fn invert_suspend_lambda(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+    class: ClassId,
+) -> Result<Option<(MethodIr, Inversion)>, KotlinRefusal> {
+    let program = cx.program();
+    let def = program
+        .get_class_by_id(class)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing lambda class"))?;
+
+    // Check `<clinit>`: suspend lambdas have no `<clinit>` (except possibly a singleton INSTANCE,
+    // which is disallowed for suspend lambdas since each invocation has its own `label` state).
+    if def
+        .methods
+        .iter()
+        .any(|m| shape::name(program, m.id) == "<clinit>")
+    {
+        return Err(KotlinRefusal::new("coroutine: suspend lambda has <clinit>"));
+    }
+
+    // Check if this is an R8 horizontally-merged SuspendLambda (`$r8$classId` dispatch).
+    if let Some(merged) = merged_machine_info(cx, class) {
+        if matches!(merged.kind, MergedMachineKind::SuspendLambda { .. }) {
+            return invert_merged_suspend_lambda(ir, cx, class, merged.id_field);
+        }
+    }
+
+    // Verify all external creation sites pass `null` for completion (E5 for suspend lambdas).
+    check_suspend_lambda_creation_sites(cx, class)?;
+
+    let lift = |m: MethodId| cx.lift(m);
+    let layout = analyze_suspend_lambda_fields(program, cx.kotlin(), class, &lift)?;
+    if cx.exhausted() {
+        return Err(KotlinRefusal::new("budget"));
+    }
+
+    let this_val = shape::param(ir, 0)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: invokeSuspend missing this"))?;
+    let result_val = shape::param(ir, 1);
+
+    let param_fields: BTreeSet<FieldId> = layout.param_fields.iter().map(|(_, f)| *f).collect();
+    let mut allowed_readers: BTreeSet<MethodId> = BTreeSet::new();
+    for m in &def.methods {
+        allowed_readers.insert(m.id);
+    }
+
+    let mut ctx = MachineAnalyzeCtx {
+        ir,
+        cx,
+        cont_class: class,
+        cont_ty: def.ty,
+        cont_val: this_val,
+        result_val,
+        result_field: None,
+        expected_label_field: None,
+        is_lambda: true,
+        param_fields,
+        capture_fields: layout.capture_fields,
+        allowed_field_readers: allowed_readers,
+    };
+
+    let arm = analyze_machine_arm(&mut ctx, ir.entry, None)?;
+
+    let mut deleted_edges = arm.deleted_edges;
+    deleted_edges.sort_by_key(|(b, _)| *b);
+    deleted_edges.dedup();
+
+    let deleted_blocks = compute_unreachable_without(ir, ir.entry, &deleted_edges)?;
+    verify_e2_dispatch_unreachable(&arm.dispatch, &deleted_blocks)?;
+
+    let mut del_map: BTreeMap<InstId, DeletedRole> = BTreeMap::new();
+    for (ii, role) in arm.deleted_insts {
+        if let Some(inst) = ir.inst(ii) {
+            if !deleted_blocks.contains(&inst.block) {
+                del_map.entry(ii).or_insert(role);
+            }
+        }
+    }
+
+    finalize_arm_checks(
+        ir,
+        cx,
+        &ctx,
+        &deleted_blocks,
+        &deleted_edges,
+        &arm.matched_points,
+        &mut del_map,
+    )?;
+
+    let mut term_overrides: BTreeMap<BlockId, Terminator> = BTreeMap::new();
+    if let Some(&first_disp) = arm.dispatch.chain_blocks.first() {
+        term_overrides.insert(first_disp, Terminator::Goto(arm.start_block));
+    }
+    for pt in &arm.matched_points {
+        term_overrides.insert(pt.if_block, Terminator::Goto(pt.fallthrough));
+    }
+
+    let (new_ir, remap) = build_inverted_ir(
+        ir,
+        program,
+        ir.entry,
+        &BTreeSet::new(),
+        &deleted_blocks,
+        &del_map,
+        &term_overrides,
+        &BTreeMap::new(),
+    )?;
+
+    let inversion = Inversion {
+        deleted_edges,
+        deleted_blocks: deleted_blocks.into_iter().collect(),
+        deleted_insts: del_map.into_iter().collect(),
+        remap,
+    };
+    Ok(Some((new_ir, inversion)))
+}
+
+/// Inverts every case of an R8 horizontally-merged `SuspendLambda`'s `invokeSuspend` in one pass,
+/// preserving the outer `switch (this.<id_field>)` so each arm holds its linearized body.
+fn invert_merged_suspend_lambda(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+    class: ClassId,
+    id_field: FieldId,
+) -> Result<Option<(MethodIr, Inversion)>, KotlinRefusal> {
+    let program = cx.program();
+    let def = program
+        .get_class_by_id(class)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing merged lambda class"))?;
+    let this_val = shape::param(ir, 0)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: invokeSuspend missing this"))?;
+    let result_val = shape::param(ir, 1);
+
+    // Find the outer switch on `this.<id_field>` in `ir.entry`.
+    let entry_blk = ir
+        .block(ir.entry)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing entry block"))?;
+    let id_val = entry_blk
+        .insts
+        .iter()
+        .find_map(|&ii| match ir.inst(ii)?.op {
+            Op::InstanceGet {
+                dst, obj, field, ..
+            } if field == id_field && unwrap_cast(ir, obj) == this_val => Some(dst),
+            _ => None,
+        })
+        .ok_or_else(|| KotlinRefusal::new("coroutine: merged lambda missing id read"))?;
+    let outer_sw = extract_dispatch_switch(ir, ir.entry, id_val)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: merged lambda missing id switch"))?;
+
+    // Collect capture/param fields conservatively from constructors & create.
+    let lift = |m: MethodId| cx.lift(m);
+    let mut capture_fields: BTreeSet<FieldId> = BTreeSet::new();
+    capture_fields.insert(id_field);
+    for m in &def.methods {
+        if shape::name(program, m.id) != "<init>" || m.code.is_none() {
+            continue;
+        }
+        if let Some(c_ir) = lift(m.id) {
+            if let Some(c_this) = shape::param(&c_ir, 0) {
+                for inst in &c_ir.insts {
+                    if let Op::InstancePut {
+                        obj, field, value, ..
+                    } = inst.op
+                    {
+                        if unwrap_cast(&c_ir, obj) == c_this
+                            && program.symbols().field(field).class == def.ty
+                            && c_ir.params.contains(&unwrap_cast(&c_ir, value))
+                        {
+                            capture_fields.insert(field);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut allowed_readers: BTreeSet<MethodId> = def.methods.iter().map(|m| m.id).collect();
+    allowed_readers.insert(ir.method);
+
+    // Collect every arm of `outer_sw` and analyze each independently.
+    let mut all_deleted_edges: Vec<(BlockId, EdgeKind)> = Vec::new();
+    let mut all_deleted_insts: Vec<(InstId, DeletedRole)> = Vec::new();
+    let mut all_points: Vec<MatchedPoint> = Vec::new();
+    let mut all_dispatches: Vec<DispatchSwitch> = Vec::new();
+    let mut term_overrides: BTreeMap<BlockId, Terminator> = BTreeMap::new();
+
+    let arm_starts: Vec<BlockId> = outer_sw.arms().into_iter().map(|(_, b)| b).collect();
+    let mut other_arm_starts: BTreeSet<BlockId> = arm_starts.iter().copied().collect();
+
+    for &arm_start in &arm_starts {
+        other_arm_starts.remove(&arm_start);
+        // Find any fields read in `arm_start` before the label dispatch (merged-case param fields).
+        let mut arm_param_fields: BTreeSet<FieldId> = BTreeSet::new();
+        if let Some(ab) = ir.block(arm_start) {
+            for &ii in &ab.insts {
+                if let Some(inst) = ir.inst(ii) {
+                    if let Op::InstanceGet { obj, field, .. } = inst.op {
+                        if unwrap_cast(ir, obj) == this_val
+                            && program.symbols().field(field).class == def.ty
+                            && !capture_fields.contains(&field)
+                        {
+                            arm_param_fields.insert(field);
+                        }
+                    }
+                }
+            }
+        }
+        let mut ctx = MachineAnalyzeCtx {
+            ir,
+            cx,
+            cont_class: class,
+            cont_ty: def.ty,
+            cont_val: this_val,
+            result_val,
+            result_field: None,
+            expected_label_field: None,
+            is_lambda: true,
+            param_fields: arm_param_fields,
+            capture_fields: capture_fields.clone(),
+            allowed_field_readers: allowed_readers.clone(),
+        };
+        let arm = analyze_machine_arm(&mut ctx, arm_start, Some(&other_arm_starts))?;
+        other_arm_starts.insert(arm_start);
+
+        all_deleted_edges.extend(arm.deleted_edges);
+        all_deleted_insts.extend(arm.deleted_insts);
+        if let Some(&first_disp) = arm.dispatch.chain_blocks.first() {
+            term_overrides.insert(first_disp, Terminator::Goto(arm.start_block));
+        }
+        for pt in &arm.matched_points {
+            term_overrides.insert(pt.if_block, Terminator::Goto(pt.fallthrough));
+        }
+        all_points.extend(arm.matched_points);
+        all_dispatches.push(arm.dispatch);
+    }
+
+    all_deleted_edges.sort_by_key(|(b, _)| *b);
+    all_deleted_edges.dedup();
+    let deleted_blocks = compute_unreachable_without(ir, ir.entry, &all_deleted_edges)?;
+    for disp in &all_dispatches {
+        verify_e2_dispatch_unreachable(disp, &deleted_blocks)?;
+    }
+
+    let mut del_map: BTreeMap<InstId, DeletedRole> = BTreeMap::new();
+    for (ii, role) in all_deleted_insts {
+        if let Some(inst) = ir.inst(ii) {
+            if !deleted_blocks.contains(&inst.block) {
+                del_map.entry(ii).or_insert(role);
+            }
+        }
+    }
+
+    // Shared check context across the whole merged `invokeSuspend`.
+    let shared_ctx = MachineAnalyzeCtx {
+        ir,
+        cx,
+        cont_class: class,
+        cont_ty: def.ty,
+        cont_val: this_val,
+        result_val,
+        result_field: None,
+        expected_label_field: None,
+        is_lambda: true,
+        param_fields: BTreeSet::new(),
+        capture_fields,
+        allowed_field_readers: allowed_readers,
+    };
+    finalize_arm_checks(
+        ir,
+        cx,
+        &shared_ctx,
+        &deleted_blocks,
+        &all_deleted_edges,
+        &all_points,
+        &mut del_map,
+    )?;
+
+    let (new_ir, remap) = build_inverted_ir(
+        ir,
+        program,
+        ir.entry,
+        &BTreeSet::new(),
+        &deleted_blocks,
+        &del_map,
+        &term_overrides,
+        &BTreeMap::new(),
+    )?;
+
+    let inversion = Inversion {
+        deleted_edges: all_deleted_edges,
+        deleted_blocks: deleted_blocks.into_iter().collect(),
+        deleted_insts: del_map.into_iter().collect(),
+        remap,
+    };
+    Ok(Some((new_ir, inversion)))
+}
+
+/// Checks E5 for a non-merged suspend lambda: external references must only be creation sites
+/// inside the same unit passing `null` for the completion argument.
+fn check_suspend_lambda_creation_sites(
+    cx: &PlanCx<'_>,
+    class: ClassId,
+) -> Result<(), KotlinRefusal> {
+    let program = cx.program();
+    let def = program
+        .get_class_by_id(class)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing lambda class"))?;
+    let own_methods: BTreeSet<MethodId> = def.methods.iter().map(|m| m.id).collect();
+    let own_unit = cx.unit_of(class);
+
+    // Collect external methods referencing `def.ty`.
+    let mut ext_methods: BTreeSet<MethodId> = BTreeSet::new();
+    for site in program.xrefs_to_type(def.ty) {
+        if !own_methods.contains(&site.method) {
+            ext_methods.insert(site.method);
+        }
+    }
+    if ext_methods.is_empty() {
+        return Err(KotlinRefusal::new(
+            "coroutine: suspend lambda has no creation site",
+        ));
+    }
+    if ext_methods.len() > 1 {
+        return Err(KotlinRefusal::new(
+            "coroutine: suspend lambda created in multiple methods",
+        ));
+    }
+    for &em in &ext_methods {
+        if own_unit.is_some() && cx.unit_of_method(em) != own_unit {
+            return Err(KotlinRefusal::new(
+                "coroutine: suspend lambda created outside its unit",
+            ));
+        }
+        // Check that `em` creates `def.ty` at most once and passes `null` for completion.
+        let Some(e_ir) = cx.lift(em) else {
+            return Err(KotlinRefusal::new(if cx.exhausted() {
+                "budget"
+            } else {
+                "coroutine: cannot lift lambda creator"
+            }));
+        };
+        let mut creations = 0usize;
+        let bases = cx.kotlin().runtime().machine_bases();
+        for inst in &e_ir.insts {
+            if let Op::NewInstance { dst, ty } = inst.op {
+                if ty == def.ty {
+                    creations += 1;
+                    // Find its `<init>` call (either `def.ty.<init>` or `base.<init>` when R8
+                    // removed `def.ty`'s constructor).
+                    let init_ok = e_ir.insts.iter().any(|ci| {
+                        let Op::Invoke {
+                            kind: InvokeKind::Direct,
+                            target: InvokeTarget::Method(cm),
+                            args,
+                            ..
+                        } = ci.op
+                        else {
+                            return false;
+                        };
+                        let cls = program.symbols().method(cm).class;
+                        if shape::name(program, cm) != "<init>"
+                            || (cls != def.ty && !bases.contains(&cls))
+                        {
+                            return false;
+                        }
+                        let ops = e_ir.operands_of(args);
+                        if ops.first().copied() != Some(dst) {
+                            return false;
+                        }
+                        // Last argument (the completion) must be null (`ConstValue::I32(0)`), or
+                        // a phi whose start-region operand is `0` when the creator is itself an
+                        // un-inverted coroutine state machine whose dead resume block reused the
+                        // register.
+                        ops.last().is_some_and(|&a| {
+                            const_i32(&e_ir, a) == Some(0)
+                                || matches!(
+                                    def_op_any(&e_ir, a),
+                                    Some(Op::Phi { args: pargs, .. })
+                                        if e_ir
+                                            .operands_of(*pargs)
+                                            .iter()
+                                            .any(|&pv| const_i32(&e_ir, pv) == Some(0))
+                                )
+                        })
+                    });
+                    if !init_ok {
+                        return Err(KotlinRefusal::new(
+                            "coroutine: suspend lambda created with non-null completion",
+                        ));
+                    }
+                }
+            }
+        }
+        if creations != 1 {
+            return Err(KotlinRefusal::new(
+                "coroutine: suspend lambda created in more than one place",
+            ));
+        }
+    }
+    // The fold hides the class: no member of it may be named outside it (other than the one
+    // creation's constructor call), and the body it copies into the literal may not name the
+    // class's static members (R8 outlines nested lambda bodies into static methods of the
+    // lambda class), which would print as `C.m(..)` of the hidden class.
+    let invoke_suspend = find_invoke_suspend(program, class);
+    for md in &def.methods {
+        let is_ctor = shape::name(program, md.id) == "<init>";
+        for site in program.xrefs_to_method(md.id) {
+            let from_own = own_methods.contains(&site.method);
+            if !(from_own || (is_ctor && ext_methods.contains(&site.method))) {
+                return Err(KotlinRefusal::new(
+                    "coroutine: suspend lambda member used outside it",
+                ));
+            }
+            if from_own && md.access.is_static() && Some(site.method) == invoke_suspend {
+                return Err(KotlinRefusal::new(
+                    "coroutine: suspend lambda body calls its own static method",
+                ));
+            }
+        }
+    }
+    for fd in &def.fields {
+        for site in program.xrefs_to_field(fd.id) {
+            let from_own = own_methods.contains(&site.method);
+            if !from_own || (fd.access.is_static() && Some(site.method) == invoke_suspend) {
+                return Err(KotlinRefusal::new(
+                    "coroutine: suspend lambda field used outside it",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Shared state-machine arm analyzer
+// ---------------------------------------------------------------------------
+
+struct MachineAnalyzeCtx<'a> {
+    ir: &'a MethodIr,
+    cx: &'a PlanCx<'a>,
+    cont_class: ClassId,
+    cont_ty: TypeId,
+    cont_val: ValueId,
+    result_val: Option<ValueId>,
+    result_field: Option<FieldId>,
+    expected_label_field: Option<FieldId>,
+    is_lambda: bool,
+    param_fields: BTreeSet<FieldId>,
+    capture_fields: BTreeSet<FieldId>,
+    allowed_field_readers: BTreeSet<MethodId>,
+}
+
+#[derive(Clone, Debug)]
+struct MatchedPoint {
+    if_block: BlockId,
+    fallthrough: BlockId,
+    call_inst: InstId,
+}
+
+struct AnalyzedArm {
+    dispatch: DispatchSwitch,
+    start_block: BlockId,
+    deleted_edges: Vec<(BlockId, EdgeKind)>,
+    deleted_insts: Vec<(InstId, DeletedRole)>,
+    matched_points: Vec<MatchedPoint>,
+}
+
+fn analyze_machine_arm(
+    ctx: &mut MachineAnalyzeCtx<'_>,
+    dispatch_entry: BlockId,
+    stop_blocks: Option<&BTreeSet<BlockId>>,
+) -> Result<AnalyzedArm, KotlinRefusal> {
+    let ir = ctx.ir;
+    let program = ctx.cx.program();
+    let kp = ctx.cx.kotlin();
+    let runtime = kp.runtime();
+
+    let mut deleted_insts: Vec<(InstId, DeletedRole)> = Vec::new();
+    let mut pre_dispatch_param_reads: BTreeMap<FieldId, ValueId> = BTreeMap::new();
+
+    // 1. Scan `dispatch_entry` for `label` read, optional hoisted `throwOnFailure($result)`,
+    //    and pre-dispatch parameter reads (for suspend lambdas).
+    let entry_blk = ir
+        .block(dispatch_entry)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing dispatch block"))?;
+
+    let mut label_candidate: Option<(InstId, ValueId, FieldId)> = None;
+    // Note: if `expected_label_field` is None (suspend lambda), find the field of `cont_ty` read
+    // in `dispatch_entry` that feeds a valid dispatch switch whose default throws RBI!
+    for &ii in &entry_blk.insts {
+        let Some(inst) = ir.inst(ii) else { continue };
+        match inst.op {
+            Op::InstanceGet {
+                dst, obj, field, ..
+            } if unwrap_cast(ir, obj) == ctx.cont_val
+                && program.symbols().field(field).class == ctx.cont_ty =>
+            {
+                if let Some(want) = ctx.expected_label_field {
+                    if field == want {
+                        label_candidate = Some((ii, dst, field));
+                    }
+                } else if is_label_or_id_field_type(program, field)
+                    && !ctx.capture_fields.contains(&field)
+                {
+                    if let Some(sw) = extract_dispatch_switch(ir, dispatch_entry, dst) {
+                        if is_rbi_default_block(ir, sw.default, program, kp.facts()) {
+                            label_candidate = Some((ii, dst, field));
+                        }
+                    }
+                }
+                if ctx.is_lambda && ctx.param_fields.contains(&field) {
+                    pre_dispatch_param_reads.insert(field, dst);
+                }
+            }
+            Op::Invoke { .. } => {
+                if let Some(arg) = throw_on_failure_arg(ir, inst, program, runtime) {
+                    if ctx.result_val.is_some_and(|rv| unwrap_cast(ir, arg) == rv) {
+                        deleted_insts.push((ii, DeletedRole::ThrowOnFailure));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let Some((label_read_ii, label_val, label_field)) = label_candidate else {
+        return Err(KotlinRefusal::new("coroutine: no dispatch label read"));
+    };
+    ctx.expected_label_field = Some(label_field);
+    // Remove `label_field` from `param_fields` in case merged-lambda pre-scan included it.
+    ctx.param_fields.remove(&label_field);
+    deleted_insts.push((label_read_ii, DeletedRole::LabelRead));
+
+    let dispatch = extract_dispatch_switch(ir, dispatch_entry, label_val)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: no dispatch switch"))?;
+
+    if !is_rbi_default_block(ir, dispatch.default, program, kp.facts()) {
+        return Err(KotlinRefusal::new(
+            "coroutine: dispatch default not RBI throw",
+        ));
+    }
+
+    let Some(&start_block) = dispatch.cases.get(&0) else {
+        return Err(KotlinRefusal::new("coroutine: dispatch missing case 0"));
+    };
+    // Refuse if any non-zero key targets `start_block`.
+    if dispatch
+        .cases
+        .iter()
+        .any(|(&k, &t)| k != 0 && t == start_block)
+    {
+        return Err(KotlinRefusal::new("coroutine: dispatch key targets start"));
+    }
+
+    // Verify pre-dispatch instructions in a suspend lambda only read param/capture/label fields,
+    // load sentinel, or check `throwOnFailure`.
+    if ctx.is_lambda {
+        for &ii in &entry_blk.insts {
+            let Some(inst) = ir.inst(ii) else { continue };
+            match inst.op {
+                Op::InstanceGet { obj, field, .. }
+                    if unwrap_cast(ir, obj) == ctx.cont_val
+                        && program.symbols().field(field).class == ctx.cont_ty
+                        && field != label_field
+                        && !ctx.param_fields.contains(&field)
+                        && !ctx.capture_fields.contains(&field) =>
+                {
+                    return Err(KotlinRefusal::new(
+                        "coroutine: unexpected pre-dispatch field read",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut deleted_edges = dispatch.deleted_edges_keeping(0);
+
+    // 2. Collect non-0 dispatch targets & default as stop boundaries for `start_region`.
+    let mut stop_set: BTreeSet<BlockId> = dispatch
+        .cases
+        .iter()
+        .filter(|&(&k, _)| k != 0)
+        .map(|(_, &b)| b)
+        .collect();
+    stop_set.insert(dispatch.default);
+    if let Some(extra) = stop_blocks {
+        stop_set.extend(extra.iter().copied());
+    }
+
+    // 3. Walk `start_region` from `start_block` (without entering `stop_set` or crossing exit
+    //    edges) to find all suspension points and verify E1 + E6!
+    let mut start_region: BTreeSet<BlockId> = BTreeSet::new();
+    let mut queue: VecDeque<BlockId> = VecDeque::new();
+    let mut matched_points: Vec<MatchedPoint> = Vec::new();
+    let mut seen_exit_blocks: BTreeSet<BlockId> = BTreeSet::new();
+    queue.push_back(start_block);
+
+    let mut steps = 0usize;
+    while let Some(b) = queue.pop_front() {
+        steps += 1;
+        if steps > MAX_CFG_STEPS {
+            return Err(KotlinRefusal::new("budget"));
+        }
+        if stop_set.contains(&b) || !start_region.insert(b) {
+            continue;
+        }
+        let Some(blk) = ir.block(b) else { continue };
+
+        // Check if `blk.term` compares a value against `COROUTINE_SUSPENDED`.
+        if let Terminator::If {
+            cond: cond @ (Cond::Eq | Cond::Ne),
+            lhs,
+            rhs: Some(rhs),
+            then_,
+            else_,
+        } = blk.term
+        {
+            let lhs_s = is_sentinel_val(ir, lhs, program, runtime);
+            let rhs_s = is_sentinel_val(ir, rhs, program, runtime);
+            if lhs_s ^ rhs_s {
+                let (r_val, s_val) = if rhs_s { (lhs, rhs) } else { (rhs, lhs) };
+                let (eq_t, eq_edge, ne_t) = if cond == Cond::Eq {
+                    (then_, EdgeKind::IfTrue, else_)
+                } else {
+                    (else_, EdgeKind::IfFalse, then_)
+                };
+
+                // Is this `if (r == S) probeCoroutineSuspended(K)` (from `suspendCoroutine`)?
+                if is_probe_branch(ir, eq_t, ne_t, ctx.cont_val, runtime) {
+                    // Traverse both sides; the actual exit test follows right after `ne_t`.
+                    for succ in &blk.succs {
+                        if !stop_set.contains(&succ.block) {
+                            queue.push_back(succ.block);
+                        }
+                    }
+                    continue;
+                }
+
+                // Otherwise it MUST be a suspension point exit test (E1)!
+                if !is_sentinel_exit_branch(ir, eq_t, r_val, s_val, program, runtime) {
+                    return Err(KotlinRefusal::new(
+                        "coroutine: unrecognised sentinel comparison",
+                    ));
+                }
+
+                // Identify the producer `X_j` of `r_val` and check E6!
+                let (call_inst, _is_sc) =
+                    verify_suspension_producer(ir, ctx.cx, r_val, ctx.cont_val)?;
+
+                if seen_exit_blocks.insert(b) {
+                    deleted_edges.push((b, eq_edge));
+                    matched_points.push(MatchedPoint {
+                        if_block: b,
+                        fallthrough: ne_t,
+                        call_inst,
+                    });
+                }
+
+                // Only follow `ne_t` (NOT `eq_t`, which is the deleted exit edge) and catches!
+                if !stop_set.contains(&ne_t) {
+                    queue.push_back(ne_t);
+                }
+                for c in &blk.catches {
+                    if !stop_set.contains(&c.handler) {
+                        queue.push_back(c.handler);
+                    }
+                }
+                continue;
+            }
+        }
+
+        for succ in &blk.succs {
+            if !stop_set.contains(&succ.block) {
+                queue.push_back(succ.block);
+            }
+        }
+    }
+
+    // Named suspend functions must have at least 1 suspension point; suspend lambdas may have 0.
+    if !ctx.is_lambda && matched_points.is_empty() {
+        return Err(KotlinRefusal::new(
+            "coroutine: named machine has no suspension points",
+        ));
+    }
+
+    // 4. Scan `start_region` for deletable instructions (E3):
+    //    - `K.label = k` (`LabelStore`)
+    //    - `K.<spill> = v` (`SpillStore`) + `nullOutSpilledVariable` (`NullOutSpill`)
+    //    - suspend-lambda `this.<param_field> = <pre_dispatch_val>` (`ParamFieldStore`)
+    //    - state-0 `throwOnFailure($result)` (`ThrowOnFailure`)
+    let mut null_out_candidates: Vec<(InstId, Option<ValueId>)> = Vec::new();
+    for &b in &start_region {
+        let Some(blk) = ir.block(b) else { continue };
+        for &ii in &blk.insts {
+            let Some(inst) = ir.inst(ii) else { continue };
+            match inst.op {
+                Op::InstancePut {
+                    obj, field, value, ..
+                } if is_val_alias(ir, obj, ctx.cont_val)
+                    && program.symbols().field(field).class == ctx.cont_ty =>
+                {
+                    if field == label_field {
+                        // Label store `K.label = k` (must be a constant).
+                        if const_i32(ir, value).is_none() {
+                            return Err(KotlinRefusal::new("coroutine: non-constant label store"));
+                        }
+                        deleted_insts.push((ii, DeletedRole::LabelStore));
+                    } else if ctx.is_lambda && ctx.param_fields.contains(&field) {
+                        // KOTLIN §4.2: kotlinc 2.4.21 spills a live parameter into its own field,
+                        // and clears a dead parameter slot via `nullOutSpilledVariable(...)` (or
+                        // `null` after R8 inlining). Both are exact spill boilerplate!
+                        let expected = pre_dispatch_param_reads.get(&field).copied();
+                        let is_self_spill =
+                            expected.is_some_and(|ev| is_val_alias(ir, value, unwrap_cast(ir, ev)));
+                        let null_out_def =
+                            ir.value(value).and_then(|v| v.def.inst()).filter(|&d| {
+                                ir.inst(d).is_some_and(|di| {
+                                    null_out_spill_call(ir, di, program, runtime).is_some()
+                                })
+                            });
+                        let is_null_clear =
+                            null_out_def.is_some() || const_i32(ir, value) == Some(0);
+                        if is_self_spill || is_null_clear {
+                            deleted_insts.push((ii, DeletedRole::ParamFieldStore));
+                            if let Some(def_ii) = null_out_def {
+                                null_out_candidates.push((def_ii, Some(value)));
+                            }
+                        } else {
+                            return Err(KotlinRefusal::new(
+                                "coroutine: suspend lambda modifies parameter field",
+                            ));
+                        }
+                    } else if ctx.capture_fields.contains(&field) {
+                        return Err(KotlinRefusal::new(
+                            "coroutine: suspend lambda modifies capture field",
+                        ));
+                    } else if Some(field) == ctx.result_field {
+                        return Err(KotlinRefusal::new(
+                            "coroutine: unexpected write to result field",
+                        ));
+                    } else {
+                        deleted_insts.push((ii, DeletedRole::SpillStore));
+                        // If stored value comes from `nullOutSpilledVariable`, mark it too.
+                        if let Some(def_ii) = ir.value(value).and_then(|v| v.def.inst()) {
+                            if let Some(def_inst) = ir.inst(def_ii) {
+                                if null_out_spill_call(ir, def_inst, program, runtime).is_some() {
+                                    null_out_candidates.push((def_ii, Some(value)));
+                                }
+                            }
+                        }
+                    }
+                }
+                Op::Invoke { .. } => {
+                    if let Some(arg) = throw_on_failure_arg(ir, inst, program, runtime) {
+                        if ctx.result_val.is_some_and(|rv| unwrap_cast(ir, arg) == rv) {
+                            deleted_insts.push((ii, DeletedRole::ThrowOnFailure));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for (null_ii, _) in null_out_candidates {
+        deleted_insts.push((null_ii, DeletedRole::NullOutSpill));
+    }
+
+    Ok(AnalyzedArm {
+        dispatch,
+        start_block,
+        deleted_edges,
+        deleted_insts,
+        matched_points,
+    })
+}
+
+/// Checks if `eq_t` is `DebugProbesKt.probeCoroutineSuspended(cont_val)` flowing straight into
+/// `ne_t`.
+fn is_probe_branch(
+    ir: &MethodIr,
+    eq_t: BlockId,
+    ne_t: BlockId,
+    cont_val: ValueId,
+    runtime: &RuntimeMap,
+) -> bool {
+    let Some(probe_m) = runtime.probe_coroutine_suspended() else {
+        return false;
+    };
+    let Some(blk) = ir.block(eq_t) else {
+        return false;
+    };
+    if !blk.catches.is_empty() {
+        return false;
+    }
+    let Terminator::Goto(next) = blk.term else {
+        return false;
+    };
+    if follow_empty_gotos(ir, next) != follow_empty_gotos(ir, ne_t) {
+        return false;
+    }
+    let mut saw_probe = false;
+    for &ii in &blk.insts {
+        let Some(inst) = ir.inst(ii) else {
+            return false;
+        };
+        match inst.op {
+            Op::Const { .. } | Op::CheckCast { .. } => {}
+            Op::Invoke {
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } if m == probe_m => {
+                let ops = ir.operands_of(args);
+                if ops.first().is_some_and(|&a| unwrap_cast(ir, a) == cont_val) {
+                    saw_probe = true;
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    saw_probe
+}
+
+/// Verifies that `start` reaches `Return(Some(v))` where `v` is `s_val`, `r_val`, or another
+/// sentinel load, passing only through blocks holding `Phi` and `Const` (up to 16 blocks).
+fn is_sentinel_exit_branch(
+    ir: &MethodIr,
+    start: BlockId,
+    r_val: ValueId,
+    s_val: ValueId,
+    program: &Program<'_>,
+    runtime: &RuntimeMap,
+) -> bool {
+    let mut cur = start;
+    let mut prev: Option<BlockId> = None;
+    let mut visited = BTreeSet::new();
+    let mut allowed: BTreeSet<ValueId> = BTreeSet::from([r_val, s_val]);
+
+    for _ in 0..16 {
+        if !visited.insert(cur) {
+            return false;
+        }
+        let Some(blk) = ir.block(cur) else {
+            return false;
+        };
+        if !blk.catches.is_empty() {
+            return false;
+        }
+        for &ii in &blk.insts {
+            let Some(inst) = ir.inst(ii) else {
+                return false;
+            };
+            match inst.op {
+                Op::Const { .. } => {}
+                Op::Phi { dst, args } => {
+                    let ops = ir.operands_of(args);
+                    let from_edge_ok = if let Some(pb) = prev {
+                        blk.preds.iter().zip(ops).any(|(p, &v)| {
+                            p.block == pb
+                                && (allowed.contains(&v)
+                                    || is_sentinel_val(ir, v, program, runtime))
+                        })
+                    } else {
+                        ops.iter().any(|&v| {
+                            allowed.contains(&v) || is_sentinel_val(ir, v, program, runtime)
+                        })
+                    };
+                    if from_edge_ok {
+                        allowed.insert(dst);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        match blk.term {
+            Terminator::Return(Some(v)) => {
+                return allowed.contains(&v) || is_sentinel_val(ir, v, program, runtime);
+            }
+            Terminator::Goto(next) => {
+                prev = Some(cur);
+                cur = next;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Verifies that `r_val` is produced by either:
+/// - a suspend call `X_j` whose last argument traces to `cont_val` and satisfies E6, or
+/// - `SafeContinuation.getOrThrow()` on a `SafeContinuation` constructed with `intercepted(cont_val)`
+///   (`suspendCoroutine`).
+///
+/// Returns `Ok((call_inst, is_suspend_coroutine))`.
+fn verify_suspension_producer(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+    r_val: ValueId,
+    cont_val: ValueId,
+) -> Result<(InstId, bool), KotlinRefusal> {
+    let base = unwrap_cast(ir, r_val);
+    let Some(call_ii) = ir.value(base).and_then(|v| v.def.inst()) else {
+        return Err(KotlinRefusal::new(
+            "coroutine: suspension point value not produced by invoke",
+        ));
+    };
+    let Some(inst) = ir.inst(call_ii) else {
+        return Err(KotlinRefusal::new(
+            "coroutine: suspension point invoke missing",
+        ));
+    };
+    let Op::Invoke {
+        target: InvokeTarget::Method(callee),
+        args,
+        ..
+    } = inst.op
+    else {
+        return Err(KotlinRefusal::new(
+            "coroutine: suspension point value not produced by method call",
+        ));
+    };
+    let ops = ir.operands_of(args);
+    let runtime = cx.kotlin().runtime();
+
+    // Case A: `SafeContinuation.getOrThrow()` (`suspendCoroutine` inside a state machine).
+    if runtime.safe_continuation_get_or_throw() == Some(callee) {
+        if let Some(&sc_recv) = ops.first() {
+            if is_safe_continuation_of(ir, sc_recv, cont_val, runtime, cx.program()) {
+                return Ok((call_ii, true));
+            }
+        }
+        return Err(KotlinRefusal::new(
+            "coroutine: suspendCoroutine receiver mismatch",
+        ));
+    }
+
+    // Case B: normal suspend call (or `$default` stub for a suspend function) taking `cont_val`
+    // as its continuation argument (last arg, or right before trailing `int+, Object` default
+    // stub arguments).
+    let Some(cont_pos) = suspend_call_cont_arg_pos(cx.program(), cx.kotlin(), callee, ops) else {
+        return Err(KotlinRefusal::new(
+            "coroutine: suspension invoke has no arguments",
+        ));
+    };
+    let Some(&cont_arg) = ops.get(cont_pos) else {
+        return Err(KotlinRefusal::new(
+            "coroutine: suspension invoke has no arguments",
+        ));
+    };
+    if !is_val_alias(ir, cont_arg, cont_val) {
+        return Err(KotlinRefusal::new(
+            "coroutine: suspension invoke does not pass continuation",
+        ));
+    }
+
+    check_suspend_callee_e6(cx, callee)?;
+    Ok((call_ii, false))
+}
+
+/// The parameter index of the continuation of `callee` when it is a `$default` stub of a
+/// suspend function, `(..., Continuation, int+, Object)Object`; `None` otherwise.
+pub(crate) fn default_stub_cont_param(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    callee: MethodId,
+) -> Option<usize> {
+    let (ps, ret) = shape::signature(program, callee)?;
+    if ret != program.object_type() || ps.len() < 3 || ps.last() != Some(&program.object_type()) {
+        return None;
+    }
+    let int_ty = program.symbols().lookup_type("I")?;
+    let trailing_ints = ps
+        .iter()
+        .rev()
+        .skip(1)
+        .take_while(|&&t| t == int_ty)
+        .count();
+    if trailing_ints == 0 || ps.len() <= trailing_ints + 1 {
+        return None;
+    }
+    let idx = ps.len() - trailing_ints - 2;
+    let t = *ps.get(idx)?;
+    (kp.runtime().role_of_type(t) == Some(RuntimeRole::Continuation)
+        || kp.runtime().machine_bases().contains(&t)
+        || program.symbols().type_desc(t) == "Lkotlin/coroutines/Continuation;")
+        .then_some(idx)
+}
+
+/// Returns the argument index in `ops` (which includes receiver for non-static invokes) where a
+/// suspend call (or a `$default` stub of a suspend function) passes `$completion`.
+fn suspend_call_cont_arg_pos(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    callee: MethodId,
+    ops: &[ValueId],
+) -> Option<usize> {
+    if ops.is_empty() {
+        return None;
+    }
+    // Check if `callee` is a `$default` stub of a suspend function:
+    // `(..., Continuation, int+, Object)Object`.
+    if let Some((ps, ret)) = shape::signature(program, callee) {
+        if ret == program.object_type()
+            && ps.len() >= 3
+            && ps.last() == Some(&program.object_type())
+        {
+            let int_ty = program.symbols().lookup_type("I");
+            let trailing_ints = ps
+                .iter()
+                .rev()
+                .skip(1)
+                .take_while(|&&t| Some(t) == int_ty)
+                .count();
+            if trailing_ints >= 1 && ps.len() > trailing_ints + 1 {
+                let cont_param_idx = ps.len() - trailing_ints - 2;
+                let cont_ty_ok = ps.get(cont_param_idx).is_some_and(|t| {
+                    kp.runtime().role_of_type(*t) == Some(RuntimeRole::Continuation)
+                        || kp.runtime().machine_bases().contains(t)
+                        || program.symbols().type_desc(*t) == "Lkotlin/coroutines/Continuation;"
+                });
+                if cont_ty_ok {
+                    // For a static `$default` call, `ops.len() == ps.len()`.
+                    let offset = ops.len().checked_sub(ps.len())?;
+                    return Some(offset + cont_param_idx);
+                }
+            }
+        }
+    }
+    Some(ops.len() - 1)
+}
+
+fn is_safe_continuation_of(
+    ir: &MethodIr,
+    sc_val: ValueId,
+    cont_val: ValueId,
+    runtime: &RuntimeMap,
+    program: &Program<'_>,
+) -> bool {
+    let Some(sc_ty) = runtime.safe_continuation() else {
+        return false;
+    };
+    let sc = unwrap_cast(ir, sc_val);
+    if !matches!(shape::def_op(ir, sc), Some(Op::NewInstance { ty, .. }) if *ty == sc_ty) {
+        return false;
+    }
+    let Some(intercepted_m) = runtime.intercepted() else {
+        return false;
+    };
+    // Find `SafeContinuation.<init>(sc, intercepted(cont_val))`.
+    ir.insts.iter().any(|i| {
+        let Op::Invoke {
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(cm),
+            args,
+            ..
+        } = i.op
+        else {
+            return false;
+        };
+        if program.symbols().method(cm).class != sc_ty || shape::name(program, cm) != "<init>" {
+            return false;
+        }
+        let ops = ir.operands_of(args);
+        if ops.first().copied() != Some(sc) {
+            return false;
+        }
+        let Some(&arg1) = ops.get(1) else {
+            return false;
+        };
+        matches!(
+            shape::def_op(ir, unwrap_cast(ir, arg1)),
+            Some(Op::Invoke {
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(im),
+                args: i_args,
+                ..
+            }) if *im == intercepted_m
+                && ir.operands_of(*i_args).first().is_some_and(|&a| unwrap_cast(ir, a) == cont_val)
+        )
+    })
+}
+
+/// Checks condition (E6) of `docs/KOTLIN.md` §4.2 for a suspend call target `callee`.
+pub(crate) fn check_suspend_callee_e6(
+    cx: &PlanCx<'_>,
+    callee: MethodId,
+) -> Result<(), KotlinRefusal> {
+    let program = cx.program();
+    let kp = cx.kotlin();
+    let runtime = kp.runtime();
+    let sym = program.symbols().method(callee);
+
+    // `FunctionN.invoke(..., Continuation)` on a suspend function type value is allowed by (E6).
+    if runtime.role_of_type(sym.class) == Some(RuntimeRole::FunctionFamily)
+        || program
+            .symbols()
+            .type_desc(sym.class)
+            .starts_with("Lkotlin/jvm/functions/Function")
+    {
+        return Ok(());
+    }
+
+    // Program `$default` stub: check its target suspend function!
+    if let Some(stub) = kp.facts().default_stub(callee) {
+        return check_suspend_callee_e6(cx, stub.target);
+    }
+
+    if let Some((c_def, m_def)) = shape::method_def(program, callee) {
+        // `k = 4` MultiFileClassFacade (e.g. `BuildersKt`, `FlowKt`): check its `k = 5` part!
+        if let Some((part_cid, kf)) =
+            super::canon::find_multifile_part_function(program, kp, callee)
+        {
+            if !kf.flags.is_suspend() {
+                return Err(KotlinRefusal::new("coroutine: non-suspend callee"));
+            }
+            if let Some(u) = cx.unit_of(part_cid) {
+                if !cx.is_kotlin(u) {
+                    return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+                }
+            }
+            return Ok(());
+        }
+        // Unwrap synthetic `access$f` forwarders and bridge methods on the same class.
+        let unwrapped = unwrap_synthetic_suspend_forwarder(cx, callee);
+        if unwrapped != callee {
+            return check_suspend_callee_e6(cx, unwrapped);
+        }
+        if !is_suspend_function(program, kp, callee) {
+            // Also check renamed `$suspendImpl` (static method taking `(ThisClass, ..., Continuation)`
+            // called by a forwarding `suspend` instance method of `c_def` or a subclass) AND
+            // interface `$DefaultImpls` `$default` stubs (e.g. `Mutex$DefaultImpls.lock$default`).
+            if m_def.access.is_static() {
+                if is_renamed_suspend_impl(cx, c_def.id, callee) {
+                    if let Some(u) = cx.unit_of(c_def.id) {
+                        if !cx.is_kotlin(u) {
+                            return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+                        }
+                    }
+                    return Ok(());
+                }
+                if let Some(target) = find_cross_class_default_stub_target(cx, callee) {
+                    return check_suspend_callee_e6(cx, target);
+                }
+            }
+            return Err(KotlinRefusal::new("coroutine: non-suspend callee"));
+        }
+        if let Some(u) = cx.unit_of(c_def.id) {
+            if !cx.is_kotlin(u) {
+                return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+            }
+        }
+        Ok(())
+    } else if let Some(resolved) = resolve_inherited_method(program, callee) {
+        check_suspend_callee_e6(cx, resolved)
+    } else if is_library_suspend_function(program, kp, callee)
+        || is_library_suspend_default_stub(program, kp, callee)
+    {
+        Ok(())
+    } else {
+        Err(KotlinRefusal::new(
+            "coroutine: library callee without metadata",
+        ))
+    }
+}
+
+/// Resolves an inherited method reference `m` (where `m`'s referenced class inherits the method
+/// from a superclass or superinterface defined in `program`).
+pub(crate) fn resolve_inherited_method(program: &Program<'_>, m: MethodId) -> Option<MethodId> {
+    for kind in [
+        InvokeKind::Virtual,
+        InvokeKind::Interface,
+        InvokeKind::Static,
+        InvokeKind::Direct,
+    ] {
+        match program.resolve_method(m, kind) {
+            dexrs_model::Resolution::Defined { class, def }
+            | dexrs_model::Resolution::DefinedInSuper {
+                found: class, def, ..
+            } => {
+                if let Some(rm) = program
+                    .get_class_by_id(class)
+                    .and_then(|c| c.methods.get(def))
+                    .map(|md| md.id)
+                {
+                    if rm != m {
+                        return Some(rm);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Checks whether a static method `impl_m` on `class_id` is an R8-renamed `f$suspendImpl` (i.e.
+/// an instance `suspend` method on `class_id` or a direct subclass/implementer calls `impl_m`).
+fn is_renamed_suspend_impl(cx: &PlanCx<'_>, class_id: ClassId, impl_m: MethodId) -> bool {
+    is_renamed_suspend_impl_with(cx.program(), cx.kotlin(), class_id, impl_m)
+}
+
+pub(crate) fn is_renamed_suspend_impl_with(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    class_id: ClassId,
+    impl_m: MethodId,
+) -> bool {
+    let Some(def) = program.get_class_by_id(class_id) else {
+        return false;
+    };
+    let Some((impl_ps, impl_ret)) = shape::signature(program, impl_m) else {
+        return false;
+    };
+    if impl_ret != program.object_type() || impl_ps.first() != Some(&def.ty) {
+        return false;
+    }
+    let tail = impl_ps.get(1..).unwrap_or(&[]);
+    let matches_on = |c: &dexrs_model::ClassDef| {
+        c.methods.iter().any(|other| {
+            !other.access.is_static()
+                && is_suspend_function(program, kp, other.id)
+                && shape::signature(program, other.id)
+                    .is_some_and(|(ops, oret)| oret == impl_ret && ops == tail)
+                && program.callees(other.id).any(|(_, cm, _)| cm == impl_m)
+        })
+    };
+    if matches_on(def) {
+        return true;
+    }
+    for site in program.xrefs_to_method(impl_m) {
+        if let Some((caller_c, caller_m)) = shape::method_def(program, site.method) {
+            if !caller_m.access.is_static()
+                && is_suspend_function(program, kp, site.method)
+                && shape::signature(program, site.method)
+                    .is_some_and(|(ops, oret)| oret == impl_ret && ops == tail)
+            {
+                let _ = caller_c;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// If `stub` is an interface `$DefaultImpls` `$default` stub
+/// (`static (Iface, params..., Continuation, int+, Object)Object`), finds its single forwarded
+/// target method on `Iface`.
+fn find_cross_class_default_stub_target(cx: &PlanCx<'_>, stub: MethodId) -> Option<MethodId> {
+    find_cross_class_default_stub_target_with(cx.program(), cx.kotlin(), stub)
+}
+
+pub(crate) fn find_cross_class_default_stub_target_with(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    stub: MethodId,
+) -> Option<MethodId> {
+    let (ps, ret) = shape::signature(program, stub)?;
+    let obj = program.object_type();
+    if ret != obj || ps.len() < 4 || ps.last() != Some(&obj) {
+        return None;
+    }
+    let int_ty = program.symbols().lookup_type("I")?;
+    let trailing_ints = ps
+        .iter()
+        .rev()
+        .skip(1)
+        .take_while(|&&t| t == int_ty)
+        .count();
+    if trailing_ints == 0 || ps.len() <= trailing_ints + 2 {
+        return None;
+    }
+    let cont_idx = ps.len() - trailing_ints - 2;
+    let cont_ty = *ps.get(cont_idx)?;
+    if kp.runtime().role_of_type(cont_ty) != Some(RuntimeRole::Continuation)
+        && !kp.runtime().machine_bases().contains(&cont_ty)
+    {
+        return None;
+    }
+    let iface_ty = *ps.first()?;
+    let expected_target_params = ps.get(1..=cont_idx)?;
+    let mut found: Option<MethodId> = None;
+    for (_, callee, _) in program.callees(stub) {
+        if callee == stub || program.symbols().method(callee).class != iface_ty {
+            continue;
+        }
+        if shape::signature(program, callee)
+            .is_some_and(|(tps, tret)| tret == obj && tps == expected_target_params)
+        {
+            match found {
+                None => found = Some(callee),
+                Some(prev) if prev == callee => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    found
+}
+
+/// Checks whether a library method `foo$default(params..., Continuation, int+, Object)Object`
+/// corresponds to a `suspend` function `foo` in `--kotlin-lib` metadata (including
+/// `MultiFileClassFacade`s like `kotlinx.coroutines.flow.FlowKt` via `LibraryMetadata::function`).
+pub(crate) fn is_library_suspend_default_stub(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    callee: MethodId,
+) -> bool {
+    let mname = shape::name(program, callee);
+    let Some(base_name) = mname.strip_suffix("$default") else {
+        return false;
+    };
+    let sym = program.symbols().method(callee);
+    let Some((ps, ret)) = shape::signature(program, callee) else {
+        return false;
+    };
+    if ret != program.object_type() || ps.len() < 3 {
+        return false;
+    }
+    for i in 0u32..4096 {
+        let decl = crate::plan::LibraryDecl {
+            class: sym.class,
+            kind: crate::plan::MemberDeclKind::Function(i),
+        };
+        let Some(f) = kp.library().function(decl) else {
+            break;
+        };
+        if f.flags.is_suspend() && f.name == base_name {
+            return true;
+        }
+    }
+    false
+}
+
+/// Computes blocks unreachable from `entry` when `deleted_edges` are removed.
+fn compute_unreachable_without(
+    ir: &MethodIr,
+    entry: BlockId,
+    deleted_edges: &[(BlockId, EdgeKind)],
+) -> Result<BTreeSet<BlockId>, KotlinRefusal> {
+    if !charge_work(ir_pass_cost(ir)) {
+        return Err(KotlinRefusal::new("budget"));
+    }
+    let del_set: BTreeSet<(BlockId, (u8, i64))> = deleted_edges
+        .iter()
+        .map(|&(b, e)| (b, edge_key(e)))
+        .collect();
+    let mut reachable: BTreeSet<BlockId> = BTreeSet::new();
+    let mut queue: VecDeque<BlockId> = VecDeque::new();
+    queue.push_back(entry);
+    let mut steps = 0usize;
+    while let Some(b) = queue.pop_front() {
+        steps += 1;
+        if steps > MAX_CFG_STEPS {
+            return Err(KotlinRefusal::new("budget"));
+        }
+        if !reachable.insert(b) {
+            continue;
+        }
+        let Some(blk) = ir.block(b) else { continue };
+        for s in &blk.succs {
+            if !del_set.contains(&(b, edge_key(s.edge))) {
+                queue.push_back(s.block);
+            }
+        }
+    }
+    Ok((0..ir.blocks.len())
+        .map(|i| BlockId(u32::try_from(i).unwrap_or(u32::MAX)))
+        .filter(|b| !reachable.contains(b))
+        .collect())
+}
+
+fn verify_e2_dispatch_unreachable(
+    dispatch: &DispatchSwitch,
+    deleted_blocks: &BTreeSet<BlockId>,
+) -> Result<(), KotlinRefusal> {
+    for (&k, &target) in &dispatch.cases {
+        if k != 0 && !deleted_blocks.contains(&target) {
+            return Err(KotlinRefusal::new(
+                "coroutine: resume entry still reachable",
+            ));
+        }
+    }
+    if !deleted_blocks.contains(&dispatch.default) {
+        return Err(KotlinRefusal::new(
+            "coroutine: dispatch default still reachable",
+        ));
+    }
+    Ok(())
+}
+
+/// Performs final E4 (dead stores), E7 (continuation escape), sentinel pruning, and deleted-value
+/// use checks across remaining blocks.
+fn finalize_arm_checks(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+    ctx: &MachineAnalyzeCtx<'_>,
+    deleted_blocks: &BTreeSet<BlockId>,
+    deleted_edges: &[(BlockId, EdgeKind)],
+    matched_points: &[MatchedPoint],
+    del_map: &mut BTreeMap<InstId, DeletedRole>,
+) -> Result<(), KotlinRefusal> {
+    let program = cx.program();
+    let runtime = cx.kotlin().runtime();
+    let del_edge_set: BTreeSet<(BlockId, (u8, i64))> = deleted_edges
+        .iter()
+        .map(|&(b, e)| (b, edge_key(e)))
+        .collect();
+
+    // 1. E4: every field written by a `SpillStore` or `LabelStore` in `del_map` must not be read
+    //    anywhere outside `del_map`, `deleted_blocks`, and `cont_class.invokeSuspend`.
+    let cont_invoke_suspend = find_invoke_suspend(program, ctx.cont_class);
+    let mut written_fields: BTreeSet<FieldId> = BTreeSet::new();
+    for (&ii, &role) in del_map.iter() {
+        if matches!(role, DeletedRole::SpillStore | DeletedRole::LabelStore) {
+            if let Some(inst) = ir.inst(ii) {
+                if let Op::InstancePut { field, .. } = inst.op {
+                    written_fields.insert(field);
+                }
+            }
+        }
+    }
+    for f in written_fields {
+        if !charge_work(ir_pass_cost(ir)) {
+            return Err(KotlinRefusal::new("budget"));
+        }
+        for site in program.field_reads(f) {
+            if site.method == ir.method {
+                // Verify every read in `ir` is either in `deleted_blocks` or in `del_map`.
+                continue;
+            }
+            if Some(site.method) == cont_invoke_suspend {
+                continue;
+            }
+            if ctx.allowed_field_readers.contains(&site.method) {
+                // Another owner sharing a merged continuation reads its own `label` in its own
+                // prologue/dispatch, which is also inverted.
+                continue;
+            }
+            return Err(KotlinRefusal::new(
+                "coroutine: spill field read by another method",
+            ));
+        }
+        if let Some(added) = cx.added_refs() {
+            let ok_class = |cid: ClassId| {
+                cid == ctx.cont_class
+                    || shape::method_def(program, ir.method).is_some_and(|(c, _)| c.id == cid)
+            };
+            for &from_cid in added.of(RefKey::Field(f)) {
+                if !ok_class(from_cid) {
+                    return Err(KotlinRefusal::new(
+                        "coroutine: spill field referenced by IR stage",
+                    ));
+                }
+            }
+        }
+        // Check reads inside `ir` itself: must all be in `deleted_blocks` or `del_map`.
+        for (i, inst) in ir.insts.iter().enumerate() {
+            let iid = InstId(u32::try_from(i).unwrap_or(u32::MAX));
+            if deleted_blocks.contains(&inst.block) || del_map.contains_key(&iid) {
+                continue;
+            }
+            if let Op::InstanceGet { field, .. } = inst.op {
+                if field == f {
+                    return Err(KotlinRefusal::new(
+                        "coroutine: spill field read in surviving code",
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2. Delete sentinel loads (`DeletedRole::Sentinel`) and any sentinel-only loop-carried phis
+    //    whose values have NO surviving non-sentinel, non-exit-test uses.
+    let exit_test_blocks: BTreeSet<BlockId> = matched_points.iter().map(|p| p.if_block).collect();
+    let sentinel_vals = compute_sentinel_vals(ir, program, runtime);
+    let mut sentinel_insts: Vec<(InstId, ValueId)> = Vec::new();
+    for (i, inst) in ir.insts.iter().enumerate() {
+        let iid = InstId(u32::try_from(i).unwrap_or(u32::MAX));
+        if deleted_blocks.contains(&inst.block) || del_map.contains_key(&iid) {
+            continue;
+        }
+        if let Some(dst) = inst.op.dst() {
+            if sentinel_vals.contains(&dst) {
+                sentinel_insts.push((iid, dst));
+            }
+        }
+    }
+    // Check if ANY sentinel value (load or sentinel-only phi/cast) is used by a surviving
+    // non-sentinel instruction or non-exit-test terminator. If NOT, every sentinel load and
+    // sentinel-only phi/cast is dead and can be deleted cleanly!
+    let sentinel_escapes = sentinel_insts.iter().any(|&(_, s_val)| {
+        if !charge_work(ir_pass_cost(ir)) {
+            return true;
+        }
+        for (bi, blk) in ir.blocks.iter().enumerate() {
+            let b = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            if deleted_blocks.contains(&b) {
+                continue;
+            }
+            for &ii in &blk.insts {
+                if del_map.contains_key(&ii) {
+                    continue;
+                }
+                let Some(inst) = ir.inst(ii) else { continue };
+                if inst.op.dst().is_some_and(|d| sentinel_vals.contains(&d)) {
+                    continue;
+                }
+                if let Op::Phi { args, .. } = inst.op {
+                    let ops = ir.operands_of(args);
+                    for (p, &v) in blk.preds.iter().zip(ops) {
+                        if !deleted_blocks.contains(&p.block)
+                            && !del_edge_set.contains(&(p.block, edge_key(p.edge)))
+                            && v == s_val
+                        {
+                            return true;
+                        }
+                    }
+                } else if ir.uses_of(inst).any(|u| u == s_val) {
+                    return true;
+                }
+            }
+            if !exit_test_blocks.contains(&b)
+                && blk.term.uses().into_iter().flatten().any(|u| u == s_val)
+            {
+                return true;
+            }
+        }
+        false
+    });
+    if !sentinel_escapes {
+        for (s_ii, _) in sentinel_insts {
+            del_map.insert(s_ii, DeletedRole::Sentinel);
+        }
+    }
+    // A sentinel load whose result d8 dropped (no point reads it) is deleted too: it has no
+    // value, so nothing can use it.
+    for (i, inst) in ir.insts.iter().enumerate() {
+        let iid = InstId(u32::try_from(i).unwrap_or(u32::MAX));
+        if inst.op.dst().is_none()
+            && !deleted_blocks.contains(&inst.block)
+            && is_sentinel_op(&inst.op, program, runtime)
+        {
+            del_map.entry(iid).or_insert(DeletedRole::Sentinel);
+        }
+    }
+
+    // 3. Check if `ResultRead` (`$result = K.result`) has any surviving use: if it does, cannot
+    //    delete `$result`, so refuse cleanly!
+    let result_reads: Vec<(InstId, ValueId)> = del_map
+        .iter()
+        .filter(|&(_, r)| *r == DeletedRole::ResultRead)
+        .filter_map(|(&ii, _)| Some((ii, ir.inst(ii)?.op.dst()?)))
+        .collect();
+    for (_, rv) in result_reads {
+        if value_has_surviving_use(
+            ir,
+            rv,
+            deleted_blocks,
+            &del_edge_set,
+            &exit_test_blocks,
+            del_map,
+        ) {
+            return Err(KotlinRefusal::new(
+                "coroutine: saved result value used in surviving code",
+            ));
+        }
+    }
+
+    // 4. Verify `NullOutSpill` calls have no surviving non-deleted uses.
+    let null_outs: Vec<(InstId, ValueId)> = del_map
+        .iter()
+        .filter(|&(_, r)| *r == DeletedRole::NullOutSpill)
+        .filter_map(|(&ii, _)| Some((ii, ir.inst(ii)?.op.dst()?)))
+        .collect();
+    for (n_ii, nv) in null_outs {
+        if value_has_surviving_use(
+            ir,
+            nv,
+            deleted_blocks,
+            &del_edge_set,
+            &exit_test_blocks,
+            del_map,
+        ) {
+            del_map.remove(&n_ii);
+        }
+    }
+
+    // 5. E7: check every surviving use of `ctx.cont_val` (and its cast + loop-carried phi aliases
+    //    computed via greatest fixpoint so multi-phi loop cycles are handled cleanly).
+    let cont_seeds = BTreeSet::from([ctx.cont_val]);
+    let cont_aliases = compute_value_aliases(ir, &cont_seeds, deleted_blocks, &del_edge_set);
+
+    let matched_calls: BTreeSet<InstId> = matched_points.iter().map(|p| p.call_inst).collect();
+    let intercepted_m = runtime.intercepted();
+    let probe_m = runtime.probe_coroutine_suspended();
+
+    for (i, inst) in ir.insts.iter().enumerate() {
+        let iid = InstId(u32::try_from(i).unwrap_or(u32::MAX));
+        if deleted_blocks.contains(&inst.block) || del_map.contains_key(&iid) {
+            continue;
+        }
+        let uses_cont = ir.uses_of(inst).any(|u| cont_aliases.contains(&u));
+        if !uses_cont {
+            continue;
+        }
+        match inst.op {
+            Op::CheckCast { .. } => {}
+            Op::Phi { dst, args } => {
+                // If `dst` is itself a `cont_alias` (every surviving incoming operand is a
+                // `cont_alias`, e.g. loop-carried `this` / `$continuation`), that phi is just
+                // carrying the continuation around a loop and is allowed!
+                if cont_aliases.contains(&dst) {
+                    continue;
+                }
+                if let Some(blk) = ir.block(inst.block) {
+                    let ops = ir.operands_of(args);
+                    let live_cont = blk.preds.iter().zip(ops).any(|(p, &v)| {
+                        !deleted_blocks.contains(&p.block)
+                            && !del_edge_set.contains(&(p.block, edge_key(p.edge)))
+                            && cont_aliases.contains(&v)
+                    });
+                    if live_cont {
+                        return Err(KotlinRefusal::new(
+                            "coroutine: continuation escapes via phi",
+                        ));
+                    }
+                }
+            }
+            Op::InstanceGet { obj, field, .. }
+                if ctx.is_lambda
+                    && cont_aliases.contains(&obj)
+                    && program.symbols().field(field).class == ctx.cont_ty =>
+            {
+                // Lambda capture or parameter field read on `this` — allowed!
+            }
+            Op::Invoke {
+                target: InvokeTarget::Method(callee),
+                args,
+                ..
+            } => {
+                let ops = ir.operands_of(args);
+                // Allowed uses of `K`:
+                // (a) receiver of `Continuation.getContext()` (`coroutineContext`)
+                let is_ctx_get = runtime.is_continuation_context_getter(callee)
+                    && ops.len() == 1
+                    && ops.first().is_some_and(|u| cont_aliases.contains(u));
+                // (b) continuation argument of a matched suspend call `X_j` (or `$default` stub)
+                let cont_pos = suspend_call_cont_arg_pos(program, cx.kotlin(), callee, ops);
+                let is_cont_of_matched = (matched_calls.contains(&iid)
+                    || check_suspend_callee_e6(cx, callee).is_ok())
+                    && cont_pos.is_some_and(|pos| {
+                        ops.get(pos).is_some_and(|u| cont_aliases.contains(u))
+                            && ops
+                                .iter()
+                                .enumerate()
+                                .all(|(idx, u)| idx == pos || !cont_aliases.contains(u))
+                    });
+                // (c) argument of `intercepted(K)` or `probeCoroutineSuspended(K)` (`suspendCoroutine`)
+                let is_sc_helper = (Some(callee) == intercepted_m || Some(callee) == probe_m)
+                    && ops.len() == 1
+                    && ops.first().is_some_and(|u| cont_aliases.contains(u));
+                if !(is_ctx_get || is_cont_of_matched || is_sc_helper) {
+                    return Err(KotlinRefusal::new("coroutine: continuation escapes"));
+                }
+            }
+            _ => {
+                return Err(KotlinRefusal::new("coroutine: continuation escapes"));
+            }
+        }
+    }
+    // Check surviving terminators don't return/throw/branch on `cont_val`.
+    for (bi, blk) in ir.blocks.iter().enumerate() {
+        let b = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+        if deleted_blocks.contains(&b) {
+            continue;
+        }
+        if blk
+            .term
+            .uses()
+            .into_iter()
+            .flatten()
+            .any(|u| cont_aliases.contains(&u))
+        {
+            return Err(KotlinRefusal::new(
+                "coroutine: continuation escapes in terminator",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns true if `val` is used by any instruction or terminator in a surviving block outside
+/// `del_map` (and outside deleted exit-test terminators / dead phi edges).
+fn value_has_surviving_use(
+    ir: &MethodIr,
+    val: ValueId,
+    deleted_blocks: &BTreeSet<BlockId>,
+    deleted_edges: &BTreeSet<(BlockId, (u8, i64))>,
+    exit_test_blocks: &BTreeSet<BlockId>,
+    del_map: &BTreeMap<InstId, DeletedRole>,
+) -> bool {
+    if !charge_work(ir_pass_cost(ir)) {
+        // Exhausted: the inversion is refused with `budget`; answer conservatively.
+        return true;
+    }
+    for (bi, blk) in ir.blocks.iter().enumerate() {
+        let b = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+        if deleted_blocks.contains(&b) {
+            continue;
+        }
+        for &ii in &blk.insts {
+            if del_map.contains_key(&ii) {
+                continue;
+            }
+            let Some(inst) = ir.inst(ii) else { continue };
+            if let Op::Phi { args, .. } = inst.op {
+                let ops = ir.operands_of(args);
+                for (p, &v) in blk.preds.iter().zip(ops) {
+                    if !deleted_blocks.contains(&p.block)
+                        && !deleted_edges.contains(&(p.block, edge_key(p.edge)))
+                        && v == val
+                    {
+                        return true;
+                    }
+                }
+            } else if ir.uses_of(inst).any(|u| u == val) {
+                return true;
+            }
+        }
+        if !exit_test_blocks.contains(&b) && blk.term.uses().into_iter().flatten().any(|u| u == val)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Tail-call suspend function inversion
+// ---------------------------------------------------------------------------
+
+fn invert_tail_call(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+) -> Result<Option<(MethodIr, Inversion)>, KotlinRefusal> {
+    let program = cx.program();
+    let runtime = cx.kotlin().runtime();
+    let Some(&completion_val) = ir.params.last() else {
+        return Ok(None);
+    };
+
+    // Find any `If (r == S) return S/r` exit checks on suspend calls taking `completion_val`.
+    let mut deleted_edges: Vec<(BlockId, EdgeKind)> = Vec::new();
+    let mut term_overrides: BTreeMap<BlockId, Terminator> = BTreeMap::new();
+    let mut exit_test_blocks: BTreeSet<BlockId> = BTreeSet::new();
+    let mut matched_calls: BTreeSet<InstId> = BTreeSet::new();
+
+    for (bi, blk) in ir.blocks.iter().enumerate() {
+        let b = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+        let Terminator::If {
+            cond: cond @ (Cond::Eq | Cond::Ne),
+            lhs,
+            rhs: Some(rhs),
+            then_,
+            else_,
+        } = blk.term
+        else {
+            continue;
+        };
+        let lhs_s = is_sentinel_val(ir, lhs, program, runtime);
+        let rhs_s = is_sentinel_val(ir, rhs, program, runtime);
+        if !(lhs_s ^ rhs_s) {
+            continue;
+        }
+        let (r_val, s_val) = if rhs_s { (lhs, rhs) } else { (rhs, lhs) };
+        let (eq_t, eq_edge, ne_t) = if cond == Cond::Eq {
+            (then_, EdgeKind::IfTrue, else_)
+        } else {
+            (else_, EdgeKind::IfFalse, then_)
+        };
+        if is_probe_branch(ir, eq_t, ne_t, completion_val, runtime) {
+            continue;
+        }
+        if !is_sentinel_exit_branch(ir, eq_t, r_val, s_val, program, runtime) {
+            // Not a tail-call exit check (e.g. user code or `suspendCoroutineUninterceptedOrReturn`).
+            return Ok(None);
+        }
+        let Ok((call_ii, _)) = verify_suspension_producer(ir, cx, r_val, completion_val) else {
+            return Ok(None);
+        };
+        deleted_edges.push((b, eq_edge));
+        term_overrides.insert(b, Terminator::Goto(ne_t));
+        exit_test_blocks.insert(b);
+        matched_calls.insert(call_ii);
+    }
+
+    if deleted_edges.is_empty() {
+        // Pure tail-call (`return g(completion)`) or suspend function without points: no IR edits.
+        return Ok(None);
+    }
+
+    // Verify `completion_val` only flows to matched suspend calls or `getContext()`.
+    for (i, inst) in ir.insts.iter().enumerate() {
+        let iid = InstId(u32::try_from(i).unwrap_or(u32::MAX));
+        if !ir
+            .uses_of(inst)
+            .any(|u| unwrap_cast(ir, u) == completion_val)
+        {
+            continue;
+        }
+        match inst.op {
+            Op::CheckCast { .. } => {}
+            Op::Invoke {
+                target: InvokeTarget::Method(callee),
+                args,
+                ..
+            } => {
+                let ops = ir.operands_of(args);
+                let is_ctx = runtime.is_continuation_context_getter(callee) && ops.len() == 1;
+                let is_last_suspend = (matched_calls.contains(&iid)
+                    || check_suspend_callee_e6(cx, callee).is_ok())
+                    && ops
+                        .last()
+                        .is_some_and(|&u| unwrap_cast(ir, u) == completion_val);
+                if !(is_ctx || is_last_suspend) {
+                    return Ok(None);
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    deleted_edges.sort_by_key(|(b, _)| *b);
+    deleted_edges.dedup();
+    let deleted_blocks = compute_unreachable_without(ir, ir.entry, &deleted_edges)?;
+    let del_edge_set: BTreeSet<(BlockId, (u8, i64))> = deleted_edges
+        .iter()
+        .map(|&(b, e)| (b, edge_key(e)))
+        .collect();
+
+    let mut del_map: BTreeMap<InstId, DeletedRole> = BTreeMap::new();
+    for (i, inst) in ir.insts.iter().enumerate() {
+        let iid = InstId(u32::try_from(i).unwrap_or(u32::MAX));
+        if deleted_blocks.contains(&inst.block) {
+            continue;
+        }
+        if is_sentinel_op(&inst.op, cx.program(), runtime) && inst.op.dst().is_none() {
+            del_map.insert(iid, DeletedRole::Sentinel);
+            continue;
+        }
+        if is_sentinel_op(&inst.op, cx.program(), runtime) {
+            if let Some(dst) = inst.op.dst() {
+                if !value_has_surviving_use(
+                    ir,
+                    dst,
+                    &deleted_blocks,
+                    &del_edge_set,
+                    &exit_test_blocks,
+                    &del_map,
+                ) {
+                    del_map.insert(iid, DeletedRole::Sentinel);
+                }
+            }
+        }
+    }
+
+    let (new_ir, remap) = build_inverted_ir(
+        ir,
+        cx.program(),
+        ir.entry,
+        &BTreeSet::new(),
+        &deleted_blocks,
+        &del_map,
+        &term_overrides,
+        &BTreeMap::new(),
+    )?;
+
+    let inversion = Inversion {
+        deleted_edges,
+        deleted_blocks: deleted_blocks.into_iter().collect(),
+        deleted_insts: del_map.into_iter().collect(),
+        remap,
+    };
+    Ok(Some((new_ir, inversion)))
+}
+
+// ---------------------------------------------------------------------------
+// Dense IR reconstruction with `IrBuilder::finish_with_remap`
+// ---------------------------------------------------------------------------
+
+/// A new edge `(new_pred, new_succ, edge discriminant)` of the inverted IR.
+type EdgeKey = (BlockId, BlockId, (u8, i64));
+
+#[allow(clippy::too_many_arguments)]
+fn build_inverted_ir(
+    ir: &MethodIr,
+    program: &Program<'_>,
+    kir_entry: BlockId,
+    skipped_prologue_blocks: &BTreeSet<BlockId>,
+    deleted_blocks: &BTreeSet<BlockId>,
+    del_map: &BTreeMap<InstId, DeletedRole>,
+    term_overrides: &BTreeMap<BlockId, Terminator>,
+    value_subst: &BTreeMap<ValueId, ValueId>,
+) -> Result<(MethodIr, dexrs_ir::Remap), KotlinRefusal> {
+    let subst_val = |v: ValueId| -> ValueId { value_subst.get(&v).copied().unwrap_or(v) };
+
+    // 1. Determine blocks reachable in `kir_of` starting from `kir_entry` using `term_overrides`.
+    let mut kir_reachable: BTreeSet<BlockId> = BTreeSet::new();
+    let mut queue: VecDeque<BlockId> = VecDeque::new();
+    queue.push_back(kir_entry);
+    let mut steps = 0usize;
+    while let Some(b) = queue.pop_front() {
+        steps += 1;
+        if steps > MAX_CFG_STEPS {
+            return Err(KotlinRefusal::new("budget"));
+        }
+        if skipped_prologue_blocks.contains(&b)
+            || deleted_blocks.contains(&b)
+            || !kir_reachable.insert(b)
+        {
+            continue;
+        }
+        let Some(blk) = ir.block(b) else { continue };
+        let term = term_overrides.get(&b).copied().unwrap_or(blk.term);
+        match term {
+            Terminator::Goto(t) => queue.push_back(t),
+            Terminator::If { then_, else_, .. } => {
+                queue.push_back(then_);
+                queue.push_back(else_);
+            }
+            Terminator::Switch { table, default, .. } => {
+                if let Some(sw) = ir.switch_table(table) {
+                    for c in &sw.cases {
+                        queue.push_back(c.target);
+                    }
+                }
+                queue.push_back(default);
+            }
+            Terminator::Return(_) | Terminator::Throw(_) | Terminator::Unreachable => {}
+        }
+        for c in &blk.catches {
+            if !deleted_blocks.contains(&c.handler) && !skipped_prologue_blocks.contains(&c.handler)
+            {
+                queue.push_back(c.handler);
+            }
+        }
+    }
+
+    if kir_reachable.is_empty() {
+        return Err(KotlinRefusal::new("coroutine: empty inverted CFG"));
+    }
+
+    // Check if any block in `kir_reachable` jumps back to `kir_entry` (so we need an empty
+    // synthetic fallthrough entry block to satisfy IR Invariant 4: entry has 0 predecessors).
+    let entry_has_preds = kir_reachable.iter().any(|&b| {
+        let Some(blk) = ir.block(b) else { return false };
+        let term = term_overrides.get(&b).copied().unwrap_or(blk.term);
+        let term_hits = match term {
+            Terminator::Goto(t) => t == kir_entry,
+            Terminator::If { then_, else_, .. } => then_ == kir_entry || else_ == kir_entry,
+            Terminator::Switch { table, default, .. } => {
+                default == kir_entry
+                    || ir
+                        .switch_table(table)
+                        .is_some_and(|sw| sw.cases.iter().any(|c| c.target == kir_entry))
+            }
+            Terminator::Return(_) | Terminator::Throw(_) | Terminator::Unreachable => false,
+        };
+        term_hits || blk.catches.iter().any(|c| c.handler == kir_entry)
+    });
+
+    // Check if any `Const` defined in `skipped_prologue_blocks` is used in `kir_reachable`!
+    // If so, we hoist it into `kir_entry` (keeping its exact `ValueId` and `InstId`!).
+    let mut hoisted_prologue_consts: BTreeSet<InstId> = BTreeSet::new();
+    if !skipped_prologue_blocks.is_empty() {
+        let mut used_in_kir: BTreeSet<ValueId> = BTreeSet::new();
+        for &b in &kir_reachable {
+            let Some(blk) = ir.block(b) else { continue };
+            for &ii in &blk.insts {
+                if del_map.contains_key(&ii) {
+                    continue;
+                }
+                let Some(inst) = ir.inst(ii) else { continue };
+                if let Op::Phi { args, .. } = inst.op {
+                    for (p, &v) in blk.preds.iter().zip(ir.operands_of(args)) {
+                        if kir_reachable.contains(&p.block) {
+                            used_in_kir.insert(subst_val(v));
+                        }
+                    }
+                } else {
+                    for u in ir.uses_of(inst) {
+                        used_in_kir.insert(subst_val(u));
+                    }
+                }
+            }
+            let term = term_overrides.get(&b).copied().unwrap_or(blk.term);
+            for u in term.uses().into_iter().flatten() {
+                used_in_kir.insert(subst_val(u));
+            }
+        }
+        for &pb in skipped_prologue_blocks {
+            if let Some(blk) = ir.block(pb) {
+                for &ii in &blk.insts {
+                    if let Some(inst) = ir.inst(ii) {
+                        if let Op::Const { dst, .. } = inst.op {
+                            if used_in_kir.contains(&dst) {
+                                hoisted_prologue_consts.insert(ii);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pre-compute surviving incoming catch types per handler block so we give each surviving
+    // handler's `Op::Exception` the exact `TypeHint` `verify_with` requires.
+    let mut handler_catches: BTreeMap<BlockId, BTreeSet<Option<TypeId>>> = BTreeMap::new();
+    for &b in &kir_reachable {
+        let Some(blk) = ir.block(b) else { continue };
+        for c in &blk.catches {
+            if kir_reachable.contains(&c.handler) {
+                handler_catches.entry(c.handler).or_default().insert(c.ty);
+            }
+        }
+    }
+    let throwable_ty = program.throwable_type();
+    let mut exc_value_hint_override: BTreeMap<ValueId, TypeHint> = BTreeMap::new();
+    for (&h, types) in &handler_catches {
+        if let Some(blk) = ir.block(h) {
+            for &ii in &blk.insts {
+                if let Some(inst) = ir.inst(ii) {
+                    if let Op::Exception { dst } = inst.op {
+                        let hint = if types.len() == 1 {
+                            match types.iter().next().copied().flatten() {
+                                Some(t) => TypeHint::Exact(t),
+                                None => TypeHint::Exact(throwable_ty),
+                            }
+                        } else {
+                            TypeHint::Ref
+                        };
+                        exc_value_hint_override.insert(dst, hint);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Initialize `IrBuilder` and copy auxiliary tables (`texts`, `externs`, `extern_fields`,
+    //    `array_data`).
+    let mut builder = IrBuilder::new(ir.method, ir.meta.clone());
+    builder.reserve(
+        kir_reachable.len() + usize::from(entry_has_preds),
+        ir.insts.len(),
+        ir.values.len(),
+    );
+    for t in &ir.texts {
+        builder.add_text(t.clone());
+    }
+    for e in &ir.externs {
+        builder.add_extern(e.clone());
+    }
+    for ef in &ir.extern_fields {
+        builder.add_extern_field(ef.clone());
+    }
+    for ad in &ir.array_data {
+        builder.add_array_data(ad.clone());
+    }
+
+    // Create blocks: `entry` first!
+    let mut old_to_new: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+    let kir_entry_start = ir
+        .block(kir_entry)
+        .map_or(dexrs_model::CodeUnit(0), |b| b.start);
+    let synthetic_entry = if entry_has_preds {
+        Some(builder.new_block(kir_entry_start))
+    } else {
+        None
+    };
+    let new_kir_entry = builder.new_block(kir_entry_start);
+    old_to_new.insert(kir_entry, new_kir_entry);
+    for &b in &kir_reachable {
+        if b == kir_entry {
+            continue;
+        }
+        let start = ir
+            .block(b)
+            .map_or(dexrs_model::CodeUnit(0), |blk| blk.start);
+        old_to_new.insert(b, builder.new_block(start));
+    }
+    let dummy_block = synthetic_entry.unwrap_or(new_kir_entry);
+
+    // 3. Allocate all `ir.values.len()` values in exact index order so builder `ValueId`s match
+    //    `ir_of` `ValueId`s 1-to-1!
+    let mut old_to_bval: Vec<ValueId> = Vec::with_capacity(ir.values.len());
+    for (i, v) in ir.values.iter().enumerate() {
+        let old_v = ValueId(u32::try_from(i).unwrap_or(u32::MAX));
+        let hint = exc_value_hint_override
+            .get(&old_v)
+            .copied()
+            .unwrap_or(v.hint);
+        let bv = if matches!(v.def, dexrs_ir::Def::Param(_)) {
+            builder.new_param(hint)
+        } else {
+            builder.new_value(hint)
+        };
+        old_to_bval.push(bv);
+    }
+    let map_v = |old_v: ValueId| -> ValueId {
+        let sv = subst_val(old_v);
+        old_to_bval.get(sv.index()).copied().unwrap_or(sv)
+    };
+    let raw_v =
+        |old_v: ValueId| -> ValueId { old_to_bval.get(old_v.index()).copied().unwrap_or(old_v) };
+
+    // 4. Push all `ir.insts.len()` instructions in exact `0..ir.insts.len()` order so builder
+    //    `InstId`s match `ir_of` `InstId`s 1-to-1 (making `finish_with_remap`'s `Remap` index
+    //    directly by `ir_of`'s `InstId` and `ValueId`!).
+    let mut surviving_phis: Vec<(InstId, InstId, BlockId, BlockId)> = Vec::new();
+    for (i, inst) in ir.insts.iter().enumerate() {
+        let old_ii = InstId(u32::try_from(i).unwrap_or(u32::MAX));
+        let hoisted_const = hoisted_prologue_consts.contains(&old_ii);
+        let alive = hoisted_const
+            || (kir_reachable.contains(&inst.block) && !del_map.contains_key(&old_ii));
+
+        if !alive {
+            // Push a dummy removed instruction so `InstId` numbering stays 1:1 with `ir_of`,
+            // defining `dst` (if any) with a removed instruction so `finish_with_remap` maps
+            // `old_v -> None` and `old_ii -> None`.
+            let placeholder = if let Some(dst) = inst.op.dst() {
+                Op::Const {
+                    dst: raw_v(dst),
+                    value: ConstValue::I32(0),
+                }
+            } else {
+                Op::MonitorEnter {
+                    obj: raw_v(ir.params.first().copied().unwrap_or(ValueId(0))),
+                }
+            };
+            let bii = builder.push_inst(dummy_block, placeholder, kir_entry_start);
+            builder.remove_inst(bii);
+            continue;
+        }
+
+        let target_block = if hoisted_const {
+            new_kir_entry
+        } else {
+            old_to_new.get(&inst.block).copied().unwrap_or(dummy_block)
+        };
+        let at = if hoisted_const {
+            kir_entry_start
+        } else {
+            inst.at
+        };
+
+        if let Op::Phi { dst, .. } = inst.op {
+            let bii = builder.push_inst(
+                target_block,
+                Op::Phi {
+                    dst: raw_v(dst),
+                    args: Operands::EMPTY,
+                },
+                at,
+            );
+            surviving_phis.push((old_ii, bii, inst.block, target_block));
+            continue;
+        }
+
+        let op = remap_op(ir, &mut builder, inst.op, &map_v, &raw_v);
+        builder.push_inst(target_block, op, at);
+    }
+
+    // 5. Emit terminators and catches for all surviving blocks, tracking `(new_pred, new_edge) ->
+    //    (old_pred, old_edge)` for exact phi-arg alignment!
+    let mut edge_origin: BTreeMap<EdgeKey, (BlockId, EdgeKind)> = BTreeMap::new();
+    if let Some(syn) = synthetic_entry {
+        builder.set_term(syn, Terminator::Goto(new_kir_entry), None);
+    }
+    // An edge of a kept block leads to a kept block, or into the skipped prologue (whose
+    // code the kir entry starts); an edge into a deleted block is refused, never redirected.
+    let map_target = |t: BlockId| -> Result<BlockId, KotlinRefusal> {
+        if let Some(&nt) = old_to_new.get(&t) {
+            Ok(nt)
+        } else if skipped_prologue_blocks.contains(&t) {
+            Ok(new_kir_entry)
+        } else {
+            Err(KotlinRefusal::new("coroutine: edge into deleted block"))
+        }
+    };
+    for &old_b in &kir_reachable {
+        let Some(&new_b) = old_to_new.get(&old_b) else {
+            continue;
+        };
+        let Some(blk) = ir.block(old_b) else { continue };
+        let orig_term = blk.term;
+        let term = term_overrides.get(&old_b).copied().unwrap_or(orig_term);
+        let new_term = match term {
+            Terminator::Goto(t) => {
+                let nt = map_target(t)?;
+                // Record what original edge in `old_b` led to `t`.
+                let orig_edge = blk
+                    .succs
+                    .iter()
+                    .find(|s| s.block == t && !s.edge.is_catch())
+                    .map_or(EdgeKind::Jump, |s| s.edge);
+                let new_edge = if blk.term_at.is_some() {
+                    EdgeKind::Jump
+                } else {
+                    EdgeKind::Fallthrough
+                };
+                edge_origin.insert((new_b, nt, edge_key(new_edge)), (old_b, orig_edge));
+                Terminator::Goto(nt)
+            }
+            Terminator::If {
+                cond,
+                lhs,
+                rhs,
+                then_,
+                else_,
+            } => {
+                let nt = map_target(then_)?;
+                let ne = map_target(else_)?;
+                edge_origin.insert(
+                    (new_b, nt, edge_key(EdgeKind::IfTrue)),
+                    (old_b, EdgeKind::IfTrue),
+                );
+                edge_origin.insert(
+                    (new_b, ne, edge_key(EdgeKind::IfFalse)),
+                    (old_b, EdgeKind::IfFalse),
+                );
+                Terminator::If {
+                    cond,
+                    lhs: map_v(lhs),
+                    rhs: rhs.map(map_v),
+                    then_: nt,
+                    else_: ne,
+                }
+            }
+            Terminator::Switch {
+                key,
+                table,
+                default,
+            } => {
+                let nd = map_target(default)?;
+                edge_origin.insert(
+                    (new_b, nd, edge_key(EdgeKind::SwitchDefault)),
+                    (old_b, EdgeKind::SwitchDefault),
+                );
+                let new_cases: Vec<SwitchCase> = ir
+                    .switch_table(table)
+                    .map(|sw| {
+                        sw.cases
+                            .iter()
+                            .filter_map(|c| {
+                                let nt = old_to_new.get(&c.target).copied()?;
+                                edge_origin.insert(
+                                    (new_b, nt, edge_key(EdgeKind::Switch(c.key))),
+                                    (old_b, EdgeKind::Switch(c.key)),
+                                );
+                                Some(SwitchCase {
+                                    key: c.key,
+                                    target: nt,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let new_table = builder.add_switch_table(SwitchTable { cases: new_cases });
+                Terminator::Switch {
+                    key: map_v(key),
+                    table: new_table,
+                    default: nd,
+                }
+            }
+            Terminator::Return(v) => Terminator::Return(v.map(map_v)),
+            Terminator::Throw(v) => Terminator::Throw(map_v(v)),
+            Terminator::Unreachable => Terminator::Unreachable,
+        };
+        builder.set_term(new_b, new_term, blk.term_at);
+
+        for Catch { ty, handler } in &blk.catches {
+            if let Some(&nh) = old_to_new.get(handler) {
+                builder.add_catch(new_b, *ty, nh);
+                edge_origin.insert(
+                    (new_b, nh, edge_key(EdgeKind::Catch(*ty))),
+                    (old_b, EdgeKind::Catch(*ty)),
+                );
+            }
+        }
+    }
+
+    // 6. Populate phi arguments in `builder.preds(new_b)` order!
+    let mut live_phis: Vec<(InstId, ValueId)> = Vec::new();
+    for &(old_ii, bii, old_b, new_b) in &surviving_phis {
+        let Some(old_blk) = ir.block(old_b) else {
+            continue;
+        };
+        let Some(old_inst) = ir.inst(old_ii) else {
+            continue;
+        };
+        let Op::Phi { dst, args } = old_inst.op else {
+            continue;
+        };
+        let old_ops = ir.operands_of(args);
+        let new_preds = builder.preds(new_b).to_vec();
+        let mut new_args = Vec::with_capacity(new_preds.len());
+        for pred in &new_preds {
+            let (orig_pred_b, orig_edge) = edge_origin
+                .get(&(pred.block, new_b, edge_key(pred.edge)))
+                .copied()
+                .ok_or_else(|| KotlinRefusal::new("coroutine: phi predecessor mismatch"))?;
+            let val = old_blk
+                .preds
+                .iter()
+                .zip(old_ops)
+                .find(|(p, _)| p.block == orig_pred_b && p.edge == orig_edge)
+                .map(|(_, &v)| map_v(v))
+                .ok_or_else(|| KotlinRefusal::new("coroutine: phi operand missing"))?;
+            new_args.push(val);
+        }
+        builder.set_phi_args(bii, &new_args);
+        live_phis.push((bii, raw_v(dst)));
+    }
+
+    // 7. Collapse trivial phis (fixpoint) — e.g. every `L_j` join phi whose resume edge was cut!
+    loop {
+        if !charge_work((live_phis.len() as u64).saturating_add(1)) {
+            return Err(KotlinRefusal::new("budget"));
+        }
+        let mut collapsed = false;
+        live_phis.retain(|&(bii, dst)| {
+            let Some(args) = builder.phi_args(bii).map(<[ValueId]>::to_vec) else {
+                return false;
+            };
+            let mut unique: Option<ValueId> = None;
+            for v in args {
+                let r = builder.resolve(v);
+                if r == dst {
+                    continue;
+                }
+                match unique {
+                    None => unique = Some(r),
+                    Some(prev) if prev == r => {}
+                    Some(_) => return true,
+                }
+            }
+            if let Some(rep) = unique {
+                builder.replace_phi(bii, rep);
+                collapsed = true;
+                false
+            } else {
+                true
+            }
+        });
+        if !collapsed {
+            break;
+        }
+    }
+
+    // 8. Copy local bindings (finish_with_remap drops removed values and follows phi forwards).
+    //    A binding of `this` to a local in another register than `this`'s own (d8's copy of
+    //    `p0` that a resumed state reloads into a register later reused, debug name `this`)
+    //    names a dead copy once the state switch is gone; keeping it would bind the receiver
+    //    to the register's later variable (`val squares = this as ReceiveChannel`).
+    let is_instance = program
+        .method_def(ir.method)
+        .and_then(|(c, i)| c.methods.get(i))
+        .is_some_and(|md| !md.access.is_static());
+    let this_val = ir.params.first().copied().filter(|_| is_instance);
+    let this_reg = ir.meta.registers.checked_sub(ir.meta.ins);
+    for b in &ir.local_bindings {
+        let copy_of_this = this_val
+            .is_some_and(|t| builder.resolve(map_v(b.value)) == builder.resolve(map_v(t)))
+            && ir
+                .local(b.local)
+                .zip(this_reg)
+                .is_some_and(|(lr, reg)| lr.reg != reg);
+        if copy_of_this {
+            continue;
+        }
+        builder.bind_local(b.local, map_v(b.value), b.at);
+    }
+    builder.set_locals_ended(ir.locals_ended);
+
+    builder
+        .finish_with_remap()
+        .map_err(|_| KotlinRefusal::new("coroutine: IR rebuild failed"))
+}
+
+fn remap_op(
+    ir: &MethodIr,
+    builder: &mut IrBuilder,
+    op: Op,
+    map_v: &dyn Fn(ValueId) -> ValueId,
+    raw_v: &dyn Fn(ValueId) -> ValueId,
+) -> Op {
+    match op {
+        Op::Const { dst, value } => Op::Const {
+            dst: raw_v(dst),
+            value,
+        },
+        Op::Phi { dst, .. } => Op::Phi {
+            dst: raw_v(dst),
+            args: Operands::EMPTY,
+        },
+        Op::Exception { dst } => Op::Exception { dst: raw_v(dst) },
+        Op::Unary { dst, op, src } => Op::Unary {
+            dst: raw_v(dst),
+            op,
+            src: map_v(src),
+        },
+        Op::Binary {
+            dst,
+            op,
+            kind,
+            lhs,
+            rhs,
+        } => Op::Binary {
+            dst: raw_v(dst),
+            op,
+            kind,
+            lhs: map_v(lhs),
+            rhs: map_v(rhs),
+        },
+        Op::Compare { dst, op, lhs, rhs } => Op::Compare {
+            dst: raw_v(dst),
+            op,
+            lhs: map_v(lhs),
+            rhs: map_v(rhs),
+        },
+        Op::InstanceOf { dst, obj, ty } => Op::InstanceOf {
+            dst: raw_v(dst),
+            obj: map_v(obj),
+            ty,
+        },
+        Op::CheckCast { dst, obj, ty } => Op::CheckCast {
+            dst: raw_v(dst),
+            obj: map_v(obj),
+            ty,
+        },
+        Op::ArrayLength { dst, array } => Op::ArrayLength {
+            dst: raw_v(dst),
+            array: map_v(array),
+        },
+        Op::NewInstance { dst, ty } => Op::NewInstance {
+            dst: raw_v(dst),
+            ty,
+        },
+        Op::NewArray { dst, ty, len } => Op::NewArray {
+            dst: raw_v(dst),
+            ty,
+            len: map_v(len),
+        },
+        Op::FilledNewArray { dst, ty, elems } => {
+            let mapped: Vec<ValueId> = ir.operands_of(elems).iter().map(|&v| map_v(v)).collect();
+            let new_elems = builder.operands(&mapped);
+            Op::FilledNewArray {
+                dst: dst.map(raw_v),
+                ty,
+                elems: new_elems,
+            }
+        }
+        Op::FillArrayData { array, data } => Op::FillArrayData {
+            array: map_v(array),
+            data,
+        },
+        Op::ArrayGet {
+            dst,
+            kind,
+            array,
+            index,
+        } => Op::ArrayGet {
+            dst: raw_v(dst),
+            kind,
+            array: map_v(array),
+            index: map_v(index),
+        },
+        Op::ArrayPut {
+            kind,
+            array,
+            index,
+            value,
+        } => Op::ArrayPut {
+            kind,
+            array: map_v(array),
+            index: map_v(index),
+            value: map_v(value),
+        },
+        Op::InstanceGet {
+            dst,
+            kind,
+            obj,
+            field,
+        } => Op::InstanceGet {
+            dst: raw_v(dst),
+            kind,
+            obj: map_v(obj),
+            field,
+        },
+        Op::InstancePut {
+            kind,
+            obj,
+            field,
+            value,
+        } => Op::InstancePut {
+            kind,
+            obj: map_v(obj),
+            field,
+            value: map_v(value),
+        },
+        Op::StaticGet { dst, kind, field } => Op::StaticGet {
+            dst: raw_v(dst),
+            kind,
+            field,
+        },
+        Op::StaticPut { kind, field, value } => Op::StaticPut {
+            kind,
+            field,
+            value: map_v(value),
+        },
+        Op::Invoke {
+            dst,
+            kind,
+            target,
+            args,
+        } => {
+            let mapped: Vec<ValueId> = ir.operands_of(args).iter().map(|&v| map_v(v)).collect();
+            let new_args = builder.operands(&mapped);
+            Op::Invoke {
+                dst: dst.map(raw_v),
+                kind,
+                target,
+                args: new_args,
+            }
+        }
+        Op::MonitorEnter { obj } => Op::MonitorEnter { obj: map_v(obj) },
+        Op::MonitorExit { obj } => Op::MonitorExit { obj: map_v(obj) },
+    }
+}

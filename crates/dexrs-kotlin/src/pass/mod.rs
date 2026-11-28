@@ -18,19 +18,6 @@ use dexrs_ast::UnitAst;
 use dexrs_idioms::{IdiomTarget, Pass, UnitFacts};
 use dexrs_ir::Fuel;
 
-/// Declares a section's rows as [`NoOpRow`]s and its `ROWS` list, in table order:
-/// `place scope IDENT "name";` per row, `place` being `late` or `early`.
-macro_rules! no_op_rows {
-    ($section:literal: $($place:ident $scope:ident $id:ident $name:literal;)*) => {
-        $(static $id: $crate::pass::NoOpRow = $crate::pass::NoOpRow::new($name);)*
-        /// This section's rows, in the order of its table.
-        pub(crate) static ROWS: &[$crate::pass::KotlinRow] = &[
-            $($crate::pass::KotlinRow::$place(&$id, $crate::pass::RowScope::$scope, $section),)*
-        ];
-    };
-}
-pub(crate) use no_op_rows;
-
 pub(crate) mod compose;
 pub(crate) mod data;
 pub(crate) mod defaults;

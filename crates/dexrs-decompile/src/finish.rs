@@ -308,9 +308,11 @@ pub(crate) fn run(
         };
         let mut failures: Vec<Failure> = Vec::new();
         let incremental = !budget_drop
-            && base
-                .as_ref()
-                .is_some_and(|b| rebuildable(states, b, &dropped, &missing_call, &sets));
+            && base.as_ref().is_some_and(|b| {
+                rebuildable(states, b, &dropped, &missing_call, &sets)
+                    && !(cx.target == IdiomTarget::Kotlin
+                        && drops_read_synthetic_static(cx.program, b, &dropped))
+            });
         let (mut ast, report) = if let (true, Some(b)) = (incremental, base.as_mut()) {
             rounds.incremental = rounds.incremental.saturating_add(1);
             let start = Instant::now();
@@ -584,6 +586,27 @@ fn idiom_budget(cx: &Cx<'_, '_>, ast: &UnitAst, pass_count: usize) -> u64 {
 /// move into helpers). Left to the incremental rebuild it would drop on to the listing tier
 /// whenever no class pass had happened to change another initialiser of its class. A stub
 /// (tier 3 or 4) needs no class pass and is rebuilt alone as before.
+/// Whether a method in `dropped` reads a static synthetic field the last whole run printed
+/// (Kotlin's `$$delegatedProperties`): a class-level row hides such a field (and its
+/// `<clinit>` store) once no printed code reads it, which only a whole round can see, so a
+/// Kotlin unit is rebuilt as a whole then (`docs/KOTLIN.md` §4.12 cleanup).
+fn drops_read_synthetic_static(
+    program: &dexrs_model::Program<'_>,
+    base: &Base,
+    dropped: &BTreeSet<MethodId>,
+) -> bool {
+    base.ast.classes.iter().any(|c| {
+        c.fields().any(|f| {
+            f.hidden.is_none()
+                && f.access.is_static()
+                && f.access.is_synthetic()
+                && program
+                    .field_reads(f.id)
+                    .any(|s| dropped.contains(&s.method))
+        })
+    })
+}
+
 fn rebuildable(
     states: &[MethodState],
     base: &Base,
@@ -2409,9 +2432,12 @@ fn check_member(
                 let scope = Scope::for_method(facts, ast, c, m).with_index(index);
                 let mut fuel = Fuel::new(cx.opts.budgets.check);
                 if let Err(e) = check_kotlin_with_fuel(&m.body, &scope, &mut fuel) {
+                    // A row that refused after its plan check held: the bytecode tier
+                    // (`docs/KOTLIN.md` §6.2).
+                    let to_bytecode = e.kind == dexrs_kotlin::KotlinTypeErrorKind::PlanMismatch;
                     out.push(Failure {
                         detail: Some(e.to_string()),
-                        ..Failure::new(m.id, e.fallback_reason(), false)
+                        ..Failure::new(m.id, e.fallback_reason(), to_bytecode)
                     });
                     return;
                 }

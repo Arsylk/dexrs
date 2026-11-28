@@ -41,7 +41,9 @@ pub use index::{ClassMeta, MemberDecl, MemberDeclKind, MetadataIndex};
 pub use judge::{JudgedCensus, JudgedCounts, count_concat, judge_unit};
 pub use languages::{CandidateCounts, KotlinPlanned, KotlinUnits, UnitLanguage, languages};
 pub use library::{LibraryDecl, LibraryMetadata, MAX_CLASS_FILE};
-pub use runtime::{ResolvedBy, RoleMember, RoleReport, RoleResolution, RuntimeMap, RuntimeRole};
+pub use runtime::{
+    KotlinxCancellable, ResolvedBy, RoleMember, RoleReport, RoleResolution, RuntimeMap, RuntimeRole,
+};
 
 /// `lift_other` (`UnitFacts::lift_other`'s type, `docs/DEOBF.md` §1.3): `ir_of(m)` of any
 /// program method, `None` for a method without code or one that cannot be lifted.

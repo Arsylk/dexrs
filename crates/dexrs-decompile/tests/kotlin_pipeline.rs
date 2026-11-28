@@ -283,6 +283,284 @@ mod tests {
         );
     }
 
+    /// K4-7 / K4-8 fixture target on real `--kotlin-lib` exports with the final unit
+    /// languages: the census rewrites at least 90% of the state machines
+    /// (`machine.continuation` + `machine.suspend_lambda`) of each of `coroutines`,
+    /// `coroutines.r8`, `coroutinesx` and `coroutinesx.r8`, and of all four together, with no
+    /// machine excluded as a legitimate refusal; every unit is Kotlin (both builder rows apply,
+    /// so no D3 refusal sends a facade to Java), and no printed `.kt` file names the raw
+    /// machinery (`invokeSuspend`, the sentinel getter, `ContinuationImpl`, `SuspendLambda`).
+    /// Exports `dex` with `--target kotlin` and the `--kotlin-lib` class path of `set`; the
+    /// Kotlin report and every `.kt` file's text by relative path.
+    fn export_kotlin(
+        dex: &Path,
+        set: &str,
+        scratch: &dexrs_testkit::ScratchDir,
+    ) -> (dexrs_decompile::KotlinReport, BTreeMap<PathBuf, String>) {
+        let libs = dexrs_testkit::kotlin_fixture_classpath(set).unwrap_or_default();
+        assert!(!libs.is_empty(), "{set}: no --kotlin-lib class path");
+        let artifact = common::open(dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let opts = DecompileOptions {
+            target: OutputTarget::Kotlin,
+            kotlin_libraries: libs,
+            verify: Some(VerifyMode::Report),
+            threads: 3,
+            ..DecompileOptions::default()
+        };
+        let plan = dexrs_decompile::plan(&program, &opts, &Hooks::none());
+        let name = dex.file_name().unwrap().to_string_lossy().into_owned();
+        let dir = scratch.join(&name);
+        let report = dexrs_decompile::export(&program, &plan, &dir, &opts, &Hooks::none());
+        assert!(report.errors.is_empty(), "{name}: {:?}", report.errors);
+        let kr = report.kotlin.expect("kotlin report");
+        let kt = tree(&dir)
+            .into_iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e == "kt"))
+            .map(|(p, b)| (p, String::from_utf8_lossy(&b).into_owned()))
+            .collect();
+        (kr, kt)
+    }
+
+    /// K4-8 builder rows on kotlinc output (`tests/data/k4_builders/Builders2.kt`, review
+    /// fixup r2): a `suspendCancellableCoroutine` body with a try/catch (d8 restarts the
+    /// continuation's debug alias in the catch block) folds; an anonymous object inside the
+    /// builder lambda of an extension function prints its own parameter as itself and a
+    /// capture of the receiver as `this@name`; every plan-accepted site folds.
+    #[test]
+    fn k4_builder_rows_fold_kotlinc_cases() {
+        let scratch = dexrs_testkit::ScratchDir::new("dexrs-k4-builders");
+        let dex =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/k4_builders/builders.dex");
+        let (kr, kt) = export_kotlin(&dex, "coroutinesx", &scratch);
+        let text: String = kt.values().cloned().collect();
+        let mut problems = Vec::new();
+        if kr.java_units != 0 {
+            problems.push(format!("Java units: {:?}", kr.fallbacks));
+        }
+        let folds = kr
+            .passes
+            .get("suspendCancellableCoroutine")
+            .map_or(0, |l| l.rewrites);
+        if folds != 3 {
+            problems.push(format!(
+                "suspendCancellableCoroutine rewrites {folds} (expected 3)"
+            ));
+        }
+        for (reason, _) in &kr.fallbacks {
+            if reason.contains("plan mismatch") {
+                problems.push(format!("fallback {reason}"));
+            }
+        }
+        for line in text.lines() {
+            let code = line.split("/*").next().unwrap_or("");
+            for raw in [
+                "CancellableContinuationImpl",
+                "probeCoroutineSuspended",
+                "getCOROUTINE_SUSPENDED",
+                "intercepted(",
+                "getResult()",
+                "`this`",
+            ] {
+                if code.contains(raw) {
+                    problems.push(format!("raw {raw}: {}", line.trim()));
+                }
+            }
+        }
+        for want in [
+            "suspend fun trycc(): Int",
+            "cont.cancel(e)",
+            "suspend fun Int.extCc(tag: Int): Int",
+            "(tag + this@extCc)",
+            "suspend fun Service.await2(x: Int): Int",
+            "`constructor-impl`(value)",
+        ] {
+            if !text.contains(want) {
+                problems.push(format!("missing {want:?}"));
+            }
+        }
+        assert!(problems.is_empty(), "\n  {}\n{text}", problems.join("\n  "));
+    }
+
+    /// Legalising the members of anonymous classes printed in place (K4 repair) must not
+    /// bring back the d8 facade's `$$delegatedProperties` (of the local delegated property
+    /// `observedLocal`) or print a file-level `init` block. The array's readers (the local
+    /// delegate's accessors) drop to the listing tier; the round after that drop must be a
+    /// whole one so the delegated-property cleanup sees the array unread and hides it with
+    /// its `<clinit>` store (`finish::drops_read_synthetic_static`).
+    #[test]
+    fn kotlin_delegation_facade_keeps_delegated_properties_hidden() {
+        let scratch = dexrs_testkit::ScratchDir::new("dexrs-k4-delegation");
+        let name = "kotlin-delegation.dex";
+        let dex = dexrs_testkit::fixtures_dir().join(name);
+        let (_, kt) = export_kotlin(&dex, "delegation", &scratch);
+        assert!(!kt.is_empty(), "{name}: no .kt output");
+        for (path, text) in &kt {
+            for (i, line) in text.lines().enumerate() {
+                let code = line.split("/*").next().unwrap_or("");
+                assert!(
+                    !code.contains("$$delegatedProperties") && !code.starts_with("init {"),
+                    "{name}: {}:{}: {line}",
+                    path.display(),
+                    i + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn k4_fixture_census_rewrites_at_least_90_percent_of_machines() {
+        let framework = common::embedded();
+        let scratch = dexrs_testkit::ScratchDir::new("dexrs-k4-fixture-rate");
+        let (mut all_cand, mut all_rew) = (0u64, 0u64);
+        let mut problems = Vec::new();
+        for (set, suffix, machines) in [
+            ("coroutines", "", 17u64),
+            ("coroutines", ".r8", 17),
+            ("coroutinesx", "", 28),
+            ("coroutinesx", ".r8", 28),
+        ] {
+            let name = format!("kotlin-{set}{suffix}.dex");
+            let libs = dexrs_testkit::kotlin_fixture_classpath(set).unwrap_or_default();
+            assert!(!libs.is_empty(), "{name}: no --kotlin-lib class path");
+            let artifact = common::open(&dexrs_testkit::fixtures_dir().join(&name));
+            let entries = common::entries(&artifact);
+            let program = common::program(&entries, Some(framework));
+            let opts = DecompileOptions {
+                target: OutputTarget::Kotlin,
+                kotlin_libraries: libs,
+                verify: Some(VerifyMode::Report),
+                threads: 3,
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(&program, &opts, &Hooks::none());
+            let dir = scratch.join(&name);
+            let report = dexrs_decompile::export(&program, &plan, &dir, &opts, &Hooks::none());
+            assert!(report.errors.is_empty(), "{name}: {:?}", report.errors);
+            let kr = report.kotlin.as_ref().expect("kotlin report");
+            let row = |c: &str| {
+                kr.census
+                    .iter()
+                    .find(|(k, _)| *k == c)
+                    .map(|(_, r)| (r.candidate, r.rewritten))
+                    .unwrap_or_default()
+            };
+            let (cc, rc) = row("machine.continuation");
+            let (cl, rl) = row("machine.suspend_lambda");
+            let (cand, rew) = (cc + cl, rc + rl);
+            println!(
+                "{name:28} machines={cand} rewritten={rew} kotlin_units={} java_units={}",
+                kr.kotlin_units, kr.java_units
+            );
+            if cand != machines {
+                problems.push(format!(
+                    "{name}: {cand} machine candidates, expected {machines}"
+                ));
+            }
+            if kr.java_units != 0 {
+                problems.push(format!(
+                    "{name}: {} Java units ({:?})",
+                    kr.java_units, kr.fallbacks
+                ));
+            }
+            if rew * 10 < cand * 9 {
+                problems.push(format!("{name}: rewritten {rew}/{cand} < 90%"));
+            }
+            for (path, bytes) in tree(&dir) {
+                if path.extension().is_none_or(|e| e != "kt") {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                for (i, line) in text.lines().enumerate() {
+                    // A tier-3 listing comment quotes the original IR; only code counts.
+                    let code = line.split("/*").next().unwrap_or("");
+                    for raw in [
+                        "invokeSuspend",
+                        "getCOROUTINE_SUSPENDED",
+                        "ContinuationImpl",
+                        "SuspendLambda",
+                        "probeCoroutineSuspended",
+                        "getResult()",
+                        "initCancellability",
+                    ] {
+                        if code.contains(raw) {
+                            problems.push(format!(
+                                "{name}: D3: {}:{} names {raw}",
+                                path.display(),
+                                i + 1
+                            ));
+                        }
+                    }
+                }
+            }
+            // Each builder row is logged under its own name, once per folded site
+            // (`intrinsic` and `suspendCoroutine` in coroutines, `Service.await` in coroutinesx).
+            let rewrites = |p: &str| kr.passes.get(p).map_or(0, |l| l.rewrites);
+            let want: [(&str, u64); 3] = if set == "coroutines" {
+                [
+                    ("suspendCoroutineUninterceptedOrReturn", 1),
+                    ("suspendCoroutine", 1),
+                    ("suspendCancellableCoroutine", 0),
+                ]
+            } else {
+                [
+                    ("suspendCoroutineUninterceptedOrReturn", 0),
+                    ("suspendCoroutine", 0),
+                    ("suspendCancellableCoroutine", 1),
+                ]
+            };
+            for (pass, n) in want {
+                if rewrites(pass) != n {
+                    problems.push(format!(
+                        "{name}: pass {pass} rewrites {} (expected {n})",
+                        rewrites(pass)
+                    ));
+                }
+            }
+            // A plan-accepted builder site always folds (no plan mismatch left).
+            for (reason, _) in &kr.fallbacks {
+                if reason.contains("plan mismatch") {
+                    problems.push(format!("{name}: fallback {reason}"));
+                }
+            }
+            for (pass, l) in &kr.passes {
+                for reason in l.refusals.keys() {
+                    if reason.contains("plan mismatch") {
+                        problems.push(format!("{name}: {pass}: {reason}"));
+                    }
+                }
+            }
+            // `Service.await`'s callback resumes with its `Int` parameter, never with the
+            // callback object (an in-place member's local sharing the extension receiver's id).
+            if set == "coroutinesx" {
+                let kt: String = tree(&dir)
+                    .into_iter()
+                    .filter(|(p, _)| p.extension().is_some_and(|e| e == "kt"))
+                    .map(|(_, b)| String::from_utf8_lossy(&b).into_owned())
+                    .collect();
+                if !kt.contains("resumeWith(Result.`constructor-impl`(value))")
+                    || kt.contains("`constructor-impl`(this)")
+                {
+                    problems.push(format!(
+                        "{name}: await's callback does not resume with value"
+                    ));
+                }
+            }
+            all_cand += cand;
+            all_rew += rew;
+        }
+        println!("overall machines={all_cand} rewritten={all_rew}");
+        if all_rew * 10 < all_cand * 9 {
+            problems.push(format!("overall: rewritten {all_rew}/{all_cand} < 90%"));
+        }
+        assert!(
+            problems.is_empty(),
+            "K4 fixture rate:\n  {}",
+            problems.join("\n  ")
+        );
+    }
+
     #[test]
     fn pass_targets_filters_plugin_passes_by_unit_language() {
         static JAVA_TOPS: Mutex<BTreeSet<ClassId>> = Mutex::new(BTreeSet::new());

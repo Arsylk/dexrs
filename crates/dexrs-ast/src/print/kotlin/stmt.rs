@@ -114,6 +114,16 @@ impl<'a> Printer<'a> {
     /// Prints statements; when `drop_trailing_switch_break` is set, a trailing
     /// `Stmt::Break(None)` is omitted (Kotlin's `when` does not fall through).
     fn kt_stmts_inner(&mut self, stmts: &'a [Stmt], drop_trailing_switch_break: bool) {
+        // Like the Java printer (`print::flow`), nothing after a statement that cannot
+        // complete normally is printed: it cannot run, and kotlinc still checks definite
+        // assignment in it (`variable 'x' must be initialized` on a read of a local only
+        // assigned on the paths that reach it). The labeled-blocks tidy pass leaves such
+        // statements when it copies a continuation before a `break` that follows a jump.
+        let reach = stmts
+            .iter()
+            .position(|s| kt_cannot_complete(s, 0))
+            .map_or(stmts.len(), |i| i + 1);
+        let stmts = stmts.get(..reach).unwrap_or(stmts);
         let end = if drop_trailing_switch_break {
             match stmts.last() {
                 Some(Stmt::Break(None)) => stmts.len().saturating_sub(1),
@@ -1425,6 +1435,33 @@ fn switch_needs_do_wrap(cases: &[Case], label: Option<LabelId>) -> bool {
         }
     }
     false
+}
+
+/// Whether `s` certainly cannot complete normally, by rules kotlinc's control-flow graph
+/// agrees with: a jump, an `if` whose two arms cannot, a block that cannot, and a `try`
+/// whose `finally` cannot or whose body and every `catch` cannot. Loops, `switch`,
+/// labeled statements and constant conditions are never claimed (Kotlin and JLS §14.22
+/// differ on constant expressions), so a statement after one of them is always printed.
+fn kt_cannot_complete(s: &Stmt, depth: usize) -> bool {
+    if depth > crate::MAX_DEPTH {
+        return false;
+    }
+    let list = |l: &[Stmt]| l.iter().any(|s| kt_cannot_complete(s, depth + 1));
+    match s {
+        Stmt::Return(_) | Stmt::Throw(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
+        Stmt::If { then, else_, .. } => !else_.is_empty() && list(then) && list(else_),
+        Stmt::Nested(body) => list(body),
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally,
+        } => {
+            finally.as_deref().is_some_and(list)
+                || (resources.is_empty() && list(body) && catches.iter().all(|c| list(&c.body)))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a switch case's body can fall through to the next case.

@@ -96,6 +96,10 @@ pub enum KotlinTypeErrorKind {
     NoKotlinForm(&'static str),
     /// The work budget ran out before the check finished; the fallback reason is `budget`.
     Budget,
+    /// An AST row refused after its plan check held: the method's log holds
+    /// `kotlin: plan mismatch: ..` (`docs/KOTLIN.md` §6.2). The method prints at the bytecode
+    /// tier; the fallback reason is `kotlin: plan mismatch`.
+    PlanMismatch,
 }
 
 impl fmt::Display for KotlinTypeErrorKind {
@@ -116,6 +120,7 @@ impl fmt::Display for KotlinTypeErrorKind {
             Self::ConditionalAssignment => f.write_str("assignment used as a value"),
             Self::NoKotlinForm(r) => f.write_str(r),
             Self::Budget => f.write_str("the typing budget ran out"),
+            Self::PlanMismatch => f.write_str("an AST row refused after its plan check held"),
         }
     }
 }
@@ -154,6 +159,7 @@ impl KotlinTypeError {
             KotlinTypeErrorKind::PlatformNeedsType => "kotlin: platform value needs a type",
             KotlinTypeErrorKind::ConditionalAssignment => "kotlin: conditional assignment",
             KotlinTypeErrorKind::NoKotlinForm(r) => r,
+            KotlinTypeErrorKind::PlanMismatch => "kotlin: plan mismatch",
             _ => "types",
         }
     }
@@ -197,10 +203,39 @@ pub fn check_kotlin_with_fuel(
     scope: &Scope<'_>,
     fuel: &mut Fuel,
 ) -> Result<(), KotlinTypeError> {
+    if logs_plan_mismatch(scope) {
+        return Err(KotlinTypeError {
+            kind: KotlinTypeErrorKind::PlanMismatch,
+            stmt: 0,
+            prov: None,
+            expected: None,
+            found: None,
+        });
+    }
     let scope = scope.with_locals(&body.locals);
     let cx = typing::Cx::new(&scope, &body.locals, &body.stmts, fuel.remaining());
     let r = checker::check_body(&cx, &body.stmts);
     cx.settle(r, fuel)
+}
+
+/// Whether the scope's method logs a `kotlin: plan mismatch: ..` refusal: an AST row
+/// (a coroutine row, a Compose row) that refused after its plan check held
+/// (`docs/KOTLIN.md` §6.2). Such a method prints at the bytecode tier, never in the form the
+/// row left it in (a suspend function in its JVM form, a builder's inlined library body).
+fn logs_plan_mismatch(scope: &Scope<'_>) -> bool {
+    let Some(m) = scope.method() else {
+        return false;
+    };
+    let ma = match (scope.index(), scope.unit()) {
+        (Some(index), _) => index.method(m).map(|(_, ma)| ma),
+        (None, Some(unit)) => unit.method(m).map(|(_, ma)| ma),
+        (None, None) => None,
+    };
+    ma.is_some_and(|ma| {
+        ma.kotlin_log.iter().any(|(_, l)| {
+            matches!(l, dexrs_ast::KLog::Refused(r) if r.starts_with("kotlin: plan mismatch:"))
+        })
+    })
 }
 
 /// Checks an expression outside a body (a property or field initialiser, an enum entry's

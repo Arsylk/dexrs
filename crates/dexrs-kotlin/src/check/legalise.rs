@@ -68,7 +68,13 @@ impl Pass for KotlinLegalise {
 }
 
 fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
-    if class.hidden.is_some() || fuel.remaining() == 0 {
+    // An anonymous class printed at its creation site (`object : T { .. }`) is hidden from
+    // the class list but its members print, so they are legalised like any other class's.
+    let printed_in_place = class
+        .hidden
+        .as_ref()
+        .is_some_and(|h| h.why == dexrs_ast::HideKind::Anonymous);
+    if (class.hidden.is_some() && !printed_in_place) || fuel.remaining() == 0 {
         return false;
     }
     let class_ty = class.ty;
@@ -858,6 +864,11 @@ fn is_library_subtype(cx: &Cx<'_, '_>, src: dexrs_model::TypeId, dst: dexrs_mode
     };
     let s = cx.program().symbols();
     let dst_desc = s.type_desc(dst);
+    // Class-file facts first: the jars' superclasses and superinterfaces, transitively, also
+    // through library classes the program never names.
+    if planned.program.library().class_file_subtype(src, dst_desc) {
+        return true;
+    }
     let mut visited = BTreeSet::from([src]);
     let mut stack = vec![src];
     let mut steps = 0usize;

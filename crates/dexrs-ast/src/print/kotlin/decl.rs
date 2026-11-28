@@ -1289,7 +1289,15 @@ impl<'a> Printer<'a> {
             self.kt_ktype(&k.ret);
         }
         self.kt_ktype_where(&k.type_params);
-        let ret_local = k.receiver_local;
+        let depth = self.frames.len();
+        let label = super::names::is_kotlin_identifier(&k.name).then(|| k.name.clone());
+        // A member without a receiver of its own (one printed in place inside an extension
+        // function) keeps the enclosing receiver: its depth stops the member's own locals
+        // printing as `this`, and a capture of it prints as `this@label`.
+        let ret_local = match k.receiver_local {
+            Some(l) => Some((l, depth, label)),
+            None => self.ktp.this_local.clone(),
+        };
         let saved = std::mem::replace(&mut self.ktp.this_local, ret_local);
         if !m.has_no_body() {
             self.out.w(" ");

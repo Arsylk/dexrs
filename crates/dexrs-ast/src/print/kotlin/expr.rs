@@ -17,7 +17,7 @@ use crate::kotlin::{
 };
 use crate::literal::Literal;
 use crate::nav::{NavKind, NavTarget};
-use crate::print::Printer;
+use crate::print::{Frame, Printer};
 use crate::source_map::SpanId;
 use crate::ty::{JType, JTypeArg};
 
@@ -239,12 +239,51 @@ impl<'a> Printer<'a> {
         self.leave();
     }
 
+    /// Whether local `id` prints as `this`: the extension receiver's parameter, read in the
+    /// frame of the extension function's own body (not in a member printed in place there,
+    /// whose locals are another method's).
+    fn kt_is_this_local(&self, id: LocalId) -> bool {
+        self.ktp
+            .this_local
+            .as_ref()
+            .is_some_and(|(l, depth, _)| *l == id && *depth == self.frames.len())
+    }
+
+    /// The label of the extension function whose receiver local `id` captures, through
+    /// one or more members printed in place (an anonymous object's) inside its body: there
+    /// plain `this` is the object, so the receiver prints as `this@label`.
+    fn kt_captured_receiver_label(&self, id: LocalId) -> Option<&str> {
+        let (recv, depth, label) = self.ktp.this_local.as_ref()?;
+        let label = label.as_deref()?;
+        let mut idx = self.frames.len().checked_sub(1)?;
+        let mut cur = id;
+        // Each in-place member sits as `[.., Code(enclosing), Class(object), Code(member)]`.
+        while idx + 1 > *depth {
+            let Some(Frame::Code(c)) = self.frames.get(idx) else {
+                return None;
+            };
+            let crate::stmt::LocalRole::Captured(outer) = c.locals.get(cur.index())?.role else {
+                return None;
+            };
+            if idx < 2 || !matches!(self.frames.get(idx - 1), Some(Frame::Class(_))) {
+                return None;
+            }
+            idx -= 2;
+            cur = outer;
+        }
+        (idx + 1 == *depth && cur == *recv).then_some(label)
+    }
+
     fn kt_expr_inner(&mut self, e: &'a Expr, hex: bool) {
         match &e.kind {
             ExprKind::Lit(l) => self.kt_literal_in(l, hex),
             ExprKind::Local(id) => {
-                if self.ktp.this_local == Some(*id) {
+                if self.kt_is_this_local(*id) {
                     self.out.w("this");
+                } else if let Some(label) = self.kt_captured_receiver_label(*id) {
+                    let label = label.to_owned();
+                    self.out.w("this@");
+                    self.out.w(&label);
                 } else {
                     self.kt_local_name(*id);
                 }
@@ -302,6 +341,16 @@ impl<'a> Printer<'a> {
             }
             ExprKind::Field { obj, field } => {
                 self.kt_field_access(obj.as_deref(), *field, false, NavKind::FieldRead);
+            }
+            ExprKind::ExternField { class, name, .. } if self.env.is_kotlin_facade(*class) => {
+                // A property of a Kotlin file facade is a top-level property (facades have no
+                // Kotlin name): `COROUTINE_SUSPENDED`, imported.
+                let pkg = self
+                    .aliases
+                    .class_name(self.symbols, *class)
+                    .package
+                    .into_owned();
+                self.kt_top_level(&pkg, name);
             }
             ExprKind::ExternField { class, name, .. } => {
                 self.kt_class_ref(*class);
@@ -379,6 +428,20 @@ impl<'a> Printer<'a> {
                     self.out.w(".");
                 }
                 self.kt_ident(name);
+                self.kt_jtype_arg_list(type_args);
+                self.kt_args(args);
+            }
+            ExprKind::SynthCall {
+                recv: None,
+                name,
+                type_args,
+                args,
+                ..
+            } if name.contains('.') => {
+                // A qualified top-level function (`kotlinx.coroutines.suspendCancellableCoroutine`,
+                // which the program does not reference): imported, printed by its simple name.
+                let (pkg, simple) = name.rsplit_once('.').unwrap_or(("", name));
+                self.kt_top_level(pkg, simple);
                 self.kt_jtype_arg_list(type_args);
                 self.kt_args(args);
             }
@@ -2031,7 +2094,10 @@ impl<'a> Printer<'a> {
                 }
                 TemplatePart::Expr(e) => {
                     let simple_var = match &e.kind {
-                        ExprKind::Local(id) if self.ktp.this_local != Some(*id) => {
+                        ExprKind::Local(id)
+                            if !self.kt_is_this_local(*id)
+                                && self.kt_captured_receiver_label(*id).is_none() =>
+                        {
                             let name = self
                                 .code()
                                 .map(|c| c.names.name(*id).to_owned())

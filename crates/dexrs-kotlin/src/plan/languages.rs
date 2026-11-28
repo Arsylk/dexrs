@@ -382,6 +382,7 @@ pub fn languages(
     // 4. Round 0: run all §6.2 checks on every candidate unit in UnitId order.
     let unit_of = |c: ClassId| class_to_unit.get(&c).copied();
     let mut remaining = *fuel;
+    let queried: std::sync::Mutex<Vec<UnitId>> = std::sync::Mutex::new(Vec::new());
 
     for (i, u) in units.iter().enumerate() {
         if !is_candidate.get(i).copied().unwrap_or(false) {
@@ -391,7 +392,15 @@ pub fn languages(
         let unit_mod = modules
             .get(i)
             .map_or(crate::DEFAULT_MODULE_NAME, Box::as_ref);
-        let lang_fn = |other: UnitId| is_kotlin.get(other.index()).copied().unwrap_or(false);
+        // Every unit whose language a coroutine check reads is recorded: the check's answer
+        // is a function of those answers alone (`docs/KOTLIN.md` §6.2), so a unit it read as
+        // Kotlin turning Java later changes the answer, and is a `suspend_deps` edge.
+        let lang_fn = |other: UnitId| {
+            if let Ok(mut q) = queried.lock() {
+                q.push(other);
+            }
+            is_kotlin.get(other.index()).copied().unwrap_or(false)
+        };
         let cx = PlanCx::new(
             program, kp, &lang_fn, &unit_of, added_refs, lift_other, remaining,
         );
@@ -405,12 +414,31 @@ pub fn languages(
             }
         }
 
-        // (2) Coroutines: state-machine classes + initial non-suspend / missing-library E6 refusals.
+        // (2) Coroutines: state-machine classes, suspend functions without a machine (tail-call
+        // and no-point rows) + initial non-suspend / missing-library E6 refusals.
+        if let Ok(mut q) = queried.lock() {
+            q.clear();
+        }
         for &cid in u.classes() {
             if kp.facts().machine(cid).is_some() {
                 if let Some(r) = crate::coroutines::plan_check(&cx, cid) {
                     push_reason(&mut unit_reasons, r);
                 }
+            }
+            if let Some(r) = crate::coroutines::suspend_fns_plan_check(&cx, cid) {
+                push_reason(&mut unit_reasons, r);
+            }
+        }
+        let mut read_units = queried
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        read_units.retain(|&o| o != uid);
+        if !read_units.is_empty() {
+            if let Some(slot) = suspend_deps.get_mut(i) {
+                slot.extend(read_units);
+                slot.sort_unstable();
+                slot.dedup();
             }
         }
         if let Some(prev) = reasons.get_mut(i) {

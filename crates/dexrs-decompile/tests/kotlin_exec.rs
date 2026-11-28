@@ -277,6 +277,8 @@ mod tests {
         methods: Vec<JsonValue>,
         expected_missing: BTreeSet<(String, String, String)>,
         compiled_units: usize,
+        /// Recompiled units that printed as Kotlin.
+        compiled_kotlin_units: usize,
     }
 
     fn prepare_set(
@@ -517,6 +519,7 @@ mod tests {
 
         let mut removed_units = Vec::new();
         let mut compiled_units = 0usize;
+        let mut compiled_kotlin_units = 0usize;
         for u in &report.units {
             if removed.contains_key(&u.unit) || u.path.is_empty() {
                 if let Some(def) = program.get_class_by_id(u.top) {
@@ -524,6 +527,9 @@ mod tests {
                 }
             } else {
                 compiled_units += 1;
+                if u.kotlin_unit.as_ref().is_some_and(|k| k.is_kotlin) {
+                    compiled_kotlin_units += 1;
+                }
             }
         }
         removed_units.sort();
@@ -538,6 +544,7 @@ mod tests {
             methods,
             expected_missing,
             compiled_units,
+            compiled_kotlin_units,
         }
     }
 
@@ -693,6 +700,464 @@ mod tests {
             differences.is_empty(),
             "Kotlin execution-equivalence differences found:\n  {}",
             differences.join("\n  ")
+        );
+    }
+
+    /// Drives a Kotlin suspend-function harness compiled with `ktcheck` serve mode against both
+    /// `orig_dir` and `recomp_dirs`, comparing every non-fallback suspend function outcome side by
+    /// side (`docs/KOTLIN.md` §10.3).
+    #[allow(clippy::too_many_arguments)]
+    fn run_suspend_driver(
+        kt: &Ktcheck,
+        label: &str,
+        driver_src: &str,
+        driver_main_class: &str,
+        orig_dir: &Path,
+        recomp_dirs: &[PathBuf],
+        base_cp: &[PathBuf],
+        work: &Path,
+    ) -> (usize, usize, Vec<String>) {
+        let driver_kt = work.join("K4SuspendDriver.kt");
+        std::fs::write(&driver_kt, driver_src).expect("write suspend driver");
+
+        let compile_and_run = |tag: &str, target_dirs: &[PathBuf]| -> BTreeMap<String, String> {
+            let out_dir = work.join(format!("driver_{tag}"));
+            let _ = std::fs::remove_dir_all(&out_dir);
+            std::fs::create_dir_all(&out_dir).expect("mkdir driver out");
+            let mut cp: Vec<PathBuf> = target_dirs.to_vec();
+            cp.extend(base_cp.iter().cloned());
+            let req = JsonValue::object([
+                ("sources", path_array(std::slice::from_ref(&driver_kt))),
+                ("classpath", path_array(&cp)),
+                ("output", JsonValue::str(&out_dir.display().to_string())),
+                ("jvm_target", JsonValue::str("17")),
+                ("flags", JsonValue::strs(["-nowarn"])),
+            ]);
+            let resp = kt
+                .run_with_timeout("compile", &req, KT_TIMEOUT)
+                .unwrap_or_else(|e| panic!("ktcheck driver {label} ({tag}): {e}"));
+            assert_eq!(
+                resp.get("success").and_then(JsonValue::as_bool),
+                Some(true),
+                "ktcheck driver {label} ({tag}) failed: {}",
+                resp.to_json()
+            );
+
+            let mut run_cp = vec![out_dir];
+            run_cp.extend(target_dirs.iter().cloned());
+            for jar in base_cp {
+                // Exclude android.jar stubs from runtime classpath so real JDK classes load.
+                if jar.file_name().and_then(|n| n.to_str()) != Some("android.jar") {
+                    run_cp.push(jar.clone());
+                }
+            }
+            let cp_str = std::env::join_paths(&run_cp).expect("join classpath");
+            let output = std::process::Command::new("java")
+                .arg("-XX:-ShowCodeDetailsInExceptionMessages")
+                .arg("-cp")
+                .arg(&cp_str)
+                .arg(driver_main_class)
+                .output()
+                .unwrap_or_else(|e| panic!("java driver {label} ({tag}): {e}"));
+            assert!(
+                output.status.success(),
+                "java driver {label} ({tag}) exited {:?}:\nstdout:\n{}\nstderr:\n{}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let mut results = BTreeMap::new();
+            for line in stdout.lines() {
+                if let Some((k, v)) = line.split_once(" => ") {
+                    results.insert(k.to_owned(), v.to_owned());
+                }
+            }
+            results
+        };
+
+        let orig_buf = orig_dir.to_path_buf();
+        let orig_res = compile_and_run("orig", std::slice::from_ref(&orig_buf));
+        let mut recomp_cp = recomp_dirs.to_vec();
+        recomp_cp.push(orig_dir.to_path_buf());
+        let recomp_res = compile_and_run("recomp", &recomp_cp);
+
+        let mut executed = 0usize;
+        let mut fallback_reached = 0usize;
+        let mut diffs = Vec::new();
+        for (case, orig_val) in &orig_res {
+            let Some(recomp_val) = recomp_res.get(case) else {
+                diffs.push(format!("{label} {case}: missing in recompiled output"));
+                continue;
+            };
+            // The driver prints `simpleName + ":" + message`; a fallback body throws
+            // `UnsupportedOperationException("dex-rs: <reason>")`.
+            if recomp_val.contains("UnsupportedOperationException:dex-rs:")
+                || recomp_val.contains("UnsupportedOperationException: dex-rs:")
+            {
+                fallback_reached += 1;
+                continue;
+            }
+            executed += 1;
+            if orig_val != recomp_val {
+                diffs.push(format!(
+                    "{label} {case}: orig={orig_val:?} != recomp={recomp_val:?}"
+                ));
+            }
+        }
+        (executed, fallback_reached, diffs)
+    }
+
+    /// The Kotlin harness that drives the `coroutines` suspend functions.
+    const CORO_DRIVER: &str = r#"
+import fx.kotlin.coroutines.*
+import kotlin.coroutines.*
+
+private fun <T> runSuspend(block: suspend () -> T): String {
+    return try {
+        var outcome: Result<T>? = null
+        block.startCoroutine(object : Continuation<T> {
+            override val context: CoroutineContext = EmptyCoroutineContext
+            override fun resumeWith(result: Result<T>) { outcome = result }
+        })
+        var fuel = 100
+        while (outcome == null && fuel-- > 0) {
+            val p = parked ?: break
+            parked = null
+            p.resume(fuel)
+        }
+        "OK:" + outcome!!.getOrThrow().toString()
+    } catch (t: Throwable) {
+        "ERR:" + t::class.java.simpleName + ":" + (t.message ?: "")
+    }
+}
+
+private fun runPlain(block: () -> Any?): String {
+    return try {
+        "OK:" + block().toString()
+    } catch (t: Throwable) {
+        "ERR:" + t::class.java.simpleName + ":" + (t.message ?: "")
+    }
+}
+
+fun main() {
+    println("immediate(0) => " + runSuspend { immediate(0) })
+    println("immediate(41) => " + runSuspend { immediate(41) })
+    println("immediate(-7) => " + runSuspend { immediate(-7) })
+    println("applySuspend_mul => " + runSuspend { applySuspend(3) { it * 10 } })
+    println("applySuspend_nested => " + runSuspend { applySuspend(5) { it + immediate(it) } })
+    println("twoSteps(1) => " + runSuspend { twoSteps(1) })
+    println("loop(3) => " + runSuspend { loop(3) })
+    println("guarded(false) => " + runSuspend { guarded(false) })
+    println("guarded(true) => " + runSuspend { guarded(true) })
+    println("viaLambda() => " + runSuspend { viaLambda() })
+    println("Fetcher(5).fetch() => " + runSuspend { Fetcher(5).fetch() })
+    println("Fetcher(5).both() => " + runSuspend { Fetcher(5).both() })
+    println("fibonacci(8) => " + runPlain { fibonacci().take(8).toList() })
+    println("evensThenOdds(6) => " + runPlain { evensThenOdds(6).toList() })
+    println("evensThenOdds(10) => " + runPlain { evensThenOdds(10).toList() })
+    println("countdown(5) => " + runPlain { buildList { val it = countdown(5); while (it.hasNext()) add(it.next()) } })
+}
+"#;
+
+    /// The Kotlin harness that drives the `coroutinesx` suspend functions.
+    const COROX_DRIVER: &str = r#"
+import fx.kotlin.coroutinesx.*
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+
+private fun runCase(block: suspend () -> Any?): String {
+    return try {
+        "OK:" + runBlocking { block() }.toString()
+    } catch (t: Throwable) {
+        "ERR:" + t::class.java.simpleName + ":" + (t.message ?: "")
+    }
+}
+
+fun main() {
+    println("countDown(4) => " + runCase { countDown(4) })
+    println("countDown(0) => " + runCase { countDown(0) })
+    println("launches => " + runCase { val log = mutableListOf<String>(); val n = launches(log); "$n:${log.sorted()}" })
+    println("asyncs => " + runCase { asyncs() })
+    println("switched(21) => " + runCase { switched(21) })
+    println("numbers(6) => " + runCase { numbers(6).toList() })
+    println("flows => " + runCase { flows() })
+    println("stateFlows => " + runCase { stateFlows() })
+    println("channels => " + runCase { channels() })
+    println("timeouts => " + runCase { timeouts() })
+    println("spawn => " + runCase { coroutineScope { val log = mutableListOf<String>(); spawn(log, "s").join(); log } })
+    println("Model.awaitAtLeast => " + runCase { val m = Model(); m.increment(); m.increment(); m.awaitAtLeast(2) })
+}
+"#;
+
+    /// The minimum recompiled units and recompiled Kotlin units of a coroutine set and variant
+    /// (measured, repair-K4). Since K4-8 both facades print as Kotlin with every machine
+    /// inverted, but neither recompiles yet, for printing gaps outside the coroutine rows:
+    /// `CoroutinesKt.drive`'s anonymous `Continuation` object capturing a `var`
+    /// (`Ref$ObjectRef`, a private local class, an uninitialised `context` property,
+    /// `Result.box-impl`), and in `CoroutinesXKt` the inlined `Flow` operator classes (private
+    /// local classes with `abstract override` members), `launch$default` and `useAll`'s tier-3
+    /// `runBlocking { .. } as String?`. The final round removes them and, on `d8`, also `Model`
+    /// and `Fetcher`; on `.r8` `Fetcher` (`coroutines`) and `Callback` and `Service`
+    /// (`coroutinesx`) recompile as Kotlin.
+    fn coro_exec_floor(set: &str, variant: &str) -> (usize, usize) {
+        match (set, variant) {
+            ("coroutinesx", "r8") => (2, 2),
+            ("coroutines", "r8") => (1, 1),
+            _ => (0, 0),
+        }
+    }
+
+    /// The text of a printed Kotlin unit names a state machine's runtime (`docs/KOTLIN.md`
+    /// D3, §4.2): the raw `SuspendLambda` / `ContinuationImpl` classes (and their restricted
+    /// and kotlinx forms), `invokeSuspend`, the sentinel, or a function taking the
+    /// completion as a parameter (a `suspend fun` printed without `suspend`).
+    ///
+    /// K4-8: a `suspendCoroutineUninterceptedOrReturn` body may name the sentinel as the
+    /// imported top-level `kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED` (never through
+    /// its getter or a facade class).
+    fn raw_machine_lines(text: &str) -> Vec<String> {
+        const NAMES: &[&str] = &[
+            "SuspendLambda",
+            "ContinuationImpl",
+            "invokeSuspend",
+            "getCOROUTINE_SUSPENDED",
+            "COROUTINE_SUSPENDED",
+        ];
+        const SENTINEL_IMPORT: &str = "import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED";
+        let imports_sentinel = text.lines().any(|l| l.trim() == SENTINEL_IMPORT)
+            && text.contains("suspendCoroutineUninterceptedOrReturn");
+        let mut out = Vec::new();
+        for (i, line) in text.lines().enumerate() {
+            if imports_sentinel && line.trim() == SENTINEL_IMPORT {
+                continue;
+            }
+            let code = line.split("/*").next().unwrap_or("");
+            let named = NAMES.iter().any(|n| {
+                if *n == "COROUTINE_SUSPENDED" && imports_sentinel {
+                    code.contains(".COROUTINE_SUSPENDED")
+                } else {
+                    code.contains(n)
+                }
+            });
+            // The parameter list only (up to the matching `)`), whose last parameter is a
+            // `Continuation`, of a function returning `Any?` (a suspend function's JVM form).
+            let completion_param = code.contains("fun ")
+                && code.split_once('(').is_some_and(|(_, rest)| {
+                    let mut depth = 0i32;
+                    let mut end = None;
+                    for (i, ch) in rest.char_indices() {
+                        match ch {
+                            '(' | '<' => depth += 1,
+                            '>' if depth > 0 => depth -= 1,
+                            ')' if depth == 0 => {
+                                end = Some(i);
+                                break;
+                            }
+                            ')' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    end.is_some_and(|e| {
+                        let (params, after) = rest.split_at(e);
+                        let last = params.rsplit(',').next().unwrap_or("");
+                        last.contains(": Continuation<")
+                            && after
+                                .trim_start_matches(')')
+                                .trim_start()
+                                .starts_with(": Any?")
+                    })
+                });
+            if named || completion_param {
+                out.push(format!("{}: {}", i + 1, line.trim()));
+            }
+        }
+        out
+    }
+
+    /// D3 on the coroutine fixtures (`d8` and `.r8`, `--target kotlin` with their
+    /// `--kotlin-lib` jars): no Kotlin unit prints an uninverted state machine, a raw
+    /// `SuspendLambda` / `ContinuationImpl` class, the sentinel or a `suspend` function without
+    /// `suspend`; no Kotlin unit prints a kotlinx builder's inlined body (K4-8: `suspendCancellableCoroutine` prints as itself); and no row reports
+    /// `kotlin: plan mismatch`. Needs no kotlinc.
+    #[test]
+    fn kotlin_coroutines_print_no_raw_machine() {
+        let Some(_) = common::class_set() else {
+            return;
+        };
+        let scratch = dexrs_testkit::ScratchDir::new("dexrs-kotlin-coro-print");
+        let mut failures = Vec::new();
+        for (set, suffix) in [
+            ("coroutines", ""),
+            ("coroutines", ".r8"),
+            ("coroutinesx", ""),
+            ("coroutinesx", ".r8"),
+        ] {
+            let dex_name = format!("kotlin-{set}{suffix}.dex");
+            let dex_path = dexrs_testkit::fixtures_dir().join(&dex_name);
+            let artifact = common::open(&dex_path);
+            let entries = common::entries(&artifact);
+            let program = common::program(&entries, common::class_set());
+            let opts = DecompileOptions {
+                target: OutputTarget::Kotlin,
+                kotlin_libraries: dexrs_testkit::kotlin_fixture_classpath(set).unwrap_or_default(),
+                verify: Some(VerifyMode::Off),
+                ..oracle::options()
+            };
+            let dir = scratch.path().join(&dex_name);
+            let plan = dexrs_decompile::plan(&program, &opts, &Hooks::none());
+            let report = dexrs_decompile::export(&program, &plan, &dir, &opts, &Hooks::none());
+            assert!(report.errors.is_empty(), "{dex_name}: {:?}", report.errors);
+            let kr = report.kotlin.as_ref().expect("kotlin section");
+            for (pass, tally) in &kr.passes {
+                for (reason, n) in &tally.refusals {
+                    if reason.starts_with("kotlin: plan mismatch") {
+                        failures.push(format!("{dex_name}: {pass}: {reason} x{n}"));
+                    }
+                }
+            }
+            let mut kotlin_units = 0usize;
+            for u in &report.units {
+                if u.path.is_empty() || !u.kotlin_unit.as_ref().is_some_and(|k| k.is_kotlin) {
+                    continue;
+                }
+                kotlin_units += 1;
+                let text = std::fs::read_to_string(dir.join(&u.path)).expect("read unit");
+                for l in raw_machine_lines(&text) {
+                    failures.push(format!("{dex_name}: {}: {l}", u.path));
+                }
+                // K4-8: `suspendCancellableCoroutine` prints as itself; its inlined prefix and
+                // `getResult` (and every other kotlinx builder's body) never print.
+                if [
+                    "CancellableContinuationImpl",
+                    "intercepted(",
+                    "initCancellability",
+                    "getResult(",
+                ]
+                .iter()
+                .any(|n| text.contains(n))
+                {
+                    failures.push(format!("{dex_name}: {}: kotlinx builder in Kotlin", u.path));
+                }
+            }
+            println!(
+                "kotlin-coro-print {dex_name}: kotlin_units={kotlin_units} java_units={} fallbacks={:?}",
+                kr.java_units, kr.fallbacks
+            );
+        }
+        assert!(
+            failures.is_empty(),
+            "raw coroutine machinery in Kotlin units:\n  {}",
+            failures.join("\n  ")
+        );
+    }
+
+    /// Drives the decompiled Kotlin suspend functions of `coroutines` and `coroutinesx` (`d8` and
+    /// `.r8`) via `ktcheck` serve mode and compares every non-fallback execution outcome against
+    /// the original compiled classes (`docs/KOTLIN.md` §10.3, Stage K4 acceptance).
+    #[test]
+    fn kotlin_exec_coroutines() {
+        let Some(_) = common::class_set() else {
+            return;
+        };
+        let kt = match dexrs_testkit::ktcheck() {
+            Ok(kt) => kt,
+            Err(why) => {
+                eprintln!("kotlin_exec_coroutines: skipped ({why})");
+                return;
+            }
+        };
+        let jc = match dexrs_testkit::javacheck() {
+            Ok(jc) => jc,
+            Err(why) => {
+                eprintln!("kotlin_exec_coroutines: skipped ({why})");
+                return;
+            }
+        };
+
+        let scratch = dexrs_testkit::ScratchDir::new("dexrs-kotlin-exec-coro");
+        let mut total_executed = 0usize;
+        let mut all_diffs = Vec::new();
+        let mut floor_failures = Vec::new();
+        let mut executed_with_kotlin = 0usize;
+
+        for (vname, suffix) in [("d8", ""), ("r8", ".r8")] {
+            for (set, driver_src) in [("coroutines", CORO_DRIVER), ("coroutinesx", COROX_DRIVER)] {
+                let libs = dexrs_testkit::kotlin_fixture_classpath(set).unwrap_or_default();
+                let mut base_cp = libs.clone();
+                if let Ok(aj) = dexrs_testkit::android_jar() {
+                    base_cp.push(aj);
+                }
+                let prepared = prepare_set(kt, jc, set, vname, suffix, scratch.path());
+                let work = scratch.path().join(format!("drv-{set}-{vname}"));
+                std::fs::create_dir_all(&work).expect("mkdir driver work");
+                let label = format!("{set}-{vname}");
+                let (exec_n, fb_n, diffs) = run_suspend_driver(
+                    kt,
+                    &label,
+                    driver_src,
+                    "K4SuspendDriverKt",
+                    &prepared.orig_dir,
+                    &prepared.recomp_dirs,
+                    &base_cp,
+                    &work,
+                );
+                println!(
+                    "kotlin-exec-coro {label:16} compiled_units={} executed={exec_n} fallback_reached={fb_n} diffs={}",
+                    prepared.compiled_units,
+                    diffs.len()
+                );
+                println!(
+                    "kotlin-exec-coro {label:16} removed_units={:?} kotlin_units={}",
+                    prepared.removed_units, prepared.compiled_kotlin_units
+                );
+                // Non-vacuous: the recompiled classes are on the class path (every unit of the
+                // set recompiled), at least the measured number of them printed as Kotlin, and
+                // cases ran against them. Since K4-8 the facades (`intrinsic`'s
+                // `suspendCoroutineUninterceptedOrReturn`, `Service.await`'s
+                // `suspendCancellableCoroutine`) print as Kotlin, but they do not recompile yet
+                // (non-coroutine Kotlin printing gaps: `Ref$ObjectRef`, uninitialised top-level
+                // properties, private local classes, `Flow` collectors' `emit`, ...), so the
+                // floors stay at the measured values.
+                let (min_units, min_kotlin) = coro_exec_floor(set, vname);
+                if (min_units > 0 && prepared.recomp_dirs.is_empty())
+                    || prepared.compiled_units < min_units
+                    || prepared.compiled_kotlin_units < min_kotlin
+                    || exec_n == 0
+                {
+                    floor_failures.push(format!(
+                        "{label}: compiled_units={} (min {min_units}) kotlin_units={} (min {min_kotlin}) recomp_dirs={} executed={exec_n}",
+                        prepared.compiled_units,
+                        prepared.compiled_kotlin_units,
+                        prepared.recomp_dirs.len()
+                    ));
+                }
+                total_executed += exec_n;
+                if prepared.compiled_kotlin_units > 0 {
+                    executed_with_kotlin += exec_n;
+                }
+                all_diffs.extend(diffs);
+            }
+        }
+        assert!(
+            executed_with_kotlin > 0,
+            "kotlin_exec_coroutines: no case ran against recompiled Kotlin units"
+        );
+        assert!(
+            floor_failures.is_empty(),
+            "kotlin_exec_coroutines ran vacuously:\n  {}",
+            floor_failures.join("\n  ")
+        );
+
+        assert!(
+            total_executed > 0,
+            "kotlin_exec_coroutines executed 0 suspend cases"
+        );
+        assert!(
+            all_diffs.is_empty(),
+            "kotlin_exec_coroutines behavioral differences:\n  {}",
+            all_diffs.join("\n  ")
         );
     }
 }

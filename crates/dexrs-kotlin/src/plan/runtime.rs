@@ -395,6 +395,28 @@ pub struct RuntimeMap {
     type_roles: BTreeMap<TypeId, RuntimeRole>,
     bases: BTreeSet<TypeId>,
     suspended_field: Option<FieldId>,
+    continuation_context_getters: Vec<MethodId>,
+    safe_continuation: Option<TypeId>,
+    safe_continuation_get_or_throw: Option<MethodId>,
+    intercepted: Option<MethodId>,
+    probe_coroutine_suspended: Option<MethodId>,
+    kotlinx_cancellable: Option<KotlinxCancellable>,
+}
+
+/// The kotlinx `suspendCancellableCoroutine` roles (`docs/KOTLIN.md` §4.2 K4-8 row), resolved
+/// together or not at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KotlinxCancellable {
+    /// `kotlinx.coroutines.CancellableContinuationImpl`.
+    pub impl_ty: TypeId,
+    /// `CancellableContinuationImpl.<init>(Continuation, int)`.
+    pub ctor: MethodId,
+    /// `CancellableContinuationImpl.initCancellability()V`.
+    pub init_cancellability: MethodId,
+    /// `CancellableContinuationImpl.getResult()Ljava/lang/Object;`.
+    pub get_result: MethodId,
+    /// The `kotlinx.coroutines.CancellableContinuation` interface.
+    pub iface: TypeId,
 }
 
 impl Default for RuntimeMap {
@@ -406,6 +428,12 @@ impl Default for RuntimeMap {
             type_roles: BTreeMap::new(),
             bases: BTreeSet::new(),
             suspended_field: None,
+            continuation_context_getters: Vec::new(),
+            safe_continuation: None,
+            safe_continuation_get_or_throw: None,
+            intercepted: None,
+            probe_coroutine_suspended: None,
+            kotlinx_cancellable: None,
         }
     }
 }
@@ -509,6 +537,52 @@ impl RuntimeMap {
     #[must_use]
     pub fn coroutine_suspended_field(&self) -> Option<FieldId> {
         self.suspended_field
+    }
+
+    /// The `Continuation.getContext()` method(s) (on `Continuation` and its state-machine bases),
+    /// used to recognise `coroutineContext` (`docs/KOTLIN.md` §4.2 (E7)).
+    #[must_use]
+    pub fn continuation_context_getters(&self) -> &[MethodId] {
+        &self.continuation_context_getters
+    }
+
+    /// Whether `m` is `Continuation.getContext()` (or a base override of it).
+    #[must_use]
+    pub fn is_continuation_context_getter(&self, m: MethodId) -> bool {
+        self.continuation_context_getters.binary_search(&m).is_ok()
+    }
+
+    /// `kotlin.coroutines.SafeContinuation`, resolved by name/reference or by shape
+    /// (`docs/KOTLIN.md` §4.2 `suspendCoroutine`).
+    #[must_use]
+    pub fn safe_continuation(&self) -> Option<TypeId> {
+        self.safe_continuation
+    }
+
+    /// `SafeContinuation.getOrThrow()Ljava/lang/Object;`, `None` when absent or inlined by R8.
+    #[must_use]
+    pub fn safe_continuation_get_or_throw(&self) -> Option<MethodId> {
+        self.safe_continuation_get_or_throw
+    }
+
+    /// `IntrinsicsKt.intercepted(Continuation)Continuation`, `None` when absent or inlined by R8.
+    #[must_use]
+    pub fn intercepted(&self) -> Option<MethodId> {
+        self.intercepted
+    }
+
+    /// `DebugProbesKt.probeCoroutineSuspended(Continuation)V`, `None` when absent or removed by R8.
+    #[must_use]
+    pub fn probe_coroutine_suspended(&self) -> Option<MethodId> {
+        self.probe_coroutine_suspended
+    }
+
+    /// The kotlinx `CancellableContinuationImpl` roles of the `suspendCancellableCoroutine`
+    /// row, resolved by name or reference only (`None` when any of them is absent, as under R8
+    /// renaming, so the row refuses).
+    #[must_use]
+    pub fn kotlinx_cancellable(&self) -> Option<KotlinxCancellable> {
+        self.kotlinx_cancellable
     }
 
     /// The report rows, in [`RuntimeRole::ALL`] order.
@@ -3144,6 +3218,7 @@ pub(crate) fn resolve(
     shape_slots!(R::Boxing, boxing(&mut cx));
     shape_one!(R::NullOutSpilledVariable, null_out(&mut cx));
     shape_one!(R::DebugMetadata, debug_metadata(&mut cx, &map.bases));
+    resolve_coroutine_helpers(&mut cx, lib, &mut map);
     if unresolved(&map, R::FunctionReferenceImpl) {
         let mut refs = function_reference_impl(&mut cx);
         refs.sort_unstable();
@@ -3221,6 +3296,275 @@ fn finish(program: &Program<'_>, map: &mut RuntimeMap) {
         }
     }
     map.bases = bases;
+}
+
+/// Resolves the additive coroutine helpers (`Continuation.getContext`, `SafeContinuation`,
+/// `SafeContinuation.getOrThrow`, `IntrinsicsKt.intercepted`, and
+/// `DebugProbesKt.probeCoroutineSuspended`) by name/reference first, then by name-free shape.
+fn resolve_coroutine_helpers(cx: &mut Cx<'_, '_, '_>, lib: &LibraryMetadata, map: &mut RuntimeMap) {
+    let p = cx.program;
+    let s = p.symbols();
+    let Some(cont_ty) = map.types(R::Continuation).first().copied() else {
+        return;
+    };
+
+    // 1. `Continuation.getContext()` and its overrides on state-machine bases.
+    let mut ctx_getters = Vec::new();
+    let mut getter_sig: Option<(String, ProtoId)> = None;
+    if let Some(cont_def) = p.class(cont_ty) {
+        for d in &cont_def.methods {
+            if let Some((ps, ret)) = shape::signature(p, d.id) {
+                if ps.is_empty() && s.is_reference(ret) {
+                    ctx_getters.push(d.id);
+                    getter_sig = Some((shape::name(p, d.id).to_owned(), s.method(d.id).proto));
+                    break;
+                }
+            }
+        }
+    } else if let Some(proto) = s.lookup_proto_desc("()Lkotlin/coroutines/CoroutineContext;") {
+        if let Some(m) = s.lookup_method(cont_ty, "getContext", proto) {
+            ctx_getters.push(m);
+        }
+        getter_sig = Some(("getContext".to_owned(), proto));
+    }
+    if let Some((gname, gproto)) = &getter_sig {
+        for &base in &map.bases {
+            if let Some(m) = s.lookup_method(base, gname, *gproto) {
+                ctx_getters.push(m);
+            }
+        }
+        // Also check concrete subclasses that might inherit `getContext` via a direct reference.
+        for &base in &map.bases {
+            for &sub in p.subclasses(base) {
+                if let Some(sub_def) = p.get_class_by_id(sub) {
+                    if let Some(m) = s.lookup_method(sub_def.ty, gname, *gproto) {
+                        ctx_getters.push(m);
+                    }
+                }
+            }
+        }
+    }
+    ctx_getters.sort_unstable();
+    ctx_getters.dedup();
+    map.continuation_context_getters = ctx_getters;
+
+    // 2. `SafeContinuation` and `SafeContinuation.getOrThrow()`.
+    let obj_ty = p.object_type();
+    if let Some((RoleMember::Type(t), _)) =
+        lookup(p, lib, T("Lkotlin/coroutines/SafeContinuation;"))
+    {
+        map.safe_continuation = Some(t);
+        if let Some((RoleMember::Method(m), _)) = lookup(
+            p,
+            lib,
+            M(
+                "Lkotlin/coroutines/SafeContinuation;",
+                "getOrThrow",
+                "()Ljava/lang/Object;",
+            ),
+        ) {
+            map.safe_continuation_get_or_throw = Some(m);
+        }
+    } else {
+        let singletons: BTreeSet<TypeId> = map.types(R::CoroutineSingletons).into_iter().collect();
+        let atomic_updater =
+            s.lookup_type("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;");
+        let unsafe_ty = s.lookup_type("Lsun/misc/Unsafe;");
+        let mut sc_candidates = Vec::new();
+        for &cid in p.implementers(cont_ty) {
+            let Some(def) = p.get_class_by_id(cid) else {
+                continue;
+            };
+            if !def.access.is_final() || def.access.is_interface() || map.bases.contains(&def.ty) {
+                continue;
+            }
+            let has_cont_field = def
+                .fields
+                .iter()
+                .any(|f| !f.is_static && s.field(f.id).ty == cont_ty);
+            let has_volatile_obj = def
+                .fields
+                .iter()
+                .any(|f| !f.is_static && f.access.is_volatile() && s.field(f.id).ty == obj_ty);
+            if !has_cont_field || !has_volatile_obj {
+                continue;
+            }
+            let has_cont_ctor = def.methods.iter().any(|m| {
+                shape::name(p, m.id) == "<init>"
+                    && shape::signature(p, m.id)
+                        .is_some_and(|(ps, _)| ps == [cont_ty] || ps == [cont_ty, obj_ty])
+            });
+            if !has_cont_ctor {
+                continue;
+            }
+            // Corroborate via AtomicReferenceFieldUpdater / Unsafe / CoroutineSingletons usage in
+            // `<clinit>` or `resumeWith`.
+            let singleton_fields: Vec<FieldId> = singletons
+                .iter()
+                .filter_map(|&st| p.class(st))
+                .flat_map(|c| c.fields.iter().filter(|f| f.is_static).map(|f| f.id))
+                .collect();
+            let corroborated = def
+                .fields
+                .iter()
+                .any(|f| f.is_static && Some(s.field(f.id).ty) == atomic_updater)
+                || def.methods.iter().any(|m| {
+                    p.callees(m.id).any(|(_, c, _)| {
+                        let cls = s.method(c).class;
+                        Some(cls) == atomic_updater || Some(cls) == unsafe_ty
+                    }) || singleton_fields
+                        .iter()
+                        .any(|&sf| p.field_reads(sf).any(|site| site.method == m.id))
+                });
+            if corroborated {
+                sc_candidates.push(def.ty);
+            }
+        }
+        if let [only] = sc_candidates.as_slice() {
+            map.safe_continuation = Some(*only);
+            if let Some(def) = p.class(*only) {
+                let get_or_throws: Vec<MethodId> = def
+                    .methods
+                    .iter()
+                    .filter(|m| {
+                        !m.access.is_static()
+                            && !m.access.is_abstract()
+                            && shape::name(p, m.id) != "toString"
+                            && !map.is_continuation_context_getter(m.id)
+                            && shape::signature(p, m.id)
+                                .is_some_and(|(ps, r)| ps.is_empty() && r == obj_ty)
+                    })
+                    .map(|m| m.id)
+                    .collect();
+                if let [only_m] = get_or_throws.as_slice() {
+                    map.safe_continuation_get_or_throw = Some(*only_m);
+                }
+            }
+        }
+    }
+
+    // 3. `IntrinsicsKt.intercepted(Continuation)Continuation`.
+    let cont_desc = s.type_desc(cont_ty).to_owned();
+    let intercepted_desc = format!("({cont_desc}){cont_desc}");
+    for owner in [
+        "Lkotlin/coroutines/intrinsics/IntrinsicsKt;",
+        "Lkotlin/coroutines/intrinsics/IntrinsicsKt__IntrinsicsJvmKt;",
+    ] {
+        if let Some((RoleMember::Method(m), _)) = lookup(
+            p,
+            lib,
+            M(
+                owner,
+                "intercepted",
+                "(Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;",
+            ),
+        ) {
+            map.intercepted = Some(m);
+            break;
+        }
+    }
+    if map.intercepted.is_none() {
+        let mut cands = Vec::new();
+        for m in cx.statics(&intercepted_desc, 32) {
+            let Some(ir) = cx.lift(m) else { continue };
+            let tests_base = ir
+                .insts
+                .iter()
+                .any(|i| matches!(i.op, Op::InstanceOf { ty, .. } if map.bases.contains(&ty)));
+            if !tests_base {
+                continue;
+            }
+            let calls_base_cont = shape::calls(&ir).any(|(_, callee, _, _)| {
+                let sym = s.method(callee);
+                map.bases.contains(&sym.class)
+                    && shape::signature(p, callee)
+                        .is_some_and(|(ps, r)| ps.is_empty() && r == cont_ty)
+            });
+            if calls_base_cont {
+                cands.push(m);
+            }
+        }
+        if let [only] = cands.as_slice() {
+            map.intercepted = Some(*only);
+        }
+    }
+
+    // 4. `DebugProbesKt.probeCoroutineSuspended(Continuation)V`.
+    let probe_desc = format!("({cont_desc})V");
+    if let Some((RoleMember::Method(m), _)) = lookup(
+        p,
+        lib,
+        M(
+            "Lkotlin/coroutines/jvm/internal/DebugProbesKt;",
+            "probeCoroutineSuspended",
+            "(Lkotlin/coroutines/Continuation;)V",
+        ),
+    ) {
+        map.probe_coroutine_suspended = Some(m);
+    } else {
+        let null_checks: BTreeSet<MethodId> = map.null_checks().into_iter().collect();
+        let mut cands = Vec::new();
+        for m in cx.statics(&probe_desc, 8) {
+            let Some(ir) = cx.lift(m) else { continue };
+            if ir.blocks.len() != 1 {
+                continue;
+            }
+            let Some(blk) = ir.blocks.first() else {
+                continue;
+            };
+            if !matches!(blk.term, Terminator::Return(None)) {
+                continue;
+            }
+            let trivial = blk.insts.iter().all(|&ii| {
+                ir.inst(ii).is_some_and(|inst| match inst.op {
+                    Op::Const { .. } => true,
+                    Op::Invoke {
+                        target: InvokeTarget::Method(cm),
+                        ..
+                    } => null_checks.contains(&cm),
+                    _ => false,
+                })
+            });
+            if trivial && p.xrefs_to_method(m).iter().next().is_some() {
+                cands.push(m);
+            }
+        }
+        if let [only] = cands.as_slice() {
+            map.probe_coroutine_suspended = Some(*only);
+        }
+    }
+
+    // 5. kotlinx `CancellableContinuationImpl` (by name or reference only; the R8 shape
+    // resolver is not implemented, so a renamed kotlinx leaves the row unresolved).
+    let cci_desc = "Lkotlinx/coroutines/CancellableContinuationImpl;";
+    let method =
+        |name: &'static str, desc: &'static str| match lookup(p, lib, M(cci_desc, name, desc)) {
+            Some((RoleMember::Method(m), _)) => Some(m),
+            _ => None,
+        };
+    let impl_ty = match lookup(p, lib, T(cci_desc)) {
+        Some((RoleMember::Type(t), _)) => Some(t),
+        _ => None,
+    };
+    let iface = match lookup(p, lib, T("Lkotlinx/coroutines/CancellableContinuation;")) {
+        Some((RoleMember::Type(t), _)) => Some(t),
+        _ => None,
+    };
+    if let (Some(impl_ty), Some(iface), Some(ctor), Some(init), Some(get_result)) = (
+        impl_ty,
+        iface,
+        method("<init>", "(Lkotlin/coroutines/Continuation;I)V"),
+        method("initCancellability", "()V"),
+        method("getResult", "()Ljava/lang/Object;"),
+    ) {
+        map.kotlinx_cancellable = Some(KotlinxCancellable {
+            impl_ty,
+            ctor,
+            init_cancellability: init,
+            get_result,
+            iface,
+        });
+    }
 }
 
 #[cfg(test)]

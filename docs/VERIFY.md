@@ -213,6 +213,9 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
    a call of the role and the role's body inlined in place (R8's inlining of
    `Boxing.box*` into `new B(x)`, of a null check) are then one form. A frame more or less is
    not observable to the program (its stack traces are not compared by any oracle either).
+   On the reference side, V2 also inlines a call of an R8 outline that `docs/KOTLIN.md`
+   §4.15's outline row accepts (straight-line, parameter-only, no `monitor` or handler), so
+   a method that row rewrote compares equal.
 10. **Null checks.** An unused `Objects.requireNonNull(x)`, an unused `x.getClass()` (R8's
     null check, prior art §16) and a call of a null-check role on `x` (`docs/KOTLIN.md` §2.2)
     are one canonical `NullCheck(x)`; a `NullCheck(x)` directly followed, with nothing
@@ -369,6 +372,36 @@ of each instruction of `I_d`. The verifier checks:
    place (for a suspend lambda, `CONT` is `this` and there is no prologue). The remaining
    uses of `CONT` are the last arguments of suspend calls and receivers of the Continuation
    role's context getter (`docs/KOTLIN.md` §4.2 (E7)).
+
+The recorded roles (`dexrs_kotlin::DeletedRole`) are `LabelStore`, `SpillStore`,
+`ParamFieldStore`, `NullOutSpill`, `ThrowOnFailure`, `ResultRead`, `LabelRead`, `Sentinel`,
+`Prologue` and `ExitTest`. K4 adds no role; it widens two:
+- `Sentinel` also covers a `getCOROUTINE_SUSPENDED` call whose result d8 dropped (an invoke
+  with no destination), so check 3 accepts it with no defined value;
+- `ExitTest` also covers the checks a tail-call suspend function deletes
+  (`invert_tail_call`).
+
+The builder rows of `docs/KOTLIN.md` §4.2 (`suspendCoroutine`, `suspendCancellableCoroutine`,
+`suspendCoroutineUninterceptedOrReturn`) delete nothing of their own: the prefix, `S'`, the
+probe test and the probe call stay in `kir_of`, because kotlinc re-inlines the builder and
+regenerates them, and a builder point in a machine deletes only what any point deletes. The
+sites are recorded on the plan (`BuilderSite`), not in `Inversion`. V2 extends the checks for
+them:
+1. check 1 also accepts, as an exit test, an `If` comparing with the sentinel the `r` of a
+   recorded builder tail directly before it, which the lowered side pairs with the builder
+   call; `r` is then not an invoke with `CONT` last, and may itself be a sentinel;
+2. check 3's remaining uses of `CONT` also include any use inside a recorded
+   `suspendCoroutineUninterceptedOrReturn` region (mapped to the lowered lambda parameter),
+   `intercepted(CONT)` in a recorded `CancellableContinuationImpl` or `SafeContinuation`
+   prefix, and `probe(CONT)` in a recorded tail;
+3. the reference's prefix and tail compare instruction for instruction with the builder the
+   lowered side re-inlines from the `--kotlin-lib` jar (which is why the
+   `suspendCancellableCoroutine` row requires mode 1 with `initCancellability`; an older
+   kotlinx body would compare unequal and is refused up front);
+4. an `sget` of `CoroutineSingletons.COROUTINE_SUSPENDED` and a `getCOROUTINE_SUSPENDED` call
+   compare equal, on both sides and in body values;
+5. R8's `(int, Continuation)` order of the CCI constructor is canonicalised by parameter
+   role (needed only if `.r8o` shapes are accepted; today they are refused).
 
 The canonical reference is then `ir_of(m)` without `E_d`, `B_d` and `I_d`, with `CONT`, and
 §3 applied; the lowered side is §2.2's, each suspend call taking `CONT` as its last argument.

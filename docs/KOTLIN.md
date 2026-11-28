@@ -95,7 +95,13 @@ a unit that would fall back because another unit prints as Java (a suspend call 
 is in a Java unit fails (E6) of §4.2; a composable call whose callee is in a Java unit fails
 §4.4's composable-call row; a singleton holder's getter called from a Java unit fails §4.4's
 holder row for the holder's unit and every unit naming it) falls back too. Units only move from Kotlin to Java, so the
-repetition ends. `KotlinPlan::is_kotlin_unit` answers the final language, and a row whose
+repetition ends. The coroutine checks read languages only through (E6), and in round 0 every
+unit whose language they read (through `access$` forwarders and bridges, `$default` stubs,
+multi-file parts, renamed `$suspendImpl`, inherited resolution, and suspend-lambda and merged
+`invokeSuspend` bodies) other than the checked unit is recorded as one of its *suspend deps*;
+when any suspend dep turns Java the unit falls back (`coroutine: callee in Java unit`). So the
+checks hold under the final languages, and no Kotlin unit prints an uninverted machine (§11,
+D3). `KotlinPlan::is_kotlin_unit` answers the final language, and a row whose
 condition names another unit's language reads that answer (the `$default` call row of §4.5,
 §4.10's `X.m()`, §4.9's property syntax on another unit's property): when the other unit is
 Java, the row does not fire and the code prints in its JVM form, which is legal Kotlin.
@@ -275,6 +281,20 @@ resolved to (or `ambiguous`, `unresolved`, `inlined`) and its call-site count (�
 | Compose members | relative to X, each by its descriptor and its place in the composables that use it (prior art §15.3; names from runtime 1.7.6): `startRestartGroup`, the X method `(I)X` called first with a constant; `endRestartGroup`, the X method `()U` whose result is null-tested and given a `Function2` by `U`'s one method `(Function2)V` (`updateScope`); `getSkipping`, the X method `()Z` of the skip test, and `skipToGroupEnd`, the X method `()V` that is alone on its skipping branch; `changed` and `changedInstance`, the X methods `(P)Z` (one per primitive `P` and `Object`) called on parameters while `$dirty` is built; `isTraceInProgress` `()Z`, `traceEventStart` `(IIILjava/lang/String;)V` and `traceEventEnd` `()V`, the static triple of the trace test; `startDefaults` `()V`, `endDefaults` `()V` and `getDefaultsInvalid` `()Z` around a defaults group; `rememberedValue` `()Object`, `updateRememberedValue` `(Object)V`, and `getEmpty` `()Object` on the type of X's static companion field: the remember triple; `startReplaceGroup` `(I)V` and `endReplaceGroup` `()V` (or the older `startReplaceableGroup` and `endReplaceableGroup` with the same descriptors), paired on one path around a conditional region; `startMovableGroup` `(ILjava/lang/Object;)V` and `endMovableGroup` `()V`, paired on one path around a `key` block, and `joinKey`, the X method `(Object, Object)Object` whose results feed `startMovableGroup`'s second argument; `updateChangedFlags`, the static `(I)I` of the restart lambda; `rememberComposableLambda`, `composableLambda` and `composableLambdaInstance` by their descriptors over an `int` key, a `boolean` and an `Object` block (and X for the first two). Each is resolved by name first, as every role is |
 | `Intrinsics.reifiedOperationMarker` | static `(ILjava/lang/String;)V` that only throws, called only from synthetic methods |
 
+**Coroutine helpers** (K4; outside the 56 roles, resolved by name or reference first, then
+by shape, with 0 false positives against the 20 `.r8o` mappings,
+`runtime_map_matches_r8o_mapping_files`). Each helper resolves to one member or to none,
+and every row that needs a helper refuses when it has none (§4.2, §9).
+
+| helper | shape (name-free) |
+|---|---|
+| `Continuation.getContext()` | the Continuation role's method without parameters returning a reference, and its overrides on the state-machine bases (`continuation_context_getters`) |
+| `SafeContinuation` | a class implementing the Continuation role with a `(Continuation)` or `(Continuation, Object)` constructor and a `getOrThrow()Object` |
+| `SafeContinuation.getOrThrow` | that `()Object` method; none when R8 inlined it |
+| `intercepted` | a static `(Continuation)Continuation` (`IntrinsicsKt[__IntrinsicsJvmKt]`); none when R8 inlined it |
+| `probeCoroutineSuspended` | a static `(Continuation)V` with an empty or debug-probe body (`DebugProbesKt`); none when R8 removed it |
+| `CancellableContinuationImpl` (kotlinx) | by name or reference only: the class, its `<init>(Continuation, int)`, `initCancellability()V`, `getResult()Object`, and the `CancellableContinuation` interface, resolved together or not at all; R8-renamed kotlinx resolves none of them (the shape resolver is a follow-up, `docs/ROADMAP.md` Phase 4 item 5) |
+
 ### 2.3 Kotlin facts in type inference
 
 `dexrs-types` never names a `dexrs-kotlin` type (`docs/ARCHITECTURE.md` §2). The driver asks
@@ -399,7 +419,14 @@ and before signatures: `kir_of(m)` is `dexrs_kotlin::invert(ir_of(m), facts, fue
 is pure and deterministic, runs under the method's `Budgets::kotlin` fuel, never fails a
 method (an exhausted budget leaves `ir_of`), and its output passes `ir::verify_with`; an output
 that fails it is discarded and the method keeps `ir_of` (counted as `kotlin-ir: verify`, a
-bug). In both cases the plan has then already made the unit Java (§1.2). The plan runs the step first (§2.1, `languages`) and keeps its
+bug). In both cases the plan has then already made the unit Java (§1.2); `KirOf::refusal`
+carries the refusal (or `kotlin-ir: verify`), and in a Kotlin unit it is a `kotlin: plan
+mismatch` (§6.2). The step charges each of its whole-IR passes (value aliases, sentinel
+values, constant labels, unreachability, the per-arm and per-field scans) to one meter per
+inversion, shared by nested inversions; an exhausted meter, or a CFG walk that reaches its
+step cap, refuses with `budget` and discards any partial answer. An edge of a kept block into
+a deleted block other than the skipped prologue refuses (`coroutine: edge into deleted
+block`). The plan runs the step first (§2.1, `languages`) and keeps its
 results, or the unit recomputes them, as `ir_of` is kept or recomputed (`docs/DEOBF.md` §1.3,
 bounded by `keep_stage_irs`, with the digest check in debug builds); purity gives the same
 answer either way. It copies the `texts`, `externs` and `extern_fields` tables of a cleaned
@@ -653,14 +680,47 @@ the step's output is built from `ir_of` itself.
   of `$result`, and joins the start region at `L_j` of a point with `k_j = k`, where a phi
   joins `r_j` with `$result` (cast) on the resume edge.
 
+The builder rows (the last three of the table) add these. Here `K` is the completion
+parameter in a function without a continuation class, the prologue's continuation value in a
+named machine, and `this` in a suspend lambda's `invokeSuspend` (inside a region, a bare
+`this` that is not the receiver of a capture or parameter field read).
+
+- A *builder tail* of `K` is two consecutive pieces in one block, or in blocks joined by empty
+  gotos: a test `if (a == b)` (`Eq` or `Ne`, either operand order) of `r` against `S'`, a
+  sentinel definition in the test's block used only by this test; then a taken branch whose
+  only effect is one static call of the probe helper `probeCoroutineSuspended(K')` (`K'` is
+  `K` through casts, §2.2), falling through to the not-taken successor through empty gotos.
+  `H` is the handlers of the test block.
+- The *region* `R` of a builder tail: let `G` be the blocks from which no path reaches a
+  `return` or another exit other than a `throw` without first reaching the tail's test (catch
+  edges to `H` excluded); the start is the highest dominator `d` of the test such that every
+  dominator between `d` and the test lies in `G` (in a machine, the instruction after the
+  point's label store); `R` is `G` restricted to blocks `d` dominates, throw-only blocks
+  included. `R` is *single-entry* (the start dominates `R`, and no edge from outside enters
+  it elsewhere), *single-exit* (every path from `R` reaches the test or a `throw`: no `return`;
+  kotlinc's builder lambdas are `crossinline`), and *only `r` leaves* (every value `R` defines
+  and a block outside `R` uses is `r`, with its casts and phis; values defined before `R` may
+  be read in it). Catch edges to `H` are the call's own exceptional exit; a phi or exception
+  value at a handler of `H` is a use outside `R`.
+- *Try ranges*: without a machine `H` is empty (else `coroutine: builder inside try`); every
+  throwing instruction of the prefix, of `R` and of the tail is covered by all of `H`; any
+  other handler of a block of `R` targets a block of `R`, or a throw-only block whose throw `H`
+  covers; in a machine, `H` equals the handlers of the resume path's `throwOnFailure` at
+  `L_j`. *Monitors*: every `monitor-enter` and `monitor-exit` of the function lies in `R`.
+- *Use of `r`*: (a) returned; (b) checked by the tail-call row's check, with the builder as
+  `X_j`; (c) a point's `r_j`, the point's exit test being the comparison of `r` with `S`
+  directly after the tail (`r` may itself be a sentinel).
+
 | pass | shape | exact when | rewrite | refused |
 |---|---|---|---|---|
-| named suspend function | a suspend function `f` with a prologue, `S`, a dispatch and one or more points, as defined | (E1) every `If` of the start region that compares a value with `S` is the exit test of a point (jadx's gate 4); (E2) after deleting the dispatch's edges other than key 0, its default edge and every exit edge, every resume entry, every exit block, the default's throw and every block reachable only through them (handlers included) are unreachable from the entry, and every point's `L_j` phi has one remaining operand, `r_j`; (E3) every instruction of a remaining block that the rewrite deletes is in the deletable set below; (E4) every field of `C` a deleted instruction writes is read in the whole program (`xrefs`, plus the references the IR stage added, `StagePlan::added_refs`) only by deleted instructions and by `C`'s own `invokeSuspend`; (E5) `C` is named only by `f`'s prologue, `C`'s own members and the other functions that share a merged `C` (§4.15); `C` has no `<clinit>`; `C` declares no constructor (R8 removed it), or one that only stores its parameters and calls its base's constructor; and the base is the runtime's; (E6) each `X_j` prints as a Kotlin suspend call: its target is a suspend function by metadata (a program method in a unit the plan makes Kotlin, §1.2, or a declaration of a `--kotlin-lib` jar with metadata, §2.1), or `invoke` on a value of a suspend function type (the `FunctionN` interface with a Continuation last parameter, whose Kotlin type metadata gives); (E7) `K` is used by remaining instructions only as the last argument of the `X_j`, as the receiver of the Continuation role's context getter (kotlinc lowers the `coroutineContext` intrinsic to that call on the continuation, and it prints as `coroutineContext`), and by deleted instructions; (E8) `f` returns, on every remaining `return`, a value whose Kotlin form is `f`'s return type: a `Boxing` role call over a primitive (`boxInt` allocates, prior art §2.1, and is what kotlinc emits for `return x` in a suspend function) or, where R8 inlined the role, `new B(x)` of the box class `B` with its `(P)V` constructor (both allocate), the `Unit` singleton for `Unit`, or a reference | the step deletes the edges and blocks of (E2) and the deletable instructions; the printer then prints `suspend fun f(..)` (the completion parameter not printed), each `X_j` without its last argument (a `KCall` with `suspend` set, §8), every `Boxing` call or its inlined `new B(x)` in the body as its operand (kotlinc rewrites every boxing of a suspend body to `Boxing`, not only at returns), the context getter on `K` as `coroutineContext`, and `C` hidden | (E6) fails for a callee that is suspend-shaped but prints as Java or has no metadata; a dispatch with a key whose target is the start; a point inside a `finally` duplicate whose copies disagree; recursion through `K` (`f` passing `K` to anything else) |
-| tail-call suspend function | a suspend function with no dispatch whose suspend calls `X_j` take the completion as their last argument, each followed directly by `if (r_j == S) return r_j;` or in a `return X_j(..)` | every comparison with `S` is such a check; the completion is used only as the last argument of the `X_j` and as the receiver of the context getter; (E6) for each `X_j` | the checks deleted; `suspend fun`; calls without the completion; each `Boxing` role call (or its inlined `new B(x)`) as its operand | a completion stored or passed elsewhere |
+| named suspend function | a suspend function `f` with a prologue, `S`, a dispatch and one or more points, as defined | (E1) every `If` of the start region that compares a value with `S` is the exit test of a point (jadx's gate 4); (E2) after deleting the dispatch's edges other than key 0, its default edge and every exit edge, every resume entry, every exit block, the default's throw and every block reachable only through them (handlers included) are unreachable from the entry, and every point's `L_j` phi has one remaining operand, `r_j`; (E3) every instruction of a remaining block that the rewrite deletes is in the deletable set below; (E4) every field of `C` a deleted instruction writes is read in the whole program (`xrefs`, plus the references the IR stage added, `StagePlan::added_refs`) only by deleted instructions and by `C`'s own `invokeSuspend`; (E5) `C` is named only by `f`'s prologue, `C`'s own members and the other functions that share a merged `C` (§4.15); `C` has no `<clinit>`; `C` declares no constructor (R8 removed it), or one that only stores its parameters and calls its base's constructor; and the base is the runtime's; (E6) each `X_j` prints as a Kotlin suspend call: its target is a suspend function by metadata (a program method in a unit the plan makes Kotlin, §1.2, or a declaration of a `--kotlin-lib` jar with metadata, §2.1), or `invoke` on a value of a suspend function type (the `FunctionN` interface with a Continuation last parameter, whose Kotlin type metadata gives); (E7) `K` is used by remaining instructions only as the last argument of the `X_j`, as the receiver of the Continuation role's context getter (kotlinc lowers the `coroutineContext` intrinsic to that call on the continuation, and it prints as `coroutineContext`), and by deleted instructions; (E8) `f` returns, on every remaining `return`, a value whose Kotlin form is `f`'s return type: a `Boxing` role call over a primitive (`boxInt` allocates, prior art §2.1, and is what kotlinc emits for `return x` in a suspend function) or, where R8 inlined the role, `new B(x)` of the box class `B` with its `(P)V` constructor (both allocate), the `Unit` singleton for `Unit`, or a reference | the step deletes the edges and blocks of (E2) and the deletable instructions; the printer then prints `suspend fun f(..)` (the completion parameter not printed), each `X_j` without its last argument (a `KCall` with `suspend` set, §8), every `Boxing` call or its inlined `new B(x)` in the body as its operand (kotlinc rewrites every boxing of a suspend body to `Boxing`, not only at returns), the context getter on `K` as `coroutineContext`, and `C` hidden; the owner `f` is found through an `access$` forwarder as `plan_check` finds it, an `f` whose `kir_of` still names `C` is `kotlin: plan mismatch: owner function not inverted`, and an `f` printed at a fallback tier hides `C` with it | (E6) fails for a callee that is suspend-shaped but prints as Java or has no metadata; a dispatch with a key whose target is the start; a point inside a `finally` duplicate whose copies disagree; recursion through `K` (`f` passing `K` to anything else) |
+| tail-call suspend function | a suspend function with no dispatch whose suspend calls `X_j` take the completion as their last argument (a `$default` stub's call, at its continuation position), each followed directly by `if (r_j == S) return r_j;` or in a `return X_j(..)` | every comparison with `S` is such a check; the completion is used only as the last argument of the `X_j` and as the receiver of the context getter; (E6) for each `X_j` | the checks deleted (each an `ExitTest`); `suspend fun`; calls without the completion; each `Boxing` role call (or its inlined `new B(x)`) as its operand | a completion stored or passed elsewhere (`coroutine: completion stored or passed elsewhere`); a surviving comparison with `S` (`coroutine: COROUTINE_SUSPENDED test not inverted`); a `CancellableContinuationImpl` outside its row (`coroutine: kotlinx builder`) |
 | suspend function without points | a suspend function whose completion has no use other than as the receiver of the context getter | always | `suspend fun`; the body as it is, except that each `Boxing` role call (or its inlined `new B(x)`) prints as its operand (`Boxing` is `@PublishedApi internal`, so the call does not compile, and kotlinc regenerates it from the boxing) and the context getter as `coroutineContext` | none |
-| suspend lambda | a class extending a `SuspendLambda`-role base and implementing a `FunctionN` interface, with `<init>(captures.., Continuation)` calling `super(arity, completion)` (or no constructor of its own where R8 removed it, the creation then calling the base's); `create(Object.., Continuation)` that only creates `new Self(captures from its own fields.., completion)` and stores each of its parameters into one field of the new instance; `invoke(P.., Continuation)` returning `((Self) create(..)).invokeSuspend(Unit)` and its bridge; `invokeSuspend(Object)` holding a machine whose `K` is `this` | `invokeSuspend` satisfies the named-function row's (E1) to (E4), (E6) to (E8) with `this` for `K`, no prologue and `$result` its parameter; the reads before the dispatch read only the fields `create` stores from its parameters (the lambda's parameters) and the capture fields; every creation of the class outside its own members passes `null` as the completion; (E5) for the class: named only by its creation sites and its own members | `invokeSuspend` inverted as for a named function; the class prints as a suspend lambda `{ p1, p2 -> body }` at its creation site through §4.3's creation-site fold (K3's, §8), each parameter field read as its parameter, capture fields as the captured values, `this` of the lambda as the coroutine scope receiver when the function type has a receiver | a `create` that does more than store; a parameter field written in `invokeSuspend` with a value other than its own pre-dispatch read; a lambda created in more than one place |
+| suspend lambda | a class extending a `SuspendLambda`-role base and implementing a `FunctionN` interface, with `<init>(captures.., Continuation)` calling `super(arity, completion)` (or no constructor of its own where R8 removed it, the creation then calling the base's); `create(Object.., Continuation)` that only creates `new Self(captures from its own fields.., completion)` and stores each of its parameters into one field of the new instance; `invoke(P.., Continuation)` returning `((Self) create(..)).invokeSuspend(Unit)` and its bridge; `invokeSuspend(Object)` holding a machine whose `K` is `this` | `invokeSuspend` satisfies the named-function row's (E1) to (E4), (E6) to (E8) with `this` for `K`, no prologue and `$result` its parameter; the reads before the dispatch read only the fields `create` stores from its parameters (the lambda's parameters) and the capture fields; every creation of the class outside its own members passes `null` as the completion; (E5) for the class: one creator method in the unit with one `new`, and no member of the class named outside it but by that creation's constructor call; `invokeSuspend` names none of the class's static members (R8's outlined nested-lambda forwarders) | `invokeSuspend` inverted as for a named function; the class prints as a suspend lambda `{ p1, p2 -> body }` at its creation site through §4.3's creation-site fold (K3's, §8), each parameter field read as its parameter, capture fields as the captured values, `this` of the lambda as the coroutine scope receiver when the function type has a receiver | a `create` that does more than store; a parameter field written in `invokeSuspend` with a value other than its own pre-dispatch read (`coroutine: suspend lambda modifies parameter field`); a lambda created in more than one place; a member named outside the class (`coroutine: suspend lambda member used outside it`, `.. field used outside it`); `invokeSuspend` calling the class's own static method (`coroutine: suspend lambda body calls its own static method`) |
 | restricted suspend lambda | as the suspend-lambda row with a `RestrictedSuspendLambda`-role base (`sequence { }`, `iterator { }`) | as that row | as that row | as that row |
-| `suspendCoroutine` | in a suspend function, `s = new SafeContinuation(intercepted(K))` (both by role: a class whose constructor takes a Continuation and which has a `getOrThrow()Object`; `intercepted` a static `(Continuation)Continuation`), the body, `r = s.getOrThrow()`, `if (r == S) probeCoroutineSuspended(K)` (a static `(Continuation)V` call), then `r` used as a point's `r_j` or returned | the body uses `s` only as a value; the probe call has no other effect (its role's body is empty or a debug-probe check); the roles resolve; *(roles to confirm on the `.r8o` variant, §9)* | `suspendCoroutine { c -> body }` with `s` read as `c`, the whole counted as one point | `suspendCancellableCoroutine` and every other kotlinx builder whose inlined body is library code, which this phase refuses (§11, D3) |
+| `suspendCoroutine` | in a suspend function, `s = new SafeContinuation(intercepted(K))` (both by role: a class whose constructor takes a Continuation and which has a `getOrThrow()Object`; `intercepted` a static `(Continuation)Continuation`), the body, `r = s.getOrThrow()`, `if (r == S) probeCoroutineSuspended(K)` (a static `(Continuation)V` call), then `r` used as a point's `r_j` or returned | the body uses `s` only as a value; the probe call has no other effect (its role's body is empty or a debug-probe check); the `SafeContinuation`, `getOrThrow`, `intercepted` and probe helpers all resolve (§2.2; on `.r8o` R8 inlines `getOrThrow` and `intercepted` and removes the probe, so the row refuses there, §9) | `suspendCoroutine { c -> body }` (import `kotlin.coroutines.suspendCoroutine`) with `s` read as `c`, the whole counted as one point | `suspendCancellableCoroutine` outside its row, and every other kotlinx builder whose inlined body is library code (§11, D3) |
+| `suspendCancellableCoroutine` | `s = new CCI(intercepted(K), m)` (the `CCI.<init>` call; the arguments in either order on R8), directly followed by `s.initCancellability()` on the same value, then the body, then `r = s.getResult()`, then a builder tail of `K` whose `r` is that value, with only `S'`, moves and nops between `getResult` and the tail's test and no use of `r` before the test but the test and its casts; `r` used as (a), (b) or (c); CCI, `CancellableContinuation`, `initCancellability`, `getResult` and `intercepted` resolve (§2.2) | `m` is the constant 1 (`MODE_CANCELLABLE`; it may be the label store's constant register); the `new`, the `intercepted` call, the constructor and `initCancellability` are adjacent apart from argument moves; `R` is `initCancellability`..`getResult` (both excluded) and is single-entry, single-exit, holds no suspend call, lets only `r` leave, and meets the try-range and monitor rules; in `R`, `K` is not used, the CCI role (a `new`, a cast or `instance-of`, a member call, a method returning it) and `SafeContinuation` are not named, and `s` is used only as a value, cast to `CancellableContinuation`, `Continuation` or `Object`, or as the receiver of `Continuation`- or `CancellableContinuation`-role members (an R8-devirtualised CCI member only when it implements a `CancellableContinuation` member); `s` is not used after `getResult` and never reassigned; every other condition of the next row holds | `suspendCancellableCoroutine<T> { cont -> body }` (import `kotlinx.coroutines.suspendCancellableCoroutine`), `s` and its `CancellableContinuation` cast alias read as the parameter, typed `CancellableContinuation<T>`; the prefix (`new`, `intercepted`, `initCancellability`), `getResult` and the tail dropped; one point | another mode (`2` is `getOrCreateCancellableContinuation`'s reusable mode), a missing or non-adjacent `initCancellability` (`androidx.concurrent.futures`, older kotlinx inline bodies), a `getResult` not directly followed by the tail, a CCI subclass, a `getOrCreateCancellableContinuation`-shaped static, a CCI or `SafeContinuation` named in `R`, a cast of `s` to the CCI class, or an unresolved role: `coroutine: kotlinx builder`; the other cells as in the next row |
+| `suspendCoroutineUninterceptedOrReturn` | in a suspend function or a suspend lambda's `invokeSuspend` (with or without a machine), a builder tail of `K` whose region `R` no row above claims; `R` is the inlined body with `K` as its parameter `c`, its value is `r`, and `r` is used as (a), (b) or (c) | `R` is single-entry and single-exit, only `r` leaves it, and the try-range and monitor rules hold; the probe and sentinel helpers resolve, and a probe resolved by shape has an empty or debug-probe body (one resolved by name or from `--kotlin-lib` is trusted); in a machine, on the IR before the continuation value is substituted, every use treated as `K` is an alias of the prologue's continuation value, and the raw completion has no use outside the prologue's blocks before its join; outside every region, `K`'s uses are those (E7) or the tail-call row allow, plus `probe(K)` in tails; inside `R`, `K` is used only as a value (stored, passed as a plain argument, captured, cast to a Continuation role type) or as the receiver of a Continuation-role member (`getContext`, `resumeWith`), never under an `instance-of` or `check-cast` to a machine base or the `ContinuationImpl` role (R8's inlined `intercepted`, which has no Kotlin form, §5.2), never in the continuation position of a `(.., Continuation)Object` callee, never as an argument of the constructor of a class that is or may be a Continuation subtype, and, when `intercepted` does not resolve, never as a non-receiver argument of a static `(Continuation)Continuation`; `R` names neither the CCI role (its `new`, its members, a method returning it such as `getOrCreateCancellableContinuation`) nor `SafeContinuation`; every sentinel value of `R` other than `S'` flows only into `r` or into comparisons inside `R`, and a body sentinel needs an interned `IntrinsicsKt` facade; `R` holds no suspend call and no other builder tail; in a machine, the point's label store directly precedes `R`, with only spill stores before it, and (E1) to (E8) hold with this point's `X_j` the builder | `suspendCoroutineUninterceptedOrReturn<T> { c -> body }` (import `kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn`), `K` read as `c`, each body sentinel as `COROUTINE_SUSPENDED` (import `kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED`), the tail (`S'`, the test, the probe) dropped; the lambda starts at the first statement after the previous suspension point that mentions `K` other than as the context getter's receiver; one point (a machine's `X_j`, or the tail call of a function without a machine) | a region naming the CCI or `SafeContinuation` role without matching its row exactly (`suspendCancellableCoroutineReusable`, `AwaitContinuation`, other modes, other kotlinx inline bodies), or `K` passed to a Continuation-subtype constructor or to an `intercepted`-shaped static while `intercepted` is unresolved: `coroutine: kotlinx builder`; an unresolved probe or sentinel helper, a tail without the probe test (`.r8o`, which removed it), or a body sentinel without the facade: `coroutine: builder tail not recognised`; a handler over the tail without a machine: `coroutine: builder inside try`; a `return`, suspend call or second tail in `R`, more than `r` leaving `R`, `K` as the receiver of another member or in a continuation position, or a `K` use outside every region: `coroutine: completion stored or passed elsewhere`; `K` under a machine-base `instance-of` or `check-cast`: `coroutine: continuation escapes` |
 
 **Deletable instructions** (E3), and nothing else: the label stores `K.label = k`; stores
 into spill fields of `C` (or of the lambda's class, other than its parameter and capture
@@ -671,14 +731,58 @@ a parameter that is live across a point into its own field; the parameter is a `
 store writes the value the field already holds); the `throwOnFailure` call of the start whose
 argument is `$result` (the result field read of the prologue, or the parameter of
 `invokeSuspend`), and the result field read when it has no other use; the read of `K.label`
-the dispatch switches on; `S`'s definition when every use left is deleted; the prologue, whose
-result `K` the printer drops; and each point's exit test. The field accesses on `K` that are
+the dispatch switches on; `S`'s definition when every use left is deleted, and a
+`getCOROUTINE_SUSPENDED` call whose result d8 dropped (no destination; role `Sentinel`); the
+prologue, whose result `K` the printer drops; and each point's exit test. The field accesses on `K` that are
 deleted cannot throw where they stand: `K` is non-null (a `new` or an instance-of-checked
 cast, or `this`). The state-0 `throwOnFailure` call can throw: a suspend lambda started by
 `createCoroutineUnintercepted(..).resumeWith(Result.failure(e))` reaches `invokeSuspend` at
 label 0 with a `Result.Failure`, and the call throws `e`. Its deletion is still exact relative
 to re-lowering, because kotlinc emits the same call at the start of state 0 of the printed
 function or lambda.
+
+**Builder rows.** At a builder tail the rows apply in table order: `suspendCoroutine`, then
+`suspendCancellableCoroutine`, then `suspendCoroutineUninterceptedOrReturn`. They delete no
+instruction of their own: the prefix (`SafeContinuation` or CCI with `intercepted`), `S'`,
+the test and the probe stay in `kir_of`, and the AST fold drops them, since kotlinc
+re-inlines the builder and regenerates them (a builder point in a machine deletes what any
+point deletes). kotlinc's builder lambdas are inline and `crossinline`, run synchronously and
+hold no suspend call, so moving a statement that does not mention `K` across the lambda's
+start changes neither behaviour nor re-lowering while "only `r` leaves" holds; the first
+statement that mentions `K` lies in `R`, because Kotlin source cannot name `K` outside a
+builder except as `coroutineContext`. Printing: the call is a suspend call of the top-level
+library function with a trailing lambda; the parameter is the debug name of `K` (or of `s`
+or its `CancellableContinuation` cast alias) when it is live in `R` and is not `$completion`
+or `uCont$iv`, else `cont` made unique by the local namer, never `it`; `<T>` is always
+printed: in tail position the function's metadata return type, at a point the type of the
+one `check-cast` of `phi(r, $result)` at `L_j` or `Any?` (two different casts refuse;
+`Nothing` when `L_j` throws `KotlinNothingValueException`, which the named-function row
+drops); the body's value is a single expression or a local assigned on every path
+(`val r: Any?; ..; r`). The fold is anchored at the probe test, runs on `invokeSuspend` before
+the suspend-lambda fold (which turns `this` into the scope receiver, where a `K` `this` must
+become `c`), drops the dead debug aliases of `K` before the tail (d8's `.restart local`
+copies in a catch block included), and folds anonymous classes of the body inside the
+lambda. A site whose plan check held and that no fold rewrote is `kotlin: plan mismatch:
+builder tail not folded`. Each row logs its rewrites under its own name.
+
+**Scope in K4.** `suspendCancellableCoroutine` and `suspendCoroutineUninterceptedOrReturn`
+fire only in a suspend function without a
+continuation class whose tail is the builder, with use (a) `return r`, and with their roles
+resolved by name or reference (the d8 and `.r8` variants with `--kotlin-lib`). A builder in a
+machine, in a suspend lambda, or with use (b) keeps the refusal the other rows give it
+(refuse when unsure). The R8 shape resolvers are not built: CCI by shape (a non-interface
+class implementing the Continuation role transitively, possibly open, with a `{Continuation,
+int}` constructor in either order, one `volatile int` and at least two `volatile Object`
+fields, field updaters or `Unsafe`, and at least one site of the full prefix-and-tail shape;
+mobywatel `Lju/p;`), `CancellableContinuation` by shape (the unique interface CCI implements
+that extends the Continuation role; `Lju/n;`), `initCancellability` and `getResult` by their
+place at every shape site, the probe tie-break (drop a candidate called from a machine base,
+require a call alone on the taken branch of a sentinel test; mobywatel's `Lvq/g;->b` and
+`->c` both have empty bodies), and `intercepted` compared after static resolution through
+the superclass chain (mobywatel calls `Luq/b;->c`, which resolves to `Luq/c;->c`). So the rows
+rewrite nothing on mobywatel. The builder call prints as a `SynthCall` with the qualified
+top-level name, and a body sentinel as an `ExternField` of the `IntrinsicsKt` facade; the
+printer prints both as imported top-level names.
 
 **Try ranges and loops.** Neither is refused. kotlinc splits each try range around a point
 (prior art §2.1); after the deletion, the halves cover remaining blocks with the same
@@ -700,13 +804,26 @@ the machines print as today (§11, D4).
 the standard library, so a continuation or suspend-lambda class has no Kotlin form (§5.2), and
 a machine the step refuses cannot print as Kotlin: the unit falls back to Java (§6.2, reason
 `kotlin: java fallback: coroutine: <refusal>`), as the user decided (§11, D3 (i)). The plan
-decides it (§1.2), so the unit is Java from the start.
+decides it (§1.2), so the unit is Java from the start. No Kotlin unit prints an uninverted
+machine; the AST rows check this rather than trust it. In a Kotlin unit: a suspend lambda
+whose creators all print at a fallback tier is hidden with them (census: not rewritten); one
+whose `invokeSuspend` dropped to a fallback tier folds with that stub as its body; any other
+refusal of the suspend-lambda row is `kotlin: plan mismatch: <reason>`, and on its second
+consecutive round the lambda folds with a bytecode-tier stub body (`throw
+UnsupportedOperationException("dex-rs: ..")`, or `throw null` when the program interns no
+such exception). The row retargets `$default` `SynthCall`s built against the lambda class to
+the creator's class, and retypes expressions typed as the lambda class to the literal's
+function type. A metadata-suspend function of a Kotlin unit left without `suspend` is
+`kotlin: plan mismatch: suspend function without a suspend form`. A plan mismatch drops the
+method to the bytecode tier (§6.2).
 
 Verifier: canonicalise (`docs/VERIFY.md` §6). The original side gets the recorded deletions,
 and the verifier checks (E2) and (E4) itself (a CFG fact and an `xrefs` fact, neither of which
 uses the recogniser), checks that every deleted instruction of a remaining block is of a
 deletable kind for the roles, and then compares the rest with the re-lowered Kotlin, each
 suspend call lowered to a call with the continuation placeholder as its last argument.
+Builder sites are recorded on the plan (`coroutines::builders::BuilderSite`), not in
+`Inversion`; `docs/VERIFY.md` §6.1 states what the verifier checks for them.
 
 ### 4.3 Lambdas, references and SAM conversions
 
@@ -1004,10 +1121,18 @@ lambda groups and access changes (prior art §16).
 
 | pass | shape | exact when | rewrite | refused |
 |---|---|---|---|---|
-| merged continuation | a continuation or suspend-lambda class with a class-id field (an `int`, `short`, `char` or `byte` its constructor stores) whose `invokeSuspend` is one `switch` on the id, each case of the §4.2 shape for one function | each function's creation passes a constant id that selects its case; every function sharing the class is inverted by §4.2 | each case is that function's continuation for §4.2; the class hidden when every function is inverted | one function not inverted: the unit falls back as §4.2 says |
-| outline | a static call of a method of a class R8 synthesised for outlines (no metadata, synthetic, every method static, each called from several classes; `$$ExternalSyntheticOutline` names only confirm) | the callee's body is straight-line, reads only its parameters, and has no `monitor` or handler | the body inlined at the call | a body with control flow |
-| enum unboxing | `int` values in `0..n` flowing from `ordinal + 1` constants into R8's unboxing utility methods and switches | every value of the variable is a constant in `0..n`, or comes from such a flow, or is `0` for null; and no member signature the values flow through changes: the variable is defined and used inside one method body (a constant, a local, a switch, a utility call), since R8 unboxed whole signatures and retyping a parameter, return or field would change its JVM descriptor for every caller | retyped to the enum; `0` as `null`; utility calls as the enum's members | any arithmetic on the value; a value that crosses a parameter, return or field: kept `int`, printed with the constant names as a comment |
-| inlined accessor | a direct read of a property's backing field from another class (R8 inlined the getter and publicised the field), where the getter still exists | the getter is final and has the default shape | the read prints as the property read (`o.x`); the canonicalisation of `docs/VERIFY.md` §3 equates the field read with the getter call | a getter with a body |
+| merged continuation | a continuation or suspend-lambda class with a class-id field (an `int`, `short`, `char` or `byte` its constructor stores) whose `invokeSuspend` is one `switch` on the id, or the `when` on `Int` that §4.6 made of it (literal labels, no binding), each case of the §4.2 shape for one function | each function's creation passes a constant id that selects its case (checked at every reference to the constructor); every function sharing the class is inverted by §4.2; no statement but the id's declaration precedes the dispatch | each case is that function's continuation for §4.2; the class hidden when every function is inverted | one function not inverted: the unit falls back as §4.2 says; a creation with a non-constant id (`non-constant class id`); a statement before the dispatch; an exhausted budget stops the pass without a refusal |
+| outline | a static call of a method of a class R8 synthesised for outlines (no metadata, synthetic, every method static, each called from several classes; `$$ExternalSyntheticOutline` names only confirm) | the callee's body is straight-line (at most 48 IR instructions in 16 blocks joined by gotos), reads only its parameters, has no `monitor` or handler, and calls no outline class; every member and type it names is accessible from the calling class, and declared by the class it is referenced through (an inherited program member is refused); the result nests no deeper than `MAX_DEPTH` | the body inlined at the call, its types from `dexrs_types::infer` on the callee's IR; an argument that is reused, reordered or preceded by an effect (the terminator's read of a parameter after an effect included) is first bound to a `val` temporary, in left-to-right order, and an effectful value is inlined only when it is the youngest pending one, at most once per consuming instruction; a discarded impure result is bound to an unused `val`; a throwing outline inlines only in statement position; each body is rewritten whole or restored | a body with control flow (`body has control flow`); one that reads other state (`reads non-parameter state`); a callee that calls an outline class (`outline calls another outline`); a throwing outline in a `val` declaration (`throwing outline in declaration`); a result deeper than `MAX_DEPTH` (`inlined body too deep`) |
+| enum unboxing | `int` values in `0..n` flowing from `ordinal + 1` constants into R8's unboxing utility methods and switches (a `Stmt::Switch` or §4.6's `when`) | every value of the variable is a constant in `0..n`, or comes from such a flow, or is `0` for null; and no member signature the values flow through changes: the variable is defined and used inside one method body (a constant, a local, a switch, a utility call), since R8 unboxed whole signatures and retyping a parameter, return or field would change its JVM descriptor for every caller; each use is a sanctioned one (an assignment to the variable, `==`/`!=`, a direct utility argument, a `switch`/`when` subject); every non-last case of a switch ends in `break`, `return`, `throw`, `continue` or a labelled break, and no nested unlabelled `break` leaves it; the utilities are effect-free (no handler; constants, phis, `int` `+`/`-`, `Integer.valueOf`, `String` and `StringBuilder` operations, `NullPointerException`/`IllegalArgumentException` construction), their zero case throws `null` or a new `NullPointerException` (`valueOf`'s no-match case `IllegalArgumentException` or `NullPointerException`); `zeroCheck(c, msg)` only with a literal `msg`; the body is nested at most 100 levels | retyped to the enum; `0` as `null`; utility calls as the enum's members (`zeroCheck(c, msg)` as `c!!`); a nullable local prints its explicit `E?`; a partial `when` without a default gains `else -> {}` (kotlinc 2.4.21 requires an exhaustive enum `when`); the rewrite runs on a copy and is committed whole | any arithmetic on the value; `compareTo` with `0`; any other use; a value that crosses a parameter, return or field: kept `int`, printed with the constant names as a comment; a falling-through switch (`switch falls through`); a body deeper than 100 levels (`body too deep`) |
+| inlined accessor | a direct read of a property's backing field from another class (R8 inlined the getter and publicised the field), where the getter still exists; writes and same-class reads are not candidates | the getter is final by its metadata and by its JVM flags and has the default shape on its lifted IR; a protected property is read through `this` or a receiver whose static type is a subtype of the reading class (a static protected read is refused); a cross-unit fold is a conservative subset of §4.9's (no custom accessor, delegated, `lateinit`, `const`, receiver or context property) | the read prints as the property read (`o.x`), never in Java property syntax when the owner is in a Kotlin unit; the canonicalisation of `docs/VERIFY.md` §3 equates the field read with the getter call | a getter with a body; a property §4.9 does not fold (`property not folded`) |
+
+K4 measured the four rows on the `.r8` and `.r8o` fixtures and on mobywatel: 0 rewrites on the
+fixtures (169 `.r8` and 22 `.r8o` replayed methods; positive cases come from synthetic test
+data), and on mobywatel outline 12 (refused: `body has control flow` 24, `reads
+non-parameter state` 4), inlined accessor 1, merged continuation 0, enum unboxing 0. R8
+strips `InnerClass`/`EnclosingMethod` from an obfuscated merged suspend-lambda class
+(`coroutines.r8o`'s `Lo;`), so it forms its own top-level unit without metadata (Java) instead
+of joining its creator's; a unit-grouping rule for such classes is open.
 
 ## 5. The Kotlin printer
 
@@ -1153,6 +1278,7 @@ Nullability (§2.3) prints as follows.
 | `L: { .. break L; .. }` (labeled block) | `L@ do { .. break@L .. } while (false)` | every `break` and `continue` inside that targets an enclosing loop is printed with its label, since an unlabeled one would bind to the `do` (checked with kotlinc 2.4.21) |
 | `synchronized (x) { }` | `synchronized(x) { }` | the stdlib's inline function compiles to the monitor region (`docs/VERIFY.md` §3) |
 | `throw`, `try`/`catch`/`finally` | the same | multi-catch `catch (A \| B e)` prints as two clauses with the same body |
+| statements after one that cannot complete normally | not printed | the statement certainly cannot complete normally: a `return`, `throw`, `break` or `continue`, or an `if`/`else`, block or `try` made only of such statements (loops, `switch`, labels and constant conditions are left alone, where Java and kotlinc can disagree). The Java printer already drops them (`docs/DECOMPILE.md`, print flow). kotlinc checks definite assignment even in unreachable code, so a tidy-pass copy left after a `break` (e.g. `break@L; throw th` with `th` unassigned on that path) would not compile. Added in K4 (2026-11-28). |
 | `assert` | `assert(c) { m }` | only with the `-Xassertions` mode the oracle sets (§10.2); otherwise as the `if`/`throw` it compiled to |
 | try-with-resources | the expansion printed explicitly | Kotlin's `use { }` has another shape and is not printed for Java's |
 | `this` qualified, `Outer.this`, `super` | `this@Outer`, `super@Outer`, `super<I>.m()` | always |
@@ -1264,6 +1390,16 @@ paired with `FALLBACK_PREFIX`) holding the reason's text after `kotlin: java fal
   unit (§4.2) runs the coroutine step itself (§3.1) on the machine's function or
   `invokeSuspend` and refuses with the step's refusal (`coroutine: <refusal>`). A class a
   machine needs is judged by this check, not by §5.2's form test.
+  `coroutines::suspend_fns_plan_check(cx, class)`, for every class of a candidate unit, runs
+  the step on each metadata-suspend function (or renamed `$suspendImpl`) without a
+  continuation class and requires of `kir_of(m)`: the completion and its casts only as the
+  continuation argument of an (E6)-valid suspend call (a `$default` stub's continuation
+  position included), as the receiver of the context getter, inside a `suspendCoroutine`
+  body whose helpers all resolve, or inside a builder region §4.2's rows accept; and no
+  surviving comparison with the sentinel. It refuses with `coroutine: kotlinx builder`,
+  `coroutine: completion stored or passed elsewhere`, `coroutine: COROUTINE_SUSPENDED test
+  not inverted`, a builder row's refusal, or (E6)'s. The units both checks read are suspend
+  deps (§1.2).
 - **Compose.** `compose::plan_check(cx, m)` for every composable `m` of the unit and every
   composable lambda's block method (§4.4). It holds when `compose::elision` (§4.4) computes
   the record of `m` and:
@@ -1628,8 +1764,8 @@ a row is exact or absent.
 
 | fact | where | stage |
 |---|---|---|
-| the `SafeContinuation`, `intercepted` and probe roles under renaming | §4.2 | K4, on `.r8o` |
-| merged continuations (`CoroutineStateMachineMergeCandidates`, R8 2026) in the R8 the corpus uses | §4.15 | **Confirmed in K0** (`fixtures/README.md`): R8 9.5.28 horizontally merges `SuspendLambda` subclasses via synthetic `byte $r8$classId` (renamed `e`) in `coroutines.r8o`, `coroutinesx.r8o` and `runtime.r8o` (no `ContinuationImpl` merged); K4 |
+| the `SafeContinuation`, `intercepted` and probe roles under renaming | §2.2, §4.2 | **Settled in K4** on `kotlin-coroutines.r8o.dex` (R8 9.5.28): `SafeContinuation` survives renamed (`Lr0;`) and resolves by shape; R8 inlines `SafeContinuation.getOrThrow` and `IntrinsicsKt.intercepted` (no member; `suspendCoroutine` builds `new SafeContinuation(completion)` with no `intercepted` call), and removes `DebugProbesKt.probeCoroutineSuspended` with its `if (r === COROUTINE_SUSPENDED)` probe block; `Continuation.getContext()` survives renamed (`Lc;->b()Lt;`, with `Ld;->b()Lt;` and `Ln0;->b()Lt;` on the bases) and resolves by shape. 0 false positives against the mappings. So the `suspendCoroutine` row and both builder rows refuse on `.r8o`. On mobywatel, `getCOROUTINE_SUSPENDED` resolves to the part class (`Luq/d;->e()`) while calls go through the facade (`Luq/b;->e()`), which the step resolves; the shape probe is ambiguous there (`Lvq/g;->b`, `Lvq/g;->c`), which the planned tie-break of §4.2 settles |
+| merged continuations (`CoroutineStateMachineMergeCandidates`, R8 2026) in the R8 the corpus uses | §4.15 | **Confirmed in K0** (`fixtures/README.md`): R8 9.5.28 horizontally merges `SuspendLambda` subclasses via synthetic `byte $r8$classId` (renamed `e`) in `coroutines.r8o`, `coroutinesx.r8o` and `runtime.r8o` (no `ContinuationImpl` merged); **K4**: the row recognises the real `coroutines.r8o` class `Lo;`, whose `InnerClass`/`EnclosingMethod` R8 stripped, so it is its own Java unit (§4.15) |
 | R8 `--classfile` with `-applymapping` reproducing the DEX variant's renaming | §10.1 | **Confirmed in K0** (`fixtures/README.md`): reproduces DEX renaming on 863/864 shared classes (1 exception: `kotlin.Pair` in `multifile`), 19/20 entry-class and `main()` parity |
 | the `$changed` slot order of receivers and the intrinsic `remember` test's form for a receiver and for a slot of `$changed1` | §4.4, slots and `remember` row | **Confirmed in K3 (correction to §4.4 draft)** on kotlinc 2.4.21 + compose-compiler-plugin + runtime 1.7.6: slot order is `context parameters -> extension receiver -> value parameters -> dispatch receiver (this)` (`Int.Badge` slot 0, `Screen.Header` `level=0`/`this=1`, `Screen.Row` `ext=0`/`width=1`/`this=2`, `Twelve` `p12=11` in `$changed1`) |
 | `key` with several keys passes a tree of `joinKey` calls whose leaves are the keys in order; a primitive key is boxed | §4.4 movable-group row | **Confirmed in K3**: 1 key passes boxed value directly; 2 keys pass `c.joinKey(a, b)`; 3+ keys pass left-nested `joinKey` tree with leaves left-to-right and primitives boxed; early `return` inside `key` emits `endMovableGroup()` before returning and is refused (`compose: key: ..`) |
@@ -1858,6 +1994,17 @@ noted.
   to Java (decided by the plan, §1.2). (b) is what the construction allows exactly (prior art
   §2.4); (c)'s builders are ordinary calls once the lambdas they take are recovered, and need
   no row. (i) keeps the machine readable as Java where (ii) would leave an IR listing.
+  *Amended 2026-11-27 (user decision, K4):* scope (c) is taken for exactly two builders, each
+  by an exact §4.2 row: `suspendCoroutineUninterceptedOrReturn` (the stdlib intrinsic) and
+  `suspendCancellableCoroutine` (kotlinx, mode 1 with `initCancellability`). D3 reads "(b)
+  with (i), plus two exact builder rows". Every other kotlinx builder
+  (`suspendCancellableCoroutineReusable`, `flow { }`, `launch`, ..), and every region that
+  names the `CancellableContinuationImpl` or `SafeContinuation` role without matching a row
+  exactly, stays refused (`coroutine: kotlinx builder`). (i) is unchanged: a refusal of either
+  row sends its unit to Java. The cause: at K4's first gate, 88 of the 90 fixture machines not
+  rewritten came from two functions that "(b) with (i)" refused, each taking its whole unit
+  to Java (`coroutines`' `intrinsic()`, with `Fetcher` by cascade, and `coroutinesx`'
+  `await()`).
 - **D4. Coroutines under the Java target.** (a) Unchanged (§4.2); (b) jadx's linearized
   pseudo-Java with an `await` marker, which does not compile; (c) a comment per suspension
   point, code unchanged. *Decided: (a).* Java output must not change unless a stage says so,

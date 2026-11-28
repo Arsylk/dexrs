@@ -118,11 +118,11 @@ pub use pass::{KotlinRow, NoOpRow, RowPlace, RowScope, early, late, passes};
 pub use plan::{
     CandidateCounts, Census, CensusEntry, ClassMeta, Construct, DefaultStub, DefaultStubKind,
     Instance, JudgedCensus, JudgedCounts, KotlinBudgets, KotlinOptions, KotlinPlanned,
-    KotlinProgram, KotlinUnits, LibraryDecl, LibraryMetadata, LiftOther, MAX_CLASS_FILE,
-    MachineClass, MachineKind, MappingClass, MemberDecl, MemberDeclKind, MetadataIndex,
-    ProgramFacts, PropertyGroup, ResolvedBy, RoleMember, RoleReport, RoleResolution, RuntimeMap,
-    RuntimeRole, SingletonGetter, SingletonHolder, UnitLanguage, count_concat, judge_unit,
-    languages, plan,
+    KotlinProgram, KotlinUnits, KotlinxCancellable, LibraryDecl, LibraryMetadata, LiftOther,
+    MAX_CLASS_FILE, MachineClass, MachineKind, MappingClass, MemberDecl, MemberDeclKind,
+    MetadataIndex, ProgramFacts, PropertyGroup, ResolvedBy, RoleMember, RoleReport, RoleResolution,
+    RuntimeMap, RuntimeRole, SingletonGetter, SingletonHolder, UnitLanguage, count_concat,
+    judge_unit, languages, plan,
 };
 pub use read::{DEFAULT_MODULE_NAME, class_descriptor};
 pub use schema::MAX_DECODED_SIZE;

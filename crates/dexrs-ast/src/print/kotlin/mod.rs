@@ -510,8 +510,12 @@ pub(super) struct KtPrint<'a> {
     pub next_label: u32,
     /// Whether a property accessor's body is being printed (`field` is reserved there).
     pub in_accessor: bool,
-    /// In a Kotlin extension function, the JVM parameter printed as `this`.
-    pub this_local: Option<crate::expr::LocalId>,
+    /// In a Kotlin extension function, the JVM parameter printed as `this`, with the frame
+    /// depth of the function's body: a member printed in place inside that body (an anonymous
+    /// object's) pushes frames of its own, and its locals never print as `this`. The third
+    /// element is the function's name, the label a capture of the receiver inside such a
+    /// member prints with (`this@name`).
+    pub this_local: Option<(crate::expr::LocalId, usize, Option<Box<str>>)>,
 }
 
 impl Printer<'_> {

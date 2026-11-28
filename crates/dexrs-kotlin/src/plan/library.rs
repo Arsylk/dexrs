@@ -49,6 +49,9 @@ struct LibClass {
     methods: BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>,
     /// The fields the class file (or its library superclasses) declares: `name -> descriptors`.
     fields: BTreeMap<Box<str>, BTreeSet<Box<str>>>,
+    /// The internal names of every superclass and superinterface the jars declare for the
+    /// class, transitively (class-file facts; `java/lang/Object` excluded).
+    supertypes: BTreeSet<Box<str>>,
 }
 
 /// The library part of the metadata index, with the jars that gave it.
@@ -112,6 +115,20 @@ impl LibraryMetadata {
             .get(&ty)
             .and_then(|c| c.fields.get(name))
             .is_some_and(|ds| ds.contains(descriptor))
+    }
+
+    /// Whether the class files of the jars make library class `ty` a subtype of the class or
+    /// interface with descriptor `dst` (`Lpkg/Name;`) through its superclasses and
+    /// superinterfaces, transitively. Only supertypes the jars declare are followed (a
+    /// supertype outside every jar ends the walk), so `false` means "not known".
+    #[must_use]
+    pub fn class_file_subtype(&self, ty: TypeId, dst: &str) -> bool {
+        let Some(stem) = dst.strip_prefix('L').and_then(|d| d.strip_suffix(';')) else {
+            return false;
+        };
+        self.classes
+            .get(&ty)
+            .is_some_and(|c| c.supertypes.contains(stem))
     }
 
     /// The decoded metadata of library class `ty`, `None` when it has none or it failed.
@@ -187,12 +204,39 @@ impl LibraryMetadata {
     }
 }
 
+/// The internal names of every superclass and superinterface of `pc` reachable through the
+/// parsed class files (bounded: at most `MAX_SUPER_DEPTH * 16` classes are visited).
+fn supertype_closure(
+    parsed: &BTreeMap<Box<str>, ParsedClass>,
+    pc: &ParsedClass,
+) -> BTreeSet<Box<str>> {
+    let mut out: BTreeSet<Box<str>> = BTreeSet::new();
+    let mut stack: Vec<&str> = pc.super_name.iter().map(AsRef::as_ref).collect();
+    stack.extend(pc.interfaces.iter().map(AsRef::as_ref));
+    let mut steps = 0usize;
+    while let Some(cur) = stack.pop() {
+        steps += 1;
+        if steps > MAX_SUPER_DEPTH * 16 {
+            break;
+        }
+        if !out.insert(cur.into()) {
+            continue;
+        }
+        if let Some(sp) = parsed.get(cur) {
+            stack.extend(sp.super_name.iter().map(AsRef::as_ref));
+            stack.extend(sp.interfaces.iter().map(AsRef::as_ref));
+        }
+    }
+    out
+}
+
 /// Raw parsed information for one class file loaded from a library jar (either directly
 /// referenced by the program or reached as a superclass / multi-file facade part).
 #[derive(Default)]
 struct ParsedClass {
     ty: Option<TypeId>,
     super_name: Option<Box<str>>,
+    interfaces: Vec<Box<str>>,
     metadata: Option<Result<KotlinClassMetadata, Error>>,
     methods: BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>,
     fields: BTreeMap<Box<str>, BTreeSet<Box<str>>>,
@@ -350,6 +394,7 @@ fn load_from_opened(
                 .super_class()
                 .map(|c| lossy(c.name))
                 .filter(|s| s.as_ref() != "java/lang/Object"),
+            interfaces: class.interfaces().iter().map(|c| lossy(c.name)).collect(),
             ..ParsedClass::default()
         };
         for m in class.methods() {
@@ -383,6 +428,14 @@ fn load_from_opened(
                 queue.push_back(sup.clone());
             }
         }
+        // Enqueue superinterfaces too, so a supertype closure crosses library classes the
+        // program never names (`CoroutineDispatcher` -> `ContinuationInterceptor` ->
+        // `CoroutineContext$Element` -> `CoroutineContext`).
+        for i in &pc.interfaces {
+            if entries.contains_key(i.as_ref()) && queued.insert(i.clone()) {
+                queue.push_back(i.clone());
+            }
+        }
         // Enqueue `k = 5` part classes of a `MultiFileClassFacade` (`k = 4`).
         if let Some(Ok(meta)) = &pc.metadata {
             if let KotlinMetadata::MultiFileClassFacade(parts) = &meta.metadata {
@@ -408,6 +461,7 @@ fn load_from_opened(
             facade_package: None,
             methods: pc.methods.clone(),
             fields: pc.fields.clone(),
+            supertypes: supertype_closure(&parsed, pc),
         };
 
         // Inherit methods and fields along the superclass chain inside the jars (cycle-guarded).

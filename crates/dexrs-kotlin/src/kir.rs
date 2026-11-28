@@ -1,9 +1,6 @@
 //! The Kotlin IR step of `docs/KOTLIN.md` §3.1: `kir_of(m)`, which is coroutine inversion's
 //! new IR when the method is a recognised state machine and `ir_of(m)` otherwise, with the
 //! [`Inversion`] record the verifier and the report read.
-//!
-//! K1 lands the plumbing only: [`invert`] inverts nothing yet (stage K4 fills it in
-//! `coroutines/`), so [`kir_of`] is `ir_of` itself.
 
 use std::borrow::Cow;
 
@@ -61,6 +58,12 @@ pub struct KirOf<'a> {
     /// Whether an inversion was built and discarded because its output failed
     /// `dexrs_ir::verify_with` (counted as `kotlin-ir: verify`, a bug).
     pub verify_failed: bool,
+    /// Why a state machine was left uninverted: the step's refusal, or `kotlin-ir: verify`
+    /// when its output failed verification. In a Kotlin unit the plan's check of the machine
+    /// held, so a refusal here is a `kotlin: plan mismatch` (`docs/KOTLIN.md` §6.2), which the
+    /// AST rows of §4.2 also detect on the uninverted body and log. `None` when `ir` was
+    /// inverted or is not a state machine.
+    pub refusal: Option<KotlinRefusal>,
 }
 
 /// Inverts the state machine of `ir` (`ir_of(m)`): `Ok(Some(..))` with the new IR and its
@@ -71,21 +74,19 @@ pub struct KirOf<'a> {
 /// # Errors
 ///
 /// The refusal of a machine the step cannot invert (`coroutine: <refusal>` in the report).
-///
-/// In K1 no machine is recognised here, so it answers `Ok(None)`; the plan refuses every
-/// state-machine class through `coroutines::plan_check` instead.
 pub fn invert(
     ir: &MethodIr,
     cx: &PlanCx<'_>,
 ) -> Result<Option<(MethodIr, Inversion)>, KotlinRefusal> {
-    let _ = (ir, cx);
-    Ok(None)
+    crate::coroutines::invert(ir, cx)
 }
 
 /// `kir_of(m)` for `ir` (`ir_of(m)`) in a Kotlin unit: [`invert`]'s IR when it inverted the
 /// method and the result passes `dexrs_ir::verify_with`, else `ir` itself. It never fails a
-/// method: a refusal or an exhausted budget leaves `ir` (the plan has then already made the
-/// unit Java, `docs/KOTLIN.md` §1.2).
+/// method: a refusal or an exhausted budget leaves `ir` and is returned in
+/// [`KirOf::refusal`]. The plan's checks run the same step under the final languages' read
+/// units (`docs/KOTLIN.md` §1.2, §6.2), so in a Kotlin unit that refusal is a
+/// `kotlin: plan mismatch`, never an expected outcome.
 #[must_use]
 pub fn kir_of<'a>(ir: &'a MethodIr, cx: &PlanCx<'_>) -> KirOf<'a> {
     match invert(ir, cx) {
@@ -95,19 +96,28 @@ pub fn kir_of<'a>(ir: &'a MethodIr, cx: &PlanCx<'_>) -> KirOf<'a> {
                     ir: Cow::Owned(new),
                     inversion: Some(inversion),
                     verify_failed: false,
+                    refusal: None,
                 }
             } else {
                 KirOf {
                     ir: Cow::Borrowed(ir),
                     inversion: None,
                     verify_failed: true,
+                    refusal: Some(KotlinRefusal::new("kotlin-ir: verify")),
                 }
             }
         }
-        Ok(None) | Err(_) => KirOf {
+        Ok(None) => KirOf {
             ir: Cow::Borrowed(ir),
             inversion: None,
             verify_failed: false,
+            refusal: None,
+        },
+        Err(r) => KirOf {
+            ir: Cow::Borrowed(ir),
+            inversion: None,
+            verify_failed: false,
+            refusal: Some(r),
         },
     }
 }

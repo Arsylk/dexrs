@@ -361,8 +361,11 @@ file groups); the Kotlin IR step, which inverts coroutine state machines into
 `kir_of` (an IR step, because it deletes CFG edges); then recovery passes:
 intrinsics removal, property folding, string templates, lambda and SAM
 recovery, `when`, safe calls and elvis, smart casts, elision of generated
-members, Compose boilerplate, R8 inversions (outlines, merged classes, enum
-unboxing); and Kotlin legalise with its checker. The contract is
+members, Compose boilerplate, the coroutine rows (suspend functions and
+lambdas, the `suspendCoroutine`, `suspendCancellableCoroutine` and
+`suspendCoroutineUninterceptedOrReturn` builders), R8 inversions (merged
+continuations, outlines, enum unboxing, inlined accessors); and Kotlin legalise
+with its checker. The contract is
 `docs/KOTLIN.md`.
 
 ### 4.10 `dexrs-verify` and `dexrs-decompile`

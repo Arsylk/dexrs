@@ -264,17 +264,32 @@ fn census_and_languages_on_kotlin_fixtures() {
                 assert!(planned.as_any().downcast_ref::<KotlinPlanned>().is_some());
             }
 
-            // Coroutines fixture: machines cause K4 fallback ("coroutine: stub") in K1.
+            // Coroutines fixture: K4 inverts the machines (no K1 `coroutine: stub` remains).
+            // Without `--kotlin-lib` the library suspend callees fail E6, and `intrinsic`
+            // (`suspendCoroutineUninterceptedOrReturn`) lets its completion escape, so its unit
+            // falls back with K4 reasons only (D3).
             if fname == "kotlin-coroutines.dex" {
                 assert!(ku.census().program(Construct::MachineContinuation) > 0);
                 assert!(ku.census().program(Construct::MachineSuspendLambda) > 0);
                 assert!(ku.census().program(Construct::ThrowOnFailure) > 0);
                 assert!(ku.census().program(Construct::ResumeBeforeInvoke) > 0);
-                assert!(counts.java > 0, "coroutines units fall back in K1");
+                for i in 0..unit_plan.units().len() {
+                    let Some(lang) = ku.language(UnitId(i as u32)) else {
+                        continue;
+                    };
+                    for r in &lang.reasons {
+                        assert_ne!(r.as_str(), "coroutine: stub", "{fname}: K1 stub reason");
+                        if r.as_str().starts_with("coroutine:") {
+                            assert_eq!(r.owner(), KotlinStage::K4, "{fname}: {r}");
+                        }
+                    }
+                }
                 assert!(
                     ku.owner_counts()
                         .iter()
-                        .any(|(o, _)| o.contains(KotlinStage::K4))
+                        .all(|(o, _)| *o == OwnerSet::of(KotlinStage::K4)),
+                    "{fname}: only K4 fallbacks expected: {:?}",
+                    ku.owner_counts()
                 );
             }
 
@@ -380,8 +395,9 @@ fn exhausted_plan_budget_marks_units_java_with_budget_reason() {
     });
 }
 
+/// `kir_of` is `ir_of` (borrowed, no inversion) for methods that are not state machines.
 #[test]
-fn kir_of_is_identity_in_k1() {
+fn kir_of_is_identity_outside_machines() {
     let path = plan_util::fixtures_dir().join("dex/kotlin-coroutines.dex");
     let opts = KotlinOptions::default();
     plan_util::with_program(&path, |program| {

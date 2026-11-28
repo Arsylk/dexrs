@@ -1,31 +1,40 @@
-//! `docs/KOTLIN.md` §4.2, Coroutine state machines: its rows, which stage K4 fills
-//! (`docs/ROADMAP.md` Phase 4). In K1 each row is a no-op under its final name, scope and
-//! place, and [`plan_check`] refuses every state-machine class with `coroutine: stub`.
+//! `docs/KOTLIN.md` §4.2, Coroutine state machines: IR inversion, exact plan check, all 6 AST
+//! recovery rows, and the merged-continuation / merged-suspend-lambda helpers shared with
+//! `pass/r8.rs` (`k4coro-api.md`).
 
-use dexrs_model::ClassId;
+mod builders;
+mod canon;
+mod invert;
+mod merged;
+mod passes;
 
-use crate::cx::{KotlinRefusal, PlanCx};
-
-crate::pass::no_op_rows! {
-    "4.2":
-    late Class NAMED_SUSPEND_FUNCTION "named suspend function";
-    late Class TAIL_CALL_SUSPEND_FUNCTION "tail-call suspend function";
-    late Class SUSPEND_FUNCTION_WITHOUT_POINTS "suspend function without points";
-    early Class SUSPEND_LAMBDA "suspend lambda";
-    late Class RESTRICTED_SUSPEND_LAMBDA "restricted suspend lambda";
-    late Body SUSPEND_COROUTINE "suspendCoroutine";
-}
-
-/// Plan check for a coroutine state-machine class (`docs/KOTLIN.md` §6.2).
-///
-/// In K1 this is a stub refusing every state-machine class with `coroutine: stub`; stage K4
-/// replaces it with coroutine inversion (`docs/ROADMAP.md` Phase 4).
+pub(crate) use invert::{invert, plan_check, suspend_fns_plan_check};
 #[allow(
-    clippy::unnecessary_wraps,
-    reason = "K1 stub keeping the final Option<KotlinRefusal> signature for stage K4"
+    unused_imports,
+    reason = "re-exported seam for k4r8 (pass/r8.rs) per k4coro-api.md"
 )]
-#[must_use]
-pub(crate) fn plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<KotlinRefusal> {
-    let _ = (cx, class);
-    Some(KotlinRefusal::new("coroutine: stub"))
-}
+pub(crate) use merged::{
+    MergedMachineInfo, MergedMachineKind, is_merged_machine, merged_machine_info,
+    merged_machine_info_in_unit,
+};
+#[allow(
+    unused_imports,
+    reason = "re-exported seam for k4r8 (pass/r8.rs) per k4coro-api.md"
+)]
+pub(crate) use passes::{fold_merged_suspend_lambda, try_hide_merged_continuation};
+
+use crate::pass::{KotlinRow, RowScope};
+
+/// This section's 6 rows, in the order of `docs/KOTLIN.md` §4.2's table.
+pub(crate) static ROWS: &[KotlinRow] = &[
+    KotlinRow::late(&passes::NAMED_SUSPEND_FUNCTION, RowScope::Class, "4.2"),
+    KotlinRow::late(&passes::TAIL_CALL_SUSPEND_FUNCTION, RowScope::Class, "4.2"),
+    KotlinRow::late(
+        &passes::SUSPEND_FUNCTION_WITHOUT_POINTS,
+        RowScope::Class,
+        "4.2",
+    ),
+    KotlinRow::early(&passes::SUSPEND_LAMBDA, RowScope::Class, "4.2"),
+    KotlinRow::late(&passes::RESTRICTED_SUSPEND_LAMBDA, RowScope::Class, "4.2"),
+    KotlinRow::late(&passes::SUSPEND_COROUTINE, RowScope::Body, "4.2"),
+];

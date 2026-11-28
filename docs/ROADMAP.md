@@ -515,6 +515,84 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    instance still printed in a candidate unit of either language) at most `(1 − i/n + 0.05)`
    times `candidate − deferred`, `i` being the machines rewritten and `n` the machines' count
    `candidate − deferred`; the facts of `docs/KOTLIN.md` §9 owned by K4 settled.
+   - **Done (2026-11-28, run K4; gate reports `.orchestration/plugins/reports/stagegate-K4-1.json`
+     and `stagegate-K4-2.json`, repair `repair-K4.json`, decisions K4-5 to K4-8 in
+     `.orchestration/plugins/decisions-K4.md`; the final fix is in `fix-guarded.json` and
+     `stagegate-K4-3.json`).** After Gate 2, one fix landed: the Kotlin printer no longer prints
+     statements after one that cannot complete normally (`docs/KOTLIN.md` §5.5). It fixes the
+     d8 `guarded()` output `break@L2; throw th` (`th` unassigned), and the regression test is
+     `crates/dexrs-decompile/tests/k4_guarded.rs`. Re-verified in `stagegate-K4-3.json`:
+     `check.sh --apk` exit 0 (2,843 dev, 503 release, 51 apk tests passed); Java still
+     byte-identical on the fixtures, hink and mobywatel; fixtures still 88/90; mobywatel census,
+     rewrite counts, bounds, D3, 1-vs-16 determinism and neutrality unchanged; recompile rates
+     identical. On mobywatel, 235 `.kt` files lose only unreachable lines (1,009 lines, 0
+     added). The Gate 2 numbers below stand. `scripts/check.sh --apk` ran once with exit 0
+     (3,539 s: 2,842 dev, 503 release and 51 apk tests passed, 0 failed; no budget miss, so
+     K4-6 did not apply). Java output is byte-identical to `target-shared/d6-base/dexrs` on all
+     192 fixtures, hink (5,303 files) and mobywatel (90,759 files); plugin neutrality and 1 vs
+     16 thread determinism hold (80 Kotlin fixtures, hink, mobywatel; mobywatel `--target
+     kotlin --verify off` 52.5 s at 16 threads). The user widened D3 for exactly two builders
+     (K4-8, `docs/KOTLIN.md` §11 D3, §4.2), and the §9 facts K4 owns are settled.
+     - Fixtures (real `--kotlin-lib` exports, final unit languages; rate K4-7): `coroutines`
+       17/17 and `.r8` 17/17, `coroutinesx` 27/28 and `.r8` 27/28, so 88/90 = 97.8% overall and
+       at least 96.4% per variant, with 0 machines excluded as legitimately refused. The
+       machine not rewritten is `CoroutinesXKt$useAll$1` in both `coroutinesx` variants: it
+       inverts, but its creator `useAll()` prints at tier 3 (`types`: `runBlocking { .. }`
+       returns `T`, so the `check-cast String` prints `as String?`). `.r8o`: 0 export census
+       candidates in both sets; the isolated inversion rate is `coroutines.r8o` 4/14 = 28.6%,
+       `coroutinesx.r8o` 0/32 = 0.0%.
+     - Execution oracle (`kotlin_exec_coroutines`): 0 differences on all 4 variants
+       (recompiled units 0/0/1/2, cases executed 16/12/14/12). Coverage is thin: the units
+       holding the two builder rows (`CoroutinesKt`, `CoroutinesXKt`) do not recompile, for
+       Kotlin printing gaps outside the coroutine rows, so neither row's output and none of
+       the d8 inverted machines is executed; the only recompiled inverted machines are
+       `Fetcher`'s 3 on `coroutines.r8`. Gate 2 reported this as its one failing item; it is
+       follow-up (a) below.
+     - Mobywatel candidate units (`--target kotlin --verify report --threads 3`): all 21 fixed
+       census candidate counts equal K01's (`machine.continuation` 2,972,
+       `machine.suspend_lambda` 8,215, `throw_on_failure` 22,631, `resume_before_invoke`
+       11,195), deferred 0. Rewritten: 1,686/11,187 = 15.07% of the machines (continuations
+       1,553/2,972 = 52.3%, suspend lambdas 133/8,215 = 1.6%), recorded and not gated (K4-5).
+       Bounds, factor `1 − i/n + 0.05` = 0.89929: `throw_on_failure` unrewritten 19,981 <=
+       20,351.8 (margin 370.8); `resume_before_invoke` unrewritten 9,960 <= 10,067.5 (margin
+       107.5). D3 holds: 0 of 20,046 `.kt` files extend or import a machine base or contain
+       `invokeSuspend`, `getCOROUTINE_SUSPENDED` or `probeCoroutineSuspended`; 0 `coroutine:
+       stub` and 0 plan-mismatch fallbacks (2 methods with a plan-mismatch log print at the
+       bytecode tier). Units 20,062 Kotlin / 25,317 Java. The builder rows rewrite nothing on
+       mobywatel (its kotlinx is R8-renamed and the rows resolve roles by name only). Causes
+       of the gap: R8 outlines nested lambda bodies into static forwarders on the suspend-lambda
+       class, which the plan refuses (`suspend lambda member used outside it`, 573 units); R8
+       makes creators static synthetic methods of plain classes, which have no Kotlin form, so
+       their lambdas are hidden with them (737 suspend lambdas in Kotlin units); (E6)
+       propagation (`callee in Java unit` 211, `non-suspend callee` 128).
+     - Kotlin recompile, all 20 sets: d8 145/494 = 29.4% (K2V1 146/412 = 35.4%), `.r8`
+       122/504 = 24.2% (K2V1 121/419 = 28.9%). The only numerator change from Gate 1 is
+       `coroutines.r8` 0 to 1 (`Fetcher`); the denominators grew because the coroutine units
+       are now Kotlin (`coroutines` d8 0/21, `.r8` 1/21; `coroutinesx` d8 0/31, `.r8` 1/32).
+     - R8 inversions (`docs/KOTLIN.md` §4.15): the four rows (merged continuation, outline,
+       enum unboxing, inlined accessor) rewrite nothing on the `.r8`/`.r8o` fixtures (169 and
+       22 replayed methods); on mobywatel outline 12, inlined accessor 1, merged continuation
+       0, enum unboxing 0. Positive coverage comes from synthetic test data.
+     - The mobywatel 80% target moves to a fallback-reduction stage before K5 (K4-5), which
+       takes the follow-ups below as its scope.
+     - Follow-ups: (a) Kotlin printing repairs so that the coroutine fixture units recompile
+       and the execution oracle runs the inverted code: `Ref$ObjectRef` boxes, modifiers of
+       local classes (`private class`), inline-class mangled names (`Result.box-impl`,
+       ``Result.`constructor-impl` ``), kotlinx `$default` and `DefaultImpls` stubs
+       (`launch$default`, `Channel$default`, `SendChannel$DefaultImpls`), suspension calls
+       printed outside a coroutine body, and `abstract override suspend fun emit` with a body
+       in local `FlowCollector` classes (also `useAll()`'s tier 3, and `guarded()`'s
+       uninitialised catch-path `th` on d8); (b) the builder rows resolving R8-renamed kotlinx
+       by shape on real applications (the `CancellableContinuationImpl` and
+       `CancellableContinuation` shape resolvers, the probe tie-break, `intercepted` through
+       the superclass chain, `docs/KOTLIN.md` §4.2), and the rows inside machines and suspend
+       lambdas: 0 rewrites on mobywatel today; (c) the remaining coroutine fallback reasons on
+       mobywatel (units by first reason: `suspend lambda member used outside it` 573, `callee
+       in Java unit` 211, `non-suspend callee` 128, `suspend lambda modifies parameter field`
+       49, `COROUTINE_SUSPENDED test not inverted` 23, `unrecognised sentinel comparison` 11,
+       `created with non-null completion` 9, `non-canonical continuation invokeSuspend` 3,
+       `completion stored or passed elsewhere` 2, four reasons with 1 each), and the
+       suspend lambdas hidden with static creators that have no Kotlin form.
 6. **V1. Verifier for Java.** Owns `crates/dexrs-verify/` except `src/kotlin/`: the Java
    lowering (with its own SSA construction), the canonicalisation, the simulation, the modes
    and the report (`docs/VERIFY.md` §2.1, §3 to §5, §7 to §9). Depends on K1. Acceptance: in
@@ -556,7 +634,8 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    coroutine checks' failures listed; at the Kotlin default (`enforce`) the fixture exports
    equal to the `report` exports except that each method `report` rejected is printed one or
    more tiers lower, with reason `relower: <kind>`.
-8. **K5. Phase gate.** No new code beyond fixes the measurements call for. Acceptance (the
+8. **K5. Phase gate.** Follows the fallback-reduction stage that takes K4's mobywatel 80%
+   target and follow-ups (item 5). No new code beyond fixes the measurements call for. Acceptance (the
    phase's, below); the rates of every stage are reported again over the candidate units
    with nothing deferred (the measurement rule, `docs/KOTLIN.md` §11, D11), each beside the
    rate its own gate reported, without a threshold.
