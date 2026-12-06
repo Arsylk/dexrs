@@ -580,7 +580,12 @@ method accepted counts it as accepted.
 `Enforce`; CLI `--verify off|report|enforce`. The defaults (`docs/KOTLIN.md` §11, D8, decided
 2026-11-18) are `Off` for `--target java`, so Java exports stay byte-identical, `report.json`
 included, and `Enforce` for `--target kotlin`; `None` means the target's default. `--verify
-report` turns the Java report on. The fixture oracles and the stage gates always run in
+report` turns the Java report on. Without `--verify`, the default is taken per unit, by the
+language the unit prints in, not by `--target`: a Java unit under `--target kotlin` runs at
+the Java default (`off`) and prints exactly as under `--target java`; only Kotlin units get
+`Enforce` (the user, 2026-12-06: a Java APK exported with `--target kotlin` must not drop
+methods that `--target java` prints). An explicit `--verify <mode>` applies to every unit.
+The fixture oracles and the stage gates always run in
 `Report` mode. The mode is part of the cache key (`docs/ARCHITECTURE.md` §4.10; the cache
 lands in Phase 5).
 

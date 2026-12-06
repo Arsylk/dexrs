@@ -112,6 +112,36 @@ mod tests {
                 .as_deref(),
             Some("report")
         );
+
+        // A Java unit under `--target kotlin` takes the Java default (`off`), not Kotlin's
+        // `Enforce`: no Java method is checked and the files equal the `--target java` export
+        // (`docs/VERIFY.md` §7).
+        let opts_kt = DecompileOptions {
+            target: OutputTarget::Kotlin,
+            ..opts_off.clone()
+        };
+        let plan_kt = dexrs_decompile::plan(&program, &opts_kt, &Hooks::none());
+        let dir_kt = scratch.join("kotlin");
+        let rep_kt = dexrs_decompile::export(&program, &plan_kt, &dir_kt, &opts_kt, &Hooks::none());
+        assert!(rep_kt.errors.is_empty());
+        let json_kt = JsonValue::parse(&rep_kt.to_json(false)).unwrap();
+        let java_checked: u64 = ["1", "2"]
+            .iter()
+            .filter_map(|t| {
+                json_kt
+                    .get("verify")?
+                    .get("targets")?
+                    .get("java")?
+                    .get(t)?
+                    .get("checked")?
+                    .as_u64()
+            })
+            .sum();
+        assert_eq!(
+            java_checked, 0,
+            "Java units must not be verified by default"
+        );
+        assert_eq!(tree(&dir_off), tree(&dir_kt));
     }
 
     #[test]

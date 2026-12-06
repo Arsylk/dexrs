@@ -226,7 +226,8 @@ pub(crate) struct Cx<'p, 'a> {
     /// the Kotlin plan marks Kotlin, `Java` for every other unit, also under
     /// `--target kotlin`.
     pub target: IdiomTarget,
-    /// The verifier's mode of the run (`docs/VERIFY.md` §7).
+    /// The verifier's mode for this unit: the run's explicit `--verify`, else the default
+    /// of the unit's own language [`target`](Self::target) (`docs/VERIFY.md` §7).
     pub verify: VerifyMode,
     /// Coroutine inversions produced by `kir_of` for methods of this unit (`docs/KOTLIN.md`
     /// §3.1); empty for Java units.
@@ -650,7 +651,12 @@ fn unit_output(
         facts,
         on_demand: OnDemand::new(opts.budgets.lift),
         target,
-        verify: opts.verify_mode(),
+        // An explicit `--verify` applies to every unit; otherwise each unit takes the
+        // default of the language it prints in, so a Java unit under `--target kotlin`
+        // prints exactly as under `--target java` (`docs/VERIFY.md` §7).
+        verify: opts
+            .verify
+            .unwrap_or_else(|| VerifyMode::default_for(target)),
         inversions,
         build_kotlin_file_nav,
     };

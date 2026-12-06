@@ -28,6 +28,9 @@ Three rules hold throughout, as they do for Java:
   byte-identical to the output before Phase 4, on every fixture variant and on the real
   applications, unless a stage of `docs/ROADMAP.md` names a Java-target rule. None does.
   Every Kotlin pass, legalise row and printer rule below runs only under `--target kotlin`.
+  A Java unit under `--target kotlin` prints exactly as under `--target java`: the verifier's
+  default is taken per unit by its language (`docs/VERIFY.md` §7), so `Enforce` applies to
+  Kotlin units only unless `--verify` says otherwise.
 - **Recognised by structure.** R8 renames the Kotlin runtime, merges it into other classes,
   inlines its small methods and strips metadata (survey §3.1). A pattern keys on flags, shapes,
   constant strings that survive renaming, and metadata. A name that R8 can rename is a hint
