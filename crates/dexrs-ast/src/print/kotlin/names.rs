@@ -269,10 +269,22 @@ impl Printer<'_> {
 
     /// Writes the marker of a construct with no Kotlin form (`what`): a comment and a name
     /// kotlinc cannot resolve, and records it for the innermost member.
+    ///
+    /// Use only in expression or statement position (where a call token is syntactically valid);
+    /// in member-declaration or header position use [`Self::kt_decl_no_form`] so an invalid token
+    /// does not break parsing of the rest of the file after Tier-4 demotion.
     pub(in crate::print) fn kt_marker(&mut self, what: &str) {
         self.kt_no_form(None, what);
         self.kt_comment_inline(&format!("no Kotlin form: {what}"));
         self.out.w("`dexrs$noKotlinForm`()");
+    }
+
+    /// Records a "no Kotlin form" marker in declaration/header position and writes an inline
+    /// comment without an unparseable call token, so `finish` still demotes the member to Tier 4
+    /// while keeping the surrounding file syntactically valid.
+    pub(in crate::print) fn kt_decl_no_form(&mut self, what: &str) {
+        self.kt_no_form(None, what);
+        self.kt_comment_inline(&format!("no Kotlin form: {what}"));
     }
 
     /// Writes an inline comment `/* text */ ` with Kotlin's escaping.

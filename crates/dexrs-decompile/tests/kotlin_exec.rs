@@ -155,6 +155,8 @@ mod tests {
             }
         } else if set == "jvmdisable" {
             kt_args.push(("jvm_default", JsonValue::str("disable")));
+        } else if set == "jvmdefault" {
+            kt_args.push(("jvm_default", JsonValue::str("no-compatibility")));
         } else if set == "concat18" {
             kt_args.push(("string_concat", JsonValue::str("inline")));
         }
@@ -336,47 +338,66 @@ mod tests {
             m
         };
 
-        let build_groups =
-            |pl: &Plan, rep: &ExportReport, rem: &BTreeMap<UnitId, String>, dir: &Path| {
-                let planned = pl
-                    .kotlin()
-                    .and_then(|k| k.as_any().downcast_ref::<KotlinPlanned>());
-                let mut kt_groups: BTreeMap<
-                    (String, &'static str, Option<&'static str>, bool),
-                    Vec<PathBuf>,
-                > = BTreeMap::new();
-                let mut java_files: Vec<PathBuf> = Vec::new();
-                let mut seen_kt: BTreeSet<PathBuf> = BTreeSet::new();
-                let use_compose = set == "compose";
-                for u in &rep.units {
-                    if rem.contains_key(&u.unit) || u.path.is_empty() {
-                        continue;
-                    }
-                    let p = dir.join(&u.path);
-                    if !p.is_file() {
-                        continue;
-                    }
-                    if p.extension().is_some_and(|e| e == "kt") {
-                        if !seen_kt.insert(p.clone()) {
-                            continue;
-                        }
-                        let key = if let Some(pk) = planned {
-                            (
-                                pk.units.module_name(u.unit).to_owned(),
-                                jvm_default_str(pk.units.jvm_default_mode(u.unit)),
-                                concat_str(pk.units.concat_mode(u.unit)),
-                                use_compose,
-                            )
-                        } else {
-                            ("main".to_owned(), "enable", None, use_compose)
-                        };
-                        kt_groups.entry(key).or_default().push(p);
-                    } else if p.extension().is_some_and(|e| e == "java") {
-                        java_files.push(p);
-                    }
+        let build_groups = |pl: &Plan,
+                            rep: &ExportReport,
+                            rem: &BTreeMap<UnitId, String>,
+                            dir: &Path| {
+            type ModBatch = (&'static str, Option<&'static str>, Vec<PathBuf>);
+            type GroupEntry = (
+                (String, &'static str, Option<&'static str>, bool),
+                Vec<PathBuf>,
+            );
+            let planned = pl
+                .kotlin()
+                .and_then(|k| k.as_any().downcast_ref::<KotlinPlanned>());
+            let mut by_mod: BTreeMap<(String, bool), ModBatch> = BTreeMap::new();
+            let mut java_files: Vec<PathBuf> = Vec::new();
+            let mut seen_kt: BTreeSet<PathBuf> = BTreeSet::new();
+            let use_compose = set == "compose";
+            for u in &rep.units {
+                if rem.contains_key(&u.unit) || u.path.is_empty() {
+                    continue;
                 }
-                (kt_groups.into_iter().collect::<Vec<_>>(), java_files)
-            };
+                let p = dir.join(&u.path);
+                if !p.is_file() {
+                    continue;
+                }
+                if p.extension().is_some_and(|e| e == "kt") {
+                    if !seen_kt.insert(p.clone()) {
+                        continue;
+                    }
+                    let (module, jdef, concat) = if let Some(pk) = planned {
+                        (
+                            pk.units.module_name(u.unit).to_owned(),
+                            jvm_default_str(pk.units.jvm_default_mode(u.unit)),
+                            concat_str(pk.units.concat_mode(u.unit)),
+                        )
+                    } else {
+                        ("main".to_owned(), "enable", None)
+                    };
+                    let entry =
+                        by_mod
+                            .entry((module, use_compose))
+                            .or_insert(("enable", None, Vec::new()));
+                    if jdef == "disable" || (jdef == "no-compatibility" && entry.0 == "enable") {
+                        entry.0 = jdef;
+                    }
+                    if concat.is_some() {
+                        entry.1 = concat;
+                    }
+                    entry.2.push(p);
+                } else if p.extension().is_some_and(|e| e == "java") {
+                    java_files.push(p);
+                }
+            }
+            let groups: Vec<GroupEntry> = by_mod
+                .into_iter()
+                .map(|((module, comp), (jdef, concat, files))| {
+                    ((module, jdef, concat, comp), files)
+                })
+                .collect();
+            (groups, java_files)
+        };
 
         let mut src_dir = work.join("src_r0");
         let (mut plan, mut report) = do_export(&opts, &src_dir);
@@ -892,19 +913,13 @@ fun main() {
 "#;
 
     /// The minimum recompiled units and recompiled Kotlin units of a coroutine set and variant
-    /// (measured, repair-K4). Since K4-8 both facades print as Kotlin with every machine
-    /// inverted, but neither recompiles yet, for printing gaps outside the coroutine rows:
-    /// `CoroutinesKt.drive`'s anonymous `Continuation` object capturing a `var`
-    /// (`Ref$ObjectRef`, a private local class, an uninitialised `context` property,
-    /// `Result.box-impl`), and in `CoroutinesXKt` the inlined `Flow` operator classes (private
-    /// local classes with `abstract override` members), `launch$default` and `useAll`'s tier-3
-    /// `runBlocking { .. } as String?`. The final round removes them and, on `d8`, also `Model`
-    /// and `Fetcher`; on `.r8` `Fetcher` (`coroutines`) and `Callback` and `Service`
-    /// (`coroutinesx`) recompile as Kotlin.
+    /// (measured, K4p). Every unit of both `coroutines` (`CoroutinesKt`, `Fetcher`) and
+    /// `coroutinesx` (`CoroutinesXKt`, `Model`, `Service`, `Callback`) recompiles as Kotlin on
+    /// both `d8` and `.r8` with all state machines and both builder rows inverted.
     fn coro_exec_floor(set: &str, variant: &str) -> (usize, usize) {
         match (set, variant) {
-            ("coroutinesx", "r8") => (2, 2),
-            ("coroutines", "r8") => (1, 1),
+            ("coroutines", "d8" | "r8") => (2, 2),
+            ("coroutinesx", "d8" | "r8") => (4, 4),
             _ => (0, 0),
         }
     }

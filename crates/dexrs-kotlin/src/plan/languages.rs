@@ -12,7 +12,6 @@ use dexrs_model::{ClassDef, ClassId, MethodId, Program, TypeId};
 
 use super::census::{self, Census, CensusEntry};
 use super::index::MemberDeclKind;
-use super::runtime::RuntimeRole;
 use super::{KotlinProgram, LiftOther, shape};
 use crate::cx::{KotlinRefusal, OwnerSet, PlanCx};
 use crate::km::{KmModality, KmVisibility};
@@ -252,19 +251,10 @@ pub fn languages(
     let (mf_refusals, mf_budget_exhausted) =
         check_multifile_facades(kp, program, &class_to_unit, lift_other, fuel);
 
-    // 3. Precompute cross-unit suspend, composable and singleton-holder dependencies.
-    let cont_types: BTreeSet<TypeId> = kp
-        .runtime()
-        .types(RuntimeRole::Continuation)
-        .into_iter()
-        .collect();
-    let machine_bases = kp.runtime().machine_bases();
-    let family: BTreeSet<TypeId> = kp
-        .runtime()
-        .types(RuntimeRole::FunctionFamily)
-        .into_iter()
-        .collect();
-
+    // 3. Precompute cross-unit composable and singleton-holder dependencies.
+    //    (Cross-unit suspend dependencies are recorded directly in Round 0 from the units
+    //    actually read by `coroutines::plan_check` and `coroutines::suspend_fns_plan_check`,
+    //    `docs/KOTLIN.md` §1.2, §6.2.)
     let mut suspend_deps: Vec<Vec<UnitId>> = vec![Vec::new(); n];
     let mut composable_deps: Vec<Vec<UnitId>> = vec![Vec::new(); n];
     // For every singleton holder class, which units (candidate OR plain Java) call its getters.
@@ -275,9 +265,7 @@ pub fn languages(
     for (i, u) in units.iter().enumerate() {
         let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
         let cand = is_candidate.get(i).copied().unwrap_or(false);
-        let mut s_deps = Vec::new();
         let mut c_deps = Vec::new();
-        let mut init_reasons = Vec::new();
         let mut called_holders = Vec::new();
         for &cid in u.classes() {
             let Some(def) = program.get_class_by_id(cid) else {
@@ -287,7 +275,6 @@ pub fn languages(
                 if m.code.is_none() {
                     continue;
                 }
-                let is_suspend_fn = cand && is_program_suspend_method(kp, m.id);
                 for (_, callee, _) in program.callees(m.id) {
                     // Singleton holder getter calls (recorded for ALL units, Java included, §4.4).
                     if let Some(holder) = kp.facts().holder_of_getter(callee) {
@@ -307,34 +294,6 @@ pub fn languages(
                             }
                         }
                     }
-                    // Suspend calls from suspend functions (E6).
-                    if is_suspend_fn
-                        && is_suspend_shaped_call(
-                            program,
-                            callee,
-                            &cont_types,
-                            machine_bases,
-                            &family,
-                        )
-                    {
-                        if let Some((c_def, _)) = shape::method_def(program, callee) {
-                            if !is_program_suspend_method(kp, callee) {
-                                push_reason(
-                                    &mut init_reasons,
-                                    KotlinRefusal::new("coroutine: non-suspend callee"),
-                                );
-                            } else if let Some(&target_u) = class_to_unit.get(&c_def.id) {
-                                if target_u != uid {
-                                    s_deps.push(target_u);
-                                }
-                            }
-                        } else if !is_library_suspend_method(kp, callee) {
-                            push_reason(
-                                &mut init_reasons,
-                                KotlinRefusal::new("coroutine: library callee without metadata"),
-                            );
-                        }
-                    }
                 }
             }
         }
@@ -344,18 +303,10 @@ pub fn languages(
             *slot = called_holders;
         }
         if cand {
-            s_deps.sort_unstable();
-            s_deps.dedup();
             c_deps.sort_unstable();
             c_deps.dedup();
-            if let Some(slot) = suspend_deps.get_mut(i) {
-                *slot = s_deps;
-            }
             if let Some(slot) = composable_deps.get_mut(i) {
                 *slot = c_deps;
-            }
-            if let Some(slot) = reasons.get_mut(i) {
-                *slot = init_reasons;
             }
         }
     }
@@ -401,9 +352,33 @@ pub fn languages(
             }
             is_kotlin.get(other.index()).copied().unwrap_or(false)
         };
-        let cx = PlanCx::new(
-            program, kp, &lang_fn, &unit_of, added_refs, lift_other, remaining,
-        );
+
+        // Cap each plan check at `min(remaining, KotlinBudgets::method)` so plan-time checks
+        // run under the same per-method budget as `finish` (`docs/KOTLIN.md` §2.1).
+        let method_cap = kp.options().budgets.method;
+        let mut any_exhausted = remaining.is_exhausted();
+        let mut unit_named_java: Vec<UnitId> = Vec::new();
+        let mut run_capped =
+            |f: &mut dyn FnMut(&PlanCx<'_>) -> Option<KotlinRefusal>| -> Option<KotlinRefusal> {
+                let cap = remaining.remaining().min(method_cap);
+                let sub_cx = PlanCx::new(
+                    program,
+                    kp,
+                    &lang_fn,
+                    &unit_of,
+                    added_refs,
+                    lift_other,
+                    Fuel::new(cap),
+                );
+                let res = f(&sub_cx);
+                let spent = cap.saturating_sub(sub_cx.fuel_left());
+                let _ = remaining.consume(spent);
+                if sub_cx.exhausted() {
+                    any_exhausted = true;
+                }
+                unit_named_java.extend(sub_cx.take_named_java());
+                res
+            };
 
         let mut unit_reasons: Vec<KotlinRefusal> = Vec::new();
 
@@ -415,17 +390,19 @@ pub fn languages(
         }
 
         // (2) Coroutines: state-machine classes, suspend functions without a machine (tail-call
-        // and no-point rows) + initial non-suspend / missing-library E6 refusals.
+        // and no-point rows) + E6 checks.
         if let Ok(mut q) = queried.lock() {
             q.clear();
         }
         for &cid in u.classes() {
             if kp.facts().machine(cid).is_some() {
-                if let Some(r) = crate::coroutines::plan_check(&cx, cid) {
+                if let Some(r) = run_capped(&mut |cx| crate::coroutines::plan_check(cx, cid)) {
                     push_reason(&mut unit_reasons, r);
                 }
             }
-            if let Some(r) = crate::coroutines::suspend_fns_plan_check(&cx, cid) {
+            if let Some(r) =
+                run_capped(&mut |cx| crate::coroutines::suspend_fns_plan_check(cx, cid))
+            {
                 push_reason(&mut unit_reasons, r);
             }
         }
@@ -450,7 +427,9 @@ pub fn languages(
         // (3) `<clinit>` check (§6.2).
         for &cid in u.classes() {
             if !kp.facts().is_fold_hidden_class(cid) {
-                if let Some(r) = crate::pass::objects::clinit_plan_check(&cx, cid) {
+                if let Some(r) =
+                    run_capped(&mut |cx| crate::pass::objects::clinit_plan_check(cx, cid))
+                {
                     push_reason(&mut unit_reasons, r);
                 }
             }
@@ -459,7 +438,9 @@ pub fn languages(
         // (4) Compose checks (§6.2): composables, composable callers, singleton holders.
         for &cid in u.classes() {
             if kp.facts().is_singleton_holder(cid) {
-                if let Some(r) = crate::pass::compose::holder_plan_check(&cx, cid) {
+                if let Some(r) =
+                    run_capped(&mut |cx| crate::pass::compose::holder_plan_check(cx, cid))
+                {
                     push_reason(&mut unit_reasons, r);
                 }
             }
@@ -468,7 +449,10 @@ pub fn languages(
                     if kp.facts().is_composable(m.id)
                         || kp.facts().composable_callers().contains(&m.id)
                     {
-                        if let Some(r) = crate::pass::compose::plan_check(&cx, m.id) {
+                        let mid = m.id;
+                        if let Some(r) =
+                            run_capped(&mut |cx| crate::pass::compose::plan_check(cx, mid))
+                        {
                             push_reason(&mut unit_reasons, r);
                         }
                     }
@@ -477,13 +461,16 @@ pub fn languages(
         }
         // Only the singleton holders this unit actually calls (O(called_holders), not O(H)).
         for &holder in unit_called_holders.get(i).map_or(&[][..], Vec::as_slice) {
-            if let Some(r) = crate::pass::compose::holder_plan_check(&cx, holder) {
-                push_reason(&mut unit_reasons, r);
-            }
-            if let Some(&h_unit) = class_to_unit.get(&holder) {
-                if h_unit != uid {
-                    let _ = cx.is_kotlin(h_unit);
+            if let Some(r) = run_capped(&mut |cx| {
+                let res = crate::pass::compose::holder_plan_check(cx, holder);
+                if let Some(&h_unit) = class_to_unit.get(&holder) {
+                    if h_unit != uid {
+                        let _ = cx.is_kotlin(h_unit);
+                    }
                 }
+                res
+            }) {
+                push_reason(&mut unit_reasons, r);
             }
         }
 
@@ -495,16 +482,15 @@ pub fn languages(
         }
 
         // (6) Plan budget exhaustion (§2.1).
-        if kp.plan_budget_exhausted() || mf_budget_exhausted || cx.exhausted() {
+        if kp.plan_budget_exhausted() || mf_budget_exhausted || any_exhausted {
             push_reason(&mut unit_reasons, KotlinRefusal::new("budget"));
         }
 
         if let Some(deps) = owner_deps.get_mut(i) {
-            for dep in cx.take_named_java() {
+            for dep in unit_named_java {
                 deps.insert(dep);
             }
         }
-        remaining = Fuel::new(cx.fuel_left());
         if let Some(slot) = reasons.get_mut(i) {
             *slot = unit_reasons;
         }
@@ -844,44 +830,6 @@ fn push_reason(list: &mut Vec<KotlinRefusal>, r: KotlinRefusal) {
     if !list.contains(&r) {
         list.push(r);
     }
-}
-
-fn is_program_suspend_method(kp: &KotlinProgram, m: MethodId) -> bool {
-    kp.decl_of_method(m)
-        .and_then(|d| kp.index().function(d))
-        .is_some_and(|f| f.flags.is_suspend())
-}
-
-fn is_library_suspend_method(kp: &KotlinProgram, m: MethodId) -> bool {
-    kp.library()
-        .method(m)
-        .and_then(|d| kp.library().function(d))
-        .is_some_and(|f| f.flags.is_suspend())
-}
-
-fn is_suspend_shaped_call(
-    program: &Program<'_>,
-    callee: MethodId,
-    cont_types: &BTreeSet<TypeId>,
-    machine_bases: &BTreeSet<TypeId>,
-    family: &BTreeSet<TypeId>,
-) -> bool {
-    if cont_types.is_empty() {
-        return false;
-    }
-    let sym = program.symbols().method(callee);
-    // Exclude Continuation.resumeWith, BaseContinuationImpl.invokeSuspend and FunctionN.invoke
-    // (a suspend function-type value is allowed by (E6)).
-    if cont_types.contains(&sym.class)
-        || machine_bases.contains(&sym.class)
-        || family.contains(&sym.class)
-    {
-        return false;
-    }
-    let Some((params, ret)) = shape::signature(program, callee) else {
-        return false;
-    };
-    ret == program.object_type() && params.last().is_some_and(|t| cont_types.contains(t))
 }
 
 /// Checks whether class `cid` inside a candidate unit has a JVM-faithful Kotlin form

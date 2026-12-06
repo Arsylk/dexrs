@@ -252,10 +252,15 @@ impl<'s, 'a> Cx<'s, 'a> {
         let Some(d) = self.locals.get(l.index()) else {
             return false;
         };
-        let Some(kl) = &d.kotlin else {
-            return false;
-        };
-        kl.null == KNull::Platform && kl.explicit_type && kl.ty.nullable
+        if let Some(kl) = &d.kotlin {
+            return kl.null == KNull::Platform && kl.explicit_type && kl.ty.nullable;
+        }
+        // A reference parameter of a JVM-only method (`m.kotlin.is_none()`, `self.decl.is_none()`)
+        // is JVM platform-typed, printed as `T?` by `decl.rs:kt_jparams`.
+        !d.ty.is_primitive()
+            && self.decl.is_none()
+            && self.method.is_some_and(|m| m.kotlin.is_none())
+            && self.params.get(l.index()).copied().flatten().is_some()
     }
 
     /// Spends one work unit; `false` (and the budget marked out) when none is left.
@@ -408,18 +413,47 @@ impl<'s, 'a> Cx<'s, 'a> {
         if ret.is_void() {
             return None;
         }
-        let null = self.decl.map_or(Null::Nullable, |d| Null::of_slot(&d.ret));
+        let null = self.decl.map_or_else(
+            || {
+                let s = self.program().symbols();
+                let is_tostring_override = self.method.is_some_and(|m| {
+                    !m.kind.is_static()
+                        && m.params.is_empty()
+                        && s.get_string(s.method(m.id).name) == Some("toString")
+                        && ret
+                            .class_id()
+                            .is_some_and(|tid| s.type_desc(tid) == "Ljava/lang/String;")
+                });
+                if is_tostring_override {
+                    Null::NotNull
+                } else {
+                    Null::Nullable
+                }
+            },
+            |d| Null::of_slot(&d.ret),
+        );
         Some(of_jtype(&self.known, ret, null))
     }
 
     /// The Kotlin type of field `f`'s value (`ty` its Java type): its metadata slot, else
-    /// a platform type.
+    /// a platform type. When R8 reuses a register (`iget-object p0, p0, C.f`), `expr.ty` can be
+    /// widened to `Object` or an unrelated class (e.g. `this`'s class); prefer the field's
+    /// declared JVM class in that case.
     pub(crate) fn field_type(&self, f: FieldId, ty: &JType) -> KTy {
         let null = self
             .scope
             .sigs()
             .kotlin_field(f)
             .map_or(Null::Platform, Null::of_slot);
+        let f_ty = self.program().symbols().field(f).ty;
+        if f_ty != self.known.object
+            && self.program().symbols().type_desc(f_ty).starts_with('L')
+            && ty.class_id().is_some_and(|et| {
+                et != f_ty && self.program().is_subtype(et, f_ty) != dexrs_model::Subtype::Yes
+            })
+        {
+            return of_jtype(&self.known, &JType::class(f_ty), null);
+        }
         of_jtype(&self.known, ty, null)
     }
 
@@ -450,9 +484,167 @@ impl<'s, 'a> Cx<'s, 'a> {
     /// The Kotlin type of the result of a call of `m` (`ty` the call's Java type).
     pub(crate) fn result_type(&self, m: Option<MethodId>, ty: &JType) -> KTy {
         let null = m
-            .and_then(|m| self.scope.sigs().kotlin_method(m))
-            .map_or(Null::Platform, |d| Null::of_slot(&d.ret));
+            .and_then(|mid| self.scope.sigs().kotlin_method(mid))
+            .map_or_else(
+                || {
+                    // A JVM-only static method in the same Kotlin unit prints its reference return
+                    // type as nullable `T?` (`decl.rs:kt_jmethod`), never as a platform type.
+                    if let Some(mid) = m {
+                        if let Some(ast_m) = find_method(self.scope, mid) {
+                            if ast_m.hidden.is_none()
+                                && ast_m.kotlin.is_none()
+                                && ast_m.access.is_static()
+                            {
+                                return Null::Nullable;
+                            }
+                        }
+                    }
+                    Null::Platform
+                },
+                |d| Null::of_slot(&d.ret),
+            );
+        // A `suspend fun` erases its JVM return type to `java.lang.Object`; recover the Kotlin
+        // class return type from metadata when present so redundant upcasts (e.g. `(Iterable)
+        // awaitAll()`) can be stripped.
+        if let Some(mid) = m {
+            if ty.class_id() == Some(self.known.object) {
+                if let Some(planned) = self
+                    .scope
+                    .facts()
+                    .plan
+                    .kotlin()
+                    .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+                {
+                    let km_fn = planned
+                        .program
+                        .library()
+                        .method(mid)
+                        .and_then(|d| planned.program.library().function(d))
+                        .or_else(|| {
+                            planned
+                                .program
+                                .decl_of_method(mid)
+                                .and_then(|d| planned.program.index().function(d))
+                        });
+                    if let Some(kf) = km_fn.filter(|f| f.flags.is_suspend()) {
+                        if let crate::km::KmClassifier::Class(name) = &kf.return_type.classifier {
+                            let (jvm_desc, _) =
+                                crate::pass::metadata::km_ast::kotlin_class_to_jvm(name);
+                            if let Some(ret_tid) = self.program().symbols().lookup_type(&jvm_desc) {
+                                if ret_tid != self.known.object {
+                                    let k_null = if kf.return_type.is_nullable() {
+                                        Null::Nullable
+                                    } else {
+                                        Null::NotNull
+                                    };
+                                    return of_jtype(&self.known, &JType::class(ret_tid), k_null);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         of_jtype(&self.known, ty, null)
+    }
+
+    /// Recovers the reference return type of `FunctionN<P1..PN, Ret>.invoke(...)` when the
+    /// receiver's Kotlin metadata type is a concrete `kotlin/FunctionN<..., Ret>` whose return
+    /// type `Ret` is a non-`Any` reference class (e.g. `curried(1).invoke(2)` -> `(Int) -> Int`).
+    /// This lets `strip_redundant_casts` drop erased `(Function1<*, *>?)` casts that would
+    /// otherwise cause `MEMBER_PROJECTED_OUT`.
+    fn function_invoke_return_type(&self, mid: MethodId, recv_e: &Expr) -> Option<KTy> {
+        let s = self.program().symbols();
+        let msym = s.get_method(mid)?;
+        if s.get_string(msym.name) != Some("invoke") {
+            return None;
+        }
+        let arity: usize = s
+            .type_desc(msym.class)
+            .strip_prefix("Lkotlin/jvm/functions/Function")?
+            .strip_suffix(';')?
+            .parse()
+            .ok()?;
+        let planned = self
+            .scope
+            .facts()
+            .plan
+            .kotlin()
+            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())?;
+        let kp = &planned.program;
+
+        let mut cur = recv_e;
+        for _ in 0..4 {
+            match &cur.kind {
+                ExprKind::NotNull(inner) => cur = inner,
+                _ => break,
+            }
+        }
+        let recv_km: &crate::km::KmType = match &cur.kind {
+            ExprKind::Call {
+                target: InvokeTarget::Method(rm),
+                ..
+            } => {
+                let kf = kp
+                    .decl_of_method(*rm)
+                    .and_then(|d| kp.index().function(d))
+                    .or_else(|| {
+                        kp.library()
+                            .method(*rm)
+                            .and_then(|d| kp.library().function(d))
+                    })?;
+                &kf.return_type
+            }
+            ExprKind::PropertyRead {
+                prop: dexrs_ast::PropRef::Kotlin(pid),
+                ..
+            } => {
+                let cid = pid.class;
+                let idx = pid.index as usize;
+                match kp.metadata(cid).map(|m| &m.metadata) {
+                    Some(crate::metadata::KotlinMetadata::Class(kc)) => {
+                        &kc.properties.get(idx)?.return_type
+                    }
+                    Some(
+                        crate::metadata::KotlinMetadata::FileFacade(pkg)
+                        | crate::metadata::KotlinMetadata::MultiFileClassPart {
+                            package: pkg, ..
+                        },
+                    ) => &pkg.properties.get(idx)?.return_type,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let crate::km::KmClassifier::Class(cname) = &recv_km.classifier else {
+            return None;
+        };
+        let expected_fn = format!("kotlin/Function{arity}");
+        if *cname != expected_fn || recv_km.arguments.len() != arity + 1 {
+            return None;
+        }
+        let Some(crate::km::KmTypeProjection::Type { type_: ret_km, .. }) =
+            recv_km.arguments.get(arity)
+        else {
+            return None;
+        };
+        let crate::km::KmClassifier::Class(rname) = &ret_km.classifier else {
+            return None;
+        };
+        let (jvm_desc, _) = crate::pass::metadata::km_ast::kotlin_class_to_jvm(rname);
+        if !jvm_desc.starts_with('L') {
+            return None;
+        }
+        let ret_tid = s.lookup_type(&jvm_desc)?;
+        if ret_tid == self.known.object {
+            return None;
+        }
+        let null = if ret_km.is_nullable() {
+            Null::Nullable
+        } else {
+            Null::NotNull
+        };
+        Some(of_jtype(&self.known, &JType::class(ret_tid), null))
     }
 
     /// The Kotlin type of `e` in environment `env`.
@@ -485,7 +677,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                     None => kty,
                 }
             }
-            ExprKind::New { .. } => of_jtype(known, &expr.ty, Null::NotNull),
+            ExprKind::New { .. } | ExprKind::KNew(_) => of_jtype(known, &expr.ty, Null::NotNull),
             ExprKind::This
             | ExprKind::OuterThis(_)
             | ExprKind::Super
@@ -506,11 +698,16 @@ impl<'s, 'a> Cx<'s, 'a> {
                 }
             }
             ExprKind::ArrayLength(_) => KTy::prim(Prim::Int),
-            ExprKind::Call { target, .. } => {
+            ExprKind::Call { recv, target, .. } => {
                 let method = match target {
                     InvokeTarget::Method(m) => Some(*m),
                     _ => None,
                 };
+                if let (Some(mid), Some(recv_e)) = (method, recv.as_deref()) {
+                    if let Some(kty) = self.function_invoke_return_type(mid, recv_e) {
+                        return kty;
+                    }
+                }
                 self.result_type(method, &expr.ty)
             }
             ExprKind::Unary { op, e: inner } => {
@@ -546,7 +743,10 @@ impl<'s, 'a> Cx<'s, 'a> {
                 };
                 of_jtype(known, ty, null)
             }
-            ExprKind::InstanceOf { .. } | ExprKind::In { .. } => KTy::prim(Prim::Boolean),
+            ExprKind::InstanceOf { .. }
+            | ExprKind::In { .. }
+            | ExprKind::StructEq { .. }
+            | ExprKind::IsInitialized { .. } => KTy::prim(Prim::Boolean),
             ExprKind::ClassLit(t) => {
                 // `int.class` prints `java.lang.Integer.TYPE`, a platform `Class`
                 // (`docs/KOTLIN.md` §5.6); the other forms are non-null.
@@ -567,7 +767,9 @@ impl<'s, 'a> Cx<'s, 'a> {
             }
             ExprKind::CallSite { .. }
             | ExprKind::MethodHandleConst(_)
-            | ExprKind::MethodTypeConst(_) => KTy::unknown(expr.ty.clone()),
+            | ExprKind::MethodTypeConst(_)
+            | ExprKind::BackingField
+            | ExprKind::LocalDelegate(_) => KTy::unknown(expr.ty.clone()),
             ExprKind::NotNull(inner) => {
                 let kty = self.ty_at(inner, env, next);
                 if matches!(kty.ty, JType::Null) {
@@ -685,6 +887,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                 PropRef::JavaGetter { get, .. } => self.result_type(Some(*get), &expr.ty),
             },
             ExprKind::ObjectRef(ty) => KTy::new(JType::class(*ty), Null::NotNull),
+            ExprKind::NotNullCast { ty, .. } => of_jtype(known, ty, Null::NotNull),
         }
     }
 
@@ -823,6 +1026,53 @@ impl<'s, 'a> Cx<'s, 'a> {
         }
     }
 
+    /// Whether `m`'s last JVM parameter is a `vararg` one: `ACC_VARARGS` on its definition, or
+    /// a Kotlin `vararg` last value parameter in its metadata.
+    pub(crate) fn last_param_is_vararg(&self, m: MethodId) -> bool {
+        if same_name_methods(self.program(), m, &mut || self.step())
+            .is_some_and(|ms| ms.iter().any(|x| x.is_self && x.access.is_varargs()))
+        {
+            return true;
+        }
+        if let Some(kf) = find_method(self.scope, m).and_then(|a| a.kotlin.as_deref()) {
+            return kf.params.last().is_some_and(|p| p.vararg);
+        }
+        self.km_function(m).is_some_and(|f| {
+            f.value_parameters
+                .last()
+                .is_some_and(|vp| vp.vararg_element_type.is_some())
+        })
+    }
+
+    /// The index of `m`'s Kotlin `vararg` value parameter (the index a [`dexrs_ast::KArg`]
+    /// names), if it has one.
+    pub(crate) fn kotlin_vararg_param(&self, m: MethodId) -> Option<usize> {
+        if let Some(kf) = find_method(self.scope, m).and_then(|a| a.kotlin.as_deref()) {
+            return kf.params.iter().position(|p| p.vararg);
+        }
+        self.km_function(m)?
+            .value_parameters
+            .iter()
+            .position(|vp| vp.vararg_element_type.is_some())
+    }
+
+    fn km_function(&self, m: MethodId) -> Option<&crate::km::KmFunction> {
+        let planned = self
+            .scope
+            .facts()
+            .plan
+            .kotlin()
+            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())?;
+        let kp = &planned.program;
+        kp.decl_of_method(m)
+            .and_then(|d| kp.index().function(d))
+            .or_else(|| {
+                kp.library()
+                    .method(m)
+                    .and_then(|d| kp.library().function(d))
+            })
+    }
+
     /// The parameter types of `m` as Kotlin sees them: metadata slots for a Kotlin callee,
     /// platform types for a Java one, the descriptor's erasures.
     pub(crate) fn params_of(&self, m: MethodId, kind: InvokeKind) -> Option<Vec<KTy>> {
@@ -834,22 +1084,53 @@ impl<'s, 'a> Cx<'s, 'a> {
             Some(d) => d.params.len() == proto.params.len() + 1,
             None => kind != InvokeKind::Static,
         };
-        let km_fn = self
+        let planned_opt = self
             .scope
             .facts()
             .plan
             .kotlin()
-            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
-            .and_then(|planned| {
+            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>());
+        let km_fn = planned_opt.and_then(|planned| {
+            let kp = &planned.program;
+            kp.decl_of_method(m)
+                .and_then(|d| kp.index().function(d))
+                .or_else(|| {
+                    kp.library()
+                        .method(m)
+                        .and_then(|d| kp.library().function(d))
+                })
+        });
+        let km_ctor = if km_fn.is_none() {
+            planned_opt.and_then(|planned| {
                 let kp = &planned.program;
                 kp.decl_of_method(m)
-                    .and_then(|d| kp.index().function(d))
-                    .or_else(|| {
-                        kp.library()
-                            .method(m)
-                            .and_then(|d| kp.library().function(d))
+                    .and_then(|d| {
+                        let crate::plan::MemberDeclKind::Constructor(i) = d.kind else {
+                            return None;
+                        };
+                        match &kp.metadata(d.class)?.metadata {
+                            crate::metadata::KotlinMetadata::Class(c) => {
+                                c.constructors.get(i as usize)
+                            }
+                            _ => None,
+                        }
                     })
-            });
+                    .or_else(|| {
+                        let decl = kp.library().method(m)?;
+                        let crate::plan::MemberDeclKind::Constructor(idx) = decl.kind else {
+                            return None;
+                        };
+                        match &kp.library().metadata(decl.class)?.metadata {
+                            crate::metadata::KotlinMetadata::Class(cls) => {
+                                cls.constructors.get(idx as usize)
+                            }
+                            _ => None,
+                        }
+                    })
+            })
+        } else {
+            None
+        };
         let km_ext_offset = km_fn.map_or(0, |f| usize::from(f.receiver_parameter_type.is_some()));
         let mut out = Vec::with_capacity(proto.params.len());
         for (i, p) in proto.params.iter().enumerate() {
@@ -860,20 +1141,43 @@ impl<'s, 'a> Cx<'s, 'a> {
             let mut kty = of_jtype(&self.known, &ty, null);
             // A generic or `vararg` Kotlin parameter erases to `Object` / `Object[]` on the JVM;
             // keep its nullability but mark it undecided so `Array<String>` fits `vararg T`.
-            if let Some(kf) = km_fn {
-                let is_generic_or_vararg = if i < km_ext_offset {
-                    kf.receiver_parameter_type
-                        .as_ref()
-                        .is_some_and(km_type_has_type_param)
+            // For a bare type-parameter parameter (`value: T`) erased to `Object` (unbounded
+            // `T : Any?`), `T` may be instantiated as nullable (e.g. `FlowCollector<Any?>.emit`,
+            // `ObservableProperty<V>.<init>`), so do not treat the erased slot as strictly non-null.
+            let (km_param_ty, is_vararg) = if let Some(kf) = km_fn {
+                let pt = if i < km_ext_offset {
+                    kf.receiver_parameter_type.as_ref()
                 } else {
                     kf.value_parameters
                         .get(i - km_ext_offset)
-                        .is_some_and(|vp| {
-                            vp.vararg_element_type.is_some() || km_type_has_type_param(&vp.type_)
-                        })
+                        .map(|vp| &vp.type_)
                 };
-                if is_generic_or_vararg {
-                    kty.sure = false;
+                let va = i >= km_ext_offset
+                    && kf
+                        .value_parameters
+                        .get(i - km_ext_offset)
+                        .is_some_and(|vp| vp.vararg_element_type.is_some());
+                (pt, va)
+            } else if let Some(kc) = km_ctor {
+                let pt = kc.value_parameters.get(i).map(|vp| &vp.type_);
+                let va = kc
+                    .value_parameters
+                    .get(i)
+                    .is_some_and(|vp| vp.vararg_element_type.is_some());
+                (pt, va)
+            } else {
+                (None, false)
+            };
+            if is_vararg || km_param_ty.is_some_and(km_type_has_type_param) {
+                kty.sure = false;
+            }
+            if let Some(pt) = km_param_ty {
+                if matches!(pt.classifier, crate::km::KmClassifier::TypeParameter(_))
+                    && !pt.flags.is_definitely_non_null()
+                    && ty.class_id() == Some(self.known.object)
+                    && kty.null == Null::NotNull
+                {
+                    kty.null = Null::Platform;
                 }
             }
             out.push(kty);
@@ -1017,6 +1321,66 @@ pub(crate) fn parse_desc_jtype(program: &Program<'_>, d: &str) -> Option<JType> 
 }
 
 /// Splits the parameter descriptors out of a JVM method descriptor `(..)R`.
+/// A method declared in the same class as another and under the same name.
+pub(crate) struct SameNameMethod {
+    /// Its JVM descriptor, `(..)R`.
+    pub(crate) descriptor: String,
+    /// Its access flags.
+    pub(crate) access: dexrs_model::AccessFlags,
+    /// Whether it is the method asked about.
+    pub(crate) is_self: bool,
+}
+
+/// The methods `m`'s declaring class declares under `m`'s name (`m` among them), from the
+/// program's definition or the framework class set; `None` when the class is unknown or
+/// `step` runs out.
+pub(crate) fn same_name_methods(
+    program: &Program<'_>,
+    m: MethodId,
+    step: &mut dyn FnMut() -> bool,
+) -> Option<Vec<SameNameMethod>> {
+    let s = program.symbols();
+    let sym = s.get_method(m)?;
+    let name = s.get_string(sym.name)?;
+    let own_desc = s.proto_descriptor(sym.proto);
+    let mut out = Vec::new();
+    if let Some(def) = program.class(sym.class) {
+        for md in &def.methods {
+            if !step() {
+                return None;
+            }
+            let Some(msym) = s.get_method(md.id) else {
+                continue;
+            };
+            if msym.name != sym.name {
+                continue;
+            }
+            out.push(SameNameMethod {
+                descriptor: s.proto_descriptor(msym.proto),
+                access: md.access,
+                is_self: md.id == m,
+            });
+        }
+        return Some(out);
+    }
+    let fw = program.framework()?;
+    let c = fw.find(s.type_desc(sym.class))?;
+    for fm in c.methods() {
+        if !step() {
+            return None;
+        }
+        if fm.name() != name {
+            continue;
+        }
+        out.push(SameNameMethod {
+            descriptor: fm.descriptor().to_owned(),
+            access: dexrs_model::AccessFlags(fm.access()),
+            is_self: fm.descriptor() == own_desc,
+        });
+    }
+    Some(out)
+}
+
 pub(crate) fn parse_param_descs(desc: &str) -> Option<Vec<&str>> {
     let inner = desc.strip_prefix('(')?.split(')').next()?;
     let mut out = Vec::new();

@@ -1792,12 +1792,17 @@ impl Pass for NotNullPass {
         let has_lateinit = !rt
             .methods(RuntimeRole::ThrowUninitializedProperty)
             .is_empty();
-        if !has_check && !has_lateinit {
+        let result_ty = facts.symbols().lookup_type("Lkotlin/Result;");
+        if !has_check && !has_lateinit && result_ty.is_none() {
             return false;
         }
         let mut changed = false;
         for class in &mut unit.classes {
-            if class.hidden.is_some() || fuel.is_exhausted() {
+            let is_anon = class
+                .hidden
+                .as_ref()
+                .is_some_and(|h| h.why == dexrs_ast::HideKind::Anonymous);
+            if (class.hidden.is_some() && !is_anon) || fuel.is_exhausted() {
                 continue;
             }
             for member in &mut class.members {
@@ -1807,91 +1812,584 @@ impl Pass for NotNullPass {
                 if m.hidden.is_some() || m.has_no_body() || fuel.consume(1).is_err() {
                     continue;
                 }
-                changed |=
-                    rewrite_not_null_stmts(planned, &mut m.body.stmts, fuel, &mut m.kotlin_log, 0);
+                if !is_anon && (has_check || has_lateinit) {
+                    changed |= rewrite_not_null_stmts(
+                        planned,
+                        &mut m.body.stmts,
+                        fuel,
+                        &mut m.kotlin_log,
+                        0,
+                    );
+                }
+                if let Some(rty) = result_ty {
+                    changed |= rewrite_result_impl_calls(facts.program, m, rty, fuel);
+                }
             }
         }
         changed
     }
 }
 
-/// Walks expressions in `stmts` and logs refusals for `areEqual` / `areEqual (IEEE)` calls
-/// (`docs/KOTLIN.md` §4.8).
-fn audit_are_equal_stmts(
-    stmts: &[Stmt],
-    planned: &KotlinPlanned,
-    symbols: &Symbols,
-    ieee: bool,
+/// Rewrites `kotlin.Result` inline-class mangled JVM methods (`Result.box-impl`,
+/// `Result.constructor-impl`, `Result.unbox-impl` + `ResultKt.throwOnFailure`) to valid Kotlin
+/// (`result`, `Result.success(v)`, `Result.failure(e)`, `r.getOrThrow()`).
+fn rewrite_result_impl_calls(
+    program: &Program<'_>,
+    m: &mut MethodAst,
+    result_ty: dexrs_model::TypeId,
     fuel: &mut Fuel,
-    log: &mut Vec<(&'static str, KLog)>,
+) -> bool {
+    let symbols = program.symbols();
+    let result_locals: std::collections::BTreeSet<LocalId> = m
+        .kotlin
+        .as_deref()
+        .map(|kf| {
+            kf.params
+                .iter()
+                .filter(|p| p.ty.ty.class_id() == Some(result_ty))
+                .map(|p| p.local)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut changed = false;
+    rewrite_result_stmts(
+        symbols,
+        result_ty,
+        &result_locals,
+        &mut m.body.stmts,
+        fuel,
+        &mut changed,
+        0,
+    );
+    changed
+}
+
+fn is_result_method(
+    symbols: &Symbols,
+    m: MethodId,
+    result_ty: dexrs_model::TypeId,
+    name: &str,
+) -> bool {
+    symbols
+        .get_method(m)
+        .is_some_and(|sym| sym.class == result_ty && symbols.get_string(sym.name) == Some(name))
+}
+
+fn is_result_kt_method(symbols: &Symbols, m: MethodId, name: &str) -> bool {
+    symbols.get_method(m).is_some_and(|sym| {
+        symbols.type_desc(sym.class) == "Lkotlin/ResultKt;"
+            && symbols.get_string(sym.name) == Some(name)
+    })
+}
+
+fn is_result_companion_noop(symbols: &Symbols, s: &Stmt, result_ty: dexrs_model::TypeId) -> bool {
+    let Stmt::Expr(e) = s else {
+        return false;
+    };
+    match &e.kind {
+        ExprKind::ObjectRef(ty) => *ty == result_ty,
+        ExprKind::Field { obj: None, field } => symbols.get_field(*field).is_some_and(|f| {
+            f.class == result_ty && symbols.get_string(f.name) == Some("Companion")
+        }),
+        _ => false,
+    }
+}
+
+fn rewrite_result_stmts(
+    symbols: &Symbols,
+    result_ty: dexrs_model::TypeId,
+    result_locals: &std::collections::BTreeSet<LocalId>,
+    stmts: &mut Vec<Stmt>,
+    fuel: &mut Fuel,
+    changed: &mut bool,
     depth: usize,
 ) {
     if depth >= MAX_WALK || fuel.is_exhausted() {
         return;
     }
-    for s in stmts {
+    let mut i = 0;
+    while i < stmts.len() {
         if fuel.consume(1).is_err() {
             return;
         }
-        s.for_each_expr(|e| audit_are_equal_expr(e, planned, symbols, ieee, fuel, log, depth + 1));
-        for list in s.child_lists() {
-            audit_are_equal_stmts(list, planned, symbols, ieee, fuel, log, depth + 1);
+        // Pattern 1: `val v = r.unbox-impl(); ResultKt.throwOnFailure(v);` -> `val v = r.getOrThrow();`
+        let pair_unbox_throw = i + 1 < stmts.len()
+            && matches!(
+                (stmts.get(i), stmts.get(i + 1)),
+                (
+                    Some(Stmt::Declare {
+                        local,
+                        init:
+                            Some(Expr {
+                                kind:
+                                    ExprKind::Call {
+                                        recv: Some(_),
+                                        target: InvokeTarget::Method(um),
+                                        args,
+                                        ..
+                                    },
+                                ..
+                            }),
+                    }),
+                    Some(Stmt::Expr(Expr {
+                        kind:
+                            ExprKind::Call {
+                                recv: None,
+                                target: InvokeTarget::Method(tm),
+                                kind: InvokeKind::Static,
+                                args: targs,
+                                ..
+                            },
+                        ..
+                    })),
+                ) if args.is_empty()
+                    && is_result_method(symbols, *um, result_ty, "unbox-impl")
+                    && is_result_kt_method(symbols, *tm, "throwOnFailure")
+                    && matches!(
+                        targs.as_slice(),
+                        [Expr { kind: ExprKind::Local(l), .. }] if l == local
+                    )
+            );
+        if pair_unbox_throw {
+            if let Some(Stmt::Declare {
+                init: Some(init_e), ..
+            }) = stmts.get_mut(i)
+            {
+                let prov = init_e.prov;
+                let ty = init_e.ty.clone();
+                if let ExprKind::Call {
+                    recv: Some(mut r), ..
+                } = std::mem::replace(&mut init_e.kind, ExprKind::This)
+                {
+                    rewrite_result_expr(
+                        symbols,
+                        result_ty,
+                        result_locals,
+                        &mut r,
+                        fuel,
+                        changed,
+                        depth + 1,
+                    );
+                    *init_e = Expr::new(
+                        ExprKind::SynthCall {
+                            class: result_ty,
+                            recv: Some(r),
+                            name: "getOrThrow".into(),
+                            type_args: Vec::new(),
+                            args: Vec::new(),
+                        },
+                        ty,
+                        prov,
+                    );
+                    stmts.remove(i + 1);
+                    *changed = true;
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
+        // Recurse into expressions and child statement lists.
+        let prev_changed = *changed;
+        if let Some(s) = stmts.get_mut(i) {
+            stmt_for_each_expr_mut(s, |e| {
+                rewrite_result_expr(
+                    symbols,
+                    result_ty,
+                    result_locals,
+                    e,
+                    fuel,
+                    changed,
+                    depth + 1,
+                );
+            });
+            stmt_for_each_child_list_mut(s, &mut |list| {
+                rewrite_result_stmts(
+                    symbols,
+                    result_ty,
+                    result_locals,
+                    list,
+                    fuel,
+                    changed,
+                    depth + 1,
+                );
+            });
+        }
+        // Drop dead `Result.Companion` expression statement right before a rewritten `Result.success`/`failure`.
+        if *changed
+            && !prev_changed
+            && i > 0
+            && stmts
+                .get(i - 1)
+                .is_some_and(|prev| is_result_companion_noop(symbols, prev, result_ty))
+        {
+            stmts.remove(i - 1);
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn rewrite_result_expr(
+    symbols: &Symbols,
+    result_ty: dexrs_model::TypeId,
+    result_locals: &std::collections::BTreeSet<LocalId>,
+    e: &mut Expr,
+    fuel: &mut Fuel,
+    changed: &mut bool,
+    depth: usize,
+) {
+    if depth >= MAX_WALK || fuel.consume(1).is_err() {
+        return;
+    }
+    e.for_each_child_mut(|c| {
+        rewrite_result_expr(
+            symbols,
+            result_ty,
+            result_locals,
+            c,
+            fuel,
+            changed,
+            depth + 1,
+        );
+    });
+    e.for_each_block_mut(|b| {
+        rewrite_result_stmts(
+            symbols,
+            result_ty,
+            result_locals,
+            &mut b.stmts,
+            fuel,
+            changed,
+            depth + 1,
+        );
+        if let Some(v) = &mut b.value {
+            rewrite_result_expr(
+                symbols,
+                result_ty,
+                result_locals,
+                v,
+                fuel,
+                changed,
+                depth + 1,
+            );
+        }
+    });
+    if let ExprKind::Lambda {
+        body: LambdaBody::Block(stmts),
+        ..
+    } = &mut e.kind
+    {
+        rewrite_result_stmts(
+            symbols,
+            result_ty,
+            result_locals,
+            stmts,
+            fuel,
+            changed,
+            depth + 1,
+        );
+    }
+
+    // `Result.box-impl(x)` -> `x` when `x` is already a Kotlin `Result` value/parameter.
+    let is_box = matches!(
+        &e.kind,
+        ExprKind::Call {
+            recv: None,
+            target: InvokeTarget::Method(m),
+            kind: InvokeKind::Static,
+            args,
+            ..
+        } if is_result_method(symbols, *m, result_ty, "box-impl")
+            && matches!(
+                args.as_slice(),
+                [arg] if arg.ty.class_id() == Some(result_ty)
+                    || matches!(arg.kind, ExprKind::Local(l) if result_locals.contains(&l))
+            )
+    );
+    if is_box {
+        if let ExprKind::Call { mut args, .. } = std::mem::replace(&mut e.kind, ExprKind::This) {
+            if let Some(mut arg) = args.pop() {
+                arg.ty = JType::class(result_ty);
+                *e = arg;
+                *changed = true;
+                return;
+            }
+        }
+    }
+
+    // `Result.constructor-impl(x)`:
+    // - `Result.constructor-impl(ResultKt.createFailure(ex))` -> `Result.failure(ex)`
+    // - `Result.constructor-impl(v)` where `v` cannot be `Result$Failure` -> `Result.success(v)`
+    let is_ctor = matches!(
+        &e.kind,
+        ExprKind::Call {
+            recv: None,
+            target: InvokeTarget::Method(m),
+            kind: InvokeKind::Static,
+            args,
+            ..
+        } if is_result_method(symbols, *m, result_ty, "constructor-impl") && args.len() == 1
+    );
+    if is_ctor {
+        let arg_kind = match &e.kind {
+            ExprKind::Call { args, .. } => args.first().map(|a| {
+                let is_create_fail = matches!(
+                    &a.kind,
+                    ExprKind::Call {
+                        recv: None,
+                        target: InvokeTarget::Method(cm),
+                        kind: InvokeKind::Static,
+                        args: cargs,
+                        ..
+                    } if is_result_kt_method(symbols, *cm, "createFailure") && cargs.len() == 1
+                );
+                if is_create_fail {
+                    1u8
+                } else {
+                    let cannot_be_failure = match &a.ty {
+                        JType::Prim(_) | JType::Array(_) => true,
+                        JType::Class { ty, .. } => {
+                            let d = symbols.type_desc(*ty);
+                            d != "Ljava/lang/Object;"
+                                && d != "Lkotlin/Result$Failure;"
+                                && d != "Ljava/io/Serializable;"
+                        }
+                        _ => false,
+                    };
+                    if cannot_be_failure { 2u8 } else { 0u8 }
+                }
+            }),
+            _ => None,
+        };
+        if let Some(kind @ (1 | 2)) = arg_kind {
+            let prov = e.prov;
+            if let ExprKind::Call { mut args, .. } = std::mem::replace(&mut e.kind, ExprKind::This)
+            {
+                if let Some(mut arg) = args.pop() {
+                    let (fn_name, inner_arg) = if kind == 1 {
+                        let ex = match arg.kind {
+                            ExprKind::Call { ref mut args, .. } => args.pop(),
+                            _ => None,
+                        };
+                        ("failure", ex.unwrap_or(arg))
+                    } else {
+                        ("success", arg)
+                    };
+                    *e = Expr::new(
+                        ExprKind::SynthCall {
+                            class: result_ty,
+                            recv: Some(Box::new(Expr::new(
+                                ExprKind::ObjectRef(result_ty),
+                                JType::class(result_ty),
+                                prov,
+                            ))),
+                            name: fn_name.into(),
+                            type_args: Vec::new(),
+                            args: vec![inner_arg],
+                        },
+                        JType::class(result_ty),
+                        prov,
+                    );
+                    *changed = true;
+                }
+            }
         }
     }
 }
 
-fn audit_are_equal_expr(
-    e: &Expr,
+/// Rewrites `areEqual` / `areEqual (IEEE)` calls in `stmts` to structural `==`
+/// ([`ExprKind::StructEq`], `docs/KOTLIN.md` §4.8), logging a refusal for each call it keeps.
+fn rewrite_are_equal_stmts(
+    stmts: &mut [Stmt],
     planned: &KotlinPlanned,
     symbols: &Symbols,
     ieee: bool,
     fuel: &mut Fuel,
     log: &mut Vec<(&'static str, KLog)>,
     depth: usize,
-) {
-    if depth >= MAX_WALK || fuel.consume(1).is_err() {
-        return;
+) -> bool {
+    if depth >= MAX_WALK || fuel.is_exhausted() {
+        return false;
     }
-    if let ExprKind::Call {
-        target: InvokeTarget::Method(m),
-        args,
-        ..
-    } = &e.kind
-    {
-        let role = planned.program.runtime().role_of_method(*m);
-        if !ieee && role == Some(RuntimeRole::AreEqual) {
-            let reason = if args
-                .iter()
-                .any(|a| matches!(a.kind, ExprKind::Lit(Literal::Null)))
-            {
-                "null constant operand"
-            } else {
-                "no AST form for structural == in dexrs-ast"
-            };
-            log.push(("areEqual", KLog::Refused(reason.into())));
-        } else if ieee && role == Some(RuntimeRole::AreEqualIeee) {
-            let reason = if check_ieee_operand_types(symbols, *m, args) {
-                "no AST form for structural == in dexrs-ast"
-            } else {
-                "operand types do not match IEEE overload"
-            };
-            log.push(("areEqual (IEEE)", KLog::Refused(reason.into())));
+    let mut changed = false;
+    for s in stmts {
+        if fuel.consume(1).is_err() {
+            return changed;
         }
+        stmt_for_each_expr_mut(s, |e| {
+            changed |= rewrite_are_equal_expr(e, planned, symbols, ieee, fuel, log, depth + 1);
+        });
+        stmt_for_each_child_list_mut(s, &mut |list| {
+            changed |= rewrite_are_equal_stmts(list, planned, symbols, ieee, fuel, log, depth + 1);
+        });
     }
-    e.for_each_child(|c| audit_are_equal_expr(c, planned, symbols, ieee, fuel, log, depth + 1));
-    e.for_each_block(|b| {
-        audit_are_equal_stmts(&b.stmts, planned, symbols, ieee, fuel, log, depth + 1);
-        if let Some(v) = &b.value {
-            audit_are_equal_expr(v, planned, symbols, ieee, fuel, log, depth + 1);
+    changed
+}
+
+fn rewrite_are_equal_expr(
+    e: &mut Expr,
+    planned: &KotlinPlanned,
+    symbols: &Symbols,
+    ieee: bool,
+    fuel: &mut Fuel,
+    log: &mut Vec<(&'static str, KLog)>,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_WALK || fuel.consume(1).is_err() {
+        return false;
+    }
+    let mut changed = false;
+    e.for_each_child_mut(|c| {
+        changed |= rewrite_are_equal_expr(c, planned, symbols, ieee, fuel, log, depth + 1);
+    });
+    e.for_each_block_mut(|b| {
+        changed |=
+            rewrite_are_equal_stmts(&mut b.stmts, planned, symbols, ieee, fuel, log, depth + 1);
+        if let Some(v) = &mut b.value {
+            changed |= rewrite_are_equal_expr(v, planned, symbols, ieee, fuel, log, depth + 1);
         }
     });
     if let ExprKind::Lambda {
         body: LambdaBody::Block(stmts),
         ..
-    } = &e.kind
+    } = &mut e.kind
     {
-        audit_are_equal_stmts(stmts, planned, symbols, ieee, fuel, log, depth + 1);
+        changed |= rewrite_are_equal_stmts(stmts, planned, symbols, ieee, fuel, log, depth + 1);
     }
+    if let ExprKind::TryExpr {
+        finally: Some(f), ..
+    } = &mut e.kind
+    {
+        changed |= rewrite_are_equal_stmts(f, planned, symbols, ieee, fuel, log, depth + 1);
+    }
+    let ExprKind::Call {
+        recv: None,
+        target: InvokeTarget::Method(m),
+        args,
+        ..
+    } = &e.kind
+    else {
+        return changed;
+    };
+    let role = planned.program.runtime().role_of_method(*m);
+    let verdict = if !ieee && role == Some(RuntimeRole::AreEqual) {
+        are_equal_refusal(symbols, args)
+    } else if ieee && role == Some(RuntimeRole::AreEqualIeee) {
+        if check_ieee_operand_types(symbols, *m, args) {
+            None
+        } else {
+            Some("operand types do not match IEEE overload")
+        }
+    } else {
+        return changed;
+    };
+    let pass = if ieee { "areEqual (IEEE)" } else { "areEqual" };
+    if let Some(why) = verdict {
+        log.push((pass, KLog::Refused(why.into())));
+        return changed;
+    }
+    let prov = e.prov;
+    let ty = e.ty.clone();
+    let owned = std::mem::replace(e, Expr::lit(Literal::Null, JType::Null));
+    let ExprKind::Call { args, .. } = owned.kind else {
+        return changed;
+    };
+    let mut it = args.into_iter();
+    let (Some(l), Some(r)) = (it.next(), it.next()) else {
+        return changed;
+    };
+    *e = Expr::new(
+        ExprKind::StructEq {
+            l: Box::new(l),
+            r: Box::new(r),
+            negated: false,
+        },
+        ty,
+        prov,
+    );
+    log.push((pass, KLog::Rewrite));
+    true
+}
+
+/// Why `Intrinsics.areEqual(Object, Object)` on `args` does not print as Kotlin `a == b`, or
+/// `None` when it does: Kotlin compiles `==` to `areEqual` on two reference operands, but
+/// uses IEEE 754 equality when both are statically `Double`/`Float` (a type that may be one
+/// of those through a smart cast counts), and rejects two incompatible builtin types.
+fn are_equal_refusal(symbols: &Symbols, args: &[Expr]) -> Option<&'static str> {
+    let [a, b] = args else {
+        return Some("unexpected arity");
+    };
+    if args
+        .iter()
+        .any(|x| matches!(x.kind, ExprKind::Lit(Literal::Null)))
+    {
+        return Some("null constant operand");
+    }
+    if may_be_floating(symbols, &a.ty) && may_be_floating(symbols, &b.ty) {
+        return Some("operands may be floating point");
+    }
+    let (ka, kb) = (builtin_kind(symbols, &a.ty), builtin_kind(symbols, &b.ty));
+    if let (Some(x), Some(y)) = (ka, kb) {
+        if x != y {
+            return Some("incompatible builtin operand types");
+        }
+    }
+    None
+}
+
+/// Whether a value of static JVM type `ty` may be a `Double` or `Float` in Kotlin (its type
+/// is one of them, primitive or boxed, or one of their supertypes, or unknown).
+fn may_be_floating(symbols: &Symbols, ty: &JType) -> bool {
+    match ty {
+        JType::Prim(p) => matches!(p, Prim::Double | Prim::Float),
+        JType::Class { ty: t, .. } => matches!(
+            type_desc(symbols, *t),
+            None | Some(
+                "Ljava/lang/Object;"
+                    | "Ljava/lang/Number;"
+                    | "Ljava/lang/Comparable;"
+                    | "Ljava/io/Serializable;"
+                    | "Ljava/lang/constant/Constable;"
+                    | "Ljava/lang/constant/ConstantDesc;"
+                    | "Ljava/lang/Double;"
+                    | "Ljava/lang/Float;"
+            )
+        ),
+        JType::Array(_) | JType::Null => false,
+        _ => true,
+    }
+}
+
+/// The builtin Kotlin type of JVM type `ty` (a primitive, its box, or `String`), whose
+/// equality with another builtin type kotlinc rejects.
+fn builtin_kind(symbols: &Symbols, ty: &JType) -> Option<&'static str> {
+    Some(match ty {
+        JType::Prim(p) => match p {
+            Prim::Boolean => "Z",
+            Prim::Byte => "B",
+            Prim::Char => "C",
+            Prim::Short => "S",
+            Prim::Int => "I",
+            Prim::Long => "J",
+            Prim::Float => "F",
+            Prim::Double => "D",
+            Prim::Void => return None,
+        },
+        JType::Class { ty: t, .. } => match type_desc(symbols, *t)? {
+            "Ljava/lang/Boolean;" => "Z",
+            "Ljava/lang/Byte;" => "B",
+            "Ljava/lang/Character;" => "C",
+            "Ljava/lang/Short;" => "S",
+            "Ljava/lang/Integer;" => "I",
+            "Ljava/lang/Long;" => "J",
+            "Ljava/lang/Float;" => "F",
+            "Ljava/lang/Double;" => "D",
+            "Ljava/lang/String;" => "T",
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 fn is_double_jtype(symbols: &Symbols, ty: &JType) -> bool {
@@ -1944,6 +2442,7 @@ fn run_are_equal_audit(
     }
     let pass_name = if ieee { "areEqual (IEEE)" } else { "areEqual" };
     let symbols = facts.symbols();
+    let mut changed = false;
     for class in &mut unit.classes {
         if class.hidden.is_some() || fuel.is_exhausted() {
             continue;
@@ -1953,8 +2452,8 @@ fn run_are_equal_audit(
             match member {
                 MemberAst::Method(m) if m.hidden.is_none() => {
                     clear_refusals(&mut m.kotlin_log, pass_name);
-                    audit_are_equal_stmts(
-                        &m.body.stmts,
+                    changed |= rewrite_are_equal_stmts(
+                        &mut m.body.stmts,
                         planned,
                         symbols,
                         ieee,
@@ -1962,10 +2461,25 @@ fn run_are_equal_audit(
                         &mut m.kotlin_log,
                         0,
                     );
+                    if let Some(k) = &mut m.kotlin {
+                        for p in &mut k.params {
+                            if let Some(d) = &mut p.default {
+                                changed |= rewrite_are_equal_expr(
+                                    d,
+                                    planned,
+                                    symbols,
+                                    ieee,
+                                    fuel,
+                                    &mut m.kotlin_log,
+                                    0,
+                                );
+                            }
+                        }
+                    }
                 }
                 MemberAst::Field(f) if f.hidden.is_none() => {
-                    if let Some(init) = &f.init {
-                        audit_are_equal_expr(
+                    if let Some(init) = &mut f.init {
+                        changed |= rewrite_are_equal_expr(
                             init,
                             planned,
                             symbols,
@@ -1979,50 +2493,35 @@ fn run_are_equal_audit(
                 _ => {}
             }
         }
-        if let Some(kd) = &class.kotlin {
-            for prop in &kd.properties {
-                if let Some(e) = &prop.init {
-                    audit_are_equal_expr(e, planned, symbols, ieee, fuel, &mut class.kotlin_log, 0);
+        if let Some(kd) = &mut class.kotlin {
+            let log = &mut class.kotlin_log;
+            for prop in &mut kd.properties {
+                for e in prop.init.iter_mut().chain(prop.delegate.iter_mut()) {
+                    changed |= rewrite_are_equal_expr(e, planned, symbols, ieee, fuel, log, 0);
                 }
-                if let Some(b) = &prop.get_body {
-                    audit_are_equal_stmts(
-                        &b.stmts,
-                        planned,
-                        symbols,
-                        ieee,
-                        fuel,
-                        &mut class.kotlin_log,
-                        0,
-                    );
-                }
-                if let Some(b) = &prop.set_body {
-                    audit_are_equal_stmts(
-                        &b.stmts,
-                        planned,
-                        symbols,
-                        ieee,
-                        fuel,
-                        &mut class.kotlin_log,
-                        0,
-                    );
+                for b in prop.get_body.iter_mut().chain(prop.set_body.iter_mut()) {
+                    changed |=
+                        rewrite_are_equal_stmts(&mut b.stmts, planned, symbols, ieee, fuel, log, 0);
                 }
             }
-            for init in &kd.init_order {
+            for init in &mut kd.init_order {
                 if let KInit::Block(stmts) = init {
-                    audit_are_equal_stmts(
-                        stmts,
-                        planned,
-                        symbols,
-                        ieee,
-                        fuel,
-                        &mut class.kotlin_log,
-                        0,
-                    );
+                    changed |= rewrite_are_equal_stmts(stmts, planned, symbols, ieee, fuel, log, 0);
+                }
+            }
+            if let Some(p) = &mut kd.primary {
+                for e in p
+                    .params
+                    .iter_mut()
+                    .filter_map(|x| x.default.as_mut())
+                    .chain(p.delegation.iter_mut().flatten())
+                {
+                    changed |= rewrite_are_equal_expr(e, planned, symbols, ieee, fuel, log, 0);
                 }
             }
         }
     }
-    false
+    changed
 }
 
 impl Pass for AreEqualPass {
@@ -2175,6 +2674,16 @@ fn upgrade_first_cast_in_expr(
                     if !rendered_type_matches(symbols, r, ty) {
                         return Err("cast type mismatch");
                     }
+                    // `checkNotNull(x, "null cannot be cast to non-null type T")` + `(T) x`
+                    // is what kotlinc compiles `x as T` to.
+                    let ty = ty.clone();
+                    let inner_owned =
+                        std::mem::replace(&mut **inner, Expr::lit(Literal::Null, JType::Null));
+                    e.kind = ExprKind::NotNullCast {
+                        ty,
+                        e: Box::new(inner_owned),
+                    };
+                    return Ok(true);
                 }
                 let inner_owned =
                     std::mem::replace(&mut **inner, Expr::lit(Literal::Null, JType::Null));

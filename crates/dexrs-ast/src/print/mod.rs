@@ -28,8 +28,8 @@ use crate::unit::{ClassAst, MemberKey, UnitAst};
 pub use flow::can_complete_normally;
 pub use kotlin::{
     BuiltinForm, KOTLIN_HARD_KEYWORDS, KotlinOutput, MappedBuiltin, is_kotlin_hard_keyword,
-    is_kotlin_identifier, java_property_name, kotlin_cast_prints_non_null, kotlin_name,
-    mapped_builtin, print_kotlin,
+    is_kotlin_identifier, java_property_name, kotlin_accessor_name_prints,
+    kotlin_cast_prints_non_null, kotlin_name, mapped_builtin, print_kotlin,
 };
 
 use flow::ConstLocals;

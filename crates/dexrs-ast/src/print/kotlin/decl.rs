@@ -261,12 +261,24 @@ impl<'a> Printer<'a> {
         }
         for (i, (t, call)) in supers.iter().enumerate() {
             self.out.w(if i == 0 { " : " } else { ", " });
-            self.kt_ty(t, KtNull::NotNull);
+            self.kt_supertype_ty(t);
             if *call {
                 self.out.w("()");
             }
         }
         self.kt_where(&c.type_params);
+    }
+
+    /// Whether `m` is an element of annotation class `c` that its header printed as a `val`
+    /// parameter ([`kt_annotation_params`](Self::kt_annotation_params)), so it prints no
+    /// member (Kotlin forbids members in an annotation class).
+    fn is_annotation_element(c: &ClassAst, m: &MethodAst) -> bool {
+        c.kind == JClassKind::Annotation
+            && m.kind == MethodKind::Instance
+            && m.hidden.is_none()
+            && c.kotlin
+                .as_deref()
+                .is_none_or(|d| d.kind == KClassKind::Annotation && d.primary.is_none())
     }
 
     /// `(val x: Int = 1, ..)`: an annotation class's elements, from its methods.
@@ -323,14 +335,15 @@ impl<'a> Printer<'a> {
 
     /// The header of a class printed from its metadata declaration.
     fn kt_meta_class_header(&mut self, c: &'a ClassAst, decl: &'a KotlinClassDecl, place: KtPlace) {
-        let _ = place;
         let is_iface = matches!(decl.kind, KClassKind::Interface | KClassKind::FunInterface);
         let is_data_obj = matches!(decl.kind, KClassKind::DataObject);
+        let is_local = place == KtPlace::Local;
         self.kt_modifiers(
             &decl.modifiers,
             ModCtx::Class {
                 is_iface,
                 is_data_obj,
+                is_local,
             },
         );
         match &decl.kind {
@@ -355,12 +368,25 @@ impl<'a> Printer<'a> {
             }
         }
         self.kt_ktype_params(&decl.type_params);
+        if decl.kind == KClassKind::Annotation && decl.primary.is_none() {
+            // An annotation class's elements print as its header's `val` parameters, from
+            // its element methods, which then print no body (`kt_members`).
+            self.kt_annotation_params(c);
+        }
         // The class-level code (primary constructor, initialisers) shares one frame,
         // pushed here and popped after the body.
-        if let Some(p) = &decl.primary {
+        let is_object = matches!(
+            decl.kind,
+            KClassKind::Object | KClassKind::DataObject | KClassKind::Companion(_)
+        );
+        if let (Some(_), true) = (&decl.primary, is_object) {
+            // An object has no constructor header: only the delegation arguments print.
+            self.kt_class_frame(c, decl);
+        } else if let Some(p) = &decl.primary {
             let start = self.out.start();
-            if p.visibility != KVisibility::Public {
+            if p.visibility != KVisibility::Public || !p.jvm.is_empty() {
                 self.out.w(" ");
+                self.kt_jvm_annotations(&p.jvm, false, ModCtx::Member);
                 self.kt_visibility(p.visibility);
                 self.out.w_nav(
                     "constructor",
@@ -393,10 +419,6 @@ impl<'a> Printer<'a> {
             self.kt_class_frame(c, decl);
         }
         let super_class = c.superclass.as_ref().and_then(JType::class_id);
-        let is_object = matches!(
-            decl.kind,
-            KClassKind::Object | KClassKind::DataObject | KClassKind::Companion(_)
-        );
         let has_secondary_ctors = decl.primary.is_none()
             && !is_object
             && (c
@@ -405,7 +427,7 @@ impl<'a> Printer<'a> {
                 || c.synth_methods().any(|m| m.constructor));
         for (i, t) in decl.supertypes.iter().enumerate() {
             self.out.w(if i == 0 { " : " } else { ", " });
-            self.kt_ktype(t);
+            self.kt_supertype_ktype(t);
             let is_super = t.ty.class_id().is_some_and(|x| Some(x) == super_class)
                 && !matches!(
                     decl.kind,
@@ -638,7 +660,7 @@ impl<'a> Printer<'a> {
                 continue;
             }
             if let MemberAst::Method(x) = m {
-                if Some(x.id) == primary {
+                if Some(x.id) == primary || Self::is_annotation_element(c, x) {
                     continue;
                 }
             }
@@ -683,6 +705,31 @@ impl<'a> Printer<'a> {
         } else if let Some(i) = &p.init {
             self.out.w(" = ");
             self.kt_expr(i, 0);
+        } else if p.get_body.is_none()
+            && !p.modifiers.flags.contains(KFlags::LATEINIT)
+            && p.modifiers.modality != Modality::Abstract
+            && !matches!(c.kind, JClassKind::Interface | JClassKind::Annotation)
+            && c.kotlin.as_deref().is_none_or(|k| {
+                !matches!(
+                    k.kind,
+                    KClassKind::Interface | KClassKind::FunInterface | KClassKind::Annotation
+                )
+            })
+        {
+            let has_structured_init = c.kotlin.as_deref().is_some_and(|k| {
+                k.primary.is_some()
+                    || k.init_order
+                        .iter()
+                        .any(|i| matches!(i, KInit::Block(b) if !b.is_empty()))
+            }) || c.methods().any(|m| {
+                matches!(m.kind, MethodKind::Constructor | MethodKind::StaticInit)
+                    && m.hidden.is_none()
+                    && m.tier < Tier::Listing
+            }) || c.synth_methods().any(|m| m.constructor);
+            if !has_structured_init {
+                self.out
+                    .w(" = throw UnsupportedOperationException(\"dex-rs: fallback\")");
+            }
         }
         self.out.indent += 1;
         if let Some(b) = &p.get_body {
@@ -838,7 +885,7 @@ impl<'a> Printer<'a> {
         }
         let a = f.access;
         if a.is_static() && container == Container::Class {
-            self.kt_marker("static field outside an object");
+            self.kt_decl_no_form("static field outside an object");
             self.out.nl();
         }
         if a.is_volatile() {
@@ -898,18 +945,22 @@ impl<'a> Printer<'a> {
             let initialized_elsewhere = if a.is_static() {
                 match container {
                     Container::Object => {
-                        c.methods()
-                            .any(|m| m.kind == MethodKind::StaticInit && m.hidden.is_none())
-                            || c.kotlin.as_deref().is_some_and(|d| {
-                                d.init_order
-                                    .iter()
-                                    .any(|i| matches!(i, KInit::Block(b) if !b.is_empty()))
-                            })
+                        c.methods().any(|m| {
+                            m.kind == MethodKind::StaticInit
+                                && m.hidden.is_none()
+                                && m.tier < Tier::Listing
+                        }) || c.kotlin.as_deref().is_some_and(|d| {
+                            d.init_order
+                                .iter()
+                                .any(|i| matches!(i, KInit::Block(b) if !b.is_empty()))
+                        })
                     }
                     Container::Facade => {
-                        if c.methods()
-                            .any(|m| m.kind == MethodKind::StaticInit && m.hidden.is_none())
-                        {
+                        if c.methods().any(|m| {
+                            m.kind == MethodKind::StaticInit
+                                && m.hidden.is_none()
+                                && m.tier < Tier::Listing
+                        }) {
                             self.kt_no_form(None, "uninitialised final top-level field");
                         }
                         false
@@ -917,9 +968,11 @@ impl<'a> Printer<'a> {
                     Container::Class => false,
                 }
             } else {
-                c.methods()
-                    .any(|m| m.kind == MethodKind::Constructor && m.hidden.is_none())
-                    || c.synth_methods().any(|m| m.constructor)
+                c.methods().any(|m| {
+                    m.kind == MethodKind::Constructor
+                        && m.hidden.is_none()
+                        && m.tier < Tier::Listing
+                }) || c.synth_methods().any(|m| m.constructor)
             };
             if !initialized_elsewhere {
                 self.out.w(" = ");
@@ -1050,7 +1103,7 @@ impl<'a> Printer<'a> {
         match (&m.kotlin, m.kind) {
             (_, MethodKind::StaticInit) => {
                 if container == Container::Class {
-                    self.kt_marker("static initialiser outside an object");
+                    self.kt_decl_no_form("static initialiser outside an object");
                     self.out.nl();
                 }
                 self.kt_push_code(&m.body.locals, &[], &m.body.stmts, &[], &[]);
@@ -1076,11 +1129,16 @@ impl<'a> Printer<'a> {
         let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
         self.kt_push_code(&m.body.locals, &params, &m.body.stmts, &[], &[]);
         let enum_ctor = c.kind == JClassKind::Enum;
+        let is_local_class = matches!(
+            self.aliases.class_name(self.symbols, c.ty).nesting,
+            crate::ClassNesting::Local | crate::ClassNesting::Anonymous
+        );
         if m.access.is_private() && !enum_ctor {
             self.out.w("private ");
         } else if m.access.is_protected() {
             self.out.w("protected ");
-        } else if !m.access.is_public() && !enum_ctor && !m.access.is_synthetic() {
+        } else if !m.access.is_public() && !enum_ctor && !m.access.is_synthetic() && !is_local_class
+        {
             self.kt_no_form(None, "package-private constructor");
             self.out.w("internal ");
         }
@@ -1115,7 +1173,7 @@ impl<'a> Printer<'a> {
                         // `outer.super(..)`: Kotlin has no form for an explicit enclosing
                         // instance of an inner superclass.
                         let _ = o;
-                        self.kt_marker("qualified superclass constructor call");
+                        self.kt_decl_no_form("qualified superclass constructor call");
                     }
                     let kw = match kind {
                         CtorKind::Super => "super",
@@ -1132,8 +1190,13 @@ impl<'a> Printer<'a> {
             }
         }
         if !rest.is_empty() {
+            let body_stmts = if m.tier >= Tier::Listing {
+                unwrap_stub_guarded_throw(rest)
+            } else {
+                rest
+            };
             self.out.w(" ");
-            self.kt_body_block(rest);
+            self.kt_body_block(body_stmts);
         }
         self.frames.pop();
     }
@@ -1258,7 +1321,12 @@ impl<'a> Printer<'a> {
             }
         }
         self.kt_throws(&all_throws);
-        self.kt_modifiers(&k.modifiers, ModCtx::MemberNoThrows);
+        self.kt_modifiers(
+            &k.modifiers,
+            ModCtx::MemberNoThrows {
+                has_body: !m.has_no_body(),
+            },
+        );
         self.out.w("fun ");
         if !k.type_params.is_empty() {
             self.kt_ktype_params(&k.type_params);
@@ -1281,7 +1349,15 @@ impl<'a> Printer<'a> {
             if i > 0 {
                 self.out.w(", ");
             }
-            self.kt_param_nav(p, None);
+            let pflags = self.env.kotlin_param_flags(m.id, i);
+            if pflags.contains(KFlags::CROSSINLINE) {
+                self.out.w("crossinline ");
+            }
+            if pflags.contains(KFlags::NOINLINE) {
+                self.out.w("noinline ");
+            }
+            let unsafe_var = self.env.is_kotlin_param_unsafe_variance(m.id, i);
+            self.kt_param_nav_opts(p, None, unsafe_var);
         }
         self.out.w(")");
         if !(k.ret.ty.is_void() && k.ret.fun_type.is_none()) {
@@ -1309,6 +1385,16 @@ impl<'a> Printer<'a> {
 
     /// `name: Type = default`, `vararg name: Type`.
     fn kt_param_nav(&mut self, p: &'a KParam, prop_nav: Option<(NavKind, NavTarget)>) {
+        self.kt_param_nav_opts(p, prop_nav, false);
+    }
+
+    /// `name: [@UnsafeVariance ]Type = default`, `vararg name: Type`.
+    fn kt_param_nav_opts(
+        &mut self,
+        p: &'a KParam,
+        prop_nav: Option<(NavKind, NavTarget)>,
+        unsafe_variance: bool,
+    ) {
         if p.vararg {
             self.out.w("vararg ");
         }
@@ -1320,6 +1406,9 @@ impl<'a> Printer<'a> {
             self.kt_local_name(p.local);
         }
         self.out.w(": ");
+        if unsafe_variance {
+            self.out.w("@UnsafeVariance ");
+        }
         self.kt_ktype(&p.ty);
         if let Some(d) = &p.default {
             self.out.w(" = ");
@@ -1338,7 +1427,7 @@ impl<'a> Printer<'a> {
         let a = m.access;
         if a.is_static() {
             match container {
-                Container::Class => self.kt_marker("static method outside an object"),
+                Container::Class => self.kt_decl_no_form("static method outside an object"),
                 Container::Object => self.out.w("@JvmStatic "),
                 Container::Facade => {}
             }
@@ -1386,7 +1475,10 @@ impl<'a> Printer<'a> {
             self.kt_jtype_params(&m.type_params);
             self.out.w(" ");
         }
-        let name = self.aliases.method_name(self.symbols, m.id);
+        let name = self
+            .env
+            .kotlin_method_rename(m.id)
+            .unwrap_or_else(|| self.aliases.method_name(self.symbols, m.id));
         self.kt_ident_nav(name, NavKind::DeclMethod, NavTarget::Method(m.id));
         self.kt_jparams(&m.params, &m.body, a.is_varargs());
         if !m.ret.is_void() {
@@ -1460,7 +1552,7 @@ impl<'a> Printer<'a> {
         let a = m.access;
         if a.is_static() && !m.constructor {
             match container {
-                Container::Class => self.kt_marker("static method outside an object"),
+                Container::Class => self.kt_decl_no_form("static method outside an object"),
                 Container::Object => self.out.w("@JvmStatic "),
                 Container::Facade => {}
             }
@@ -1624,7 +1716,13 @@ impl<'a> Printer<'a> {
     fn kt_modifiers(&mut self, m: &KModifiers, ctx: ModCtx) {
         let can_jvm_name = !matches!(m.modality, Modality::Open | Modality::Abstract)
             && !m.flags.contains(KFlags::OVERRIDE);
-        for j in &m.jvm {
+        self.kt_jvm_annotations(&m.jvm, can_jvm_name, ctx);
+        self.kt_modifier_flags(m, ctx);
+    }
+
+    /// The JVM annotations of a declaration, `@JvmName` only when `can_jvm_name`.
+    fn kt_jvm_annotations(&mut self, jvm: &[JvmAnnotation], can_jvm_name: bool, ctx: ModCtx) {
+        for j in jvm {
             match j {
                 JvmAnnotation::Static => self.out.w("@JvmStatic "),
                 JvmAnnotation::Field => self.out.w("@JvmField "),
@@ -1644,7 +1742,7 @@ impl<'a> Printer<'a> {
                 JvmAnnotation::Transient => self.out.w("@Transient "),
                 JvmAnnotation::Strictfp => self.out.w("@Strictfp "),
                 JvmAnnotation::Throws(ts) => {
-                    if ctx != ModCtx::MemberNoThrows && !ts.is_empty() {
+                    if !matches!(ctx, ModCtx::MemberNoThrows { .. }) && !ts.is_empty() {
                         self.out.w("@Throws(");
                         for (i, t) in ts.iter().enumerate() {
                             if i > 0 {
@@ -1658,20 +1756,26 @@ impl<'a> Printer<'a> {
                 }
             }
         }
+    }
+
+    /// The visibility, modality and flags of a declaration.
+    fn kt_modifier_flags(&mut self, m: &KModifiers, ctx: ModCtx) {
         let f = m.flags;
         if f.contains(KFlags::COMPOSABLE) {
             self.out.w("@");
             self.kt_compose_runtime("Composable");
             self.out.w(" ");
         }
-        self.kt_visibility(m.visibility);
+        if !matches!(ctx, ModCtx::Class { is_local: true, .. }) {
+            self.kt_visibility(m.visibility);
+        }
         if f.contains(KFlags::EXTERNAL) {
             self.out.w("external ");
         }
         match m.modality {
             Modality::Final => {
                 if f.contains(KFlags::OVERRIDE)
-                    && matches!(ctx, ModCtx::Member | ModCtx::MemberNoThrows)
+                    && matches!(ctx, ModCtx::Member | ModCtx::MemberNoThrows { .. })
                 {
                     self.out.w("final ");
                 }
@@ -1682,7 +1786,11 @@ impl<'a> Printer<'a> {
                 }
             }
             Modality::Abstract => {
-                if !matches!(ctx, ModCtx::Class { is_iface: true, .. }) {
+                if !matches!(
+                    ctx,
+                    ModCtx::Class { is_iface: true, .. }
+                        | ModCtx::MemberNoThrows { has_body: true }
+                ) {
                     self.out.w("abstract ");
                 }
             }
@@ -1823,16 +1931,43 @@ fn prop_decl_nav(p: &PropertyAst) -> Option<(NavKind, NavTarget)> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModCtx {
     /// A class header.
-    Class { is_iface: bool, is_data_obj: bool },
+    Class {
+        is_iface: bool,
+        is_data_obj: bool,
+        is_local: bool,
+    },
     /// A member.
     Member,
     /// A member whose `@Throws` annotation has already been emitted (deduplicated).
-    MemberNoThrows,
+    MemberNoThrows { has_body: bool },
 }
 
 /// Whether `jvm_name` is kotlinc's automatic mangling of `base_name`: `$<module>` for
 /// `internal` members, `-<hash>` (optionally followed by `$<module>`) for value-class
 /// signatures (`docs/KOTLIN.md` §5.1).
+/// Whether the getter (`getter`) or setter of property `prop` with `modifiers`, named
+/// `jvm_name` on the JVM, prints in Kotlin: its default name, a name kotlinc mangles itself
+/// (`internal`), or a `@get:`/`@set:JvmName`, which an open, abstract or overriding property
+/// cannot carry (`docs/KOTLIN.md` §5.1).
+#[must_use]
+pub fn kotlin_accessor_name_prints(
+    modifiers: &KModifiers,
+    prop: &str,
+    jvm_name: &str,
+    getter: bool,
+    internal: bool,
+) -> bool {
+    let default_name = if getter {
+        default_getter_name(prop)
+    } else {
+        default_setter_name(prop)
+    };
+    jvm_name == default_name
+        || is_auto_mangled_jvm_name(&default_name, jvm_name, internal)
+        || (!matches!(modifiers.modality, Modality::Open | Modality::Abstract)
+            && !modifiers.flags.contains(KFlags::OVERRIDE))
+}
+
 fn is_auto_mangled_jvm_name(base_name: &str, jvm_name: &str, is_internal: bool) -> bool {
     let Some(rest) = jvm_name.strip_prefix(base_name) else {
         return false;
@@ -1889,4 +2024,21 @@ fn push_capitalized_ascii(out: &mut String, s: &str) {
         out.push(first.to_ascii_uppercase());
         out.push_str(chars.as_str());
     }
+}
+
+/// Unwraps the Java-only `if (true) { throw ...; }` guard that `stubs::fill` places in tier-3/4
+/// constructors so kotlinc's definite-assignment analysis sees the unconditional `Nothing` exit.
+fn unwrap_stub_guarded_throw(stmts: &[Stmt]) -> &[Stmt] {
+    if let [Stmt::If { cond, then, else_ }] = stmts {
+        if else_.is_empty()
+            && matches!(
+                cond.kind,
+                crate::expr::ExprKind::Lit(crate::literal::Literal::Bool(true))
+            )
+            && matches!(then.as_slice(), [Stmt::Throw(_)])
+        {
+            return then;
+        }
+    }
+    stmts
 }

@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    CtorKind, Expr, ExprKind, HideKind, JBinOp, JType, JvmAnnotation, KClassKind, KFlags, KInit,
-    KLocal, KLog, KModifiers, KParam, KType, KVisibility, KotlinHide, Literal, LocalId, LocalRole,
-    MemberAst, MemberKey, MethodAst, MethodKind, Modality, NameHint, PrimaryCtor, PropRef,
-    PropertyAst, PropertyId, Stmt, Tier, UnitAst,
+    CtorKind, Expr, ExprKind, HideKind, JBinOp, JType, JUnOp, JvmAnnotation, KClassKind, KFlags,
+    KInit, KLocal, KLog, KModifiers, KParam, KType, KVisibility, KotlinHide, Literal, LocalId,
+    LocalRole, MemberAst, MemberKey, MethodAst, MethodKind, Modality, NameHint, PrimaryCtor,
+    PropRef, PropertyAst, PropertyId, Stmt, Tier, UnitAst,
 };
 use dexrs_idioms::{IdiomTarget, Pass, UnitFacts, hide, walk};
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget};
@@ -213,7 +213,16 @@ fn is_default_getter(m: &MethodAst, field: Option<FieldId>, program: &Program<'_
     let [Stmt::Return(Some(e))] = stmts.as_slice() else {
         return false;
     };
-    match &e.kind {
+    let field_ty = program.symbols().field(expected).ty;
+    let mut inner = e;
+    while let ExprKind::Cast { ty, e: sub } = &inner.kind {
+        if ty.class_id() == Some(field_ty) {
+            inner = sub;
+        } else {
+            break;
+        }
+    }
+    match &inner.kind {
         ExprKind::Field {
             obj: None,
             field: f,
@@ -354,6 +363,141 @@ fn stmts_reference_field(stmts: &[Stmt], fid: FieldId) -> bool {
         }
     });
     hit || w.truncated
+}
+
+/// The accessor `body` with every access of backing field `f` rewritten to `field`
+/// ([`ExprKind::BackingField`], `docs/KOTLIN.md` §4.9): `this.f` for an instance field, the
+/// static `f` for a static one. `None` (refuse) when `body` reaches `f` another way (another
+/// receiver), the walk is truncated, or `f` is read outside the property's accessors or
+/// written outside them and the constructors of its class (a direct field access elsewhere
+/// has no Kotlin form once the accessors are custom; [`backing_field_ctor_init`] judges the
+/// constructor writes).
+fn backing_field_body(
+    program: &Program<'_>,
+    body: &dexrs_ast::Body,
+    f: FieldId,
+    group: &PropertyGroup,
+) -> Option<dexrs_ast::Body> {
+    let (cd, idx) = program.field_def(f)?;
+    let is_static = cd.fields.get(idx)?.access.is_static();
+    let owner = cd.ty;
+    let in_accessor = |m: MethodId| Some(m) == group.getter || Some(m) == group.setter;
+    if !program.field_reads(f).all(|s| in_accessor(s.method)) {
+        return None;
+    }
+    let writes_ok = program.field_writes(f).all(|s| {
+        in_accessor(s.method)
+            || (!is_static
+                && program.symbols().method(s.method).class == owner
+                && shape::name(program, s.method) == "<init>")
+    });
+    if !writes_ok {
+        return None;
+    }
+    let mut b = body.clone();
+    let mut ok = true;
+    let r = walk::rewrite_exprs(&mut b.stmts, |e| {
+        if let ExprKind::Field { obj, field } = &e.kind {
+            if *field == f {
+                let on_this = match obj {
+                    None => is_static,
+                    Some(o) => !is_static && matches!(o.kind, ExprKind::This),
+                };
+                if on_this {
+                    e.kind = ExprKind::BackingField;
+                    return true;
+                }
+                ok = false;
+            }
+        }
+        false
+    });
+    (ok && !r.walked.truncated).then_some(b)
+}
+
+/// Whether the getter or setter body of `p` uses its backing field (`field`).
+fn uses_backing_field(p: &PropertyAst) -> bool {
+    bodies_use_backing_field(p.get_body.as_ref(), p.set_body.as_ref())
+}
+
+/// Whether accessor bodies `get` or `set` use the backing field (`field`); `true` when a
+/// walk is truncated.
+fn bodies_use_backing_field(get: Option<&dexrs_ast::Body>, set: Option<&dexrs_ast::Body>) -> bool {
+    [get, set].into_iter().flatten().any(|b| {
+        let mut hit = false;
+        let w = walk::for_each_expr(&b.stmts, &mut |e| {
+            hit |= matches!(e.kind, ExprKind::BackingField);
+        });
+        hit || w.truncated
+    })
+}
+
+/// The initialiser of a property whose accessors use backing field `f` of class `c`
+/// (instance field), from the constructor stores of `f`: `Ok(None)` when no constructor
+/// stores it. A store is exact only once the primary constructor folded (an earlier round)
+/// and absorbed it as the literal initialiser of the still-unfolded field, with no `init`
+/// block and only literal or parameter initialisers in the class, so the property's
+/// initialiser runs in an order nothing observes (a store left in a constructor or an `init`
+/// block would print as a write through the custom setter), and with no call of the accessors
+/// from another unit (which cannot see that). `Err(true)` refuses, `Err(false)` waits for the
+/// primary constructor.
+fn backing_field_ctor_init(
+    program: &Program<'_>,
+    plan: &dexrs_idioms::Plan,
+    unit: dexrs_idioms::UnitId,
+    c: &dexrs_ast::ClassAst,
+    f: FieldId,
+    group: &PropertyGroup,
+) -> Result<Option<Expr>, bool> {
+    let in_accessor = |m: MethodId| Some(m) == group.getter || Some(m) == group.setter;
+    let ctor_writers: BTreeSet<MethodId> = program
+        .field_writes(f)
+        .map(|s| s.method)
+        .filter(|&m| !in_accessor(m))
+        .collect();
+    if ctor_writers.is_empty() {
+        return Ok(None);
+    }
+    // Another unit sees the property only without constructor stores
+    // (`cross_unit_property_will_fold`), so its calls of the accessors must stay in this unit.
+    let external = [group.getter, group.setter]
+        .into_iter()
+        .flatten()
+        .any(|acc| {
+            program.xrefs_to_method(acc).iter().any(|site| {
+                program
+                    .method_def(site.method)
+                    .is_none_or(|(cd, _)| plan.unit_of(cd.id) != Some(unit))
+            })
+        });
+    if external {
+        return Err(true);
+    }
+    let Some(kd) = c.kotlin.as_deref() else {
+        return Err(false);
+    };
+    let Some(primary) = &kd.primary else {
+        return Err(false);
+    };
+    if ctor_writers.iter().any(|&m| m != primary.ctor)
+        || kd.init_order.iter().any(|i| matches!(i, KInit::Block(_)))
+        || kd.properties.iter().any(|p| {
+            p.init
+                .as_ref()
+                .is_some_and(|e| !matches!(e.kind, ExprKind::Lit(_) | ExprKind::Local(_)))
+                || p.delegate.is_some()
+        })
+    {
+        return Err(true);
+    }
+    let init = c.members.iter().find_map(|m| match m {
+        MemberAst::Field(fa) if fa.id == f && fa.hidden.is_none() => Some(fa.init.as_ref()),
+        _ => None,
+    });
+    match init {
+        Some(Some(e)) if matches!(e.kind, ExprKind::Lit(_)) => Ok(Some(e.clone())),
+        _ => Err(true),
+    }
 }
 
 /// Whether any resolved accessor (getter or setter) of `km_prop` on `cid` was renamed by R8 to a
@@ -1077,7 +1221,7 @@ fn fold_primary_constructor(
             && p.delegate.is_none()
             && !p.lateinit
             && !p.constant
-            && p.get_body.is_none()
+            && (p.get_body.is_none() || uses_backing_field(p))
             && p.modifiers.modality != Modality::Abstract
             && p.field.is_none_or(|f| !assigned_in_init.contains(&f))
         {
@@ -1093,6 +1237,7 @@ fn fold_primary_constructor(
         params: kparams,
         property: prop_links,
         delegation,
+        jvm: Vec::new(),
     });
 
     // Attach pure literal initialisers to unfolded `MemberAst::Field`s (avoids
@@ -1274,7 +1419,6 @@ fn cross_unit_property_will_fold(
 ) -> bool {
     if km_prop.receiver_parameter_type.is_some()
         || !km_prop.context_parameters.is_empty()
-        || km_prop.flags.is_lateinit()
         || km_prop.flags.is_const()
     {
         return false;
@@ -1289,6 +1433,9 @@ fn cross_unit_property_will_fold(
     };
     if group.field.is_none() && group.getter.is_none() && group.setter.is_none() {
         return false;
+    }
+    if km_prop.flags.is_lateinit() {
+        return group.field.is_some() && group.getter.is_some() && km_prop.flags.is_var();
     }
 
     if km_prop.flags.is_delegated() {
@@ -1344,27 +1491,23 @@ fn cross_unit_property_will_fold(
         && group.setter.is_some();
     if custom_get || custom_set {
         if let Some(fid) = group.field {
-            if custom_get {
-                if let Some(gm) = group.getter {
-                    if program
+            let uses_field = |m: Option<MethodId>| {
+                m.is_some_and(|m| {
+                    program
                         .field_reads(fid)
                         .chain(program.field_writes(fid))
-                        .any(|s| s.method == gm)
-                    {
-                        return false;
-                    }
-                }
-            }
-            if custom_set {
-                if let Some(sm) = group.setter {
-                    if program
-                        .field_reads(fid)
-                        .chain(program.field_writes(fid))
-                        .any(|s| s.method == sm)
-                    {
-                        return false;
-                    }
-                }
+                        .any(|s| s.method == m)
+                })
+            };
+            if (custom_get && uses_field(group.getter)) || (custom_set && uses_field(group.setter))
+            {
+                // `field` in the accessors (`backing_field_body`): the owner folds it seen from
+                // another unit only without constructor stores (`backing_field_ctor_init`).
+                let in_accessor = |m: MethodId| Some(m) == group.getter || Some(m) == group.setter;
+                return program
+                    .field_reads(fid)
+                    .chain(program.field_writes(fid))
+                    .all(|s| in_accessor(s.method));
             }
         }
         return true;
@@ -1515,23 +1658,71 @@ impl PropRewriteCx<'_, '_> {
                         return None;
                     }
                 }
-            } else if !is_setter {
-                // Check `--kotlin-lib` metadata (e.g. `kotlin.reflect.KProperty.getName()` -> `.name`).
+            } else {
+                // Check `--kotlin-lib` metadata (e.g. `kotlin.reflect.KProperty.getName()` -> `.name`,
+                // `kotlinx.coroutines.flow.MutableStateFlow.setValue(x)` -> `.value = x`).
                 if let Some(KotlinMetadata::Class(kc)) =
                     self.kp.library().metadata(ty).map(|mt| &mt.metadata)
                 {
-                    let matches_lib_prop = kc.properties.iter().any(|p| {
+                    if !is_setter {
+                        if let Some(lib_prop) = kc.properties.iter().find(|p| {
+                            p.receiver_parameter_type.is_none()
+                                && p.getter_signature
+                                    .as_ref()
+                                    .is_some_and(|sg| sg.name == mname && sg.descriptor == desc)
+                        }) {
+                            let is_bool = desc.ends_with(")Z");
+                            if java_property_name(mname, is_bool).as_deref()
+                                == Some(lib_prop.name.as_str())
+                            {
+                                return Some((PropRef::JavaGetter { get: m, set: None }, false));
+                            }
+                        }
+                    } else if let Some(lib_prop) = kc.properties.iter().find(|p| {
                         p.receiver_parameter_type.is_none()
-                            && p.getter_signature
+                            && p.setter_signature
                                 .as_ref()
                                 .is_some_and(|sg| sg.name == mname && sg.descriptor == desc)
-                    });
-                    if matches_lib_prop {
-                        let is_bool = desc.ends_with(")Z");
-                        if java_property_name(mname, is_bool).is_some() {
-                            return Some((PropRef::JavaGetter { get: m, set: None }, false));
+                    }) {
+                        if let Some(gsig) = &lib_prop.getter_signature {
+                            let is_bool = gsig.descriptor.ends_with(")Z");
+                            if java_property_name(&gsig.name, is_bool).as_deref()
+                                == Some(lib_prop.name.as_str())
+                            {
+                                if let Some(gproto) = s.lookup_proto_desc(&gsig.descriptor) {
+                                    if let Some(gid) = s.lookup_method(ty, &gsig.name, gproto) {
+                                        return Some((
+                                            PropRef::JavaGetter {
+                                                get: gid,
+                                                set: Some(m),
+                                            },
+                                            false,
+                                        ));
+                                    }
+                                }
+                            }
                         }
                     }
+                }
+                // Inherited properties from `kotlin.reflect.KCallable` (e.g. `KProperty.getName()`
+                // -> `.name`): `KCallable` itself is often absent from the DEX type pool so
+                // `s.lookup_type("Lkotlin/reflect/KCallable;")` returns `None`, but the library
+                // classfile supertype closure records it directly.
+                if !is_setter
+                    && self
+                        .kp
+                        .library()
+                        .class_file_subtype(ty, "Lkotlin/reflect/KCallable;")
+                    && matches!(
+                        (mname, desc.as_str()),
+                        ("getName", "()Ljava/lang/String;")
+                            | ("getParameters" | "getTypeParameters", "()Ljava/util/List;")
+                            | ("getReturnType", "()Lkotlin/reflect/KType;")
+                            | ("getVisibility", "()Lkotlin/reflect/KVisibility;")
+                            | ("isFinal" | "isOpen" | "isAbstract" | "isSuspend", "()Z")
+                    )
+                {
+                    return Some((PropRef::JavaGetter { get: m, set: None }, false));
                 }
             }
             if let Some(decl) = self.program.class_decl(ty) {
@@ -1540,6 +1731,17 @@ impl PropRewriteCx<'_, '_> {
                 }
                 for &iface in &decl.interfaces {
                     queue.push_back(iface);
+                }
+            } else if let Some(KotlinMetadata::Class(kc)) =
+                self.kp.library().metadata(ty).map(|mt| &mt.metadata)
+            {
+                for sup in &kc.supertypes {
+                    if let crate::km::KmClassifier::Class(cname) = &sup.classifier {
+                        let (sdesc, _) = crate::pass::metadata::km_ast::kotlin_class_to_jvm(cname);
+                        if let Some(sup_ty) = s.lookup_type(&sdesc) {
+                            queue.push_back(sup_ty);
+                        }
+                    }
                 }
             }
         }
@@ -1598,7 +1800,10 @@ pub(crate) fn rewrite_kotlin_property_calls(
 
     // 1. Rewrite setter calls in statement position (`Stmt::Expr(recv.setX(v))` -> `recv.x = v`).
     for c in &mut unit.classes {
-        if c.hidden.is_some() {
+        if c.hidden
+            .as_ref()
+            .is_some_and(|h| h.why != HideKind::Anonymous)
+        {
             continue;
         }
         if fuel.consume(1).is_err() {
@@ -1850,22 +2055,27 @@ impl Pass for CustomAccessorPass {
                 let get_body = if custom_get || fieldless_getter {
                     match group.getter.and_then(|gm| unit.method(gm).map(|(_, m)| m)) {
                         Some(m) if !m.has_no_body() && m.tier <= Tier::Statement => {
-                            if group
-                                .field
-                                .is_some_and(|f| stmts_reference_field(&m.body.stmts, f))
-                            {
-                                if let Some(c) = unit.class_mut(cid) {
-                                    log_once(
-                                        &mut c.kotlin_log,
-                                        "custom accessor",
-                                        KLog::Refused(
-                                            "custom getter references backing field".into(),
-                                        ),
-                                    );
+                            match group.field {
+                                Some(f) if stmts_reference_field(&m.body.stmts, f) => {
+                                    // `field` (`ExprKind::BackingField`, §4.9) when the field
+                                    // is reached only as this property's own backing field.
+                                    let Some(b) = backing_field_body(program, &m.body, f, group)
+                                    else {
+                                        if let Some(c) = unit.class_mut(cid) {
+                                            log_once(
+                                                &mut c.kotlin_log,
+                                                "custom accessor",
+                                                KLog::Refused(
+                                                    "custom getter references backing field".into(),
+                                                ),
+                                            );
+                                        }
+                                        continue;
+                                    };
+                                    Some(b)
                                 }
-                                continue;
+                                _ => Some(m.body.clone()),
                             }
-                            Some(m.body.clone())
                         }
                         Some(m) if m.has_no_body() => None,
                         _ => continue,
@@ -1885,22 +2095,27 @@ impl Pass for CustomAccessorPass {
                 let set_body = if custom_set {
                     match group.setter.and_then(|sm| unit.method(sm).map(|(_, m)| m)) {
                         Some(m) if !m.has_no_body() && m.tier <= Tier::Statement => {
-                            if group
-                                .field
-                                .is_some_and(|f| stmts_reference_field(&m.body.stmts, f))
-                            {
-                                if let Some(c) = unit.class_mut(cid) {
-                                    log_once(
-                                        &mut c.kotlin_log,
-                                        "custom accessor",
-                                        KLog::Refused(
-                                            "custom setter references backing field".into(),
-                                        ),
-                                    );
+                            match group.field {
+                                Some(f) if stmts_reference_field(&m.body.stmts, f) => {
+                                    // `field` (`ExprKind::BackingField`, §4.9) when the field
+                                    // is reached only as this property's own backing field.
+                                    let Some(b) = backing_field_body(program, &m.body, f, group)
+                                    else {
+                                        if let Some(c) = unit.class_mut(cid) {
+                                            log_once(
+                                                &mut c.kotlin_log,
+                                                "custom accessor",
+                                                KLog::Refused(
+                                                    "custom setter references backing field".into(),
+                                                ),
+                                            );
+                                        }
+                                        continue;
+                                    };
+                                    Some(b)
                                 }
-                                continue;
+                                _ => Some(m.body.clone()),
                             }
-                            Some(m.body.clone())
                         }
                         Some(m) if m.has_no_body() => None,
                         _ => continue,
@@ -1936,6 +2151,65 @@ impl Pass for CustomAccessorPass {
                     modifiers.modality = Modality::Open;
                 }
                 let setter_access = compute_setter_access(km_prop);
+                // An accessor whose JVM name no `@get:`/`@set:JvmName` can give (an open or
+                // overriding property) has no property form: keep the JVM functions.
+                let internal = modifiers.visibility == KVisibility::Internal;
+                let names_print = [(group.getter, true), (group.setter, false)]
+                    .into_iter()
+                    .all(|(m, getter)| {
+                        m.is_none_or(|m| {
+                            let accessor_internal = if getter {
+                                internal
+                            } else {
+                                setter_access == Some(KVisibility::Internal)
+                                    || (setter_access.is_none() && internal)
+                            };
+                            dexrs_ast::kotlin_accessor_name_prints(
+                                &modifiers,
+                                &km_prop.name,
+                                shape::name(program, m),
+                                getter,
+                                accessor_internal,
+                            )
+                        })
+                    });
+                if !names_print {
+                    if let Some(c) = unit.class_mut(cid) {
+                        log_once(
+                            &mut c.kotlin_log,
+                            "custom accessor",
+                            KLog::Refused("JVM name on open/override property accessor".into()),
+                        );
+                    }
+                    continue;
+                }
+                // A property whose accessors use `field` takes its initialiser from the
+                // constructor store the primary constructor absorbed, if any.
+                let mut field_init = None;
+                if let Some(f) = group.field {
+                    if bodies_use_backing_field(get_body.as_ref(), set_body.as_ref()) {
+                        let decided = unit.class(cid).map_or(Err(false), |c| {
+                            backing_field_ctor_init(program, facts.plan, facts.unit, c, f, group)
+                        });
+                        match decided {
+                            Ok(i) => field_init = i,
+                            Err(definitive) => {
+                                if definitive {
+                                    if let Some(c) = unit.class_mut(cid) {
+                                        log_once(
+                                            &mut c.kotlin_log,
+                                            "custom accessor",
+                                            KLog::Refused(
+                                                "backing field stored by a constructor".into(),
+                                            ),
+                                        );
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
 
                 let prop_ast = PropertyAst {
                     name: km_prop.name.as_str().into(),
@@ -1948,7 +2222,7 @@ impl Pass for CustomAccessorPass {
                     lateinit: false,
                     constant: false,
                     jvm_field: false,
-                    init: None,
+                    init: field_init,
                     delegate: None,
                     get_body,
                     set_body,
@@ -2237,23 +2511,31 @@ impl Pass for LateinitPass {
                     continue;
                 }
 
-                // Exactness: if any other method performs a bare null check on `fid` (such as
-                // `this::x.isInitialized`, which `dexrs-ast` does not yet have an AST node for),
-                // refuse folding so reading `this.x` does not throw prematurely.
-                let has_bare_null_check = truncated_methods
-                    .iter()
-                    .any(|&mid| Some(mid) != group.getter && Some(mid) != group.setter)
-                    || null_checked_by_field.get(&fid).is_some_and(|methods| {
-                        methods
-                            .iter()
-                            .any(|&mid| Some(mid) != group.getter && Some(mid) != group.setter)
+                // A bare null check of `fid` in another method is `this::x.isInitialized`
+                // (`ExprKind::IsInitialized`); refuse folding when one is on another receiver
+                // or a walk was truncated, so reading `this.x` never throws prematurely.
+                let in_accessor =
+                    |mid: MethodId| Some(mid) == group.getter || Some(mid) == group.setter;
+                let checkers: Vec<MethodId> = null_checked_by_field
+                    .get(&fid)
+                    .map(|ms| ms.iter().copied().filter(|&m| !in_accessor(m)).collect())
+                    .unwrap_or_default();
+                let is_static = program
+                    .field_def(fid)
+                    .and_then(|(cd, idx)| cd.fields.get(idx))
+                    .is_some_and(|fd| fd.access.is_static());
+                let checks_ok = !truncated_methods.iter().any(|&mid| !in_accessor(mid))
+                    && unit.class(cid).is_some_and(|c| {
+                        c.methods()
+                            .filter(|m| checkers.contains(&m.id))
+                            .all(|m| null_checks_on_this(&m.body.stmts, fid, is_static))
                     });
-                if has_bare_null_check {
+                if !checks_ok {
                     if let Some(c) = unit.class_mut(cid) {
                         log_once(
                             &mut c.kotlin_log,
                             "lateinit",
-                            KLog::Refused("bare null check (no isInitialized AST node)".into()),
+                            KLog::Refused("bare null check not on this property".into()),
                         );
                     }
                     continue;
@@ -2303,6 +2585,13 @@ impl Pass for LateinitPass {
                 let pid = prop_id(cid, idx);
                 hide_property_members(unit, cid, pid, group.field, group.getter, group.setter);
                 if let Some(c) = unit.class_mut(cid) {
+                    for member in &mut c.members {
+                        if let MemberAst::Method(m) = member {
+                            if checkers.contains(&m.id) {
+                                rewrite_is_initialized(&mut m.body.stmts, fid, pid);
+                            }
+                        }
+                    }
                     c.kotlin_log.push(("lateinit", KLog::Rewrite));
                 }
                 changed = true;
@@ -2314,6 +2603,86 @@ impl Pass for LateinitPass {
         }
         changed
     }
+}
+
+/// The field `fid` a bare null check `l == null` / `null == r` (or `!=`) tests, with
+/// whether it is `==`.
+fn bare_null_check(e: &Expr) -> Option<(&Expr, bool)> {
+    let ExprKind::Binary {
+        op: op @ (JBinOp::Eq | JBinOp::Ne),
+        l,
+        r,
+    } = &e.kind
+    else {
+        return None;
+    };
+    let is_null = |x: &Expr| matches!(x.kind, ExprKind::Lit(Literal::Null));
+    let field = if is_null(r) {
+        l
+    } else if is_null(l) {
+        r
+    } else {
+        return None;
+    };
+    matches!(field.kind, ExprKind::Field { .. }).then_some((&**field, *op == JBinOp::Eq))
+}
+
+/// Whether every bare null check of `fid` in `stmts` tests this object's own field
+/// (`this.f`, or the static `f`), the form `this::x.isInitialized` compiles to.
+fn null_checks_on_this(stmts: &[Stmt], fid: FieldId, is_static: bool) -> bool {
+    let mut ok = true;
+    let w = walk::for_each_expr(stmts, &mut |e| {
+        if let Some((f, _)) = bare_null_check(e) {
+            if let ExprKind::Field { obj, field } = &f.kind {
+                if *field == fid {
+                    ok &= match obj {
+                        None => is_static,
+                        Some(o) => !is_static && matches!(o.kind, ExprKind::This),
+                    };
+                }
+            }
+        }
+    });
+    ok && !w.truncated
+}
+
+/// Rewrites each bare null check of `fid` in `stmts` to `this::x.isInitialized` (`!=`) or
+/// `!this::x.isInitialized` (`==`) of lateinit property `pid` (`docs/KOTLIN.md` §4.9).
+fn rewrite_is_initialized(stmts: &mut Vec<Stmt>, fid: FieldId, pid: PropertyId) {
+    let _ = walk::rewrite_exprs(stmts, |e| {
+        let Some((f, is_eq)) = bare_null_check(e) else {
+            return false;
+        };
+        let ExprKind::Field { obj, field } = &f.kind else {
+            return false;
+        };
+        if *field != fid {
+            return false;
+        }
+        let recv = obj.clone();
+        let prov = e.prov;
+        let check = Expr::new(
+            ExprKind::IsInitialized {
+                recv,
+                prop: PropRef::Kotlin(pid),
+            },
+            JType::BOOLEAN,
+            prov,
+        );
+        *e = if is_eq {
+            Expr::new(
+                ExprKind::Unary {
+                    op: JUnOp::Not,
+                    e: Box::new(check),
+                },
+                JType::BOOLEAN,
+                prov,
+            )
+        } else {
+            check
+        };
+        true
+    });
 }
 
 fn collect_bare_null_checked_fields(

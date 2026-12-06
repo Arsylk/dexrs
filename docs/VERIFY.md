@@ -365,6 +365,15 @@ of each instruction of `I_d`. The verifier checks:
    `@DebugMetadata` is not a program read. For a suspend lambda, a read of a parameter field
    before the dispatch is also allowed when every deleted store into that field stores the
    value of that read (kotlinc spills a parameter live across a point into its own field).
+   Since the fallback-reduction stage (Wave 3) a `ParamFieldStore` of another value is also
+   accepted (`docs/KOTLIN.md` §4.2, deletable instructions): a self-spill (a post-dispatch
+   `check-cast` of the parameter, or a phi on a remaining edge, stored back into its own
+   field) or a dead parameter's field reused as a spill slot. The check then requires that
+   the whole-program read condition above holds for the field, that every remaining write to
+   `this.f` is a deleted `ParamFieldStore`, and that a breadth-first walk over the remaining
+   successors and catch handlers reaches no remaining read of `f` from any store that is not
+   a self-spill. Like the rest of check 2, this is a CFG and `xrefs` fact and uses no
+   recogniser.
 3. **Kinds**: every instruction of `I_d` in a remaining block is of a deletable kind
    (`docs/KOTLIN.md` §4.2) for its recorded role, and every value it defines is used only by
    `I_d`, by `B_d`, or is the prologue's continuation value, which the canonical reference
@@ -377,7 +386,9 @@ The recorded roles (`dexrs_kotlin::DeletedRole`) are `LabelStore`, `SpillStore`,
 `ParamFieldStore`, `NullOutSpill`, `ThrowOnFailure`, `ResultRead`, `LabelRead`, `Sentinel`,
 `Prologue` and `ExitTest`. K4 adds no role; it widens two:
 - `Sentinel` also covers a `getCOROUTINE_SUSPENDED` call whose result d8 dropped (an invoke
-  with no destination), so check 3 accepts it with no defined value;
+  with no destination), so check 3 accepts it with no defined value; since Wave 3 the step
+  deletes such a call in a tail-call suspend function too, and judges sentinel liveness per
+  sentinel value (a builder tail's `S'` stays, a dead exit-test `S` is deleted);
 - `ExitTest` also covers the checks a tail-call suspend function deletes
   (`invert_tail_call`).
 
@@ -401,7 +412,26 @@ them:
 4. an `sget` of `CoroutineSingletons.COROUTINE_SUSPENDED` and a `getCOROUTINE_SUSPENDED` call
    compare equal, on both sides and in body values;
 5. R8's `(int, Continuation)` order of the CCI constructor is canonicalised by parameter
-   role (needed only if `.r8o` shapes are accepted; today they are refused).
+   role (needed since Wave 3: the CCI roles resolve by shape on R8-renamed kotlinx, and
+   mobywatel's sites are accepted; `.r8o` sites, which have no probe test, are still
+   refused);
+6. since Wave 3 the builder rows also fire at a point of a named machine and inside a suspend
+   lambda's `invokeSuspend`: a builder point deletes only what any point deletes, and its
+   `S'`, test and probe stay in the reference; where kotlinc's try range is split between
+   the prefix and the tail, the prefix block and the tail's test block have equal handler
+   lists and the next split block has a single goto predecessor (catch-handler parity), so
+   the reference's handlers match the lowered side's;
+7. for use (b) in a function without a machine (the builder as a tail call's `X_j`,
+   including a Unit tail), `invert_tail_call` deletes the check (`ExitTest`) and its sentinel
+   `S''`; the completion's uses are then checked on `ir_of(m)`, before the deletion, against
+   the recorded `BuilderSite`.
+
+For a suspend lambda, the null completion of each creation is checked at the parameter
+index the class's `<init>` (or its base's `<init>`, when R8 removed the class's) forwards to
+`super(arity, completion)`, or as a value R8 constant-propagated to `null`, not at an assumed
+trailing position; a tail-call suspend function's continuation argument is located by the
+callee's continuation position (`suspend_call_cont_arg_pos`, which handles `$default`
+stubs).
 
 The canonical reference is then `ir_of(m)` without `E_d`, `B_d` and `I_d`, with `CONT`, and
 §3 applied; the lowered side is §2.2's, each suspend call taking `CONT` as its last argument.

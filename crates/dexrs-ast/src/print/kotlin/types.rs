@@ -320,6 +320,28 @@ impl Printer<'_> {
         }
     }
 
+    /// Records a top-level Kotlin declaration `pkg.simple` (e.g. an extension function or
+    /// property called with a receiver) so the import pass emits `import pkg.simple` when needed.
+    pub(in crate::print) fn kt_record_top_level_import(
+        &mut self,
+        pkg: &str,
+        simple: &str,
+        nav_target: NavTarget,
+    ) {
+        if !self.emit() && !pkg.is_empty() && pkg != self.pkg {
+            self.referenced.insert((pkg.to_owned(), simple.to_owned()));
+            if self.nav_enabled {
+                self.top_targets
+                    .entry((pkg.to_owned(), simple.to_owned()))
+                    .or_insert(nav_target);
+            }
+            self.heads.insert(simple.into());
+            if let Some(root) = pkg.split('.').next().filter(|r| !r.is_empty()) {
+                self.heads.insert(root.into());
+            }
+        }
+    }
+
     /// Writes the name of class `ty` (no type arguments): a local or anonymous class by
     /// its simple name, a member class as `Outer.Inner`, a top-level class as the imports
     /// decided. A JDK type Kotlin maps prints by its Java name, qualified
@@ -369,12 +391,36 @@ impl Printer<'_> {
                 self.kt_ident_nav(&simple, kind, target);
             }
             (ClassNesting::Member, Some(outer)) if level < MAX_NESTING => {
-                self.kt_class_ref_at(outer, level + 1, NavKind::Type, NavTarget::Type(outer));
-                self.out.w(".");
-                self.kt_ident_nav(&simple, kind, target);
+                if self.env.is_kotlin_facade(outer) {
+                    let pkg = name.package.into_owned();
+                    self.kt_top_level_nav(&pkg, &simple, Some((kind, target, NavTarget::Type(ty))));
+                } else {
+                    self.kt_class_ref_at(outer, level + 1, NavKind::Type, NavTarget::Type(outer));
+                    self.out.w(".");
+                    self.kt_ident_nav(&simple, kind, target);
+                }
             }
             _ => {
                 let pkg = name.package.into_owned();
+                if simple.contains('$')
+                    && (self.env.is_kotlin_external_nested(ty)
+                        || (pkg == "kotlin.jvm.internal" && simple.starts_with("Ref$")))
+                {
+                    let mut segs = simple.split('$');
+                    if let Some(first) = segs.next() {
+                        self.kt_top_level_nav(&pkg, first, None);
+                        let rest: Vec<&str> = segs.collect();
+                        for (i, seg) in rest.iter().enumerate() {
+                            self.out.w(".");
+                            if i + 1 == rest.len() {
+                                self.kt_ident_nav(seg, kind, target);
+                            } else {
+                                self.kt_ident(seg);
+                            }
+                        }
+                        return;
+                    }
+                }
                 self.kt_top_level_nav(&pkg, &simple, Some((kind, target, NavTarget::Type(ty))));
             }
         }
@@ -450,11 +496,17 @@ impl Printer<'_> {
                         self.out.w(")?");
                     }
                 } else {
+                    // A cast or type test against a mapped collection prints the read-only
+                    // form: `as List<*>` / `is List<*>` compile to a plain `checkcast` /
+                    // `instanceof`, while `as MutableList` / `is MutableList` go through
+                    // `TypeIntrinsics.asMutableList` / `isMutableList`, which reject Kotlin
+                    // read-only collections (`emptyList()`) that the original accepts.
+                    let mutable = !matches!(kind, NavKind::Cast | NavKind::InstanceOf);
                     self.kt_class_type_nav(
                         *ty,
                         args,
                         outer.as_deref(),
-                        true,
+                        mutable,
                         kind,
                         NavTarget::Type(*ty),
                     );
@@ -608,6 +660,117 @@ impl Printer<'_> {
         match args.get(n) {
             Some(r) => self.kt_ty_nav(bound_of(r), KtNull::NotNull, NavKind::TypeArg),
             None => self.out.w("Unit"),
+        }
+    }
+
+    /// Writes a supertype `t` in a class/object header: Kotlin forbids projections (`*`, `in`,
+    /// `out`) on immediate type arguments of a supertype, so wildcards print as `Any?` and
+    /// immediate variance keywords are stripped; raw generic supertypes print `<Any?, ..>`.
+    pub(in crate::print) fn kt_supertype_ty(&mut self, t: &JType) {
+        if let JType::Class { ty, args, outer } = t {
+            let target = NavTarget::Type(*ty);
+            if let Some(m) = self.kt_mapped(*ty) {
+                self.kt_builtin_nav(m.kotlin, Some((NavKind::Type, target)));
+            } else if let Some(o) = outer {
+                self.kt_ty_nav(o, KtNull::NotNull, NavKind::Type);
+                self.out.w(".");
+                let simple = self.simple_name(*ty);
+                self.kt_ident_nav(&simple, NavKind::Type, target);
+            } else {
+                self.kt_class_ref_target(*ty, NavKind::Type, target);
+            }
+            if args.is_empty() {
+                self.kt_any_args(*ty);
+            } else {
+                self.out.w("<");
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        self.out.w(", ");
+                    }
+                    match a {
+                        JTypeArg::Type(inner)
+                        | JTypeArg::Extends(inner)
+                        | JTypeArg::Super(inner) => {
+                            self.kt_ty_nav(inner, KtNull::NotNull, NavKind::TypeArg);
+                        }
+                        JTypeArg::Any => {
+                            self.kt_builtin("kotlin.Any");
+                            self.out.w("?");
+                        }
+                    }
+                }
+                self.out.w(">");
+            }
+        } else {
+            self.kt_ty(t, KtNull::NotNull);
+        }
+    }
+
+    /// Writes Kotlin supertype `k` in a class/object header: strips immediate projections
+    /// (`*` -> `Any?`, `in T`/`out T` -> `T`, raw generic -> `<Any?, ..>`) and trailing `?`.
+    pub(in crate::print) fn kt_supertype_ktype(&mut self, k: &KType) {
+        if let Some(f) = &k.fun_type {
+            self.kt_fun_type(f);
+            return;
+        }
+        if let JType::Class { ty, args, outer } = &k.ty {
+            let target = NavTarget::Type(*ty);
+            if let Some(m) = self.kt_mapped(*ty) {
+                let name = if k.mutable {
+                    m.mutable.unwrap_or(m.kotlin)
+                } else {
+                    m.kotlin
+                };
+                self.kt_builtin_nav(name, Some((NavKind::Type, target)));
+            } else if let Some(o) = outer {
+                self.kt_ty_nav(o, KtNull::NotNull, NavKind::Type);
+                self.out.w(".");
+                let simple = self.simple_name(*ty);
+                self.kt_ident_nav(&simple, NavKind::Type, target);
+            } else {
+                self.kt_class_ref_target(*ty, NavKind::Type, target);
+            }
+            if !k.args.is_empty() {
+                self.out.w("<");
+                for (i, a) in k.args.iter().enumerate() {
+                    if i > 0 {
+                        self.out.w(", ");
+                    }
+                    match a {
+                        KTypeArg::Star => {
+                            self.kt_builtin("kotlin.Any");
+                            self.out.w("?");
+                        }
+                        KTypeArg::In(t) | KTypeArg::Out(t) | KTypeArg::Type(t) => {
+                            self.kt_ktype_nav(t, NavKind::TypeArg);
+                        }
+                    }
+                }
+                self.out.w(">");
+            } else if !args.is_empty() {
+                self.out.w("<");
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        self.out.w(", ");
+                    }
+                    match a {
+                        JTypeArg::Type(inner)
+                        | JTypeArg::Extends(inner)
+                        | JTypeArg::Super(inner) => {
+                            self.kt_ty_nav(inner, KtNull::NotNull, NavKind::TypeArg);
+                        }
+                        JTypeArg::Any => {
+                            self.kt_builtin("kotlin.Any");
+                            self.out.w("?");
+                        }
+                    }
+                }
+                self.out.w(">");
+            } else {
+                self.kt_any_args(*ty);
+            }
+        } else {
+            self.kt_ktype(k);
         }
     }
 

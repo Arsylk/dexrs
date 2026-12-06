@@ -16,7 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
     ClassAst, Expr, ExprKind, HideKind, JType, JUnOp, JvmAnnotation, KClassKind, KInit, KLog,
-    KotlinHide, Literal, MemberAst, MemberKey, MethodAst, MethodKind, PropRef, Stmt, Tier, UnitAst,
+    KVisibility, KotlinHide, Literal, MemberAst, MemberKey, MethodAst, MethodKind, PrimaryCtor,
+    PropRef, Stmt, Tier, UnitAst,
 };
 use dexrs_idioms::{IdiomTarget, Pass, RefKey, UnitFacts, hide, walk};
 use dexrs_ir::{
@@ -1129,31 +1130,33 @@ impl Pass for ObjectPass {
                 }
             }
 
-            // Check whether the private `()` constructor passes non-empty arguments to `super(...)`.
-            // `dexrs-ast`'s `kt_meta_class_header` cannot print `: Super(args)` on an `object`
-            // without also printing `()`, so refuse objects with non-empty `super(args)` to keep
-            // emitted Kotlin valid and semantically exact.
-            let has_super_args = unit.class(cid).is_some_and(|c| {
-                c.methods()
-                    .find(|m| m.kind == MethodKind::Constructor && m.params.is_empty())
-                    .is_some_and(|ctor| ctor_has_non_empty_super_args(program, kp, c, ctor))
-            });
-            if has_super_args {
-                if let Some(c) = unit.class_mut(cid) {
-                    log_once(
-                        &mut c.kotlin_log,
-                        "object",
-                        KLog::Refused(
-                            "object superclass delegation arguments not printable".into(),
-                        ),
-                    );
+            // A private `()` constructor passing arguments to `super(..)` prints them as the
+            // object's superclass delegation, `object X : Super(a, b)` (`PrimaryCtor` with no
+            // parameters, `docs/KOTLIN.md` §4.10); one that cannot keeps the JVM form.
+            let delegation = match unit.class(cid).map(|c| object_delegation(program, kp, c)) {
+                Some(Ok(d)) => d,
+                Some(Err(why)) => {
+                    if let Some(c) = unit.class_mut(cid) {
+                        log_once(&mut c.kotlin_log, "object", KLog::Refused(why.into()));
+                    }
+                    continue;
                 }
-                continue;
-            }
+                None => continue,
+            };
 
             if let Some(c) = unit.class_mut(cid) {
                 let kd = ensure_class_kotlin(program, kp, c, KClassKind::Object);
                 kd.kind = KClassKind::Object;
+                if let Some((ctor, args)) = delegation {
+                    kd.primary = Some(PrimaryCtor {
+                        ctor,
+                        visibility: KVisibility::Private,
+                        params: Vec::new(),
+                        property: Vec::new(),
+                        delegation: Some(args),
+                        jvm: Vec::new(),
+                    });
+                }
 
                 // Remove `Self.INSTANCE = new Self()` from `<clinit>`.
                 if let Some(sf) = inst_field {
@@ -1211,7 +1214,11 @@ impl Pass for ObjectPass {
 }
 
 /// Checks whether an `object` class's 0-arg `<init>` calls a superclass constructor taking
-/// non-empty user arguments (excluding a lone `DefaultConstructorMarker` for `sealed` classes).
+/// non-empty user arguments (excluding a lone `DefaultConstructorMarker` for `sealed` classes)
+/// that `ObjectPass` cannot print as the delegation `object X : Super(a, b)`: the plan keeps
+/// such an object in Java. Printable is [`const_super_delegation`]: the constructor's code is
+/// constant loads and that one call, to a constructor that is neither a `$default` stub nor
+/// a synthetic accessor outside the object's own outer class.
 pub(crate) fn object_has_non_empty_super_ctor(
     program: &Program<'_>,
     kp: &KotlinProgram,
@@ -1256,7 +1263,7 @@ pub(crate) fn object_has_non_empty_super_ctor(
                     .iter()
                     .any(|site| site.method == ctor_id)
             {
-                return true;
+                return !const_super_delegation(program, kp, def, ctor_id, sup_def, sm);
             }
         }
     } else if let Some(fw) = program
@@ -1271,6 +1278,205 @@ pub(crate) fn object_has_non_empty_super_ctor(
         }
     }
     false
+}
+
+/// The constructor that synthetic constructor `sm` of `class` forwards to when `sm` is a
+/// `(params.., DefaultConstructorMarker)` accessor of a private constructor (`sealed` and
+/// private-constructor subclasses): not a `$default` stub, its last parameter the marker, a
+/// non-synthetic constructor of `class` taking exactly the other parameters, and its raw
+/// code `invoke-direct {this, params..}` of a constructor then `return-void`.
+pub(crate) fn marker_accessor_target(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    class: &ClassDef,
+    sm: &dexrs_model::MethodDef,
+) -> Option<MethodId> {
+    use dexrs_insn::Opcode as O;
+    if kp.facts().default_stub(sm.id).is_some() || !sm.access.is_synthetic() {
+        return None;
+    }
+    let (ps, _) = shape::signature(program, sm.id)?;
+    let (marker, prefix) = ps.split_last()?;
+    if !kp
+        .runtime()
+        .types(RuntimeRole::DefaultConstructorMarker)
+        .contains(marker)
+    {
+        return None;
+    }
+    let target = class.methods.iter().find(|m| {
+        m.id != sm.id
+            && !m.access.is_static()
+            && !m.access.is_synthetic()
+            && shape::name(program, m.id) == "<init>"
+            && shape::signature(program, m.id).is_some_and(|(tps, _)| tps == prefix)
+    })?;
+    let code = program.get_dex(class.dex)?.code(sm.code?).ok()?;
+    if code.tries_size() != 0 {
+        return None;
+    }
+    let first_in = code.registers_size.checked_sub(code.ins_size)?;
+    let mut insns = dexrs_insn::real_insns(code.insns);
+    let call = insns.next()?.ok()?;
+    let ret = insns.next()?.ok()?;
+    if insns.next().is_some()
+        || !matches!(call.opcode(), O::InvokeDirect | O::InvokeDirectRange)
+        || ret.opcode() != O::ReturnVoid
+    {
+        return None;
+    }
+    // `this` and every parameter register in order, the marker (one register, last) left out.
+    let forwarded: Vec<u16> = call.arg_regs().collect();
+    let expected: Vec<u16> = (first_in..code.registers_size.checked_sub(1)?).collect();
+    let calls_target = program
+        .xrefs_to_method(target.id)
+        .iter()
+        .any(|site| site.method == sm.id);
+    (forwarded == expected && calls_target).then_some(target.id)
+}
+
+/// Whether `def`'s 0-arg constructor `ctor_id` calling `sm` of superclass `sup_def` prints
+/// as an object delegation (see [`object_has_non_empty_super_ctor`]): its raw instructions
+/// are constant loads, exactly one `invoke-direct` and `return-void`, without try blocks;
+/// `sm` is not a `$default` stub, and when synthetic it is a [`marker_accessor_target`] of a
+/// class enclosing `def`.
+fn const_super_delegation(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    def: &ClassDef,
+    ctor_id: MethodId,
+    sup_def: &ClassDef,
+    sm: &dexrs_model::MethodDef,
+) -> bool {
+    use dexrs_insn::Opcode as O;
+    if kp.facts().default_stub(sm.id).is_some() {
+        return false;
+    }
+    if sm.access.is_synthetic() {
+        let s = program.symbols();
+        let sup_desc = s.type_desc(sup_def.ty);
+        let nested = sup_desc
+            .strip_suffix(';')
+            .is_some_and(|stem| s.type_desc(def.ty).starts_with(&format!("{stem}$")));
+        if !nested || marker_accessor_target(program, kp, sup_def, sm).is_none() {
+            return false;
+        }
+    }
+    let Some(code_off) = def
+        .methods
+        .iter()
+        .find(|m| m.id == ctor_id)
+        .and_then(|m| m.code)
+    else {
+        return false;
+    };
+    let Some(code) = program.get_dex(def.dex).and_then(|d| d.code(code_off).ok()) else {
+        return false;
+    };
+    if code.tries_size() != 0 {
+        return false;
+    }
+    let mut invokes = 0usize;
+    for insn in dexrs_insn::real_insns(code.insns) {
+        let Ok(insn) = insn else {
+            return false;
+        };
+        match insn.opcode() {
+            O::Const4
+            | O::Const16
+            | O::Const
+            | O::ConstHigh16
+            | O::ConstWide16
+            | O::ConstWide32
+            | O::ConstWide
+            | O::ConstWideHigh16
+            | O::ConstString
+            | O::ConstStringJumbo
+            | O::ReturnVoid => {}
+            O::InvokeDirect | O::InvokeDirectRange => invokes += 1,
+            _ => return false,
+        }
+    }
+    invokes == 1
+}
+
+/// The superclass delegation of object class `c` (`docs/KOTLIN.md` §4.10): `None` when its
+/// private `()` constructor calls `super()` with no arguments (or `super(null)` on a sealed
+/// superclass's marker accessor), else that constructor and the `super(..)` arguments
+/// `object X : Super(a, b)` prints. Refuses a constructor that does anything else, arguments
+/// that read a local or `this`, and a call still going through a synthetic constructor.
+fn object_delegation(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    c: &ClassAst,
+) -> Result<Option<(MethodId, Vec<Expr>)>, &'static str> {
+    let Some(ctor) = c
+        .methods()
+        .find(|m| m.kind == MethodKind::Constructor && m.params.is_empty())
+    else {
+        return Ok(None);
+    };
+    if !ctor_has_non_empty_super_args(program, kp, c, ctor) {
+        return Ok(None);
+    }
+    if !ctor.access.is_private() || ctor.tier > Tier::Statement {
+        return Err("object superclass delegation: constructor not a private statement body");
+    }
+    let stmts: Vec<&Stmt> = ctor
+        .body
+        .stmts
+        .iter()
+        .filter(|s| !matches!(s, Stmt::Comment(_) | Stmt::Return(None)))
+        .collect();
+    let [
+        Stmt::CtorCall {
+            kind: dexrs_ast::CtorKind::Super,
+            outer: None,
+            ctor: Some(target),
+            args,
+            ..
+        },
+    ] = stmts.as_slice()
+    else {
+        return Err("object superclass delegation: constructor does more than super(..)");
+    };
+    let mut args = args.clone();
+    let Some((cd, sm)) = program
+        .method_def(*target)
+        .and_then(|(cd, i)| Some((cd, cd.methods.get(i)?)))
+    else {
+        return Err("object superclass delegation through an unknown constructor");
+    };
+    if kp.facts().default_stub(*target).is_some() {
+        return Err("object superclass delegation through a synthetic constructor");
+    }
+    if sm.access.is_synthetic() {
+        // A marker accessor `marker accessor` did not fold (it lives in another unit): the
+        // call forwards to its private constructor with the trailing `null` marker dropped.
+        let forwards = marker_accessor_target(program, kp, cd, sm).is_some();
+        if !forwards
+            || !args
+                .last()
+                .is_some_and(|a| matches!(a.kind, ExprKind::Lit(Literal::Null)))
+        {
+            return Err("object superclass delegation through a synthetic constructor");
+        }
+        args.pop();
+    }
+    let mut reads_state = false;
+    for a in &args {
+        let w = walk::for_each_expr_in(a, &mut |e| {
+            reads_state |= matches!(
+                e.kind,
+                ExprKind::Local(_) | ExprKind::This | ExprKind::OuterThis(_)
+            );
+        });
+        reads_state |= w.truncated;
+    }
+    if reads_state {
+        return Err("object superclass delegation argument reads a local or this");
+    }
+    Ok(Some((ctor.id, args)))
 }
 
 /// Checks whether a cross-unit Kotlin `object` class `cid` satisfies `ObjectPass`'s exactness
@@ -1352,6 +1558,18 @@ fn rewrite_object_instance_reads(
             return false;
         }
         let Some(cid) = program.class_id(fsym.class) else {
+            if s.get_string(fsym.name) == Some("INSTANCE")
+                && kp.library().metadata(fsym.class).is_some_and(|m| {
+                    matches!(
+                        &m.metadata,
+                        crate::metadata::KotlinMetadata::Class(kc)
+                            if kc.flags.kind() == Some(KmClassKind::Object)
+                    )
+                })
+            {
+                e.kind = ExprKind::ObjectRef(fsym.class);
+                return true;
+            }
             return false;
         };
         if !kp.facts().objects().contains(&cid)

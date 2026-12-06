@@ -16,9 +16,7 @@
 
 use std::collections::BTreeSet;
 
-use dexrs_ast::{
-    Case, CaseLabel, ExprKind, KLog, Literal, MemberAst, Stmt, UnitAst, WhenCond, WhenOrigin,
-};
+use dexrs_ast::{KLog, UnitAst};
 use dexrs_idioms::{IdiomTarget, Pass, UnitFacts};
 use dexrs_ir::{ConstValue, Def, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, ValueId};
 use dexrs_model::ClassId;
@@ -120,86 +118,6 @@ fn all_creations_pass_const_id(
     CreationCheck::Constant
 }
 
-/// The `when (this.<id>)` (`WhenOrigin::IntSwitch`) §4.6 may have made of `invokeSuspend`'s
-/// outer `switch` turned back into that `switch`, which is the shape
-/// `coroutines::fold_merged_suspend_lambda` reads (§4.6 runs before this §4.15 row in every
-/// round). Only a statement-position `when` with constant integer labels, no subject binding
-/// and value-less arms is converted. Returns the original top-level statements when it
-/// changed anything, so the caller can restore them if the fold does not happen.
-fn outer_when_to_switch(unit: &mut UnitAst, info: &MergedMachineInfo) -> Option<Vec<Stmt>> {
-    let class = unit.class_mut(info.class)?;
-    let method = class.members.iter_mut().find_map(|mem| match mem {
-        MemberAst::Method(mast) if mast.id == info.invoke_suspend => Some(mast),
-        _ => None,
-    })?;
-    let pos = method.body.stmts.iter().position(|st| {
-        matches!(st, Stmt::Expr(expr) if matches!(&expr.kind, ExprKind::When(when)
-            if when.origin == WhenOrigin::IntSwitch
-                && when.subject.as_ref().is_some_and(|sub| sub.binding.is_none())))
-    })?;
-    let Some(Stmt::Expr(expr)) = method.body.stmts.get(pos) else {
-        return None;
-    };
-    let ExprKind::When(when) = &expr.kind else {
-        return None;
-    };
-    let subject = when.subject.as_ref()?.e.clone();
-    let mut cases = Vec::with_capacity(when.arms.len() + 1);
-    for arm in &when.arms {
-        if arm.body.value.is_some() {
-            return None;
-        }
-        let mut labels = Vec::with_capacity(arm.conds.len());
-        for cond in &arm.conds {
-            let WhenCond::Value(val) = cond else {
-                return None;
-            };
-            let ExprKind::Lit(
-                lit @ (Literal::Int(_) | Literal::Byte(_) | Literal::Short(_) | Literal::Char(_)),
-            ) = &val.kind
-            else {
-                return None;
-            };
-            labels.push(CaseLabel::Lit(lit.clone()));
-        }
-        cases.push(Case {
-            labels,
-            is_default: false,
-            body: arm.body.stmts.clone(),
-        });
-    }
-    if let Some(el) = &when.else_ {
-        if el.value.is_some() {
-            return None;
-        }
-        cases.push(Case {
-            labels: Vec::new(),
-            is_default: true,
-            body: el.stmts.clone(),
-        });
-    }
-    let original = method.body.stmts.clone();
-    if let Some(slot) = method.body.stmts.get_mut(pos) {
-        *slot = Stmt::Switch { subject, cases };
-    }
-    Some(original)
-}
-
-/// Puts back the statements [`outer_when_to_switch`] replaced.
-fn restore_invoke_suspend(unit: &mut UnitAst, info: &MergedMachineInfo, stmts: Vec<Stmt>) {
-    let Some(class) = unit.class_mut(info.class) else {
-        return;
-    };
-    for mem in &mut class.members {
-        if let MemberAst::Method(m) = mem {
-            if m.id == info.invoke_suspend {
-                m.body.stmts = stmts;
-                return;
-            }
-        }
-    }
-}
-
 fn clear_refusals(log: &mut Vec<(&'static str, KLog)>) {
     log.retain(|(p, k)| !(*p == PASS_NAME && matches!(k, KLog::Refused(_))));
 }
@@ -257,14 +175,7 @@ impl Pass for MergedContinuationPass {
                     try_hide_merged_continuation(unit, facts, cid, fuel)
                 }
                 MergedMachineKind::SuspendLambda { .. } => {
-                    let original = outer_when_to_switch(unit, &info);
-                    let res = fold_merged_suspend_lambda(unit, facts, cid, fuel);
-                    if !matches!(res, Ok(true)) {
-                        if let Some(stmts) = original {
-                            restore_invoke_suspend(unit, &info, stmts);
-                        }
-                    }
-                    res
+                    fold_merged_suspend_lambda(unit, facts, cid, fuel)
                 }
             };
             match res {

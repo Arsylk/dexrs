@@ -359,11 +359,13 @@ extensions); the Kotlin plan (the metadata index, library metadata read from
 class-path jars through `dexrs-classfile`, the runtime map, unit languages and
 file groups); the Kotlin IR step, which inverts coroutine state machines into
 `kir_of` (an IR step, because it deletes CFG edges); then recovery passes:
-intrinsics removal, property folding, string templates, lambda and SAM
-recovery, `when`, safe calls and elvis, smart casts, elision of generated
-members, Compose boilerplate, the coroutine rows (suspend functions and
+intrinsics removal, property folding (local delegated properties included),
+string templates, lambda and SAM recovery (with the inlining of R8's static
+nested-lambda helpers), `when`, safe calls and elvis, smart casts, elision of
+generated members, Compose boilerplate, the coroutine rows (suspend functions and
 lambdas, the `suspendCoroutine`, `suspendCancellableCoroutine` and
-`suspendCoroutineUninterceptedOrReturn` builders), R8 inversions (merged
+`suspendCoroutineUninterceptedOrReturn` builders, whose kotlinx roles also
+resolve by shape when R8 renamed them), R8 inversions (merged
 continuations, outlines, enum unboxing, inlined accessors); and Kotlin legalise
 with its checker. The contract is
 `docs/KOTLIN.md`.

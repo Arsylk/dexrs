@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dexrs_idioms::RefKey;
 use dexrs_ir::{
-    BinOp, BlockId, Catch, Cond, ConstValue, EdgeKind, InstId, InvokeKind, InvokeTarget, IrBuilder,
-    MethodIr, Op, Operands, SwitchCase, SwitchTable, Terminator, TypeHint, ValueId,
+    BinOp, BlockId, Catch, Cond, ConstValue, EdgeKind, FieldTarget, InstId, InvokeKind,
+    InvokeTarget, IrBuilder, MethodIr, Op, Operands, SwitchCase, SwitchTable, Terminator, TypeHint,
+    ValueId,
 };
 use dexrs_model::{ClassId, FieldId, MethodId, Program, TypeId};
 
@@ -183,26 +184,74 @@ pub(crate) fn suspend_fns_plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<
                 "coroutine: cannot lift suspend function"
             }));
         };
-        // A function with a continuation class is judged by its machine's `plan_check`.
-        let has_machine = ir.insts.iter().any(|inst| match inst.op {
-            Op::NewInstance { ty, .. } | Op::InstanceOf { ty, .. } | Op::CheckCast { ty, .. } => {
-                program.class_id(ty).is_some_and(|c| {
-                    kp.facts()
+        // A function with a continuation class in this same unit is judged by its machine's
+        // `plan_check`. If its continuation class lives in another unit (e.g. an R8-merged
+        // continuation), invert and verify it here too so this unit checks E6 and records its
+        // cross-unit `suspend_deps`.
+        let my_unit = cx.unit_of(class);
+        let mut has_same_unit_machine = false;
+        let mut has_other_unit_machine = false;
+        for inst in &ir.insts {
+            if let Op::NewInstance { ty, .. }
+            | Op::InstanceOf { ty, .. }
+            | Op::CheckCast { ty, .. } = inst.op
+            {
+                if let Some(c) = program.class_id(ty) {
+                    if kp
+                        .facts()
                         .machine(c)
                         .is_some_and(|mc| mc.kind.is_continuation())
-                })
+                    {
+                        if cx.unit_of(c) == my_unit {
+                            has_same_unit_machine = true;
+                        } else {
+                            has_other_unit_machine = true;
+                        }
+                    }
+                }
             }
-            _ => false,
-        });
-        if has_machine {
+        }
+        if has_same_unit_machine {
             continue;
         }
-        let kir = match invert(&ir, cx) {
-            Ok(Some((new_ir, _))) => new_ir,
-            Ok(None) => ir,
+        if has_other_unit_machine {
+            match invert(&ir, cx) {
+                Ok(Some((new_ir, _))) => {
+                    if dexrs_ir::verify_with(&new_ir, cx.program().symbols()).is_err() {
+                        return Some(KotlinRefusal::new("coroutine: inverted IR invalid"));
+                    }
+                }
+                Ok(None) => {
+                    return Some(KotlinRefusal::new(
+                        "coroutine: owner function has no state machine",
+                    ));
+                }
+                Err(r) => return Some(r),
+            }
+            continue;
+        }
+        let check_res = match invert(&ir, cx) {
+            Ok(Some((new_ir, _))) => {
+                // If `invert_tail_call` inverted a Unit-tail (b) machine-less builder, `new_ir`
+                // no longer has `if (r == S'') return r` (deleted as `ExitTest` + `Sentinel`).
+                // Verify `ir` (a strict superset of `new_ir`'s completion uses) with that
+                // accepted `BuilderSite`.
+                let unit_tail_site = ir
+                    .params
+                    .last()
+                    .copied()
+                    .and_then(|c| check_machineless_builder(&ir, cx, c).ok().flatten())
+                    .filter(|s| s.unit_tail.is_some());
+                if let Some(site) = unit_tail_site {
+                    check_completion_uses_with_site(&ir, cx, Some(&site))
+                } else {
+                    check_completion_uses(&new_ir, cx)
+                }
+            }
+            Ok(None) => check_completion_uses(&ir, cx),
             Err(r) => return Some(r),
         };
-        if let Err(r) = check_completion_uses(&kir, cx) {
+        if let Err(r) = check_res {
             return Some(r);
         }
     }
@@ -211,6 +260,18 @@ pub(crate) fn suspend_fns_plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<
 
 /// The completion-use condition of [`suspend_fns_plan_check`] on `kir_of(m)`.
 fn check_completion_uses(ir: &MethodIr, cx: &PlanCx<'_>) -> Result<(), KotlinRefusal> {
+    let Some(&completion) = ir.params.last() else {
+        return Ok(());
+    };
+    let site = check_machineless_builder(ir, cx, completion)?;
+    check_completion_uses_with_site(ir, cx, site.as_ref())
+}
+
+fn check_completion_uses_with_site(
+    ir: &MethodIr,
+    cx: &PlanCx<'_>,
+    site: Option<&super::builders::BuilderSite>,
+) -> Result<(), KotlinRefusal> {
     let program = cx.program();
     let runtime = cx.kotlin().runtime();
     if !charge_work(ir_pass_cost(ir).saturating_mul(2)) || !cx.charge(ir_pass_cost(ir)) {
@@ -219,16 +280,11 @@ fn check_completion_uses(ir: &MethodIr, cx: &PlanCx<'_>) -> Result<(), KotlinRef
     let Some(&completion) = ir.params.last() else {
         return Ok(());
     };
-    // The K4-8 builder rows (`suspendCoroutineUninterceptedOrReturn`,
-    // `suspendCancellableCoroutine`), each the function's tail.
-    let site = check_machineless_builder(ir, cx, completion)?;
-    let cancellable = program
-        .symbols()
-        .lookup_type("Lkotlinx/coroutines/CancellableContinuationImpl;");
-    let builder = ir
-        .insts
-        .iter()
-        .any(|inst| matches!(inst.op, Op::NewInstance { ty, .. } if Some(ty) == cancellable));
+    // A `CancellableContinuationImpl` (by name, or the resolved role and its subclasses, so an
+    // R8-renamed kotlinx body outside the row refuses too).
+    let builder = ir.insts.iter().any(|inst| {
+        matches!(inst.op, Op::NewInstance { ty, .. } if super::builders::names_cci_role(program, runtime, ty))
+    });
     if builder
         && !site
             .as_ref()
@@ -252,8 +308,6 @@ fn check_completion_uses(ir: &MethodIr, cx: &PlanCx<'_>) -> Result<(), KotlinRef
         &BTreeSet::new(),
         &BTreeSet::new(),
     );
-    let intercepted_m = runtime.intercepted();
-    let probe_m = runtime.probe_coroutine_suspended();
     let escapes = || KotlinRefusal::new("coroutine: completion stored or passed elsewhere");
     for (ii, inst) in ir.insts.iter().enumerate() {
         if !ir.uses_of(inst).any(|u| aliases.contains(&u)) {
@@ -288,7 +342,8 @@ fn check_completion_uses(ir: &MethodIr, cx: &PlanCx<'_>) -> Result<(), KotlinRef
                 }
                 if has_safe_cont
                     && only_arg
-                    && (Some(callee) == intercepted_m || Some(callee) == probe_m)
+                    && (runtime.is_intercepted(callee)
+                        || runtime.is_probe_coroutine_suspended(callee))
                 {
                     continue;
                 }
@@ -444,7 +499,8 @@ fn unwrap_one_forwarder_with(
     }
     let target_ty = program.symbols().method(*callee).class;
     let allowed_target = target_ty == c_def.ty
-        || (*kind == InvokeKind::Super && m_def.access.is_bridge())
+        || (*kind == InvokeKind::Super
+            && (m_def.access.is_bridge() || m_def.access.is_synthetic()))
         || (*kind == InvokeKind::Static && is_mf_facade);
     if !allowed_target {
         return m;
@@ -1883,6 +1939,239 @@ fn invert_merged_suspend_lambda(
     Ok(Some((new_ir, inversion)))
 }
 
+/// Whether type `t` equals `target` or is an array whose element type is `target`.
+fn type_mentions_class(program: &Program<'_>, t: TypeId, target: TypeId) -> bool {
+    if t == target {
+        return true;
+    }
+    let s = program.symbols();
+    let d = s.type_desc(t);
+    d.starts_with('[') && d.trim_start_matches('[') == s.type_desc(target)
+}
+
+/// Whether method `m`'s parameter list or return type mentions `class_ty`.
+fn method_sig_mentions_class(program: &Program<'_>, m: MethodId, class_ty: TypeId) -> bool {
+    let s = program.symbols();
+    let proto = s.proto(s.method(m).proto);
+    type_mentions_class(program, proto.ret, class_ty)
+        || proto
+            .params
+            .iter()
+            .any(|&p| type_mentions_class(program, p, class_ty))
+}
+
+/// Whether `ir` references `class_ty` or any of its methods/fields/types.
+fn ir_names_class(ir: &MethodIr, program: &Program<'_>, class_ty: TypeId) -> bool {
+    let s = program.symbols();
+    ir.insts.iter().any(|i| match &i.op {
+        Op::Invoke {
+            target: InvokeTarget::Method(m) | InvokeTarget::Polymorphic { method: m, .. },
+            ..
+        } => s.method(*m).class == class_ty || method_sig_mentions_class(program, *m, class_ty),
+        Op::Invoke {
+            target: InvokeTarget::CallSite(_),
+            ..
+        }
+        | Op::Const {
+            value: ConstValue::MethodHandle(_) | ConstValue::MethodType(_),
+            ..
+        } => true,
+        Op::InstanceGet { field: f, .. }
+        | Op::InstancePut { field: f, .. }
+        | Op::StaticPut { field: f, .. }
+        | Op::StaticGet {
+            field: FieldTarget::Field(f),
+            ..
+        } => {
+            s.field(*f).class == class_ty || type_mentions_class(program, s.field(*f).ty, class_ty)
+        }
+        Op::NewInstance { ty, .. }
+        | Op::CheckCast { ty, .. }
+        | Op::InstanceOf { ty, .. }
+        | Op::NewArray { ty, .. }
+        | Op::FilledNewArray { ty, .. }
+        | Op::Const {
+            value: ConstValue::Class(ty),
+            ..
+        } => type_mentions_class(program, *ty, class_ty),
+        _ => false,
+    })
+}
+
+/// If `ir` is a 1-block pure static forwarding accessor `class_ty.self_id(p0..pn) ->
+/// class_ty.target(p0..pn)` (the d8/R8 bridge accessor `M` forwarding to a `private static`
+/// nested-lambda body `O` on the same suspend-lambda class), returns `Some(target)`.
+fn static_forward_target(
+    ir: &MethodIr,
+    program: &Program<'_>,
+    class_ty: TypeId,
+    self_id: MethodId,
+) -> Option<MethodId> {
+    if ir.blocks.len() != 1 {
+        return None;
+    }
+    let blk = ir.blocks.first()?;
+    if !blk.catches.is_empty() {
+        return None;
+    }
+    let mut found: Option<(MethodId, Option<ValueId>)> = None;
+    for &ii in &blk.insts {
+        let inst = ir.inst(ii)?;
+        match inst.op {
+            Op::CheckCast { .. } => {}
+            Op::Invoke {
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(m),
+                args,
+                dst,
+                ..
+            } if found.is_none() => {
+                if m == self_id || program.symbols().method(m).class != class_ty {
+                    return None;
+                }
+                let ops = ir.operands_of(args);
+                if ops.len() != ir.params.len() {
+                    return None;
+                }
+                if !ops
+                    .iter()
+                    .zip(&ir.params)
+                    .all(|(&a, &p)| unwrap_cast(ir, a) == p)
+                {
+                    return None;
+                }
+                found = Some((m, dst));
+            }
+            _ => return None,
+        }
+    }
+    let (target, dst) = found?;
+    match (blk.term, dst) {
+        (Terminator::Return(None), None) => Some(target),
+        (Terminator::Return(Some(v)), Some(d)) if unwrap_cast(ir, v) == d => Some(target),
+        _ => None,
+    }
+}
+
+/// Whether the outside call from `site` of the static method `member` of suspend-lambda class
+/// `def` is a nested lambda's call of its own body: kotlinc 2.x compiles a lambda inside the
+/// suspend lambda's body with `invokedynamic`, so its body is a static method of the
+/// suspend-lambda class (`invokeSuspend$lambda$0`, R8-renamed) — either called directly or
+/// through a 1-call `public static synthetic` forwarding accessor `M -> O` generated by d8/R8 —
+/// and d8 desugars the `invokedynamic` into a synthetic lambda class whose one method calls it.
+/// The member is a part of the suspend lambda (`docs/KOTLIN.md` §4.2 E5) when:
+///
+/// - `member` is static and synthetic, is no constructor, and its signature does not mention
+///   `def.ty`;
+/// - either `member`'s IR does not name `def.ty` at all, OR `member` is a pure 1-call static
+///   forwarding accessor to a private/synthetic static non-constructor method `O` of `def`
+///   whose only caller is `member`, whose signature does not mention `def.ty`, and whose IR
+///   does not name `def.ty`;
+/// - `site`'s class `S` is a d8 lambda class (`lambda.d8`, KOTLIN §6.3) in the suspend lambda's
+///   unit, other than the suspend-lambda class;
+/// - every reference to `S` and its members outside `S` lies in a method of `def`, so `S`
+///   belongs exclusively to the suspend lambda and `SUSPEND_LAMBDA` inlines `O` (or `member`)
+///   before hiding `def`.
+fn is_nested_lambda_body(
+    cx: &PlanCx<'_>,
+    def: &dexrs_model::ClassDef,
+    own_methods: &BTreeSet<MethodId>,
+    member: MethodId,
+    site: MethodId,
+) -> bool {
+    let program = cx.program();
+    let Some((_, md_idx)) = program.method_def(member) else {
+        return false;
+    };
+    let Some(md) = def.methods.get(md_idx).filter(|m| m.id == member) else {
+        return false;
+    };
+    if !md.access.is_static()
+        || !md.access.is_synthetic()
+        || matches!(shape::name(program, member), "<init>" | "<clinit>")
+        || method_sig_mentions_class(program, member, def.ty)
+    {
+        return false;
+    }
+    let Some(body) = cx.lift(member) else {
+        return false;
+    };
+    if ir_names_class(&body, program, def.ty) {
+        let Some(target) = static_forward_target(&body, program, def.ty, member) else {
+            return false;
+        };
+        let Some((_, t_idx)) = program.method_def(target) else {
+            return false;
+        };
+        let Some(t_md) = def.methods.get(t_idx).filter(|m| m.id == target) else {
+            return false;
+        };
+        if !t_md.access.is_static()
+            || matches!(shape::name(program, target), "<init>" | "<clinit>")
+            || (!t_md.access.is_private()
+                && !t_md.access.is_synthetic()
+                && (t_md.access.is_public() || t_md.access.is_protected()))
+            || method_sig_mentions_class(program, target, def.ty)
+        {
+            return false;
+        }
+        let target_xrefs = program.xrefs_to_method(target);
+        if target_xrefs.is_empty() || !target_xrefs.iter().all(|xr| xr.method == member) {
+            return false;
+        }
+        let Some(t_body) = cx.lift(target) else {
+            return false;
+        };
+        if ir_names_class(&t_body, program, def.ty) {
+            return false;
+        }
+    }
+    let s_ty = program.symbols().method(site).class;
+    let Some(s_cid) = program.class_id(s_ty) else {
+        return false;
+    };
+    if s_ty == def.ty
+        || !cx.kotlin().facts().d8_lambdas().contains(&s_cid)
+        || cx.unit_of(s_cid).is_none()
+        || cx.unit_of(s_cid) != cx.unit_of(def.id)
+    {
+        return false;
+    }
+    let Some(s_def) = program.get_class_by_id(s_cid) else {
+        return false;
+    };
+    let s_methods: BTreeSet<MethodId> = s_def.methods.iter().map(|m| m.id).collect();
+    if !s_methods.contains(&site) {
+        return false;
+    }
+    let mut created = false;
+    for xr in program.xrefs_to_type(s_ty) {
+        if s_methods.contains(&xr.method) {
+            continue;
+        }
+        if !own_methods.contains(&xr.method) {
+            return false;
+        }
+        created = true;
+    }
+    // Its members, too, are named only by the suspend lambda (its creation's constructor).
+    for m in &s_def.methods {
+        for xr in program.xrefs_to_method(m.id) {
+            if !s_methods.contains(&xr.method) && !own_methods.contains(&xr.method) {
+                return false;
+            }
+        }
+    }
+    for f in &s_def.fields {
+        for xr in program.xrefs_to_field(f.id) {
+            if !s_methods.contains(&xr.method) && !own_methods.contains(&xr.method) {
+                return false;
+            }
+        }
+    }
+    created
+}
+
 /// Checks E5 for a non-merged suspend lambda: external references must only be creation sites
 /// inside the same unit passing `null` for the completion argument.
 fn check_suspend_lambda_creation_sites(
@@ -1934,7 +2223,14 @@ fn check_suspend_lambda_creation_sites(
                 if ty == def.ty {
                     creations += 1;
                     // Find its `<init>` call (either `def.ty.<init>` or `base.<init>` when R8
-                    // removed `def.ty`'s constructor).
+                    // removed `def.ty`'s constructor) and verify the actual completion argument
+                    // passed to `super(arity, completion)` is `null` (`0` or a phi containing `0`).
+                    let cont_types: BTreeSet<TypeId> = cx
+                        .kotlin()
+                        .runtime()
+                        .types(RuntimeRole::Continuation)
+                        .into_iter()
+                        .collect();
                     let init_ok = e_ir.insts.iter().any(|ci| {
                         let Op::Invoke {
                             kind: InvokeKind::Direct,
@@ -1955,11 +2251,7 @@ fn check_suspend_lambda_creation_sites(
                         if ops.first().copied() != Some(dst) {
                             return false;
                         }
-                        // Last argument (the completion) must be null (`ConstValue::I32(0)`), or
-                        // a phi whose start-region operand is `0` when the creator is itself an
-                        // un-inverted coroutine state machine whose dead resume block reused the
-                        // register.
-                        ops.last().is_some_and(|&a| {
+                        let arg_is_null = |a: ValueId| -> bool {
                             const_i32(&e_ir, a) == Some(0)
                                 || matches!(
                                     def_op_any(&e_ir, a),
@@ -1969,7 +2261,14 @@ fn check_suspend_lambda_creation_sites(
                                             .iter()
                                             .any(|&pv| const_i32(&e_ir, pv) == Some(0))
                                 )
-                        })
+                        };
+                        match ctor_completion_arg_index(cx, cm, cls == def.ty, bases, &cont_types) {
+                            CtorCompletion::AlwaysNull => true,
+                            CtorCompletion::Arg(idx) => {
+                                ops.get(idx).is_some_and(|&a| arg_is_null(a))
+                            }
+                            CtorCompletion::Unknown => false,
+                        }
                     });
                     if !init_ok {
                         return Err(KotlinRefusal::new(
@@ -1994,6 +2293,12 @@ fn check_suspend_lambda_creation_sites(
         let is_ctor = shape::name(program, md.id) == "<init>";
         for site in program.xrefs_to_method(md.id) {
             let from_own = own_methods.contains(&site.method);
+            if !from_own
+                && md.access.is_static()
+                && is_nested_lambda_body(cx, def, &own_methods, md.id, site.method)
+            {
+                continue;
+            }
             if !(from_own || (is_ctor && ext_methods.contains(&site.method))) {
                 return Err(KotlinRefusal::new(
                     "coroutine: suspend lambda member used outside it",
@@ -2064,10 +2369,8 @@ fn analyze_machine_arm(
     let runtime = kp.runtime();
 
     let mut deleted_insts: Vec<(InstId, DeletedRole)> = Vec::new();
-    let mut pre_dispatch_param_reads: BTreeMap<FieldId, ValueId> = BTreeMap::new();
 
-    // 1. Scan `dispatch_entry` for `label` read, optional hoisted `throwOnFailure($result)`,
-    //    and pre-dispatch parameter reads (for suspend lambdas).
+    // 1. Scan `dispatch_entry` for `label` read and optional hoisted `throwOnFailure($result)`.
     let entry_blk = ir
         .block(dispatch_entry)
         .ok_or_else(|| KotlinRefusal::new("coroutine: missing dispatch block"))?;
@@ -2095,9 +2398,6 @@ fn analyze_machine_arm(
                             label_candidate = Some((ii, dst, field));
                         }
                     }
-                }
-                if ctx.is_lambda && ctx.param_fields.contains(&field) {
-                    pre_dispatch_param_reads.insert(field, dst);
                 }
             }
             Op::Invoke { .. } => {
@@ -2214,8 +2514,9 @@ fn analyze_machine_arm(
                     (else_, EdgeKind::IfFalse, then_)
                 };
 
-                // Is this `if (r == S) probeCoroutineSuspended(K)` (from `suspendCoroutine`)?
-                if is_probe_branch(ir, eq_t, ne_t, ctx.cont_val, runtime) {
+                // Is this `if (r == S) probeCoroutineSuspended(K)` (from `suspendCoroutine` or
+                // `suspendCancellableCoroutine`)?
+                if is_probe_branch(ir, blk, eq_t, ne_t, ctx.cont_val, runtime, true) {
                     // Traverse both sides; the actual exit test follows right after `ne_t`.
                     for succ in &blk.succs {
                         if !stop_set.contains(&succ.block) {
@@ -2233,8 +2534,9 @@ fn analyze_machine_arm(
                 }
 
                 // Identify the producer `X_j` of `r_val` and check E6!
+                let lambda_class = ctx.is_lambda.then_some(ctx.cont_ty);
                 let (call_inst, _is_sc) =
-                    verify_suspension_producer(ir, ctx.cx, r_val, ctx.cont_val)?;
+                    verify_suspension_producer(ir, ctx.cx, r_val, ctx.cont_val, lambda_class)?;
 
                 if seen_exit_blocks.insert(b) {
                     deleted_edges.push((b, eq_edge));
@@ -2295,29 +2597,22 @@ fn analyze_machine_arm(
                         }
                         deleted_insts.push((ii, DeletedRole::LabelStore));
                     } else if ctx.is_lambda && ctx.param_fields.contains(&field) {
-                        // KOTLIN §4.2: kotlinc 2.4.21 spills a live parameter into its own field,
-                        // and clears a dead parameter slot via `nullOutSpilledVariable(...)` (or
-                        // `null` after R8 inlining). Both are exact spill boilerplate!
-                        let expected = pre_dispatch_param_reads.get(&field).copied();
-                        let is_self_spill =
-                            expected.is_some_and(|ev| is_val_alias(ir, value, unwrap_cast(ir, ev)));
+                        // KOTLIN §4.2: kotlinc spills a live parameter back into its own field
+                        // (including post-dispatch `CheckCast` / loop-phi self-spills), clears a
+                        // dead parameter slot via `nullOutSpilledVariable` / `null`, or reuses a
+                        // dead parameter field as a spill slot after the parameter's last read.
+                        // Record tentatively as `ParamFieldStore`; `finalize_arm_checks` proves
+                        // exactness (no non-self-spill write can reach any remaining read of
+                        // `field` in the remaining CFG, and no other method reads `field`).
                         let null_out_def =
                             ir.value(value).and_then(|v| v.def.inst()).filter(|&d| {
                                 ir.inst(d).is_some_and(|di| {
                                     null_out_spill_call(ir, di, program, runtime).is_some()
                                 })
                             });
-                        let is_null_clear =
-                            null_out_def.is_some() || const_i32(ir, value) == Some(0);
-                        if is_self_spill || is_null_clear {
-                            deleted_insts.push((ii, DeletedRole::ParamFieldStore));
-                            if let Some(def_ii) = null_out_def {
-                                null_out_candidates.push((def_ii, Some(value)));
-                            }
-                        } else {
-                            return Err(KotlinRefusal::new(
-                                "coroutine: suspend lambda modifies parameter field",
-                            ));
+                        deleted_insts.push((ii, DeletedRole::ParamFieldStore));
+                        if let Some(def_ii) = null_out_def {
+                            null_out_candidates.push((def_ii, Some(value)));
                         }
                     } else if ctx.capture_fields.contains(&field) {
                         return Err(KotlinRefusal::new(
@@ -2365,21 +2660,29 @@ fn analyze_machine_arm(
 }
 
 /// Checks if `eq_t` is `DebugProbesKt.probeCoroutineSuspended(cont_val)` flowing straight into
-/// `ne_t`.
+/// `ne_t`. Inside a state machine (`allow_catches = true`), `eq_t` must carry the exact same
+/// catch handlers as `test_blk` (`k4-builders-design.md` §2 & Amendment 1); in a machine-less
+/// function (`allow_catches = false`), both must have empty catch handlers.
 fn is_probe_branch(
     ir: &MethodIr,
+    test_blk: &dexrs_ir::Block,
     eq_t: BlockId,
     ne_t: BlockId,
     cont_val: ValueId,
     runtime: &RuntimeMap,
+    allow_catches: bool,
 ) -> bool {
-    let Some(probe_m) = runtime.probe_coroutine_suspended() else {
+    if runtime.probe_coroutine_suspended().is_none() {
         return false;
-    };
+    }
     let Some(blk) = ir.block(eq_t) else {
         return false;
     };
-    if !blk.catches.is_empty() {
+    if allow_catches {
+        if blk.catches != test_blk.catches {
+            return false;
+        }
+    } else if !test_blk.catches.is_empty() || !blk.catches.is_empty() {
         return false;
     }
     let Terminator::Goto(next) = blk.term else {
@@ -2400,9 +2703,9 @@ fn is_probe_branch(
                 target: InvokeTarget::Method(m),
                 args,
                 ..
-            } if m == probe_m => {
+            } if runtime.is_probe_coroutine_suspended(m) => {
                 let ops = ir.operands_of(args);
-                if ops.first().is_some_and(|&a| unwrap_cast(ir, a) == cont_val) {
+                if ops.first().is_some_and(|&a| is_val_alias(ir, a, cont_val)) {
                     saw_probe = true;
                 } else {
                     return false;
@@ -2490,6 +2793,7 @@ fn verify_suspension_producer(
     cx: &PlanCx<'_>,
     r_val: ValueId,
     cont_val: ValueId,
+    lambda_class: Option<TypeId>,
 ) -> Result<(InstId, bool), KotlinRefusal> {
     let base = unwrap_cast(ir, r_val);
     let Some(call_ii) = ir.value(base).and_then(|v| v.def.inst()) else {
@@ -2516,7 +2820,7 @@ fn verify_suspension_producer(
     let runtime = cx.kotlin().runtime();
 
     // Case A: `SafeContinuation.getOrThrow()` (`suspendCoroutine` inside a state machine).
-    if runtime.safe_continuation_get_or_throw() == Some(callee) {
+    if runtime.is_safe_continuation_get_or_throw(callee) {
         if let Some(&sc_recv) = ops.first() {
             if is_safe_continuation_of(ir, sc_recv, cont_val, runtime, cx.program()) {
                 return Ok((call_ii, true));
@@ -2525,6 +2829,28 @@ fn verify_suspension_producer(
         return Err(KotlinRefusal::new(
             "coroutine: suspendCoroutine receiver mismatch",
         ));
+    }
+
+    // Case A': `CancellableContinuationImpl.getResult()` (`suspendCancellableCoroutine` inside
+    // a state machine or suspend lambda, `k4-builders-design.md` §3 & §8).
+    if runtime
+        .kotlinx_cancellable()
+        .is_some_and(|c| c.get_result == callee)
+    {
+        if let Some(&s_recv) = ops.first() {
+            if super::builders::is_cancellable_continuation_of(
+                ir,
+                s_recv,
+                cont_val,
+                call_ii,
+                lambda_class,
+                runtime,
+                cx.program(),
+            ) {
+                return Ok((call_ii, true));
+            }
+        }
+        return Err(KotlinRefusal::new("coroutine: kotlinx builder"));
     }
 
     // Case B: normal suspend call (or `$default` stub for a suspend function) taking `cont_val`
@@ -2636,9 +2962,9 @@ fn is_safe_continuation_of(
     if !matches!(shape::def_op(ir, sc), Some(Op::NewInstance { ty, .. }) if *ty == sc_ty) {
         return false;
     }
-    let Some(intercepted_m) = runtime.intercepted() else {
+    if runtime.intercepted().is_none() {
         return false;
-    };
+    }
     // Find `SafeContinuation.<init>(sc, intercepted(cont_val))`.
     ir.insts.iter().any(|i| {
         let Op::Invoke {
@@ -2667,7 +2993,7 @@ fn is_safe_continuation_of(
                 target: InvokeTarget::Method(im),
                 args: i_args,
                 ..
-            }) if *im == intercepted_m
+            }) if runtime.is_intercepted(*im)
                 && ir.operands_of(*i_args).first().is_some_and(|&a| unwrap_cast(ir, a) == cont_val)
         )
     })
@@ -3061,6 +3387,154 @@ fn finalize_arm_checks(
         }
     }
 
+    // 1b. Exact dead-store / self-spill verification for suspend-lambda `ParamFieldStore`s:
+    //     For every parameter field `f` written by a deleted `ParamFieldStore` in remaining code:
+    //     (a) No other method in the program reads `f` (same whole-program check as E4);
+    //     (b) Every write to `f` in remaining blocks is a deleted `ParamFieldStore` on `this`;
+    //     (c) Every non-self-spill write `w` to `this.f` (including `null` clears and dead-param
+    //         spill-slot reuse) cannot reach any remaining read of `f` in the remaining CFG
+    //         (including later instructions in `w.block`, non-deleted successors, and catches).
+    //     By induction from `entry`, every remaining read of `this.f` is therefore guaranteed to
+    //     observe only the initial parameter stored by `create`, and every deleted store is dead.
+    let mut param_written_fields: BTreeSet<FieldId> = BTreeSet::new();
+    for (&ii, &role) in del_map.iter() {
+        if role == DeletedRole::ParamFieldStore {
+            if let Some(inst) = ir.inst(ii) {
+                if !deleted_blocks.contains(&inst.block) {
+                    if let Op::InstancePut { field, .. } = inst.op {
+                        param_written_fields.insert(field);
+                    }
+                }
+            }
+        }
+    }
+    for f in param_written_fields {
+        if !charge_work(ir_pass_cost(ir)) {
+            return Err(KotlinRefusal::new("budget"));
+        }
+        for site in program.field_reads(f) {
+            if site.method == ir.method
+                || Some(site.method) == cont_invoke_suspend
+                || ctx.allowed_field_readers.contains(&site.method)
+            {
+                continue;
+            }
+            return Err(KotlinRefusal::new(
+                "coroutine: suspend lambda modifies parameter field",
+            ));
+        }
+        if let Some(added) = cx.added_refs() {
+            let ok_class = |cid: ClassId| {
+                cid == ctx.cont_class
+                    || shape::method_def(program, ir.method).is_some_and(|(c, _)| c.id == cid)
+            };
+            for &from_cid in added.of(RefKey::Field(f)) {
+                if !ok_class(from_cid) {
+                    return Err(KotlinRefusal::new(
+                        "coroutine: suspend lambda modifies parameter field",
+                    ));
+                }
+            }
+        }
+        // Index all remaining reads of `f` by block and position, and collect all remaining writes.
+        let mut reads_by_block: BTreeMap<BlockId, Vec<usize>> = BTreeMap::new();
+        let mut modifying_writes: Vec<(BlockId, usize)> = Vec::new();
+        for (bi, blk) in ir.blocks.iter().enumerate() {
+            let b = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+            if deleted_blocks.contains(&b) {
+                continue;
+            }
+            for (pos, &ii) in blk.insts.iter().enumerate() {
+                let Some(inst) = ir.inst(ii) else { continue };
+                match inst.op {
+                    Op::InstanceGet { field, .. } if field == f => {
+                        if !del_map.contains_key(&ii) {
+                            reads_by_block.entry(b).or_default().push(pos);
+                        }
+                    }
+                    Op::InstancePut {
+                        obj, field, value, ..
+                    } if field == f => {
+                        if del_map.get(&ii) != Some(&DeletedRole::ParamFieldStore)
+                            || !is_val_alias(ir, obj, ctx.cont_val)
+                        {
+                            return Err(KotlinRefusal::new(
+                                "coroutine: suspend lambda modifies parameter field",
+                            ));
+                        }
+                        if !is_self_spill_of_param_field(
+                            ir,
+                            value,
+                            f,
+                            ctx.cont_val,
+                            deleted_blocks,
+                            &del_edge_set,
+                            del_map,
+                        ) {
+                            modifying_writes.push((b, pos));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !reads_by_block.is_empty() {
+            for (wb, wpos) in modifying_writes {
+                if reads_by_block
+                    .get(&wb)
+                    .is_some_and(|ps| ps.iter().any(|&rp| rp > wpos))
+                {
+                    return Err(KotlinRefusal::new(
+                        "coroutine: suspend lambda modifies parameter field",
+                    ));
+                }
+                let mut seen: BTreeSet<BlockId> = BTreeSet::new();
+                let mut q: VecDeque<BlockId> = VecDeque::new();
+                if let Some(wblk) = ir.block(wb) {
+                    for succ in &wblk.succs {
+                        if !deleted_blocks.contains(&succ.block)
+                            && !del_edge_set.contains(&(wb, edge_key(succ.edge)))
+                            && seen.insert(succ.block)
+                        {
+                            q.push_back(succ.block);
+                        }
+                    }
+                    for c in &wblk.catches {
+                        if !deleted_blocks.contains(&c.handler) && seen.insert(c.handler) {
+                            q.push_back(c.handler);
+                        }
+                    }
+                }
+                let mut steps = 0usize;
+                while let Some(nb) = q.pop_front() {
+                    steps += 1;
+                    if steps > MAX_CFG_STEPS {
+                        return Err(KotlinRefusal::new("budget"));
+                    }
+                    if reads_by_block.contains_key(&nb) {
+                        return Err(KotlinRefusal::new(
+                            "coroutine: suspend lambda modifies parameter field",
+                        ));
+                    }
+                    let Some(nblk) = ir.block(nb) else { continue };
+                    for succ in &nblk.succs {
+                        if !deleted_blocks.contains(&succ.block)
+                            && !del_edge_set.contains(&(nb, edge_key(succ.edge)))
+                            && seen.insert(succ.block)
+                        {
+                            q.push_back(succ.block);
+                        }
+                    }
+                    for c in &nblk.catches {
+                        if !deleted_blocks.contains(&c.handler) && seen.insert(c.handler) {
+                            q.push_back(c.handler);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 2. Delete sentinel loads (`DeletedRole::Sentinel`) and any sentinel-only loop-carried phis
     //    whose values have NO surviving non-sentinel, non-exit-test uses.
     let exit_test_blocks: BTreeSet<BlockId> = matched_points.iter().map(|p| p.if_block).collect();
@@ -3077,13 +3551,14 @@ fn finalize_arm_checks(
             }
         }
     }
-    // Check if ANY sentinel value (load or sentinel-only phi/cast) is used by a surviving
-    // non-sentinel instruction or non-exit-test terminator. If NOT, every sentinel load and
-    // sentinel-only phi/cast is dead and can be deleted cleanly!
-    let sentinel_escapes = sentinel_insts.iter().any(|&(_, s_val)| {
-        if !charge_work(ir_pass_cost(ir)) {
-            return true;
-        }
+    // Compute per-sentinel liveness: a sentinel value (load or sentinel-only phi/cast) is live
+    // if any surviving non-sentinel instruction or non-exit-test terminator uses it (e.g. a
+    // builder's probe test `S'`), or if it feeds another live sentinel phi/cast. Every dead
+    // sentinel (such as the machine's top-level exit-test sentinel `S`) is deleted cleanly,
+    // even when a separate probe-test `S'` survives for the AST builder fold.
+    let mut live_sentinels: BTreeSet<ValueId> = BTreeSet::new();
+    let mut budget_ok = charge_work(ir_pass_cost(ir));
+    if budget_ok {
         for (bi, blk) in ir.blocks.iter().enumerate() {
             let b = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
             if deleted_blocks.contains(&b) {
@@ -3102,26 +3577,71 @@ fn finalize_arm_checks(
                     for (p, &v) in blk.preds.iter().zip(ops) {
                         if !deleted_blocks.contains(&p.block)
                             && !del_edge_set.contains(&(p.block, edge_key(p.edge)))
-                            && v == s_val
+                            && sentinel_vals.contains(&v)
                         {
-                            return true;
+                            live_sentinels.insert(v);
                         }
                     }
-                } else if ir.uses_of(inst).any(|u| u == s_val) {
-                    return true;
+                } else {
+                    for u in ir.uses_of(inst) {
+                        if sentinel_vals.contains(&u) {
+                            live_sentinels.insert(u);
+                        }
+                    }
                 }
             }
-            if !exit_test_blocks.contains(&b)
-                && blk.term.uses().into_iter().flatten().any(|u| u == s_val)
-            {
-                return true;
+            if !exit_test_blocks.contains(&b) {
+                for u in blk.term.uses().into_iter().flatten() {
+                    if sentinel_vals.contains(&u) {
+                        live_sentinels.insert(u);
+                    }
+                }
             }
         }
-        false
-    });
-    if !sentinel_escapes {
-        for (s_ii, _) in sentinel_insts {
-            del_map.insert(s_ii, DeletedRole::Sentinel);
+        // Back-propagate through surviving sentinel-only phis/casts (bounded by count + 1).
+        for _ in 0..=sentinel_insts.len() {
+            if !charge_work(u64::try_from(sentinel_insts.len().max(1)).unwrap_or(u64::MAX)) {
+                budget_ok = false;
+                break;
+            }
+            let mut grew = false;
+            for &(s_ii, dst) in &sentinel_insts {
+                if !live_sentinels.contains(&dst) {
+                    continue;
+                }
+                let Some(inst) = ir.inst(s_ii) else { continue };
+                if let Op::Phi { args, .. } = inst.op {
+                    let Some(blk) = ir.block(inst.block) else {
+                        continue;
+                    };
+                    let ops = ir.operands_of(args);
+                    for (p, &v) in blk.preds.iter().zip(ops) {
+                        if !deleted_blocks.contains(&p.block)
+                            && !del_edge_set.contains(&(p.block, edge_key(p.edge)))
+                            && sentinel_vals.contains(&v)
+                            && live_sentinels.insert(v)
+                        {
+                            grew = true;
+                        }
+                    }
+                } else {
+                    for u in ir.uses_of(inst) {
+                        if sentinel_vals.contains(&u) && live_sentinels.insert(u) {
+                            grew = true;
+                        }
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+    }
+    if budget_ok {
+        for (s_ii, s_val) in sentinel_insts {
+            if !live_sentinels.contains(&s_val) {
+                del_map.insert(s_ii, DeletedRole::Sentinel);
+            }
         }
     }
     // A sentinel load whose result d8 dropped (no point reads it) is deleted too: it has no
@@ -3183,8 +3703,6 @@ fn finalize_arm_checks(
     let cont_aliases = compute_value_aliases(ir, &cont_seeds, deleted_blocks, &del_edge_set);
 
     let matched_calls: BTreeSet<InstId> = matched_points.iter().map(|p| p.call_inst).collect();
-    let intercepted_m = runtime.intercepted();
-    let probe_m = runtime.probe_coroutine_suspended();
 
     for (i, inst) in ir.insts.iter().enumerate() {
         let iid = InstId(u32::try_from(i).unwrap_or(u32::MAX));
@@ -3248,7 +3766,8 @@ fn finalize_arm_checks(
                                 .all(|(idx, u)| idx == pos || !cont_aliases.contains(u))
                     });
                 // (c) argument of `intercepted(K)` or `probeCoroutineSuspended(K)` (`suspendCoroutine`)
-                let is_sc_helper = (Some(callee) == intercepted_m || Some(callee) == probe_m)
+                let is_sc_helper = (runtime.is_intercepted(callee)
+                    || runtime.is_probe_coroutine_suspended(callee))
                     && ops.len() == 1
                     && ops.first().is_some_and(|u| cont_aliases.contains(u));
                 if !(is_ctx_get || is_cont_of_matched || is_sc_helper) {
@@ -3328,6 +3847,210 @@ fn value_has_surviving_use(
     false
 }
 
+/// Where a suspend-lambda constructor `cm` obtains the completion passed to `super(arity, comp)`.
+enum CtorCompletion {
+    /// The constructor itself passes constant `null` to `super(arity, null)` (R8 constant prop).
+    AlwaysNull,
+    /// Passed as operand index `idx` (1-based, including `this` at 0) of `cm`.
+    Arg(usize),
+    /// Could not verify where completion comes from.
+    Unknown,
+}
+
+fn ctor_completion_arg_index(
+    cx: &PlanCx<'_>,
+    cm: MethodId,
+    is_self_ctor: bool,
+    bases: &BTreeSet<TypeId>,
+    cont_types: &BTreeSet<TypeId>,
+) -> CtorCompletion {
+    let program = cx.program();
+    if !is_self_ctor {
+        // Direct call to `SuspendLambda.<init>(int, Continuation)` (or similar base ctor).
+        if let Some((ps, _)) = shape::signature(program, cm) {
+            let mut found = None;
+            for (i, t) in ps.iter().enumerate() {
+                if cont_types.contains(t)
+                    || program.symbols().type_desc(*t) == "Lkotlin/coroutines/Continuation;"
+                {
+                    if found.is_some() {
+                        return CtorCompletion::Unknown;
+                    }
+                    found = Some(i + 1);
+                }
+            }
+            if let Some(idx) = found {
+                return CtorCompletion::Arg(idx);
+            }
+        }
+        return CtorCompletion::Unknown;
+    }
+    let Some(c_ir) = cx.lift(cm) else {
+        return CtorCompletion::Unknown;
+    };
+    let Some(this_v) = shape::param(&c_ir, 0) else {
+        return CtorCompletion::Unknown;
+    };
+    let mut result: Option<CtorCompletion> = None;
+    for inst in &c_ir.insts {
+        let Op::Invoke {
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(super_m),
+            args,
+            ..
+        } = inst.op
+        else {
+            continue;
+        };
+        let super_cls = program.symbols().method(super_m).class;
+        if shape::name(program, super_m) != "<init>" || !bases.contains(&super_cls) {
+            continue;
+        }
+        let sops = c_ir.operands_of(args);
+        if sops.first().copied().map(|v| unwrap_cast(&c_ir, v)) != Some(this_v) {
+            continue;
+        }
+        let Some((sps, _)) = shape::signature(program, super_m) else {
+            return CtorCompletion::Unknown;
+        };
+        let mut comp_pos = None;
+        for (i, t) in sps.iter().enumerate() {
+            if cont_types.contains(t)
+                || program.symbols().type_desc(*t) == "Lkotlin/coroutines/Continuation;"
+            {
+                if comp_pos.is_some() {
+                    return CtorCompletion::Unknown;
+                }
+                comp_pos = Some(i + 1);
+            }
+        }
+        let Some(comp_val) = comp_pos.and_then(|p| sops.get(p).copied()) else {
+            return CtorCompletion::Unknown;
+        };
+        let cur = if const_i32(&c_ir, comp_val) == Some(0) {
+            CtorCompletion::AlwaysNull
+        } else if let Some(pidx) = c_ir
+            .params
+            .iter()
+            .position(|&p| p == unwrap_cast(&c_ir, comp_val))
+        {
+            if pidx >= 1 {
+                CtorCompletion::Arg(pidx)
+            } else {
+                CtorCompletion::Unknown
+            }
+        } else {
+            CtorCompletion::Unknown
+        };
+        if result.is_some() {
+            return CtorCompletion::Unknown;
+        }
+        result = Some(cur);
+    }
+    result.unwrap_or(CtorCompletion::Unknown)
+}
+
+/// Checks whether `value` written into suspend-lambda parameter field `f` is a pure self-spill:
+/// every remaining-CFG source of `value` (unwrapping `CheckCast` and traversing phis along
+/// non-deleted incoming edges only) is a remaining `InstanceGet` of `this.f`, with at least one
+/// base read (no pure cycle).
+fn is_self_spill_of_param_field(
+    ir: &MethodIr,
+    value: ValueId,
+    f: FieldId,
+    cont_val: ValueId,
+    deleted_blocks: &BTreeSet<BlockId>,
+    del_edge_set: &BTreeSet<(BlockId, (u8, i64))>,
+    del_map: &BTreeMap<InstId, DeletedRole>,
+) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn trace(
+        ir: &MethodIr,
+        v: ValueId,
+        f: FieldId,
+        cont_val: ValueId,
+        deleted_blocks: &BTreeSet<BlockId>,
+        del_edge_set: &BTreeSet<(BlockId, (u8, i64))>,
+        del_map: &BTreeMap<InstId, DeletedRole>,
+        visited: &mut BTreeSet<ValueId>,
+        steps: &mut usize,
+    ) -> Result<bool, ()> {
+        *steps += 1;
+        if *steps > 256 {
+            return Err(());
+        }
+        let base = unwrap_cast(ir, v);
+        if !visited.insert(base) {
+            return Ok(false);
+        }
+        let Some(vd) = ir.value(base) else {
+            return Err(());
+        };
+        let Some(di) = vd.def.inst() else {
+            return Err(());
+        };
+        let Some(inst) = ir.inst(di) else {
+            return Err(());
+        };
+        if deleted_blocks.contains(&inst.block) || del_map.contains_key(&di) {
+            return Err(());
+        }
+        match inst.op {
+            Op::InstanceGet { obj, field, .. } if field == f && is_val_alias(ir, obj, cont_val) => {
+                Ok(true)
+            }
+            Op::Phi { args, .. } => {
+                let Some(blk) = ir.block(inst.block) else {
+                    return Err(());
+                };
+                let ops = ir.operands_of(args);
+                let mut saw_edge = false;
+                let mut saw_base = false;
+                for (p, &arg_v) in blk.preds.iter().zip(ops) {
+                    if deleted_blocks.contains(&p.block)
+                        || del_edge_set.contains(&(p.block, edge_key(p.edge)))
+                    {
+                        continue;
+                    }
+                    saw_edge = true;
+                    if trace(
+                        ir,
+                        arg_v,
+                        f,
+                        cont_val,
+                        deleted_blocks,
+                        del_edge_set,
+                        del_map,
+                        visited,
+                        steps,
+                    )? {
+                        saw_base = true;
+                    }
+                }
+                if saw_edge { Ok(saw_base) } else { Err(()) }
+            }
+            _ => Err(()),
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut steps = 0usize;
+    matches!(
+        trace(
+            ir,
+            value,
+            f,
+            cont_val,
+            deleted_blocks,
+            del_edge_set,
+            del_map,
+            &mut visited,
+            &mut steps,
+        ),
+        Ok(true)
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Tail-call suspend function inversion
 // ---------------------------------------------------------------------------
@@ -3341,6 +4064,43 @@ fn invert_tail_call(
     let Some(&completion_val) = ir.params.last() else {
         return Ok(None);
     };
+
+    // Unit-tail (b) machine-less builder (`if (r == S'') return r; return Unit`): drop the
+    // exit test edge and `S''` so `kir_of` leaves the builder + probe tail before `return Unit`.
+    match check_machineless_builder(ir, cx, completion_val) {
+        Ok(Some(site)) => {
+            if let Some(ut) = site.unit_tail {
+                let deleted_edges = vec![(ut.test_block, ut.eq_edge)];
+                let mut term_overrides = BTreeMap::new();
+                term_overrides.insert(ut.test_block, Terminator::Goto(ut.ne_block));
+                let deleted_blocks = compute_unreachable_without(ir, ir.entry, &deleted_edges)?;
+                let mut del_map = BTreeMap::new();
+                if !deleted_blocks.contains(&ut.test_block) {
+                    del_map.insert(ut.s2_inst, DeletedRole::Sentinel);
+                }
+                let (new_ir, remap) = build_inverted_ir(
+                    ir,
+                    cx.program(),
+                    ir.entry,
+                    &BTreeSet::new(),
+                    &deleted_blocks,
+                    &del_map,
+                    &term_overrides,
+                    &BTreeMap::new(),
+                )?;
+                let inversion = Inversion {
+                    deleted_edges,
+                    deleted_blocks: deleted_blocks.into_iter().collect(),
+                    deleted_insts: del_map.into_iter().collect(),
+                    remap,
+                };
+                return Ok(Some((new_ir, inversion)));
+            }
+            return Ok(None);
+        }
+        Err(_) => return Ok(None),
+        Ok(None) => {}
+    }
 
     // Find any `If (r == S) return S/r` exit checks on suspend calls taking `completion_val`.
     let mut deleted_edges: Vec<(BlockId, EdgeKind)> = Vec::new();
@@ -3371,14 +4131,15 @@ fn invert_tail_call(
         } else {
             (else_, EdgeKind::IfFalse, then_)
         };
-        if is_probe_branch(ir, eq_t, ne_t, completion_val, runtime) {
+        if is_probe_branch(ir, blk, eq_t, ne_t, completion_val, runtime, false) {
             continue;
         }
         if !is_sentinel_exit_branch(ir, eq_t, r_val, s_val, program, runtime) {
             // Not a tail-call exit check (e.g. user code or `suspendCoroutineUninterceptedOrReturn`).
             return Ok(None);
         }
-        let Ok((call_ii, _)) = verify_suspension_producer(ir, cx, r_val, completion_val) else {
+        let Ok((call_ii, _)) = verify_suspension_producer(ir, cx, r_val, completion_val, None)
+        else {
             return Ok(None);
         };
         deleted_edges.push((b, eq_edge));
@@ -3387,7 +4148,12 @@ fn invert_tail_call(
         matched_calls.insert(call_ii);
     }
 
-    if deleted_edges.is_empty() {
+    let has_dead_sentinel = deleted_edges.is_empty()
+        && ir
+            .insts
+            .iter()
+            .any(|inst| is_sentinel_op(&inst.op, program, runtime) && inst.op.dst().is_none());
+    if deleted_edges.is_empty() && !has_dead_sentinel {
         // Pure tail-call (`return g(completion)`) or suspend function without points: no IR edits.
         return Ok(None);
     }
@@ -3410,12 +4176,16 @@ fn invert_tail_call(
             } => {
                 let ops = ir.operands_of(args);
                 let is_ctx = runtime.is_continuation_context_getter(callee) && ops.len() == 1;
-                let is_last_suspend = (matched_calls.contains(&iid)
+                let cont_pos = suspend_call_cont_arg_pos(program, cx.kotlin(), callee, ops);
+                let is_valid_suspend = (matched_calls.contains(&iid)
                     || check_suspend_callee_e6(cx, callee).is_ok())
-                    && ops
-                        .last()
-                        .is_some_and(|&u| unwrap_cast(ir, u) == completion_val);
-                if !(is_ctx || is_last_suspend) {
+                    && cont_pos.is_some_and(|pos| {
+                        ops.iter().enumerate().all(|(idx, &u)| {
+                            let is_comp = unwrap_cast(ir, u) == completion_val;
+                            if idx == pos { is_comp } else { !is_comp }
+                        })
+                    });
+                if !(is_ctx || is_valid_suspend) {
                     return Ok(None);
                 }
             }

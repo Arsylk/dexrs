@@ -553,15 +553,47 @@ pub(crate) fn add_kotlin_facts(
             if is_facade && plan.unit_of(cid).is_some_and(|u| ku.is_kotlin_unit(u)) {
                 env.add_kotlin_facade(ty);
             }
-        } else if kp.library().metadata(ty).is_some_and(|m| {
-            matches!(
-                m.metadata,
-                dexrs_kotlin::KotlinMetadata::FileFacade(_)
+        } else {
+            if let Some(meta) = kp.library().metadata(ty) {
+                match &meta.metadata {
+                    dexrs_kotlin::KotlinMetadata::FileFacade(_)
                     | dexrs_kotlin::KotlinMetadata::MultiFileClassFacade(_)
-                    | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { .. }
-            )
-        }) {
-            env.add_kotlin_facade(ty);
+                    | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { .. } => {
+                        env.add_kotlin_facade(ty);
+                    }
+                    dexrs_kotlin::KotlinMetadata::Class(kc)
+                        if kc.flags.kind() == Some(dexrs_kotlin::km::KmClassKind::Interface) =>
+                    {
+                        env.add_interface(ty);
+                    }
+                    _ => {}
+                }
+            }
+            // External nested classes like `Lkotlin/jvm/internal/Ref$ObjectRef;` have no
+            // `InnerClasses` attribute in the DEX; record them as nested when the outer class
+            // exists in the loaded Kotlin libraries or framework and every segment is a plain
+            // identifier (not an anonymous `$0`).
+            let desc = s.type_desc(ty);
+            if let Some(inner) = desc.strip_prefix('L').and_then(|d| d.strip_suffix(';')) {
+                let simple = inner.rsplit('/').next().unwrap_or(inner);
+                if simple.contains('$')
+                    && simple.split('$').all(|seg| {
+                        seg.chars()
+                            .next()
+                            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                    })
+                {
+                    if let Some((outer_stem, _)) = inner.rsplit_once('$') {
+                        let outer_desc = format!("L{outer_stem};");
+                        let known_outer = s.lookup_type(&outer_desc).is_some_and(|ot| {
+                            kp.library().declares_class(ot) || program.class_decl(ot).is_some()
+                        }) || outer_stem == "kotlin/jvm/internal/Ref";
+                        if known_outer {
+                            env.add_kotlin_external_nested(ty);
+                        }
+                    }
+                }
+            }
         }
     }
     // 3. `override` marks for methods of the unit's classes (`docs/KOTLIN.md` §5.2).
@@ -647,8 +679,135 @@ pub(crate) fn add_kotlin_facts(
                 let overrides_lib = !overrides_program_or_fw
                     && !lib_supers.is_empty()
                     && overrides_kotlin_lib(s, kp.library(), &lib_supers, m.id, &params);
-                if overrides_program_or_fw || overrides_lib {
+                let overrides_via_bridge = !overrides_program_or_fw
+                    && !overrides_lib
+                    && c.methods().any(|b| {
+                        if !b.access.is_bridge()
+                            || b.hidden.as_ref().and_then(|h| h.absorbed_by)
+                                != Some(dexrs_ast::MemberKey::Method(m.id))
+                        {
+                            return false;
+                        }
+                        let bname = aliases.method_name(s, b.id);
+                        let bparams = param_desc(s, b.id);
+                        supers.iter().any(|&sup| {
+                            members.of(sup).get(bname).is_some_and(|list| {
+                                list.iter().any(|sm| {
+                                    !sm.private
+                                        && !sm.is_static
+                                        && (!sm.package_access || sm.package == pkg)
+                                        && sm.params == bparams
+                                })
+                            })
+                        }) || (!lib_supers.is_empty()
+                            && overrides_kotlin_lib(s, kp.library(), &lib_supers, b.id, &bparams))
+                    });
+                if overrides_program_or_fw || overrides_lib || overrides_via_bridge {
                     env.add_override(m.id);
+                }
+            }
+        }
+    }
+    // 3b. Kotlin metadata parameter flags (`crossinline`, `noinline`) and `@UnsafeVariance`.
+    for c in &ast.classes {
+        // `@UnsafeVariance` has `AnnotationRetention.SOURCE` so kotlinc erases it from
+        // `@Metadata`. A non-private member function of a class with a covariant (`out`) type
+        // parameter `T` whose parameter type directly uses `T` (not shadowed by a function-level
+        // type parameter) requires `@UnsafeVariance` to compile in Kotlin.
+        let out_class_tps: BTreeSet<&str> = c
+            .kotlin
+            .as_deref()
+            .map(|kd| {
+                kd.type_params
+                    .iter()
+                    .filter(|tp| tp.variance == dexrs_ast::KVariance::Out)
+                    .map(|tp| tp.name.as_ref())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let km_fns: &[dexrs_kotlin::KmFunction] = match kp.metadata(c.id).map(|m| &m.metadata) {
+            Some(dexrs_kotlin::KotlinMetadata::Class(kc)) => &kc.functions,
+            Some(
+                dexrs_kotlin::KotlinMetadata::FileFacade(kp_pkg)
+                | dexrs_kotlin::KotlinMetadata::MultiFileClassPart {
+                    package: kp_pkg, ..
+                },
+            ) => &kp_pkg.functions,
+            _ => &[],
+        };
+        for m in c.methods() {
+            let Some(kf_ast) = m.kotlin.as_deref() else {
+                continue;
+            };
+            if !out_class_tps.is_empty()
+                && kf_ast.modifiers.visibility != dexrs_ast::KVisibility::Private
+            {
+                let shadowed: BTreeSet<&str> = kf_ast
+                    .type_params
+                    .iter()
+                    .map(|tp| tp.name.as_ref())
+                    .collect();
+                for (idx, p) in kf_ast.params.iter().enumerate() {
+                    if let dexrs_ast::JType::TypeVar { name: tv, .. } = &p.ty.ty {
+                        if out_class_tps.contains(tv.as_ref()) && !shadowed.contains(tv.as_ref()) {
+                            env.add_kotlin_param_unsafe_variance(m.id, idx);
+                        }
+                    }
+                }
+            }
+            if km_fns.is_empty() {
+                continue;
+            }
+            let msym = s.method(m.id);
+            let mname = s.get_string(msym.name).unwrap_or("");
+            let mdesc = s.proto_descriptor(msym.proto);
+            let Some(km_fn) = km_fns.iter().find(|f| {
+                f.signature
+                    .as_ref()
+                    .is_some_and(|sig| sig.name == mname && sig.descriptor == mdesc)
+                    || (f.name == kf_ast.name.as_ref()
+                        && f.value_parameters.len() == kf_ast.params.len())
+            }) else {
+                continue;
+            };
+            for (idx, vp) in km_fn.value_parameters.iter().enumerate() {
+                let mut pf = dexrs_ast::KFlags::NONE;
+                if vp.flags.is_crossinline() {
+                    pf = pf.with(dexrs_ast::KFlags::CROSSINLINE);
+                }
+                if vp.flags.is_noinline() {
+                    pf = pf.with(dexrs_ast::KFlags::NOINLINE);
+                }
+                if pf != dexrs_ast::KFlags::NONE {
+                    env.add_kotlin_param_flags(m.id, idx, pf);
+                }
+                if vp
+                    .type_
+                    .annotations
+                    .iter()
+                    .any(|a| a.class_name == "kotlin/UnsafeVariance")
+                {
+                    env.add_kotlin_param_unsafe_variance(m.id, idx);
+                }
+            }
+        }
+    }
+    // 3c. Rename Kotlin-only private JVM `$lambda$` helpers to `$lmb$` so recompiled
+    //     Kotlin lambdas inside the enclosing function do not clash with kotlinc's
+    //     synthesised `foo$lambda$N` JVM method names (`CONFLICTING_JVM_DECLARATIONS`).
+    for c in &ast.classes {
+        for m in c.methods() {
+            if m.hidden.is_none()
+                && m.kotlin.is_none()
+                && m.access.is_private()
+                && !matches!(
+                    m.kind,
+                    dexrs_ast::MethodKind::Constructor | dexrs_ast::MethodKind::StaticInit
+                )
+            {
+                let name = aliases.method_name(s, m.id);
+                if name.contains("$lambda$") {
+                    env.add_kotlin_method_rename(m.id, &name.replace("$lambda$", "$lmb$"));
                 }
             }
         }
@@ -933,6 +1092,9 @@ fn type_param_count(
         kp.library().metadata(ty).map(|m| &m.metadata)
     {
         return u16::try_from(c.type_parameters.len()).ok();
+    }
+    if program.symbols().type_desc(ty) == "Lkotlin/jvm/internal/Ref$ObjectRef;" {
+        return Some(1);
     }
     if let Some(set) = program.framework() {
         if let Some(c) = set.find(program.symbols().type_desc(ty)) {

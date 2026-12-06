@@ -34,7 +34,9 @@ use dexrs_model::Symbols;
 
 use super::{BodyError, BodyErrorKind, Check, Checker};
 use crate::expr::{Expr, ExprKind, LambdaBody};
-use crate::kotlin::{ElvisDefault, KBlock, KFlags, KInit, KotlinClassDecl, TemplatePart, WhenCond};
+use crate::kotlin::{
+    ElvisDefault, KBlock, KClassKind, KFlags, KInit, KotlinClassDecl, TemplatePart, WhenCond,
+};
 use crate::stmt::{Body, LabelId, Stmt};
 use crate::unit::{ClassAst, MethodAst, MethodKind};
 
@@ -52,6 +54,9 @@ pub struct KotlinBodyCx<'a> {
     /// The program's symbols, for the checks that read a target's declaration (a call's
     /// parameter count); `None` skips them.
     pub symbols: Option<&'a Symbols>,
+    /// Whether the code is a custom accessor of a property with a backing field (`field`
+    /// allowed).
+    pub backing_field: bool,
 }
 
 /// The Kotlin part of a [`Checker`]'s state.
@@ -65,6 +70,8 @@ pub(super) struct KtState<'a> {
     /// The innermost `key` block's limits: what was enclosing it when it began (the labels
     /// in scope, the loops and breakable statements around it, the lambda depth).
     key: Option<KeyLimits>,
+    /// Whether `field` is allowed (a custom accessor of a property with a backing field).
+    backing_field: bool,
 }
 
 /// What encloses a `key` block where it begins: a jump to any of it leaves the block.
@@ -130,6 +137,7 @@ pub fn verify_kotlin_method(
         suspend: flags.contains(KFlags::SUSPEND),
         composable: flags.contains(KFlags::COMPOSABLE),
         symbols,
+        backing_field: false,
     };
     if let Some(k) = &m.kotlin {
         for tp in &k.type_params {
@@ -221,18 +229,108 @@ pub fn verify_kotlin_class(
         suspend: false,
         composable: false,
         symbols,
+        backing_field: false,
     };
     class_code(decl, kind, &cx)?;
+    if let Some(p) = &decl.primary {
+        let is_object = matches!(
+            decl.kind,
+            KClassKind::Object | KClassKind::DataObject | KClassKind::Companion(_)
+        );
+        if is_object && !p.params.is_empty() {
+            return Err(BodyError {
+                kind: BodyErrorKind::ObjectPrimaryParams,
+                stmt: 0,
+                prov: None,
+            });
+        }
+    }
+    backing_fields_not_assigned_in_init(decl)?;
     for p in &decl.properties {
+        let acx = KotlinBodyCx {
+            backing_field: p.field.is_some(),
+            ..cx
+        };
         if let Some(b) = &p.get_body {
-            verify_kotlin(b, kind, &cx)?;
+            verify_kotlin(b, kind, &acx)?;
         }
         if let Some(b) = &p.set_body {
-            verify_kotlin(b, kind, &cx)?;
+            verify_kotlin(b, kind, &acx)?;
         }
     }
     Ok(())
 }
+
+/// Refuses an `init { }` block that assigns the backing field of a property whose custom
+/// accessors use `field`: Kotlin would print the assignment as a property write, which calls
+/// the custom setter instead of storing the field. The error names the property's getter
+/// (else its setter), so the decompiler drops that accessor a tier and the property is not
+/// folded.
+fn backing_fields_not_assigned_in_init(decl: &KotlinClassDecl) -> Check {
+    for p in &decl.properties {
+        let Some(f) = p.field else {
+            continue;
+        };
+        let uses_field = [&p.get_body, &p.set_body]
+            .into_iter()
+            .flatten()
+            .any(|b| stmts_have(&b.stmts, &|e| matches!(e.kind, ExprKind::BackingField)));
+        if !uses_field {
+            continue;
+        }
+        let assigned = decl.init_order.iter().any(|i| match i {
+            KInit::Block(stmts) => stmts_have(stmts, &|e| {
+                matches!(&e.kind, ExprKind::Assign { target, .. }
+                    if matches!(target.kind, ExprKind::Field { field, .. } if field == f))
+            }),
+            KInit::Property(_) => false,
+        });
+        if assigned {
+            return Err(BodyError {
+                kind: BodyErrorKind::BackingFieldAssignedInInit,
+                stmt: 0,
+                prov: p.getter.or(p.setter).map(|method| crate::expr::Provenance {
+                    method,
+                    at: dexrs_model::CodeUnit(0),
+                }),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether some expression of `stmts` (nested statements, blocks and lambdas included)
+/// satisfies `f`; `true` when the walk gives up (too deep), so a caller refusing on a hit
+/// stays exact.
+fn stmts_have(stmts: &[Stmt], f: &dyn Fn(&Expr) -> bool) -> bool {
+    fn expr(e: &Expr, f: &dyn Fn(&Expr) -> bool, depth: usize) -> bool {
+        if depth > MAX_HAVE_DEPTH || f(e) {
+            return true;
+        }
+        let mut hit = false;
+        e.for_each_child(|c| hit = hit || expr(c, f, depth + 1));
+        e.for_each_block(|b| {
+            hit = hit
+                || list(&b.stmts, f, depth + 1)
+                || b.value.as_deref().is_some_and(|v| expr(v, f, depth + 1));
+        });
+        hit || e.kind.stmt_lists().any(|l| list(l, f, depth + 1))
+    }
+    fn list(ss: &[Stmt], f: &dyn Fn(&Expr) -> bool, depth: usize) -> bool {
+        if depth > MAX_HAVE_DEPTH {
+            return true;
+        }
+        ss.iter().any(|s| {
+            let mut hit = false;
+            s.for_each_expr(|e| hit = hit || expr(e, f, depth + 1));
+            hit || s.child_lists().any(|l| list(l, f, depth + 1))
+        })
+    }
+    list(stmts, f, 0)
+}
+
+/// The nesting [`stmts_have`] walks before it gives up.
+const MAX_HAVE_DEPTH: usize = 512;
 
 /// The class-level code of `decl`, checked as one piece of code of kind `kind`.
 fn class_code(decl: &KotlinClassDecl, kind: MethodKind, cx: &KotlinBodyCx<'_>) -> Check {
@@ -313,6 +411,7 @@ impl<'a> KtState<'a> {
             suspend: cx.suspend,
             composable: cx.composable,
             key: None,
+            backing_field: cx.backing_field,
         }
     }
 }
@@ -364,6 +463,17 @@ impl Checker<'_> {
     /// `None` for one checked by the Java rules.
     pub(super) fn kotlin_stmt(&mut self, s: &Stmt) -> Option<Check> {
         Some(match s {
+            Stmt::Declare {
+                local,
+                init:
+                    Some(Expr {
+                        kind: ExprKind::LocalDelegate(d),
+                        ..
+                    }),
+            } => (|| {
+                self.expr(d)?;
+                self.declare(*local)
+            })(),
             Stmt::Monitor { .. } => Err(self.fail(BodyErrorKind::NoKotlinForm(
                 s.raw_name().unwrap_or("monitor"),
             ))),
@@ -635,6 +745,52 @@ impl Checker<'_> {
                 }
             }
             ExprKind::ObjectRef(_) => Ok(()),
+            ExprKind::StructEq { l, r, .. } => (|| {
+                self.expr(l)?;
+                self.expr(r)
+            })(),
+            ExprKind::NotNullCast { ty, e: x } => (|| {
+                self.check_ty(ty)?;
+                self.expr(x)
+            })(),
+            ExprKind::KNew(n) => (|| {
+                self.check_ty(&n.ty)?;
+                let mut prev: Option<u32> = None;
+                for a in &n.args {
+                    if prev.is_some_and(|p| a.param <= p) {
+                        return Err(self.fail(BodyErrorKind::KCallArgs));
+                    }
+                    prev = Some(a.param);
+                }
+                let symbols = self.kt.as_ref().and_then(|s| s.symbols);
+                if let (Some(sym), Some(last)) = (symbols, prev) {
+                    let count = sym
+                        .get_method(n.ctor)
+                        .and_then(|m| sym.get_proto(m.proto))
+                        .map(|p| p.params.len());
+                    if count.is_none_or(|c| usize::try_from(last).map_or(true, |l| l >= c)) {
+                        return Err(self.fail(BodyErrorKind::KCallArgs));
+                    }
+                }
+                if let Some(o) = &n.outer {
+                    self.expr(o)?;
+                }
+                n.args.iter().try_for_each(|a| self.expr(&a.value))
+            })(),
+            ExprKind::BackingField => {
+                if self.kt.as_ref().is_some_and(|k| k.backing_field) && self.lambda_depth == 0 {
+                    Ok(())
+                } else {
+                    Err(self.fail(BodyErrorKind::BackingFieldOutsideAccessor))
+                }
+            }
+            ExprKind::IsInitialized { recv, .. } => match recv {
+                Some(r) => self.receiver(r),
+                None => Ok(()),
+            },
+            ExprKind::LocalDelegate(_) => {
+                Err(self.fail(BodyErrorKind::LocalDelegateOutsideDeclaration))
+            }
             ExprKind::CoroutineContext => {
                 if self.kt_suspend() {
                     Ok(())
@@ -1563,6 +1719,7 @@ mod tests {
             }],
             property: vec![Some(0)],
             delegation: None,
+            jvm: Vec::new(),
         });
         kd.properties.push(PropertyAst {
             name: "x".into(),

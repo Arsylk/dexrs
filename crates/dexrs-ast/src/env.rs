@@ -80,6 +80,10 @@ struct KotlinEnv {
     properties: BTreeMap<PropertyId, Box<str>>,
     property_owners: BTreeMap<PropertyId, TypeId>,
     property_members: BTreeMap<PropertyId, PropertyMembers>,
+    external_nested: BTreeSet<TypeId>,
+    param_flags: BTreeMap<(MethodId, usize), crate::kotlin::KFlags>,
+    param_unsafe_variance: BTreeSet<(MethodId, usize)>,
+    method_renames: BTreeMap<MethodId, Box<str>>,
 }
 
 impl NameEnv {
@@ -102,6 +106,10 @@ impl NameEnv {
                 properties: BTreeMap::new(),
                 property_owners: BTreeMap::new(),
                 property_members: BTreeMap::new(),
+                external_nested: BTreeSet::new(),
+                param_flags: BTreeMap::new(),
+                param_unsafe_variance: BTreeSet::new(),
+                method_renames: BTreeMap::new(),
             },
         }
     }
@@ -158,6 +166,63 @@ impl NameEnv {
     #[must_use]
     pub fn is_kotlin_facade(&self, ty: TypeId) -> bool {
         self.kotlin.facades.contains(&ty)
+    }
+
+    /// Kotlin: records external class `ty` (`Outer$Inner`) as a nested member class so the
+    /// Kotlin printer imports `Outer` and writes `Outer.Inner` rather than `` `Outer$Inner` ``.
+    pub fn add_kotlin_external_nested(&mut self, ty: TypeId) {
+        self.kotlin.external_nested.insert(ty);
+    }
+
+    /// Whether `ty` was recorded as an external nested class
+    /// ([`NameEnv::add_kotlin_external_nested`]).
+    #[must_use]
+    pub fn is_kotlin_external_nested(&self, ty: TypeId) -> bool {
+        self.kotlin.external_nested.contains(&ty)
+    }
+
+    /// Kotlin: records parameter modifiers (`crossinline`, `noinline`) for parameter `idx` of `m`.
+    pub fn add_kotlin_param_flags(
+        &mut self,
+        m: MethodId,
+        idx: usize,
+        flags: crate::kotlin::KFlags,
+    ) {
+        self.kotlin.param_flags.insert((m, idx), flags);
+    }
+
+    /// Parameter modifiers recorded for parameter `idx` of `m` ([`NameEnv::add_kotlin_param_flags`]).
+    #[must_use]
+    pub fn kotlin_param_flags(&self, m: MethodId, idx: usize) -> crate::kotlin::KFlags {
+        self.kotlin
+            .param_flags
+            .get(&(m, idx))
+            .copied()
+            .unwrap_or(crate::kotlin::KFlags::NONE)
+    }
+
+    /// Kotlin: records that parameter `idx` of `m` carries `@UnsafeVariance` on its type.
+    pub fn add_kotlin_param_unsafe_variance(&mut self, m: MethodId, idx: usize) {
+        self.kotlin.param_unsafe_variance.insert((m, idx));
+    }
+
+    /// Whether parameter `idx` of `m` carries `@UnsafeVariance`
+    /// ([`NameEnv::add_kotlin_param_unsafe_variance`]).
+    #[must_use]
+    pub fn is_kotlin_param_unsafe_variance(&self, m: MethodId, idx: usize) -> bool {
+        self.kotlin.param_unsafe_variance.contains(&(m, idx))
+    }
+
+    /// Kotlin: records an alternate printed name for private JVM helper `m` (e.g. renaming
+    /// `foo$lambda$0` -> `foo$lmb$0` so kotlinc's recompiled lambdas do not collide with it).
+    pub fn add_kotlin_method_rename(&mut self, m: MethodId, name: &str) {
+        self.kotlin.method_renames.insert(m, name.into());
+    }
+
+    /// Alternate printed name recorded for `m` ([`NameEnv::add_kotlin_method_rename`]).
+    #[must_use]
+    pub fn kotlin_method_rename(&self, m: MethodId) -> Option<&str> {
+        self.kotlin.method_renames.get(&m).map(|s| &**s)
     }
 
     /// Kotlin: records the printed name of property `p` of another unit, for a

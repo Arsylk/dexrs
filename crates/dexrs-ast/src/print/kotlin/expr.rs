@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use dexrs_ir::{InvokeKind, InvokeTarget};
 use dexrs_model::{FieldId, MethodId, Prim, TypeId};
 
-use super::names::{is_kotlin_identifier, java_property_name};
+use super::names::{self, is_kotlin_identifier, java_property_name};
 use super::stmt::{java_lambda_has_return, lambda_has_return};
 use super::types::{KtNull, prim_array, prim_array_of};
 use super::{BuiltinForm, mapped_builtin};
@@ -66,7 +66,11 @@ pub fn kotlin_cast_prints_non_null(mut e: &Expr) -> bool {
             | ExprKind::ObjectRef(_)
             | ExprKind::Range { .. }
             | ExprKind::In { .. }
-            | ExprKind::CoroutineContext => return true,
+            | ExprKind::CoroutineContext
+            | ExprKind::KNew(_)
+            | ExprKind::NotNullCast { .. }
+            | ExprKind::StructEq { .. }
+            | ExprKind::IsInitialized { .. } => return true,
             ExprKind::Cast { ty, e: inner } => {
                 if ty.is_primitive() {
                     return false;
@@ -111,6 +115,8 @@ pub(super) fn kt_prec(e: &Expr) -> u8 {
         | ExprKind::ObjectRef(_)
         | ExprKind::CoroutineContext
         | ExprKind::Remember { .. }
+        | ExprKind::BackingField
+        | ExprKind::LocalDelegate(_)
         | ExprKind::Lambda { .. }
         | ExprKind::KLambda(_)
         | ExprKind::MethodRef { .. }
@@ -128,9 +134,13 @@ pub(super) fn kt_prec(e: &Expr) -> u8 {
         | ExprKind::KCall(_)
         | ExprKind::SafeCall { .. }
         | ExprKind::NotNull(_)
-        | ExprKind::PropertyRead { .. } => P_POSTFIX,
+        | ExprKind::PropertyRead { .. }
+        | ExprKind::KNew(_)
+        | ExprKind::IsInitialized { .. } => P_POSTFIX,
+        ExprKind::StructEq { .. } => P_EQ,
         ExprKind::Unary { op, e: inner } => match op {
             JUnOp::Not if matches!(inner.kind, ExprKind::InstanceOf { .. }) => P_NAMED,
+            JUnOp::Not if matches!(inner.kind, ExprKind::StructEq { .. }) => P_EQ,
             JUnOp::BitNot | JUnOp::PostInc | JUnOp::PostDec => P_POSTFIX,
             JUnOp::Neg | JUnOp::Plus | JUnOp::Not | JUnOp::PreInc | JUnOp::PreDec => P_PREFIX,
         },
@@ -141,7 +151,7 @@ pub(super) fn kt_prec(e: &Expr) -> u8 {
                 P_AS
             }
         }
-        ExprKind::SafeCast { .. } => P_AS,
+        ExprKind::SafeCast { .. } | ExprKind::NotNullCast { .. } => P_AS,
         ExprKind::Binary { op, .. } => kt_bin_prec(*op),
         ExprKind::Range { kind, step, .. } => {
             if *kind == RangeKind::DownTo || step.is_some() {
@@ -429,21 +439,31 @@ impl<'a> Printer<'a> {
                 }
                 self.kt_ident(name);
                 self.kt_jtype_arg_list(type_args);
-                self.kt_args(args);
+                self.kt_synth_args(args);
             }
             ExprKind::SynthCall {
-                recv: None,
+                class,
+                recv,
                 name,
                 type_args,
                 args,
-                ..
             } if name.contains('.') => {
                 // A qualified top-level function (`kotlinx.coroutines.suspendCancellableCoroutine`,
-                // which the program does not reference): imported, printed by its simple name.
+                // `kotlinx.coroutines.launch`, which the program does not reference): imported,
+                // printed by its simple name (with receiver when an extension call).
                 let (pkg, simple) = name.rsplit_once('.').unwrap_or(("", name));
-                self.kt_top_level(pkg, simple);
+                if let Some(r) = recv {
+                    self.kt_record_top_level_import(pkg, simple, NavTarget::Type(*class));
+                    if !matches!(r.kind, ExprKind::This) {
+                        self.kt_expr(r, P_POSTFIX);
+                        self.out.w(".");
+                    }
+                    self.kt_ident(simple);
+                } else {
+                    self.kt_top_level(pkg, simple);
+                }
                 self.kt_jtype_arg_list(type_args);
-                self.kt_args(args);
+                self.kt_synth_args(args);
             }
             ExprKind::SynthCall {
                 class,
@@ -452,6 +472,48 @@ impl<'a> Printer<'a> {
                 type_args,
                 args,
             } => {
+                // Coroutine passes emit `SynthCall { class: current_class, name: "launch" |
+                // "async" | "produce" | "toList" }` for kotlinx builder/flow `$default`
+                // extensions whose target method is not in DEX symbols; record their top-level
+                // import when the corresponding kotlinx facade is referenced in symbols.
+                let coro_pkg = match (&**name, recv.is_some()) {
+                    ("launch" | "async", _)
+                        if self
+                            .symbols
+                            .lookup_type("Lkotlinx/coroutines/BuildersKt;")
+                            .is_some() =>
+                    {
+                        Some("kotlinx.coroutines")
+                    }
+                    ("produce", _)
+                        if self
+                            .symbols
+                            .lookup_type("Lkotlinx/coroutines/channels/ProduceKt;")
+                            .is_some() =>
+                    {
+                        Some("kotlinx.coroutines.channels")
+                    }
+                    ("toList", true)
+                        if self
+                            .symbols
+                            .lookup_type("Lkotlinx/coroutines/flow/FlowKt;")
+                            .is_some()
+                            && recv
+                                .as_ref()
+                                .and_then(|r| r.ty.class_id())
+                                .is_some_and(|rt| {
+                                    self.env.any_in_walk(rt, |t| {
+                                        self.kt_desc(t) == "Lkotlinx/coroutines/flow/Flow;"
+                                    })
+                                }) =>
+                    {
+                        Some("kotlinx.coroutines.flow")
+                    }
+                    _ => None,
+                };
+                if let Some(pkg) = coro_pkg {
+                    self.kt_record_top_level_import(pkg, name, NavTarget::Type(*class));
+                }
                 if let Some(r) = recv {
                     self.kt_expr(r, P_POSTFIX);
                     self.out.w(".");
@@ -461,7 +523,7 @@ impl<'a> Printer<'a> {
                 }
                 self.kt_ident(name);
                 self.kt_jtype_arg_list(type_args);
-                self.kt_args(args);
+                self.kt_synth_args(args);
             }
             ExprKind::New {
                 ty,
@@ -596,7 +658,58 @@ impl<'a> Printer<'a> {
                 self.kt_kblock_braced(calc);
                 self.ktp.lambdas.pop();
             }
+            ExprKind::StructEq { l, r, negated } => {
+                self.kt_expr(l, P_EQ);
+                self.out.w(if *negated { " != " } else { " == " });
+                self.kt_expr(r, P_EQ + 1);
+            }
+            ExprKind::NotNullCast { ty, e: inner } => {
+                self.kt_expr(inner, P_AS);
+                self.out.w(" as ");
+                self.kt_ty_nav(ty, KtNull::NotNull, NavKind::Cast);
+            }
+            ExprKind::KNew(n) => self.kt_knew(n),
+            ExprKind::BackingField => self.out.w("field"),
+            ExprKind::IsInitialized { recv, prop } => self.kt_is_initialized(recv.as_deref(), prop),
+            ExprKind::LocalDelegate(inner) => self.kt_expr(inner, P_NONE),
         }
+    }
+
+    /// Writes a Kotlin constructor call `[outer.]T(a, name = b)` (`docs/KOTLIN.md` §4.5).
+    fn kt_knew(&mut self, n: &'a crate::kotlin::KNew) {
+        if let Some(o) = &n.outer {
+            self.kt_expr(o, P_POSTFIX);
+            self.out.w(".");
+            if let JType::Class {
+                ty: id, args: ta, ..
+            } = &n.ty
+            {
+                let simple = self.simple_name(*id);
+                self.kt_ident_nav(&simple, NavKind::New, NavTarget::Method(n.ctor));
+                self.kt_new_type_args(*id, ta);
+            } else {
+                self.kt_ty_nav(&n.ty, KtNull::NotNull, NavKind::New);
+            }
+        } else {
+            self.kt_new_type(&n.ty, Some(n.ctor));
+        }
+        self.kt_kargs(&n.args);
+    }
+
+    /// Writes `recv::p.isInitialized`, or `::p.isInitialized` with no receiver.
+    fn kt_is_initialized(&mut self, recv: Option<&'a Expr>, prop: &PropRef) {
+        let PropRef::Kotlin(pid) = prop else {
+            self.kt_marker("isInitialized of a Java property");
+            return;
+        };
+        if let Some(r) = recv {
+            self.kt_expr(r, P_POSTFIX);
+        }
+        self.out.w("::");
+        let name = self.kt_property_name(*pid);
+        let nav = self.kt_property_nav(*pid, false);
+        self.kt_ident_opt_nav(&name, nav);
+        self.out.w(".isInitialized");
     }
 
     fn kt_unary(&mut self, op: JUnOp, inner: &'a Expr) {
@@ -607,6 +720,13 @@ impl<'a> Printer<'a> {
                     self.kt_expr(x, P_NAMED);
                     self.out.w(" !is ");
                     self.kt_ty_nav(ty, KtNull::NotNull, NavKind::InstanceOf);
+                    return;
+                }
+                // `!(a == b)` prints `a != b`.
+                if let ExprKind::StructEq { l, r, negated } = &inner.kind {
+                    self.kt_expr(l, P_EQ);
+                    self.out.w(if *negated { " == " } else { " != " });
+                    self.kt_expr(r, P_EQ + 1);
                     return;
                 }
                 self.out.w("!");
@@ -946,6 +1066,48 @@ impl<'a> Printer<'a> {
         true
     }
 
+    /// `uppercase` / `lowercase` when `target(args)` is `String.toUpperCase(Locale.ROOT)` /
+    /// `String.toLowerCase(Locale.ROOT)`, the inline bodies of Kotlin's `uppercase()` and
+    /// `lowercase()`.
+    fn root_locale_case(
+        &self,
+        target: MethodId,
+        kind: InvokeKind,
+        args: &[Expr],
+    ) -> Option<&'static str> {
+        if kind != InvokeKind::Virtual {
+            return None;
+        }
+        let sym = self.symbols.get_method(target)?;
+        if names::type_descriptor(self.symbols, sym.class)? != "Ljava/lang/String;"
+            || !names::proto_matches(
+                self.symbols,
+                sym.proto,
+                "(Ljava/util/Locale;)Ljava/lang/String;",
+            )
+        {
+            return None;
+        }
+        let case = match self.symbols.get_string(sym.name)? {
+            "toUpperCase" => "uppercase",
+            "toLowerCase" => "lowercase",
+            _ => return None,
+        };
+        let [
+            Expr {
+                kind: ExprKind::Field { obj: None, field },
+                ..
+            },
+        ] = args
+        else {
+            return None;
+        };
+        let f = self.symbols.get_field(*field)?;
+        (names::type_descriptor(self.symbols, f.class)? == "Ljava/util/Locale;"
+            && self.symbols.get_string(f.name)? == "ROOT")
+            .then_some(case)
+    }
+
     fn kt_call(
         &mut self,
         recv: Option<&'a Expr>,
@@ -960,6 +1122,17 @@ impl<'a> Printer<'a> {
             return;
         };
         let nav_target = NavTarget::Method(target);
+        if let (Some(case), false, Some(r)) =
+            (self.root_locale_case(target, kind, args), no_recv, recv)
+        {
+            // `s.uppercase()` / `s.lowercase()` are inline `toUpperCase(Locale.ROOT)` /
+            // `toLowerCase(Locale.ROOT)` calls; kotlinc rejects the deprecated JVM forms.
+            self.kt_expr(r, P_POSTFIX);
+            self.out.w(".");
+            self.out.w_nav(case, NavKind::Call, nav_target);
+            self.out.w("()");
+            return;
+        }
         if kind != InvokeKind::Static {
             if let Some(b) = mapped_builtin(self.symbols, self.env, target) {
                 match b.form {
@@ -1029,8 +1202,21 @@ impl<'a> Printer<'a> {
                 }
             }
         }
-        let name = self.aliases.method_name(self.symbols, target);
+        let name = self
+            .env
+            .kotlin_method_rename(target)
+            .unwrap_or_else(|| self.aliases.method_name(self.symbols, target));
         if no_recv {
+            if let Some(c) = self.symbols.get_method(target).map(|m| m.class) {
+                if self.env.is_kotlin_facade(c) {
+                    let pkg = self
+                        .aliases
+                        .class_name(self.symbols, c)
+                        .package
+                        .into_owned();
+                    self.kt_record_top_level_import(&pkg, name, nav_target);
+                }
+            }
             self.kt_ident_nav(name, NavKind::Call, nav_target);
             self.kt_jtype_arg_list(type_args);
             self.kt_args(args);
@@ -1068,6 +1254,16 @@ impl<'a> Printer<'a> {
                 self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
             _ => {
+                if let Some(c) = self.symbols.get_method(target).map(|m| m.class) {
+                    if self.env.is_kotlin_facade(c) {
+                        let pkg = self
+                            .aliases
+                            .class_name(self.symbols, c)
+                            .package
+                            .into_owned();
+                        self.kt_record_top_level_import(&pkg, name, nav_target);
+                    }
+                }
                 if let Some(r) = recv {
                     let omit_this = matches!(r.kind, ExprKind::This)
                         && self
@@ -1162,8 +1358,21 @@ impl<'a> Printer<'a> {
                 }
             }
         }
-        let name = self.aliases.method_name(self.symbols, k.target);
+        let name = self
+            .env
+            .kotlin_method_rename(k.target)
+            .unwrap_or_else(|| self.aliases.method_name(self.symbols, k.target));
         if no_recv {
+            if let Some(c) = self.symbols.get_method(k.target).map(|m| m.class) {
+                if self.env.is_kotlin_facade(c) {
+                    let pkg = self
+                        .aliases
+                        .class_name(self.symbols, c)
+                        .package
+                        .into_owned();
+                    self.kt_record_top_level_import(&pkg, name, nav_target);
+                }
+            }
             self.kt_ident_nav(name, NavKind::Call, nav_target);
             self.kt_kargs(&k.args);
             return;
@@ -1188,7 +1397,7 @@ impl<'a> Printer<'a> {
                             name,
                             Some((NavKind::Call, nav_target, nav_target)),
                         );
-                        self.kt_kargs(&k.args);
+                        self.kt_kargs_call(k);
                         return;
                     }
                     if !self.is_current(c) {
@@ -1199,6 +1408,16 @@ impl<'a> Printer<'a> {
                 self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
             _ => {
+                if let Some(c) = self.symbols.get_method(k.target).map(|m| m.class) {
+                    if self.env.is_kotlin_facade(c) {
+                        let pkg = self
+                            .aliases
+                            .class_name(self.symbols, c)
+                            .package
+                            .into_owned();
+                        self.kt_record_top_level_import(&pkg, name, nav_target);
+                    }
+                }
                 if let Some(r) = &k.recv {
                     let omit_this = matches!(r.kind, ExprKind::This)
                         && self
@@ -1213,7 +1432,53 @@ impl<'a> Printer<'a> {
                 self.kt_ident_nav(name, NavKind::Call, nav_target);
             }
         }
+        self.kt_kargs_call(k);
+    }
+
+    fn kt_kargs_call(&mut self, k: &'a KCall) {
+        let trailing = matches!(
+            k.args.last(),
+            Some(crate::kotlin::KArg {
+                name: None,
+                value: Expr {
+                    kind: ExprKind::KLambda(lam),
+                    ..
+                },
+                ..
+            }) if k.default.is_some() || lam.suspend
+        );
+        if trailing {
+            if let Some((last, init)) = k.args.split_last() {
+                if !init.is_empty() {
+                    self.kt_kargs(init);
+                }
+                self.out.w(" ");
+                self.kt_expr(&last.value, P_NONE);
+                return;
+            }
+        }
         self.kt_kargs(&k.args);
+    }
+
+    fn kt_synth_args(&mut self, args: &'a [Expr]) {
+        let trailing = matches!(
+            args.last(),
+            Some(Expr {
+                kind: ExprKind::KLambda(_),
+                ..
+            })
+        );
+        if trailing {
+            if let Some((last, init)) = args.split_last() {
+                if !init.is_empty() {
+                    self.kt_args(init);
+                }
+                self.out.w(" ");
+                self.kt_expr(last, P_NONE);
+                return;
+            }
+        }
+        self.kt_args(args);
     }
 
     fn kt_kargs(&mut self, args: &'a [crate::kotlin::KArg]) {
@@ -1321,7 +1586,9 @@ impl<'a> Printer<'a> {
         if let Some(anon_id) = body {
             self.out.w("object : ");
             self.kt_new_type(ty, None);
-            let is_iface = ty.class_id().is_some_and(|t| self.env.is_interface(t));
+            let is_iface = ty.class_id().is_some_and(|t| {
+                self.env.is_interface(t) || super::types::function_arity(self.kt_desc(t)).is_some()
+            });
             if !is_iface || !args.is_empty() {
                 self.kt_args(args);
             }
@@ -1383,7 +1650,18 @@ impl<'a> Printer<'a> {
                     return;
                 }
                 self.ty_depth += 1;
-                self.kt_class_type_nav(*id, args, outer.as_deref(), true, NavKind::New, target);
+                if let Some(m) = self.kt_mapped(*id) {
+                    let name = m.mutable.unwrap_or(m.kotlin);
+                    self.kt_builtin_nav(name, Some((NavKind::New, target)));
+                } else if let Some(o) = outer {
+                    self.kt_ty_nav(o, KtNull::NotNull, NavKind::Type);
+                    self.out.w(".");
+                    let simple = self.simple_name(*id);
+                    self.kt_ident_nav(&simple, NavKind::New, target);
+                } else {
+                    self.kt_class_ref_target(*id, NavKind::New, target);
+                }
+                self.kt_new_type_args(*id, args);
                 self.ty_depth = self.ty_depth.saturating_sub(1);
                 return;
             }
@@ -1783,7 +2061,10 @@ impl<'a> Printer<'a> {
                 self.out.w(b.name);
             }
         } else if let Some(m) = method {
-            let name = self.aliases.method_name(self.symbols, m);
+            let name = self
+                .env
+                .kotlin_method_rename(m)
+                .unwrap_or_else(|| self.aliases.method_name(self.symbols, m));
             self.kt_ident_nav(name, NavKind::Call, NavTarget::Method(m));
         }
     }
@@ -1826,7 +2107,10 @@ impl<'a> Printer<'a> {
                         return;
                     }
                 }
-                let name = self.aliases.method_name(self.symbols, *m);
+                let name = self
+                    .env
+                    .kotlin_method_rename(*m)
+                    .unwrap_or_else(|| self.aliases.method_name(self.symbols, *m));
                 if recv.is_none() {
                     if let Some(sym) = self.symbols.get_method(*m) {
                         if self.env.is_kotlin_facade(sym.class) {
@@ -1963,8 +2247,40 @@ impl<'a> Printer<'a> {
                 let name = self.kt_property_name(*pid);
                 let prop_nav = self.kt_property_nav(*pid, writing);
                 if no_recv {
+                    let owner_ty = self
+                        .classes
+                        .get(&pid.class)
+                        .map(|c| c.ty)
+                        .or_else(|| self.env.kotlin_property_owner(*pid));
+                    if let Some(ty) = owner_ty {
+                        if self.env.is_kotlin_facade(ty) {
+                            let pkg = self
+                                .aliases
+                                .class_name(self.symbols, ty)
+                                .package
+                                .into_owned();
+                            let nav_t = prop_nav.map_or(NavTarget::Type(ty), |(_, t)| t);
+                            self.kt_record_top_level_import(&pkg, &name, nav_t);
+                        }
+                    }
                     self.kt_ident_opt_nav(&name, prop_nav);
                 } else if let Some(r) = recv {
+                    let owner_ty = self
+                        .classes
+                        .get(&pid.class)
+                        .map(|c| c.ty)
+                        .or_else(|| self.env.kotlin_property_owner(*pid));
+                    if let Some(ty) = owner_ty {
+                        if self.env.is_kotlin_facade(ty) {
+                            let pkg = self
+                                .aliases
+                                .class_name(self.symbols, ty)
+                                .package
+                                .into_owned();
+                            let nav_t = prop_nav.map_or(NavTarget::Type(ty), |(_, t)| t);
+                            self.kt_record_top_level_import(&pkg, &name, nav_t);
+                        }
+                    }
                     self.kt_expr(r, P_POSTFIX);
                     self.out.w(".");
                     self.kt_ident_opt_nav(&name, prop_nav);

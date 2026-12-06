@@ -36,6 +36,7 @@ use crate::nav::{NavKind, NavSpan, NavSpans, NavTarget, kotlin_import_ident_rang
 use crate::source_map::SourceMap;
 use crate::unit::{MemberKey, UnitAst};
 
+pub use decl::kotlin_accessor_name_prints;
 pub use expr::kotlin_cast_prints_non_null;
 pub use names::{
     KOTLIN_HARD_KEYWORDS, is_kotlin_hard_keyword, is_kotlin_identifier, java_property_name,

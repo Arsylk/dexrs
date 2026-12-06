@@ -731,3 +731,255 @@ fn r8s_fixtures_have_no_candidate_units() {
     }
     assert!(checked >= 15, "checked {checked} .r8s fixtures");
 }
+
+/// The additive coroutine helpers of the runtime map (`intercepted`, `probeCoroutineSuspended`,
+/// `SafeContinuation` and `getOrThrow`, and the kotlinx `CancellableContinuationImpl` roles of
+/// `k4-builders-design.md` §5) resolve to nothing the R8 mapping names otherwise: 0 false
+/// positives on every `.r8o` fixture (each may also stay unresolved, review amendment 11).
+#[test]
+fn coroutine_helpers_match_r8o_mapping_files() {
+    let opts = KotlinOptions::default();
+    let mut wrong = Vec::new();
+    let mut resolved = 0usize;
+    let mut fixtures_checked = 0usize;
+    for (dex_path, map_path) in r8o_fixtures() {
+        let fname = dex_path.file_name().unwrap().to_str().unwrap().to_owned();
+        let mapping = R8Mapping::parse(&std::fs::read_to_string(&map_path).unwrap());
+        plan_util::with_program(&dex_path, |program| {
+            let mut fuel = Fuel::new(opts.budgets.plan);
+            let lift = |m| plan_util::lift_method(program, m);
+            let kp = plan(program, &opts, &lift, &mut fuel);
+            let rt = kp.runtime();
+            let s = program.symbols();
+            let (bad, n) = check_coroutine_helpers(program, rt, &mapping, &fname);
+            resolved += n;
+            wrong.extend(bad);
+            // The `.r8o` variant of `coroutinesx` keeps `CancellableContinuationImpl` (renamed),
+            // but R8 also removed the probe test of every builder tail, so no site has the full
+            // prefix-and-tail shape: the shape resolver must refuse (negative case).
+            if fname == "kotlin-coroutinesx.r8o.dex" {
+                let cci_defined = program.classes().any(|c| {
+                    mapping.orig_class(s.type_desc(c.ty))
+                        == "kotlinx.coroutines.CancellableContinuationImpl"
+                });
+                assert!(cci_defined, "coroutinesx.r8o defines the renamed CCI");
+                assert!(
+                    rt.kotlinx_cancellable().is_none(),
+                    "CCI must not resolve by shape without a full shape site"
+                );
+            }
+            println!(
+                "{fname}: intercepted {:?}, probe {:?}, safe continuation {:?}, cancellable {}",
+                rt.intercepted().map(|m| s.method_descriptor(m)),
+                rt.probe_coroutine_suspended()
+                    .map(|m| s.method_descriptor(m)),
+                rt.safe_continuation().map(|t| s.type_desc(t).to_owned()),
+                rt.kotlinx_cancellable().is_some()
+            );
+            fixtures_checked += 1;
+        });
+    }
+    assert!(
+        fixtures_checked >= 15,
+        "checked {fixtures_checked} .r8o fixtures"
+    );
+    println!("{resolved} helper members checked");
+    assert!(
+        wrong.is_empty(),
+        "coroutine helpers resolved to members the R8 mapping names otherwise:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Checks every resolved coroutine helper role of `rt` against `mapping`: returns the roles
+/// that resolved to a member the mapping names otherwise, and how many roles resolved.
+fn check_coroutine_helpers(
+    program: &dexrs_model::Program<'_>,
+    rt: &dexrs_kotlin::RuntimeMap,
+    mapping: &R8Mapping,
+    fname: &str,
+) -> (Vec<String>, usize) {
+    let s = program.symbols();
+    let check_method = |what: &str, m: dexrs_model::MethodId, want: &[(&str, &str)]| {
+        let sym = s.method(m);
+        let obf_desc = s.type_desc(sym.class).to_owned();
+        let obf_name = s.get_string(sym.name).unwrap_or("?").to_owned();
+        let obf_proto = s.proto_descriptor(sym.proto);
+        let origs = mapping.orig_methods(&obf_desc, &obf_name, &obf_proto);
+        let ok = origs
+            .iter()
+            .any(|(c, n)| want.iter().any(|(wc, wn)| c == wc && n == wn));
+        (!ok).then(|| {
+            format!(
+                "{fname}: {what} resolved to {obf_desc}->{obf_name}{obf_proto} (origs: {origs:?})"
+            )
+        })
+    };
+    let mut results: Vec<Option<String>> = Vec::new();
+    if let Some(m) = rt.intercepted() {
+        results.push(check_method(
+            "intercepted",
+            m,
+            &[
+                ("kotlin.coroutines.intrinsics.IntrinsicsKt", "intercepted"),
+                (
+                    "kotlin.coroutines.intrinsics.IntrinsicsKt__IntrinsicsJvmKt",
+                    "intercepted",
+                ),
+            ],
+        ));
+    }
+    if let Some(m) = rt.probe_coroutine_suspended() {
+        results.push(check_method(
+            "probeCoroutineSuspended",
+            m,
+            &[(
+                "kotlin.coroutines.jvm.internal.DebugProbesKt",
+                "probeCoroutineSuspended",
+            )],
+        ));
+    }
+    if let Some(m) = rt.safe_continuation_get_or_throw() {
+        results.push(check_method(
+            "SafeContinuation.getOrThrow",
+            m,
+            &[("kotlin.coroutines.SafeContinuation", "getOrThrow")],
+        ));
+    }
+    let check_type = |what: &str, t: dexrs_model::TypeId, want: &str| {
+        let orig = mapping.orig_class(s.type_desc(t));
+        (orig != want).then(|| {
+            format!(
+                "{fname}: {what} resolved to {} (orig: {orig})",
+                s.type_desc(t)
+            )
+        })
+    };
+    if let Some(t) = rt.safe_continuation() {
+        results.push(check_type(
+            "SafeContinuation",
+            t,
+            "kotlin.coroutines.SafeContinuation",
+        ));
+    }
+    if let Some(c) = rt.kotlinx_cancellable() {
+        results.push(check_type(
+            "CancellableContinuationImpl",
+            c.impl_ty,
+            "kotlinx.coroutines.CancellableContinuationImpl",
+        ));
+        results.push(check_type(
+            "CancellableContinuation",
+            c.iface,
+            "kotlinx.coroutines.CancellableContinuation",
+        ));
+        let cci = "kotlinx.coroutines.CancellableContinuationImpl";
+        results.push(check_method("CCI.<init>", c.ctor, &[(cci, "<init>")]));
+        results.push(check_method(
+            "CCI.initCancellability",
+            c.init_cancellability,
+            &[(cci, "initCancellability")],
+        ));
+        results.push(check_method(
+            "CCI.getResult",
+            c.get_result,
+            &[(cci, "getResult")],
+        ));
+    }
+    let n = results.len();
+    (results.into_iter().flatten().collect(), n)
+}
+
+/// A hand-verified `ProGuard` mapping for the R8-renamed coroutine runtime of mobywatel (no
+/// mapping file ships with the app; each line was checked against the bytecode,
+/// `k4-builders-design.md` §5). It drives [`check_coroutine_helpers`] through every K4f
+/// resolver the `.r8o` fixtures never reach: the CCI shape roles, the probe tie-break
+/// (`->c` is `probeCoroutineSuspended`, `->b` the empty `probeCoroutineResumed`) and the
+/// inherited-static `intercepted` alias.
+const MOBYWATEL_COROUTINE_MAPPING: &str = "\
+kotlin.coroutines.Continuation -> tq.e:
+kotlin.coroutines.SafeContinuation -> tq.k:
+    java.lang.Object getOrThrow() -> a
+kotlin.coroutines.intrinsics.IntrinsicsKt__IntrinsicsJvmKt -> uq.c:
+    kotlin.coroutines.Continuation intercepted(kotlin.coroutines.Continuation) -> c
+kotlin.coroutines.intrinsics.IntrinsicsKt -> uq.b:
+kotlin.coroutines.jvm.internal.DebugProbesKt -> vq.g:
+    void probeCoroutineResumed(kotlin.coroutines.Continuation) -> b
+    void probeCoroutineSuspended(kotlin.coroutines.Continuation) -> c
+kotlinx.coroutines.CancellableContinuation -> ju.n:
+kotlinx.coroutines.CancellableContinuationImpl -> ju.p:
+    void <init>(kotlin.coroutines.Continuation,int) -> <init>
+    void initCancellability() -> D
+    java.lang.Object getResult() -> x
+";
+
+/// Positive floor for the K4f resolvers on a real R8 app through a synthetic mapping, plus
+/// the tie-break and alias negatives (`docs/KOTLIN.md` §4.2 K4 scope, review finding 6).
+#[test]
+#[ignore = "real APK test (requires /home/arsylk/pl.nask.mobywatel.apk)"]
+fn coroutine_helpers_match_synthetic_mobywatel_mapping() {
+    let path = std::env::var_os("DEXRS_MOBYWATEL_APK").map_or_else(
+        || PathBuf::from("/home/arsylk/pl.nask.mobywatel.apk"),
+        PathBuf::from,
+    );
+    if !path.is_file() {
+        eprintln!("skipping: mobywatel APK not found");
+        return;
+    }
+    let mapping = R8Mapping::parse(MOBYWATEL_COROUTINE_MAPPING);
+    let opts = KotlinOptions::default();
+    plan_util::with_program(&path, |program| {
+        let mut fuel = Fuel::new(opts.budgets.plan);
+        let lift = |m| plan_util::lift_method(program, m);
+        let kp = plan(program, &opts, &lift, &mut fuel);
+        let rt = kp.runtime();
+        let s = program.symbols();
+        assert!(rt.kotlinx_cancellable().is_some(), "CCI roles by shape");
+        assert!(rt.intercepted().is_some() && rt.probe_coroutine_suspended().is_some());
+        let (wrong, resolved) = check_coroutine_helpers(program, rt, &mapping, "mobywatel");
+        assert!(
+            wrong.is_empty(),
+            "resolved to members the mapping names otherwise:\n{}",
+            wrong.join("\n")
+        );
+        // intercepted, probe, SafeContinuation + getOrThrow, and the 5 CCI roles.
+        assert!(resolved >= 9, "only {resolved} helper roles resolved");
+        // The check is not vacuous: a mapping that swaps the probe twins is caught.
+        let swapped = R8Mapping::parse(
+            &MOBYWATEL_COROUTINE_MAPPING
+                .replace(
+                    "probeCoroutineResumed(kotlin.coroutines.Continuation) -> b",
+                    "probeCoroutineResumed(kotlin.coroutines.Continuation) -> TMP",
+                )
+                .replace(
+                    "probeCoroutineSuspended(kotlin.coroutines.Continuation) -> c",
+                    "probeCoroutineSuspended(kotlin.coroutines.Continuation) -> b",
+                )
+                .replace("-> TMP", "-> c"),
+        );
+        let (wrong_swapped, _) = check_coroutine_helpers(program, rt, &swapped, "swapped");
+        assert_eq!(wrong_swapped.len(), 1, "{wrong_swapped:?}");
+        // Tie-break negative: the empty `probeCoroutineResumed` twin is not the probe.
+        let resumed = s.lookup_method_desc("Lvq/g;->b(Ltq/e;)V").unwrap();
+        assert!(!rt.is_probe_coroutine_suspended(resumed));
+        // Alias positive: the facade subclass's inherited static resolves to `intercepted`.
+        let alias = s.lookup_method_desc("Luq/b;->c(Ltq/e;)Ltq/e;").unwrap();
+        assert!(rt.is_intercepted(alias));
+        // CCI shape negatives: neither the CCI's other `()V` / `()Object` members nor the
+        // interface are taken for the roles.
+        let c = rt.kotlinx_cancellable().unwrap();
+        let cci = program.class(c.impl_ty).unwrap();
+        let other_void = cci
+            .methods
+            .iter()
+            .map(|m| m.id)
+            .filter(|&m| m != c.init_cancellability)
+            .filter(|&m| s.proto_descriptor(s.method(m).proto) == "()V")
+            .count();
+        assert!(
+            other_void > 0,
+            "the shape must choose among several ()V members"
+        );
+        assert_ne!(c.impl_ty, c.iface);
+    });
+}

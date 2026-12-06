@@ -111,6 +111,8 @@ fn expr_may_have_effects(e: &Expr, depth: usize) -> bool {
         | ExprKind::ExternCall { .. }
         | ExprKind::SynthCall { .. }
         | ExprKind::New { .. }
+        | ExprKind::KNew(_)
+        | ExprKind::StructEq { .. }
         | ExprKind::Assign { .. }
         | ExprKind::Run(_)
         | ExprKind::Remember { .. }

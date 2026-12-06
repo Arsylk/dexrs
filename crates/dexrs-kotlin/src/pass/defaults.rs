@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
     ClassAst, CtorKind, DefaultCall, Expr, ExprKind, HiddenReason, HideKind, JBinOp, JType, KArg,
-    KBlock, KCall, KFlags, KInit, KLog, KModifiers, KParam, KType, KVisibility, KotlinFunDecl,
-    KotlinHide, LambdaBody, Literal, LocalId, MemberAst, MethodAst, MethodKind, Modality, Stmt,
-    UnitAst,
+    KBlock, KCall, KFlags, KInit, KLog, KModifiers, KNew, KParam, KType, KVisibility,
+    KotlinFunDecl, KotlinHide, LambdaBody, Literal, LocalId, MemberAst, MethodAst, MethodKind,
+    Modality, Stmt, UnitAst,
 };
 use dexrs_idioms::{IdiomTarget, Pass, UnitFacts, walk};
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, Op};
@@ -232,6 +232,104 @@ struct ParsedStub {
     defaults: BTreeMap<usize, Expr>,
     /// Whether the stub contained a super-call handler guard.
     has_super_guard: bool,
+}
+
+/// Extracts coerced, remapped default parameter expressions from a `$default` stub on an
+/// interface's `$DefaultImpls` class targeting abstract/default interface method `target`.
+/// Returns `Some((ext_off, remapped_defaults))` when the stub matches `target` cleanly.
+pub(crate) fn extract_interface_default_stub(
+    program: &Program<'_>,
+    planned: &crate::plan::KotlinPlanned,
+    stub: &MethodAst,
+    target: &MethodAst,
+) -> Option<(usize, BTreeMap<usize, Expr>)> {
+    let symbols = program.symbols();
+    let stub_sym = symbols.method(stub.id);
+    let target_sym = symbols.method(target.id);
+    let stub_name = symbols.get_string(stub_sym.name)?;
+    let target_name = symbols.get_string(target_sym.name)?;
+    if stub_name.strip_suffix("$default") != Some(target_name) {
+        return None;
+    }
+    let stub_proto = symbols.get_proto(stub_sym.proto)?;
+    let target_proto = symbols.get_proto(target_sym.proto)?;
+    if stub_proto.ret != target_proto.ret {
+        return None;
+    }
+    // `$DefaultImpls.foo$default(I, target_params..., mask..., Object)`
+    let base_len = 1 + target_proto.params.len();
+    if stub_proto.params.len() < base_len + 2 {
+        return None;
+    }
+    if stub_proto.params.first() != Some(&target_sym.class) {
+        return None;
+    }
+    if stub_proto.params.get(1..base_len) != Some(&target_proto.params[..]) {
+        return None;
+    }
+    let handler_ty = *stub_proto.params.last()?;
+    if symbols.type_desc(handler_ty) != "Ljava/lang/Object;" {
+        return None;
+    }
+    let mask_count = stub_proto.params.len() - base_len - 1;
+    if mask_count == 0
+        || !stub_proto
+            .params
+            .get(base_len..base_len + mask_count)
+            .is_some_and(|ms| ms.iter().all(|&t| symbols.type_desc(t) == "I"))
+    {
+        return None;
+    }
+    let ds = DefaultStub {
+        stub: stub.id,
+        target: target.id,
+        kind: DefaultStubKind::Function,
+        mask_count: u32::try_from(mask_count).ok()?,
+    };
+    let target_has_ext = planned
+        .program
+        .decl_of_method(target.id)
+        .and_then(|d| planned.program.index().function(d))
+        .is_some_and(|f| f.receiver_parameter_type.is_some());
+    let ext_off = usize::from(target_has_ext);
+    let parsed = parse_default_stub(symbols, stub, ds, false, ext_off).ok()?;
+    let mask_start = stub.params.len().checked_sub(1 + mask_count)?;
+    let recv_local = stub.params.first().map(|p| p.local);
+    let stub_val_params: Vec<LocalId> = stub
+        .params
+        .get(1..mask_start)?
+        .iter()
+        .map(|p| p.local)
+        .collect();
+    let target_param_locals: Vec<LocalId> = target.params.iter().map(|p| p.local).collect();
+    let target_param_tys: Vec<JType> = target
+        .params
+        .iter()
+        .map(|p| {
+            target
+                .body
+                .local(p.local)
+                .map_or(JType::Null, |d| d.ty.clone())
+        })
+        .collect();
+    let mut remapped: BTreeMap<usize, Expr> = BTreeMap::new();
+    for (pidx, mut expr) in parsed.defaults {
+        if let Some(pty) = target_param_tys.get(pidx) {
+            coerce_default_literal(&mut expr, pty);
+        }
+        remap_default_expr(
+            &mut expr,
+            pidx,
+            recv_local,
+            true,
+            &stub_val_params,
+            &target_param_locals,
+            0,
+        )
+        .ok()?;
+        remapped.insert(pidx, expr);
+    }
+    Some((ext_off, remapped))
 }
 
 /// Parses a `$default` function stub or `$default` constructor body.
@@ -997,7 +1095,11 @@ fn scan_unit_stub_calls(
                     out.referenced.insert(*t);
                     let ok = spec.kind == DefaultStubKind::Constructor
                         && body.is_none()
-                        && try_positional_ctor_args_checked(args, spec.mask_count).is_ok();
+                        && match try_positional_ctor_args_checked(args, spec.mask_count) {
+                            Ok(_) => true,
+                            Err(NAMED_CTOR_ARGS) => named_ctor_args_ok(args, spec),
+                            Err(_) => false,
+                        };
                     if !ok {
                         out.unrewritable.insert(*t);
                     }
@@ -1471,9 +1573,24 @@ impl Pass for DefaultFunctionPass {
     }
 }
 
+/// Target emitted when a `$default` call stub is rewritten.
+enum CallStubTarget {
+    /// Target method is present in DEX `symbols` (emits `ExprKind::KCall`).
+    Method(MethodId),
+    /// External library top-level facade function not in DEX `symbols` (emits `ExprKind::SynthCall`).
+    TopLevel { class: TypeId, fq_name: Box<str> },
+    /// External library instance/interface method not in DEX `symbols` (emits `ExprKind::ExternCall`).
+    Extern {
+        class: TypeId,
+        name: Box<str>,
+        descriptor: Box<str>,
+        kind: InvokeKind,
+    },
+}
+
 /// Information needed to rewrite a call to a `$default` function stub (program or library).
 struct CallStubInfo {
-    target: MethodId,
+    target: CallStubTarget,
     target_is_static: bool,
     target_is_extension: bool,
     ext_recv_nullable: bool,
@@ -1671,17 +1788,16 @@ fn resolve_fun_stub_for_call(
         } else {
             (false, false, Vec::new())
         };
-        let target_pkg = package_of_desc(symbols.type_desc(target_cls.ty));
-        let cross_pkg_ext = target_is_extension
-            && target_is_static
-            && target_pkg != caller_pkg
-            && !is_kotlin_default_imported_pkg(target_pkg);
+        let _ = (
+            caller_pkg,
+            package_of_desc(symbols.type_desc(target_cls.ty)),
+        );
         return Some(CallStubInfo {
-            target: ds.target,
+            target: CallStubTarget::Method(ds.target),
             target_is_static,
             target_is_extension,
             ext_recv_nullable,
-            cross_pkg_ext,
+            cross_pkg_ext: false,
             target_invoke_kind,
             mask_count: ds.mask_count as usize,
             param_names,
@@ -1689,7 +1805,8 @@ fn resolve_fun_stub_for_call(
     }
 
     // 2. Library `$default` stub (e.g. `CollectionsKt.joinToString$default`,
-    // `StringsKt.contains$default`, `Pair.copy$default`).
+    // `StringsKt.contains$default`, `Pair.copy$default`, `ChannelKt.Channel$default`,
+    // `SendChannel$DefaultImpls.close$default`, `BuildersKt.launch$default`).
     let sym = symbols.get_method(stub)?;
     let sname = symbols.get_string(sym.name)?;
     let base_name = sname.strip_suffix("$default")?;
@@ -1710,10 +1827,33 @@ fn resolve_fun_stub_for_call(
     if trailing_ints == 0 {
         return None;
     }
-    // Check library metadata for a matching target function in `sym.class`.
-    let meta = planned.program.library().metadata(sym.class)?;
+    let class_desc = symbols.type_desc(sym.class);
+    let (owner_ty, is_default_impls) = if let Some(stem) = class_desc
+        .strip_prefix('L')
+        .and_then(|d| d.strip_suffix("$DefaultImpls;"))
+    {
+        let iface_desc = format!("L{stem};");
+        (symbols.lookup_type(&iface_desc)?, true)
+    } else {
+        (sym.class, false)
+    };
+    let lib = planned.program.library();
+    let meta = lib.metadata(owner_ty)?;
+    let target_pkg = package_of_desc(symbols.type_desc(owner_ty));
+
+    // Helper: builds JVM method descriptor for `params` + `ret` from `symbols`.
+    let build_desc = |params: &[TypeId], ret: TypeId| -> String {
+        let mut d = String::from("(");
+        for &p in params {
+            d.push_str(symbols.type_desc(p));
+        }
+        d.push(')');
+        d.push_str(symbols.type_desc(ret));
+        d
+    };
+
+    // 2a. Direct metadata functions on `Class`, `FileFacade`, or `MultiFileClassPart`.
     let fns = crate::plan::index::functions(&meta.metadata);
-    let target_pkg = package_of_desc(symbols.type_desc(sym.class));
     for f in fns {
         let Some(sig) = f.signature.as_ref() else {
             continue;
@@ -1722,8 +1862,9 @@ fn resolve_fun_stub_for_call(
             continue;
         }
         // Match target descriptor prefix against stub params (with or without dispatch receiver).
-        let is_instance = matches!(meta.metadata, crate::metadata::KotlinMetadata::Class(_))
-            && proto.params.first() == Some(&sym.class)
+        let is_instance = (is_default_impls
+            || matches!(meta.metadata, crate::metadata::KotlinMetadata::Class(_)))
+            && proto.params.first() == Some(&owner_ty)
             && !f.flags.is_external();
         let recv_off = usize::from(is_instance);
         let ext_off = usize::from(f.receiver_parameter_type.is_some());
@@ -1733,47 +1874,63 @@ fn resolve_fun_stub_for_call(
         if proto.params.len() != recv_off + expected_val_count + expected_masks + 1 {
             continue;
         }
-        // Verify exact parameter & return types match the stub's prefix (disambiguating
-        // same-arity library overloads!).
-        let Some(target_proto_id) = symbols.lookup_proto_desc(&sig.descriptor) else {
+        let Some(prefix_params) = proto.params.get(recv_off..recv_off + expected_val_count) else {
             continue;
         };
-        let Some(target_proto) = symbols.get_proto(target_proto_id) else {
-            continue;
-        };
-        if target_proto.params.len() != expected_val_count
-            || proto.ret != target_proto.ret
-            || proto.params.get(recv_off..recv_off + expected_val_count)
-                != Some(&*target_proto.params)
-        {
+        let prefix_desc = build_desc(prefix_params, proto.ret);
+        if prefix_desc != sig.descriptor {
             continue;
         }
-        // O(1) lookup: only rewrite if `target` MethodId already exists in `symbols`.
-        let Some(target_id) =
-            find_method_in_symbols(symbols, sym.class, base_name, &sig.descriptor)
-        else {
-            continue;
-        };
-        let kind = if is_instance {
+        let kind = if is_default_impls {
+            InvokeKind::Interface
+        } else if is_instance {
             InvokeKind::Virtual
         } else {
             InvokeKind::Static
+        };
+        let target = if let Some(tid) =
+            find_method_in_symbols(symbols, owner_ty, base_name, &sig.descriptor)
+        {
+            CallStubTarget::Method(tid)
+        } else if !is_instance
+            && matches!(
+                meta.metadata,
+                crate::metadata::KotlinMetadata::FileFacade(_)
+                    | crate::metadata::KotlinMetadata::MultiFileClassPart { .. }
+            )
+            && lib.declares_method(owner_ty, base_name, &sig.descriptor)
+        {
+            let pkg_dotted = target_pkg.replace('/', ".");
+            let fq = if pkg_dotted.is_empty() {
+                base_name.to_owned()
+            } else {
+                format!("{pkg_dotted}.{base_name}")
+            };
+            CallStubTarget::TopLevel {
+                class: owner_ty,
+                fq_name: fq.into_boxed_str(),
+            }
+        } else if is_instance && lib.declares_method(owner_ty, base_name, &sig.descriptor) {
+            CallStubTarget::Extern {
+                class: owner_ty,
+                name: base_name.into(),
+                descriptor: sig.descriptor.clone().into_boxed_str(),
+                kind,
+            }
+        } else {
+            continue;
         };
         let target_is_extension = f.receiver_parameter_type.is_some();
         let ext_recv_nullable = f
             .receiver_parameter_type
             .as_ref()
             .is_some_and(|rt| rt.flags.is_nullable());
-        let cross_pkg_ext = target_is_extension
-            && !is_instance
-            && target_pkg != caller_pkg
-            && !is_kotlin_default_imported_pkg(target_pkg);
         return Some(CallStubInfo {
-            target: target_id,
+            target,
             target_is_static: !is_instance,
             target_is_extension,
             ext_recv_nullable,
-            cross_pkg_ext,
+            cross_pkg_ext: false,
             target_invoke_kind: kind,
             mask_count: expected_masks,
             param_names: f
@@ -1782,6 +1939,97 @@ fn resolve_fun_stub_for_call(
                 .map(|p| p.name.clone().into_boxed_str())
                 .collect(),
         });
+    }
+
+    // 2b. `MultiFileClassFacade` (e.g. `kotlinx.coroutines.BuildersKt`, `ProduceKt`, `FlowKt`)
+    // whose target signature is verified present in the loaded library jar.
+    if matches!(
+        meta.metadata,
+        crate::metadata::KotlinMetadata::MultiFileClassFacade(_)
+    ) {
+        let mask_count = 1usize;
+        if let Some(val_params) = proto
+            .params
+            .len()
+            .checked_sub(mask_count + 1)
+            .filter(|&n| n > 0)
+            .and_then(|n| proto.params.get(..n))
+        {
+            let target_desc = build_desc(val_params, proto.ret);
+            if lib.declares_method(owner_ty, base_name, &target_desc) {
+                if let Some(tid) =
+                    find_method_in_symbols(symbols, owner_ty, base_name, &target_desc)
+                {
+                    if let Some(f) = lib.method(tid).and_then(|d| lib.function(d)) {
+                        return Some(CallStubInfo {
+                            target: CallStubTarget::Method(tid),
+                            target_is_static: true,
+                            target_is_extension: f.receiver_parameter_type.is_some(),
+                            ext_recv_nullable: f
+                                .receiver_parameter_type
+                                .as_ref()
+                                .is_some_and(|rt| rt.flags.is_nullable()),
+                            cross_pkg_ext: false,
+                            target_invoke_kind: InvokeKind::Static,
+                            mask_count: f.value_parameters.len().div_ceil(32).max(1),
+                            param_names: f
+                                .value_parameters
+                                .iter()
+                                .map(|p| p.name.clone().into_boxed_str())
+                                .collect(),
+                        });
+                    }
+                }
+                let known_coro: Option<(bool, &[&str])> = match (
+                    class_desc,
+                    base_name,
+                    target_desc.as_str(),
+                ) {
+                    (
+                        "Lkotlinx/coroutines/BuildersKt;",
+                        "launch",
+                        "(Lkotlinx/coroutines/CoroutineScope;Lkotlin/coroutines/CoroutineContext;Lkotlinx/coroutines/CoroutineStart;Lkotlin/jvm/functions/Function2;)Lkotlinx/coroutines/Job;",
+                    )
+                    | (
+                        "Lkotlinx/coroutines/BuildersKt;",
+                        "async",
+                        "(Lkotlinx/coroutines/CoroutineScope;Lkotlin/coroutines/CoroutineContext;Lkotlinx/coroutines/CoroutineStart;Lkotlin/jvm/functions/Function2;)Lkotlinx/coroutines/Deferred;",
+                    ) => Some((true, &["context", "start", "block"])),
+                    (
+                        "Lkotlinx/coroutines/BuildersKt;",
+                        "runBlocking",
+                        "(Lkotlin/coroutines/CoroutineContext;Lkotlin/jvm/functions/Function2;)Ljava/lang/Object;",
+                    ) => Some((false, &["context", "block"])),
+                    (
+                        "Lkotlinx/coroutines/channels/ProduceKt;",
+                        "produce",
+                        "(Lkotlinx/coroutines/CoroutineScope;Lkotlin/coroutines/CoroutineContext;ILkotlin/jvm/functions/Function2;)Lkotlinx/coroutines/channels/ReceiveChannel;",
+                    ) => Some((true, &["context", "capacity", "block"])),
+                    _ => None,
+                };
+                if let Some((is_ext, pnames)) = known_coro {
+                    let pkg_dotted = target_pkg.replace('/', ".");
+                    let fq = if pkg_dotted.is_empty() {
+                        base_name.to_owned()
+                    } else {
+                        format!("{pkg_dotted}.{base_name}")
+                    };
+                    return Some(CallStubInfo {
+                        target: CallStubTarget::TopLevel {
+                            class: owner_ty,
+                            fq_name: fq.into_boxed_str(),
+                        },
+                        target_is_static: true,
+                        target_is_extension: is_ext,
+                        ext_recv_nullable: false,
+                        cross_pkg_ext: false,
+                        target_invoke_kind: InvokeKind::Static,
+                        mask_count: 1,
+                        param_names: pnames.iter().map(|&n| n.into()).collect(),
+                    });
+                }
+            }
+        }
     }
     None
 }
@@ -1802,7 +2050,7 @@ struct DefaultCallCx<'a> {
     /// Pre-resolved function stubs callable in this unit.
     fun_stubs: &'a BTreeMap<MethodId, CallStubInfo>,
     /// Pre-resolved constructor stubs callable in this unit (`(stub -> (target, mask_count))`).
-    ctor_stubs: &'a BTreeMap<MethodId, (MethodId, usize)>,
+    ctor_stubs: &'a BTreeMap<MethodId, CtorStubInfo>,
     fuel: &'a mut Fuel,
     log: &'a mut Vec<(&'static str, KLog)>,
     changed: bool,
@@ -1828,7 +2076,12 @@ impl DefaultCallCx<'_> {
                 for a in args.iter_mut() {
                     self.rewrite_expr(a, depth + 1);
                 }
-                if let Some(&(real_target, mask_count)) = self.ctor_stubs.get(target) {
+                if let Some(&CtorStubInfo {
+                    target: real_target,
+                    mask_count,
+                    ..
+                }) = self.ctor_stubs.get(target)
+                {
                     if let Some(new_args) = try_positional_ctor_args(args, mask_count) {
                         *target = real_target;
                         *args = new_args;
@@ -1898,14 +2151,45 @@ impl DefaultCallCx<'_> {
             ..
         } = &mut e.kind
         {
-            if let Some(&(real_target, mask_count)) = self.ctor_stubs.get(stub) {
-                match try_positional_ctor_args_checked(args, mask_count) {
+            if let Some(info) = self.ctor_stubs.get(stub) {
+                let real_target = info.target;
+                match try_positional_ctor_args_checked(args, info.mask_count) {
                     Ok(new_args) => {
                         *stub = real_target;
                         *args = new_args;
                         self.log.push(("$default call", KLog::Rewrite));
                         self.changed = true;
                     }
+                    Err(NAMED_CTOR_ARGS) => match named_ctor_args(args, info) {
+                        Ok((kargs, masks)) => {
+                            let stub = *stub;
+                            let prov = e.prov;
+                            let ty = e.ty.clone();
+                            let owned = std::mem::replace(e, Expr::lit(Literal::Null, JType::Null));
+                            let ExprKind::New {
+                                outer, ty: new_ty, ..
+                            } = owned.kind
+                            else {
+                                return;
+                            };
+                            *e = Expr::new(
+                                ExprKind::KNew(Box::new(KNew {
+                                    outer: outer.map(|o| *o),
+                                    ty: new_ty,
+                                    ctor: real_target,
+                                    args: kargs,
+                                    default: Some(DefaultCall { stub, masks }),
+                                })),
+                                ty,
+                                prov,
+                            );
+                            self.log.push(("$default call", KLog::Rewrite));
+                            self.changed = true;
+                        }
+                        Err(why) => {
+                            self.log.push(("$default call", KLog::Refused(why.into())));
+                        }
+                    },
                     Err(why) => {
                         self.log.push(("$default call", KLog::Refused(why.into())));
                     }
@@ -1948,6 +2232,40 @@ impl DefaultCallCx<'_> {
             }
         }
 
+        // For `TopLevel` / `Extern` targets (which cannot carry named arguments), check before
+        // taking ownership of `e` that any non-trailing kept argument is only a trailing suspend
+        // lambda (for `TopLevel`).
+        match &info.target {
+            CallStubTarget::Method(_) => {}
+            CallStubTarget::TopLevel { .. } => {
+                let mut kept_indices: Vec<usize> = Vec::new();
+                for vi in 0..total_val_params {
+                    if !bit_is_set(&masks, vi) {
+                        kept_indices.push(vi);
+                    }
+                }
+                let ok = kept_indices.iter().enumerate().all(|(pos, &vi)| {
+                    if needs_name.get(vi).copied().unwrap_or(false) {
+                        pos + 1 == kept_indices.len()
+                            && vi + 1 == total_val_params
+                            && args.get(recv_off + ext_off + vi).is_some_and(|a| {
+                                matches!(&walk::strip_casts(a).kind, ExprKind::KLambda(_))
+                            })
+                    } else {
+                        true
+                    }
+                });
+                if !ok {
+                    return Err("named argument on external library $default call");
+                }
+            }
+            CallStubTarget::Extern { .. } => {
+                if needs_name.iter().any(|&n| n) {
+                    return Err("named argument on external library $default call");
+                }
+            }
+        }
+
         let prov = e.prov;
         let ty = e.ty.clone();
         let owned = std::mem::replace(e, Expr::lit(Literal::Null, JType::Null));
@@ -1967,39 +2285,235 @@ impl DefaultCallCx<'_> {
             info.target_invoke_kind
         };
 
-        let mut kargs = Vec::new();
-        for (vi, arg) in iter.enumerate() {
-            if bit_is_set(&masks, vi) {
-                continue;
-            }
-            let name = if needs_name.get(vi).copied().unwrap_or(false) {
-                info.param_names.get(vi).cloned()
-            } else {
-                None
-            };
-            kargs.push(KArg {
-                param: u32::try_from(vi).unwrap_or(u32::MAX),
-                name,
-                value: arg,
-            });
-        }
-
         let _ = (self.program, self.planned);
-        *e = Expr::new(
-            ExprKind::KCall(Box::new(KCall {
-                recv,
-                target: info.target,
-                kind,
-                args: kargs,
-                suspend: false,
-                composable: false,
-                default: Some(DefaultCall { stub, masks }),
-            })),
-            ty,
-            prov,
-        );
+        match &info.target {
+            CallStubTarget::Method(target_id) => {
+                let mut kargs = Vec::new();
+                for (vi, arg) in iter.enumerate() {
+                    if bit_is_set(&masks, vi) {
+                        continue;
+                    }
+                    let name = if needs_name.get(vi).copied().unwrap_or(false) {
+                        info.param_names.get(vi).cloned()
+                    } else {
+                        None
+                    };
+                    kargs.push(KArg {
+                        param: u32::try_from(vi).unwrap_or(u32::MAX),
+                        name,
+                        value: arg,
+                    });
+                }
+                *e = Expr::new(
+                    ExprKind::KCall(Box::new(KCall {
+                        recv,
+                        target: *target_id,
+                        kind,
+                        args: kargs,
+                        suspend: false,
+                        composable: false,
+                        default: Some(DefaultCall { stub, masks }),
+                    })),
+                    ty,
+                    prov,
+                );
+            }
+            CallStubTarget::TopLevel { class, fq_name } => {
+                let mut kept: Vec<Expr> = iter
+                    .enumerate()
+                    .filter(|(vi, _)| !bit_is_set(&masks, *vi))
+                    .map(|(_, a)| a)
+                    .collect();
+                if let Some(last) = kept.last_mut() {
+                    if matches!(&walk::strip_casts(last).kind, ExprKind::KLambda(_)) {
+                        while matches!(
+                            last.kind,
+                            ExprKind::Cast { .. } | ExprKind::NotNullCast { .. }
+                        ) {
+                            let owned =
+                                std::mem::replace(last, Expr::lit(Literal::Null, JType::Null));
+                            match owned.kind {
+                                ExprKind::Cast { e: inner, .. }
+                                | ExprKind::NotNullCast { e: inner, .. } => *last = *inner,
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+                *e = Expr::new(
+                    ExprKind::SynthCall {
+                        class: *class,
+                        recv: recv.map(Box::new),
+                        name: fq_name.clone(),
+                        type_args: Vec::new(),
+                        args: kept,
+                    },
+                    ty,
+                    prov,
+                );
+            }
+            CallStubTarget::Extern {
+                class,
+                name,
+                descriptor,
+                kind: ekind,
+            } => {
+                let kept: Vec<Expr> = iter
+                    .enumerate()
+                    .filter(|(vi, _)| !bit_is_set(&masks, *vi))
+                    .map(|(_, a)| a)
+                    .collect();
+                *e = Expr::new(
+                    ExprKind::ExternCall {
+                        class: *class,
+                        name: name.clone(),
+                        descriptor: descriptor.clone(),
+                        kind: *ekind,
+                        recv: recv.map(Box::new),
+                        type_args: Vec::new(),
+                        args: kept,
+                    },
+                    ty,
+                    prov,
+                );
+            }
+        }
         Ok(())
     }
+}
+
+/// The Kotlin value-parameter names of constructor `ctor` by its metadata (`None` for a
+/// `vararg` parameter); empty when it has none.
+fn ctor_param_names(planned: &KotlinPlanned, ctor: MethodId) -> Vec<Option<Box<str>>> {
+    let Some(decl) = planned.program.decl_of_method(ctor) else {
+        return Vec::new();
+    };
+    let crate::plan::MemberDeclKind::Constructor(i) = decl.kind else {
+        return Vec::new();
+    };
+    let Some(meta) = planned.program.metadata(decl.class) else {
+        return Vec::new();
+    };
+    let crate::metadata::KotlinMetadata::Class(c) = &meta.metadata else {
+        return Vec::new();
+    };
+    c.constructors
+        .get(i as usize)
+        .map(|k| {
+            k.value_parameters
+                .iter()
+                .map(|p| {
+                    p.vararg_element_type
+                        .is_none()
+                        .then(|| p.name.clone().into_boxed_str())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The refusal of [`try_positional_ctor_args_checked`] for a call whose omitted parameters
+/// are not all trailing: it needs named arguments.
+const NAMED_CTOR_ARGS: &str = "named constructor default arguments in a delegation call";
+
+/// A `$default` constructor stub callable in the unit: the constructor it serves, its mask
+/// count, and the Kotlin names of that constructor's value parameters.
+struct CtorStubInfo {
+    target: MethodId,
+    mask_count: usize,
+    /// The parameter names, `None` for a `vararg` parameter (never printed named).
+    param_names: Vec<Option<Box<str>>>,
+}
+
+/// The Kotlin arguments of a `$default` constructor call whose omitted parameters are not
+/// all trailing (`T(a, c = x)`): every argument after the first omitted one prints named.
+fn named_ctor_args(
+    args: &[Expr],
+    info: &CtorStubInfo,
+) -> Result<(Vec<KArg>, Vec<i32>), &'static str> {
+    let Some(masks) = extract_constant_masks(args, info.mask_count) else {
+        return Err("non-constant mask or non-null marker");
+    };
+    let val_end = args.len() - 1 - info.mask_count;
+    if info.param_names.len() != val_end {
+        return Err("constructor parameter names do not match the call");
+    }
+    let mut saw_omitted = false;
+    let mut out = Vec::new();
+    for (i, a) in args.get(..val_end).unwrap_or(&[]).iter().enumerate() {
+        if bit_is_set(&masks, i) {
+            if !is_zero_placeholder(a) {
+                return Err("placeholder argument has side effects");
+            }
+            saw_omitted = true;
+            continue;
+        }
+        let name = if saw_omitted {
+            match info.param_names.get(i) {
+                Some(Some(n)) if is_plain_kotlin_name(n) => Some(n.clone()),
+                _ => return Err("argument after an omitted one has no printable name"),
+            }
+        } else {
+            None
+        };
+        out.push(KArg {
+            param: u32::try_from(i).map_err(|_| "too many parameters")?,
+            name,
+            value: a.clone(),
+        });
+    }
+    Ok((out, masks))
+}
+
+/// Whether [`named_ctor_args`] rewrites a `$default` constructor call with `args` whose
+/// constructor has `spec.param_name_count` printable parameter names (every parameter).
+fn named_ctor_args_ok(args: &[Expr], spec: &StubScanSpec) -> bool {
+    let info = CtorStubInfo {
+        target: MethodId(0),
+        mask_count: spec.mask_count,
+        param_names: vec![Some("p".into()); spec.param_name_count],
+    };
+    named_ctor_args(args, &info).is_ok()
+}
+
+/// Whether `n` is a parameter name that prints as a plain Kotlin identifier.
+fn is_plain_kotlin_name(n: &str) -> bool {
+    const HARD_KEYWORDS: &[&str] = &[
+        "as",
+        "break",
+        "class",
+        "continue",
+        "do",
+        "else",
+        "false",
+        "for",
+        "fun",
+        "if",
+        "in",
+        "interface",
+        "is",
+        "null",
+        "object",
+        "package",
+        "return",
+        "super",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typealias",
+        "typeof",
+        "val",
+        "var",
+        "when",
+        "while",
+    ];
+    let mut chars = n.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !HARD_KEYWORDS.contains(&n)
 }
 
 fn try_positional_ctor_args(args: &[Expr], mask_count: usize) -> Option<Vec<Expr>> {
@@ -2023,10 +2537,9 @@ fn try_positional_ctor_args_checked(
             }
             saw_omitted = true;
         } else if saw_omitted {
-            // `ExprKind::New` and `Stmt::CtorCall` only carry positional `Vec<Expr>` (and
-            // `dexrs-ast` `kt_kcall` does not special-case `<init>`), so non-trailing named
-            // constructor defaults cannot print yet.
-            return Err("no AST form for named constructor default arguments in dexrs-ast");
+            // A non-trailing omitted parameter: the call prints with named arguments
+            // (`ExprKind::KNew`), which `Stmt::CtorCall` (`this(..)`/`super(..)`) cannot.
+            return Err(NAMED_CTOR_ARGS);
         } else {
             out.push(a.clone());
         }
@@ -2148,7 +2661,7 @@ impl Pass for DefaultCallPass {
         }
 
         let mut fun_stubs: BTreeMap<MethodId, CallStubInfo> = BTreeMap::new();
-        let mut ctor_stubs: BTreeMap<MethodId, (MethodId, usize)> = BTreeMap::new();
+        let mut ctor_stubs: BTreeMap<MethodId, CtorStubInfo> = BTreeMap::new();
         for stub in called_methods {
             if fuel.consume(1).is_err() {
                 break;
@@ -2175,7 +2688,15 @@ impl Pass for DefaultCallPass {
                         ir_default_stub_is_foldable(facts.program, planned, facts, ds, fuel)
                     };
                     if can_rewrite {
-                        ctor_stubs.insert(stub, (ds.target, ds.mask_count as usize));
+                        let param_names = ctor_param_names(planned, ds.target);
+                        ctor_stubs.insert(
+                            stub,
+                            CtorStubInfo {
+                                target: ds.target,
+                                mask_count: ds.mask_count as usize,
+                                param_names,
+                            },
+                        );
                     }
                     continue;
                 }
@@ -2331,6 +2852,15 @@ impl Pass for DefaultConstructorPass {
                 }
                 if let Some(ds) = planned.program.facts().default_stub(m.id) {
                     if ds.kind == DefaultStubKind::Constructor {
+                        let names = ctor_param_names(planned, ds.target);
+                        let param_name_count = if names
+                            .iter()
+                            .all(|n| n.as_deref().is_some_and(is_plain_kotlin_name))
+                        {
+                            names.len()
+                        } else {
+                            0
+                        };
                         scan_specs.insert(
                             ds.stub,
                             StubScanSpec {
@@ -2340,7 +2870,7 @@ impl Pass for DefaultConstructorPass {
                                 target_is_extension: false,
                                 ext_recv_nullable: false,
                                 cross_pkg_ext: false,
-                                param_name_count: 0,
+                                param_name_count,
                             },
                         );
                         ctors_to_check.push((ci, ds));
@@ -3183,16 +3713,19 @@ impl Pass for JvmOverloadsPass {
                     continue;
                 }
                 if spec.is_ctor {
-                    // `dexrs-ast` `PrimaryCtor` and `kt_constructor` have no field/printing for
-                    // `@JvmOverloads` yet, so hiding constructor overloads would drop them from
-                    // bytecode; refuse explicitly until `dexrs-ast` adds `PrimaryCtor::jvm`.
-                    class.kotlin_log.push((
-                        "@JvmOverloads",
-                        KLog::Refused(
-                            "no AST form for @JvmOverloads on constructors in dexrs-ast".into(),
-                        ),
-                    ));
-                    continue;
+                    // `class X @JvmOverloads constructor(..)` (`PrimaryCtor::jvm`): the primary
+                    // constructor is `spec.target_id` by construction of the candidate.
+                    let Some(primary) = class
+                        .kotlin
+                        .as_deref_mut()
+                        .and_then(|k| k.primary.as_mut())
+                        .filter(|p| p.ctor == spec.target_id)
+                    else {
+                        continue;
+                    };
+                    if !primary.jvm.contains(&dexrs_ast::JvmAnnotation::Overloads) {
+                        primary.jvm.push(dexrs_ast::JvmAnnotation::Overloads);
+                    }
                 }
                 let hide_ids: BTreeSet<MethodId> =
                     matched_overloads.iter().map(|&(_, id)| id).collect();

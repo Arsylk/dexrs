@@ -374,7 +374,8 @@ mod tests {
             "suspend fun Int.extCc(tag: Int): Int",
             "(tag + this@extCc)",
             "suspend fun Service.await2(x: Int): Int",
-            "`constructor-impl`(value)",
+            // k4p: an exact `Result.constructor-impl(v)` prints as `Result.success(v)`.
+            "resumeWith(Result.success(java.lang.Integer.valueOf(value)))",
         ] {
             if !text.contains(want) {
                 problems.push(format!("missing {want:?}"));
@@ -539,8 +540,17 @@ mod tests {
                     .filter(|(p, _)| p.extension().is_some_and(|e| e == "kt"))
                     .map(|(_, b)| String::from_utf8_lossy(&b).into_owned())
                     .collect();
-                if !kt.contains("resumeWith(Result.`constructor-impl`(value))")
+                // k4p prints an exact `Result.constructor-impl(v)` as `Result.success(v)`.
+                let resumes_value = [
+                    "resumeWith(Result.`constructor-impl`(value))",
+                    "resumeWith(Result.success(value))",
+                    "resumeWith(Result.success(java.lang.Integer.valueOf(value)))",
+                ]
+                .iter()
+                .any(|want| kt.contains(want));
+                if !resumes_value
                     || kt.contains("`constructor-impl`(this)")
+                    || kt.contains("success(this)")
                 {
                     problems.push(format!(
                         "{name}: await's callback does not resume with value"

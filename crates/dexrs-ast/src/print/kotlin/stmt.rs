@@ -163,9 +163,17 @@ impl<'a> Printer<'a> {
                 self.kt_local_name(*local);
                 let init_is_null =
                     matches!(init, Some(e) if matches!(e.kind, ExprKind::Lit(Literal::Null)));
+                let delegate = match init {
+                    Some(Expr {
+                        kind: ExprKind::LocalDelegate(d),
+                        ..
+                    }) => Some(&**d),
+                    _ => None,
+                };
                 match (decl.and_then(|d| d.kotlin.as_ref()), decl) {
                     (Some(kl), _) => {
-                        if init.is_none() || kl.explicit_type || init_is_null {
+                        if init.is_none() || kl.explicit_type || init_is_null || delegate.is_some()
+                        {
                             self.out.w(": ");
                             self.kt_ktype(&kl.ty);
                         }
@@ -178,7 +186,10 @@ impl<'a> Printer<'a> {
                     }
                     (None, None) => {}
                 }
-                if let Some(e) = init {
+                if let Some(d) = delegate {
+                    self.out.w(" by ");
+                    self.kt_expr(d, 0);
+                } else if let Some(e) = init {
                     self.out.w(" = ");
                     self.kt_expr(e, 0);
                 }

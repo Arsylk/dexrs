@@ -446,7 +446,10 @@ fn kotlin_parts<'a>(k: &'a ExprKind, f: &mut impl FnMut(Part<'a>)) {
                 }
             }
         }
-        ExprKind::NotNull(e) | ExprKind::SafeCast { e, .. } => f(Part::Expr(e)),
+        ExprKind::NotNull(e)
+        | ExprKind::SafeCast { e, .. }
+        | ExprKind::NotNullCast { e, .. }
+        | ExprKind::LocalDelegate(e) => f(Part::Expr(e)),
         ExprKind::StringTemplate(parts) => {
             for p in parts {
                 if let TemplatePart::Expr(e) = p {
@@ -510,7 +513,9 @@ fn kotlin_parts<'a>(k: &'a ExprKind, f: &mut impl FnMut(Part<'a>)) {
             }
         }
         ExprKind::KLambda(l) => block(&l.body, f),
-        ExprKind::CallableRef { recv, .. } | ExprKind::PropertyRead { recv, .. } => {
+        ExprKind::CallableRef { recv, .. }
+        | ExprKind::PropertyRead { recv, .. }
+        | ExprKind::IsInitialized { recv, .. } => {
             if let Some(r) = recv {
                 f(Part::Expr(r));
             }
@@ -520,6 +525,18 @@ fn kotlin_parts<'a>(k: &'a ExprKind, f: &mut impl FnMut(Part<'a>)) {
                 f(Part::Expr(k));
             }
             block(calc, f);
+        }
+        ExprKind::StructEq { l, r, .. } => {
+            f(Part::Expr(l));
+            f(Part::Expr(r));
+        }
+        ExprKind::KNew(n) => {
+            if let Some(o) = &n.outer {
+                f(Part::Expr(o));
+            }
+            for a in &n.args {
+                f(Part::Expr(&a.value));
+            }
         }
         _ => {}
     }
@@ -548,7 +565,10 @@ fn kotlin_parts_mut(k: &mut ExprKind, f: &mut impl FnMut(PartMut<'_>)) {
                 }
             }
         }
-        ExprKind::NotNull(e) | ExprKind::SafeCast { e, .. } => f(PartMut::Expr(e)),
+        ExprKind::NotNull(e)
+        | ExprKind::SafeCast { e, .. }
+        | ExprKind::NotNullCast { e, .. }
+        | ExprKind::LocalDelegate(e) => f(PartMut::Expr(e)),
         ExprKind::StringTemplate(parts) => {
             for p in parts {
                 if let TemplatePart::Expr(e) = p {
@@ -612,7 +632,9 @@ fn kotlin_parts_mut(k: &mut ExprKind, f: &mut impl FnMut(PartMut<'_>)) {
             }
         }
         ExprKind::KLambda(l) => block(&mut l.body, f),
-        ExprKind::CallableRef { recv, .. } | ExprKind::PropertyRead { recv, .. } => {
+        ExprKind::CallableRef { recv, .. }
+        | ExprKind::PropertyRead { recv, .. }
+        | ExprKind::IsInitialized { recv, .. } => {
             if let Some(r) = recv {
                 f(PartMut::Expr(r));
             }
@@ -622,6 +644,18 @@ fn kotlin_parts_mut(k: &mut ExprKind, f: &mut impl FnMut(PartMut<'_>)) {
                 f(PartMut::Expr(k));
             }
             block(calc, f);
+        }
+        ExprKind::StructEq { l, r, .. } => {
+            f(PartMut::Expr(l));
+            f(PartMut::Expr(r));
+        }
+        ExprKind::KNew(n) => {
+            if let Some(o) = &mut n.outer {
+                f(PartMut::Expr(o));
+            }
+            for a in &mut n.args {
+                f(PartMut::Expr(&mut a.value));
+            }
         }
         _ => {}
     }

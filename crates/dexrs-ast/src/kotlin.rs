@@ -416,6 +416,24 @@ pub struct DefaultCall {
     pub masks: Vec<i32>,
 }
 
+/// A constructor call in its Kotlin form ([`ExprKind::KNew`](crate::ExprKind::KNew),
+/// `docs/KOTLIN.md` §4.5): `[outer.]T(a, name = b)`, the parameters it omits taking their
+/// defaults.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KNew {
+    /// The enclosing instance of an inner class, written `outer.Inner(..)`.
+    pub outer: Option<Expr>,
+    /// The class created.
+    pub ty: JType,
+    /// The constructor that takes every parameter (not the `$default` one).
+    pub ctor: MethodId,
+    /// The arguments printed, as in [`KCall::args`], in increasing parameter order.
+    pub args: Vec<KArg>,
+    /// The synthetic `<init>(.., int, DefaultConstructorMarker)` the JVM call went
+    /// through and its masks.
+    pub default: Option<DefaultCall>,
+}
+
 /// A Kotlin lambda literal (`docs/KOTLIN.md` §4.3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KLambda {
@@ -751,8 +769,13 @@ pub struct PrimaryCtor {
     /// Per parameter, the property it declares (`val`/`var` in the header).
     pub property: Vec<Option<u32>>,
     /// The `super(..)` or `this(..)` arguments, printed after the superclass in the
-    /// supertype list (`: Base(a, b)`), over [`KotlinClassDecl::locals`].
+    /// supertype list (`: Base(a, b)`), over [`KotlinClassDecl::locals`]. For an `object`
+    /// (also a `data object` or a companion) the primary constructor prints no header and
+    /// no parameters, only these arguments: `object X : Base(a, b)`.
     pub delegation: Option<Vec<Expr>>,
+    /// The constructor's JVM annotations (`@JvmOverloads`), printed before `constructor`,
+    /// which they make the header write.
+    pub jvm: Vec<JvmAnnotation>,
 }
 
 /// A Kotlin property.

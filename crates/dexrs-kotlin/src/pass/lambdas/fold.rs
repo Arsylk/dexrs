@@ -1400,8 +1400,10 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(ChildMut<'
         | ExprKind::InstanceOf { e, .. }
         | ExprKind::ArrayLength(e)
         | ExprKind::NotNull(e)
-        | ExprKind::SafeCast { e, .. } => f(ChildMut::Expr(e)),
-        ExprKind::Binary { l, r, .. } => {
+        | ExprKind::SafeCast { e, .. }
+        | ExprKind::NotNullCast { e, .. }
+        | ExprKind::LocalDelegate(e) => f(ChildMut::Expr(e)),
+        ExprKind::Binary { l, r, .. } | ExprKind::StructEq { l, r, .. } => {
             f(ChildMut::Expr(l));
             f(ChildMut::Expr(r));
         }
@@ -1542,7 +1544,9 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(ChildMut<'
             }
         }
         ExprKind::KLambda(l) => f(ChildMut::Block(&mut l.body)),
-        ExprKind::CallableRef { recv, .. } | ExprKind::PropertyRead { recv, .. } => {
+        ExprKind::CallableRef { recv, .. }
+        | ExprKind::PropertyRead { recv, .. }
+        | ExprKind::IsInitialized { recv, .. } => {
             if let Some(r) = recv {
                 f(ChildMut::Expr(r));
             }
@@ -1552,6 +1556,14 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(ChildMut<'
                 f(ChildMut::Expr(k));
             }
             f(ChildMut::Block(calc));
+        }
+        ExprKind::KNew(n) => {
+            if let Some(o) = &mut n.outer {
+                f(ChildMut::Expr(o));
+            }
+            for a in &mut n.args {
+                f(ChildMut::Expr(&mut a.value));
+            }
         }
         ExprKind::Lit(_)
         | ExprKind::Local(_)
@@ -1564,7 +1576,8 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(ChildMut<'
         | ExprKind::MethodHandleConst(_)
         | ExprKind::MethodTypeConst(_)
         | ExprKind::ObjectRef(_)
-        | ExprKind::CoroutineContext => {}
+        | ExprKind::CoroutineContext
+        | ExprKind::BackingField => {}
     }
 }
 

@@ -185,18 +185,19 @@ pub use index::{UnitAstIndex, UnitSlots};
 pub use kotlin::{
     ComposeElision, ComposeRole, ConcatMode, DefaultCall, ElvisDefault, FacadeDecl, FacadeKind,
     GroupId, JavaFold, JvmAnnotation, JvmDefaultMode, KArg, KBlock, KCall, KCatch, KClassKind,
-    KFlags, KFunType, KInit, KLambda, KLocal, KLog, KModifiers, KNull, KParam, KType, KTypeArg,
-    KTypeParam, KVariance, KVisibility, KotlinClassDecl, KotlinFunDecl, KotlinHide, KotlinUnit,
-    LambdaOrigin, LambdaParam, Modality, PrimaryCtor, PropRef, PropertyAst, PropertyId, RangeKind,
-    RefTarget, RestartTail, TemplatePart, WhenArm, WhenCond, WhenExpr, WhenOrigin, WhenSubject,
+    KFlags, KFunType, KInit, KLambda, KLocal, KLog, KModifiers, KNew, KNull, KParam, KType,
+    KTypeArg, KTypeParam, KVariance, KVisibility, KotlinClassDecl, KotlinFunDecl, KotlinHide,
+    KotlinUnit, LambdaOrigin, LambdaParam, Modality, PrimaryCtor, PropRef, PropertyAst, PropertyId,
+    RangeKind, RefTarget, RestartTail, TemplatePart, WhenArm, WhenCond, WhenExpr, WhenOrigin,
+    WhenSubject,
 };
 pub use literal::{JString, Literal, escape_comment, is_printable};
 pub use nav::{NavKind, NavSpan, NavSpans, NavTarget, kotlin_import_ident_range};
 pub use print::{
     BuiltinForm, JavaOutput, KOTLIN_HARD_KEYWORDS, KotlinOutput, MappedBuiltin, PrintContext,
     PrintOptions, can_complete_normally, is_kotlin_hard_keyword, is_kotlin_identifier,
-    java_property_name, kotlin_cast_prints_non_null, kotlin_name, mapped_builtin, print_java,
-    print_kotlin,
+    java_property_name, kotlin_accessor_name_prints, kotlin_cast_prints_non_null, kotlin_name,
+    mapped_builtin, print_java, print_kotlin,
 };
 pub use source_map::{SourceMap, SourceSpan, SpanId};
 pub use stmt::{

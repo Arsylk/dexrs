@@ -500,7 +500,13 @@ impl<'a> Printer<'a> {
             | ExprKind::PropertyRead { .. }
             | ExprKind::ObjectRef(_)
             | ExprKind::CoroutineContext
-            | ExprKind::Remember { .. } => {
+            | ExprKind::Remember { .. }
+            | ExprKind::StructEq { .. }
+            | ExprKind::NotNullCast { .. }
+            | ExprKind::KNew(_)
+            | ExprKind::BackingField
+            | ExprKind::IsInitialized { .. }
+            | ExprKind::LocalDelegate(_) => {
                 // A Kotlin expression has no Java form: a marker javac rejects.
                 self.comment_inline(&format!(
                     "no Java form: {}",

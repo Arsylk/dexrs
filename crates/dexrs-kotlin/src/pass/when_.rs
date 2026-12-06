@@ -2615,6 +2615,24 @@ fn match_string_eq<'a>(
     e: &'a Expr,
     s: LocalId,
 ) -> Option<(&'a JString, bool)> {
+    if let ExprKind::StructEq {
+        l: a0,
+        r: a1,
+        negated: false,
+    } = &e.kind
+    {
+        if walk::as_local(a0) == Some(s) {
+            if let ExprKind::Lit(Literal::Str(lit)) = &a1.kind {
+                return Some((lit, false));
+            }
+        }
+        if walk::as_local(a1) == Some(s) {
+            if let ExprKind::Lit(Literal::Str(lit)) = &a0.kind {
+                return Some((lit, false));
+            }
+        }
+        return None;
+    }
     let ExprKind::Call {
         recv,
         target: InvokeTarget::Method(m),
@@ -2976,6 +2994,19 @@ fn find_string_eq_subject(
             } => {
                 e = l;
             }
+            ExprKind::StructEq {
+                l: a0,
+                r: a1,
+                negated: false,
+            } => {
+                if matches!(a1.kind, ExprKind::Lit(Literal::Str(_))) {
+                    return walk::as_local(a0);
+                }
+                if matches!(a0.kind, ExprKind::Lit(Literal::Str(_))) {
+                    return walk::as_local(a1);
+                }
+                return None;
+            }
             ExprKind::Call {
                 recv,
                 target: InvokeTarget::Method(m),
@@ -3312,6 +3343,21 @@ fn match_type_arm_cond(
             }
             None
         }
+        ExprKind::StructEq {
+            l: a0,
+            r: a1,
+            negated: false,
+        } => {
+            if expr_matches_type_subject(a0, subj) && is_are_equal_object_expr(program, planned, a1)
+            {
+                return Some(vec![WhenCond::Value((**a1).clone())]);
+            }
+            if expr_matches_type_subject(a1, subj) && is_are_equal_object_expr(program, planned, a0)
+            {
+                return Some(vec![WhenCond::Value((**a0).clone())]);
+            }
+            None
+        }
         ExprKind::Call {
             recv: None,
             target: InvokeTarget::Method(m),
@@ -3349,6 +3395,18 @@ fn find_type_when_subject(
                 e: inner,
             } => match &inner.kind {
                 ExprKind::InstanceOf { e, .. } => return expr_as_type_subject(e),
+                ExprKind::StructEq {
+                    l: a0,
+                    r: a1,
+                    negated: false,
+                } => {
+                    if is_are_equal_object_expr(program, planned, a1) {
+                        return expr_as_type_subject(a0);
+                    }
+                    if is_are_equal_object_expr(program, planned, a0) {
+                        return expr_as_type_subject(a1);
+                    }
+                }
                 ExprKind::Call {
                     recv: None,
                     target: InvokeTarget::Method(m),
@@ -3383,6 +3441,19 @@ fn find_type_when_subject(
                     || is_identity_eq_object_expr(program, planned, l)
                 {
                     return expr_as_type_subject(r);
+                }
+                return None;
+            }
+            ExprKind::StructEq {
+                l: a0,
+                r: a1,
+                negated: false,
+            } => {
+                if is_are_equal_object_expr(program, planned, a1) {
+                    return expr_as_type_subject(a0);
+                }
+                if is_are_equal_object_expr(program, planned, a0) {
+                    return expr_as_type_subject(a1);
                 }
                 return None;
             }

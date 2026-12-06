@@ -2239,22 +2239,30 @@ fn check(
     let index = UnitIndex::new(ast);
     let mut out = Vec::new();
     for c in &ast.classes {
-        if cx.target == IdiomTarget::Kotlin && c.hidden.is_none() {
-            if let Some(kd) = &c.kotlin {
-                let facade = ast
-                    .kotlin
-                    .as_ref()
-                    .and_then(|ku| ku.facade.as_ref())
-                    .is_some_and(|f| f.class == c.id);
-                if let Err(e) = verify_kotlin_class(c, facade, Some(cx.program.symbols())) {
-                    if let Some(p) = e.prov {
-                        out.push(Failure {
-                            detail: Some(e.to_string()),
-                            ..Failure::new(p.method, e.fallback_reason(), false)
-                        });
+        if cx.target == IdiomTarget::Kotlin {
+            if c.hidden
+                .as_ref()
+                .is_some_and(|h| !matches!(h.why, HideKind::Anonymous | HideKind::EnumSupport))
+            {
+                continue;
+            }
+            if c.hidden.is_none() {
+                if let Some(kd) = &c.kotlin {
+                    let facade = ast
+                        .kotlin
+                        .as_ref()
+                        .and_then(|ku| ku.facade.as_ref())
+                        .is_some_and(|f| f.class == c.id);
+                    if let Err(e) = verify_kotlin_class(c, facade, Some(cx.program.symbols())) {
+                        if let Some(p) = e.prov {
+                            out.push(Failure {
+                                detail: Some(e.to_string()),
+                                ..Failure::new(p.method, e.fallback_reason(), false)
+                            });
+                        }
                     }
+                    check_kotlin_class_bodies(cx, facts, &index, c, kd, facade, &mut out);
                 }
-                check_kotlin_class_bodies(cx, facts, &index, c, kd, facade, &mut out);
             }
         }
         for m in &c.members {
@@ -2490,6 +2498,7 @@ fn check_member(
                     suspend: false,
                     composable: false,
                     symbols: Some(cx.program.symbols()),
+                    backing_field: false,
                 };
                 let scope = Scope::for_synth(facts, ast, c, sm).with_index(index);
                 let mut fuel = Fuel::new(cx.opts.budgets.check);

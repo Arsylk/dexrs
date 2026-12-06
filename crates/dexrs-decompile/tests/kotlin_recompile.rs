@@ -83,6 +83,11 @@ mod tests {
         compile_time: Duration,
     }
 
+    /// `DEXRS_ORACLE_VERBOSE` set prints every diagnostic, removed unit and forced method.
+    fn verbose() -> bool {
+        std::env::var_os("DEXRS_ORACLE_VERBOSE").is_some()
+    }
+
     fn selected_sets() -> Vec<String> {
         let all = dexrs_testkit::kotlin_fixture_sets();
         match std::env::var("DEXRS_ORACLE_SETS") {
@@ -359,6 +364,11 @@ mod tests {
         } else {
             Vec::new()
         };
+        if verbose() {
+            for l in &libs {
+                println!("    [{set} {}] lib {}", variant.name, l.display());
+            }
+        }
         let mut base_cp = Vec::new();
         if let Ok(android) = dexrs_testkit::android_jar() {
             base_cp.push(android);
@@ -471,6 +481,11 @@ mod tests {
                                 .and_then(|e| e.get("message"))
                                 .and_then(JsonValue::as_string)
                                 .unwrap_or_else(|| "syntax error".to_owned());
+                            if verbose() {
+                                for e in u.get("errors").map_or(&[][..], JsonValue::items) {
+                                    println!("    [{set} {}] parse {src}: {e}", variant.name);
+                                }
+                            }
                             if let Some(uids) = by_file.get(&PathBuf::from(&src)) {
                                 for &uid in uids {
                                     removed.insert(uid, format!("parse: {msg}"));
@@ -482,48 +497,65 @@ mod tests {
             }
         }
 
-        // Helper to group live `.kt` files by (module, jvm_default, concat, compose).
-        let build_groups =
-            |pl: &Plan, rep: &ExportReport, rem: &BTreeMap<UnitId, String>, dir: &Path| {
-                let planned = pl
-                    .kotlin()
-                    .and_then(|k| k.as_any().downcast_ref::<KotlinPlanned>());
-                let mut kt_groups: BTreeMap<
-                    (String, &'static str, Option<&'static str>, bool),
-                    Vec<PathBuf>,
-                > = BTreeMap::new();
-                let mut java_files: Vec<PathBuf> = Vec::new();
-                let mut seen_kt: BTreeSet<PathBuf> = BTreeSet::new();
-                let use_compose = set == "compose" && !compose_plain;
-                for u in &rep.units {
-                    if rem.contains_key(&u.unit) || u.path.is_empty() {
-                        continue;
-                    }
-                    let p = dir.join(&u.path);
-                    if !p.is_file() {
-                        continue;
-                    }
-                    if p.extension().is_some_and(|e| e == "kt") {
-                        if !seen_kt.insert(p.clone()) {
-                            continue;
-                        }
-                        let key = if let Some(pk) = planned {
-                            (
-                                pk.units.module_name(u.unit).to_owned(),
-                                jvm_default_str(pk.units.jvm_default_mode(u.unit)),
-                                concat_str(pk.units.concat_mode(u.unit)),
-                                use_compose,
-                            )
-                        } else {
-                            ("main".to_owned(), "enable", None, use_compose)
-                        };
-                        kt_groups.entry(key).or_default().push(p);
-                    } else if p.extension().is_some_and(|e| e == "java") {
-                        java_files.push(p);
-                    }
+        // Helper to group live `.kt` files by Kotlin module (merging per-unit `jvm_default` and
+        // `concat` modes across the module so mutually-referencing R8-split files stay in one
+        // `kotlinc` invocation).
+        let build_groups = |pl: &Plan,
+                            rep: &ExportReport,
+                            rem: &BTreeMap<UnitId, String>,
+                            dir: &Path| {
+            type ModBatch = (&'static str, Option<&'static str>, Vec<PathBuf>);
+            let planned = pl
+                .kotlin()
+                .and_then(|k| k.as_any().downcast_ref::<KotlinPlanned>());
+            let mut by_mod: BTreeMap<(String, bool), ModBatch> = BTreeMap::new();
+            let mut java_files: Vec<PathBuf> = Vec::new();
+            let mut seen_kt: BTreeSet<PathBuf> = BTreeSet::new();
+            let use_compose = set == "compose" && !compose_plain;
+            for u in &rep.units {
+                if rem.contains_key(&u.unit) || u.path.is_empty() {
+                    continue;
                 }
-                (kt_groups.into_iter().collect::<Vec<_>>(), java_files)
-            };
+                let p = dir.join(&u.path);
+                if !p.is_file() {
+                    continue;
+                }
+                if p.extension().is_some_and(|e| e == "kt") {
+                    if !seen_kt.insert(p.clone()) {
+                        continue;
+                    }
+                    let (module, jdef, concat) = if let Some(pk) = planned {
+                        (
+                            pk.units.module_name(u.unit).to_owned(),
+                            jvm_default_str(pk.units.jvm_default_mode(u.unit)),
+                            concat_str(pk.units.concat_mode(u.unit)),
+                        )
+                    } else {
+                        ("main".to_owned(), "enable", None)
+                    };
+                    let entry =
+                        by_mod
+                            .entry((module, use_compose))
+                            .or_insert(("enable", None, Vec::new()));
+                    if jdef == "disable" || (jdef == "no-compatibility" && entry.0 == "enable") {
+                        entry.0 = jdef;
+                    }
+                    if concat.is_some() {
+                        entry.1 = concat;
+                    }
+                    entry.2.push(p);
+                } else if p.extension().is_some_and(|e| e == "java") {
+                    java_files.push(p);
+                }
+            }
+            let groups: Vec<(KtGroupKey, Vec<PathBuf>)> = by_mod
+                .into_iter()
+                .map(|((module, comp), (jdef, concat, files))| {
+                    ((module, jdef, concat, comp), files)
+                })
+                .collect();
+            (groups, java_files)
+        };
 
         // Rounds 1..=ROUNDS+1.
         for round in 1..=(ROUNDS + 1) {
@@ -559,6 +591,22 @@ mod tests {
                     .and_then(JsonValue::as_string)
                     .unwrap_or_else(|| "UNKNOWN".to_owned());
                 *factories.entry(factory.clone()).or_default() += 1;
+                if verbose() {
+                    let msg = d
+                        .get("message")
+                        .and_then(JsonValue::as_string)
+                        .unwrap_or_default();
+                    let src = d
+                        .get("source")
+                        .and_then(JsonValue::as_string)
+                        .unwrap_or_default();
+                    let file = src.rsplit('/').next().unwrap_or_default().to_owned();
+                    println!(
+                        "    [{set} {} r{round}] {factory} {file}: {}",
+                        variant.name,
+                        msg.lines().next().unwrap_or_default()
+                    );
+                }
                 let Some(src) = d.get("source").and_then(JsonValue::as_string) else {
                     continue;
                 };
@@ -762,6 +810,29 @@ mod tests {
             .as_ref()
             .map(|k| k.fallbacks.clone())
             .unwrap_or_default();
+        if verbose() {
+            for (uid, why) in &removed {
+                let name = plan
+                    .unit(*uid)
+                    .and_then(|u| program.get_class_by_id(u.top()))
+                    .map_or_else(
+                        || format!("unit#{}", uid.0),
+                        |d| common::binary(&program, d.ty),
+                    );
+                println!(
+                    "    [{set} {}] removed {name}: {}",
+                    variant.name,
+                    why.lines().next().unwrap_or_default()
+                );
+            }
+            for m in &forced_ever {
+                println!(
+                    "    [{set} {}] forced {}",
+                    variant.name,
+                    program.symbols().method_descriptor(*m)
+                );
+            }
+        }
         let removed_list: Vec<(String, String)> = removed
             .into_iter()
             .map(|(uid, why)| {

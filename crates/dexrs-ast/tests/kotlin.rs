@@ -182,6 +182,7 @@ fn unit_names_decls_literals(w: &mut World) -> UnitAst {
         ],
         property: vec![Some(0), Some(1)],
         delegation: None,
+        jvm: Vec::new(),
     });
     let f_in = w.f(cls, "in", "I");
     let f_data = w.f(cls, "data", "Ljava/lang/String;");
@@ -3789,6 +3790,7 @@ fn kotlin_review_regressions_compile_with_kotlinc() {
         }],
         property: vec![Some(0)],
         delegation: None,
+        jvm: Vec::new(),
     });
     c_primsub.kotlin = Some(Box::new(kd_ps));
     let u_primsub = kt_unit(c_primsub.id, vec![c_primsub], None);
@@ -4099,4 +4101,43 @@ fn kotlin_review_regressions_compile_with_kotlinc() {
         String::from_utf8_lossy(&res.stderr)
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn annotation_class_suppresses_element_body_methods() {
+    let mut w = World::new();
+    let str_t = w.j("Ljava/lang/String;");
+    let ann_desc = "Lp/MyAnn;";
+    let mut c = w.class(
+        ann_desc,
+        PUB | AccessFlags::INTERFACE | AccessFlags::ABSTRACT | AccessFlags::ANNOTATION,
+    );
+    c.kind = dexrs_ast::JClassKind::Annotation;
+    let m_val = w.m(ann_desc, "value", "()Ljava/lang/String;");
+    let mb_val = Mb::new(
+        m_val,
+        MethodKind::Instance,
+        PUB | AccessFlags::ABSTRACT,
+        str_t,
+    );
+    c.members.push(mb_val.done());
+    let m_num = w.m(ann_desc, "count", "()I");
+    let mb_num = Mb::new(
+        m_num,
+        MethodKind::Instance,
+        PUB | AccessFlags::ABSTRACT,
+        JType::INT,
+    );
+    c.members.push(mb_num.done());
+    let u = kt_unit(c.id, vec![c], None);
+    let out = print_kt(&w, &u);
+    let text = out.file_text();
+    assert!(
+        text.contains("annotation class MyAnn("),
+        "expected annotation class header:\n{text}"
+    );
+    assert!(
+        !text.contains("fun value(") && !text.contains("fun count("),
+        "annotation class must not emit body methods for elements:\n{text}"
+    );
 }

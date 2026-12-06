@@ -168,6 +168,7 @@ K0 and K1 run in parallel; K2a, K2b, K3 and V1 run in parallel after both; K4 fo
 may start with K2a to K3, but its suspend lambdas print through K3's creation-site fold, so
 its gate follows K3's, and its gate also follows K2a's and K2b's, so that nothing is deferred
 at it, `docs/KOTLIN.md` §11, D11); V2 follows V1 and the four K stages; K5 is the phase gate.
+A fallback-reduction stage (Wave 3, units `k4p` and `k4f`) ran between K4 and V2 (item 5).
 
 K1 lands every change that more than one later stage needs, so that the parallel stages own
 disjoint files:
@@ -574,7 +575,7 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
        22 replayed methods); on mobywatel outline 12, inlined accessor 1, merged continuation
        0, enum unboxing 0. Positive coverage comes from synthetic test data.
      - The mobywatel 80% target moves to a fallback-reduction stage before K5 (K4-5), which
-       takes the follow-ups below as its scope.
+       takes the follow-ups below as its scope (done 2026-12-06, below).
      - Follow-ups: (a) Kotlin printing repairs so that the coroutine fixture units recompile
        and the execution oracle runs the inverted code: `Ref$ObjectRef` boxes, modifiers of
        local classes (`private class`), inline-class mangled names (`Result.box-impl`,
@@ -593,6 +594,97 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
        `created with non-null completion` 9, `non-canonical continuation invokeSuspend` 3,
        `completion stored or passed elsewhere` 2, four reasons with 1 each), and the
        suspend lambdas hidden with static creators that have no Kotlin form.
+   - **Fallback-reduction stage (Wave 3). Done (2026-12-06; units `k4p`, Kotlin AST forms and
+     recompile, and `k4f`, mobywatel coroutine fallback reduction; decisions W3-1 to W3-6 in
+     `.orchestration/plugins/decisions-K4pf.md`; reports `k4p.json`, `k4p-api.md`,
+     `fix-k4p.json`, `k4f.json`, `fix-k4f.json`, `review-k4p.json` and `review-k4f.json` in
+     `.orchestration/plugins/reports/`; gate `stagegate-K4pf-1`, receipt
+     `target-gate/check-receipt.json`).** Base `25683ad` (K4). The two units worked in
+     separate worktrees, were reviewed (k4p: 3 critical and 8 major findings; k4f: 5 major),
+     fixed, and merged into the main tree. `scripts/check.sh --apk` exit 0 in 2,988 s (dev
+     2,892 passed, release 503, apk 54, 0 failed; plugin neutrality on 192 fixtures). During
+     the gate two K4 tests in `crates/dexrs-decompile/tests/kotlin_pipeline.rs` had stale
+     expectations updated: ``Result.`constructor-impl`(v)`` now prints as the exact
+     `Result.success(v)`. Java output is byte-identical to `target-shared/k4-base/dexrs` on
+     the 192 fixtures, hink (5,303 files) and mobywatel; Java and Kotlin exports are identical
+     at 1 and 16 threads on hink and mobywatel (`target-gate/accept.log`, shipped `release` binary).
+     The user accepted one contract change (W3-6: a suspend call's result typed by the
+     callee's metadata return type, `docs/KOTLIN.md` §4.2, §11 D3); every other amendment
+     documents exact behaviour and is folded into `docs/KOTLIN.md` (§1.2, §2.2, §3.1, §3.3,
+     §4.1 to §4.12, §5.1 to §5.3, §6.2, §6.3, §8, §9) and `docs/VERIFY.md` §6.1.
+     - `k4p`: the nine missing `dexrs-ast` forms, added additively (`docs/KOTLIN.md` §8:
+       `StructEq`, `NotNullCast`, `KNew`, object superclass delegation, `BackingField`,
+       `IsInitialized`, `LocalDelegate`, `PrimaryCtor::jvm`, annotation classes without member
+       bodies); follow-up (a)'s printing repairs (captured `var` for `Ref` boxes, local-class
+       modifiers, `Result` mangled names, kotlinx `$default`/`DefaultImpls` stubs, local
+       `FlowCollector` and `Continuation` objects, function-type anonymous classes, facade
+       `<clinit>`); Kotlin-only `NameEnv` facts (§5.2); legalise typing repairs (§3.3). Its
+       review removed `!!` outside dereferences, `as Mutable*` casts and unsound vararg
+       passing; the documented rules are the fixed ones. On mobywatel: `areEqual` 29,820
+       rewrites (the 28,330 `no AST form` refusals gone), `$default` calls 2,792 to 4,783,
+       `@JvmOverloads` 113, local delegated properties 61, object-delegation fallbacks 74 to
+       34.
+     - `k4f`: follow-up (b), the shape resolvers for R8-renamed kotlinx (`docs/KOTLIN.md`
+       §2.2, §9: CCI `Lju/p;`, `Lju/n;`, the probe tie-break, `intercepted` through
+       `Luq/b;->c` to `Luq/c;->c`; 0 false positives on the 20 `.r8o` mappings) and the
+       builder rows inside machines, suspend lambdas and Unit tails; follow-up (c), the
+       coroutine fallbacks (the nested-lambda helper rule of (E5), parameter-field
+       self-spills, the completion index of suspend-lambda constructors, R8-renamed
+       `$suspendImpl`, the redundant K1 suspend pre-pass removed); the small K4 items (plan
+       checks capped at `min(remaining, KotlinBudgets::method)`, continuation census judged
+       by the owner's final tier, `outer_when_to_switch` removed). Its review removed `!!`
+       on arguments (pre-1.4 checks throw `IllegalArgumentException`, not NPE), narrowed
+       helper inlining to the §4.3 rule, and made the census reconciliation charged and
+       fail-closed; that cost 458 machines (51.39% at k4f, 47.29% after the fix).
+     - Kotlin recompile, all 20 sets (kotlinc 2.4.21): d8 360/472 = 76.3%, `.r8` 359/472 =
+       76.1% (start of the wave 145/494 = 29.4% and 122/504 = 24.2%). Both totals pass K5's
+       70%; K5's 40%-per-set bar fails on three: `collections` d8 6/18 = 33.3%, `delegation`
+       d8 6/18 = 33.3% and `.r8` 6/19 = 31.6% (lowest other: `runtime` d8 25/57 = 43.9%,
+       `.r8` 25/58 = 43.1%). Six d8 and six `.r8` sets recompile at 100% (`.r8` `strings` has no Kotlin units). The fix lost
+       d8 29 and `.r8` 11 units against k4p's unreviewed 81.9%/78.4%: `delegation` (the
+       `ObservableProperty` objects that inline `Delegates.observable` regenerates keep
+       `Object`-erased value parameters that no exact override can type, so the class fails
+       `NOTHING_TO_OVERRIDE` and takes its file), `coroutinesx` d8 29 to 18 (a local class in
+       the range now blocks splitting an incompatible overwrite: `ASSIGNMENT_TYPE_MISMATCH`),
+       and `collections` d8 9 to 6 (non-provable `!!` outside dereferences now drops a tier).
+       Per-set table in `fix-k4p.json`.
+     - Execution equivalence: 0 differences (d8 `strings` 172 to 0 after the vararg fix).
+       `kotlin_exec_coroutines`: 0 differences on all four variants; `CoroutinesKt`,
+       `Fetcher` and `CoroutinesXKt` now recompile, so both builder rows and the d8 inverted
+       machines execute; 55 of 56 cases run. The 56th is `coroutinesx` d8 `useAll()`: `return
+       runBlocking { .. } as String?` into its non-null `String` return drops the method to a
+       fallback tier (the `!!` k4p printed there was not provably exact), so its case reaches
+       the fallback. Coroutine fixtures (CLI census with `--kotlin-lib`): 88/90, as at K4.
+     - Mobywatel candidate units (`--target kotlin --verify report --threads 3`): rewritten
+       5,291/11,187 = 47.29% of the machines (start of the wave 15.07%; continuations
+       608/2,972 = 20.5%, suspend lambdas 4,683/8,215 = 57.0%); `coroutines.inverted` 9,119,
+       `verify_failed` 0; builder rows `suspendCancellableCoroutine` 10 and `suspendCoroutine`
+       1 rewrites (K4: 0). All 21 fixed census candidate counts equal K01's, deferred 0.
+       Bounds (factor 0.57704): `throw_on_failure` unrewritten 11,559 <= 13,059.00 (margin
+       +1,500.00), `resume_before_invoke` 5,092 <= 6,459.97 (margin +1,367.97). D3 holds: 0
+       raw machines in 20,710 `.kt` files. Units 20,726 Kotlin / 24,653 Java (K4: 20,062 /
+       25,317). Coroutine unit fallbacks by first reason, K4 to Wave 3: `suspend lambda
+       member used outside it` 573 to 2, `non-suspend callee` 128 to 2, `suspend lambda
+       modifies parameter field` 49 to 0, `COROUTINE_SUSPENDED test not inverted` 23 to 0,
+       `unrecognised sentinel comparison` 11 to 0, `created with non-null completion` 9 to 0;
+       `callee in Java unit` 211 to 292 (exposed once the other blockers lifted; 292 of the 325
+       remaining), `kotlinx builder` 11, `create does more than store` 6 (value-class
+       `unbox-impl`), `non-canonical continuation invokeSuspend` 3.
+     - The 80% mobywatel target is not reached (47.29%). What still blocks it: 2,895 machines
+       in Kotlin units not rewritten, namely 1,788 continuations whose owner function prints
+       at a fallback tier (tier 3, `types`, in k4f's breakdown; 240 more after the review
+       removed `!!` outside dereferences) and 1,107 suspend lambdas (logged: `invokeSuspend at a fallback tier:
+       folded with its stub` 290, `creator at a fallback tier: hidden with it` 97); and 3,001
+       machines in Java units (576 continuations, 2,425 suspend lambdas; by owner set, k4f's
+       measurement, unit languages unchanged by the fix: K1+K4 1,527, K1 523, K4 370, K3 196,
+       K1+K3+K4 83, K1+K2a+K4 74, K2a 62, K3+K4 60, K1+K3 53, the rest 53).
+     - Compose 1.8+ data for the decision (W3-3; `docs/KOTLIN.md` §6.2(e) stayed strict):
+       196 machines (1.75% of 11,187) are blocked only by K3 Compose fallbacks (owner set
+       K3), and 424 (3.79%) lie in units with any K3 fallback; mobywatel has 1,685 `compose:`
+       fallback units. So a Compose 1.8+ extension alone moves the machine rate by at most
+       1.8 to 3.8 points.
+     - Next: V2 (item 7), then the Compose 1.8+ contract decision, then K5. Open items left by
+       this stage are in `.orchestration/plugins/backlog.md`.
 6. **V1. Verifier for Java.** Owns `crates/dexrs-verify/` except `src/kotlin/`: the Java
    lowering (with its own SSA construction), the canonicalisation, the simulation, the modes
    and the report (`docs/VERIFY.md` §2.1, §3 to §5, §7 to §9). Depends on K1. Acceptance: in
@@ -634,8 +726,9 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    coroutine checks' failures listed; at the Kotlin default (`enforce`) the fixture exports
    equal to the `report` exports except that each method `report` rejected is printed one or
    more tiers lower, with reason `relower: <kind>`.
-8. **K5. Phase gate.** Follows the fallback-reduction stage that takes K4's mobywatel 80%
-   target and follow-ups (item 5). No new code beyond fixes the measurements call for. Acceptance (the
+8. **K5. Phase gate.** Follows V2 and the Compose 1.8+ contract decision, after the
+   fallback-reduction stage (done 2026-12-06, item 5), which took K4's mobywatel 80% target
+   and follow-ups and reached 47.29%. No new code beyond fixes the measurements call for. Acceptance (the
    phase's, below); the rates of every stage are reported again over the candidate units
    with nothing deferred (the measurement rule, `docs/KOTLIN.md` §11, D11), each beside the
    rate its own gate reported, without a threshold.

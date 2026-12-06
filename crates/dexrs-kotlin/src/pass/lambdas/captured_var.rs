@@ -166,6 +166,9 @@ impl BoxCheck<'_> {
                     }
                     continue;
                 }
+                Stmt::LocalClass(_) => {
+                    self.has_anon = true;
+                }
                 _ => {}
             }
             s.for_each_expr(|e| self.visit_expr(e, depth + 1));

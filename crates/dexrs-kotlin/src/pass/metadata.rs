@@ -7,16 +7,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
     ClassAst, Expr, ExprKind, HideKind, JBinOp, JType, JTypeVarOwner, JvmDefaultMode, KClassKind,
-    KLog, KNull, KType, KVisibility, KotlinHide, Literal, LocalDecl, LocalId, MemberAst, MemberKey,
-    MethodAst, MethodKind, Modality, Stmt, Tier, UnitAst,
+    KFlags, KLog, KNull, KType, KVisibility, KotlinHide, Literal, LocalDecl, LocalId, MemberAst,
+    MemberKey, MethodAst, MethodKind, Modality, Stmt, SynthMethodAst, Tier, UnitAst,
 };
 use dexrs_idioms::{IdiomTarget, Pass, RefKey, UnitFacts, hide, walk};
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget};
 use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, Program, TypeId};
 
 use self::km_ast::{
-    OverrideCache, build_class_decl, build_fun_decl, collect_used_locals_in_stmts, hidden_by,
-    merge_locals, planned_of, remap_stmts_locals, substitute_local_in_stmts,
+    OverrideCache, build_class_decl, build_fun_decl, collect_used_locals_in_stmts,
+    generic_bridge_target, hidden_by, merge_locals, planned_of, remap_stmts_locals,
+    substitute_local_in_stmts,
 };
 use super::{KotlinRow, RowScope};
 use crate::km::KmClassKind;
@@ -946,18 +947,18 @@ fn apply_reified_placeholder(
                     if expr_known_non_null(inner, ctx.locals)
                         || ctx.reified_non_null.contains(base_name)
                     {
+                        // The non-null cast `x as T` (`ExprKind::NotNullCast`), not `x!! as T`.
                         let inner_owned = (**inner).clone();
-                        let inner_ty = inner_owned.ty.clone();
-                        let inner_prov = inner_owned.prov;
-                        **inner = Expr::new(
-                            ExprKind::NotNull(Box::new(inner_owned)),
-                            inner_ty,
-                            inner_prov,
-                        );
-                    } else {
-                        err = Some("reified non-null cast on nullable operand");
-                        return false;
+                        e.kind = ExprKind::NotNullCast {
+                            ty: tv.clone(),
+                            e: Box::new(inner_owned),
+                        };
+                        e.ty = tv.clone();
+                        replaced = true;
+                        return true;
                     }
+                    err = Some("reified non-null cast on nullable operand");
+                    return false;
                 }
                 *ty = tv.clone();
                 e.ty = tv.clone();
@@ -1090,16 +1091,127 @@ impl Pass for InterfaceDefaultsEnablePass {
     }
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+        let program = facts.program;
+        let s = program.symbols();
+        let mut changed = false;
+
+        // 0a. Hide synthetic/bridge forwarders to external-library `I$DefaultImpls` methods
+        //     (e.g. `CoroutineContext.Element.DefaultImpls.fold/get/minusKey/plus` on a class
+        //     implementing `CoroutineContext.Element` compiled under any `-Xjvm-default` mode).
+        // 0b. Hide JVM synthetic generic bridge methods delegating to a same-class specialized
+        //     override (e.g. `NoNodes.insertBottomUp(I, Object) -> insertBottomUp(I, Unit)`,
+        //     `IntToString.convert(Object) -> convert(I)`), and mark the specialized target
+        //     method `override`.
+        if let Some(planned) = planned_of(facts) {
+            let mut overrides = OverrideCache::default();
+            let all_class_ids: Vec<ClassId> = unit
+                .classes
+                .iter()
+                .filter(|c| {
+                    c.hidden
+                        .as_ref()
+                        .is_none_or(|h| h.why == HideKind::Anonymous)
+                        && !c.kind.is_interface()
+                })
+                .map(|c| c.id)
+                .collect();
+            for cid in all_class_ids {
+                if fuel.consume(1).is_err() {
+                    return changed;
+                }
+                let Some(c) = unit.class(cid) else { continue };
+                let c_ty = c.ty;
+                let mut ext_di_fwds: Vec<MethodId> = Vec::new();
+                let mut gen_bridges: Vec<(MethodId, MethodId, bool)> = Vec::new();
+                for m in c.methods() {
+                    if m.access.is_static()
+                        || matches!(m.kind, MethodKind::Constructor | MethodKind::StaticInit)
+                    {
+                        continue;
+                    }
+                    if m.hidden.is_none()
+                        && is_external_default_impls_forwarder(program, m)
+                        && (m.access.is_bridge()
+                            || planned.program.metadata(cid).is_none_or(|meta| {
+                                !matches!(&meta.metadata, KotlinMetadata::Class(kc) if kc.functions.iter().any(|f| {
+                                    f.signature.as_ref().is_some_and(|sig| {
+                                        let msym = s.method(m.id);
+                                        s.get_string(msym.name) == Some(sig.name.as_str())
+                                            && s.proto_descriptor(msym.proto) == sig.descriptor
+                                    })
+                                }))
+                            }))
+                    {
+                        ext_di_fwds.push(m.id);
+                        continue;
+                    }
+                    if m.access.is_bridge() {
+                        if let Some(target_id) = generic_bridge_target(program, facts, c_ty, m.id) {
+                            let target_visible = c
+                                .methods()
+                                .any(|tm| tm.id == target_id && tm.hidden.is_none());
+                            if target_visible {
+                                let is_ovr = overrides.is_override_method(
+                                    program,
+                                    &planned.program,
+                                    c_ty,
+                                    m.id,
+                                    fuel,
+                                );
+                                gen_bridges.push((m.id, target_id, is_ovr));
+                            }
+                        }
+                    }
+                }
+                for f in ext_di_fwds {
+                    changed |= hide::hide(
+                        unit,
+                        MemberKey::Method(f),
+                        hidden_by(
+                            HideKind::Kotlin(KotlinHide::InterfaceDefault),
+                            MemberKey::Class(cid),
+                        ),
+                    );
+                }
+                for (bridge_id, target_id, is_ovr) in gen_bridges {
+                    if let Some(bm) = unit.method_mut(bridge_id) {
+                        if bm.hidden.is_none() {
+                            changed |= hide::hide(
+                                unit,
+                                MemberKey::Method(bridge_id),
+                                hidden_by(
+                                    HideKind::Kotlin(KotlinHide::InterfaceDefault),
+                                    MemberKey::Method(target_id),
+                                ),
+                            );
+                        } else if let Some(h) = bm.hidden.as_mut() {
+                            if h.absorbed_by.is_none() {
+                                h.absorbed_by = Some(MemberKey::Method(target_id));
+                                changed = true;
+                            }
+                        }
+                    }
+                    if is_ovr {
+                        if let Some(tm) = unit.method_mut(target_id) {
+                            if let Some(kf) = tm.kotlin.as_deref_mut() {
+                                if !kf.modifiers.flags.contains(KFlags::OVERRIDE) {
+                                    kf.modifiers.flags = kf.modifiers.flags.with(KFlags::OVERRIDE);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if unit
             .kotlin
             .as_ref()
             .is_none_or(|k| k.jvm_default != JvmDefaultMode::Enable)
         {
-            return false;
+            return changed;
         }
-        let program = facts.program;
-        let s = program.symbols();
-        let mut changed = false;
 
         // 1. On each interface `I`, hide `access$<m>$jd` synthetic static accessors and
         //    `I$DefaultImpls` classes when exactness holds.
@@ -1337,6 +1449,8 @@ impl Pass for InterfaceDefaultsDisablePass {
                 .unwrap_or_default();
 
             let mut moves: Vec<(MethodId, MethodId)> = Vec::new(); // (di_method, iface_method)
+            let mut priv_moves: Vec<(MethodId, Box<str>)> = Vec::new(); // private static helpers in DefaultImpls
+            let mut default_stubs: Vec<(MethodId, usize, BTreeMap<usize, Expr>)> = Vec::new();
             let mut super_callers: BTreeSet<MethodId> = BTreeSet::new();
             let mut all_ok = true;
             for dm in di.methods() {
@@ -1344,6 +1458,80 @@ impl Pass for InterfaceDefaultsDisablePass {
                     continue;
                 }
                 if !dm.access.is_static() || dm.has_no_body() || dm.tier >= Tier::Listing {
+                    all_ok = false;
+                    break;
+                }
+                let sym = s.method(dm.id);
+                let name = s.get_string(sym.name).unwrap_or("");
+                let Some(proto) = s.get_proto(sym.proto) else {
+                    all_ok = false;
+                    break;
+                };
+                if proto.params.first() != Some(&iface_ty) {
+                    all_ok = false;
+                    break;
+                }
+                // Private interface helper (`private fun render(...)` compiled as `private static`
+                // on `I$DefaultImpls`): fold into `I` as a private member when only `di` calls it.
+                if dm.access.is_private() {
+                    let only_di_refs = facts
+                        .plan
+                        .decl_refs()
+                        .of(RefKey::Method(dm.id))
+                        .iter()
+                        .all(|&cid_ref| cid_ref == di_id)
+                        && program.xrefs_to_method(dm.id).iter().all(|site| {
+                            program
+                                .method_def(site.method)
+                                .is_some_and(|(cd, _)| cd.id == di_id)
+                        });
+                    if only_di_refs && !name.is_empty() {
+                        priv_moves.push((dm.id, name.into()));
+                        continue;
+                    }
+                    all_ok = false;
+                    break;
+                }
+                // `$default` stub on `I$DefaultImpls` targeting an interface method of `I`:
+                // attach default parameter expressions to `I`'s method so `kotlinc -jvm-default=disable`
+                // regenerates the stub. Only allowed when no method in this unit still calls `dm`.
+                if dm.access.is_synthetic() && name.ends_with("$default") {
+                    let no_in_unit_callers = facts
+                        .plan
+                        .decl_refs()
+                        .of(RefKey::Method(dm.id))
+                        .iter()
+                        .all(|&cid_ref| cid_ref == di_id)
+                        && program.xrefs_to_method(dm.id).iter().all(|site| {
+                            program.method_def(site.method).is_some_and(|(cd, _)| {
+                                cd.id == di_id
+                                    || (!facts.in_unit(cd.id)
+                                        && facts
+                                            .plan
+                                            .unit_of(cd.id)
+                                            .is_some_and(|u| !planned.units.is_kotlin_unit(u)))
+                            })
+                        });
+                    let matched = if no_in_unit_callers {
+                        unit.class(iface_id).and_then(|iface| {
+                            iface.methods().find_map(|im| {
+                                if im.hidden.is_some() || im.access.is_static() {
+                                    return None;
+                                }
+                                let (ext_off, defs) =
+                                    crate::pass::defaults::extract_interface_default_stub(
+                                        program, planned, dm, im,
+                                    )?;
+                                Some((im.id, ext_off, defs))
+                            })
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((im_id, ext_off, defs)) = matched {
+                        default_stubs.push((im_id, ext_off, defs));
+                        continue;
+                    }
                     all_ok = false;
                     break;
                 }
@@ -1356,16 +1544,6 @@ impl Pass for InterfaceDefaultsDisablePass {
                     iface_ty,
                     &mut super_callers,
                 ) {
-                    all_ok = false;
-                    break;
-                }
-                let sym = s.method(dm.id);
-                let name = s.get_string(sym.name).unwrap_or("");
-                let Some(proto) = s.get_proto(sym.proto) else {
-                    all_ok = false;
-                    break;
-                };
-                if proto.params.first() != Some(&iface_ty) {
                     all_ok = false;
                     break;
                 }
@@ -1389,6 +1567,8 @@ impl Pass for InterfaceDefaultsDisablePass {
             if !all_ok || moves.is_empty() {
                 continue;
             }
+
+            let priv_map: BTreeMap<MethodId, Box<str>> = priv_moves.iter().cloned().collect();
 
             // Move bodies from `I$DefaultImpls` into `I`'s abstract methods.
             for (dm_id, im_id) in moves {
@@ -1437,6 +1617,10 @@ impl Pass for InterfaceDefaultsDisablePass {
                             substitute_local_in_stmts(&mut stmts, remapped_p, &param_expr);
                         }
                     }
+                    // Rewrite calls to folded private `DefaultImpls` helpers into `this.helper(args)`.
+                    if !priv_map.is_empty() {
+                        rewrite_priv_default_impls_calls(&mut stmts, iface_ty, &priv_map);
+                    }
                     // Rewrite `SuperIface$DefaultImpls.foo(this, args)` -> `super<SuperIface>.foo(args)`.
                     rewrite_super_default_impls_calls(program, &mut stmts, None);
                     im.body.stmts = stmts;
@@ -1446,6 +1630,64 @@ impl Pass for InterfaceDefaultsDisablePass {
                             kf.modifiers.modality = Modality::Open;
                         }
                     }
+                }
+            }
+
+            // Attach default argument expressions extracted from `I$DefaultImpls.<m>$default`.
+            for (im_id, ext_off, defs) in default_stubs {
+                if let Some(im) = unit.method_mut(im_id) {
+                    if let Some(kf) = im.kotlin.as_deref_mut() {
+                        if kf.params.len() + ext_off == im.params.len() {
+                            for (jvm_idx, def_expr) in defs {
+                                if jvm_idx < ext_off {
+                                    continue;
+                                }
+                                if let Some(kp) = kf.params.get_mut(jvm_idx - ext_off) {
+                                    if kp.default.is_none() {
+                                        kp.default = Some(def_expr);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Move private static helpers from `I$DefaultImpls` into `I` as private `SynthMethodAst`s.
+            for (pm_id, pm_name) in priv_moves {
+                let dm_clone = unit
+                    .class(di_id)
+                    .and_then(|c| c.methods().find(|m| m.id == pm_id))
+                    .cloned();
+                let Some(dm) = dm_clone else { continue };
+                let Some(this_param) = dm.params.first().map(|p| p.local) else {
+                    continue;
+                };
+                let mut body = dm.body;
+                if let Some(d) = body.locals.get_mut(this_param.index()) {
+                    d.role = dexrs_ast::LocalRole::Var;
+                    d.kotlin = None;
+                }
+                let this_expr = Expr {
+                    kind: ExprKind::This,
+                    ty: JType::class(iface_ty),
+                    prov: None,
+                };
+                substitute_local_in_stmts(&mut body.stmts, this_param, &this_expr);
+                rewrite_priv_default_impls_calls(&mut body.stmts, iface_ty, &priv_map);
+                rewrite_super_default_impls_calls(program, &mut body.stmts, None);
+                let mut sm = SynthMethodAst::new(
+                    pm_name,
+                    MemberKey::Method(pm_id),
+                    AccessFlags::PRIVATE,
+                    dm.ret,
+                );
+                sm.type_params = dm.type_params;
+                sm.params = dm.params.into_iter().skip(1).collect();
+                sm.throws = dm.throws;
+                sm.body = body;
+                if let Some(iface) = unit.class_mut(iface_id) {
+                    iface.members.push(MemberAst::Synth(sm));
                 }
             }
 
@@ -1728,6 +1970,64 @@ fn is_super_default_impls_forwarder(program: &Program<'_>, m: &MethodAst) -> boo
     is_enable_default_impls_forwarder(program, m, &empty)
 }
 
+/// Whether instance method `m` is a pure single-statement forwarder to an external-library
+/// `I$DefaultImpls.<same_name>(this, p0, p1, ...)` method (e.g. `CoroutineContext.Element`).
+fn is_external_default_impls_forwarder(program: &Program<'_>, m: &MethodAst) -> bool {
+    if m.access.is_static() || m.has_no_body() || m.tier >= Tier::Listing {
+        return false;
+    }
+    let stmts: Vec<&Stmt> = m
+        .body
+        .stmts
+        .iter()
+        .filter(|st| !matches!(st, Stmt::Comment(_)))
+        .collect();
+    let call_expr = match stmts.as_slice() {
+        [Stmt::Return(Some(e)) | Stmt::Expr(e)] => walk::strip_casts(e),
+        _ => return false,
+    };
+    let ExprKind::Call {
+        target: InvokeTarget::Method(target),
+        recv: None,
+        args,
+        ..
+    } = &call_expr.kind
+    else {
+        return false;
+    };
+    if args.len() != m.params.len() + 1 {
+        return false;
+    }
+    if !args
+        .first()
+        .is_some_and(|a| matches!(walk::strip_casts(a).kind, ExprKind::This))
+    {
+        return false;
+    }
+    let params_ok = args
+        .iter()
+        .skip(1)
+        .zip(&m.params)
+        .all(|(a, p)| matches!(walk::strip_casts(a).kind, ExprKind::Local(l) if l == p.local));
+    if !params_ok {
+        return false;
+    }
+    let s = program.symbols();
+    let tsym = s.method(*target);
+    let tcls_desc = s.type_desc(tsym.class);
+    let Some(iface_stem) = tcls_desc.strip_suffix("$DefaultImpls;") else {
+        return false;
+    };
+    let iface_desc = format!("{iface_stem};");
+    // Only external-library `$DefaultImpls` (not defined in this DEX program).
+    if s.lookup_type(&iface_desc)
+        .is_some_and(|t| program.class(t).is_some())
+    {
+        return false;
+    }
+    shape::name(program, *target) == shape::name(program, m.id)
+}
+
 fn all_callers_are_default_impls(facts: &UnitFacts<'_>, m: MethodId) -> bool {
     let program = facts.program;
     let s = program.symbols();
@@ -1808,11 +2108,13 @@ fn check_disable_di_callers(
             }
             return false;
         }
-        // Out-of-unit caller: must be in a Kotlin unit compiled in Disable mode and match
-        // an implementing-class forwarder or super-override on a subtype of `iface_ty`.
+        // Out-of-unit caller: implementing subtype instance method of the same name.
+        // Because `kotlinc -jvm-default=disable` regenerates `I$DefaultImpls`, both Kotlin
+        // Disable units (which hide their own forwarders) and Java units (which keep calling
+        // `I.DefaultImpls.m(this, args)`) remain valid.
         let out_ok = facts.plan.unit_of(cd.id).is_some_and(|u| {
-            planned.units.is_kotlin_unit(u)
-                && planned.units.jvm_default_mode(u) == JvmDefaultMode::Disable
+            !planned.units.is_kotlin_unit(u)
+                || planned.units.jvm_default_mode(u) == JvmDefaultMode::Disable
         }) && shape::name(program, site.method) == dm_name;
         if !out_ok {
             return false;
@@ -1931,6 +2233,42 @@ fn is_disable_impl_forwarder(program: &Program<'_>, m: &MethodAst) -> Option<Typ
         .zip(&m.params)
         .all(|(a, p)| matches!(a.kind, ExprKind::Local(l) if l == p.local));
     args_ok.then_some(tsym.class)
+}
+
+fn rewrite_priv_default_impls_calls(
+    stmts: &mut Vec<Stmt>,
+    iface_ty: TypeId,
+    priv_map: &BTreeMap<MethodId, Box<str>>,
+) {
+    let _ = walk::rewrite_exprs(stmts, |e| {
+        let ExprKind::Call {
+            recv: None,
+            target: InvokeTarget::Method(m),
+            kind: InvokeKind::Static,
+            type_args,
+            args,
+        } = &mut e.kind
+        else {
+            return false;
+        };
+        let Some(name) = priv_map.get(m) else {
+            return false;
+        };
+        if args.is_empty() {
+            return false;
+        }
+        let mut all_args = std::mem::take(args);
+        let first = all_args.remove(0);
+        let targs = std::mem::take(type_args);
+        e.kind = ExprKind::SynthCall {
+            class: iface_ty,
+            recv: Some(Box::new(first)),
+            name: name.clone(),
+            type_args: targs,
+            args: all_args,
+        };
+        true
+    });
 }
 
 fn rewrite_super_default_impls_calls(

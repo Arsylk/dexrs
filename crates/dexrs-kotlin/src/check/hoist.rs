@@ -346,7 +346,7 @@ impl Hoister<'_> {
                 self.hoist_expr_uncond(l, pre, depth + 1);
                 self.wrap_conditional_assigns(r, depth + 1);
             }
-            ExprKind::Binary { l, r, .. } => {
+            ExprKind::Binary { l, r, .. } | ExprKind::StructEq { l, r, .. } => {
                 self.hoist_pair(l, r, pre, depth + 1);
             }
             ExprKind::ArrayIndex { arr, idx } => {
@@ -387,8 +387,19 @@ impl Hoister<'_> {
             | ExprKind::InstanceOf { e: x, .. }
             | ExprKind::NotNull(x)
             | ExprKind::SafeCast { e: x, .. }
-            | ExprKind::ArrayLength(x) => {
+            | ExprKind::ArrayLength(x)
+            | ExprKind::NotNullCast { e: x, .. }
+            | ExprKind::LocalDelegate(x) => {
                 self.hoist_expr_uncond(x, pre, depth + 1);
+            }
+            ExprKind::IsInitialized { recv, .. } => {
+                if let Some(o) = recv {
+                    self.hoist_expr_uncond(o, pre, depth + 1);
+                }
+            }
+            ExprKind::KNew(n) => {
+                let n = &mut **n;
+                self.hoist_kargs(n.outer.as_mut(), &mut n.args, pre, depth + 1);
             }
             ExprKind::Field { obj, .. }
             | ExprKind::PropertyRead { recv: obj, .. }
@@ -513,7 +524,8 @@ impl Hoister<'_> {
             | ExprKind::MethodHandleConst(_)
             | ExprKind::MethodTypeConst(_)
             | ExprKind::ObjectRef(_)
-            | ExprKind::CoroutineContext => {}
+            | ExprKind::CoroutineContext
+            | ExprKind::BackingField => {}
         }
     }
 
@@ -619,12 +631,24 @@ impl Hoister<'_> {
     }
 
     fn hoist_kcall(&mut self, kc: &mut dexrs_ast::KCall, pre: &mut Vec<Stmt>, depth: usize) {
-        if let Some(r) = &mut kc.recv {
+        self.hoist_kargs(kc.recv.as_mut(), &mut kc.args, pre, depth);
+    }
+
+    /// Hoists a receiver evaluated first and then Kotlin arguments in order (a `KCall` or a
+    /// `KNew`).
+    fn hoist_kargs(
+        &mut self,
+        mut recv: Option<&mut Expr>,
+        args: &mut [dexrs_ast::KArg],
+        pre: &mut Vec<Stmt>,
+        depth: usize,
+    ) {
+        if let Some(r) = recv.as_deref_mut() {
             self.hoist_expr_uncond(r, pre, depth);
         }
-        let mut per_pre: Vec<Vec<Stmt>> = Vec::with_capacity(kc.args.len());
+        let mut per_pre: Vec<Vec<Stmt>> = Vec::with_capacity(args.len());
         let mut last_non_empty: Option<usize> = None;
-        for (i, a) in kc.args.iter_mut().enumerate() {
+        for (i, a) in args.iter_mut().enumerate() {
             if self.fuel.remaining() == 0 {
                 per_pre.push(Vec::new());
                 continue;
@@ -640,7 +664,7 @@ impl Hoister<'_> {
             return;
         };
         let last_written = self.build_last_written(&per_pre, last);
-        if let Some(r) = &mut kc.recv {
+        if let Some(r) = recv {
             // Receiver is evaluated before index 0, so any write at index >= 0 conflicts.
             if !self.is_pure_against_any(r, &last_written, 0) {
                 self.spill_to_temp(r, pre);
@@ -649,7 +673,7 @@ impl Hoister<'_> {
         for (i, p) in per_pre.into_iter().take(last + 1).enumerate() {
             pre.extend(p);
             if i < last {
-                if let Some(a) = kc.args.get_mut(i) {
+                if let Some(a) = args.get_mut(i) {
                     if !self.is_pure_against_after(&a.value, &last_written, i, 0) {
                         self.spill_to_temp(&mut a.value, pre);
                     }

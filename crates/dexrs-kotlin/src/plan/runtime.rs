@@ -401,6 +401,12 @@ pub struct RuntimeMap {
     intercepted: Option<MethodId>,
     probe_coroutine_suspended: Option<MethodId>,
     kotlinx_cancellable: Option<KotlinxCancellable>,
+    /// The references that resolve to `intercepted`, `probeCoroutineSuspended` and
+    /// `SafeContinuation.getOrThrow` (the role method and its inherited-static aliases, such
+    /// as a facade subclass's `Luq/b;->c` for `Luq/c;->c`), sorted.
+    intercepted_refs: Vec<MethodId>,
+    probe_refs: Vec<MethodId>,
+    get_or_throw_refs: Vec<MethodId>,
 }
 
 /// The kotlinx `suspendCancellableCoroutine` roles (`docs/KOTLIN.md` §4.2 K4-8 row), resolved
@@ -434,6 +440,9 @@ impl Default for RuntimeMap {
             intercepted: None,
             probe_coroutine_suspended: None,
             kotlinx_cancellable: None,
+            intercepted_refs: Vec::new(),
+            probe_refs: Vec::new(),
+            get_or_throw_refs: Vec::new(),
         }
     }
 }
@@ -578,11 +587,41 @@ impl RuntimeMap {
     }
 
     /// The kotlinx `CancellableContinuationImpl` roles of the `suspendCancellableCoroutine`
-    /// row, resolved by name or reference only (`None` when any of them is absent, as under R8
-    /// renaming, so the row refuses).
+    /// row, resolved by name or reference, else by shape when R8 renamed them
+    /// (`k4-builders-design.md` §5); `None` when any of them does not resolve, so the row
+    /// refuses.
     #[must_use]
     pub fn kotlinx_cancellable(&self) -> Option<KotlinxCancellable> {
         self.kotlinx_cancellable
+    }
+
+    /// Whether the call target `m` is `intercepted`: the role method or a reference that
+    /// resolves to it as a static call through the superclass chain (R8 calls the facade
+    /// subclass's inherited static).
+    #[must_use]
+    pub fn is_intercepted(&self, m: MethodId) -> bool {
+        self.intercepted_refs.binary_search(&m).is_ok()
+    }
+
+    /// Whether the call target `m` is `probeCoroutineSuspended` (the role method or an
+    /// inherited-static reference to it).
+    #[must_use]
+    pub fn is_probe_coroutine_suspended(&self, m: MethodId) -> bool {
+        self.probe_refs.binary_search(&m).is_ok()
+    }
+
+    /// The references [`is_probe_coroutine_suspended`](Self::is_probe_coroutine_suspended)
+    /// accepts, sorted (empty when the role does not resolve).
+    #[must_use]
+    pub fn probe_refs(&self) -> &[MethodId] {
+        &self.probe_refs
+    }
+
+    /// Whether the call target `m` is `SafeContinuation.getOrThrow` (the role method or a
+    /// reference that resolves to it).
+    #[must_use]
+    pub fn is_safe_continuation_get_or_throw(&self, m: MethodId) -> bool {
+        self.get_or_throw_refs.binary_search(&m).is_ok()
     }
 
     /// The report rows, in [`RuntimeRole::ALL`] order.
@@ -3529,7 +3568,22 @@ fn resolve_coroutine_helpers(cx: &mut Cx<'_, '_, '_>, lib: &LibraryMetadata, map
                 cands.push(m);
             }
         }
-        if let [only] = cands.as_slice() {
+        // Tie-break (`k4-builders-design.md` §5): `probeCoroutineResumed` has the same empty
+        // shape. Drop a candidate that a state-machine base calls
+        // (`BaseContinuationImpl.resumeWith` calls `probeCoroutineResumed`), and keep one only
+        // when one of its calls is the only effect of the taken branch of a sentinel test
+        // (`if (r == S') probe(K)`); still unique, else unresolved.
+        let mut kept = Vec::new();
+        for m in cands {
+            let from_base = p
+                .xrefs_to_method(m)
+                .iter()
+                .any(|site| map.bases.contains(&s.method(site.method).class));
+            if !from_base && called_as_probe_tail(cx, map, m) {
+                kept.push(m);
+            }
+        }
+        if let [only] = kept.as_slice() {
             map.probe_coroutine_suspended = Some(*only);
         }
     }
@@ -3564,7 +3618,457 @@ fn resolve_coroutine_helpers(cx: &mut Cx<'_, '_, '_>, lib: &LibraryMetadata, map
             get_result,
             iface,
         });
+    } else if impl_ty.is_none() && iface.is_none() {
+        map.kotlinx_cancellable = cancellable_by_shape(cx, map, cont_ty);
     }
+
+    // 6. The inherited-static references of the helpers (`Luq/b;->c` resolving to `Luq/c;->c`).
+    map.intercepted_refs = map
+        .intercepted
+        .map(|m| static_refs(p, m))
+        .unwrap_or_default();
+    map.probe_refs = map
+        .probe_coroutine_suspended
+        .map(|m| static_refs(p, m))
+        .unwrap_or_default();
+    map.get_or_throw_refs = map
+        .safe_continuation_get_or_throw
+        .map(|m| vec![m])
+        .unwrap_or_default();
+}
+
+/// The most subclasses [`static_refs`] visits.
+const MAX_ALIAS_CLASSES: usize = 256;
+
+/// `m` and every method reference on a program subclass of `m`'s class (transitively) that
+/// resolves to `m` as a static call: R8 keeps the facade subclass in a call
+/// (`invoke-static Luq/b;->c` for `IntrinsicsKt.intercepted`, defined on its superclass
+/// `IntrinsicsKt__IntrinsicsJvmKt` = `Luq/c;`). Sorted.
+fn static_refs(p: &Program<'_>, m: MethodId) -> Vec<MethodId> {
+    let s = p.symbols();
+    let mut out = vec![m];
+    let sym = s.method(m);
+    let target = p.resolve_method_def(m, InvokeKind::Static);
+    if target.is_some() {
+        let name = shape::name(p, m).to_owned();
+        let mut work = vec![sym.class];
+        let mut seen = BTreeSet::new();
+        while let Some(t) = work.pop() {
+            if seen.len() >= MAX_ALIAS_CLASSES || !seen.insert(t) {
+                continue;
+            }
+            for &sub in p.subclasses(t) {
+                let Some(def) = p.get_class_by_id(sub) else {
+                    continue;
+                };
+                if let Some(r) = s.lookup_method(def.ty, &name, sym.proto) {
+                    if r != m && p.resolve_method_def(r, InvokeKind::Static) == target {
+                        out.push(r);
+                    }
+                }
+                work.push(def.ty);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The method `m` resolves to as a static call (`m` itself when it is defined or does not
+/// resolve to a program definition).
+fn resolved_static(p: &Program<'_>, m: MethodId) -> MethodId {
+    p.resolve_method_def(m, InvokeKind::Static)
+        .and_then(|(c, i)| p.get_class_by_id(c)?.methods.get(i).map(|d| d.id))
+        .unwrap_or(m)
+}
+
+/// Whether `op` defines the `COROUTINE_SUSPENDED` sentinel: a static call that resolves to a
+/// `getCOROUTINE_SUSPENDED` role method, or an `sget` of `CoroutineSingletons.COROUTINE_SUSPENDED`.
+fn defines_sentinel(p: &Program<'_>, map: &RuntimeMap, op: &Op) -> bool {
+    match *op {
+        Op::Invoke {
+            kind: InvokeKind::Static,
+            target: InvokeTarget::Method(m),
+            ..
+        } => {
+            let getters = map.methods(R::GetCoroutineSuspended);
+            getters.contains(&m) || getters.contains(&resolved_static(p, m))
+        }
+        Op::StaticGet {
+            field: dexrs_ir::FieldTarget::Field(f),
+            ..
+        } => map.suspended_field.is_some_and(|sf| {
+            sf == f
+                || p.resolve_field_def(f)
+                    .and_then(|(c, i)| p.get_class_by_id(c)?.fields.get(i).map(|d| d.id))
+                    == Some(sf)
+        }),
+        _ => false,
+    }
+}
+
+/// The most callers of a helper a tie-break or a corroboration lifts.
+const MAX_HELPER_CALLERS: usize = 64;
+
+/// The distinct methods calling `m` (at most [`MAX_HELPER_CALLERS`]), in id order.
+fn callers(p: &Program<'_>, m: MethodId) -> Vec<MethodId> {
+    let mut out: BTreeSet<MethodId> = BTreeSet::new();
+    for site in p.xrefs_to_method(m) {
+        out.insert(site.method);
+    }
+    out.into_iter().take(MAX_HELPER_CALLERS).collect()
+}
+
+/// A builder tail of `ir`: `if (r == S')` (or `!=`) with `S'` a sentinel definition, whose
+/// taken branch holds only one static call of `probe` (and casts) and falls through to the
+/// not-taken successor. Returns `(test block, r, the probe's argument)`.
+fn probe_tails(
+    p: &Program<'_>,
+    map: &RuntimeMap,
+    ir: &MethodIr,
+    probe: MethodId,
+) -> Vec<(dexrs_ir::BlockId, ValueId, ValueId)> {
+    let mut out = Vec::new();
+    for (bi, blk) in ir.blocks.iter().enumerate() {
+        let Terminator::If {
+            cond: cond @ (Cond::Eq | Cond::Ne),
+            lhs,
+            rhs: Some(rhs),
+            then_,
+            else_,
+        } = blk.term
+        else {
+            continue;
+        };
+        let (taken, skip) = if cond == Cond::Eq {
+            (then_, else_)
+        } else {
+            (else_, then_)
+        };
+        let Some(pblk) = ir.block(taken) else {
+            continue;
+        };
+        if pblk.preds.len() != 1 {
+            continue;
+        }
+        let Terminator::Goto(next) = pblk.term else {
+            continue;
+        };
+        let falls_through = next == skip
+            || ir
+                .block(next)
+                .is_some_and(|nb| nb.insts.is_empty() && nb.term == Terminator::Goto(skip));
+        if !falls_through {
+            continue;
+        }
+        let mut probe_arg = None;
+        let mut only = true;
+        for &ii in &pblk.insts {
+            match ir.inst(ii).map(|x| x.op) {
+                Some(Op::Invoke {
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(cm),
+                    args,
+                    dst: None,
+                }) if probe_arg.is_none() && resolved_static(p, cm) == probe => {
+                    match ir.operands_of(args) {
+                        [a] => probe_arg = Some(*a),
+                        _ => only = false,
+                    }
+                }
+                Some(Op::CheckCast { .. }) => {}
+                _ => only = false,
+            }
+        }
+        let Some(arg) = probe_arg.filter(|_| only) else {
+            continue;
+        };
+        for (sp, r) in [(lhs, rhs), (rhs, lhs)] {
+            if sp != r && shape::def_op(ir, sp).is_some_and(|op| defines_sentinel(p, map, op)) {
+                if let Ok(b) = u32::try_from(bi) {
+                    out.push((dexrs_ir::BlockId(b), r, arg));
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether one call of `probe` is a builder tail's probe (`probe_tails`) in one of its callers.
+fn called_as_probe_tail(cx: &mut Cx<'_, '_, '_>, map: &RuntimeMap, probe: MethodId) -> bool {
+    let p = cx.program;
+    for caller in callers(p, probe) {
+        let Some(ir) = cx.lift(caller) else { continue };
+        if !probe_tails(p, map, &ir, probe).is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// The kotlinx `CancellableContinuationImpl` roles by name-free shape
+/// (`k4-builders-design.md` §5 and review amendments 7, 8, 11), for an R8-renamed kotlinx:
+///
+/// - CCI: a non-interface, non-abstract class (it may be open) that is transitively a
+///   `Continuation` and not a machine base or `SafeContinuation`; with exactly one constructor
+///   `(Continuation, int)` (either order), at least one `volatile int` and two `volatile Object`
+///   instance fields, and a static atomic field updater (or `Unsafe` use);
+/// - `CancellableContinuation`: the unique interface CCI lists that extends `Continuation`;
+/// - `initCancellability`: the `()V` instance method of CCI called on the new value right after
+///   `<init>(s, intercepted(K), 1)` in the same block (constants and `intercepted` between);
+/// - `getResult`: the `()Object` instance method of CCI called on that value whose result is
+///   the `r` of a builder tail (`probe_tails`) probing the same `K`; its body reads the sentinel.
+///
+/// Every such site must agree on the two methods, at least one site must exist, and the CCI
+/// class must be unique; else `None` (the row refuses).
+fn cancellable_by_shape(
+    cx: &mut Cx<'_, '_, '_>,
+    map: &RuntimeMap,
+    cont_ty: TypeId,
+) -> Option<KotlinxCancellable> {
+    let p = cx.program;
+    let s = p.symbols();
+    let probe = map.probe_coroutine_suspended?;
+    let intercepted = map.intercepted?;
+    let obj_ty = p.object_type();
+    let int_ty = s.lookup_type("I")?;
+    let cont_desc = s.type_desc(cont_ty).to_owned();
+    let protos: Vec<ProtoId> = [format!("({cont_desc}I)V"), format!("(I{cont_desc})V")]
+        .iter()
+        .filter_map(|d| s.lookup_proto_desc(d))
+        .collect();
+    if protos.is_empty() {
+        return None;
+    }
+    let updaters: Vec<TypeId> = [
+        "Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;",
+        "Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;",
+        "Lsun/misc/Unsafe;",
+    ]
+    .iter()
+    .filter_map(|d| s.lookup_type(d))
+    .collect();
+    let mut found: Vec<KotlinxCancellable> = Vec::new();
+    for def in p.classes() {
+        let ctors: Vec<MethodId> = def
+            .methods
+            .iter()
+            .filter(|m| shape::name(p, m.id) == "<init>")
+            .map(|m| m.id)
+            .collect();
+        let [ctor] = ctors.as_slice() else { continue };
+        if !protos.contains(&s.method(*ctor).proto)
+            || def.access.is_interface()
+            || def.access.is_abstract()
+            || map.bases.contains(&def.ty)
+            || map.safe_continuation == Some(def.ty)
+            || p.is_subtype(def.ty, cont_ty) != dexrs_model::Subtype::Yes
+        {
+            continue;
+        }
+        let volatile = |ty: TypeId| {
+            def.fields
+                .iter()
+                .filter(|f| !f.is_static && f.access.is_volatile() && s.field(f.id).ty == ty)
+                .count()
+        };
+        if volatile(int_ty) < 1 || volatile(obj_ty) < 2 {
+            continue;
+        }
+        let atomics = def
+            .fields
+            .iter()
+            .any(|f| f.is_static && updaters.contains(&s.field(f.id).ty))
+            || def.methods.iter().any(|m| {
+                p.callees(m.id)
+                    .any(|(_, c, _)| updaters.contains(&s.method(c).class))
+            });
+        if !atomics {
+            continue;
+        }
+        let ifaces: Vec<TypeId> = def
+            .interfaces
+            .iter()
+            .copied()
+            .filter(|&t| {
+                t != cont_ty
+                    && is_interface(p, t).is_some()
+                    && p.is_subtype(t, cont_ty) == dexrs_model::Subtype::Yes
+            })
+            .collect();
+        let [iface] = ifaces.as_slice() else { continue };
+        let mut pairs: BTreeSet<(MethodId, MethodId)> = BTreeSet::new();
+        for caller in callers(p, *ctor) {
+            if s.method(caller).class == def.ty {
+                continue;
+            }
+            let Some(ir) = cx.lift(caller) else { continue };
+            let tails = probe_tails(p, map, &ir, probe);
+            for site in cancellable_sites(p, &ir, def.ty, *ctor, intercepted) {
+                for &(_, r, k) in &tails {
+                    let Some(Op::Invoke {
+                        target: InvokeTarget::Method(gm),
+                        args,
+                        ..
+                    }) = shape::def_op(&ir, r)
+                    else {
+                        continue;
+                    };
+                    let k_ok = unwrap_casts(&ir, k) == unwrap_casts(&ir, site.k);
+                    if k_ok
+                        && s.method(*gm).class == def.ty
+                        && ir.operands_of(*args) == [site.s]
+                        && shape::signature(p, *gm)
+                            .is_some_and(|(ps, ret)| ps.is_empty() && ret == obj_ty)
+                    {
+                        pairs.insert((site.init, *gm));
+                    }
+                }
+            }
+        }
+        let [(init, get_result)] = pairs.into_iter().collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let Some(gr) = cx.lift(get_result) else {
+            continue;
+        };
+        if !gr.insts.iter().any(|i| defines_sentinel(p, map, &i.op)) {
+            continue;
+        }
+        found.push(KotlinxCancellable {
+            impl_ty: def.ty,
+            ctor: *ctor,
+            init_cancellability: init,
+            get_result,
+            iface: *iface,
+        });
+    }
+    match found.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
+/// `v` without its `check-cast`s.
+fn unwrap_casts(ir: &MethodIr, v: ValueId) -> ValueId {
+    let mut cur = v;
+    for _ in 0..16 {
+        match shape::def_op(ir, cur) {
+            Some(Op::CheckCast { obj, .. }) => cur = *obj,
+            _ => break,
+        }
+    }
+    cur
+}
+
+/// One `suspendCancellableCoroutine` prefix: `s = new CCI`, `<init>(s, intercepted(K), 1)`
+/// (either argument order) and the `()V` call on `s` right after it (`initCancellability`).
+struct CancellableSite {
+    s: ValueId,
+    k: ValueId,
+    init: MethodId,
+}
+
+/// The prefixes of `ir` for class `cci` with constructor `ctor` (see [`cancellable_by_shape`]).
+fn cancellable_sites(
+    p: &Program<'_>,
+    ir: &MethodIr,
+    cci: TypeId,
+    ctor: MethodId,
+    intercepted: MethodId,
+) -> Vec<CancellableSite> {
+    let syms = p.symbols();
+    let void_ty = syms.lookup_type("V");
+    let is_one = |v: ValueId| {
+        matches!(
+            shape::def_op(ir, v),
+            Some(Op::Const {
+                value: ConstValue::I32(1),
+                ..
+            })
+        )
+    };
+    let intercepted_arg = |v: ValueId| match shape::def_op(ir, v) {
+        Some(Op::Invoke {
+            kind: InvokeKind::Static,
+            target: InvokeTarget::Method(m),
+            args,
+            ..
+        }) if resolved_static(p, *m) == intercepted => match ir.operands_of(*args) {
+            [k] => Some(*k),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for blk in &ir.blocks {
+        let insts = &blk.insts;
+        for (pos, &ii) in insts.iter().enumerate() {
+            let Some(Op::NewInstance { dst: sv, ty }) = ir.inst(ii).map(|x| x.op) else {
+                continue;
+            };
+            if ty != cci {
+                continue;
+            }
+            let mut k_arg = None;
+            let mut init = None;
+            for &nx in insts.iter().skip(pos + 1).take(8) {
+                let Some(op) = ir.inst(nx).map(|x| x.op) else {
+                    break;
+                };
+                match op {
+                    Op::Const { .. } => {}
+                    Op::Invoke {
+                        kind: InvokeKind::Static,
+                        target: InvokeTarget::Method(m),
+                        ..
+                    } if resolved_static(p, m) == intercepted && k_arg.is_none() => {}
+                    Op::Invoke {
+                        kind: InvokeKind::Direct,
+                        target: InvokeTarget::Method(m),
+                        args,
+                        dst: None,
+                    } if m == ctor && k_arg.is_none() => {
+                        let ops = ir.operands_of(args);
+                        let [recv, a, b] = ops else { break };
+                        if *recv != sv {
+                            break;
+                        }
+                        k_arg = match (intercepted_arg(*a), intercepted_arg(*b)) {
+                            (Some(kv), None) if is_one(*b) => Some(kv),
+                            (None, Some(kv)) if is_one(*a) => Some(kv),
+                            _ => None,
+                        };
+                        if k_arg.is_none() {
+                            break;
+                        }
+                    }
+                    Op::Invoke {
+                        target: InvokeTarget::Method(m),
+                        args,
+                        dst: None,
+                        ..
+                    } if k_arg.is_some() => {
+                        let ok = syms.method(m).class == cci
+                            && ir.operands_of(args) == [sv]
+                            && shape::signature(p, m)
+                                .is_some_and(|(ps, ret)| ps.is_empty() && Some(ret) == void_ty);
+                        if ok {
+                            init = Some(m);
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            if let (Some(k), Some(init)) = (k_arg, init) {
+                out.push(CancellableSite { s: sv, k, init });
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

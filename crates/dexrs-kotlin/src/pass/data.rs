@@ -2584,6 +2584,7 @@ fn fold_value_class(
             }],
             property: vec![Some(0)],
             delegation: None,
+            jvm: Vec::new(),
         });
 
         // Place any extracted `constructor-impl` `init { ... }` statements into `kd.init_order`.

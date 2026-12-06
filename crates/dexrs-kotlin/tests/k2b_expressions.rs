@@ -479,7 +479,7 @@ fn intrinsics_param_expr_notnull_cast_areequal_and_lateinit() {
                 },
                 str_jty.clone(),
             )),
-            // Negative areEqual with null constant + valid areEqual refused for missing AST form:
+            // Negative areEqual with null constant + valid areEqual rewritten to structural `==`:
             Stmt::Expr(Expr::synth(
                 ExprKind::Call {
                     recv: None,
@@ -599,11 +599,14 @@ fn intrinsics_param_expr_notnull_cast_areequal_and_lateinit() {
             "areEqual",
             "null constant operand"
         ));
-        assert!(has_refusal_containing(
-            &m1_after.kotlin_log,
-            "areEqual",
-            "no AST form for structural =="
-        ));
+        assert!(has_log(&m1_after.kotlin_log, "areEqual", true));
+        assert!(m1_after.body.stmts.iter().any(|s| matches!(
+            s,
+            Stmt::Expr(Expr {
+                kind: ExprKind::StructEq { negated: false, .. },
+                ..
+            })
+        )));
 
         // Verify lateinit getter has no dead `return null` left and ends in `return v!!`.
         let MemberAst::Method(m2_after) = &unit.classes[0].members[1] else {
@@ -2358,6 +2361,7 @@ fn defaults_ctor_with_expr_call_tail_and_jvm_overloads_positive_and_negative() {
                 ],
                 property: vec![None, None],
                 delegation: None,
+                jvm: Vec::new(),
             }),
             properties: Vec::new(),
             init_order: Vec::new(),
@@ -4732,194 +4736,226 @@ fn fix_default_constructor_refuses_when_call_uses_non_trailing_named_default() {
         let stub_id = ds.stub;
         let caller_id = find_method(program, "Lfx/kotlin/special/Greeter;", "getGreeting");
 
-        let mut cls = ClassAst::new(greeter_cid, greeter_ty, AccessFlags::PUBLIC);
-        cls.kotlin = Some(Box::new(KotlinClassDecl {
-            kind: KClassKind::Class,
-            modifiers: KModifiers::default(),
-            type_params: Vec::new(),
-            primary: Some(PrimaryCtor {
-                ctor: target_id,
-                visibility: dexrs_ast::KVisibility::Public,
-                params: vec![
-                    KParam {
-                        local: LocalId(0),
-                        name: "prefix".into(),
-                        ty: KType::not_null(str_jty.clone()),
-                        default: None,
-                        vararg: false,
-                    },
-                    KParam {
-                        local: LocalId(1),
-                        name: "suffix".into(),
-                        ty: KType::not_null(JType::INT),
-                        default: None,
-                        vararg: false,
-                    },
+        // Positive: a non-trailing omitted parameter prints a named argument
+        // (`ExprKind::KNew`). Negative: a placeholder that is not the zero value keeps the
+        // call and the stub, so the primary constructor gets no defaults.
+        for positive in [true, false] {
+            let omitted = if positive {
+                Expr::lit(Literal::Null, JType::Null)
+            } else {
+                Expr::lit(Literal::Str(JString::from("x")), str_jty.clone())
+            };
+            let mut cls = ClassAst::new(greeter_cid, greeter_ty, AccessFlags::PUBLIC);
+            cls.kotlin = Some(Box::new(KotlinClassDecl {
+                kind: KClassKind::Class,
+                modifiers: KModifiers::default(),
+                type_params: Vec::new(),
+                primary: Some(PrimaryCtor {
+                    ctor: target_id,
+                    visibility: dexrs_ast::KVisibility::Public,
+                    params: vec![
+                        KParam {
+                            local: LocalId(0),
+                            name: "prefix".into(),
+                            ty: KType::not_null(str_jty.clone()),
+                            default: None,
+                            vararg: false,
+                        },
+                        KParam {
+                            local: LocalId(1),
+                            name: "suffix".into(),
+                            ty: KType::not_null(JType::INT),
+                            default: None,
+                            vararg: false,
+                        },
+                    ],
+                    property: vec![None, None],
+                    delegation: None,
+                    jvm: Vec::new(),
+                }),
+                supertypes: Vec::new(),
+                properties: Vec::new(),
+                init_order: Vec::new(),
+                locals: vec![
+                    make_local(str_jty.clone(), LocalRole::Param),
+                    make_local(JType::INT, LocalRole::Param),
                 ],
-                property: vec![None, None],
-                delegation: None,
-            }),
-            supertypes: Vec::new(),
-            properties: Vec::new(),
-            init_order: Vec::new(),
-            locals: vec![
+                companion: None,
+            }));
+            let mut m_target = MethodAst::new(
+                target_id,
+                MethodKind::Constructor,
+                AccessFlags::PUBLIC,
+                JType::VOID,
+            );
+            m_target.params = vec![
+                JParam {
+                    local: LocalId(0),
+                    annotations: Vec::new(),
+                },
+                JParam {
+                    local: LocalId(1),
+                    annotations: Vec::new(),
+                },
+            ];
+            m_target.body.locals = vec![
                 make_local(str_jty.clone(), LocalRole::Param),
                 make_local(JType::INT, LocalRole::Param),
-            ],
-            companion: None,
-        }));
-        let mut m_target = MethodAst::new(
-            target_id,
-            MethodKind::Constructor,
-            AccessFlags::PUBLIC,
-            JType::VOID,
-        );
-        m_target.params = vec![
-            JParam {
-                local: LocalId(0),
-                annotations: Vec::new(),
-            },
-            JParam {
-                local: LocalId(1),
-                annotations: Vec::new(),
-            },
-        ];
-        m_target.body.locals = vec![
-            make_local(str_jty.clone(), LocalRole::Param),
-            make_local(JType::INT, LocalRole::Param),
-        ];
+            ];
 
-        // Stub with bit 0 defaulting param 0 to "hi".
-        let mut m_stub = MethodAst::new(
-            stub_id,
-            MethodKind::Constructor,
-            AccessFlags::PUBLIC | AccessFlags::SYNTHETIC,
-            JType::VOID,
-        );
-        m_stub.params = vec![
-            JParam {
-                local: LocalId(0),
-                annotations: Vec::new(),
-            },
-            JParam {
-                local: LocalId(1),
-                annotations: Vec::new(),
-            },
-            JParam {
-                local: LocalId(2),
-                annotations: Vec::new(),
-            },
-            JParam {
-                local: LocalId(3),
-                annotations: Vec::new(),
-            },
-        ];
-        m_stub.body.locals = vec![
-            make_local(str_jty.clone(), LocalRole::Param),
-            make_local(JType::INT, LocalRole::Param),
-            make_local(JType::INT, LocalRole::Param),
-            make_local(JType::class(program.object_type()), LocalRole::Param),
-        ];
-        m_stub.body.stmts = vec![
-            Stmt::If {
-                cond: Expr::synth(
-                    ExprKind::Binary {
-                        op: JBinOp::Ne,
-                        l: Box::new(Expr::synth(
-                            ExprKind::Binary {
-                                op: JBinOp::And,
-                                l: Box::new(Expr::local(LocalId(2), JType::INT)),
-                                r: Box::new(Expr::lit(Literal::Int(1), JType::INT)),
-                            },
-                            JType::INT,
-                        )),
-                        r: Box::new(Expr::lit(Literal::Int(0), JType::INT)),
-                    },
-                    JType::BOOLEAN,
-                ),
-                then: vec![Stmt::Expr(Expr::synth(
-                    ExprKind::Assign {
-                        target: Box::new(Expr::local(LocalId(0), str_jty.clone())),
-                        op: None,
-                        value: Box::new(Expr::lit(
-                            Literal::Str(JString::from("hi")),
-                            str_jty.clone(),
-                        )),
-                    },
-                    str_jty.clone(),
-                ))],
-                else_: Vec::new(),
-            },
-            Stmt::CtorCall {
-                kind: dexrs_ast::CtorKind::This,
-                outer: None,
-                ctor: Some(target_id),
-                args: vec![
-                    Expr::local(LocalId(0), str_jty.clone()),
-                    Expr::local(LocalId(1), JType::INT),
-                ],
-                implicit: false,
-            },
-        ];
+            // Stub with bit 0 defaulting param 0 to "hi".
+            let mut m_stub = MethodAst::new(
+                stub_id,
+                MethodKind::Constructor,
+                AccessFlags::PUBLIC | AccessFlags::SYNTHETIC,
+                JType::VOID,
+            );
+            m_stub.params = vec![
+                JParam {
+                    local: LocalId(0),
+                    annotations: Vec::new(),
+                },
+                JParam {
+                    local: LocalId(1),
+                    annotations: Vec::new(),
+                },
+                JParam {
+                    local: LocalId(2),
+                    annotations: Vec::new(),
+                },
+                JParam {
+                    local: LocalId(3),
+                    annotations: Vec::new(),
+                },
+            ];
+            m_stub.body.locals = vec![
+                make_local(str_jty.clone(), LocalRole::Param),
+                make_local(JType::INT, LocalRole::Param),
+                make_local(JType::INT, LocalRole::Param),
+                make_local(JType::class(program.object_type()), LocalRole::Param),
+            ];
+            m_stub.body.stmts = vec![
+                Stmt::If {
+                    cond: Expr::synth(
+                        ExprKind::Binary {
+                            op: JBinOp::Ne,
+                            l: Box::new(Expr::synth(
+                                ExprKind::Binary {
+                                    op: JBinOp::And,
+                                    l: Box::new(Expr::local(LocalId(2), JType::INT)),
+                                    r: Box::new(Expr::lit(Literal::Int(1), JType::INT)),
+                                },
+                                JType::INT,
+                            )),
+                            r: Box::new(Expr::lit(Literal::Int(0), JType::INT)),
+                        },
+                        JType::BOOLEAN,
+                    ),
+                    then: vec![Stmt::Expr(Expr::synth(
+                        ExprKind::Assign {
+                            target: Box::new(Expr::local(LocalId(0), str_jty.clone())),
+                            op: None,
+                            value: Box::new(Expr::lit(
+                                Literal::Str(JString::from("hi")),
+                                str_jty.clone(),
+                            )),
+                        },
+                        str_jty.clone(),
+                    ))],
+                    else_: Vec::new(),
+                },
+                Stmt::CtorCall {
+                    kind: dexrs_ast::CtorKind::This,
+                    outer: None,
+                    ctor: Some(target_id),
+                    args: vec![
+                        Expr::local(LocalId(0), str_jty.clone()),
+                        Expr::local(LocalId(1), JType::INT),
+                    ],
+                    implicit: false,
+                },
+            ];
 
-        // Caller omits param 0 (mask = 1) while passing param 1 (non-trailing named ctor default!)
-        // -> DefaultCallPass refuses it, so DefaultConstructorPass MUST ALSO refuse attaching
-        // defaults onto `primary` (preventing Platform declaration clash)!
-        let mut m_caller = MethodAst::new(
-            caller_id,
-            MethodKind::Static,
-            AccessFlags::PUBLIC | AccessFlags::STATIC,
-            JType::class(greeter_ty),
-        );
-        m_caller.body.stmts = vec![Stmt::Return(Some(Expr::synth(
-            ExprKind::New {
-                ty: JType::class(greeter_ty),
-                outer: None,
-                ctor: Some(stub_id),
-                args: vec![
-                    Expr::lit(Literal::Null, JType::Null),
-                    Expr::lit(Literal::Int(7), JType::INT),
-                    Expr::lit(Literal::Int(1), JType::INT),
-                    Expr::lit(Literal::Null, JType::Null),
-                ],
-                body: None,
-            },
-            JType::class(greeter_ty),
-        )))];
+            // Caller omits param 0 (mask = 1) while passing param 1 (non-trailing named ctor default!)
+            // -> DefaultCallPass refuses it, so DefaultConstructorPass MUST ALSO refuse attaching
+            // defaults onto `primary` (preventing Platform declaration clash)!
+            let mut m_caller = MethodAst::new(
+                caller_id,
+                MethodKind::Static,
+                AccessFlags::PUBLIC | AccessFlags::STATIC,
+                JType::class(greeter_ty),
+            );
+            m_caller.body.stmts = vec![Stmt::Return(Some(Expr::synth(
+                ExprKind::New {
+                    ty: JType::class(greeter_ty),
+                    outer: None,
+                    ctor: Some(stub_id),
+                    args: vec![
+                        omitted.clone(),
+                        Expr::lit(Literal::Int(7), JType::INT),
+                        Expr::lit(Literal::Int(1), JType::INT),
+                        Expr::lit(Literal::Null, JType::Null),
+                    ],
+                    body: None,
+                },
+                JType::class(greeter_ty),
+            )))];
 
-        cls.members.push(MemberAst::Method(m_target));
-        cls.members.push(MemberAst::Method(m_stub));
-        cls.members.push(MemberAst::Method(m_caller));
+            cls.members.push(MemberAst::Method(m_target));
+            cls.members.push(MemberAst::Method(m_stub));
+            cls.members.push(MemberAst::Method(m_caller));
 
-        let mut unit = empty_kotlin_unit(greeter_cid, vec![cls], ConcatMode::Indy);
-        let sigs = UnitSignatures::default();
-        let lift = |mid| plan_util::lift_method(program, mid);
-        let facts = UnitFacts {
-            program,
-            plan,
-            sigs: &sigs,
-            methods: &[],
-            lift_other: &lift,
-            unit: UnitId(0),
-        };
-        assert!(!run_passes(
-            &["$default constructor", "$default call"],
-            &mut unit,
-            &facts
-        ));
-        // Primary ctor must NOT have defaults attached while stub stays visible!
-        let primary = unit.classes[0]
-            .kotlin
-            .as_ref()
-            .unwrap()
-            .primary
-            .as_ref()
-            .unwrap();
-        assert!(primary.params.iter().all(|p| p.default.is_none()));
-        assert!(has_refusal_containing(
-            &unit.classes[0].kotlin_log,
-            "$default constructor",
-            "not rewritable"
-        ));
+            let mut unit = empty_kotlin_unit(greeter_cid, vec![cls], ConcatMode::Indy);
+            let sigs = UnitSignatures::default();
+            let lift = |mid| plan_util::lift_method(program, mid);
+            let facts = UnitFacts {
+                program,
+                plan,
+                sigs: &sigs,
+                methods: &[],
+                lift_other: &lift,
+                unit: UnitId(0),
+            };
+            let changed = run_passes(
+                &["$default constructor", "$default call"],
+                &mut unit,
+                &facts,
+            );
+            if positive {
+                // The omitted `prefix` prints as a named call: `Greeter(suffix = 7)`.
+                assert!(changed);
+                let MemberAst::Method(caller) = &unit.classes[0].members[2] else {
+                    panic!("caller");
+                };
+                let Some(Stmt::Return(Some(Expr {
+                    kind: ExprKind::KNew(n),
+                    ..
+                }))) = caller.body.stmts.first()
+                else {
+                    panic!("expected a KNew, got {:?}", caller.body.stmts);
+                };
+                assert_eq!(n.ctor, target_id);
+                assert_eq!(n.args.len(), 1);
+                assert_eq!(n.args[0].param, 1);
+                assert_eq!(n.args[0].name.as_deref(), Some("times"));
+                assert_eq!(n.default.as_ref().map(|d| d.stub), Some(stub_id));
+                continue;
+            }
+            assert!(!changed);
+            // Primary ctor must NOT have defaults attached while stub stays visible!
+            let primary = unit.classes[0]
+                .kotlin
+                .as_ref()
+                .unwrap()
+                .primary
+                .as_ref()
+                .unwrap();
+            assert!(primary.params.iter().all(|p| p.default.is_none()));
+            assert!(has_refusal_containing(
+                &unit.classes[0].kotlin_log,
+                "$default constructor",
+                "not rewritable"
+            ));
+        }
     });
 }

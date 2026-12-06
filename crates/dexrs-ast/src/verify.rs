@@ -179,6 +179,15 @@ pub enum BodyErrorKind {
     SafeCallShape,
     /// Kotlin: a raw node with no Kotlin form either (`no Kotlin form: <node>`).
     NoKotlinForm(&'static str),
+    /// Kotlin: `field` outside a custom accessor of a property with a backing field.
+    BackingFieldOutsideAccessor,
+    /// Kotlin: a local delegate anywhere but the initialiser of a declaration.
+    LocalDelegateOutsideDeclaration,
+    /// Kotlin: an `object`'s primary constructor with parameters.
+    ObjectPrimaryParams,
+    /// Kotlin: an `init { }` block that assigns the backing field of a property whose
+    /// accessors use `field` (in Kotlin the assignment would call the custom setter).
+    BackingFieldAssignedInInit,
 }
 
 impl BodyError {
@@ -260,6 +269,16 @@ impl fmt::Display for BodyErrorKind {
             ),
             Self::SafeCallShape => f.write_str("safe call whose access has no empty receiver slot"),
             Self::NoKotlinForm(n) => write!(f, "no Kotlin form: {n}"),
+            Self::BackingFieldOutsideAccessor => {
+                f.write_str("backing field outside its property's custom accessor")
+            }
+            Self::LocalDelegateOutsideDeclaration => {
+                f.write_str("local delegate outside a declaration's initialiser")
+            }
+            Self::ObjectPrimaryParams => f.write_str("object primary constructor with parameters"),
+            Self::BackingFieldAssignedInInit => {
+                f.write_str("init block assigns the backing field of a property with `field`")
+            }
         }
     }
 }

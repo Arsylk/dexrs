@@ -610,7 +610,8 @@ pub(crate) fn visit_expr_children_and_blocks<'a>(e: &'a Expr, f: &mut impl FnMut
         | ExprKind::MethodHandleConst(_)
         | ExprKind::MethodTypeConst(_)
         | ExprKind::ObjectRef(_)
-        | ExprKind::CoroutineContext => {}
+        | ExprKind::CoroutineContext
+        | ExprKind::BackingField => {}
         ExprKind::Field { obj, .. }
         | ExprKind::PropertyRead { recv: obj, .. }
         | ExprKind::CallableRef { recv: obj, .. } => {
@@ -627,7 +628,9 @@ pub(crate) fn visit_expr_children_and_blocks<'a>(e: &'a Expr, f: &mut impl FnMut
         | ExprKind::Cast { e: x, .. }
         | ExprKind::InstanceOf { e: x, .. }
         | ExprKind::NotNull(x)
-        | ExprKind::SafeCast { e: x, .. } => f(Child::Expr(x)),
+        | ExprKind::SafeCast { e: x, .. }
+        | ExprKind::NotNullCast { e: x, .. }
+        | ExprKind::LocalDelegate(x) => f(Child::Expr(x)),
         ExprKind::Call { recv, args, .. }
         | ExprKind::SynthCall { recv, args, .. }
         | ExprKind::ExternCall { recv, args, .. } => {
@@ -661,7 +664,7 @@ pub(crate) fn visit_expr_children_and_blocks<'a>(e: &'a Expr, f: &mut impl FnMut
                 f(Child::Expr(x));
             }
         }
-        ExprKind::Binary { l, r, .. } => {
+        ExprKind::Binary { l, r, .. } | ExprKind::StructEq { l, r, .. } => {
             f(Child::Expr(l));
             f(Child::Expr(r));
         }
@@ -765,6 +768,19 @@ pub(crate) fn visit_expr_children_and_blocks<'a>(e: &'a Expr, f: &mut impl FnMut
                 f(Child::Expr(k));
             }
             f(Child::Block(calc));
+        }
+        ExprKind::IsInitialized { recv, .. } => {
+            if let Some(r) = recv {
+                f(Child::Expr(r));
+            }
+        }
+        ExprKind::KNew(n) => {
+            if let Some(o) = &n.outer {
+                f(Child::Expr(o));
+            }
+            for a in &n.args {
+                f(Child::Expr(&a.value));
+            }
         }
     }
 }

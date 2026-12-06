@@ -826,14 +826,11 @@ fn reified_marker_handles_nullable_array_non_null_as_and_rejects_non_synthetic()
             assert_eq!(after.body.stmts.len(), 1);
             match &after.body.stmts[0] {
                 Stmt::Return(Some(Expr {
-                    kind: ExprKind::Cast { ty: cast_ty, e },
+                    kind: ExprKind::NotNullCast { ty: cast_ty, .. },
                     ..
                 })) => {
+                    // `ExprKind::NotNullCast` prints non-null `as T`, not `as T?`.
                     assert!(matches!(cast_ty, JType::TypeVar { name, .. } if &**name == "T"));
-                    assert!(
-                        dexrs_ast::kotlin_cast_prints_non_null(e),
-                        "reified k=1 non-null cast must print non-null `as T`, not `as T?`"
-                    );
                 }
                 other => panic!("unexpected stmt: {other:?}"),
             }

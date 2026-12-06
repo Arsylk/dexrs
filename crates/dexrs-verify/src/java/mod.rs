@@ -311,7 +311,8 @@ pub(crate) fn push_expr_children<'a>(
         | ExprKind::Run(_)
         | ExprKind::KLambda(_)
         | ExprKind::ObjectRef(_)
-        | ExprKind::CoroutineContext => {}
+        | ExprKind::CoroutineContext
+        | ExprKind::BackingField => {}
         ExprKind::Field { obj, .. } => {
             if let Some(o) = obj {
                 out.push(o);
@@ -349,8 +350,10 @@ pub(crate) fn push_expr_children<'a>(
         | ExprKind::Cast { e, .. }
         | ExprKind::InstanceOf { e, .. }
         | ExprKind::NotNull(e)
-        | ExprKind::SafeCast { e, .. } => out.push(e),
-        ExprKind::Binary { l, r, .. } => {
+        | ExprKind::SafeCast { e, .. }
+        | ExprKind::NotNullCast { e, .. }
+        | ExprKind::LocalDelegate(e) => out.push(e),
+        ExprKind::Binary { l, r, .. } | ExprKind::StructEq { l, r, .. } => {
             out.push(l);
             out.push(r);
         }
@@ -433,6 +436,11 @@ pub(crate) fn push_expr_children<'a>(
             }
         }
         ExprKind::Remember { keys, .. } => out.extend(keys.iter()),
+        ExprKind::IsInitialized { recv, .. } => out.extend(recv.as_deref()),
+        ExprKind::KNew(n) => {
+            out.extend(n.outer.as_ref());
+            out.extend(n.args.iter().map(|a| &a.value));
+        }
     }
 }
 

@@ -310,10 +310,14 @@ fn is_entry_rewritten(
     is_fallback_tier: &dyn Fn(MethodId) -> bool,
 ) -> bool {
     match (entry.construct, entry.instance) {
+        // Rewritten only while the owner function prints at Tier 1/2: an owner that `finish`
+        // or the verifier dropped to a fallback tier hides the class with it (§4.2), which is
+        // not a rewrite.
         (Construct::MachineContinuation, Instance::Class(c)) => idx.class(c).is_some_and(|cl| {
-            cl.hidden
-                .as_ref()
-                .is_some_and(|h| matches!(h.why, HideKind::Kotlin(KotlinHide::Continuation { .. })))
+            cl.hidden.as_ref().is_some_and(|h| {
+                matches!(h.why, HideKind::Kotlin(KotlinHide::Continuation { function })
+                    if !is_fallback_tier(function))
+            })
         }),
         (Construct::MachineSuspendLambda, Instance::Class(c)) => {
             scan.suspend_lambda_folded.contains(&c)

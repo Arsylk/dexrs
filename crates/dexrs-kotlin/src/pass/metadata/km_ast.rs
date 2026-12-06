@@ -118,17 +118,34 @@ pub(crate) fn class_tp_scope<'a>(
             break;
         }
         steps += 1;
+        let Some(def) = program.get_class_by_id(cid) else {
+            break;
+        };
         if let Some(KotlinMetadata::Class(kc)) = kp.metadata(cid).map(|m| &m.metadata) {
             layers.push(&kc.type_parameters);
+            if let Some(dexrs_model::Enclosing::Method(enclosing_mid)) =
+                program.class_decl(def.ty).map(|d| d.enclosing)
+            {
+                if let Some(kf) = kp
+                    .decl_of_method(enclosing_mid)
+                    .and_then(|d| kp.index().function(d))
+                {
+                    if !kf.type_parameters.is_empty() {
+                        layers.push(&kf.type_parameters);
+                    }
+                }
+                cur = program
+                    .symbols()
+                    .get_method(enclosing_mid)
+                    .and_then(|sym| program.class_id(sym.class));
+                continue;
+            }
             if !kc.flags.is_inner() {
                 break;
             }
         } else {
             break;
         }
-        let Some(def) = program.get_class_by_id(cid) else {
-            break;
-        };
         let desc = program.symbols().type_desc(def.ty);
         cur = outer_class_from_desc(program, desc);
     }
@@ -244,8 +261,15 @@ fn km_to_ktype_at(
             } else {
                 // Out-of-scope type parameter (e.g. from an enclosing inlined function on an
                 // anonymous class): fall back to the erased JVM type rather than emitting an
-                // undeclared `T0`.
-                fallback_ktype(symbols, fallback, nullable || flexible)
+                // undeclared `T0`. An unconstrained Kotlin type parameter has upper bound `Any?`,
+                // so when erasing to `Object` preserve nullability unless definitely non-null.
+                let erased_to_obj = fallback.is_none_or(|f| {
+                    f.class_id()
+                        .is_some_and(|t| symbols.type_desc(t) == "Ljava/lang/Object;")
+                });
+                let fb_null =
+                    nullable || flexible || (erased_to_obj && !km.flags.is_definitely_non_null());
+                fallback_ktype(symbols, fallback, fb_null)
             }
         }
         KmClassifier::TypeAlias(_) => {
@@ -1546,15 +1570,39 @@ fn remap_kblock_at(b: &mut KBlock, map: &[LocalId], depth: usize) {
 /// inside nested lambdas / `run` blocks are bound there).
 #[must_use]
 pub(crate) fn expr_uses_only_locals(expr: &Expr, allowed: &BTreeSet<LocalId>) -> bool {
+    let Some(bound) = locals_bound_in(expr) else {
+        return false;
+    };
     let mut ok = true;
     let w = walk::for_each_expr_in(expr, &mut |e| {
         if let ExprKind::Local(id) = &e.kind {
-            if !allowed.contains(id) {
+            if !allowed.contains(id) && !bound.contains(id) {
                 ok = false;
             }
         }
     });
     ok && !w.truncated
+}
+
+/// The locals `expr` binds itself, so they are not free in it: the parameters of its
+/// lambdas and the locals their bodies declare. `None` when a walk is truncated.
+fn locals_bound_in(expr: &Expr) -> Option<BTreeSet<LocalId>> {
+    let mut bound = BTreeSet::new();
+    let mut truncated = false;
+    let w = walk::for_each_expr_in(expr, &mut |e| match &e.kind {
+        ExprKind::KLambda(kl) => {
+            bound.extend(kl.params.iter().map(|p| p.local));
+            let w = walk::for_each_stmt(&kl.body.stmts, &mut |st| {
+                if let Stmt::Declare { local, .. } = st {
+                    bound.insert(*local);
+                }
+            });
+            truncated |= w.truncated;
+        }
+        ExprKind::Lambda { params, .. } => bound.extend(params.iter().copied()),
+        _ => {}
+    });
+    (!w.truncated && !truncated).then_some(bound)
 }
 
 /// Counts occurrences of `Local(target)` in `expr`.
@@ -1975,9 +2023,9 @@ pub(crate) fn specialise_raw_collection_init(
     } = &mut expr.kind
     {
         if args.is_empty()
-            && raw_collection_arity(s.type_desc(*new_ty)) == Some(jargs.len())
             && (*new_ty == prop_cls
-                || program.is_subtype(*new_ty, prop_cls) == dexrs_model::Subtype::Yes)
+                || (raw_collection_arity(s.type_desc(*new_ty)) == Some(jargs.len())
+                    && program.is_subtype(*new_ty, prop_cls) == dexrs_model::Subtype::Yes))
         {
             *args = jargs;
             expr.ty = JType::Class {
@@ -1987,6 +2035,188 @@ pub(crate) fn specialise_raw_collection_init(
             };
         }
     }
+}
+
+/// If `bridge_id` on `class_ty` is a JVM synthetic bridge (`ACC_BRIDGE`) whose single-block
+/// DEX IR delegates directly to another non-bridge instance method `target` on `class_ty` with
+/// the same name and arity (casting/unboxing parameters and optionally boxing the return value),
+/// returns `Some(target)`.
+#[must_use]
+pub(crate) fn generic_bridge_target(
+    program: &Program<'_>,
+    facts: &UnitFacts<'_>,
+    class_ty: TypeId,
+    bridge_id: MethodId,
+) -> Option<MethodId> {
+    use dexrs_ir::{Def, InvokeKind, InvokeTarget, Op, Terminator, ValueId};
+
+    let s = program.symbols();
+    let bsym = s.get_method(bridge_id)?;
+    let bname = s.get_string(bsym.name)?;
+    let ir = facts.ir(bridge_id)?;
+    if ir.blocks.len() != 1 || ir_has_handlers(&ir) {
+        return None;
+    }
+    let blk = ir.blocks.first()?;
+    if !blk.catches.is_empty() {
+        return None;
+    }
+    let this_val = *ir.params.first()?;
+
+    let is_unbox = |m: MethodId| -> bool {
+        let sym = s.method(m);
+        let cls = s.type_desc(sym.class);
+        let mn = s.get_string(sym.name).unwrap_or("");
+        matches!(
+            (cls, mn),
+            (
+                "Ljava/lang/Number;"
+                    | "Ljava/lang/Integer;"
+                    | "Ljava/lang/Long;"
+                    | "Ljava/lang/Short;"
+                    | "Ljava/lang/Byte;"
+                    | "Ljava/lang/Float;"
+                    | "Ljava/lang/Double;",
+                "intValue"
+                    | "longValue"
+                    | "shortValue"
+                    | "byteValue"
+                    | "floatValue"
+                    | "doubleValue"
+            ) | ("Ljava/lang/Boolean;", "booleanValue")
+                | ("Ljava/lang/Character;", "charValue")
+        )
+    };
+    let is_box = |m: MethodId| -> bool {
+        let sym = s.method(m);
+        let cls = s.type_desc(sym.class);
+        let mn = s.get_string(sym.name).unwrap_or("");
+        mn == "valueOf"
+            && matches!(
+                cls,
+                "Ljava/lang/Integer;"
+                    | "Ljava/lang/Long;"
+                    | "Ljava/lang/Short;"
+                    | "Ljava/lang/Byte;"
+                    | "Ljava/lang/Float;"
+                    | "Ljava/lang/Double;"
+                    | "Ljava/lang/Boolean;"
+                    | "Ljava/lang/Character;"
+            )
+    };
+    let peel_cast_or_unbox = |mut v: ValueId| -> ValueId {
+        for _ in 0..8 {
+            let Some(op) = crate::plan::shape::def_op(&ir, v) else {
+                break;
+            };
+            match op {
+                Op::CheckCast { obj, .. } => v = *obj,
+                Op::Invoke {
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(m),
+                    args,
+                    ..
+                } if is_unbox(*m) => {
+                    let ops = ir.operands_of(*args);
+                    if let Some(&recv) = ops.first() {
+                        v = recv;
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        v
+    };
+
+    let mut found: Option<(MethodId, Option<ValueId>)> = None;
+    for (inst_idx, inst) in ir.insts.iter().enumerate() {
+        match inst.op {
+            Op::CheckCast { .. } | Op::Const { .. } | Op::Phi { .. } => {}
+            Op::Invoke {
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(m),
+                ..
+            } if is_unbox(m) => {}
+            Op::Invoke {
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(m),
+                ..
+            } if is_box(m) => {}
+            Op::Invoke {
+                kind: InvokeKind::Virtual | InvokeKind::Direct | InvokeKind::Interface,
+                target: InvokeTarget::Method(target),
+                args,
+                ..
+            } => {
+                if found.is_some() || target == bridge_id {
+                    return None;
+                }
+                let tsym = s.get_method(target)?;
+                if tsym.class != class_ty || s.get_string(tsym.name)? != bname {
+                    return None;
+                }
+                let ops = ir.operands_of(args);
+                if ops.len() != ir.params.len() || ops.first().copied() != Some(this_val) {
+                    return None;
+                }
+                for (op_v, param_v) in ops.iter().skip(1).zip(ir.params.iter().skip(1)) {
+                    if peel_cast_or_unbox(*op_v) != *param_v {
+                        return None;
+                    }
+                }
+                let dst = ir.values.iter().enumerate().find_map(|(vi, vd)| {
+                    matches!(vd.def, Def::Inst(id) if id.0 as usize == inst_idx)
+                        .then_some(ValueId(vi as u32))
+                });
+                found = Some((target, dst));
+            }
+            _ => return None,
+        }
+    }
+
+    let (target, call_dst) = found?;
+    match blk.term {
+        Terminator::Return(None) => {
+            if call_dst.is_some() {
+                return None;
+            }
+        }
+        Terminator::Return(Some(rv)) => {
+            let mut cur = rv;
+            for _ in 0..4 {
+                if Some(cur) == call_dst {
+                    break;
+                }
+                let Some(op) = crate::plan::shape::def_op(&ir, cur) else {
+                    break;
+                };
+                match op {
+                    Op::CheckCast { obj, .. } => cur = *obj,
+                    Op::Invoke {
+                        kind: InvokeKind::Static,
+                        target: InvokeTarget::Method(m),
+                        args,
+                        ..
+                    } if is_box(*m) => {
+                        let ops = ir.operands_of(*args);
+                        if let Some(&arg0) = ops.first() {
+                            cur = arg0;
+                        } else {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if Some(cur) != call_dst {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(target)
 }
 
 fn raw_collection_arity(desc: &str) -> Option<usize> {

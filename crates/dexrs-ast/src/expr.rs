@@ -4,7 +4,7 @@ use dexrs_ir::{CallSiteId, InvokeKind, InvokeTarget, MethodHandleId};
 use dexrs_model::{ClassId, CodeUnit, FieldId, MethodId, ProtoId, TypeId};
 
 use crate::kotlin::{
-    ElvisDefault, KBlock, KCall, KCatch, KLambda, KType, LambdaOrigin, PropRef, RangeKind,
+    ElvisDefault, KBlock, KCall, KCatch, KLambda, KNew, KType, LambdaOrigin, PropRef, RangeKind,
     RefTarget, TemplatePart, WhenCond, WhenExpr,
 };
 use crate::literal::Literal;
@@ -164,7 +164,11 @@ impl Expr {
     /// a property ([`ExprKind::PropertyRead`]).
     #[must_use]
     pub const fn is_kotlin_variable(&self) -> bool {
-        self.is_variable() || matches!(self.kind, ExprKind::PropertyRead { .. })
+        self.is_variable()
+            || matches!(
+                self.kind,
+                ExprKind::PropertyRead { .. } | ExprKind::BackingField
+            )
     }
 }
 
@@ -497,6 +501,41 @@ pub enum ExprKind {
         /// The calculation.
         calc: Box<KBlock>,
     },
+    /// Kotlin: structural equality `l == r`, or `l != r` when `negated` (`Intrinsics.areEqual`,
+    /// `docs/KOTLIN.md` §4.8). Its type is `boolean`. No Java form.
+    StructEq {
+        /// The left operand.
+        l: Box<Expr>,
+        /// The right operand.
+        r: Box<Expr>,
+        /// Whether it is `!=`.
+        negated: bool,
+    },
+    /// Kotlin: the non-null cast `e as T` (`checkNotNull(e, "null cannot be cast to non-null
+    /// type T")` followed by a `check-cast`, §4.8), printed with `T` non-null. No Java form.
+    NotNullCast {
+        /// The target type, a reference type.
+        ty: JType,
+        /// The operand.
+        e: Box<Expr>,
+    },
+    /// Kotlin: a constructor call in its Kotlin form, with named arguments and omitted
+    /// defaults (§4.5). No Java form.
+    KNew(Box<KNew>),
+    /// Kotlin: `field`, the backing field inside its property's own custom accessor. No Java
+    /// form.
+    BackingField,
+    /// Kotlin: `recv::p.isInitialized` for a `lateinit` property, `::p.isInitialized` with no
+    /// receiver (a top-level property). Its type is `boolean`. No Java form.
+    IsInitialized {
+        /// The receiver, `None` for a top-level property.
+        recv: Option<Box<Expr>>,
+        /// The property.
+        prop: PropRef,
+    },
+    /// Kotlin: the delegate of a local delegated property. Only the initialiser of a
+    /// [`Stmt::Declare`] holds it, which then prints `val x: T by e`. No Java form.
+    LocalDelegate(Box<Expr>),
 }
 
 impl ExprKind {
@@ -569,6 +608,12 @@ impl ExprKind {
             Self::ObjectRef(_) => "kotlin: object",
             Self::CoroutineContext => "kotlin: coroutine context",
             Self::Remember { .. } => "kotlin: remember",
+            Self::StructEq { .. } => "kotlin: structural equality",
+            Self::NotNullCast { .. } => "kotlin: non-null cast",
+            Self::KNew(_) => "kotlin: constructor call",
+            Self::BackingField => "kotlin: backing field",
+            Self::IsInitialized { .. } => "kotlin: isInitialized",
+            Self::LocalDelegate(_) => "kotlin: local delegate",
             _ => return None,
         })
     }
@@ -601,7 +646,8 @@ impl ExprKind {
             | Self::Run(_)
             | Self::KLambda(_)
             | Self::ObjectRef(_)
-            | Self::CoroutineContext => {}
+            | Self::CoroutineContext
+            | Self::BackingField => {}
             Self::Field { obj, .. } => {
                 if let Some(o) = obj {
                     f(o);
@@ -637,8 +683,10 @@ impl ExprKind {
             | Self::Cast { e, .. }
             | Self::InstanceOf { e, .. }
             | Self::NotNull(e)
-            | Self::SafeCast { e, .. } => f(e),
-            Self::Binary { l, r, .. } => {
+            | Self::SafeCast { e, .. }
+            | Self::NotNullCast { e, .. }
+            | Self::LocalDelegate(e) => f(e),
+            Self::Binary { l, r, .. } | Self::StructEq { l, r, .. } => {
                 f(l);
                 f(r);
             }
@@ -718,12 +766,22 @@ impl ExprKind {
                     f(&a.value);
                 }
             }
-            Self::CallableRef { recv, .. } | Self::PropertyRead { recv, .. } => {
+            Self::CallableRef { recv, .. }
+            | Self::PropertyRead { recv, .. }
+            | Self::IsInitialized { recv, .. } => {
                 if let Some(r) = recv {
                     f(r);
                 }
             }
             Self::Remember { keys, .. } => keys.iter().for_each(f),
+            Self::KNew(n) => {
+                if let Some(o) = &n.outer {
+                    f(o);
+                }
+                for a in &n.args {
+                    f(&a.value);
+                }
+            }
         }
     }
 
@@ -743,7 +801,8 @@ impl ExprKind {
             | Self::Run(_)
             | Self::KLambda(_)
             | Self::ObjectRef(_)
-            | Self::CoroutineContext => {}
+            | Self::CoroutineContext
+            | Self::BackingField => {}
             Self::Field { obj, .. } => {
                 if let Some(o) = obj {
                     f(o);
@@ -781,8 +840,10 @@ impl ExprKind {
             | Self::Cast { e, .. }
             | Self::InstanceOf { e, .. }
             | Self::NotNull(e)
-            | Self::SafeCast { e, .. } => f(e),
-            Self::Binary { l, r, .. } => {
+            | Self::SafeCast { e, .. }
+            | Self::NotNullCast { e, .. }
+            | Self::LocalDelegate(e) => f(e),
+            Self::Binary { l, r, .. } | Self::StructEq { l, r, .. } => {
                 f(l);
                 f(r);
             }
@@ -862,12 +923,22 @@ impl ExprKind {
                     f(&mut a.value);
                 }
             }
-            Self::CallableRef { recv, .. } | Self::PropertyRead { recv, .. } => {
+            Self::CallableRef { recv, .. }
+            | Self::PropertyRead { recv, .. }
+            | Self::IsInitialized { recv, .. } => {
                 if let Some(r) = recv {
                     f(r);
                 }
             }
             Self::Remember { keys, .. } => keys.iter_mut().for_each(f),
+            Self::KNew(n) => {
+                if let Some(o) = &mut n.outer {
+                    f(o);
+                }
+                for a in &mut n.args {
+                    f(&mut a.value);
+                }
+            }
         }
     }
 

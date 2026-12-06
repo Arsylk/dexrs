@@ -652,7 +652,7 @@ fn data_object_rewrites_idle_and_hides_generated_members() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn lateinit_refuses_when_class_has_bare_null_check() {
+fn lateinit_folds_is_initialized_and_refuses_bare_null_check_on_another_receiver() {
     let dex = fixture_dex("kotlin-special.dex");
     plan_fixture(&dex, "special", |program, plan_obj, _planned| {
         let ty = program
@@ -685,77 +685,102 @@ fn lateinit_refuses_when_class_has_bare_null_check() {
             .unwrap()
             .id;
 
-        let str_ty = program.symbols().lookup_type("Ljava/lang/String;").unwrap();
-        let mut cls = ClassAst::new(cid, ty, def.access);
-        cls.members.push(MemberAst::Field(dexrs_ast::FieldAst::new(
-            name_field,
-            AccessFlags::PUBLIC,
-            JType::class(str_ty),
-        )));
-        let mut ready = MethodAst::new(
-            ready_m,
-            MethodKind::Instance,
-            AccessFlags::PUBLIC,
-            JType::BOOLEAN,
-        );
-        ready.body.stmts.push(Stmt::Return(Some(Expr {
-            kind: ExprKind::Binary {
-                op: JBinOp::Ne,
-                l: Box::new(Expr {
-                    kind: ExprKind::Field {
-                        obj: Some(Box::new(Expr {
-                            kind: ExprKind::This,
-                            ty: JType::class(ty),
-                            prov: None,
-                        })),
-                        field: name_field,
-                    },
-                    ty: JType::class(str_ty),
-                    prov: None,
-                }),
-                r: Box::new(Expr {
-                    kind: ExprKind::Lit(Literal::Null),
-                    ty: JType::Null,
-                    prov: None,
-                }),
-            },
-            ty: JType::BOOLEAN,
-            prov: None,
-        })));
-        cls.members.push(MemberAst::Method(ready));
+        // Positive: `this.name != null` in another method is `this::name.isInitialized`.
+        // Negative: the same check on another receiver keeps the JVM form.
+        for on_this in [true, false] {
+            let str_ty = program.symbols().lookup_type("Ljava/lang/String;").unwrap();
+            let mut cls = ClassAst::new(cid, ty, def.access);
+            cls.members.push(MemberAst::Field(dexrs_ast::FieldAst::new(
+                name_field,
+                AccessFlags::PUBLIC,
+                JType::class(str_ty),
+            )));
+            let mut ready = MethodAst::new(
+                ready_m,
+                MethodKind::Instance,
+                AccessFlags::PUBLIC,
+                JType::BOOLEAN,
+            );
+            ready.body.stmts.push(Stmt::Return(Some(Expr {
+                kind: ExprKind::Binary {
+                    op: JBinOp::Ne,
+                    l: Box::new(Expr {
+                        kind: ExprKind::Field {
+                            obj: Some(Box::new(Expr {
+                                kind: if on_this {
+                                    ExprKind::This
+                                } else {
+                                    ExprKind::Lit(Literal::Null)
+                                },
+                                ty: JType::class(ty),
+                                prov: None,
+                            })),
+                            field: name_field,
+                        },
+                        ty: JType::class(str_ty),
+                        prov: None,
+                    }),
+                    r: Box::new(Expr {
+                        kind: ExprKind::Lit(Literal::Null),
+                        ty: JType::Null,
+                        prov: None,
+                    }),
+                },
+                ty: JType::BOOLEAN,
+                prov: None,
+            })));
+            cls.members.push(MemberAst::Method(ready));
 
-        let mut unit = UnitAst::new(cid, vec![cls]);
-        let lift = |m| plan_util::lift_method(program, m);
-        let sigs = UnitSignatures::default();
-        let facts = UnitFacts {
-            program,
-            plan: &plan_obj,
-            sigs: &sigs,
-            methods: &[],
-            lift_other: &lift,
-            unit: uid,
-        };
+            let mut unit = UnitAst::new(cid, vec![cls]);
+            let lift = |m| plan_util::lift_method(program, m);
+            let sigs = UnitSignatures::default();
+            let facts = UnitFacts {
+                program,
+                plan: &plan_obj,
+                sigs: &sigs,
+                methods: &[],
+                lift_other: &lift,
+                unit: uid,
+            };
 
-        let pass = passes()
-            .iter()
-            .find(|r| r.name() == "lateinit")
-            .unwrap()
-            .pass();
-        let mut fuel = Fuel::new(100_000);
-        let _ = run_fixpoint(&mut unit, &facts, &[pass], &mut fuel);
-
-        let c = unit.class(cid).unwrap();
-        assert!(
-            c.kotlin
-                .as_deref()
-                .is_none_or(|k| !k.properties.iter().any(|p| &*p.name == "name")),
-            "lateinit property with bare null check must be refused"
-        );
-        assert!(
-            c.kotlin_log
+            let pass = passes()
                 .iter()
-                .any(|(p, k)| *p == "lateinit" && matches!(k, KLog::Refused(_)))
-        );
+                .find(|r| r.name() == "lateinit")
+                .unwrap()
+                .pass();
+            let mut fuel = Fuel::new(100_000);
+            let _ = run_fixpoint(&mut unit, &facts, &[pass], &mut fuel);
+
+            let c = unit.class(cid).unwrap();
+            let folded = c
+                .kotlin
+                .as_deref()
+                .is_some_and(|k| k.properties.iter().any(|p| &*p.name == "name"));
+            if on_this {
+                // `this.name != null` is `this::name.isInitialized`.
+                assert!(folded, "lateinit with an isInitialized check folds");
+                let MemberAst::Method(m) = &c.members[1] else {
+                    panic!("ready");
+                };
+                assert!(matches!(
+                    &m.body.stmts[0],
+                    Stmt::Return(Some(Expr {
+                        kind: ExprKind::IsInitialized { recv: Some(_), .. },
+                        ..
+                    }))
+                ));
+                continue;
+            }
+            assert!(
+                !folded,
+                "lateinit property with a bare null check on another receiver must be refused"
+            );
+            assert!(
+                c.kotlin_log
+                    .iter()
+                    .any(|(p, k)| *p == "lateinit" && matches!(k, KLog::Refused(_)))
+            );
+        }
     });
 }
 

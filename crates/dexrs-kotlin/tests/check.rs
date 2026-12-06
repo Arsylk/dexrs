@@ -2504,6 +2504,7 @@ fn regression_spec_correctness_fixes() {
                 vec![local_e(0, JType::INT)],
                 JType::VOID,
             )]),
+            jvm: Vec::new(),
         });
         kcls.init_order
             .push(dexrs_ast::KInit::Block(vec![Stmt::Expr(static_call(
