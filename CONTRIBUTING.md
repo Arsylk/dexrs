@@ -26,7 +26,12 @@ Thank you for your interest in contributing to `dexrs`!
 # Fast crate check during iteration
 cargo test -p dexrs-types
 
-# Full quality gate (fmt, clippy -D warnings, tests, rustdoc, plugin neutrality)
+# Prerequisites only (jars, JDK, SDK, cargo-nextest), in about a second
+scripts/check.sh --preflight
+
+# Full quality gate (preflight, fmt, clippy -D warnings, rustdoc, plugin neutrality, tests;
+# needs cargo-nextest and python3; a test binary whose hash and inputs match a recorded
+# pass is not run again, --no-cache runs everything)
 scripts/check.sh
 
 # Full gate including real-APK tests

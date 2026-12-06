@@ -231,7 +231,8 @@ Full stage-by-stage acceptance criteria live in [`docs/ROADMAP.md`](docs/ROADMAP
 ## 🧪 Development & Testing
 
 ```bash
-scripts/check.sh              # fmt, clippy -D warnings, tests, docs, plugin neutrality
+scripts/check.sh              # preflight, fmt, clippy -D warnings, docs, plugin neutrality, tests (passes reused per test binary)
+scripts/check.sh --preflight  # only the prerequisites (jars, JDK, SDK, nextest), in about a second
 scripts/check.sh --apk        # plus real-application tests (set DEXRS_APKS=a.apk:b.apk)
 scripts/build-fixtures.sh     # rebuild Java/Kotlin/smali/deobf fixtures reproducibly
 ```

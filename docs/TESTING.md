@@ -145,11 +145,122 @@ full in `fixtures/README.md`:
 ## Running
 
 ```
-scripts/check.sh                     # fmt --check, clippy -D warnings, test, doc, neutrality
+scripts/check.sh                     # preflight, fmt --check, clippy -D warnings, doc, neutrality, tests
 scripts/check.sh --apk               # also the env-gated real-application tests
+scripts/check.sh --preflight [--apk] # only the prerequisites, in about a second, no build
+scripts/check.sh --no-cache          # run every test; reuse no recorded pass
 scripts/check.sh --skip-if-unchanged # reuse a passing receipt when the git tree is unchanged
 scripts/build-fixtures.sh            # regenerate fixtures and references
 ```
+
+`check.sh` needs cargo-nextest (at least the version `.config/nextest.toml`
+requires, 0.9.152) and `python3`; there is no `cargo test` fallback. The parts
+that are easier in Python (the preflight, the test-result cache, the receipt)
+are in `scripts/check_helper.py`, run with `python3 -I`, standard library only.
+The steps run in this order, the fast ones first so that they stop a run
+before the tests do:
+
+1. preflight (below);
+2. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
+   warnings`, `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS="-D warnings"`;
+3. plugin neutrality (`docs/PLUGINS.md` §7; two `cargo build --release`
+   binaries, also `scripts/check.sh --neutrality` on its own);
+4. `test (dev)`, then `test (release: oracles & deobf)` (below);
+5. with `--apk`, `apk tests`.
+
+### Preflight
+
+`check.sh --preflight` (and the start of every full run, before any build)
+checks, in about a second, everything the tests need from outside the
+repository and prints one line per missing item, then exits 1:
+
+- cargo-nextest, at the version `.config/nextest.toml` requires;
+- every coordinate of `fixtures/src/*/*/classpath` is recorded in its
+  `fixtures/ref/<lang>-<set>.classpath`, and every coordinate recorded there
+  resolves the way `dexrs_testkit::ktcheck::resolve_kotlin_coord` resolves it
+  (`KOTLIN_STDLIB`, `JADX_LIB`, `GRADLE_CACHE`, `fixtures/build/lib`) to a
+  file with the recorded SHA-256 (for an `@aar` not yet extracted, its
+  `classes.jar`);
+- the Compose runtime `.aar` and compiler plugin ktcheck's self-test needs
+  (`tools/ktcheck` `SelfTest.findComposeRuntime`, `KTCHECK_COMPOSE_RUNTIME`,
+  `KTCHECK_COMPOSE_PLUGIN`);
+- the jadx distribution's jars the tests take from `JADX_LIB` (smali 3.0.10,
+  guava, kotlin-metadata-jvm, kotlin-stdlib, kotlinx-coroutines, antlr,
+  stringtemplate, jcommander), R8 (`R8_JAR`, else `r8-9.5.28.jar` there), `d8`
+  on `PATH` with its `d8.jar`, the SDK's `android-37.0/android.jar`;
+- the JDK of the oracles (`JAVACHECK_JAVA_HOME`, else `java`, `javac`,
+  `javap` on `PATH`): JDK 25, the one the references were made with, with
+  `lib/ct.sym`; kotlinc's `lib/kotlin-compiler.jar`; `go`; `unzip`;
+- with `--apk`, every file of `DEXRS_APKS` and the four samples in
+  `DEXRS_DEOBF_SAMPLES` (both defaulted as the apk step defaults them).
+
+It warns, without failing, when no JDK 21 is installed (no `check.sh` test
+uses one; `tools/javacheck/README.md` checks behaviour on it), when less than
+20 GiB is free under the target directory and when less than 8 GiB of memory
+is available.
+
+### Test-result cache
+
+Each nextest step lists its tests first (`cargo nextest list --message-format
+json`, which builds them), then runs only the test binaries it cannot reuse,
+and records the outcome from nextest's JUnit report
+(`$CARGO_TARGET_DIR/nextest/<profile>/junit.xml`, `.config/nextest.toml`).
+The cache is `$CARGO_TARGET_DIR/test-cache/<step>.json`, one record per test
+binary: the SHA-256 of the binary file, the hash of the step's run-time
+inputs, the hash of the names of the tests the step selects in it, and
+whether every one of them passed. On the next run of the step, a binary whose
+three hashes match a passing record is left out of the run (`-E '<filter> &
+not (binary_id(=...) | ...)'`) and its tests count as passed; the step's
+`== cache (<step>): reusing R of B binaries ...` line says how many and why
+the others run (never recorded or failed, binary changed, inputs changed, test
+selection changed, not cacheable), and names the inputs that changed. A
+binary's SHA-256 covers every crate it links and every file compiled into it
+(`include_str!`, `#[path]` modules), so a change to one test file reruns that
+binary, and a change to a core crate reruns most of them. `--no-cache` runs
+everything and records the results again. File digests are remembered by
+size, modification time and inode in `test-cache/filehash.json`, so a rerun
+hashes only what changed (the first run hashes the 25 GB of test binaries in
+about 7 s).
+
+The inputs hash covers what the tests read at run time that is not compiled
+in (an audit of the test code for `std::fs` reads, `read_dir` walks,
+`Command::new` tools and `env::var` names):
+
+- repository files, by SHA-256, tracked and untracked but not ignored:
+  `fixtures/`, `tools/` (the Java and Go tools the tests build), `assets/`,
+  everything under `crates/` but the Rust sources outside `tests/data/`, the
+  `Cargo.toml` files and Markdown outside `tests/`, plus `.config/nextest.toml`
+  and `scripts/build-fixtures.sh`. `docs/`, the README files, `.github/` and
+  `check.sh` itself are not read by any test;
+- files outside the repository, by size and modification time:
+  `fixtures/build/lib`, every file of `JADX_LIB`, the Gradle cache directories
+  of every recorded coordinate and of the Compose runtime and
+  `collection-jvm`, the `android.jar` candidates, the JDK's `ct.sym` and
+  `release` file, the R8 jar, `d8.jar`, kotlinc's compiler jar,
+  `build.txt`, `kotlin-stdlib.jar` and Compose plugin, the applications of
+  `DEXRS_APKS` and the two default ones, the files of `DEXRS_DEOBF_SAMPLES`,
+  `target-shared/{k1-base,p4c-base}/dexrs`, and any file an environment
+  variable below names;
+- tools: the resolved `java`, `javac`, `javap`, `kotlinc`, `go`, `unzip`,
+  `dexdump`, `go version`, `rustc -vV`, `cargo nextest --version`;
+- the environment: `DEXRS_*`, `JADX_LIB`, `GRADLE_CACHE`, `KOTLIN*`,
+  `KTCHECK_*`, `JAVACHECK_*`, `JAVA_HOME`, `JAVA`, the JVM option variables,
+  `SMALI_*`, `R8_JAR`, `KMDUMP_CP`, `VERIFY_*`, `UPDATE_GOLDEN`,
+  `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `HOME`, `GO*`;
+- the step: its cargo and nextest profiles and `RAYON_NUM_THREADS`;
+- for the tests of the `dexrs` package, the SHA-256 of the `dexrs` binary of
+  the same profile, which they run through `CARGO_BIN_EXE_dexrs` (every
+  package's non-test binaries, from the list).
+
+Left out on purpose: `target-shared/` (the oracle results and class sets
+there are caches named after their own inputs), the tools' build directories
+(`tools/*/build`, `tools/*/bin`, named after their sources and JDK, or rebuilt
+by `go build`), `PATH` (the tools it resolves are hashed instead), `TMPDIR`,
+and `RUST_TEST_THREADS` / `NEXTEST_TEST_THREADS` (they cap parallelism and
+server pools; the timing tests run alone either way). Never reused:
+`dexrs::nav_cli`, which builds and runs the Go indexer of
+`/opt/github/dexrs.nvim`, another repository's working tree (`NOT_CACHED` in
+`scripts/check_helper.py`). Doctests always run (about 5 s).
 
 ### Tree-fingerprint receipt (`--skip-if-unchanged`)
 
@@ -165,14 +276,9 @@ that receipt first and exits 0 immediately (replaying the cached result lines) w
 
 ### Test runner
 
-`check.sh` runs the tests under cargo-nextest when `cargo nextest` is installed,
-and under `cargo test` otherwise. `DEXRS_NEXTEST=0` (or `false`, `no`, `off`)
-forces `cargo test`, and so does a nextest that cannot use
-`.config/nextest.toml` (it exits with 96, or 92 when it is older than the
-0.9.152 the file requires, before building anything; `check.sh` says so and
-goes on with `cargo test`). Both runners cover the exact same workspace test set:
+The test steps:
 
-- Under nextest, `test (dev)` runs `cargo nextest run --workspace -E "not ($HEAVY_ORACLES)"` at
+- `test (dev)` runs `cargo nextest run --workspace -E "not ($HEAVY_ORACLES)"` at
   the `dev` profile (`opt-level = 0`, keeping every unit test, every stack-depth overflow test
   such as `dexrs-deobf::budget`, and all non-oracle `dexrs-deobf` tests in debug) followed by
   `cargo test --doc --workspace`.
@@ -184,19 +290,28 @@ goes on with `cargo test`). Both runners cover the exact same workspace test set
   both `dev` and `release-test` (checking evaluator arithmetic under the optimiser).
 - The apk step is `cargo nextest run --workspace --profile apk --cargo-profile
   release-test --run-ignored only -E 'test(apk)'`, the ignored tests whose
-  names contain `apk`, as `cargo test --workspace --profile release-test --
-  --ignored apk` selects them (no doctest is ignored).
-- Under `cargo test` (`DEXRS_NEXTEST=0` or nextest config fallback), `check.sh` runs
-  `cargo test --workspace` in `dev`, `cargo test --profile release-test -p dexrs-deobf`, and
-  the apk command above.
+  names contain `apk` (no doctest is ignored).
+
+`HEAVY_ORACLES` is the one place the dev/release split is written down, and it
+cannot drift silently either way: the release step stops before running
+anything when an entry names no test binary of the build, and the dev step
+fails when one of its tests runs longer than `DEXRS_DEV_TEST_BUDGET_S`
+(default 300 s; the longest dev test, a javacheck self-test, takes about
+72 s, while a heavy oracle at `opt-level = 0` takes many minutes), naming
+the binary to move. A reused binary is checked against the longest test time
+of its record.
 
 Concurrency, in `.config/nextest.toml` and `scripts/check.sh`:
 
 - At most 8 tests at once by default. nextest reads `NEXTEST_TEST_THREADS` (or
   `-j`), not `RUST_TEST_THREADS`; `check.sh` exports
   `NEXTEST_TEST_THREADS=$RUST_TEST_THREADS` when only the latter is set, so
-  `RUST_TEST_THREADS=4 scripts/check.sh` runs at most 4 tests at once under
-  either runner. `check.sh` takes no `-j`; set the variable instead.
+  `RUST_TEST_THREADS=4 scripts/check.sh` runs at most 4 tests at once.
+  `check.sh` takes no `-j`; set the variable instead.
+- `DEXRS_DEV_TEST_THREADS=<n>` (or `auto`: one per 2 GiB of available memory,
+  at most half the CPUs, never fewer than `NEXTEST_TEST_THREADS`) raises the
+  test threads of the dev step only. The `jvm` group stays at 3, so the extra
+  threads go to the Rust-only tests. Unset, the dev step runs like the others.
 - To avoid nested rayon thread oversubscription across parallel nextest slots, `check.sh`
   defaults `RAYON_NUM_THREADS` to `2` during `test (dev)` and `test (release: oracles & deobf)`,
   and to `4` during `apk tests` (which caps `max-threads = 2`). Callers can override
@@ -209,6 +324,9 @@ Concurrency, in `.config/nextest.toml` and `scripts/check.sh`:
   JVM of up to 512 MB (2 GB when it re-runs a failure), and
   `DEXRS_ORACLE_JOBS` calls at once in the oracles. Tests that run javac or
   javap once for a fixture are not in the group.
+- The four longest tests of the release step (`dexrs-naming::oracle`,
+  `dexrs::deobf_oracle`, `dexrs-deobf::oracle`, `dexrs-decompile::exec`) start
+  first (`priority = 100`), so that the longest is not the tail of the step.
 - The apk step runs in nextest's `apk` profile: at most 2 apk tests at once,
   whatever `NEXTEST_TEST_THREADS` says. Each loads, decompiles and exports
   whole APKs with its own thread pools, and some compile a whole export with
@@ -225,9 +343,9 @@ Concurrency, in `.config/nextest.toml` and `scripts/check.sh`:
 - A test still running after 5 minutes is reported (`SLOW`), and one still
   running after 2 hours is killed with its process group (its javacheck
   servers and their child JVMs) and fails (`TIMEOUT`). The longest test seen
-  took 1,530 s. Under `cargo test` a hung test hangs the run.
+  took 1,530 s.
 
-Other differences:
+Other differences from `cargo test`:
 
 - nextest runs every test in a process of its own. The per-process setup
   (`javacheck()` checks its build and runs `javacheck version`, the class sets
@@ -242,6 +360,27 @@ Other differences:
   `NEXTEST`), a name that matches none of its tests fails the run instead of
   passing with nothing run; under `cargo test` a filter meant for another
   binary matches nothing there, and that passes, as in libtest.
+
+Measured on 3423d77 with these changes (2026-12-06), warm `target-gate`,
+`CARGO_BUILD_JOBS=6`, `RUST_TEST_THREADS=3`, another agent's exports running
+alongside:
+
+- `check.sh --apk`, empty test-result cache: 2,727 s (the last gate before
+  them, K4pf, 2,988 s). Preflight 0.1 s; dev 2,892 passed, 0 failed, 58
+  skipped (nextest 636 s); release 503 passed, 0 failed, 10 skipped (nextest
+  1,022 s, against 1,224 s before the four longest tests started first); apk
+  54 passed, 0 failed (nextest 968 s). The same pass/fail sets as K4pf.
+- The same command again at once: 62 s. Every binary reused but
+  `dexrs::nav_cli` (5 tests, 3 s); the rest is the cached fmt, clippy and doc
+  steps and neutrality's exports.
+- With a comment added to `crates/dexrs-decompile/tests/kotlin_pipeline.rs`:
+  76 s. One binary rebuilt and run in the release step (12 tests, 12.5 s);
+  the dev step does not select it.
+- With `GRADLE_CACHE` pointing at an empty directory: stopped by the
+  preflight in 0.2 s, exit 1, before any build (the missing Compose runtime
+  `.aar` cost K4pf's first gate run 13 minutes).
+
+Earlier measurement, before nextest was required:
 
 On 084afe7 plus these changes (2026-11-18), `check.sh --apk` cold (no
 target dir, no `target-shared`), 8 build jobs, `RUST_TEST_THREADS=4`, `nice -n
@@ -261,21 +400,21 @@ the debug step: `dexrs-deobf`'s `oracle` 468 s, `dexrs-naming`'s `oracle`
 Every test step of `check.sh` ends with one line:
 
 ```
-== result (<step>): <P> passed, <F> failed, <S> skipped; <runner>, exit <N>
+== result (<step>): <P> passed, <F> failed, <S> skipped; <runner>, exit <N>; reused <R> of <B> binaries (<T> tests) from the cache
 ```
 
-`<step>` is `test (dev)` (or `test` under `cargo test`),
-`test (release: oracles & deobf)` (or `test (release: dexrs-deobf)` under `cargo test`),
-or `apk tests`. The counts
-add up nextest's `Summary [...] N tests run: ...` line (failed counts
-`failed`, `exec failed` and `timed out`; skipped counts ignored tests and,
-in the apk step, every test outside the filter) and the `test result:` lines
-of `cargo test` and of the doctests (skipped = ignored + filtered out). When
-the build fails or the runner stops before it counts anything, the line reads
-`no test counts reported (the build or the runner failed)`. A failing step
-stops `check.sh` after its result line with the runner's exit status:
-**100 from nextest, 101 from cargo test** (and 101 for a build failure under
-either). The script prints `== ok` only when every step passed.
+`<step>` is `test (dev)`, `test (release: oracles & deobf)` or `apk tests`.
+`<P>` counts the tests that passed in this run, the reused ones (`<T>`) and
+the doctests; `<F>` the failed, exec-failed and timed-out tests (nextest's
+JUnit report) and failed doctests; `<S>` the tests of the listed binaries
+outside the step's selection (ignored tests and, in the apk step, every test
+outside the filter), as nextest's own `skipped` counts them, plus ignored
+doctests. The receipt keeps these lines. With `--no-cache` the tail reads
+`cache not used (--no-cache)`. When the build fails, the line reads `no test
+counts reported (the build or the runner failed)`. A failing step stops
+`check.sh` after its result line with the runner's exit status: **100 from
+nextest**, 101 for a build failure, 3 for a dev test over its time budget. The
+script prints `== ok` only when every step passed.
 
 Under nextest, a passing test prints one `PASS [ time] (i/n) <binary> <test>`
 line and its output only when it fails (then between `--- STDOUT:` and

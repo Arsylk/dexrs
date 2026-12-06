@@ -6,8 +6,8 @@
 # caches under target-shared/ are shared on disk either way.
 #
 # The version this configuration was written and checked with. An older nextest stops with a
-# clear error (exit status 92) instead of misreading the settings below; check.sh then runs
-# cargo test instead, as it does for any configuration error. DEXRS_NEXTEST=0 forces cargo test.
+# clear error (exit status 92) instead of misreading the settings below; check.sh's preflight
+# says so before building anything (check.sh needs nextest; there is no cargo test fallback).
 nextest-version = { required = "0.9.152" }
 
 [profile.default]
@@ -22,6 +22,13 @@ test-threads = 8
 # bound: there a hung test hangs the run.
 slow-timeout = { period = "300s", terminate-after = 24 }
 fail-fast = false
+
+# The per-test results check.sh's test-result cache records (scripts/check_helper.py record).
+# nextest writes them to <workspace>/target/nextest/<profile>/junit.xml; check.sh passes a tool
+# configuration that moves the store to $CARGO_TARGET_DIR/nextest. Passing tests' output is
+# not stored.
+[profile.default.junit]
+path = "junit.xml"
 
 [test-groups]
 # The binaries whose tests start long-lived or several JVMs at once: javacheck (a server of
@@ -59,6 +66,16 @@ filter = """
 """
 test-group = 'jvm'
 
+# The four longest tests of the release step start first, so that the 350 s one is not the
+# tail of the run (2026-12-05: dexrs-naming::oracle 351 s, dexrs::deobf_oracle 278 s,
+# dexrs-deobf::oracle 238 s, dexrs-decompile::exec 163 s of a 1,224 s step at 3 threads).
+[[profile.default.overrides]]
+filter = """
+    binary_id(dexrs-naming::oracle) | binary_id(dexrs::deobf_oracle)
+    | binary_id(dexrs-deobf::oracle) | binary_id(dexrs-decompile::exec)
+"""
+priority = 100
+
 # Scale and budget tests run alone: they gate on CPU time (and wall clock when
 # DEXRS_STRICT_WALL_CLOCK=1), and isolating them keeps wall-clock telemetry and VmHWM peak
 # memory measurements free from concurrent test noise.
@@ -70,6 +87,9 @@ threads-required = "num-test-threads"
 # once whatever NEXTEST_TEST_THREADS says. A profile's own overrides come before those of
 # `default`, which it inherits (the timing tests above still run alone).
 [profile.apk]
+
+[profile.apk.junit]
+path = "junit.xml"
 
 [[profile.apk.overrides]]
 filter = 'all()'
