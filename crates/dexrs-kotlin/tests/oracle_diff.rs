@@ -307,3 +307,67 @@ fn the_comparison_reports_every_kind_of_difference() {
     compare("t", &e, &a, &mut out);
     assert_eq!(out.len(), 1);
 }
+
+/// The test helpers' JSON reader and writer, and Java's number formatting (`common/`), run
+/// here once instead of in every binary that includes them.
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "tests fail by panicking on the inputs they chose"
+)]
+mod common_json {
+    use super::common::json::*;
+
+    #[test]
+    fn values_parse() {
+        let v = parse(br#"{"a": [1, -2, true, null], "b": "x\"\\\u00e9\ud800", "c": {}}"#).unwrap();
+        assert_eq!(
+            v.get("a"),
+            Some(&Json::Array(vec![
+                Json::int(1),
+                Json::int(-2),
+                Json::Bool(true),
+                Json::Null
+            ]))
+        );
+        assert_eq!(
+            v.get("b"),
+            Some(&Json::String(vec![0x78, 0x22, 0x5C, 0xE9, 0xD800]))
+        );
+        assert_eq!(v.get("c"), Some(&Json::Object(vec![])));
+        assert_eq!(
+            v.write(),
+            "{\n  \"a\": [1, -2, true, null],\n  \"b\": \"x\\\"\\\\\\u00e9\\ud800\",\n  \"c\": {}\n}\n"
+        );
+        let nested = parse(br#"[{"a": []}, [1]]"#).unwrap();
+        assert_eq!(nested.write(), "[\n  {\n    \"a\": []\n  },\n  [1]\n]\n");
+        assert!(parse(b"[1,]").is_err());
+        assert!(parse(b"{} x").is_err());
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "tests fail by panicking on the inputs they chose"
+)]
+mod common_kmjson {
+    use super::common::kmjson::*;
+
+    #[test]
+    fn java_number_formatting() {
+        assert_eq!(java_double(1.5), "1.5");
+        assert_eq!(java_double(100.0), "100.0");
+        assert_eq!(java_double(0.001), "0.001");
+        assert_eq!(java_double(0.0001), "1.0E-4");
+        assert_eq!(java_double(1e7), "1.0E7");
+        assert_eq!(java_double(1_234_567.0), "1234567.0");
+        assert_eq!(java_double(-0.0), "-0.0");
+        assert_eq!(java_double(f64::NAN), "NaN");
+        assert_eq!(java_float(f32::NEG_INFINITY), "-Infinity");
+        assert_eq!(java_float(0.1), "0.1");
+        assert_eq!(java_float(3.402_823_5e38), "3.4028235E38");
+    }
+}

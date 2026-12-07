@@ -120,7 +120,9 @@ full in `fixtures/README.md`:
 
 ## 4. Robustness tests
 
-- Mutation: for every fixture, 1,000 single-bit flips and 100 truncations,
+- Mutation: for every fixture, 1,000 single-bit flips and 100 truncations
+  (the model, which re-reads what the format crate's run already fuzzed, 250
+  and 25; the deobfuscation stage's code-item plan 150 and 15 per file),
   every public entry point must return `Ok` or `Err`, never panic. The format
   crate mutates whole files (`dexrs-format/tests/mutation.rs`), the container
   crate whole archives, the CLI whole inputs and checks that everything it
@@ -163,8 +165,9 @@ before the tests do:
 1. preflight (below);
 2. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
    warnings`, `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS="-D warnings"`;
-3. plugin neutrality (`docs/PLUGINS.md` §7; two `cargo build --release`
-   binaries, also `scripts/check.sh --neutrality` on its own);
+3. plugin neutrality (`docs/PLUGINS.md` §7; two `cargo build --profile
+   release-test` binaries, with and without the plugin crates, also
+   `scripts/check.sh --neutrality` on its own);
 4. `test (dev)`, then `test (release: oracles & deobf)` (below);
 5. with `--apk`, `apk tests`.
 
@@ -283,11 +286,12 @@ The test steps:
   such as `dexrs-deobf::budget`, and all non-oracle `dexrs-deobf` tests in debug) followed by
   `cargo test --doc --workspace`.
 - `test (release: oracles & deobf)` runs `cargo nextest run --cargo-profile release-test
-  -p dexrs -p dexrs-deobf ... -E "($HEAVY_ORACLES) | package(dexrs-deobf)"` (the 11 packages
-  holding those binaries) followed by `cargo test --doc --profile release-test -p dexrs-deobf`.
-  Heavy whole-corpus integration oracle, fuzz, and scale binaries (`HEAVY_ORACLES` in
-  `scripts/check.sh`) run once at `opt-level = 3`, while all other `dexrs-deobf` tests run in
-  both `dev` and `release-test` (checking evaluator arithmetic under the optimiser).
+  -p dexrs -p dexrs-deobf ... -E "($HEAVY_ORACLES) | $DEOBF_ARITH"` (the 11 packages
+  holding those binaries). Heavy whole-corpus integration oracle, fuzz, and scale binaries
+  (`HEAVY_ORACLES` in `scripts/check.sh`) run once at `opt-level = 3`. `DEOBF_ARITH` is
+  `dexrs-deobf`'s evaluator: its unit tests and `eval`, `fuel_memo`, `ranges` and
+  `jdk_diff`, which run in both steps (overflow checks in `dev`, the optimiser in
+  `release-test`: P2's NaN canonicalisation). Every other `dexrs-deobf` binary runs once.
 - The apk step is `cargo nextest run --workspace --profile apk --cargo-profile
   release-test --run-ignored only -E 'test(apk)'`, the ignored tests whose
   names contain `apk` (no doctest is ignored).
@@ -296,8 +300,7 @@ The test steps:
 cannot drift silently either way: the release step stops before running
 anything when an entry names no test binary of the build, and the dev step
 fails when one of its tests runs longer than `DEXRS_DEV_TEST_BUDGET_S`
-(default 300 s; the longest dev test, a javacheck self-test, takes about
-72 s, while a heavy oracle at `opt-level = 0` takes many minutes), naming
+(default 300 s; the longest dev test takes about 40 s, while a heavy oracle at `opt-level = 0` takes many minutes), naming
 the binary to move. A reused binary is checked against the longest test time
 of its record.
 
@@ -500,8 +503,9 @@ bound, and its equivalence test runs every request in both modes.
   still checked optimised (P2's NaN canonicalisation); the check no longer
   covers what LTO alone changes. A clean `cargo test -p dexrs-deobf --no-run`
   at 2 jobs takes 18 min (1,894 s of CPU) in `release` and 5.4 min (525 s) in
-  `release-test`. The neutrality check keeps `cargo build --release`: it
-  checks the shipped binary. The release-only budgets (the embedded
+  `release-test`. The neutrality check builds its two binaries with
+  `release-test` too: feature gating is a cfg property, which LTO does not
+  change; CI builds the shipped `--release` binary. The release-only budgets (the embedded
   class set's 50 ms, `apk_model_budgets`) run on code built without LTO,
   which can only make them stricter.
 - Because `test (release: oracles & deobf)` includes `-p dexrs` (default features enabled),
@@ -673,7 +677,14 @@ The drivers are `dexrs-decompile`'s tests (`recompile.rs`, `exec.rs`,
 `declarations.rs`, `profile.rs`, `determinism.rs`, and `apk.rs` for the real
 applications), over the protocol of `tests/common/oracle.rs`. They read:
 `DEXRS_ORACLE_ASSERT` (set: assert the acceptance thresholds; unset: print the
-numbers and pass); `DEXRS_ORACLE_SETS=a,b` (only those sets);
+numbers and pass). The drivers that assert nothing without it (`recompile.rs`,
+`exec.rs`, `declarations.rs`, `profile.rs`, `kotlin_recompile.rs`) are
+`#[ignore]`d measurements outside the gate: run them with `cargo nextest run
+--cargo-profile release-test -p dexrs-decompile --run-ignored all -E
+'binary_id(dexrs-decompile::exec)'` (or `cargo test --release ... --
+--ignored`). The gate's execution and recompilation checks of the plain
+pipeline are the baseline runs of `dexrs-naming`'s `oracle.rs`, which assert
+that both are complete; `DEXRS_ORACLE_SETS=a,b` (only those sets);
 `DEXRS_ORACLE_JOBS` (sets run at once, default 4); `DEXRS_ORACLE_FRESH` (set:
 recompute in the test's scratch directory instead of reusing the results kept
 under `target-shared/oracle/<key>`); and `DEXRS_ORACLE_TIDY=0`, which turns
@@ -799,17 +810,14 @@ which git ignores. Every command reads one JSON document and writes one;
   `docs/PLUGINS.md` §2); `ScratchDir` is a temporary directory removed
   on drop (kept when `DEXRS_KEEP_SCRATCH` is set); `copy_tree` copies one.
 
-### Self-tests (`crates/dexrs-testkit/tests/javacheck.rs`)
+### Smoke tests (`crates/dexrs-testkit/tests/javacheck.rs`)
 
-Every test skips with its reason when no JDK 17 is present.
+javacheck is test tooling: its server mode, restarts, exclusions and every
+`exec` component run inside the decompiler's oracles on every fixture, where a
+fault of its own fails them. Two tests guard what would make those oracles
+vacuous (an oracle that cannot fail); every test skips with its reason when no
+JDK 17 is present.
 
-- `javacheck_self_test_passes`: 238 checks (the plugin phase's `jvm_options`
-  rule, probe refusals, value conversions, in-process probes, classification
-  and declared nondeterminism among them), and the exit statuses of a usage
-  and an input error.
-- `parse_reports_syntax_errors_with_utf16_positions`: a syntax error after a
-  character outside the BMP is reported at its UTF-16 offset, line and
-  column, in the right unit.
 - `compile_reports_flow_and_attribution_errors_together`: one source with an
   attribution error (`cant.resolve.location`) and four flow errors
   (`var.might.not.have.been.initialized`, `missing.ret.stmt`,
@@ -817,94 +825,14 @@ Every test skips with its reason when no JDK 17 is present.
   separate methods gets all five under FLOW, and no class file; a clean source
   writes its classes; the flags follow the twelve fixed options; an option
   javac rejects is an input error.
-- `exec_on_identical_copies_of_every_java_fixture_finds_no_difference`: the
-  original classes of all 20 Java sets, compiled with the fixture command, run
-  against a copy of themselves in one `exec` (one variant), with the
-  constants and signatures of each method read from `java-<set>.dex`. No
-  difference in any set. Measured on JDK 25 under load average 40: 744
-  subjects, 676 the domain can call (576 of 644 methods and constructors,
-  89%; the rest are abstract methods, instance methods of interfaces and
-  abstract classes, enum and abstract-class constructors, and four methods
-  with a `Number`, `Exception`, `StringBuilder` or set-class array parameter),
-  675 with an executed call; 15,694 calls, 15,656 executed, 87
-  nondeterministic (`Statics.NOW` is `System.nanoTime()`), 38
-  original-diverges (loops over `Integer.MAX_VALUE`, `Synchronize.waitNotify`
-  waiting forever), 39 restarts and 1 re-run; about 95 s of `exec` and 15 s
-  of javac. §13.3's coverage: 592 of 593 (the 576 callable methods and
-  constructors and the 17 class initialisations with a DEX `<clinit>`); no
-  subject reaches the tuple budget. Under load average 30 a later run took
-  198 s of `exec` and 42 s of javac, with 39 original-diverges and no re-run.
-  On the corpus of Phase 3, after sealed interfaces lost their proxies
-  (converge-1, load average about 38): 772 subjects, 704 callable, 703 with
-  an executed call, 600 of 668 methods and constructors callable, §13.3
-  coverage 616 of 617; 15,971 calls, 15,933 executed, 87 nondeterministic,
-  38 original-diverges (per set as in the first run);
-  227 s of `exec` and 30 s of javac. The test prints the table per set.
 - `exec_reports_a_mutated_copy_and_nothing_else`: `Arith.intBinary` changed
   to add 1 when `a` is 7 gives exactly the 6 differences where `a` is 7 and
   `b` is not 0, each with the diff `outcome.returned: int:x | int:y`.
-- `exec_covers_restarts_reruns_exclusions_and_every_component`: a scratch set
-  with a method missing in R, a `dex-rs:` fallback in R, a tainted method, a
-  removed unit (not called, its original class serving R's callers), a
-  `System.nanoTime()` result (nondeterministic, no difference), an original
-  that never returns for one argument (original-diverges, then a restart), a
-  recompiled method that never returns for one argument (re-run, then one
-  difference), one that never returns for any argument (one re-run, four
-  differences, three tuples abandoned, two re-runs and six restarts in the
-  whole run), a returned lambda whose body falls back in R, member classes
-  whose static initialisers fall back in R directly or through another class
-  (fallback-reached on every tuple, no difference), a `StringBuilder` result
-  differing after `@`, two `int` parameters with 50 constants each cut to
-  24 x 24 tuples by a tuple budget of 600, and differences in standard output,
-  a static field and an array argument, plus a driver, a class defined only in
-  R and the coverage counts. Every count is checked.
-- `exec_reports_unloadable_classes_missing_members_and_keeps_its_time_bounds`:
-  a class whose superclass is missing is a class error while the rest of its
-  set runs; an abstract method and a `Map`-taking method that R lacks are
-  `missing` with one difference each although the domain cannot call them;
-  `budget_ms` 1 leaves every subject `unrun` with `budget_exhausted`; and
-  `run_with_timeout` kills a run that takes longer than its timeout.
-- `server_and_one_shot_answer_alike`, on a pool of its own: every request
-  below runs one-shot and through a server, and the two answers must be the
-  same bytes once the value of each `elapsed_ms` member is blanked (and the
-  server's output directory read as the one-shot one's): `parse` and
-  `compile` of every Java fixture set (with its `javac.flags`; each mode
-  compiles into a directory of its own, and the class files must be the same
-  bytes) and `parse` of a unit with a syntax error, four threads at a time;
-  one `exec` of every set, the fixture-command classes against those
-  `compile` wrote, at the default deadline, the two modes at once; and a
-  `probe` of five records on the `arith`, `statics` and `strings` classes
-  (equal, different, a static element, a string call, a refusal and a record
-  that cannot run). The test checks that servers answered those requests. A
-  compile with an option javac rejects and an `exec` input without `sets`
-  fail with the same error text in both modes (`exit status: 1`), a 200 ms
-  timeout reads `did not finish within 0.2 s` in both, the server it killed
-  is counted as dropped, and the next request is answered; on Linux, `kill
-  -9` of the pool's busy server fails its call with `signal: 9` and the next
-  request is answered. About 80 s.
-- `javac_ending_abnormally_is_an_internal_error_in_both_modes`: a source
-  nested 100,000 parentheses deep overflows javac's parser, which catches the
-  `StackOverflowError` and fails without reporting an error. `compile` and
-  `parse` of it fail with `exit status: 3` in both modes, and a server warmed
-  by good compiles is retired after it and replaced.
-- `the_server_pool_keeps_at_most_its_cap_and_stops_idle_servers`: with a cap
-  of 1 and a 2 s idle limit, three calls at once leave one idle server, which
-  stops 2 s later; the next call starts a new one.
-- `exec_offers_the_original_only_what_it_can_receive`: java17's `Shapes`
-  against the same source without its sealing (what dex-rs prints from a
-  min-api 26 DEX), and a scratch set whose original seals a one-method
-  interface `S` that R does not, with a method taking `S` and a returned
-  lambda whose method takes `S`. `describe(S)` and `Shapes.describe(Shape)`
-  get the domain `{null}` and no difference; the lambda is applied to the
-  original's domain of `S` on every side; nothing diverges.
-- `exec_compares_what_the_original_cannot_build`: constructors that refuse a
-  second instance per loader (`Fragile`, `Registry`) against copies whose
-  guard is gone. Of `Pair.both(Fragile, Fragile)`'s four tuples the two the
-  original cannot build are executed and are differences (`build-failed`
-  against `returned`); with identical copies all four are executed without
-  one. `Use.use(Registry, int)`'s 14 tuples give exactly the 6 differences of
-  tuples 8 to 13, and as many with the sides swapped (the guard added in R);
-  no call is original-diverges in any of the four sets.
+
+The self-tests removed on 2026-12-06 (javac's and the JVM's own behaviour,
+server/one-shot parity, identical copies of every fixture) are listed in
+`.orchestration/plugins/TEST-TRIM-2026-12-06.md`; `tools/javacheck`'s own
+`self-test` command (`tools/javacheck/README.md`) still runs by hand.
 
 ## Plugin phase oracles
 
@@ -1022,7 +950,7 @@ tests. The pieces:
   P5, `junk.rs` and `singleton.rs` (§4.8 and §10.6 over smali under
   `tests/data/junk/` and `tests/data/singleton/`, their negatives and hostile
   sizes), `facts_p5.rs` (`DEXRS_APKS`- and `DEXRS_DEOBF_SAMPLES`-gated: the
-  kinds, singletons and the folds resting on them), `ranges.rs` (§11.1's
+  kinds and singletons and their invariants), `ranges.rs` (§11.1's
   table and range rules, §10.1's writer evaluation and §10.2's ports, over
   `tests/data/ranges/`), `helper_appended.rs` (§11.2 through the real
   helper), `stage5.rs` (§9, §10.1, §11 and the pipeline resolver in the
@@ -1091,7 +1019,8 @@ tests. The pieces:
   `tests/deobf_samples.rs` (the samples' acceptance of `docs/ROADMAP.md`, run
   P4), `tests/deobf_crackme.rs` (`docs/DEOBF.md` §13.4, and the five rewrites
   of plugin run P5 on `k2015.a1.Check`) and `tests/deobf_p5_counts.rs`
-  (`apk_deobf_p5_counts`: on the six corpora, with and without the plugin,
+  (`apk_deobf_p5_counts`, which skips without a base build since it only
+  compares: on the six corpora, with and without the plugin,
   tidy on and off, and in the two assumption modes, the counts of the P5
   rules from `report.json` and of the five rewrites from the text, each
   export repeated with a base build, `DEXRS_BASE_CLI` or else
@@ -1163,7 +1092,8 @@ tests. The pieces:
     `--verify report` mode across all Java d8 debug, d8 release, and R8
     fixtures and Kotlin d8/R8 fixtures under `--target java`, `--verify
     off`/`report`/`enforce` output-invariance checks, plus `#[ignore]`
-    `apk_hink_java_verify_report` and `apk_mobywatel_java_verify_report`), and
+    `apk_hink_java_verify_report` and `apk_mobywatel_java_verify_report`, a
+    `--verify report` export of each application without errors, timed), and
     `tests/mutation.rs` (V1 mutation-sensitivity suite applying 8 semantic AST
     mutation operators across tier-1 Java d8 debug methods — 1,278
     non-equivalent mutants — and asserting 0 surviving mutants).

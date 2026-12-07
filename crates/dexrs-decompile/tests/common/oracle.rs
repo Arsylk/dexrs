@@ -397,7 +397,7 @@ pub fn utf16(text: &str) -> Vec<u16> {
 /// The UTF-16 offset of the `{` opening the body of the declaration starting at `start`:
 /// the first `{` outside parentheses after the parameter list (or the first one at all,
 /// for an initialiser block), skipping comments and literals.
-fn body_start(text: &[u16], start: usize, end: usize) -> Option<usize> {
+pub fn body_start(text: &[u16], start: usize, end: usize) -> Option<usize> {
     let (mut depth, mut i, mut saw_params) = (0i32, start, false);
     let at = |k: usize| text.get(k).copied().unwrap_or(0);
     while i < end.min(text.len()) {
@@ -922,7 +922,7 @@ pub fn tidy() -> bool {
 }
 
 /// [`tidy`] for the value `v` of `DEXRS_ORACLE_TIDY`.
-fn tidy_from(v: Option<&str>) -> bool {
+pub fn tidy_from(v: Option<&str>) -> bool {
     v.map(str::trim) != Some("0")
 }
 
@@ -1218,32 +1218,5 @@ pub fn pct(n: usize, d: usize) -> f64 {
         100.0
     } else {
         n as f64 * 100.0 / d as f64
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_zero_turns_the_tidy_passes_off() {
-        assert!(tidy_from(None));
-        assert!(!tidy_from(Some("0")));
-        assert!(!tidy_from(Some(" 0\n")));
-        for on in ["1", "", "off", "false", "00"] {
-            assert!(tidy_from(Some(on)), "{on:?}");
-        }
-    }
-
-    #[test]
-    fn bodies_start_after_the_parameters() {
-        let t = utf16("@A({1}) /* ( */ int m(int a) throws X { return a; }");
-        let b = body_start(&t, 0, t.len()).unwrap();
-        assert_eq!(t[b], u16::from(b'{'));
-        assert!(b > 30);
-        let s = utf16("static { x = 1; }");
-        assert_eq!(body_start(&s, 0, s.len()), Some(7));
-        let f = utf16("abstract int m();");
-        assert_eq!(body_start(&f, 0, f.len()), None);
     }
 }

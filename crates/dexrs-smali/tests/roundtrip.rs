@@ -276,3 +276,13 @@ fn smali_reassembles_every_fixture_into_an_equivalent_file() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// The helper's own test (`common/mod.rs`), run here once.
+#[test]
+fn common_lines_counts_the_longest_common_subsequence() {
+    assert_eq!(common::common_lines("a\nb\nc\n", "a\nb\nc\n"), (3, 3, 3));
+    assert_eq!(common::common_lines("a\nb\nc\n", "a\nc\n"), (2, 3, 2));
+    assert_eq!(common::common_lines("a\nb\n", "x\ny\n"), (0, 2, 2));
+    assert_eq!(common::common_lines("", "a\n"), (0, 0, 1));
+    assert_eq!(common::common_lines("a\nb\nc\nd\n", "b\nx\nd\n"), (2, 4, 3));
+}

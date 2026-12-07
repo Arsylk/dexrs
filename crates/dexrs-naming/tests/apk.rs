@@ -1,8 +1,9 @@
 //! Real applications with the smart-naming plugin and `--rename-short` (`docs/ROADMAP.md`,
 //! plugin stage 2; `docs/DECOMPILE.md` §13.8), run by `scripts/check.sh --apk` with
 //! `DEXRS_APKS` naming them. Each application is planned and exported in full on 16 threads
-//! with the embedded framework class set three ways: with `--rename-short` and the plugin
-//! (default options), with `--rename-short` alone, and plain. Acceptance: no panic, and the
+//! with the embedded framework class set two ways: with `--rename-short` and the plugin
+//! (default options), and with `--rename-short` alone (the plain export is `dexrs-decompile`'s
+//! `apk.rs`). Acceptance: no panic, and the
 //! methods at tier 1 or 2 with the plugin number at least those without it (both with
 //! `--rename-short`) less 0.5% of the methods with code. Every method that drops a tier with
 //! the plugin is listed with its reason, and the export times and the names the plan gave
@@ -101,7 +102,6 @@ mod tests {
                 let configs = [
                     ("smart-naming + --rename-short", Some(&[][..]), true),
                     ("--rename-short", None, true),
-                    ("plain", None, false),
                 ];
                 let mut runs = Vec::new();
                 for (label, plugin, rename_short) in configs {

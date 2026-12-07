@@ -706,23 +706,3 @@ fn java_digits(sci: &str) -> String {
         format!("{first}.{}E{exp}", if rest.is_empty() { "0" } else { rest })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn java_number_formatting() {
-        assert_eq!(java_double(1.5), "1.5");
-        assert_eq!(java_double(100.0), "100.0");
-        assert_eq!(java_double(0.001), "0.001");
-        assert_eq!(java_double(0.0001), "1.0E-4");
-        assert_eq!(java_double(1e7), "1.0E7");
-        assert_eq!(java_double(1_234_567.0), "1234567.0");
-        assert_eq!(java_double(-0.0), "-0.0");
-        assert_eq!(java_double(f64::NAN), "NaN");
-        assert_eq!(java_float(f32::NEG_INFINITY), "-Infinity");
-        assert_eq!(java_float(0.1), "0.1");
-        assert_eq!(java_float(3.402_823_5e38), "3.4028235E38");
-    }
-}

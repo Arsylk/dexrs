@@ -25,6 +25,8 @@ mod tests {
     use super::common::{self, oracle};
 
     #[test]
+    #[ignore = "measurement: prints the oracle's numbers and asserts them only with \
+                DEXRS_ORACLE_ASSERT; run with --run-ignored (docs/TESTING.md)"]
     fn recompilation() {
         let Some(inputs) = oracle::inputs("recompilation") else {
             return;
@@ -101,5 +103,39 @@ mod tests {
                 "acceptance not met: {failures:?}"
             );
         }
+    }
+}
+
+/// The protocol helpers' own tests (`common/oracle.rs`), run here once instead of in every
+/// binary that includes them.
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "tests fail by panicking on the inputs they chose"
+)]
+mod common_oracle {
+    use super::common::oracle::*;
+
+    #[test]
+    fn only_zero_turns_the_tidy_passes_off() {
+        assert!(tidy_from(None));
+        assert!(!tidy_from(Some("0")));
+        assert!(!tidy_from(Some(" 0\n")));
+        for on in ["1", "", "off", "false", "00"] {
+            assert!(tidy_from(Some(on)), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn bodies_start_after_the_parameters() {
+        let t = utf16("@A({1}) /* ( */ int m(int a) throws X { return a; }");
+        let b = body_start(&t, 0, t.len()).unwrap();
+        assert_eq!(t[b], u16::from(b'{'));
+        assert!(b > 30);
+        let s = utf16("static { x = 1; }");
+        assert_eq!(body_start(&s, 0, s.len()), Some(7));
+        let f = utf16("abstract int m();");
+        assert_eq!(body_start(&f, 0, f.len()), None);
     }
 }

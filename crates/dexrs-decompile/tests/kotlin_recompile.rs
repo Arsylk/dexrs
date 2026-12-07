@@ -868,6 +868,8 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "measurement: prints the oracle's numbers and asserts them only with \
+                DEXRS_ORACLE_ASSERT; run with --run-ignored (docs/TESTING.md)"]
     fn kotlin_recompilation() {
         let Some(kt) = dexrs_testkit::ktcheck_or_skip("kotlin_recompilation") else {
             return;

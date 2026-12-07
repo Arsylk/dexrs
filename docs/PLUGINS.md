@@ -508,7 +508,7 @@ once for every unit.
 ## 7. Tests
 
 - **Neutrality.** Run by `scripts/check.sh`: the default build and
-  `cargo build --release -p dexrs --bin dexrs --no-default-features --target-dir target/no-plugins`
+  `cargo build --profile release-test -p dexrs --bin dexrs --no-default-features --target-dir target/no-plugins`
   each export every Phase 3 fixture and variant, and the two trees are byte-identical. A build of
   the binary target alone is needed because feature unification turns the plugin features back
   on in any test build; `dexrs-testkit`'s dependency on `dexrs` therefore sets

@@ -330,35 +330,3 @@ impl Parser<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn values_parse() {
-        let v = parse(br#"{"a": [1, -2, true, null], "b": "x\"\\\u00e9\ud800", "c": {}}"#).unwrap();
-        assert_eq!(
-            v.get("a"),
-            Some(&Json::Array(vec![
-                Json::int(1),
-                Json::int(-2),
-                Json::Bool(true),
-                Json::Null
-            ]))
-        );
-        assert_eq!(
-            v.get("b"),
-            Some(&Json::String(vec![0x78, 0x22, 0x5C, 0xE9, 0xD800]))
-        );
-        assert_eq!(v.get("c"), Some(&Json::Object(vec![])));
-        assert_eq!(
-            v.write(),
-            "{\n  \"a\": [1, -2, true, null],\n  \"b\": \"x\\\"\\\\\\u00e9\\ud800\",\n  \"c\": {}\n}\n"
-        );
-        let nested = parse(br#"[{"a": []}, [1]]"#).unwrap();
-        assert_eq!(nested.write(), "[\n  {\n    \"a\": []\n  },\n  [1]\n]\n");
-        assert!(parse(b"[1,]").is_err());
-        assert!(parse(b"{} x").is_err());
-    }
-}

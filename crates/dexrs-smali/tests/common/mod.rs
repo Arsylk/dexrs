@@ -212,12 +212,3 @@ pub fn first_difference(expected: &str, actual: &str) -> String {
         show(&b)
     )
 }
-
-#[test]
-fn common_lines_counts_the_longest_common_subsequence() {
-    assert_eq!(common_lines("a\nb\nc\n", "a\nb\nc\n"), (3, 3, 3));
-    assert_eq!(common_lines("a\nb\nc\n", "a\nc\n"), (2, 3, 2));
-    assert_eq!(common_lines("a\nb\n", "x\ny\n"), (0, 2, 2));
-    assert_eq!(common_lines("", "a\n"), (0, 0, 1));
-    assert_eq!(common_lines("a\nb\nc\nd\n", "b\nx\nd\n"), (2, 4, 3));
-}

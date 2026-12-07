@@ -1,5 +1,5 @@
-//! Robustness: for every DEX file of every fixture, 1,000 single-bit flips
-//! and 100 truncations (docs/TESTING.md §4). Each mutated file that still
+//! Robustness: for every DEX file of every fixture, 250 single-bit flips
+//! and 25 truncations (docs/TESTING.md §4). Each mutated file that still
 //! opens is built into a program together with the fixture's other,
 //! unmutated, entries, and then every public entry point of the model runs
 //! over it. None may panic; building may fail with an error.
@@ -128,7 +128,7 @@ fn mutated_dex_files_never_panic_the_model() {
             files += 1;
             let base = entry.bytes().to_vec();
             let at = entry.header_offset();
-            let plan = mutation_plan(base.len(), 1000, 100);
+            let plan = mutation_plan(base.len(), 250, 25);
             plan.par_iter().for_each(|mutation| {
                 let bytes = mutation.apply(&base);
                 inputs.fetch_add(1, Ordering::Relaxed);

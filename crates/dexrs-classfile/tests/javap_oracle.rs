@@ -433,3 +433,39 @@ fn apk_javap_full_corpus() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The javap rendering helpers' own test (`common/javap.rs`), run here once instead of in
+/// every binary that includes them.
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "tests fail by panicking on the inputs they chose"
+)]
+mod common_javap {
+    use super::common::javap::*;
+    use dexrs_classfile::JvmAccess;
+
+    #[test]
+    fn helpers_render_as_javap_does() {
+        assert_eq!(java_string(&[0x61, 0xD800, 0x62], false), "a?b");
+        assert_eq!(
+            java_string(
+                &"\t\"'\\\u{0}\u{7f}é".encode_utf16().collect::<Vec<_>>(),
+                true
+            ),
+            "\\t\\\"\\'\\\\\\u0000\\u007fé"
+        );
+        assert_eq!(unquote("\"a-b\\\"c\""), "a-b\"c");
+        assert_eq!(unquote("java/lang/Object"), "java/lang/Object");
+        assert_eq!(
+            strip_generics("class A<T extends B<C>> implements D<T>, E"),
+            "class A implements D, E"
+        );
+        assert_eq!(
+            squeeze("#15                         // Demo"),
+            "#15 // Demo"
+        );
+        assert_eq!(inner_modifiers(JvmAccess(0x0609)), "public static ");
+    }
+}

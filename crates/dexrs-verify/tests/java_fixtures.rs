@@ -490,15 +490,15 @@ fn measure_apk_java_verify(apk_path: &Path) {
         (elapsed, report)
     };
 
-    let (t_off, _) = run_mode(VerifyMode::Off);
+    // Only the export with verify on: the one with verify off is the plain export
+    // `dexrs-decompile`'s `apk.rs` makes of the same applications.
     let (t_rep, rep) = run_mode(VerifyMode::Report);
     let _ = std::fs::remove_dir_all(&tmp);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     eprintln!(
-        "APK {}: off={:.2}s report={:.2}s added={:.2}s verify={:?}",
+        "APK {}: report={:.2}s verify={:?}",
         apk_path.display(),
-        t_off.as_secs_f64(),
         t_rep.as_secs_f64(),
-        (t_rep.as_secs_f64() - t_off.as_secs_f64()),
         rep.verify.as_ref().map(|v| v.to_json().to_string()),
     );
 }

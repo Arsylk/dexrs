@@ -4,10 +4,7 @@
 //! directory, which are only read, never run). It prints, per input, the scan and merge times
 //! (two threads, as measured on the shared machine), the statics classified junk and
 //! parity-proven and those resting on `trust-statics`, the singletons frozen with their
-//! readable fields, and the folds that rest on each: the stage run over the methods whose
-//! evaluation may reach a classified static or a frozen singleton (the methods that name one,
-//! and their callers through `invoke` sites up to the evaluator's call depth), with the facts
-//! and with the classification or the singletons removed. It asserts the facts' invariants:
+//! readable fields. It asserts the facts' invariants:
 //! identical at 1 and 2 threads, every classified static a private static, every frozen
 //! static a `static final` one.
 
@@ -20,14 +17,13 @@
     missing_docs
 )]
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use dexrs_deobf::{DeobfOptions, EvalFacts, MAX_DEPTH, StaticKind, clean_method, merge_scans};
+use dexrs_deobf::{StaticKind, merge_scans};
 use dexrs_ir::Fuel;
-use dexrs_model::{MethodId, Program};
-use dexrs_plugin::{StageCx, StageOutcome};
+use dexrs_model::MethodId;
+use dexrs_plugin::StageCx;
 
 #[path = "data/facts/harness.rs"]
 mod harness;
@@ -56,70 +52,6 @@ fn inputs() -> Vec<PathBuf> {
         }
     }
     out
-}
-
-/// The methods whose evaluation may reach one of `fields`: those that name one, and their
-/// callers up to [`MAX_DEPTH`] invoke sites away.
-fn reaching(p: &Program<'_>, fields: &BTreeSet<dexrs_model::FieldId>) -> BTreeSet<MethodId> {
-    let mut out: BTreeSet<MethodId> = BTreeSet::new();
-    let mut frontier: BTreeSet<MethodId> = BTreeSet::new();
-    for &f in fields {
-        for site in p.xrefs_to_field(f) {
-            frontier.insert(site.method);
-        }
-    }
-    for _ in 0..MAX_DEPTH {
-        let new: Vec<MethodId> = frontier
-            .iter()
-            .copied()
-            .filter(|m| out.insert(*m))
-            .collect();
-        frontier.clear();
-        for m in new {
-            for site in p.xrefs_to_method(m) {
-                if !out.contains(&site.method) {
-                    frontier.insert(site.method);
-                }
-            }
-        }
-        if frontier.is_empty() {
-            break;
-        }
-    }
-    out
-}
-
-/// The folds the stage makes over `methods` with `facts`, on two threads.
-fn folds(p: &Program<'_>, facts: &EvalFacts, methods: &[MethodId]) -> u64 {
-    let opts = DeobfOptions::from_plugin(&options(&[]));
-    let l = |m: MethodId, fuel: &mut Fuel| lift(p, m, fuel);
-    let chunk = methods.len().div_ceil(2).max(1);
-    std::thread::scope(|sc| {
-        let hs: Vec<_> = methods
-            .chunks(chunk)
-            .map(|ch| {
-                let (opts, l) = (&opts, &l);
-                sc.spawn(move || {
-                    let mut n = 0u64;
-                    for &m in ch {
-                        let Some(ir) = l(m, &mut Fuel::new(50_000_000)) else {
-                            continue;
-                        };
-                        let mut fuel = Fuel::new(50_000_000);
-                        if let StageOutcome::Cleaned { record, .. } =
-                            clean_method(p, facts, &ir, opts, l, &mut fuel)
-                        {
-                            n += record.folds.len() as u64;
-                        }
-                    }
-                    n
-                })
-            })
-            .collect();
-        hs.into_iter()
-            .map(|h| h.join().expect("stage thread"))
-            .sum()
-    })
 }
 
 #[test]
@@ -175,26 +107,10 @@ fn apk_facts_p5_numbers() {
                 assert!(fd.is_static && fd.access.is_final());
                 frozen_fields += f.frozen_fields(x).count();
             }
-            // The folds resting on each.
-            let kinds: BTreeSet<_> = f.static_kinds().map(|(x, _)| x).collect();
-            let singles: BTreeSet<_> = f.singletons().map(|(x, _, _)| x).collect();
-            let (kind_folds, single_folds, kind_methods, single_methods) = {
-                let km: Vec<MethodId> = reaching(p, &kinds).into_iter().collect();
-                let sm: Vec<MethodId> = reaching(p, &singles).into_iter().collect();
-                let mut no_kinds = f.clone();
-                no_kinds.remove_static_kinds();
-                let mut no_singles = f.clone();
-                no_singles.remove_singletons();
-                let kf = folds(p, &f, &km).saturating_sub(folds(p, &no_kinds, &km));
-                let sf = folds(p, &f, &sm).saturating_sub(folds(p, &no_singles, &sm));
-                (kf, sf, km.len(), sm.len())
-            };
             eprintln!(
                 "{}: scan {scan:?} (2 threads), merge {merge:?} (fuel {}); {junk} junk, \
                  {parity} parity-proven ({rests} resting on trust-statics); {} singletons \
-                 frozen ({frozen_fields} readable fields); folds resting on the kinds \
-                 {kind_folds} (over {kind_methods} methods), on the singletons {single_folds} \
-                 (over {single_methods} methods); exhausted {}",
+                 frozen ({frozen_fields} readable fields); exhausted {}",
                 path.display(),
                 PLAN_FUEL - fuel.remaining(),
                 f.singletons().len(),

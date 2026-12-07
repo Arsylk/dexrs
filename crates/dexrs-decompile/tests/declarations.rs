@@ -329,6 +329,8 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "measurement: prints the oracle's numbers and asserts them only with \
+                DEXRS_ORACLE_ASSERT; run with --run-ignored (docs/TESTING.md)"]
     fn declarations() {
         let Some(inputs) = oracle::inputs("declarations") else {
             return;

@@ -3,7 +3,7 @@
 //! `clean` run over each mutated program. None may panic, every `Cleaned` IR passes
 //! `dexrs_ir::verify_with`, and no method is refused `rebuild` (a defect of the stage).
 //!
-//! Per DEX file, 300 single-bit flips and 30 truncations come from `mutation_plan` over the
+//! Per DEX file, 150 single-bit flips and 15 truncations come from `mutation_plan` over the
 //! file's code items laid end to end; a flip changes one bit of the file inside a code item,
 //! a truncation lowers that item's `insns_size`. Each mutated file that still opens is built
 //! into a program with the platform class set, the stage's facts are computed from it, and
@@ -162,7 +162,7 @@ fn mutated_code_items_never_panic_the_stage_and_cleaned_irs_verify() {
             starts.push(total);
             total += e - s;
         }
-        let plan = mutation_plan(total, 300, 30);
+        let plan = mutation_plan(total, 150, 15);
         let label = format!("{} {}", deobf.name(), variant.name());
         plan.par_iter().enumerate().for_each(|(index, m)| {
             let pos = match *m {

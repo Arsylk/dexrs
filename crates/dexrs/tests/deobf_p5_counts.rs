@@ -28,8 +28,9 @@
 //!   pure expression is not recognisable in text); 5 `(Object)` casts and `(String) "` casts of
 //!   string literals; and the `if (false) {` guards.
 //!
-//! With `DEXRS_BASE_CLI` naming another build of `dexrs`, or else with the run's base where it
-//! is (`target-shared/p4c-base/dexrs`, P4c's release CLI), every export is made with it too, the counts are printed
+//! The test needs a base: `DEXRS_BASE_CLI` naming another build of `dexrs`, or else the run's
+//! base where it is (`target-shared/p4c-base/dexrs`, P4c's release CLI); without either it says
+//! so and skips (the counts alone gate nothing). Every export is made with the base too, the counts are printed
 //! side by side, `if (false) {` guards must be no more than the base's (P4c's acceptance kept
 //! by P5), and for each rewrite up to [`SAMPLES`] files whose count fell are listed with the
 //! base's lines, for reading side by side; with `DEXRS_P5_SITES` naming a directory the two
@@ -419,9 +420,16 @@ fn apk_deobf_p5_counts() {
         eprintln!("skipping apk_deobf_p5_counts: no corpus");
         return;
     }
+    // Without a base build there is nothing to compare: the counts alone gate nothing. The
+    // plugin's exports of these corpora are checked by `deobf_samples.rs`, `deobf_crackme.rs`
+    // and `dexrs-deobf`'s `apk.rs`.
+    let Some(base) = base_cli() else {
+        eprintln!("skipping apk_deobf_p5_counts: no base build (DEXRS_BASE_CLI)");
+        return;
+    };
+    let base_cli = Some(base);
     let tool = dexrs_testkit::jdkhelper().ok();
     let java = tool.map(|t| t.jdk().java.clone());
-    let base_cli = base_cli();
     let sites = std::env::var_os("DEXRS_P5_SITES").map(PathBuf::from);
     let this = PathBuf::from(deobf_common::bin());
     let out = deobf_common::Scratch::new("deobf-p5-counts");

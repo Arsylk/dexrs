@@ -428,7 +428,7 @@ fn units(s: CpUtf8<'_>) -> Option<Vec<u16>> {
 /// Java's `String` of `units` printed to a UTF-8 stream: a lone surrogate
 /// becomes `?`, as the JDK's encoder writes it. `escape` applies javap's
 /// escapes for `Utf8` constants first.
-fn java_string(units: &[u16], escape: bool) -> String {
+pub fn java_string(units: &[u16], escape: bool) -> String {
     let mut out = String::with_capacity(units.len());
     for r in char::decode_utf16(units.iter().copied()) {
         let c = r.unwrap_or('?');
@@ -470,7 +470,7 @@ fn trim_end_spaces(s: &str) -> &str {
 }
 
 /// Undoes javap's `checkName` quoting of a class name.
-fn unquote(name: &str) -> String {
+pub fn unquote(name: &str) -> String {
     let Some(inner) = name
         .strip_prefix('"')
         .and_then(|n| n.strip_suffix('"'))
@@ -526,7 +526,7 @@ fn raw_annotation(a: &CfAnnotation<'_>) -> String {
 }
 
 /// The flags of an `InnerClasses` entry as javap's modifier words.
-fn inner_modifiers(access: JvmAccess) -> String {
+pub fn inner_modifiers(access: JvmAccess) -> String {
     let mut s = String::new();
     for (flag, word) in [
         (JvmAccess::PUBLIC, "public"),
@@ -1234,7 +1234,7 @@ fn first_word(s: &str) -> &str {
 
 /// `s` with runs of spaces before a `//` comment reduced to one, as in
 /// `#15 // Demo`.
-fn squeeze(s: &str) -> String {
+pub fn squeeze(s: &str) -> String {
     match s.split_once("//") {
         Some((a, b)) => format!("{} //{}", a.trim_end(), b),
         None => s.trim_end().to_owned(),
@@ -1242,7 +1242,7 @@ fn squeeze(s: &str) -> String {
 }
 
 /// `s` without any balanced `<...>` groups.
-fn strip_generics(s: &str) -> String {
+pub fn strip_generics(s: &str) -> String {
     let mut depth = 0usize;
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -1254,32 +1254,4 @@ fn strip_generics(s: &str) -> String {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn helpers_render_as_javap_does() {
-        assert_eq!(java_string(&[0x61, 0xD800, 0x62], false), "a?b");
-        assert_eq!(
-            java_string(
-                &"\t\"'\\\u{0}\u{7f}é".encode_utf16().collect::<Vec<_>>(),
-                true
-            ),
-            "\\t\\\"\\'\\\\\\u0000\\u007fé"
-        );
-        assert_eq!(unquote("\"a-b\\\"c\""), "a-b\"c");
-        assert_eq!(unquote("java/lang/Object"), "java/lang/Object");
-        assert_eq!(
-            strip_generics("class A<T extends B<C>> implements D<T>, E"),
-            "class A implements D, E"
-        );
-        assert_eq!(
-            squeeze("#15                         // Demo"),
-            "#15 // Demo"
-        );
-        assert_eq!(inner_modifiers(JvmAccess(0x0609)), "public static ");
-    }
 }

@@ -7,7 +7,8 @@
 //! - Schema, ordering, ID-table completeness (covering every id in `.java.map`/`.kt.map` and
 //!   `nav.jsonl`), exact UTF-16 identifier extraction, coverage of all `NavKind` categories,
 //!   renames under `--rename-short`, and `export_with_progress`.
-//! - Env-gated `apk_nav_real_applications` measuring `--nav` overhead on real APKs.
+//! - Env-gated `apk_nav_real_applications`: `--nav` on real APKs, the export's nav file
+//!   validated; its overhead measured and bounded with `DEXRS_ORACLE_ASSERT` in a release build.
 
 mod common;
 
@@ -837,13 +838,21 @@ mod tests {
                 .unwrap();
             let plan = pool.install(|| dexrs_decompile::plan(&program, &opts_off, &Hooks::none()));
 
-            let dir_off = scratch.join("off");
-            let t0 = Instant::now();
-            let rep_off =
-                dexrs_decompile::export(&program, &plan, &dir_off, &opts_off, &Hooks::none());
-            let off_dur = t0.elapsed();
-            assert!(rep_off.errors.is_empty(), "{:?}", rep_off.errors);
-            assert!(!dir_off.join(NAV_FILE).exists());
+            // The export without nav is the overhead measurement's baseline, made only when
+            // the budget is asserted: the plain export of these applications is `apk.rs`'s,
+            // and nav's neutrality (`nav == false` changes nothing) is checked on every
+            // fixture above.
+            let measure = release && std::env::var_os("DEXRS_ORACLE_ASSERT").is_some();
+            let off = measure.then(|| {
+                let dir_off = scratch.join("off");
+                let t0 = Instant::now();
+                let rep_off =
+                    dexrs_decompile::export(&program, &plan, &dir_off, &opts_off, &Hooks::none());
+                let off_dur = t0.elapsed();
+                assert!(rep_off.errors.is_empty(), "{:?}", rep_off.errors);
+                assert!(!dir_off.join(NAV_FILE).exists());
+                (rep_off, off_dur)
+            });
 
             let opts_on = DecompileOptions {
                 threads: 3,
@@ -858,32 +867,33 @@ mod tests {
             let on_dur = t1.elapsed();
             assert!(rep_on.errors.is_empty(), "{:?}", rep_on.errors);
             assert!(dir_on.join(NAV_FILE).exists());
-
-            let overhead_pct = if off_dur.as_secs_f64() > 0.0 {
-                ((on_dur.as_secs_f64() - off_dur.as_secs_f64()) / off_dur.as_secs_f64()) * 100.0
-            } else {
-                0.0
-            };
             let nav_size = std::fs::metadata(dir_on.join(NAV_FILE)).map_or(0, |m| m.len());
             println!(
-                "  export off: {:.2}s, on: {:.2}s (overhead: {:+.2}%), nav.jsonl: {:.2} MB (release: {release})",
-                off_dur.as_secs_f64(),
+                "  export with nav: {:.2}s, nav.jsonl: {:.2} MB (release: {release})",
                 on_dur.as_secs_f64(),
-                overhead_pct,
                 nav_size as f64 / 1e6
             );
-
-            // Structural validation (spot-checking slices on large APKs to keep test fast).
-            let check_all = rep_on.units.len() <= 5_000;
-            let parsed = validate_nav_dir(&dir_on, "java", &sha, check_all);
-            assert_eq!(parsed.units.len(), rep_on.units.len());
-            assert_eq!(rep_off.to_json(false), rep_on.to_json(false));
-            if release && std::env::var_os("DEXRS_ORACLE_ASSERT").is_some() {
+            if let Some((rep_off, off_dur)) = &off {
+                let overhead_pct = if off_dur.as_secs_f64() > 0.0 {
+                    ((on_dur.as_secs_f64() - off_dur.as_secs_f64()) / off_dur.as_secs_f64()) * 100.0
+                } else {
+                    0.0
+                };
+                println!(
+                    "  export without nav: {:.2}s (overhead: {overhead_pct:+.2}%)",
+                    off_dur.as_secs_f64()
+                );
+                assert_eq!(rep_off.to_json(false), rep_on.to_json(false));
                 assert!(
                     overhead_pct < 10.0,
                     "nav overhead {overhead_pct:.2}% exceeded 10% budget"
                 );
             }
+
+            // Structural validation (spot-checking slices on large APKs to keep test fast).
+            let check_all = rep_on.units.len() <= 5_000;
+            let parsed = validate_nav_dir(&dir_on, "java", &sha, check_all);
+            assert_eq!(parsed.units.len(), rep_on.units.len());
         }
     }
 }

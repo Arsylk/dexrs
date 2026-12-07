@@ -63,8 +63,8 @@ SAMPLES="${DEXRS_DEOBF_SAMPLES:-/opt/github/dex-rs-samples}"
 # the full decompiler, verifier, smali, or JVM oracle pipeline. They run in the `release-test`
 # step (`opt-level = 3`) instead of `dev` (`opt-level = 0`), while all unit tests, stack-depth
 # overflow tests (`dexrs-deobf::budget`, `dexrs-ast`, `dexrs-idioms::tidy*`, etc.), and
-# non-oracle `dexrs-deobf` tests run in `dev`. Every `dexrs-deobf` binary also runs in
-# `release-test` via `| package(dexrs-deobf)`. This list is the only place the split is
+# non-oracle `dexrs-deobf` tests run in `dev`. The evaluator's binaries (DEOBF_ARITH below)
+# also run in `release-test`. This list is the only place the split is
 # written down. It cannot drift silently: the release step stops when an entry names no test
 # binary, and the dev step stops when one of its tests runs longer than
 # DEXRS_DEV_TEST_BUDGET_S (default 300 s; the longest dev test takes about 72 s).
@@ -81,7 +81,6 @@ binary_id(dexrs-decompile::profile) | \
 binary_id(dexrs-decompile::recompile) | \
 binary_id(dexrs-decompile::determinism) | \
 binary_id(dexrs-decompile::declarations) | \
-binary_id(dexrs-decompile::rename_short) | \
 binary_id(dexrs-decompile::naming_hooks) | \
 binary_id(dexrs-decompile::pipeline) | \
 binary_id(dexrs-decompile::kotlin_pipeline) | \
@@ -103,10 +102,19 @@ binary_id(dexrs-idioms::class_fixtures) | \
 binary_id(dexrs-structure::fixtures) | \
 binary_id(dexrs-model::mutation) | \
 binary_id(dexrs-format::mutation)"
+# dexrs-deobf's evaluator and arithmetic binaries, which run in both steps: P2's NaN
+# canonicalisation was folded away only by the optimiser, overflow checks exist only in dev.
+# Every other dexrs-deobf binary runs once, in dev (or in release when it is a heavy oracle).
+DEOBF_ARITH="\
+binary_id(dexrs-deobf) | \
+binary_id(dexrs-deobf::eval) | \
+binary_id(dexrs-deobf::fuel_memo) | \
+binary_id(dexrs-deobf::ranges) | \
+binary_id(dexrs-deobf::jdk_diff)"
 HEAVY_REQUIRE=()
 while IFS= read -r id; do
     HEAVY_REQUIRE+=(--require "$id")
-done < <(grep -o 'binary_id([^)]*)' <<<"$HEAVY_ORACLES" | sed 's/^binary_id(\(.*\))$/\1/')
+done < <(grep -o 'binary_id([^)]*)' <<<"$HEAVY_ORACLES $DEOBF_ARITH" | sed 's/^binary_id(\(.*\))$/\1/')
 
 # preflight: every prerequisite of the run (docs/TESTING.md, "Running"), in about a second.
 preflight() {
@@ -149,12 +157,14 @@ tree_hash() {
 # and variant among them, byte-identically. Only the binary target is built without the
 # features, since feature unification turns them back on in any test build. report.json is
 # compared without its timings, the one part that varies from run to run; the exit status of
-# every export is compared too.
+# every export is compared too. Feature gating is a cfg property, so the pair is built with
+# the release-test profile (the release profile without LTO, which the test steps build
+# anyway); CI builds the shipped `--release` binary.
 neutrality() {
     echo "== neutrality"
     local target="$TARGET"
-    cargo build --release -p dexrs --bin dexrs
-    cargo build --release -p dexrs --bin dexrs --no-default-features \
+    cargo build --profile release-test -p dexrs --bin dexrs
+    cargo build --profile release-test -p dexrs --bin dexrs --no-default-features \
         --target-dir "$target/no-plugins"
     local out="$target/neutrality"
     rm -rf "$out"
@@ -165,9 +175,9 @@ neutrality() {
         name="$(basename "$f")"
         for build in plugins no-plugins; do
             if [ "$build" = plugins ]; then
-                bin="$target/release/dexrs"
+                bin="$target/release-test/dexrs"
             else
-                bin="$target/no-plugins/release/dexrs"
+                bin="$target/no-plugins/release-test/dexrs"
             fi
             status=0
             "$bin" export "$f" -o "$out/$build/$name" >/dev/null 2>&1 || status=$?
@@ -181,9 +191,9 @@ neutrality() {
             kotlin-*.dex)
                 for build in plugins no-plugins; do
                     if [ "$build" = plugins ]; then
-                        bin="$target/release/dexrs"
+                        bin="$target/release-test/dexrs"
                     else
-                        bin="$target/no-plugins/release/dexrs"
+                        bin="$target/no-plugins/release-test/dexrs"
                     fi
                     status=0
                     "$bin" export --target kotlin "$f" -o "$out/$build/kotlin/$name" >/dev/null 2>&1 || status=$?
@@ -401,12 +411,12 @@ run_tests --step "test (dev)" --rayon 2 --threads "$(dev_test_threads)" \
     --filter "not ($HEAVY_ORACLES)" --doc "--workspace" \
     --budget "${DEXRS_DEV_TEST_BUDGET_S:-300}" -- --workspace
 # Heavy whole-corpus oracles run at opt-level 3 without LTO (Cargo.toml, profile
-# release-test), combined with `package(dexrs-deobf)` so the evaluator's arithmetic is also
+# release-test), with the evaluator's binaries (DEOBF_ARITH) so its arithmetic is also
 # checked optimised (P2: LLVM folded away a NaN canonicalisation that only a release build
 # lost).
 echo "== test (release: oracles & deobf)"
 run_tests --step "test (release: oracles & deobf)" --cargo-profile release-test --rayon 2 \
-    --filter "($HEAVY_ORACLES) | package(dexrs-deobf)" --doc "-p dexrs-deobf" \
+    --filter "($HEAVY_ORACLES) | $DEOBF_ARITH" \
     "${HEAVY_REQUIRE[@]}" -- \
     -p dexrs -p dexrs-deobf -p dexrs-naming -p dexrs-decompile -p dexrs-smali \
     -p dexrs-verify -p dexrs-types -p dexrs-idioms -p dexrs-structure \

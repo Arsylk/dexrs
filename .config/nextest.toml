@@ -49,7 +49,7 @@ filter = """
     | binary_id(dexrs-decompile::profile) | binary_id(dexrs-decompile::exec)
     | binary_id(dexrs-decompile::recompile) | binary_id(dexrs-decompile::hostile)
     | binary_id(dexrs-decompile::kotlin_recompile) | binary_id(dexrs-decompile::kotlin_exec)
-    | binary_id(dexrs-decompile::declarations) | binary_id(dexrs-decompile::rename_short)
+    | binary_id(dexrs-decompile::declarations)
     | binary_id(dexrs-decompile::naming_hooks) | binary_id(dexrs-decompile::pipeline)
     | binary_id(dexrs-decompile::determinism) | binary_id(dexrs-decompile::stubs)
     | binary_id(dexrs-decompile::apk)

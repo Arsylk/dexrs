@@ -3,11 +3,9 @@
 //! smali, external and deobf sets):
 //!
 //! - **Not enabled**: with the plugin compiled in (this test links it) but not enabled, the
-//!   hooks the binary builds are `Hooks::none()`'s, and every fixture exports byte-identical
-//!   to `Hooks::none()` (`.java`, `.java.map` and `report.json` without timings). The
-//!   build-with-and-without check of `scripts/check.sh` is the other half
-//!   (`--no-default-features`), which a test build cannot run because feature unification
-//!   turns the plugin on.
+//!   hooks the binary builds are `Hooks::none()`'s. The build-with-and-without check of
+//!   `scripts/check.sh` exports every fixture with both builds (`--no-default-features`),
+//!   which a test build cannot do because feature unification turns the plugin on.
 //! - **Enabled**: with `string-decrypt` at `min-sdk` 21 (helper off), every fixture exports
 //!   the same on one thread and on sixteen; no cleaned IR fails `verify_with`; the methods at
 //!   tier 1 or 2 number at least those without the plugin, every method that drops listed;
@@ -176,39 +174,13 @@ mod tests {
 
     #[test]
     fn not_enabled_the_plugin_changes_no_export() {
-        if common::class_set().is_none() {
-            return;
-        }
+        // Compiled in but not enabled, the plugin contributes no hook: the export runs exactly
+        // the code of `Hooks::none()`. That the binary's exports are then byte-identical to a
+        // build without the plugin crates is `scripts/check.sh`'s neutrality step, over every
+        // fixture.
         let off = PluginOptions::resolve(&[&dexrs_deobf::PLUGIN], &[], &[]).unwrap();
         let hooks = HookSet::collect(&[&dexrs_deobf::PLUGIN], &off).unwrap();
-        assert!(hooks.stage.is_none() && hooks.plugins.is_empty() && hooks.passes.is_empty());
-        let scratch = common::scratch("neutral");
-        let mut files = 0usize;
-        for (name, dex) in inputs() {
-            let a = export_on(4, &dex, None, None, &scratch.join(format!("{name}-none")));
-            let b = export_on(
-                4,
-                &dex,
-                None,
-                Some(&hooks),
-                &scratch.join(format!("{name}-off")),
-            );
-            let (fa, fb) = (
-                common::all_files(&scratch.join(format!("{name}-none"))),
-                common::all_files(&scratch.join(format!("{name}-off"))),
-            );
-            assert_eq!(
-                fa.keys().collect::<Vec<_>>(),
-                fb.keys().collect::<Vec<_>>(),
-                "{name}"
-            );
-            for (k, v) in &fa {
-                assert!(fb.get(k) == Some(v), "{name}: {k} differs");
-            }
-            assert_eq!(a.tiers, b.tiers, "{name}");
-            files += fa.len();
-        }
-        println!("neutral: {files} files identical with the plugin compiled in and not enabled");
+        assert!(hooks.is_none());
     }
 
     #[test]

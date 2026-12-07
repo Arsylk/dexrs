@@ -480,6 +480,8 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "measurement: prints the oracle's numbers and asserts them only with \
+                DEXRS_ORACLE_ASSERT; run with --run-ignored (docs/TESTING.md)"]
     fn reference_profiles() {
         let Some(inputs) = oracle::inputs("reference_profiles") else {
             return;
