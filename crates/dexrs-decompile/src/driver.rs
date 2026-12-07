@@ -181,6 +181,10 @@ pub(crate) struct MethodState {
     pub ignored_signatures: Vec<String>,
     pub bottom: bool,
     pub forced: bool,
+    /// Whether it is a constructor a packer hollowed (`docs/DECOMPILE.md` §11,
+    /// [`crate::stubs::hollowed`]): it prints the packer placeholder at the bytecode tier and
+    /// the report counts it apart from the tiers.
+    pub hollowed: bool,
     /// Whether its IR is the IR stage's cleaned IR (`docs/DEOBF.md` §1.2): the stage's notes
     /// and the outcome `cleaned` belong to a method built from it.
     pub stage_ir: bool,
@@ -466,6 +470,7 @@ fn unit_output(
                 ignored_signatures: Vec::new(),
                 bottom: false,
                 forced,
+                hollowed: false,
                 stage_ir: false,
             });
         }
@@ -492,12 +497,23 @@ fn unit_output(
         })
         .collect();
     let mut method_irs: Vec<Option<MethodIr>> = Vec::with_capacity(states.len());
-    for (st, (ir, failure, time, stage_ir)) in states.iter_mut().zip(lifted) {
+    for (st, (mut ir, failure, time, stage_ir)) in states.iter_mut().zip(lifted) {
         st.time = time;
         st.stage_ir = stage_ir;
         if let Some(reason) = failure {
             st.tier = Tier::Bytecode;
             st.note(reason, None);
+        }
+        // A constructor a packer hollowed cannot run as it is: it prints the placeholder,
+        // without its IR, like a forced method (`docs/DECOMPILE.md` §11).
+        if st.kind == MethodKind::Constructor
+            && !stage_ir
+            && ir.as_ref().is_some_and(crate::stubs::hollowed)
+            && !is_object(program, st.class)
+        {
+            st.hollowed = true;
+            st.tier = Tier::Bytecode;
+            ir = None;
         }
         method_irs.push(ir);
     }
@@ -1177,4 +1193,12 @@ pub(crate) fn class_name(program: &Program<'_>, c: ClassId) -> String {
         .get_class_by_id(c)
         .map(|d| binary_name(program.symbols(), d.ty).replace('/', "."))
         .unwrap_or_default()
+}
+
+/// Whether `class` is `java.lang.Object`, whose constructor alone returns without calling
+/// another constructor.
+fn is_object(program: &Program<'_>, class: ClassId) -> bool {
+    program
+        .get_class_by_id(class)
+        .is_some_and(|c| program.symbols().type_desc(c.ty) == "Ljava/lang/Object;")
 }

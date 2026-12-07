@@ -44,6 +44,10 @@ pub struct MethodReport {
     pub bottom: bool,
     /// Whether `force_fallback` listed it.
     pub forced: bool,
+    /// Whether it is a constructor a packer hollowed (`docs/DECOMPILE.md` §11): it prints
+    /// the packer placeholder at the bytecode tier, has no fallback reason, and is counted
+    /// apart from the tiers ([`TierCounts::hollowed`]).
+    pub hollowed: bool,
     /// What the IR stage did to it (`docs/DEOBF.md` §1.1): `cleaned`, `unchanged`, or the
     /// reason it refused (`budget`, `verify`, ...); `None` when no IR stage ran on it. It is
     /// not one of the fallback [`reasons`](Self::reasons). A method the plan recorded as
@@ -120,6 +124,7 @@ impl MethodReport {
             hidden,
             bottom: st.bottom,
             forced: st.forced,
+            hollowed: st.hollowed,
             deobf: cx.irs.run().and_then(|r| r.outcome(st.id)).map(|o| {
                 // A method with code built without its cleaned IR (not one forced to the
                 // bytecode tier, which builds none) was not printed from it.
@@ -236,6 +241,8 @@ pub struct TierCounts {
     pub listing: u64,
     /// Tier 4.
     pub bytecode: u64,
+    /// Constructors a packer hollowed ([`MethodReport::hollowed`]), in none of the tiers.
+    pub hollowed: u64,
 }
 
 impl TierCounts {
@@ -250,7 +257,16 @@ impl TierCounts {
         *slot = slot.saturating_add(1);
     }
 
-    /// Every method counted.
+    /// Counts one method of report `m`: a hollowed constructor apart, any other at its tier.
+    pub fn add_method(&mut self, m: &MethodReport) {
+        if m.hollowed {
+            self.hollowed = self.hollowed.saturating_add(1);
+        } else {
+            self.add(m.tier);
+        }
+    }
+
+    /// Every method counted at a tier (hollowed constructors are not).
     #[must_use]
     pub const fn total(&self) -> u64 {
         self.expression

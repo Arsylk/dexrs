@@ -12,9 +12,9 @@
 //! `dexrs-decompile` implements and [`Plan::with_stage`] stores.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dexrs_ast::{AliasTable, GroupId, NameEnv};
 use dexrs_ir::MethodIr;
@@ -414,6 +414,9 @@ pub struct Plan {
     /// The `throws` clause of the constructor `docs/DECOMPILE.md` §9 synthesises for each
     /// class that gets one, `None` when the plan holds no such table.
     synthesised_ctors: Option<BTreeMap<ClassId, Box<[TypeId]>>>,
+    /// The program's root packages ([`root_packages`](Self::root_packages)), computed on
+    /// first use and shared by the plan's clones.
+    roots: Arc<OnceLock<BTreeSet<Box<str>>>>,
 }
 
 impl Plan {
@@ -512,6 +515,38 @@ impl Plan {
             stage: None,
             kotlin: None,
             synthesised_ctors: None,
+            roots: Arc::default(),
+        })
+    }
+
+    /// The first segments of the packages of every class of `program` and of its framework
+    /// class set (`java`, `javax`, `android`, `dalvik` and `kotlin` always): a field named
+    /// like one obscures the qualified names that start with it (JLS §6.4.2). Computed once,
+    /// on the first call, from `program`, the program the plan was built for.
+    pub fn root_packages(&self, program: &Program<'_>) -> &BTreeSet<Box<str>> {
+        self.roots.get_or_init(|| {
+            let mut out: BTreeSet<Box<str>> = ["java", "javax", "android", "dalvik", "kotlin"]
+                .into_iter()
+                .map(Into::into)
+                .collect();
+            let mut add = |desc: &str| {
+                let d = desc.strip_prefix('L').unwrap_or(desc);
+                if let Some((root, _)) = d.split_once('/') {
+                    if !out.contains(root) {
+                        out.insert(root.into());
+                    }
+                }
+            };
+            let s = program.symbols();
+            for c in program.classes() {
+                add(s.type_desc(c.ty));
+            }
+            if let Some(set) = program.framework() {
+                for c in set.classes() {
+                    add(c.descriptor());
+                }
+            }
+            out
         })
     }
 

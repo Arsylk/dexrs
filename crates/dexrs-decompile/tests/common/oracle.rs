@@ -326,6 +326,7 @@ impl SetOutcome {
                 statement: *statement,
                 listing: *listing,
                 bytecode: *bytecode,
+                hollowed: 0,
             },
             removed,
             codes,

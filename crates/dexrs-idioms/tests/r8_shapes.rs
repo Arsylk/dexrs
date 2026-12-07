@@ -1097,6 +1097,77 @@ fn enums_are_recognised_by_their_static_initialiser() {
         ));
         // A constant whose field R8 renamed would print under another name.
         assert!(r.left(ENUMS, "Lr8/E3;", "constant name differs from its field"));
+        // A constant whose field Redex removed prints under the name <clinit> passes...
+        assert!(
+            r.fired(ENUMS, "Lr8/E7;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/E7;")
+        );
+        assert!(
+            r.java("Lr8/E7;").contains("    A,\n    B\n}"),
+            "{}",
+            r.java("Lr8/E7;")
+        );
+        // ...unless a field of the enum prints under it.
+        assert!(r.left(
+            ENUMS,
+            "Lr8/E9;",
+            "a constant without a field has a name Java cannot declare"
+        ));
+        // R8's ordinal literal in the constructor: right for the one constant passing it.
+        assert!(
+            r.fired(ENUMS, "Lr8/E8;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/E8;")
+        );
+        assert!(r.left(ENUMS, "Lr8/E10;", "constructor uses the name or ordinal"));
+        // Redex: constants through a creating method, one without a field, the array
+        // filled by System.arraycopy runs...
+        assert!(
+            r.fired(ENUMS, "Lr8/E13;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/E13;")
+        );
+        let java = r.java("Lr8/E13;");
+        assert!(java.contains("    A01,\n    SECOND,\n    THIRD;"), "{java}");
+        assert!(!java.contains("arraycopy"), "{java}");
+        // ...unless another method calls the creating method.
+        assert!(r.left(
+            ENUMS,
+            "Lr8/E14;",
+            "an enum's creating method is called elsewhere"
+        ));
+        // A parameter null check before the implicit Enum(String, int) call moves after it
+        // (the constructor-prologue row: that constructor ends a pure chain).
+        assert!(
+            r.fired(ENUMS, "Lr8/E15;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/E15;")
+        );
+        // Redex's constructor taking the ordinal first and the name last...
+        assert!(
+            r.fired(ENUMS, "Lr8/E16;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/E16;")
+        );
+        assert!(
+            r.java("Lr8/E16;").contains("ONE(7)"),
+            "{}",
+            r.java("Lr8/E16;")
+        );
+        // ...unless it also stores the ordinal.
+        assert!(r.left(ENUMS, "Lr8/E17;", "constructor uses the name or ordinal"));
+        // kotlinc's array allocated first, each constant stored into it after its field.
+        assert!(
+            r.fired(ENUMS, "Lr8/E11;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/E11;")
+        );
+        assert!(r.left(
+            ENUMS,
+            "Lr8/E12;",
+            "the constants' array is not the constants in order"
+        ));
     });
 }
 

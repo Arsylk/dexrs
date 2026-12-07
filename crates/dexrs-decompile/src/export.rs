@@ -298,6 +298,11 @@ impl ExportReport {
         w.num(Some("statement"), self.tiers.statement);
         w.num(Some("listing"), self.tiers.listing);
         w.num(Some("bytecode"), self.tiers.bytecode);
+        // Constructors a packer hollowed (`docs/DECOMPILE.md` §11), in none of the tiers;
+        // listed only when there is one, so that a report without any is Phase 3's.
+        if self.tiers.hollowed > 0 {
+            w.num(Some("hollowed"), self.tiers.hollowed);
+        }
         w.close_object();
         w.open_object(Some("reasons"));
         for (k, v) in &self.reasons {
@@ -323,7 +328,7 @@ impl ExportReport {
         w.open_array(Some("fallbacks"));
         for m in methods
             .iter()
-            .filter(|m| m.has_code && m.hidden.is_none() && m.tier > Tier::Statement)
+            .filter(|m| m.has_code && m.hidden.is_none() && !m.hollowed && m.tier > Tier::Statement)
         {
             w.open_object(None);
             w.str(Some("method"), &m.name);
@@ -396,6 +401,19 @@ impl ExportReport {
             w.open_array(Some("synthesised_constructors"));
             for c in synthesised {
                 w.str(None, &c.name);
+            }
+            w.close_array();
+        }
+        let hollowed: Vec<&&MethodReport> = methods
+            .iter()
+            .filter(|m| m.hollowed && m.hidden.is_none())
+            .collect();
+        if !hollowed.is_empty() {
+            // The constructors a packer hollowed (`docs/DECOMPILE.md` §11), printed as the
+            // packer placeholder; listed only when there is one.
+            w.open_array(Some("hollowed"));
+            for m in hollowed {
+                w.str(None, &m.name);
             }
             w.close_array();
         }
@@ -667,7 +685,7 @@ pub fn export_with_progress(
                 report.hidden += 1;
                 continue;
             }
-            report.tiers.add(m.tier);
+            report.tiers.add_method(m);
             if m.bottom {
                 report.bottom += 1;
             }

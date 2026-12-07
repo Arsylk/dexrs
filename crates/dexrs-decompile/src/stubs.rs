@@ -25,7 +25,7 @@ use dexrs_ast::{
     Body, CtorKind, Expr, ExprKind, JType, Literal, MethodAst, MethodKind, Stmt, Tier,
 };
 use dexrs_idioms::Plan;
-use dexrs_ir::Fuel;
+use dexrs_ir::{ConstValue, EdgeKind, Fuel, MethodIr, Op, Terminator};
 use dexrs_model::{ClassDef, ClassId, MethodDef, MethodId, Program, Subtype, TypeId};
 
 use crate::driver::{ClassInfo, Cx, MethodState};
@@ -68,6 +68,59 @@ pub(crate) fn shape_of(cx: &Cx<'_, '_>, info: &ClassInfo<'_>, m: &MethodAst) -> 
     }
 }
 
+/// The marker of a constructor a packer hollowed ([`hollowed`]), its placeholder's comment,
+/// after `dex-rs: `.
+pub(crate) const HOLLOWED: &str = "body removed by the packer";
+
+/// Whether constructor `ir` (lifted from its code, not cleaned) is one a packer hollowed
+/// (`docs/DECOMPILE.md` §11): its code reaches a `return` from the entry through ordinary
+/// edges (no exception edge) and only instructions after which ART's verifier always goes
+/// on (constants other than class, method handle and method type ones, phis, unary,
+/// binary and compare operations), so it returns without calling a constructor on `this`,
+/// which the verifier rejects in every class but `java.lang.Object` (the caller excludes
+/// it). The method cannot run as it is: the packer restores its code at run time.
+pub(crate) fn hollowed(ir: &MethodIr) -> bool {
+    let mut seen = vec![false; ir.blocks.len()];
+    let mut work = vec![ir.entry];
+    while let Some(b) = work.pop() {
+        let Some(slot) = seen.get_mut(b.index()) else {
+            return false;
+        };
+        if std::mem::replace(slot, true) {
+            continue;
+        }
+        let Some(block) = ir.blocks.get(b.index()) else {
+            return false;
+        };
+        let goes_on = block.insts.iter().all(|&i| {
+            ir.insts.get(i.index()).is_some_and(|inst| match &inst.op {
+                Op::Const { value, .. } => !matches!(
+                    value,
+                    ConstValue::Class(_) | ConstValue::MethodHandle(_) | ConstValue::MethodType(_)
+                ),
+                Op::Phi { .. } | Op::Unary { .. } | Op::Binary { .. } | Op::Compare { .. } => true,
+                _ => false,
+            })
+        });
+        if !goes_on {
+            continue;
+        }
+        match block.term {
+            Terminator::Return(_) => return true,
+            Terminator::Unreachable => continue,
+            _ => {}
+        }
+        work.extend(
+            block
+                .succs
+                .iter()
+                .filter(|e| !matches!(e.edge, EdgeKind::Catch(_)))
+                .map(|e| e.block),
+        );
+    }
+    false
+}
+
 /// The reason text a stub's exception carries.
 fn reason_text(st: &MethodState) -> String {
     st.reasons
@@ -89,6 +142,10 @@ pub(crate) fn fill(
     st: &MethodState,
     generic: bool,
 ) {
+    if st.hollowed {
+        fill_hollowed(cx, info, m, body, shape, generic);
+        return;
+    }
     let reason = reason_text(st);
     let comment = match st.tier {
         Tier::Listing => cx.listing(st.id),
@@ -114,21 +171,71 @@ pub(crate) fn fill(
             stmts.push(guarded);
         }
         Shape::RecordCtor(canonical, types) => {
-            let same_arity = info
-                .def
-                .methods
-                .iter()
-                .filter(|d| Some(d.id) != canonical && arity(cx, d.id) == Some(types.len()))
-                .count();
-            stmts.push(Stmt::CtorCall {
-                kind: CtorKind::This,
-                outer: None,
-                ctor: canonical,
-                args: default_args(&types, same_arity > 0 && is_ctor(cx, canonical)),
-                implicit: false,
-            });
+            stmts.push(record_this_call(cx, info, canonical, &types));
             stmts.push(guarded);
         }
+    }
+    body.stmts = stmts;
+}
+
+/// A non-canonical record constructor's `this(<cast defaults>)` to the canonical one, whose
+/// parameter types are `types`.
+fn record_this_call(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+    canonical: Option<MethodId>,
+    types: &[JType],
+) -> Stmt {
+    let same_arity = info
+        .def
+        .methods
+        .iter()
+        .filter(|d| Some(d.id) != canonical && arity(cx, d.id) == Some(types.len()))
+        .count();
+    Stmt::CtorCall {
+        kind: CtorKind::This,
+        outer: None,
+        ctor: canonical,
+        args: default_args(types, same_arity > 0 && is_ctor(cx, canonical)),
+        implicit: false,
+    }
+}
+
+/// Fills `body` with the placeholder of a constructor a packer hollowed
+/// (`docs/DECOMPILE.md` §11): the marker comment, then the stub's constructor call
+/// (`super(<cast defaults>)`, a record constructor's `this(..)`, none for an enum's); then,
+/// when the class declares a final instance field (whose definite assignment javac checks)
+/// or is a record, `if (true) { throw ..; }` with the marker as the reason, else nothing.
+fn fill_hollowed(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+    m: &mut MethodAst,
+    body: &mut Body,
+    shape: Shape,
+    generic: bool,
+) {
+    m.tier = Tier::Bytecode;
+    let mut stmts = vec![Stmt::Comment(format!("dex-rs: {HOLLOWED}").into())];
+    let mut blank_finals = info.record.is_some()
+        || info
+            .def
+            .fields
+            .iter()
+            .any(|f| !f.is_static && f.access.is_final());
+    match shape {
+        Shape::Ctor => stmts.push(super_call(cx, info, generic)),
+        Shape::RecordCtor(canonical, types) => {
+            stmts.push(record_this_call(cx, info, canonical, &types));
+            blank_finals = true;
+        }
+        Shape::ThrowOnly | Shape::Method | Shape::StaticInit => {}
+    }
+    if blank_finals {
+        stmts.push(Stmt::If {
+            cond: Expr::lit(Literal::Bool(true), JType::BOOLEAN),
+            then: vec![throw_stmt(cx, HOLLOWED)],
+            else_: Vec::new(),
+        });
     }
     body.stmts = stmts;
 }
@@ -724,6 +831,46 @@ pub(crate) fn hex_units(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A constructor whose code is `return-void` alone; with `init`, a `super()` call on
+    /// `this` first.
+    fn ctor(init: bool) -> MethodIr {
+        use dexrs_insn::CodeUnit;
+        use dexrs_ir::{InvokeKind, InvokeTarget, IrBuilder, MethodMeta, NameTable, TypeHint};
+        let mut names = NameTable::new();
+        let method = names.add_method("Lx/A;", "<init>", "V", &[]);
+        let sup = names.add_method("Lx/B;", "<init>", "V", &[]);
+        let meta = MethodMeta {
+            registers: 1,
+            ins: 1,
+            units: 4,
+            ..MethodMeta::default()
+        };
+        let mut b = IrBuilder::new(method, meta);
+        let entry = b.new_block(CodeUnit(0));
+        let this = b.new_param(TypeHint::Ref);
+        if init {
+            let args = b.operands(&[this]);
+            b.push_inst(
+                entry,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(sup),
+                    args,
+                },
+                CodeUnit(0),
+            );
+        }
+        b.set_term(entry, Terminator::Return(None), Some(CodeUnit(3)));
+        b.finish().unwrap()
+    }
+
+    #[test]
+    fn hollowed_constructor_returns_without_a_constructor_call() {
+        assert!(hollowed(&ctor(false)));
+        assert!(!hollowed(&ctor(true)));
+    }
 
     #[test]
     fn hex_units_are_little_endian_sixteen_per_line() {

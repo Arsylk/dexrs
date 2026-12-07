@@ -113,6 +113,19 @@ Classes (package r8), used by tests/r8_shapes.rs:
   creation stays `Ou.this.new C()`), and in Mid, which does not (`new C()`).
 - Rn (fix round 4): a class declaring its own `dexrs$arg(String)` whose constructor earns a
   dexrs$arg helper: the helper takes the next free name, dexrs$arg$2.
+- E7, E9: a constant whose field Redex removed, read only by the constants' array (`B`, printed
+  as a constant under that name), and the same with a name a field of the enum takes (`c`).
+- E8, E10: a constructor passing the literal ordinal 0 to Enum(String, int) (R8's propagation),
+  reached by the one constant of ordinal 0, and by two constants.
+- E11, E12: kotlinc's (before 1.9) enum, its array allocated first and each constant stored
+  into it after its field; E12 stores the first constant into the second element.
+- E13, E14: Redex's enum: constants created through a static creating method A00(String, int),
+  two without a field, the array filled by System.arraycopy runs from arrays of them; E14's
+  creating method is also called by another method.
+- E15: a Kotlin enum constructor checking a parameter (Intrinsics.checkNotNullParameter) before
+  its Enum(String, int) call.
+- E16, E17: Redex's enum constructor (int ordinal, int x, String name) passing its first and last
+  parameters to Enum(String, int); E17 also stores the ordinal.
 
 tests/data/long_prologue.dex (fix round 4) is not built from this directory: its smali is
 written by tests/data/long_prologue/gen.py (constructors whose prologue holds 6000 statements,

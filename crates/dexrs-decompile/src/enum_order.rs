@@ -542,8 +542,32 @@ fn new_instance(ir: &MethodIr, v: ValueId) -> Option<TypeId> {
 
 /// The constructor call on each fresh object of `ir`, in one pass: the first direct call of
 /// a constructor of the allocated class with the object as receiver, and its arguments.
-fn creations(p: &Program<'_>, ir: &MethodIr) -> BTreeMap<ValueId, (MethodId, Vec<ValueId>)> {
+fn creations(
+    p: &Program<'_>,
+    src: &dyn IrSource,
+    ir: &MethodIr,
+) -> BTreeMap<ValueId, (MethodId, Vec<ValueId>)> {
     let mut out: BTreeMap<ValueId, (MethodId, Vec<ValueId>)> = BTreeMap::new();
+    // Redex's creating methods, each read once: the constructor each forwards to.
+    let mut factories: BTreeMap<MethodId, Option<MethodId>> = BTreeMap::new();
+    for inst in &ir.insts {
+        if let Op::Invoke {
+            dst: Some(dst),
+            kind: InvokeKind::Static,
+            target: InvokeTarget::Method(m),
+            args,
+        } = inst.op
+        {
+            let ctor = *factories
+                .entry(m)
+                .or_insert_with(|| forwarded_ctor(p, src, m));
+            if let Some(ctor) = ctor {
+                let mut all = vec![dst];
+                all.extend_from_slice(ir.operands_of(args));
+                out.entry(dst).or_insert((ctor, all));
+            }
+        }
+    }
     for inst in &ir.insts {
         if let Op::Invoke {
             kind: InvokeKind::Direct,
@@ -565,6 +589,46 @@ fn creations(p: &Program<'_>, ir: &MethodIr) -> BTreeMap<ValueId, (MethodId, Vec
     out
 }
 
+/// The constructor static method `m` forwards to when it is Redex's creating method of an
+/// enum: its code creates an instance of its own class, calls a constructor of that class
+/// on it with its parameters in order, and returns it, and does nothing else.
+fn forwarded_ctor(p: &Program<'_>, src: &dyn IrSource, m: MethodId) -> Option<MethodId> {
+    let own = p.symbols().get_method(m)?.class;
+    let ir = src.ir(m)?;
+    if !src.charge(ir.insts.len()) {
+        return None;
+    }
+    let [b] = ir.blocks.as_slice() else {
+        return None;
+    };
+    let Terminator::Return(Some(ret)) = b.term else {
+        return None;
+    };
+    let mut ctor = None;
+    for &i in &b.insts {
+        match &ir.inst(i)?.op {
+            Op::NewInstance { dst, ty } if *dst == ret && *ty == own => {}
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(c),
+                args,
+            } if ctor.is_none() && ctor_class(p, *c) == Some(own) => {
+                let ops = ir.operands_of(*args);
+                let forwards = ops.first() == Some(&ret)
+                    && ops.len() == ir.params.len() + 1
+                    && ops.iter().skip(1).zip(&ir.params).all(|(a, q)| a == q);
+                if !forwards {
+                    return None;
+                }
+                ctor = Some(*c);
+            }
+            _ => return None,
+        }
+    }
+    ctor
+}
+
 /// What reaches parameter `slot` of `java.lang.Enum(String, int)` for each constant of
 /// `constants` that `<clinit>` `ir` stores exactly once, a fresh instance created through a
 /// constructor chain [`arg_source`] can follow, the value being a constant (a parameter of
@@ -580,7 +644,7 @@ fn constant_args(
     if !src.charge(ir.insts.len().saturating_mul(2)) {
         return None;
     }
-    let ctor_calls = creations(p, ir);
+    let ctor_calls = creations(p, src, ir);
     let mut memo: BTreeMap<MethodId, Option<ArgSource>> = BTreeMap::new();
     let mut out: BTreeMap<FieldId, Option<ArgSource>> = BTreeMap::new();
     for inst in &ir.insts {

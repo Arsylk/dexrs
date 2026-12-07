@@ -9,7 +9,8 @@
 //!
 //! **Conditions.** Three facts about the code the call runs:
 //! - *(i) a pure superclass chain*: every constructor the call runs, up to
-//!   `java.lang.Object`, is program code that only stores its parameters or constants into
+//!   `java.lang.Object`, is program code (or `java.lang.Enum(String, int)`, which only stores
+//!   its parameters into its own fields and calls `Object()`) that only stores its parameters or constants into
 //!   fields its own class declares and calls the next constructor (its superclass's, or one
 //!   of its own class through `this(..)`) with its parameters or constants, without
 //!   branching: no other call, no read, no computation, `this` passed nowhere. They are read
@@ -2347,6 +2348,20 @@ fn link(
         listed,
     };
     if class == facts.program.object_type() {
+        return Ok(end(false, false));
+    }
+    // `java.lang.Enum(String, int)` only stores its parameters into its own fields
+    // (`name`, `ordinal`) and calls `Object()`, in every class library: it ends a chain
+    // as `java.lang.Object`'s constructor does.
+    if facts.program.class(class).is_none()
+        && util::is_method(
+            facts,
+            ctor,
+            "Ljava/lang/Enum;",
+            "<init>",
+            "(Ljava/lang/String;I)V",
+        )
+    {
         return Ok(end(false, false));
     }
     if facts.program.class(class).is_none() {
