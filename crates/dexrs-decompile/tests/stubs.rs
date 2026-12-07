@@ -468,4 +468,63 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn identity_hash_through_invoke_super_on_another_object() {
+        // `docs/DECOMPILE.md` §10: `invoke-super Object.hashCode()` on another object in a
+        // class whose superclass is `Object` is that object's identity hash, with a
+        // `NullPointerException` on `null`; under another superclass it may run an override
+        // and stays raw.
+        let method = ".method public h(Ljava/lang/Object;)I\n    .registers 3\n\
+                      \x20   invoke-super {p1}, Ljava/lang/Object;->hashCode()I\n\
+                      \x20   move-result v0\n    return v0\n.end method\n\n\
+                      .method public static n(Ljava/lang/Object;)V\n    .registers 2\n\
+                      \x20   invoke-static {p0}, Ljava/util/Objects;->requireNonNull(Ljava/lang/Object;)Ljava/lang/Object;\n\
+                      \x20   sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;\n\
+                      \x20   return-void\n.end method\n";
+        let base = format!("{}{method}", ctor("public", "", 1, ""));
+        let classes = vec![
+            smali("ih/Plain", "java/lang/Object", &base),
+            smali(
+                "ih/Base",
+                "java/lang/Object",
+                &format!(
+                    "{}.method public hashCode()I\n    .registers 2\n    const/4 v0, 0x1\n    return v0\n.end method\n",
+                    ctor("public", "", 1, "")
+                ),
+            ),
+            smali(
+                "ih/Sub",
+                "ih/Base",
+                &base.replace("Ljava/lang/Object;-><init>()V", "Lih/Base;-><init>()V"),
+            ),
+        ];
+        let Some((_scratch, dex)) = common::smali::assemble("identity-hash", &classes) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let opts = DecompileOptions::default();
+        let hooks = dexrs_decompile::Hooks::none();
+        let plan = dexrs_decompile::plan(&program, &opts, &hooks);
+        for id in plan.unit_ids() {
+            let o = dexrs_decompile::decompile_unit(&program, &plan, id, &opts, &hooks).unwrap();
+            let rewritten = o
+                .text
+                .contains("return System.identityHashCode(Objects.requireNonNull(obj));");
+            match o.path.as_str() {
+                "ih/Plain.java" => assert!(rewritten, "{}", o.text),
+                "ih/Sub.java" => {
+                    assert!(!rewritten, "{}", o.text);
+                    assert!(
+                        o.text.contains("invoke-super on another object"),
+                        "{}",
+                        o.text
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
 }

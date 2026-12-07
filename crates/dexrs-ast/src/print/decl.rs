@@ -429,7 +429,7 @@ impl<'a> Printer<'a> {
         for text in &m.comments {
             self.comment_lines(text);
         }
-        if m.tier != Tier::Expression {
+        if m.tier != Tier::Expression && !m.hollowed {
             self.comment_lines(&format!("dex-rs: {}", m.tier));
         }
         if let Some(orig) = self

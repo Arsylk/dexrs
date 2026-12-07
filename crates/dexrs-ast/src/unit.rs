@@ -576,6 +576,10 @@ pub struct MethodAst {
     pub body: Body,
     /// The tier the body came from; tiers 2 to 4 print a marker comment.
     pub tier: Tier,
+    /// Whether the body is the placeholder of a constructor a packer hollowed
+    /// (`docs/DECOMPILE.md` §11): it prints no tier marker, its placeholder saying what it
+    /// is.
+    pub hollowed: bool,
     /// Why it is not printed, if a pass hid it.
     pub hidden: Option<HiddenReason>,
     /// Comments printed before the declaration.
@@ -612,6 +616,7 @@ impl MethodAst {
             default_value: None,
             body: Body::new(),
             tier: Tier::Expression,
+            hollowed: false,
             hidden: None,
             comments: Vec::new(),
             notes: Vec::new(),

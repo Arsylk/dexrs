@@ -95,6 +95,19 @@ pub fn recompile(
     originals: &Path,
     out: &Path,
 ) -> Recompiled {
+    // Java 25 when the export's report lists a unit printing a flexible constructor body
+    // (JEP 513, `docs/DECOMPILE.md` §8): its root is a source path without its unit path.
+    let java25 = units
+        .iter()
+        .next()
+        .and_then(|(rel, p)| p.to_str()?.strip_suffix(rel.as_str()).map(PathBuf::from))
+        .and_then(|root| std::fs::read_to_string(root.join("report.json")).ok())
+        .is_some_and(|t| t.contains("\"java25\""));
+    let flags: Vec<&str> = if java25 {
+        vec!["--release", "25"]
+    } else {
+        Vec::new()
+    };
     let mut live = units;
     let mut removed = Vec::new();
     for round in 0..8 {
@@ -110,7 +123,7 @@ pub fn recompile(
                 "compile",
                 &JsonValue::object([
                     ("sources", strs(&sources)),
-                    ("flags", JsonValue::Array(Vec::new())),
+                    ("flags", JsonValue::strs(&flags)),
                     ("classpath", strs(&classpath)),
                     ("output", JsonValue::str(&out.display().to_string())),
                 ]),

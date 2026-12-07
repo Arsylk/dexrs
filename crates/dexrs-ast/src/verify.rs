@@ -43,7 +43,7 @@
 //! it), each case group is its own scope (the printer braces a group that declares a
 //! local), resources are in scope in the `try` body only, a catch parameter in its clause.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use dexrs_ir::InvokeKind;
@@ -51,10 +51,10 @@ use dexrs_model::FieldId;
 
 use crate::expr::{Expr, ExprKind, JRefQualifier, LambdaBody, LocalId, Provenance};
 use crate::literal::Literal;
-use crate::stmt::{Body, CaseLabel, LabelId, LocalDecl, LocalRole, Stmt};
+use crate::stmt::{Body, CaseLabel, CtorKind, LabelId, LocalDecl, LocalRole, Stmt};
 use crate::ty::JType;
-use crate::unit::{ClassAst, JEnumConstantRef, MethodAst, MethodKind};
-use crate::{MAX_DEPTH, MAX_TYPE_DEPTH};
+use crate::unit::{ClassAst, JEnumConstantRef, MethodAst, MethodKind, UnitAst};
+use crate::{MAX_DEPTH, MAX_TYPE_DEPTH, can_complete_normally};
 
 #[path = "verify_kotlin.rs"]
 mod kotlin;
@@ -108,6 +108,11 @@ pub enum BodyErrorKind {
     MissingCtorCall,
     /// `this` or `super` in the arguments of a `CtorCall`.
     ThisInCtorCall,
+    /// In the statements before a constructor's `super(..)` or `this(..)` (a Java 25
+    /// flexible constructor body, JEP 513, JLS §8.8.7.1): `this` or `super` used other
+    /// than as the object of a plain assignment of a field the class declares without an
+    /// initialiser, a `return`, or a local or anonymous class.
+    EarlyConstruction,
     /// `this`, `super` or `Outer.this` in static code.
     ThisInStaticContext,
     /// `super` or `Outer.super` used as a value.
@@ -223,6 +228,9 @@ impl fmt::Display for BodyErrorKind {
             }
             Self::MissingCtorCall => f.write_str("constructor without a constructor call"),
             Self::ThisInCtorCall => f.write_str("this or super in constructor call arguments"),
+            Self::EarlyConstruction => {
+                f.write_str("this, super, return or a class before the constructor call")
+            }
             Self::ThisInStaticContext => f.write_str("this or super in static code"),
             Self::SuperNotReceiver => f.write_str("super used as a value"),
             Self::InvokeSuperMismatch => f.write_str(
@@ -297,7 +305,46 @@ impl std::error::Error for BodyError {}
 
 /// Checks the structure of `body`, the body of a method of kind `kind`.
 pub fn verify(body: &Body, kind: MethodKind) -> Result<(), BodyError> {
-    check(body, kind, None)
+    check(body, kind, None, None)
+}
+
+/// Whether `body` (of a constructor) uses a Java 25 flexible constructor body (JEP 513):
+/// statements precede a top-level explicit `super(..)` or `this(..)` call.
+#[must_use]
+pub fn is_flexible_ctor(body: &Body, kind: MethodKind) -> bool {
+    if kind != MethodKind::Constructor {
+        return false;
+    }
+    let Some(first) = body
+        .stmts
+        .iter()
+        .position(|s| !matches!(s, Stmt::Comment(_)))
+    else {
+        return false;
+    };
+    let Some(ctor_at) = body.stmts.iter().position(|s| {
+        matches!(
+            s,
+            Stmt::CtorCall {
+                implicit: false,
+                ..
+            }
+        )
+    }) else {
+        return false;
+    };
+    ctor_at > first
+}
+
+/// Whether any printed constructor of `unit` uses a Java 25 flexible constructor body
+/// (JEP 513).
+#[must_use]
+pub fn unit_uses_flexible_ctor(unit: &UnitAst) -> bool {
+    unit.classes.iter().any(|c| {
+        c.hidden.is_none()
+            && c.methods()
+                .any(|m| m.hidden.is_none() && is_flexible_ctor(&m.body, m.kind))
+    })
 }
 
 /// Checks method `m` of class `class`: its body as [`verify`] does, unless it has none
@@ -307,12 +354,27 @@ pub fn verify(body: &Body, kind: MethodKind) -> Result<(), BodyError> {
 /// component lacks ([`ClassAst::can_be_compact`]),
 /// and its body must not call a constructor explicitly, return (outside lambdas), or
 /// assign a record component field or read one through `this` (JLS §8.10.4.2).
+///
+/// For a non-compact constructor whose top-level explicit `super(..)`/`this(..)` follows
+/// statements (Java 25 JEP 513, JLS §8.8.7.1), statements in the prologue may not return
+/// (outside lambdas), declare local/anonymous classes, or read `this`/`super`, and may
+/// assign only uninitialised instance fields declared by `class` before `super(..)`.
 pub fn verify_method(class: &ClassAst, m: &MethodAst) -> Result<(), BodyError> {
     if !m.compact {
         if m.has_no_body() {
             return Ok(());
         }
-        return verify(&m.body, m.kind);
+        let own_uninit = (m.kind == MethodKind::Constructor
+            && class.kind == crate::JClassKind::Class
+            && class.record_components.is_empty())
+        .then(|| {
+            class
+                .fields()
+                .filter(|f| !f.access.is_static() && f.init.is_none())
+                .map(|f| (f.id, f.access.is_final()))
+                .collect()
+        });
+        return check(&m.body, m.kind, None, own_uninit);
     }
     if !class.can_be_compact(m) {
         return Err(BodyError {
@@ -322,7 +384,7 @@ pub fn verify_method(class: &ClassAst, m: &MethodAst) -> Result<(), BodyError> {
         });
     }
     let components: HashSet<FieldId> = class.record_components.iter().map(|c| c.field).collect();
-    check(&m.body, m.kind, Some(components))
+    check(&m.body, m.kind, Some(components), None)
 }
 
 /// Checks the arguments of enum constant `constant`, of either kind, as [`verify`] checks
@@ -338,37 +400,74 @@ pub fn verify_method(class: &ClassAst, m: &MethodAst) -> Result<(), BodyError> {
 /// [`JEnumConstantNamed`](crate::JEnumConstantNamed) checks its name against the alias
 /// table.
 pub fn verify_enum_constant(constant: JEnumConstantRef<'_>) -> Result<(), BodyError> {
-    let mut c = Checker::new(constant.locals(), MethodKind::Static, None)?;
+    let mut c = Checker::new(constant.locals(), MethodKind::Static, None, None)?;
     for a in constant.args() {
         c.expr(a)?;
     }
     Ok(())
 }
 
-/// [`verify`], with the record component fields when the body is a compact constructor's.
+/// [`verify`], with the record component fields when the body is a compact constructor's
+/// and the class's uninitialised instance fields for JEP 513 constructor prologues.
 fn check(
     body: &Body,
     kind: MethodKind,
     compact: Option<HashSet<FieldId>>,
+    own_uninit: Option<HashMap<FieldId, bool>>,
 ) -> Result<(), BodyError> {
-    let mut c = Checker::new(&body.locals, kind, compact)?;
+    let mut c = Checker::new(&body.locals, kind, compact, own_uninit)?;
     let first = body
         .stmts
         .iter()
         .position(|s| !matches!(s, Stmt::Comment(_)));
-    let first_is_ctor =
-        first.is_some_and(|i| matches!(body.stmts.get(i), Some(Stmt::CtorCall { .. })));
-    if kind == MethodKind::Constructor && !first_is_ctor {
-        return Err(BodyError {
-            kind: BodyErrorKind::MissingCtorCall,
-            stmt: 0,
-            prov: None,
-        });
+    let ctor_at = if kind == MethodKind::Constructor {
+        body.stmts
+            .iter()
+            .position(|s| matches!(s, Stmt::CtorCall { .. }))
+    } else {
+        None
+    };
+    if kind == MethodKind::Constructor {
+        // The call comes first, or (a Java 25 flexible constructor body, JEP 513, only where
+        // `verify_method` allows it) is a top-level explicit call after statements that can
+        // complete normally.
+        let ok = match ctor_at {
+            Some(at) if Some(at) == first => true,
+            Some(at) => {
+                c.own_uninit.is_some()
+                    && matches!(
+                        body.stmts.get(at),
+                        Some(Stmt::CtorCall {
+                            implicit: false,
+                            ..
+                        })
+                    )
+                    && can_complete_normally(body.stmts.get(..at).unwrap_or_default())
+            }
+            None => false,
+        };
+        if !ok {
+            return Err(BodyError {
+                kind: BodyErrorKind::MissingCtorCall,
+                stmt: 0,
+                prov: None,
+            });
+        }
     }
+    let early_kind = ctor_at.and_then(|at| match body.stmts.get(at) {
+        Some(Stmt::CtorCall { kind, .. }) => Some(*kind),
+        _ => None,
+    });
     for (i, s) in body.stmts.iter().enumerate() {
-        let allowed = kind == MethodKind::Constructor && Some(i) == first;
+        let allowed = Some(i) == ctor_at;
+        c.early_ctor = if ctor_at.is_some_and(|at| i < at) {
+            early_kind
+        } else {
+            None
+        };
         c.stmt(s, allowed)?;
     }
+    c.early_ctor = None;
     Ok(())
 }
 
@@ -386,6 +485,15 @@ struct Checker<'a> {
     kind: MethodKind,
     /// In a compact constructor, the record component fields.
     compact: Option<HashSet<FieldId>>,
+    /// In a constructor that may use a flexible body (JEP 513: [`verify_method`] of an
+    /// ordinary class), the instance fields its class declares without an initialiser,
+    /// with whether each is `final`: the only fields its prologue may assign.
+    own_uninit: Option<HashMap<FieldId, bool>>,
+    /// When checking statements before an explicit `super(..)`/`this(..)` (JEP 513).
+    early_ctor: Option<CtorKind>,
+    /// The `final` fields the statements before the constructor call assigned: assigned
+    /// once, never again (definite unassignment, JLS §16).
+    early_finals: HashSet<FieldId>,
     state: Vec<Decl>,
     scopes: Vec<Vec<LocalId>>,
     labels: Vec<(LabelId, bool)>,
@@ -413,12 +521,16 @@ impl<'a> Checker<'a> {
         locals: &'a [LocalDecl],
         kind: MethodKind,
         compact: Option<HashSet<FieldId>>,
+        own_uninit: Option<HashMap<FieldId, bool>>,
     ) -> Result<Self, BodyError> {
         let c = Checker {
             locals,
             is_static: kind.is_static(),
             kind,
             compact,
+            own_uninit,
+            early_ctor: None,
+            early_finals: HashSet::new(),
             state: vec![Decl::Undeclared; locals.len()],
             scopes: vec![Vec::new()],
             labels: Vec::new(),
@@ -450,6 +562,9 @@ impl<'a> Checker<'a> {
             is_static: kind.is_static(),
             kind,
             compact: None,
+            own_uninit: None,
+            early_ctor: None,
+            early_finals: HashSet::new(),
             state: vec![Decl::Undeclared; locals.len()],
             scopes: vec![Vec::new()],
             labels: Vec::new(),
@@ -759,6 +874,9 @@ impl Checker<'_> {
             }
             Stmt::Return(e) => {
                 if self.lambda_depth == 0 {
+                    if self.early_ctor.is_some() {
+                        return Err(self.fail(BodyErrorKind::EarlyConstruction));
+                    }
                     if self.compact.is_some() {
                         return Err(self.fail(BodyErrorKind::ReturnInCompact));
                     }
@@ -812,6 +930,9 @@ impl Checker<'_> {
                 Ok(())
             }
             Stmt::Nested(stmts) => self.block(stmts),
+            Stmt::LocalClass(_) if self.early_ctor.is_some() => {
+                Err(self.fail(BodyErrorKind::EarlyConstruction))
+            }
             Stmt::LocalClass(_)
             | Stmt::Comment(_)
             | Stmt::Monitor { .. }
@@ -873,6 +994,10 @@ impl Checker<'_> {
     fn this_like(&self, e: &Expr) -> Check {
         if self.is_static {
             return Err(self.fail(BodyErrorKind::ThisInStaticContext));
+        }
+        // Before the constructor call only an enclosing instance may be named.
+        if self.early_ctor.is_some() && !matches!(e.kind, ExprKind::OuterThis(_)) {
+            return Err(self.fail(BodyErrorKind::EarlyConstruction));
         }
         if self.in_ctor_args && !matches!(e.kind, ExprKind::OuterThis(_) | ExprKind::OuterSuper(_))
         {
@@ -989,7 +1114,7 @@ impl Checker<'_> {
                 }
                 self.expr(operand)
             }
-            ExprKind::Assign { target, value, .. } => {
+            ExprKind::Assign { target, op, value } => {
                 let assignable = if self.kt.is_some() {
                     target.is_kotlin_variable()
                 } else {
@@ -1000,6 +1125,15 @@ impl Checker<'_> {
                 }
                 if self.is_component_access(target) {
                     return Err(self.fail(BodyErrorKind::ComponentInCompact));
+                }
+                if self.early_ctor.is_some() {
+                    return self.early_assign(target, op.is_none(), value);
+                }
+                if !self.early_finals.is_empty()
+                    && matches!(&target.kind, ExprKind::Field { obj: Some(o), field }
+                        if matches!(o.kind, ExprKind::This) && self.early_finals.contains(field))
+                {
+                    return Err(self.fail(BodyErrorKind::EarlyConstruction));
                 }
                 self.expr(target)?;
                 self.expr(value)
@@ -1038,9 +1172,17 @@ impl Checker<'_> {
                 }
                 match qualifier {
                     JRefQualifier::Expr(q) => self.expr(q),
-                    JRefQualifier::Super | JRefQualifier::IfaceSuper(_) => self.this_like(e),
+                    JRefQualifier::Super | JRefQualifier::IfaceSuper(_) => {
+                        if self.early_ctor.is_some() {
+                            return Err(self.fail(BodyErrorKind::EarlyConstruction));
+                        }
+                        self.this_like(e)
+                    }
                     JRefQualifier::Type(t) => self.check_ty(t),
                 }
+            }
+            ExprKind::New { body: Some(_), .. } if self.early_ctor.is_some() => {
+                Err(self.fail(BodyErrorKind::EarlyConstruction))
             }
             _ => {
                 match &e.kind {
@@ -1063,6 +1205,36 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// An assignment `target = value` (`plain` without a compound operator) in the
+    /// statements before the constructor call (JEP 513, JLS §8.8.7.1): `this.f = v` (or
+    /// `f = v`) of a field the class declares without an initialiser, before `super(..)`
+    /// or `this(..)` (javac 25 compiles both to the store before the call, as the bytecode
+    /// has it), outside lambdas; a `final` one only as a top-level statement, once, and
+    /// never again after the call. Any other target is checked as usual, so `this` in it
+    /// fails.
+    fn early_assign(&mut self, target: &Expr, plain: bool, value: &Expr) -> Check {
+        if let ExprKind::Field {
+            obj: Some(o),
+            field,
+        } = &target.kind
+            && matches!(o.kind, ExprKind::This)
+        {
+            let own = self.own_uninit.as_ref().and_then(|m| m.get(field)).copied();
+            // The statement, then this expression: depth 2 at the top level.
+            let ok = plain
+                && self.lambda_depth == 0
+                && own
+                    .is_some_and(|fin| !fin || self.depth == 2 && self.early_finals.insert(*field));
+            if !ok {
+                return Err(self.fail(BodyErrorKind::EarlyConstruction));
+            }
+            self.check_ty(&target.ty)?;
+            return self.expr(value);
+        }
+        self.expr(target)?;
+        self.expr(value)
+    }
+
     /// Whether `f` is a record component field of the compact constructor being checked.
     fn is_component(&self, f: FieldId) -> bool {
         self.compact.as_ref().is_some_and(|c| c.contains(&f))
@@ -1339,6 +1511,69 @@ mod tests {
         assert_eq!(
             kind_of(&b, MethodKind::Constructor),
             Some(BodyErrorKind::ReturnValueInInitializer)
+        );
+    }
+
+    /// Java 25 flexible constructor bodies (JEP 513): `verify_method` of an ordinary class
+    /// accepts `this.f = p; super();` for a field without an initialiser, `verify` (Java
+    /// 17) does not, and a read of `this` before the call fails.
+    #[test]
+    fn flexible_constructor_bodies_assign_fields_but_never_read_this() {
+        use crate::unit::{ClassAst, FieldAst, MemberAst, MethodAst};
+        use dexrs_model::{AccessFlags, ClassId, MethodId, TypeId};
+
+        let f = FieldId(1);
+        let mut class = ClassAst::new(ClassId(0), TypeId(7), AccessFlags::PUBLIC);
+        class.members.push(MemberAst::Field(FieldAst::new(
+            f,
+            AccessFlags::PRIVATE | AccessFlags::FINAL,
+            JType::INT,
+        )));
+        let mut m = MethodAst::new(
+            MethodId(3),
+            MethodKind::Constructor,
+            AccessFlags::PUBLIC,
+            JType::VOID,
+        );
+        let p = m.body.add_local(LocalDecl::param(JType::INT)).unwrap();
+        let this = || Expr::synth(ExprKind::This, JType::class(TypeId(7)));
+        let field = || {
+            Expr::synth(
+                ExprKind::Field {
+                    obj: Some(Box::new(this())),
+                    field: f,
+                },
+                JType::INT,
+            )
+        };
+        let store = |value: Expr| {
+            Stmt::Expr(Expr::synth(
+                ExprKind::Assign {
+                    target: Box::new(field()),
+                    op: None,
+                    value: Box::new(value),
+                },
+                JType::INT,
+            ))
+        };
+        let call = Stmt::CtorCall {
+            kind: crate::stmt::CtorKind::Super,
+            outer: None,
+            ctor: None,
+            args: vec![],
+            implicit: false,
+        };
+        m.body.stmts = vec![store(read(p)), call.clone()];
+        assert_eq!(verify_method(&class, &m), Ok(()));
+        assert_eq!(
+            kind_of(&m.body, MethodKind::Constructor),
+            Some(BodyErrorKind::MissingCtorCall)
+        );
+        // Reading the field (through `this`) before the call.
+        m.body.stmts = vec![store(field()), call];
+        assert_eq!(
+            verify_method(&class, &m).map_err(|e| e.kind),
+            Err(BodyErrorKind::EarlyConstruction)
         );
     }
 

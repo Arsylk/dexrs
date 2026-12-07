@@ -1081,7 +1081,7 @@ impl<'a> Printer<'a> {
         for text in &m.comments {
             self.kt_comment_lines(text);
         }
-        if m.tier != Tier::Expression {
+        if m.tier != Tier::Expression && !m.hollowed {
             self.kt_comment_lines(&format!("dex-rs: {}", m.tier));
         }
         if m.compose.is_some() {

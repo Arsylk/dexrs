@@ -111,7 +111,15 @@ pub(crate) fn prepare_nav_unit(
             line.push(',');
         }
         let _ = write!(line, "{{\"method\":{},\"tier\":", m.method.0);
-        quote_json_str(&mut line, tier_str(m.tier));
+        // A constructor a packer hollowed is in none of the tiers (`docs/DECOMPILE.md` §11).
+        quote_json_str(
+            &mut line,
+            if m.hollowed {
+                "hollowed"
+            } else {
+                tier_str(m.tier)
+            },
+        );
         let _ = write!(line, ",\"has_code\":{},\"hidden\":", m.has_code);
         match &m.hidden {
             Some(h) => quote_json_str(&mut line, h),

@@ -872,6 +872,15 @@ mod tests {
                 "compile",
                 &JsonValue::object([
                     ("sources", JsonValue::Array(sources)),
+                    // Java 25 when a unit prints a flexible constructor body (JEP 513).
+                    (
+                        "flags",
+                        JsonValue::strs(if report.units.iter().any(|u| u.java25) {
+                            &["--release", "25"][..]
+                        } else {
+                            &[][..]
+                        }),
+                    ),
                     (
                         "classpath",
                         JsonValue::Array(vec![JsonValue::str(

@@ -490,6 +490,25 @@ pub fn read_map(path: &Path) -> SourceMap {
     SourceMap::parse(&text).unwrap_or_default()
 }
 
+/// The set's javac flags for the current round: with `--release 25` after them (the last
+/// `--release` wins) when a live unit prints a flexible constructor body (JEP 513,
+/// `docs/DECOMPILE.md` §8), so that only such sets compile as Java 25.
+fn release_flags(
+    flags: &[String],
+    report: &dexrs_decompile::ExportReport,
+    removed: &BTreeMap<UnitId, String>,
+) -> Vec<String> {
+    let mut out = flags.to_vec();
+    if report
+        .units
+        .iter()
+        .any(|u| u.java25 && !removed.contains_key(&u.unit))
+    {
+        out.extend(["--release".to_owned(), "25".to_owned()]);
+    }
+    out
+}
+
 /// Runs a javacheck command.
 fn javacheck(jc: &Javacheck, command: &str, input: &JsonValue, time: &mut Duration) -> JsonValue {
     let start = Instant::now();
@@ -607,7 +626,10 @@ pub fn recompile(
             "parse",
             &JsonValue::object([
                 ("sources", path_strs(&sources)),
-                ("flags", JsonValue::strs(&flags)),
+                (
+                    "flags",
+                    JsonValue::strs(release_flags(&flags, &report, &removed)),
+                ),
                 ("classpath", JsonValue::Array(Vec::new())),
             ]),
             &mut javac_time,
@@ -651,7 +673,10 @@ pub fn recompile(
             "compile",
             &JsonValue::object([
                 ("sources", path_strs(&sources)),
-                ("flags", JsonValue::strs(&flags)),
+                (
+                    "flags",
+                    JsonValue::strs(release_flags(&flags, &report, &removed)),
+                ),
                 ("classpath", path_strs(&[android_jar.to_path_buf()])),
                 ("output", JsonValue::str(&out.display().to_string())),
             ]),
@@ -787,7 +812,10 @@ pub fn recompile(
             "compile",
             &JsonValue::object([
                 ("sources", path_strs(&sources)),
-                ("flags", JsonValue::strs(&flags)),
+                (
+                    "flags",
+                    JsonValue::strs(release_flags(&flags, &report, &removed)),
+                ),
                 (
                     "classpath",
                     path_strs(&[originals.to_path_buf(), android_jar.to_path_buf()]),

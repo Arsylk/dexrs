@@ -497,6 +497,15 @@ fn the_prologue_moves_stores_and_statements_under_its_conditions() {
         ));
         // (It joins K's unit by rule (2) and prints where finish places it.)
         assert!(r.healthy(m), "{}", r.failure(m));
+        // Redex's merged constructor: one super() per switch branch, before or after a
+        // store, over a pure chain: one super() first.
+        let m = "Lr8/Hoist;-><init>(Ljava/lang/Object;I)V";
+        assert!(r.fired(
+            PROLOGUE,
+            m,
+            "branched calls of a pure superclass chain hoisted first"
+        ));
+        assert!(r.healthy(m), "{}", r.failure(m));
         // A null check before a pure superclass constructor moves after it.
         let m = "Lr8/Free;-><init>(Ljava/lang/String;)V";
         assert!(r.fired(
@@ -541,6 +550,14 @@ fn the_prologue_moves_stores_and_statements_under_its_conditions() {
 #[test]
 fn the_prologue_leaves_what_it_cannot_prove() {
     with_class_passes("prologue_negative", |r| {
+        // Redex's branched super() calls over a superclass constructor that calls a method
+        // on this (not pure): the calls stay where they are.
+        let m = "Lr8/HoistB;-><init>(Ljava/lang/Object;I)V";
+        assert!(r.left(
+            PROLOGUE,
+            m,
+            "a superclass constructor calls a method on this"
+        ));
         // The superclass constructor calls a method on this that the class overrides, and
         // the override reads the stored field: moving the store would change what it reads.
         let m = "Lr8/Sub;-><init>(I)V";

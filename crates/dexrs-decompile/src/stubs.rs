@@ -215,6 +215,7 @@ fn fill_hollowed(
     generic: bool,
 ) {
     m.tier = Tier::Bytecode;
+    m.hollowed = true;
     let mut stmts = vec![Stmt::Comment(format!("dex-rs: {HOLLOWED}").into())];
     let mut blank_finals = info.record.is_some()
         || info

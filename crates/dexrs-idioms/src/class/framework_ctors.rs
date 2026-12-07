@@ -36,6 +36,12 @@ pub struct ThisKeepingCtor {
     pub class: &'static str,
     /// The constructor's prototype descriptor, `()V`.
     pub proto: &'static str,
+    /// Whether the constructor is also pure in the sense of condition (i) of the
+    /// constructor-prologue row: along its whole chain it only stores its parameters or
+    /// constants into fields of its own class (field initialisers included) and calls the
+    /// next constructor with parameters or constants, without branching, so it ends a pure
+    /// chain as `java.lang.Object()` does.
+    pub pure: bool,
     /// Where its source was read, and the chain it was checked along.
     pub source: &'static str,
 }
@@ -52,31 +58,37 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
     ThisKeepingCtor {
         class: "Landroid/animation/AnimatorListenerAdapter;",
         proto: "()V",
+        pure: true,
         source: "android/animation/AnimatorListenerAdapter.java (default constructor, no instance fields) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/content/BroadcastReceiver;",
         proto: "()V",
+        pure: true,
         source: "android/content/BroadcastReceiver.java (empty constructor, fields without initialisers) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/database/ContentObserver;",
         proto: "(Landroid/os/Handler;)V",
+        pure: false,
         source: "android/database/ContentObserver.java (mLock = new Object(); mHandler = handler; mExecutor = null) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/database/DataSetObserver;",
         proto: "()V",
+        pure: true,
         source: "android/database/DataSetObserver.java (default constructor, no fields) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/hardware/camera2/CameraManager$AvailabilityCallback;",
         proto: "()V",
+        pure: true,
         source: "android/hardware/camera2/CameraManager.java AvailabilityCallback (default constructor, mDeviceId and mDevicePolicy without initialisers) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/media/MediaDataSource;",
         proto: "()V",
+        pure: true,
         source: "android/media/MediaDataSource.java (default constructor, no fields) -> Object()",
     },
     // NetworkCallback() is `this(FLAG_NONE)`; NetworkCallback(int) checks the flags (and
@@ -84,46 +96,55 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
     ThisKeepingCtor {
         class: "Landroid/net/ConnectivityManager$NetworkCallback;",
         proto: "()V",
+        pure: false,
         source: "android/net/ConnectivityManager.java NetworkCallback() -> this(FLAG_NONE) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/net/ConnectivityManager$NetworkCallback;",
         proto: "(I)V",
+        pure: false,
         source: "android/net/ConnectivityManager.java NetworkCallback(int) (flag check, stores mFlags, mConstructorWasCalled) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/os/ResultReceiver;",
         proto: "(Landroid/os/Handler;)V",
+        pure: true,
         source: "android/os/ResultReceiver.java (mLocal = true; mHandler = handler) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/text/style/CharacterStyle;",
         proto: "()V",
+        pure: true,
         source: "android/text/style/CharacterStyle.java (default constructor, no instance fields) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/text/style/MetricAffectingSpan;",
         proto: "()V",
+        pure: true,
         source: "android/text/style/MetricAffectingSpan.java (default constructor, no instance fields) -> CharacterStyle()",
     },
     ThisKeepingCtor {
         class: "Landroid/view/GestureDetector$SimpleOnGestureListener;",
         proto: "()V",
+        pure: true,
         source: "android/view/GestureDetector.java SimpleOnGestureListener (default constructor, no fields) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/view/View$AccessibilityDelegate;",
         proto: "()V",
+        pure: true,
         source: "android/view/View.java AccessibilityDelegate (default constructor, no instance fields) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/view/ViewOutlineProvider;",
         proto: "()V",
+        pure: true,
         source: "android/view/ViewOutlineProvider.java (default constructor, static fields only) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/view/inputmethod/InputConnectionWrapper;",
         proto: "(Landroid/view/inputmethod/InputConnection;Z)V",
+        pure: true,
         source: "android/view/inputmethod/InputConnectionWrapper.java (mMutable = mutable; mTarget = target) -> Object()",
     },
     // Every public constructor delegates to the private one, which stores its fields and
@@ -132,31 +153,37 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
     ThisKeepingCtor {
         class: "Landroid/widget/ArrayAdapter;",
         proto: "(Landroid/content/Context;I)V",
+        pure: false,
         source: "android/widget/ArrayAdapter.java -> this(context, resource, 0, new ArrayList<>()) -> private constructor -> BaseAdapter()",
     },
     ThisKeepingCtor {
         class: "Landroid/widget/ArrayAdapter;",
         proto: "(Landroid/content/Context;II)V",
+        pure: false,
         source: "android/widget/ArrayAdapter.java -> this(context, resource, id, new ArrayList<>()) -> private constructor -> BaseAdapter()",
     },
     ThisKeepingCtor {
         class: "Landroid/widget/ArrayAdapter;",
         proto: "(Landroid/content/Context;IILjava/util/List;)V",
+        pure: false,
         source: "android/widget/ArrayAdapter.java -> this(context, resource, id, objects, false) -> private constructor -> BaseAdapter()",
     },
     ThisKeepingCtor {
         class: "Landroid/widget/ArrayAdapter;",
         proto: "(Landroid/content/Context;II[Ljava/lang/Object;)V",
+        pure: false,
         source: "android/widget/ArrayAdapter.java -> this(context, resource, id, Arrays.asList(objects)) -> private constructor -> BaseAdapter()",
     },
     ThisKeepingCtor {
         class: "Landroid/widget/ArrayAdapter;",
         proto: "(Landroid/content/Context;ILjava/util/List;)V",
+        pure: false,
         source: "android/widget/ArrayAdapter.java -> this(context, resource, 0, objects) -> private constructor -> BaseAdapter()",
     },
     ThisKeepingCtor {
         class: "Landroid/widget/ArrayAdapter;",
         proto: "(Landroid/content/Context;I[Ljava/lang/Object;)V",
+        pure: false,
         source: "android/widget/ArrayAdapter.java -> this(context, resource, 0, Arrays.asList(objects)) -> private constructor -> BaseAdapter()",
     },
     // `mDataSetObservable = new DataSetObservable()` only; DataSetObservable() runs
@@ -164,31 +191,37 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
     ThisKeepingCtor {
         class: "Landroid/widget/BaseAdapter;",
         proto: "()V",
+        pure: false,
         source: "android/widget/BaseAdapter.java (mDataSetObservable = new DataSetObservable(), whose Observable() only creates its list) -> Object()",
     },
     ThisKeepingCtor {
         class: "Ljava/io/FilterInputStream;",
         proto: "(Ljava/io/InputStream;)V",
+        pure: true,
         source: "java/io/FilterInputStream.java (this.in = in) -> InputStream()",
     },
     ThisKeepingCtor {
         class: "Ljava/io/FilterOutputStream;",
         proto: "(Ljava/io/OutputStream;)V",
+        pure: false,
         source: "java/io/FilterOutputStream.java (closeLock = new Object(); this.out = out) -> OutputStream()",
     },
     ThisKeepingCtor {
         class: "Ljava/io/InputStream;",
         proto: "()V",
+        pure: true,
         source: "java/io/InputStream.java (empty constructor, no instance fields) -> Object()",
     },
     ThisKeepingCtor {
         class: "Ljava/io/OutputStream;",
         proto: "()V",
+        pure: true,
         source: "java/io/OutputStream.java (empty constructor, no instance fields) -> Object()",
     },
     ThisKeepingCtor {
         class: "Ljava/lang/Number;",
         proto: "()V",
+        pure: true,
         source: "java/lang/Number.java (super() only, no instance fields) -> Object()",
     },
     // threadLocalHashCode = nextHashCode(): a private static method reading a static
@@ -196,41 +229,49 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
     ThisKeepingCtor {
         class: "Ljava/lang/ThreadLocal;",
         proto: "()V",
+        pure: false,
         source: "java/lang/ThreadLocal.java (threadLocalHashCode = nextHashCode(), static) -> Object()",
     },
     ThisKeepingCtor {
         class: "Ljava/util/AbstractCollection;",
         proto: "()V",
+        pure: true,
         source: "java/util/AbstractCollection.java (empty constructor, no instance fields) -> Object()",
     },
     ThisKeepingCtor {
         class: "Ljava/util/AbstractList;",
         proto: "()V",
+        pure: true,
         source: "java/util/AbstractList.java (modCount = 0) -> AbstractCollection()",
     },
     ThisKeepingCtor {
         class: "Ljava/util/AbstractMap;",
         proto: "()V",
+        pure: true,
         source: "java/util/AbstractMap.java (empty constructor, keySet and values without initialisers) -> Object()",
     },
     ThisKeepingCtor {
         class: "Ljava/util/AbstractQueue;",
         proto: "()V",
+        pure: true,
         source: "java/util/AbstractQueue.java (empty constructor) -> AbstractCollection()",
     },
     ThisKeepingCtor {
         class: "Ljava/util/AbstractSequentialList;",
         proto: "()V",
+        pure: true,
         source: "java/util/AbstractSequentialList.java (empty constructor) -> AbstractList()",
     },
     ThisKeepingCtor {
         class: "Ljava/util/AbstractSet;",
         proto: "()V",
+        pure: true,
         source: "java/util/AbstractSet.java (empty constructor, no instance fields) -> AbstractCollection()",
     },
     ThisKeepingCtor {
         class: "Ljava/util/TimerTask;",
         proto: "()V",
+        pure: false,
         source: "java/util/TimerTask.java (lock = new Object(); state = VIRGIN; period = 0) -> Object()",
     },
 ];
@@ -240,6 +281,8 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThisKeepingCtors {
     entries: BTreeSet<(Box<str>, Box<str>)>,
+    /// The entries that are also pure ([`ThisKeepingCtor::pure`]).
+    pure: BTreeSet<(Box<str>, Box<str>)>,
 }
 
 impl Default for ThisKeepingCtors {
@@ -254,6 +297,7 @@ impl ThisKeepingCtors {
     pub const fn empty() -> Self {
         Self {
             entries: BTreeSet::new(),
+            pure: BTreeSet::new(),
         }
     }
 
@@ -269,6 +313,9 @@ impl ThisKeepingCtors {
     pub fn extend(&mut self, more: &[ThisKeepingCtor]) {
         for e in more {
             self.insert(e.class, e.proto);
+            if e.pure {
+                self.pure.insert((e.class.into(), e.proto.into()));
+            }
         }
     }
 
@@ -282,6 +329,13 @@ impl ThisKeepingCtors {
     #[must_use]
     pub fn contains(&self, class: &str, proto: &str) -> bool {
         self.entries.contains(&(Box::from(class), Box::from(proto)))
+    }
+
+    /// Whether the constructor of class descriptor `class` with prototype descriptor
+    /// `proto` is listed as pure ([`ThisKeepingCtor::pure`]).
+    #[must_use]
+    pub fn is_pure(&self, class: &str, proto: &str) -> bool {
+        self.pure.contains(&(Box::from(class), Box::from(proto)))
     }
 
     /// The listed constructors, as (class descriptor, prototype descriptor), in order.
@@ -330,6 +384,8 @@ mod tests {
         let t = ThisKeepingCtors::builtin();
         assert_eq!(t.len(), FRAMEWORK_CTORS.len());
         assert!(t.contains("Landroid/animation/AnimatorListenerAdapter;", "()V"));
+        assert!(t.is_pure("Landroid/animation/AnimatorListenerAdapter;", "()V"));
+        assert!(!t.is_pure("Ljava/util/TimerTask;", "()V"));
         assert!(!t.contains("Ljava/lang/RuntimeException;", "(Ljava/lang/String;)V"));
         assert!(!t.contains("Ljava/lang/Thread;", "()V"));
         assert!(!t.contains("Landroid/os/AsyncTask;", "()V"));
@@ -344,6 +400,7 @@ mod tests {
         const MORE: &[ThisKeepingCtor] = &[ThisKeepingCtor {
             class: "Lcom/example/Base;",
             proto: "()V",
+            pure: false,
             source: "read by the plugin",
         }];
         let mut t = ThisKeepingCtors::empty();

@@ -212,8 +212,8 @@ pub use unit::{
     Tier, UnitAst,
 };
 pub use verify::{
-    BodyError, BodyErrorKind, KotlinBodyCx, verify, verify_enum_constant, verify_kotlin,
-    verify_kotlin_class, verify_kotlin_method, verify_method,
+    BodyError, BodyErrorKind, KotlinBodyCx, is_flexible_ctor, unit_uses_flexible_ctor, verify,
+    verify_enum_constant, verify_kotlin, verify_kotlin_class, verify_kotlin_method, verify_method,
 };
 
 /// The deepest nesting of statements and expressions within one body that [`verify()`]

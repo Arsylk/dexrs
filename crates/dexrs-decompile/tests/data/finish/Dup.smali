@@ -1,5 +1,6 @@
 # Dup: a constructor that computes a field's value before super() over a superclass whose
-# constructor calls an overridable method; no pass can move the store, so it fails verify
+# constructor calls an overridable method and stores the final field twice (no Java 25
+# flexible body either: a final is assigned once); no pass can move the stores, so it fails verify
 # at the expression tier and again at the statement tier, and lists `verify` once. The
 # rounds after the first rebuild it alone: `label`, which the string-concatenation pass
 # rewrote in the first round, keeps that form.
@@ -12,6 +13,7 @@
     .registers 3
     invoke-static {p1}, Lt/Dup;->twice(I)I
     move-result v0
+    iput v0, p0, Lt/Dup;->x:I
     iput v0, p0, Lt/Dup;->x:I
     invoke-direct {p0}, Lt/DupBase;-><init>()V
     return-void

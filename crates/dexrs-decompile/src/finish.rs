@@ -42,17 +42,17 @@ use std::time::{Duration, Instant};
 
 use dexrs_ast::{
     Body, ClassNesting, Expr, ExprKind, HiddenReason, HideKind, JType, KInit, KLocal, KNull, KType,
-    KotlinBodyCx, KotlinHide, LocalDecl, LocalRole, MemberAst, MemberKey, MethodKind, NameEnv,
-    NameHint, NavSpans, PrintContext, PropRef, PropertyId, RESTRICTED_IDENTIFIERS, RefTarget,
-    SourceMap, Stmt, Tier, UnitAst, is_java_identifier, print_java, print_kotlin, verify,
-    verify_kotlin, verify_kotlin_class, verify_kotlin_method, verify_method,
+    KotlinBodyCx, KotlinHide, Literal, LocalDecl, LocalRole, MemberAst, MemberKey, MethodKind,
+    NameEnv, NameHint, NavSpans, PrintContext, PropRef, PropertyId, RESTRICTED_IDENTIFIERS,
+    RefTarget, SourceMap, Stmt, Tier, UnitAst, is_java_identifier, print_java, print_kotlin,
+    verify, verify_kotlin, verify_kotlin_class, verify_kotlin_method, verify_method,
 };
 use dexrs_idioms::{
     COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
     check_synth, check_types_with_fuel, common_passes, hide, printed_classes, printed_refs,
     printed_refs_without, run_fixpoint, run_legalise, run_legalise_with, target_passes, walk,
 };
-use dexrs_ir::{Fuel, InvokeTarget, MethodIr};
+use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, MethodIr};
 use dexrs_kotlin::{check_kotlin_expr, check_kotlin_with_fuel};
 use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId};
 use dexrs_plugin::{Hooks, PassScope};
@@ -114,7 +114,8 @@ struct Failure {
     detail: Option<String>,
     to_bytecode: bool,
     /// The method is a constructor whose body does not start with its constructor call
-    /// (`dexrs_ast::BodyErrorKind::MissingCtorCall`): statements the constructor-prologue
+    /// (`dexrs_ast::BodyErrorKind::MissingCtorCall`, or `EarlyConstruction` of a prologue
+    /// Java 25 cannot write either): statements the constructor-prologue
     /// row, a class pass, may move once the body is rebuilt.
     missing_ctor_call: bool,
 }
@@ -363,6 +364,7 @@ pub(crate) fn run(
         place(cx, &mut ast);
         failures.extend(named_outside_placed(cx, &ast, states));
         renamed_constants(cx, &mut ast);
+        identity_hashes(cx, &mut ast);
         // The class-initialisation helper of what printed code calls it (STRUCTURE §2
         // step 5), declared or removed again in every round.
         failures.extend(
@@ -1879,6 +1881,124 @@ fn placed_in_bodies(ast: &UnitAst, constants: bool) -> BTreeSet<ClassId> {
 /// Gives every enum constant whose field the plan renamed (an R8-renamed field named
 /// after the name its `<clinit>` passes, `docs/DECOMPILE.md` §2) the declaration comment
 /// `renamed from: <original>` that a renamed field's declaration prints.
+/// `invoke-super java.lang.Object.hashCode()` on an object other than `this` (the gemalto
+/// obfuscator's identity hash), in a method of a class whose superclass is
+/// `java.lang.Object` (so the call runs `Object.hashCode()`, ART resolving `invoke-super`
+/// through the calling class's superclass): `System.identityHashCode(Objects
+/// .requireNonNull(x))`, the same identity hash and the same `NullPointerException` on a
+/// `null` `x` (`docs/DECOMPILE.md` §10). Only in a Java unit, in a method body without
+/// lambdas (a lambda's code may come from another class), when the program names
+/// `java.lang.System` and `java.util.Objects`; anything else stays raw.
+fn identity_hashes(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
+    if ast.kotlin.is_some() {
+        return;
+    }
+    let s = cx.program.symbols();
+    let object = cx.program.object_type();
+    let (Some(system), Some(objects)) = (
+        s.lookup_type("Ljava/lang/System;"),
+        s.lookup_type("Ljava/util/Objects;"),
+    ) else {
+        return;
+    };
+    let hash_code = s.lookup_method_desc("Ljava/lang/Object;->hashCode()I");
+    let is_identity_hash = |e: &Expr| match &e.kind {
+        ExprKind::Call {
+            kind: InvokeKind::Super,
+            recv: Some(r),
+            target: InvokeTarget::Method(m),
+            args,
+            ..
+        } => Some(*m) == hash_code && args.is_empty() && !is_this_like(r),
+        ExprKind::ExternCall {
+            kind: InvokeKind::Super,
+            recv: Some(r),
+            class,
+            name,
+            descriptor,
+            args,
+            ..
+        } => {
+            *class == object
+                && &**name == "hashCode"
+                && &**descriptor == "()I"
+                && args.is_empty()
+                && !is_this_like(r)
+        }
+        _ => false,
+    };
+    for c in &mut ast.classes {
+        if cx.program.class(c.ty).and_then(|d| d.superclass) != Some(object) {
+            continue;
+        }
+        for m in c.members.iter_mut().filter_map(|x| match x {
+            MemberAst::Method(m) => Some(m),
+            _ => None,
+        }) {
+            let found = walk::find_exprs(&m.body.stmts, |e| {
+                is_identity_hash(e) || matches!(e.kind, ExprKind::Lambda { .. })
+            });
+            if found.walked.truncated
+                || found.items.is_empty()
+                || found
+                    .items
+                    .iter()
+                    .any(|e| matches!(e.kind, ExprKind::Lambda { .. }))
+            {
+                continue;
+            }
+            walk::rewrite_exprs(&mut m.body.stmts, |e| {
+                if !is_identity_hash(e) {
+                    return false;
+                }
+                let (ExprKind::Call { recv: Some(r), .. }
+                | ExprKind::ExternCall { recv: Some(r), .. }) = &mut e.kind
+                else {
+                    return false;
+                };
+                let x = std::mem::replace(&mut **r, Expr::lit(Literal::Null, JType::Null));
+                let ty = x.ty.clone();
+                let checked = Expr::synth(
+                    ExprKind::ExternCall {
+                        class: objects,
+                        name: "requireNonNull".into(),
+                        descriptor: "(Ljava/lang/Object;)Ljava/lang/Object;".into(),
+                        kind: InvokeKind::Static,
+                        recv: None,
+                        args: vec![x],
+                        type_args: Vec::new(),
+                    },
+                    ty,
+                );
+                let prov = e.prov;
+                let mut hash = Expr::synth(
+                    ExprKind::ExternCall {
+                        class: system,
+                        name: "identityHashCode".into(),
+                        descriptor: "(Ljava/lang/Object;)I".into(),
+                        kind: InvokeKind::Static,
+                        recv: None,
+                        args: vec![checked],
+                        type_args: Vec::new(),
+                    },
+                    JType::INT,
+                );
+                hash.prov = prov;
+                *e = hash;
+                true
+            });
+        }
+    }
+}
+
+/// Whether `e` is `this`, `super`, `Outer.this` or `Outer.super`.
+const fn is_this_like(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::This | ExprKind::Super | ExprKind::OuterThis(_) | ExprKind::OuterSuper(_)
+    )
+}
+
 fn renamed_constants(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
     let aliases = cx.plan.aliases();
     for c in &mut ast.classes {
@@ -2404,11 +2524,32 @@ fn raises_in(stmts: &[Stmt]) -> bool {
 /// and a [`compact`](dexrs_ast::MethodAst::compact) flag only on the record's canonical
 /// constructor with a body a compact constructor may have), as the failure that drops it
 /// one tier.
+///
+/// A constructor that verifies only as a Java 25 flexible body (JEP 513, `docs/DECOMPILE.md`
+/// §7) at the expression tier drops to the statement tier like one missing its call: the
+/// constructor-prologue row may give it a Java 17 form there; it keeps the flexible body
+/// only when that tier still needs it.
 fn verify_failure(c: &dexrs_ast::ClassAst, m: &dexrs_ast::MethodAst) -> Option<Failure> {
-    let e = verify_method(c, m).err()?;
+    let e = match verify_method(c, m) {
+        Ok(()) if m.tier == Tier::Expression && dexrs_ast::is_flexible_ctor(&m.body, m.kind) => {
+            return Some(Failure {
+                detail: Some(
+                    "statements before the constructor call (Java 25), tried at the statement tier"
+                        .to_owned(),
+                ),
+                missing_ctor_call: true,
+                ..Failure::new(m.id, "verify", false)
+            });
+        }
+        Ok(()) => return None,
+        Err(e) => e,
+    };
     Some(Failure {
         detail: Some(e.to_string()),
-        missing_ctor_call: e.kind == dexrs_ast::BodyErrorKind::MissingCtorCall,
+        missing_ctor_call: matches!(
+            e.kind,
+            dexrs_ast::BodyErrorKind::MissingCtorCall | dexrs_ast::BodyErrorKind::EarlyConstruction
+        ),
         ..Failure::new(m.id, e.fallback_reason(), false)
     })
 }
@@ -2432,7 +2573,11 @@ fn check_member(
                 if let Err(e) = verify_kotlin_method(c, m, Some(cx.program.symbols())) {
                     out.push(Failure {
                         detail: Some(e.to_string()),
-                        missing_ctor_call: e.kind == dexrs_ast::BodyErrorKind::MissingCtorCall,
+                        missing_ctor_call: matches!(
+                            e.kind,
+                            dexrs_ast::BodyErrorKind::MissingCtorCall
+                                | dexrs_ast::BodyErrorKind::EarlyConstruction
+                        ),
                         ..Failure::new(m.id, e.fallback_reason(), false)
                     });
                     return;

@@ -708,7 +708,8 @@ which git ignores. Every command reads one JSON document and writes one;
 - `compile`: one javac round with exactly the §13.2 options (`--release 17
   -proc:none -encoding UTF-8 -parameters -implicit:none -Xmaxerrs 1000000
   -Xmaxwarns 0 -XDshould-stop.ifError=FLOW`, the set's `javac.flags`, `-cp`,
-  `-d`), every diagnostic with its code, kind, source, UTF-16 start, end and
+  `-d`; the callers append `--release 25`, which overrides the first, when the
+  export's `report.json` lists a unit under `java25`, DECOMPILE §7), every diagnostic with its code, kind, source, UTF-16 start, end and
   position, line, column (javac's, tabs expanded, and in UTF-16 units) and
   message, and the classes written.
 - `exec`: all of §13.3. javacheck starts the child JVM with the stated

@@ -126,6 +126,9 @@ Classes (package r8), used by tests/r8_shapes.rs:
   its Enum(String, int) call.
 - E16, E17: Redex's enum constructor (int ordinal, int x, String name) passing its first and last
   parameters to Enum(String, int); E17 also stores the ordinal.
+- Hoist, HoistB: Redex's merged constructor with one super() per switch branch (before a store
+  in one, after it in the other); Hoist's superclass is Object (pure chain: one super() first),
+  HoistB's is Base, whose constructor calls init() on this (left alone).
 
 tests/data/long_prologue.dex (fix round 4) is not built from this directory: its smali is
 written by tests/data/long_prologue/gen.py (constructors whose prologue holds 6000 statements,

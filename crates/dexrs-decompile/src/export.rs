@@ -178,6 +178,10 @@ pub struct UnitSummary {
     pub verify: Option<UnitVerdicts>,
     /// Per-unit Kotlin accounting (`docs/KOTLIN.md` §6.2, §6.3), `None` under `--target java`.
     pub kotlin_unit: Option<KotlinUnitSummary>,
+    /// Whether the unit is Java that compiles only as Java 25: a constructor of it prints
+    /// a flexible body (JEP 513, `docs/DECOMPILE.md` §8, constructor-prologue row); every
+    /// other unit is Java 17.
+    pub java25: bool,
     /// The time the unit took (excluded from comparisons).
     pub time: Duration,
 }
@@ -401,6 +405,16 @@ impl ExportReport {
             w.open_array(Some("synthesised_constructors"));
             for c in synthesised {
                 w.str(None, &c.name);
+            }
+            w.close_array();
+        }
+        let java25: Vec<&UnitSummary> = self.units.iter().filter(|u| u.java25).collect();
+        if !java25.is_empty() {
+            // The units that compile only as Java 25 (flexible constructor bodies,
+            // `docs/DECOMPILE.md` §8); listed only when there is one.
+            w.open_array(Some("java25"));
+            for u in java25 {
+                w.str(None, &u.path);
             }
             w.close_array();
         }
@@ -825,6 +839,7 @@ fn export_units(
                 obscured: out.obscured,
                 verify: out.verify,
                 kotlin_unit: out.kotlin_unit,
+                java25: out.ast.kotlin.is_none() && dexrs_ast::unit_uses_flexible_ctor(&out.ast),
                 time: start.elapsed(),
             };
             if let Some(t) = tracker {
@@ -857,6 +872,8 @@ const KOTLIN_UNIT_BATCH: usize = 256;
 /// Slim per-unit output retained across a Kotlin export batch: drops `UnitOutput::ast` and
 /// avoids duplicating standalone `text`/`source_map` alongside `kotlin_output`.
 struct ExportedKotlinUnit {
+    /// [`UnitSummary::java25`].
+    java25: bool,
     unit: UnitId,
     top: ClassId,
     path: String,
@@ -905,6 +922,7 @@ impl ExportedKotlinUnit {
         // `out.ast` is dropped here (and standalone `text`/`source_map` when `kotlin_output`
         // is present) before collecting across the parallel batch.
         Self {
+            java25: out.ast.kotlin.is_none() && dexrs_ast::unit_uses_flexible_ctor(&out.ast),
             unit: out.unit,
             top: out.top,
             path: out.path,
@@ -934,6 +952,7 @@ impl ExportedKotlinUnit {
             obscured: self.obscured,
             verify: self.verify,
             kotlin_unit: self.kotlin_unit,
+            java25: self.java25,
             time: self.time,
         }
     }
@@ -1023,6 +1042,8 @@ fn export_units_kotlin(
                     obscured: out.obscured,
                     verify: out.verify,
                     kotlin_unit: out.kotlin_unit,
+                    java25: out.ast.kotlin.is_none()
+                        && dexrs_ast::unit_uses_flexible_ctor(&out.ast),
                     time: start.elapsed(),
                 };
                 if let Some(t) = tracker {
@@ -1671,6 +1692,7 @@ mod tests {
             });
         }
         ExportedKotlinUnit {
+            java25: false,
             unit: UnitId(id),
             top: ClassId(id),
             path: format!("p/C{id}.kt"),

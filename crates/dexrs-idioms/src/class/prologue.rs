@@ -248,7 +248,7 @@ struct Pre {
 struct Chains {
     /// Per constructor, read strictly or not: what it stores and calls, or why it is not
     /// pure.
-    links: BTreeMap<(MethodId, bool), Result<Link, &'static str>>,
+    links: BTreeMap<(MethodId, bool, bool), Result<Link, &'static str>>,
     /// Per class: whether no method of it or of a program subclass overrides a supertype's.
     no_override: BTreeMap<TypeId, Result<(), &'static str>>,
     /// Per method a chain constructor calls on `this`: whether its body keeps `this` to
@@ -286,6 +286,26 @@ impl ClassPass for Prologue {
                 }
             }
         }
+        // Constructors whose calls sit in branches, with no top-level call (Redex's merged
+        // classes: `switch (k) { case 0: super(); ..; return; default: ..; super(); }`).
+        let mut branched: Vec<(usize, MethodId)> = Vec::new();
+        for (ci, c) in unit.classes.iter().enumerate() {
+            if c.kind != dexrs_ast::JClassKind::Class || c.hidden.is_some() {
+                continue;
+            }
+            for m in c.methods() {
+                if m.kind == MethodKind::Constructor
+                    && m.hidden.is_none()
+                    && util::has_code(m)
+                    && util::ctor_call_at(&m.body.stmts).is_none()
+                    && !walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::CtorCall { .. }))
+                        .items
+                        .is_empty()
+                {
+                    branched.push((ci, m.id));
+                }
+            }
+        }
         // Constructors with no constructor call on any path (R8's `throw null` body).
         let mut bare: Vec<(usize, MethodId)> = Vec::new();
         for (ci, c) in unit.classes.iter().enumerate() {
@@ -302,7 +322,7 @@ impl ClassPass for Prologue {
                 }
             }
         }
-        if candidates.is_empty() && bare.is_empty() {
+        if candidates.is_empty() && bare.is_empty() && branched.is_empty() {
             return false;
         }
         let w = Where::new(unit);
@@ -330,6 +350,25 @@ impl ClassPass for Prologue {
             }
         }
         let mut plans: Vec<Plan> = Vec::new();
+        let mut hoists: Vec<(MethodId, Stmt)> = Vec::new();
+        for (_, id) in branched {
+            let Some(m) = w.method(id).and_then(|pos| util::method_at(unit, pos)) else {
+                continue;
+            };
+            if fuel
+                .consume(walk::node_count(&m.body.stmts) as u64 + 1)
+                .is_err()
+            {
+                return false;
+            }
+            match hoist(facts, m, &mut chains, fuel) {
+                Ok(call) => hoists.push((id, call)),
+                Err(why) => log.skipped(Self::NAME, MemberKey::Method(id), why),
+            }
+            if fuel.is_exhausted() {
+                return false;
+            }
+        }
         for (ci, id) in candidates {
             let Some(c) = unit.classes.get(ci) else {
                 continue;
@@ -343,7 +382,22 @@ impl ClassPass for Prologue {
             {
                 return false;
             }
-            match plan(facts, unit, c, m, &mut chains, fuel) {
+            let planned = plan(facts, unit, c, m, &mut chains, fuel);
+            let planned = match planned {
+                Err(_)
+                    if c.kind == dexrs_ast::JClassKind::Class && branched_calls(&m.body.stmts) =>
+                {
+                    match hoist(facts, m, &mut chains, fuel) {
+                        Ok(call) => {
+                            hoists.push((id, call));
+                            continue;
+                        }
+                        Err(why) => Err(why),
+                    }
+                }
+                p => p,
+            };
+            match planned {
                 Ok(p) => plans.push(p),
                 Err(why) => log.skipped(Self::NAME, MemberKey::Method(id), why),
             }
@@ -351,14 +405,36 @@ impl ClassPass for Prologue {
                 return false;
             }
         }
-        if plans.is_empty() && implicit.is_empty() {
+        if plans.is_empty() && implicit.is_empty() && hoists.is_empty() {
             return false;
         }
         let mut done: BTreeSet<usize> = BTreeSet::new();
         let mut supered: BTreeSet<MethodId> = BTreeSet::new();
+        let mut hoisted: BTreeSet<MethodId> = BTreeSet::new();
         let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
             done.clear();
             supered.clear();
+            hoisted.clear();
+            for (id, call) in &hoists {
+                if exclude.contains(&MemberKey::Method(*id)) {
+                    continue;
+                }
+                let Some(m) = w.method(*id).and_then(|pos| util::method_at_mut(unit, pos)) else {
+                    continue;
+                };
+                if util::ctor_call_at(&m.body.stmts).is_some_and(|at| {
+                    m.body
+                        .stmts
+                        .iter()
+                        .take(at)
+                        .all(|s| matches!(s, Stmt::Comment(_)))
+                }) {
+                    continue;
+                }
+                remove_ctor_calls(&mut m.body.stmts);
+                m.body.stmts.insert(0, call.clone());
+                hoisted.insert(*id);
+            }
             for (i, p) in plans.iter().enumerate() {
                 if exclude.contains(&MemberKey::Method(p.method)) {
                     continue;
@@ -392,11 +468,28 @@ impl ClassPass for Prologue {
                     supered.insert(*id);
                 }
             }
-            !done.is_empty() || !supered.is_empty()
+            !done.is_empty() || !supered.is_empty() || !hoisted.is_empty()
         });
         if guard.gave_up {
             done.clear();
             supered.clear();
+            hoisted.clear();
+        }
+        for (id, _) in &hoists {
+            let key = MemberKey::Method(*id);
+            if hoisted.contains(id) {
+                log.fired(
+                    Self::NAME,
+                    key,
+                    "branched calls of a pure superclass chain hoisted first",
+                );
+            } else {
+                log.skipped(
+                    Self::NAME,
+                    key,
+                    "rewritten constructor fails the type check",
+                );
+            }
         }
         for (id, sup) in &implicit {
             let key = MemberKey::Method(*id);
@@ -436,6 +529,222 @@ impl ClassPass for Prologue {
             }
         }
         guard.changed
+    }
+}
+
+/// Whether constructor body `stmts` holds a constructor call that is not its first
+/// top-level statement, or more than one.
+fn branched_calls(stmts: &[Stmt]) -> bool {
+    let calls = walk::find_stmts(stmts, |s| matches!(s, Stmt::CtorCall { .. }));
+    calls.items.len() > 1 || util::ctor_call_at(stmts).is_none() && !calls.items.is_empty()
+}
+
+/// The single `super(..)` call that constructor `m`, whose calls sit in branches (or
+/// follow statements in a way the plan above cannot move), gets first instead of them
+/// (`docs/DECOMPILE.md` §8, constructor-prologue row, branched calls): every call is the
+/// same unqualified `super(..)` whose arguments are literals or parameters the body never
+/// assigns; its chain satisfies condition (i) (so it has no effect the rest of the body
+/// could observe, cannot throw, and writes only fields of its own classes); the body
+/// assigns none of the fields the chain writes; and every path through the body makes
+/// exactly one call before it returns or ends (a path that throws may make none), the
+/// calls sitting only in blocks, `if`s and `switch`es, never in a loop, `try`, label or
+/// lambda. Running the chain first then changes nothing observable.
+fn hoist(
+    facts: &UnitFacts<'_>,
+    m: &MethodAst,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<Stmt, &'static str> {
+    let stmts = &m.body.stmts;
+    let calls = walk::find_stmts(stmts, |s| matches!(s, Stmt::CtorCall { .. }));
+    if calls.walked.truncated {
+        return Err("code too deep to search");
+    }
+    let Some(&first) = calls.items.first() else {
+        return Err("no constructor call");
+    };
+    let Stmt::CtorCall {
+        kind: CtorKind::Super,
+        outer: None,
+        ctor: Some(target),
+        args,
+        ..
+    } = first
+    else {
+        return Err("branched calls that are not an unqualified super(..) of a known constructor");
+    };
+    let written = written_locals(stmts).ok_or("code too deep to search")?;
+    let plain = |a: &Expr| match &a.kind {
+        ExprKind::Lit(_) => true,
+        ExprKind::Local(l) => {
+            !written.contains(l)
+                && m.body
+                    .local(*l)
+                    .is_some_and(|d| matches!(d.role, LocalRole::Param))
+        }
+        _ => false,
+    };
+    if !args.iter().all(plain) {
+        return Err("branched calls with computed arguments");
+    }
+    if !calls.items.iter().all(|c| same_call(c, first)) {
+        return Err("branched calls of different constructors");
+    }
+    let chain = chain_pure_listed(facts, *target, chains, fuel)?;
+    let stored = walk::find_exprs(stmts, |e| {
+        matches!(&e.kind, ExprKind::Assign { target, .. }
+            if util::this_field(target).is_some_and(|f| chain.fields.contains(&f)))
+    });
+    if !stored.surely_none() {
+        return Err("the body assigns a field the superclass chain writes");
+    }
+    match paths(stmts, 0, None)? {
+        Some(1) | None => Ok(first.clone()),
+        Some(_) => Err("a path completes without a constructor call"),
+    }
+}
+
+/// Whether constructor calls `a` and `b` call the same constructor the same way, with the
+/// same literal or variable arguments.
+fn same_call(a: &Stmt, b: &Stmt) -> bool {
+    let (
+        Stmt::CtorCall {
+            kind: ka,
+            outer: oa,
+            ctor: ca,
+            args: aa,
+            ..
+        },
+        Stmt::CtorCall {
+            kind: kb,
+            outer: ob,
+            ctor: cb,
+            args: ab,
+            ..
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    ka == kb
+        && oa.is_none()
+        && ob.is_none()
+        && ca == cb
+        && aa.len() == ab.len()
+        && aa.iter().zip(ab).all(|(x, y)| match (&x.kind, &y.kind) {
+            (ExprKind::Lit(p), ExprKind::Lit(q)) => p == q && x.ty == y.ty,
+            (ExprKind::Local(p), ExprKind::Local(q)) => p == q,
+            _ => false,
+        })
+}
+
+/// Whether statement `s` holds a constructor call, a `return`, or (inside a `switch` being
+/// followed, `in_switch`) an unlabeled `break`, which [`paths`] must follow.
+fn steers(s: &Stmt, in_switch: bool) -> bool {
+    let found = walk::find_stmts(std::slice::from_ref(s), |x| {
+        matches!(x, Stmt::CtorCall { .. } | Stmt::Return(_))
+            || in_switch && matches!(x, Stmt::Break(None))
+    });
+    !found.items.is_empty() || found.walked.truncated
+}
+
+/// How many constructor calls (0 or 1) every path through `stmts` that completes normally
+/// has made, starting with `made`: `Ok(None)` when no path completes normally. A `return`
+/// must follow exactly one call; a second call on a path, a call or `return` in a loop,
+/// `try`, `synchronized` or labeled statement, or paths that join with different counts
+/// fail. `breaks` collects the counts of the unlabeled `break`s of the innermost `switch`
+/// being followed.
+fn paths(
+    stmts: &[Stmt],
+    mut made: u8,
+    mut breaks: Option<&mut Vec<u8>>,
+) -> Result<Option<u8>, &'static str> {
+    const PATHS: &str = "the paths make different numbers of constructor calls";
+    let join = |a: Option<u8>, b: Option<u8>| match (a, b) {
+        (Some(x), Some(y)) if x != y => Err(PATHS),
+        (Some(x), _) | (None, Some(x)) => Ok(Some(x)),
+        (None, None) => Ok(None),
+    };
+    for s in stmts {
+        if !steers(s, breaks.is_some()) {
+            if !dexrs_ast::can_complete_normally(std::slice::from_ref(s)) {
+                return Ok(None);
+            }
+            continue;
+        }
+        match s {
+            Stmt::CtorCall { .. } => {
+                if made != 0 {
+                    return Err("a path makes two constructor calls");
+                }
+                made = 1;
+            }
+            Stmt::Return(None) => {
+                return if made == 1 { Ok(None) } else { Err(PATHS) };
+            }
+            Stmt::Break(None) => {
+                if let Some(b) = breaks.as_deref_mut() {
+                    b.push(made);
+                }
+                return Ok(None);
+            }
+            Stmt::Nested(b) => match paths(b, made, breaks.as_deref_mut())? {
+                Some(x) => made = x,
+                None => return Ok(None),
+            },
+            Stmt::If { then, else_, .. } => {
+                let a = paths(then, made, breaks.as_deref_mut())?;
+                let b = paths(else_, made, breaks.as_deref_mut())?;
+                match join(a, b)? {
+                    Some(x) => made = x,
+                    None => return Ok(None),
+                }
+            }
+            Stmt::Switch { cases, .. } => {
+                let mut inner: Vec<u8> = Vec::new();
+                let mut fall: Option<u8> = None;
+                let mut default = false;
+                for case in cases {
+                    default |= case.is_default;
+                    let start = join(fall, Some(made))?.unwrap_or(made);
+                    fall = paths(&case.body, start, Some(&mut inner))?;
+                }
+                let mut out = fall;
+                if !default {
+                    out = join(out, Some(made))?;
+                }
+                for b in inner {
+                    out = join(out, Some(b))?;
+                }
+                match out {
+                    Some(x) => made = x,
+                    None => return Ok(None),
+                }
+            }
+            _ => return Err("a constructor call or return in a loop, try or labeled statement"),
+        }
+    }
+    Ok(Some(made))
+}
+
+/// Removes every constructor call from `stmts`, in blocks, `if`s and `switch`es (where
+/// [`paths`] allows them).
+fn remove_ctor_calls(stmts: &mut Vec<Stmt>) {
+    stmts.retain(|s| !matches!(s, Stmt::CtorCall { .. }));
+    for s in stmts.iter_mut() {
+        match s {
+            Stmt::Nested(b) => remove_ctor_calls(b),
+            Stmt::If { then, else_, .. } => {
+                remove_ctor_calls(then);
+                remove_ctor_calls(else_);
+            }
+            Stmt::Switch { cases, .. } => {
+                for c in cases {
+                    remove_ctor_calls(&mut c.body);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1021,7 +1330,13 @@ fn plan(
     } else {
         Err(OVERRIDES)
     };
-    let stores_ok = stores.is_empty() || pure_ok || unshadowed || sealed.is_ok();
+    // (i) with a pure listed framework constructor ending the chain: what (i) allows, read
+    // only once the conditions read without it have failed (their verdicts unchanged).
+    let listed_ok = !pure_ok
+        && *kind == CtorKind::Super
+        && (!(stores.is_empty() || unshadowed || sealed.is_ok()) || !free.is_empty())
+        && chain_pure_listed(facts, target, chains, fuel).is_ok();
+    let stores_ok = stores.is_empty() || pure_ok || unshadowed || sealed.is_ok() || listed_ok;
     let all: BTreeSet<usize> = kinds.iter().map(|(i, _)| *i).collect();
     if !stores_ok {
         return Err(match pure {
@@ -1062,6 +1377,9 @@ fn plan(
                 (CtorKind::Super, false) if sealed == Ok(true) => {
                     "stores moved after the call (listed framework constructor keeps this to itself)"
                 }
+                (CtorKind::Super, false) if sealed.is_err() => {
+                    "stores moved after the call (pure superclass chain)"
+                }
                 (CtorKind::Super, false) => {
                     "stores moved after the call (chain keeps this to itself)"
                 }
@@ -1083,7 +1401,7 @@ fn plan(
         .iter()
         .chain(outer.as_ref())
         .all(|a| util::is_pure_value(known, a) && !reads_any(a, &free_writes));
-    if pure_ok && args_free && qualifier_ok {
+    if (pure_ok || listed_ok) && args_free && qualifier_ok {
         return Ok(Plan {
             method: m.id,
             class,
@@ -2302,14 +2620,37 @@ fn chain_pure(
     chains: &mut Chains,
     fuel: &mut Fuel,
 ) -> Result<Walked, &'static str> {
+    chain_read(facts, ctor, strict, false, chains, fuel)
+}
+
+/// [`chain_pure`] read strictly, where a framework constructor the plan's table lists as
+/// pure ([`crate::ThisKeepingCtor::pure`]) ends the chain as `java.lang.Object`'s does.
+fn chain_pure_listed(
+    facts: &UnitFacts<'_>,
+    ctor: MethodId,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<Walked, &'static str> {
+    chain_read(facts, ctor, true, true, chains, fuel)
+}
+
+/// [`chain_pure`], with `listed_pure` as in [`chain_pure_listed`].
+fn chain_read(
+    facts: &UnitFacts<'_>,
+    ctor: MethodId,
+    strict: bool,
+    listed_pure: bool,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<Walked, &'static str> {
     let mut cur = ctor;
     let mut out = Walked::default();
     for _ in 0..CHAIN_BOUND {
-        let l = if let Some(r) = chains.links.get(&(cur, strict)) {
+        let l = if let Some(r) = chains.links.get(&(cur, strict, listed_pure)) {
             r.clone()
         } else {
-            let r = link(facts, cur, strict, fuel);
-            chains.links.insert((cur, strict), r.clone());
+            let r = link(facts, cur, strict, listed_pure, fuel);
+            chains.links.insert((cur, strict, listed_pure), r.clone());
             r
         }?;
         out.fields.extend(l.fields);
@@ -2337,6 +2678,7 @@ fn link(
     facts: &UnitFacts<'_>,
     ctor: MethodId,
     strict: bool,
+    listed_pure: bool,
     fuel: &mut Fuel,
 ) -> Result<Link, &'static str> {
     let class = util::method_class(facts, ctor).ok_or("an unknown constructor")?;
@@ -2365,6 +2707,15 @@ fn link(
         return Ok(end(false, false));
     }
     if facts.program.class(class).is_none() {
+        // A framework constructor the table lists as pure ends a pure chain as
+        // `java.lang.Object`'s does.
+        if strict
+            && listed_pure
+            && facts.program.is_framework(class)
+            && is_listed_pure(facts, class, ctor)
+        {
+            return Ok(end(false, false));
+        }
         return if !strict && facts.program.is_framework(class) {
             let keeps = listed(facts, class, ctor);
             Ok(end(!keeps, keeps))
@@ -2483,6 +2834,20 @@ fn listed(facts: &UnitFacts<'_>, class: TypeId, ctor: MethodId) -> bool {
     };
     util::method_name(facts, ctor) == Some("<init>")
         && facts.plan.this_keeping_ctors().contains(
+            util::desc(facts, class),
+            &symbols.proto_descriptor(sym.proto),
+        )
+}
+
+/// Whether constructor `ctor` of framework class `class` is one the plan's table lists as
+/// pure ([`crate::ThisKeepingCtor::pure`]), by class and prototype descriptor.
+fn is_listed_pure(facts: &UnitFacts<'_>, class: TypeId, ctor: MethodId) -> bool {
+    let symbols = facts.symbols();
+    let Some(sym) = symbols.get_method(ctor) else {
+        return false;
+    };
+    util::method_name(facts, ctor) == Some("<init>")
+        && facts.plan.this_keeping_ctors().is_pure(
             util::desc(facts, class),
             &symbols.proto_descriptor(sym.proto),
         )
