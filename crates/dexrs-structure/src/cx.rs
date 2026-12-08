@@ -315,7 +315,7 @@ impl<'a> Cx<'a, '_> {
             })
     }
 
-    fn cannot_throw(&self, op: &Op) -> bool {
+    pub(crate) fn cannot_throw(&self, op: &Op) -> bool {
         match *op {
             Op::InstanceGet { obj, .. } | Op::InstancePut { obj, .. } => Some(obj) == self.this,
             // A folded string reads as the pool string it stands for (`docs/DEOBF.md` §2.2).
@@ -323,8 +323,135 @@ impl<'a> Cx<'a, '_> {
                 value: ConstValue::String(_) | ConstValue::Text(_),
                 ..
             } => true,
+            // A static call whose callee only computes on its registers (a leaf method of
+            // the program that resolves, initialises nothing and holds nothing that can
+            // throw) or is a pure arithmetic method of `java.lang` (`Long.signum`, ...).
+            Op::Invoke { .. } => self.pure_static_call(op),
             _ => false,
         }
+    }
+
+    /// Whether `op` cannot throw and touches no memory, so it may move across a lock's
+    /// release: a string constant, or a call [`pure_static_call`](Self::pure_static_call)
+    /// accepts. A field access on `this` cannot throw either, but it reads or writes the
+    /// object the lock may guard.
+    pub(crate) fn pure_cannot_throw(&self, op: &Op) -> bool {
+        match *op {
+            Op::Const {
+                value: ConstValue::String(_) | ConstValue::Text(_),
+                ..
+            } => true,
+            Op::Invoke { .. } => self.pure_static_call(op),
+            _ => false,
+        }
+    }
+
+    /// Whether `op` is a static call that cannot throw and touches no memory:
+    /// [`Program::static_method_cannot_throw`](dexrs_model::Program::static_method_cannot_throw)
+    /// from this method's class, or [`pure_framework_static`](Self::pure_framework_static).
+    fn pure_static_call(&self, op: &Op) -> bool {
+        let Op::Invoke {
+            kind: dexrs_ir::InvokeKind::Static,
+            target: dexrs_ir::InvokeTarget::Method(m),
+            ..
+        } = *op
+        else {
+            return false;
+        };
+        let caller = self.symbols().method(self.ir.method).class;
+        self.program.static_method_cannot_throw(caller, m) || self.pure_framework_static(m)
+    }
+
+    /// Whether `m` is one of the static arithmetic methods of `java.lang` that every API
+    /// level has (so no `NoSuchMethodError`), whose classes the runtime initialises at boot
+    /// and whose bodies neither throw nor touch memory, by its exact prototype.
+    fn pure_framework_static(&self, m: dexrs_model::MethodId) -> bool {
+        const PURE: [(&str, &[&str]); 5] = [
+            (
+                "Ljava/lang/Integer;",
+                &[
+                    "signum(I)I",
+                    "numberOfLeadingZeros(I)I",
+                    "numberOfTrailingZeros(I)I",
+                    "bitCount(I)I",
+                    "highestOneBit(I)I",
+                    "lowestOneBit(I)I",
+                    "rotateLeft(II)I",
+                    "rotateRight(II)I",
+                    "reverse(I)I",
+                    "reverseBytes(I)I",
+                ],
+            ),
+            (
+                "Ljava/lang/Long;",
+                &[
+                    "signum(J)I",
+                    "numberOfLeadingZeros(J)I",
+                    "numberOfTrailingZeros(J)I",
+                    "bitCount(J)I",
+                    "highestOneBit(J)J",
+                    "lowestOneBit(J)J",
+                    "rotateLeft(JI)J",
+                    "rotateRight(JI)J",
+                    "reverse(J)J",
+                    "reverseBytes(J)J",
+                ],
+            ),
+            (
+                "Ljava/lang/Math;",
+                &[
+                    "abs(I)I",
+                    "abs(J)J",
+                    "abs(F)F",
+                    "abs(D)D",
+                    "min(II)I",
+                    "min(JJ)J",
+                    "min(FF)F",
+                    "min(DD)D",
+                    "max(II)I",
+                    "max(JJ)J",
+                    "max(FF)F",
+                    "max(DD)D",
+                    "signum(F)F",
+                    "signum(D)D",
+                    "floor(D)D",
+                    "ceil(D)D",
+                    "round(F)I",
+                    "round(D)J",
+                    "sqrt(D)D",
+                ],
+            ),
+            (
+                "Ljava/lang/Float;",
+                &[
+                    "floatToIntBits(F)I",
+                    "floatToRawIntBits(F)I",
+                    "intBitsToFloat(I)F",
+                    "isNaN(F)Z",
+                    "isInfinite(F)Z",
+                ],
+            ),
+            (
+                "Ljava/lang/Double;",
+                &[
+                    "doubleToLongBits(D)J",
+                    "doubleToRawLongBits(D)J",
+                    "longBitsToDouble(J)D",
+                    "isNaN(D)Z",
+                    "isInfinite(D)Z",
+                ],
+            ),
+        ];
+        let s = self.program.symbols();
+        let ms = s.method(m);
+        let cls = s.type_desc(ms.class);
+        let Some((_, sigs)) = PURE.iter().find(|(c, _)| *c == cls) else {
+            return false;
+        };
+        let name = s.get_string(ms.name).unwrap_or("");
+        let proto = s.proto_descriptor(ms.proto);
+        sigs.iter()
+            .any(|sig| sig.strip_prefix(name).is_some_and(|rest| rest == proto))
     }
 
     pub fn removed(&self, i: InstId) -> bool {

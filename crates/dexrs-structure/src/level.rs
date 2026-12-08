@@ -1372,6 +1372,7 @@ impl Level<'_, '_, '_, '_, '_> {
                             body,
                             clauses,
                             finally,
+                            null_guard: t.null_guard,
                         });
                     }
                     NodeKind::Sync(s) => {

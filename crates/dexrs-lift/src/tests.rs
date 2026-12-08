@@ -1586,7 +1586,18 @@ fn malformed_control_flow_is_an_error_at_its_offset() {
         *e == Error::UndefinedRegister {
             at: CodeUnit(0),
             reg: 0,
-        }
+            copy: false,
+        } && e.verifier_rejects()
+    });
+    // A copy of it: ART lets `move` copy a conflict, so the verifier's rule is not claimed.
+    let mut a = Asm::new();
+    a.i12x(O::Move, 1, 0).i10x(O::ReturnVoid);
+    check(&a, 2, &|e| {
+        *e == Error::UndefinedRegister {
+            at: CodeUnit(0),
+            reg: 0,
+            copy: true,
+        } && !e.verifier_rejects()
     });
     // A payload at an odd position.
     let mut a = Asm::new();

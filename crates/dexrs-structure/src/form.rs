@@ -857,7 +857,8 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
                 body,
                 clauses,
                 finally,
-            } => self.try_item(l, body, clauses, finally.as_deref()),
+                null_guard,
+            } => self.try_item(l, body, clauses, finally.as_deref(), *null_guard),
             Item::Sync { enter, lock, body } => {
                 let site = UseSite {
                     at: UseAt::Inst(*enter),
@@ -2076,9 +2077,76 @@ impl<'c, 'a, 'p> Former<'c, 'a, 'p> {
         body: &[Item],
         clauses: &[SClause],
         finally: Option<&[Item]>,
+        null_guard: Option<(InstId, ValueId)>,
     ) -> Result<()> {
-        self.flush_all(l)?;
-        let mut body = self.list(body)?;
+        let mut body = if let (
+            Some((g_enter, g_lock)),
+            [
+                Item::Sync {
+                    enter,
+                    lock,
+                    body: sync_body,
+                },
+            ],
+        ) = (null_guard, body)
+        {
+            if *enter == g_enter && *lock == g_lock {
+                let site = UseSite {
+                    at: UseAt::Inst(*enter),
+                    slot: 0,
+                };
+                let (ops, _, _) = self.user(l, &[(*lock, site)], true, Mode::Inline)?;
+                let mut es = self.operands(ops)?;
+                self.flush_all(l)?;
+                let lock_expr = es.pop().ok_or(Error::Malformed {
+                    what: "a synchronized statement without a lock",
+                    block: None,
+                })?;
+                let lock_read = if matches!(lock_expr.kind, ExprKind::Local(_) | ExprKind::This) {
+                    lock_expr
+                } else {
+                    let ty = if matches!(lock_expr.ty, JType::Null) {
+                        self.cx.conv.object_type()
+                    } else {
+                        lock_expr.ty.clone()
+                    };
+                    // An assignment, which finish turns into the declaration.
+                    let tmp = self.add_local(LocalDecl::var(ty.clone()))?;
+                    l.out.push(Stmt::Expr(Expr::synth(
+                        ExprKind::Assign {
+                            target: Box::new(Expr::local(tmp, ty.clone())),
+                            op: None,
+                            value: Box::new(lock_expr),
+                        },
+                        ty.clone(),
+                    )));
+                    Expr::local(tmp, ty)
+                };
+                l.out.push(Stmt::If {
+                    cond: Expr::synth(
+                        ExprKind::Binary {
+                            op: JBinOp::Eq,
+                            l: Box::new(lock_read.clone()),
+                            r: Box::new(Expr::lit(Literal::Null, JType::Null)),
+                        },
+                        JType::BOOLEAN,
+                    ),
+                    then: vec![Stmt::Throw(Expr::lit(Literal::Null, JType::Null))],
+                    else_: Vec::new(),
+                });
+                let sync_stmts = self.list(sync_body)?;
+                vec![Stmt::Synchronized {
+                    lock: lock_read,
+                    body: sync_stmts,
+                }]
+            } else {
+                self.flush_all(l)?;
+                self.list(body)?
+            }
+        } else {
+            self.flush_all(l)?;
+            self.list(body)?
+        };
         let mut catches = Vec::new();
         for c in clauses {
             let ex = self.cx.exception_value(c.handler).ok_or(Error::Malformed {

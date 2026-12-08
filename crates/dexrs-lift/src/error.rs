@@ -5,6 +5,27 @@ use core::fmt;
 use dexrs_insn::{CodeUnit, RefKind};
 use dexrs_model::{DexId, MethodId};
 
+/// The [`Error::Malformed`] texts whose rule ART's verifier applies too
+/// ([`Error::verifier_rejects`]).
+const VERIFIER_RULES: [&str; 16] = [
+    "the argument registers do not fit the prototype",
+    "control flow enters a payload",
+    "a wide argument is not in a register pair",
+    "the return instruction does not fit the method's return type",
+    "check-cast to a type that is not a reference type",
+    "instance-of a type that is not a reference type",
+    "new-instance of a type that is not a class",
+    "new-array of a type that is not an array type",
+    "the field's type does not fit the access instruction",
+    "the move-result* does not fit the type of the result",
+    "filled-new-array of a type that is not an array type",
+    "filled-new-array of an array of wide values",
+    "move-result* does not directly follow an invoke or filled-new-array",
+    "move-exception is reachable other than by a thrown exception",
+    "the opcode is not defined",
+    "execution reaches a payload",
+];
+
 /// Why a method could not be lifted.
 ///
 /// Every variant about the instructions names the code unit of the instruction it
@@ -116,6 +137,11 @@ pub enum Error {
         at: CodeUnit,
         /// The register.
         reg: u16,
+        /// Whether the instruction is a `move` or `move-object`, which ART's verifier lets
+        /// copy a register that holds no value on some paths only (it holds a conflict
+        /// there): only reading the copy is rejected. A `move-wide` counts too,
+        /// conservatively (ART rejects a wide copy of a conflict).
+        copy: bool,
     },
     /// The instruction at `at` reads a register with the wrong width: a wide read of a
     /// register that is not the low half of a live pair, or a narrow read of a register
@@ -202,6 +228,30 @@ impl Error {
             self,
             Self::Internal { .. } | Self::Builder(_) | Self::Verify(_)
         )
+    }
+
+    /// Whether ART's verifier rejects the code for the same reason (a hard verification
+    /// failure, `docs/IR.md` §3): the method cannot run as it is. Only the errors whose
+    /// rule is the verifier's own count: a read of a register that holds no value on some
+    /// path (not by a `move` or `move-object`, which may copy a conflict), a read of the
+    /// wrong width, a register outside the frame, control flow off the end, out of the code
+    /// or into an instruction, and the instruction shapes the verifier refuses (an invoke
+    /// whose argument registers do not fit the prototype, a return, field access or
+    /// `move-result*` of the wrong type, a type operand of the wrong kind, a `move-result*`
+    /// or `move-exception` out of place, an undefined opcode, a payload executed). The
+    /// lifter's own limits, the budget, unresolved references and its bugs never count.
+    #[must_use]
+    pub fn verifier_rejects(&self) -> bool {
+        match self {
+            Self::UndefinedRegister { copy, .. } => !copy,
+            Self::WidthMismatch { .. }
+            | Self::RegisterOutOfRange { .. }
+            | Self::FallsOffEnd { .. }
+            | Self::TargetOutOfCode { .. }
+            | Self::TargetInsideInstruction { .. } => true,
+            Self::Malformed { what, .. } => VERIFIER_RULES.contains(what),
+            _ => false,
+        }
     }
 
     /// A short name of the kind of error, for grouping failures in reports: the variant's
@@ -291,7 +341,7 @@ impl fmt::Display for Error {
                 f,
                 "{at}: register v{reg} lies outside the frame of {registers} registers"
             ),
-            Self::UndefinedRegister { at, reg } => {
+            Self::UndefinedRegister { at, reg, .. } => {
                 write!(f, "{at}: v{reg} holds no value on some path")
             }
             Self::WidthMismatch {

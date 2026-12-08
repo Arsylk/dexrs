@@ -1165,6 +1165,25 @@ impl<'a> Program<'a> {
         }
         if let Some(set) = self.framework {
             self.fw = FwTable::join(&mut self.symbols, &self.classes, set)?;
+            // Intern the element class descriptor of every array type (`[LFoo;` -> `LFoo;`)
+            // so downstream consumers can always name the element of any interned array type
+            // without shifting earlier TypeIds.
+            let mut missing_elems: Vec<Box<str>> = Vec::new();
+            for ty in self.symbols.type_ids() {
+                let desc = self.symbols.type_desc(ty);
+                if desc.starts_with('[') {
+                    let elem = desc.trim_start_matches('[');
+                    if elem.starts_with('L')
+                        && elem.ends_with(';')
+                        && self.symbols.lookup_type(elem).is_none()
+                    {
+                        missing_elems.push(elem.into());
+                    }
+                }
+            }
+            for elem in missing_elems {
+                let _ = self.symbols.intern_type(&elem)?;
+            }
         }
         let n_types = self.symbols.type_count();
         if self.classes.by_type.len() < n_types {
@@ -1384,6 +1403,159 @@ impl<'a> Program<'a> {
         Some((self.classes.get(class)?, i))
     }
 
+    /// Whether a static call from class `caller` to `m` has no observable effect and cannot
+    /// throw: `m` is a static, non-synchronized method `m`'s class declares, the call may
+    /// access it (so it neither fails to resolve nor raises `IllegalAccessError`), its body
+    /// is a single `return-void` (no tries), and initialising its class runs no code, e.g.
+    /// the markers of `kotlin.jvm.internal.InlineMarker`.
+    #[must_use]
+    pub fn static_method_is_empty(&self, caller: TypeId, m: MethodId) -> bool {
+        self.static_callee(caller, m)
+            .is_some_and(|(cdef, off)| self.code_is_return_void(cdef.dex, off))
+    }
+
+    /// Whether a static call from class `caller` to `m` cannot throw and touches no memory:
+    /// `m` is a static, non-synchronized, accessible method of a class whose initialisation
+    /// runs no code, and its body (at most 32 code units, no tries) holds no instruction that
+    /// can throw (`Flags::CAN_THROW`, which every field, array, allocation, call and monitor
+    /// instruction carries), no switch and only forward branches. Such a body only computes
+    /// on its registers and returns.
+    #[must_use]
+    pub fn static_method_cannot_throw(&self, caller: TypeId, m: MethodId) -> bool {
+        let Some((cdef, off)) = self.static_callee(caller, m) else {
+            return false;
+        };
+        let Some(dex) = self.get_dex(cdef.dex) else {
+            return false;
+        };
+        let Ok(code) = dex.code(off) else {
+            return false;
+        };
+        if code.tries().len() != 0 || code.insns.is_empty() || code.insns.len() > 64 {
+            return false;
+        }
+        let mut any = false;
+        for item in dexrs_insn::insns(code.insns) {
+            let Ok(insn) = item else {
+                return false;
+            };
+            let flags = insn.opcode().flags();
+            if flags.intersects(dexrs_insn::Flags::CAN_THROW | dexrs_insn::Flags::SWITCH) {
+                return false;
+            }
+            if flags.contains(dexrs_insn::Flags::BRANCH)
+                && insn.branch_target().is_none_or(|t| t.0 <= insn.at().0)
+            {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// The definition and code of `m` when a static call from class `caller` resolves to it
+    /// without effect: `m`'s class declares it static, non-synchronized and with code; the
+    /// caller may access the class and the method (the same class; or a public method of a
+    /// public class; or a method that is not private, of a class that is public or not, in
+    /// the caller's package); and neither that class nor its superclasses nor the program
+    /// interfaces they implement have a `<clinit>` other than a bare `return-void` (a
+    /// framework superclass other than `Object` fails).
+    fn static_callee(&self, caller: TypeId, m: MethodId) -> Option<(&ClassDef, Offset)> {
+        let (cdef, idx) = self.method_def(m)?;
+        let mdef = cdef.methods.get(idx)?;
+        if !mdef.access.is_static() || mdef.access.is_synchronized() {
+            return None;
+        }
+        let off = mdef.code?;
+        if cdef.ty != caller {
+            let same_package =
+                package(self.symbols.type_desc(cdef.ty)) == package(self.symbols.type_desc(caller));
+            let class_ok = cdef.access.is_public() || same_package;
+            let method_ok = mdef.access.is_public()
+                || (same_package && !mdef.access.is_private() && !mdef.access.is_protected());
+            if !class_ok || !method_ok {
+                return None;
+            }
+        }
+        self.class_has_no_clinit_effect(cdef).then_some((cdef, off))
+    }
+
+    fn class_has_no_clinit_effect(&self, cdef: &ClassDef) -> bool {
+        let mut cur = Some(cdef);
+        for _ in 0..32 {
+            let Some(c) = cur else {
+                return true;
+            };
+            if !self.clinit_is_empty(c) || !self.interfaces_have_no_clinit_effect(c) {
+                return false;
+            }
+            match c.superclass {
+                None => return true,
+                Some(sup) if sup == self.object => return true,
+                Some(sup) => match self.class(sup) {
+                    Some(sc) => cur = Some(sc),
+                    None => return false,
+                },
+            }
+        }
+        false
+    }
+
+    /// Whether class `c` has no `<clinit>` or one that is a bare `return-void`.
+    fn clinit_is_empty(&self, c: &ClassDef) -> bool {
+        c.methods.iter().all(|md| {
+            self.symbols.get_string(self.symbols.method(md.id).name) != Some("<clinit>")
+                || md
+                    .code
+                    .is_some_and(|off| self.code_is_return_void(c.dex, off))
+        })
+    }
+
+    /// Whether every program interface `c` implements, directly or through its
+    /// superinterfaces, has an empty `<clinit>` ([`clinit_is_empty`](Self::clinit_is_empty)):
+    /// initialising a class initialises the superinterfaces that declare default methods.
+    /// Framework interfaces count as initialised.
+    fn interfaces_have_no_clinit_effect(&self, c: &ClassDef) -> bool {
+        let mut stack: Vec<TypeId> = c.interfaces.iter().copied().collect();
+        let mut seen: Vec<TypeId> = Vec::new();
+        while let Some(t) = stack.pop() {
+            if seen.contains(&t) {
+                continue;
+            }
+            if seen.len() >= 64 {
+                return false;
+            }
+            seen.push(t);
+            if let Some(i) = self.class(t) {
+                if !self.clinit_is_empty(i) {
+                    return false;
+                }
+                stack.extend(i.interfaces.iter().copied());
+            }
+        }
+        true
+    }
+
+    fn code_is_return_void(&self, dex_id: DexId, off: Offset) -> bool {
+        let Some(dex) = self.get_dex(dex_id) else {
+            return false;
+        };
+        let Ok(code) = dex.code(off) else {
+            return false;
+        };
+        if code.tries().len() != 0 || code.insns.len() != 2 {
+            return false;
+        }
+        let mut iter = dexrs_insn::insns(code.insns);
+        matches!(
+            (iter.next(), iter.next()),
+            (
+                Some(Ok(insn)),
+                None
+            ) if insn.opcode() == dexrs_insn::Opcode::ReturnVoid
+        )
+    }
+
     /// The winning definition that declares field `f`, with the field's
     /// position in its [`ClassDef::fields`]; see
     /// [`method_def`](Self::method_def).
@@ -1434,6 +1606,11 @@ impl<'a> Program<'a> {
 )]
 fn unreachable_class() -> &'static ClassDef {
     panic!("a class id points outside the class definitions")
+}
+
+/// The package part of class descriptor `desc` (`Lfoo/Bar;` -> `Lfoo`; the empty string for `LBar;`).
+fn package(desc: &str) -> &str {
+    desc.rfind('/').map_or("", |i| desc.get(..i).unwrap_or(""))
 }
 
 #[cfg(test)]

@@ -276,11 +276,42 @@ pub(crate) fn lift_with(
         throwable: program.throwable_type(),
         ssa_budget,
     };
-    let ir = lower::lower(&ctx, &graph, method.id, meta, this, &proto.params, fuel)?;
+    let ir = lower::lower(&ctx, &graph, method.id, meta, this, &proto.params, fuel)
+        .map_err(|e| mark_copy(e, code.insns))?;
     if cfg!(debug_assertions) {
         dexrs_ir::verify(&ir).map_err(Error::Verify)?;
     }
     Ok(ir)
+}
+
+/// Marks an [`Error::UndefinedRegister`] whose reading instruction is a `move`,
+/// `move-wide` or `move-object` (any width of index) as a copy.
+fn mark_copy(e: Error, insns: &[u8]) -> Error {
+    match e {
+        Error::UndefinedRegister { at, reg, .. } => {
+            // The opcode is the low byte of the instruction's first code unit.
+            let op = (at.0 as usize)
+                .checked_mul(2)
+                .and_then(|i| insns.get(i))
+                .map(|&b| dexrs_insn::Opcode::from_byte(b));
+            let copy = matches!(
+                op,
+                Some(
+                    dexrs_insn::Opcode::Move
+                        | dexrs_insn::Opcode::MoveFrom16
+                        | dexrs_insn::Opcode::Move16
+                        | dexrs_insn::Opcode::MoveWide
+                        | dexrs_insn::Opcode::MoveWideFrom16
+                        | dexrs_insn::Opcode::MoveWide16
+                        | dexrs_insn::Opcode::MoveObject
+                        | dexrs_insn::Opcode::MoveObjectFrom16
+                        | dexrs_insn::Opcode::MoveObject16
+                )
+            );
+            Error::UndefinedRegister { at, reg, copy }
+        }
+        e => e,
+    }
 }
 
 /// Lifts method `method` of `program`: the winning definition of its class, read through

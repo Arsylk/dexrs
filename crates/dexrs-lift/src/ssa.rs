@@ -869,7 +869,13 @@ impl<'f> Ssa<'f> {
                         break Slot { value, half: want };
                     }
                     match cfg.preds_of(block) {
-                        [] => return Err(Error::UndefinedRegister { at, reg }),
+                        [] => {
+                            return Err(Error::UndefinedRegister {
+                                at,
+                                reg,
+                                copy: false,
+                            });
+                        }
                         [one] => {
                             self.chain.push(block);
                             cur = from_edge(*one);
@@ -1066,6 +1072,7 @@ impl<'f> Ssa<'f> {
             let same = same.ok_or(Error::UndefinedRegister {
                 at: phi.at,
                 reg: phi.reg,
+                copy: false,
             })?;
             b.replace_phi(phi.inst, same);
             let users = self.phis.get_mut(q as usize).map_or(List::EMPTY, |x| {
@@ -1230,6 +1237,7 @@ impl<'f> Ssa<'f> {
                 return Err(Error::UndefinedRegister {
                     at: phi.at,
                     reg: phi.reg,
+                    copy: false,
                 });
             }
             b.set_hint(phi.value, hint);

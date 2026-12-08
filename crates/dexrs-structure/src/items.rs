@@ -48,6 +48,10 @@ pub(crate) enum Item {
         clauses: Vec<SClause>,
         /// The `finally` block.
         finally: Option<Vec<Item>>,
+        /// When this `try` wraps a `synchronized` statement whose lock may be `null`
+        /// (a monitor handler with code after the release), check `lock == null` before
+        /// entering `try` so `NullPointerException` escapes as `monitor-enter` did.
+        null_guard: Option<(InstId, ValueId)>,
     },
     Sync {
         enter: InstId,
@@ -156,6 +160,7 @@ fn children<'a>(it: &'a Item, stack: &mut Vec<&'a [Item]>) {
             body,
             clauses,
             finally,
+            ..
         } => {
             stack.push(body);
             stack.extend(clauses.iter().map(|c| c.body.as_slice()));
@@ -181,6 +186,7 @@ fn children_mut<'a>(it: &'a mut Item, stack: &mut Vec<&'a mut Vec<Item>>) {
             body,
             clauses,
             finally,
+            ..
         } => {
             stack.push(body);
             stack.extend(clauses.iter_mut().map(|c| &mut c.body));
@@ -348,6 +354,7 @@ fn simplify_items(list: &mut Vec<Item>, s: &mut Simplify<'_, '_>) {
                 body,
                 clauses,
                 finally,
+                ..
             } => {
                 simplify_items(body, s);
                 for c in clauses {
@@ -561,6 +568,7 @@ pub(crate) fn dump(items: &[Item]) -> (String, u64) {
                 body,
                 clauses,
                 finally,
+                ..
             } => {
                 stack.push(line("}".to_owned()));
                 if let Some(f) = finally {

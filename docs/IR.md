@@ -228,6 +228,21 @@ Leißa, Mallon and Zwinkau's on-the-fly SSA construction: `write_variable`,
 all seen, `seal_block` once they are, and trivial-phi removal. After the pass,
 dead phis are pruned. No dominance frontiers are computed for construction.
 
+Input the lifter refuses is an `Error` naming the instruction. `Error::verifier_rejects`
+tells which refusals are ART's verifier's own hard failures, so that the method cannot
+run as it is (a packer left a body that it restores at run time, `docs/DECOMPILE.md`
+§11): a read of a register that holds no value on some path, a read of the wrong
+width, a register outside the frame, control flow off the end, out of the code or into
+an instruction, an invoke whose argument registers do not fit the prototype, a return,
+field access or `move-result*` of the wrong type, a type operand of the wrong kind
+(`check-cast`, `instance-of`, `new-instance`, `new-array`, `filled-new-array`), a
+`move-result*` or `move-exception` out of place, an undefined opcode, and execution
+entering a payload. A `move` or `move-object` of a register that holds no value is not
+one (`UndefinedRegister { copy: true }`): ART merges "no value" with a value into a
+conflict, which those may copy, and only a use of the copy fails. `move-wide` counts as
+a copy too, conservatively (ART checks its register pair and rejects a conflict). The lifter's limits,
+the budget, unresolved references and its own bugs are never one.
+
 Dominators (`DomTree { idom, children, rpo, dfs numbers }`) use
 Cooper, Harvey and Kennedy's iterative algorithm over the full graph including
 exception edges, and are provided by `dexrs-ir` as a side table. Loop

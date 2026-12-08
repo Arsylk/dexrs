@@ -902,7 +902,10 @@ IR). A structuring failure (reason `structure: <kind>`, the kinds being
 tier, because the statement tier uses the same region tree. A type `Bottom`, a `verify` or `check_types`
 failure, a raw node left after the idioms (reason `no Java form: <node>`),
 or an exhausted budget in infer, structure or the idioms (reason `budget`)
-drops a method one tier at a time.
+drops a method one tier at a time. An idiom fixpoint that runs out of fuel
+drops the methods it was rewriting, or only the largest of them when it holds
+more than half of their code (a merged dispatcher), so the others may fit in
+the next round.
 
 - **Bodies of tiers 3 and 4.** Tier 3 prints the method's lifted IR listing
   (also when an IR stage cleaned it, `docs/DEOBF.md` §1.2) and tier

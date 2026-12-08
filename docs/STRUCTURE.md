@@ -99,9 +99,49 @@ Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
      their phis is emitted. A rethrow covered by a single catch-all into the
      monitor handler itself (or into one of its merged handlers, or the loop
      handler) names no enclosing chain; covered by that and anything else,
-     the handler is not a monitor handler. Monitor operations that match no
-     such region become raw `Stmt::Monitor` nodes, which force a fallback
-     tier.
+     the handler is not a monitor handler. R8 also shares one monitor handler
+     between regions on different locks: its entry starts with a phi of the
+     locks, `l = phi; e = exception; monitor-exit l; throw e`, each operand
+     (but the phi itself, on the handler's own edge) a lock some `MonitorEnter`
+     takes. Each block the handler covers then belongs to the region of the lock
+     its catch edge brings; blocks of one node bringing different locks, or a
+     block whose lock's enter does not start its region, fail the region (the
+     handler would release another lock than the one the statement holds); a
+     paired tail-merged normal exit releasing a phi of those locks is a shared
+     join whose `monitor-exit` is removed once every predecessor is covered by
+     a region carrying the matching lock. A monitor handler may also wrap its
+     `monitor-exit` in provably empty static calls with pure arguments (no
+     `<clinit>` effect, single `return-void`, e.g. Kotlin's
+     `InlineMarker.finallyStart`/`finallyEnd`), end by jumping to a tail-merged
+     `phi; throw` block shared with other catch paths, or run code between its
+     release and the rethrow, `e = exception; monitor-exit m; S; throw e`
+     (method tracing that instruments every exit: Weibo's `Smd.o`, Instagram's
+     `0pq.A0A`). When the release ends its block and `S` lies in blocks of its
+     own that the handler does not cover and that share one catch list (the
+     rethrow's), the one non-split region it serves prints as `try {
+     synchronized (m) { .. } } catch (Throwable e) { S; throw e; }`; when `m`
+     may be `null` (not `this`, a new object or array, a string constant, or a
+     defined class literal), `if (m == null) { throw null; }` precedes the `try`
+     (binding `m` once if needed) so `NullPointerException` escapes outside the
+     clause as `monitor-enter` did. A body that also leaves by `monitor-exit m; throw x` outside the
+     handler keeps the monitor raw (the clause would run `S` for it), and so
+     does `S` throwing to another chain than the statement's. Static calls
+     that cannot throw and touch no memory count as non-throwing in uncovered
+     blocks and may lie on either side of a release: a program leaf method the
+     caller may access (same class, public member of a public class, or a
+     non-private, non-protected member in the caller's package), static and not
+     `synchronized`, at most 32 code units without tries, switches, backward
+     branches or opcodes that can throw, whose class, superclasses and program
+     interfaces have no `<clinit>` but a bare `return-void`; and the
+     arithmetic methods of `Integer`, `Long`, `Math`, `Float` and `Double`
+     that every API level has, by exact prototype (`Long.signum(J)I`,
+     `Math.min(II)I`, ...). A field access on `this` cannot throw but never
+     crosses a release. A remaining `monitor-enter` whose entire locked region
+     has `escape == None` (ProGuard/R8 dropped the rethrow monitor handler
+     because an inner `catch (Throwable)` swallows every exception and releases
+     the lock) still forms a `synchronized` statement.
+     Monitor operations that match no such region become raw `Stmt::Monitor`
+     nodes, which force a fallback tier.
    - *finally.* A catch-all handler whose body is duplicated on every exit of
      the try (matched by provenance and the shape of the instruction
      sequence) and that ends by rethrowing its exception becomes `Try {

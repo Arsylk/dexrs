@@ -3984,6 +3984,149 @@ fn releasing_exits_after_branches_and_code_that_cannot_throw_end_the_body() {
     assert_eq!(after.trim(), "}", "{text}");
 }
 
+/// `synchronized (o) { parse(s); } synchronized (s) { parse(s); } return 0;` through R8,
+/// which shares one monitor handler between the two regions: `l = phi; e = exception;
+/// monitor-exit l; throw e`, the phi bringing each region's lock on its catch edge. With
+/// `swapped`, each edge brings the other region's lock.
+fn shared_handler(swapped: bool) -> String {
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let e = b.block();
+    let b1 = b.block();
+    let r1 = b.block();
+    let b2 = b.block();
+    let r2 = b.block();
+    let h = b.block();
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, b1);
+    b.call(b1, parse, &[s], None);
+    b.goto(b1, r1);
+    b.stmt(r1, Op::MonitorExit { obj: o });
+    b.stmt(r1, Op::MonitorEnter { obj: s });
+    b.goto(r1, b2);
+    b.call(b2, parse, &[s], None);
+    b.goto(b2, r2);
+    b.stmt(r2, Op::MonitorExit { obj: s });
+    let z = b.i32(r2, 0);
+    b.ret(r2, Some(z));
+    let (l, li) = b.phi(h, TypeHint::Exact(ty(&p, "Ljava/lang/Object;")));
+    let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    b.stmt(h, Op::MonitorExit { obj: l });
+    b.term(h, Terminator::Throw(ex));
+    b.b.add_catch(b1, None, h);
+    b.b.add_catch(b2, None, h);
+    let (x, y) = if swapped { (s, o) } else { (o, s) };
+    b.phi_args(h, li, &[(b1, x), (b2, y)]);
+    let ir = b.finish();
+    run_unverified(&p, &ir, &decl).1
+}
+
+#[test]
+fn a_monitor_handler_shared_through_a_phi_of_the_locks_makes_each_region() {
+    let text = shared_handler(false);
+    assert!(!text.contains("monitor"), "{text}");
+    assert!(text.contains("synchronized (obj) {"), "{text}");
+    assert!(text.contains("synchronized (str) {"), "{text}");
+    // A catch edge that brings another region's lock: the handler would release the
+    // wrong lock, so no region is formed.
+    let text = shared_handler(true);
+    assert!(text.contains("monitor-enter"), "{text}");
+}
+
+/// `synchronized (lock) { parse(s); } return 0;` whose handler, after the release, calls
+/// `parse(s)` before the rethrow (method tracing at every exit), javac's shape otherwise:
+/// `e = exception; goto m`, `m: monitor-exit lock` covered by the handler, `parse(s);
+/// throw e`. The lock is the class literal of `TryCatch`, with `nullable` 1 the parameter
+/// `o` and with 2 `s.trim()`, whose `monitor-enter` may throw past the handler's code. With `throw_exit`, the
+/// body also leaves by `monitor-exit lock; throw null` outside the handler when `parse`
+/// returns 0, an exception the handler's code does not see.
+fn handler_with_tail(nullable: u8, throw_exit: bool) -> crate::Result<(Structured, String)> {
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let e = b.block();
+    let b1 = b.block();
+    let r = b.block();
+    let h = b.block();
+    let m = b.block();
+    let t = b.block();
+    let lock = if nullable == 1 {
+        o
+    } else if nullable == 2 {
+        let trim = method(&p, "Ljava/lang/String;->trim()Ljava/lang/String;");
+        b.call(
+            e,
+            trim,
+            &[s],
+            Some(TypeHint::Exact(ty(&p, "Ljava/lang/String;"))),
+        )
+        .unwrap()
+    } else {
+        let c = ty(&p, "Lfx/java/trycatch/TryCatch;");
+        b.op(e, TypeHint::Ref, |dst| Op::Const {
+            dst,
+            value: ConstValue::Class(c),
+        })
+    };
+    b.stmt(e, Op::MonitorEnter { obj: lock });
+    b.goto(e, b1);
+    if throw_exit {
+        let v = b
+            .call(b1, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+            .unwrap();
+        let x = b.block();
+        b.branch(b1, Cond::Eq, v, None, x, r);
+        b.stmt(x, Op::MonitorExit { obj: lock });
+        let null = b.i32(x, 0);
+        b.term(x, Terminator::Throw(null));
+    } else {
+        b.call(b1, parse, &[s], None);
+        b.goto(b1, r);
+    }
+    b.stmt(r, Op::MonitorExit { obj: lock });
+    let z = b.i32(r, 0);
+    b.ret(r, Some(z));
+    let ex = b.op(h, TypeHint::Exact(thr), |dst| Op::Exception { dst });
+    b.goto(h, m);
+    b.stmt(m, Op::MonitorExit { obj: lock });
+    b.goto(m, t);
+    b.call(t, parse, &[s], None);
+    b.term(t, Terminator::Throw(ex));
+    b.b.add_catch(b1, None, h);
+    b.b.add_catch(m, None, h);
+    let ir = b.finish();
+    run(&p, &ir, &decl, Tier::Expression)
+}
+
+#[test]
+fn a_monitor_handler_with_code_after_the_release_wraps_the_statement_in_a_try() {
+    let (_, text) = handler_with_tail(0, false).unwrap();
+    assert!(!text.contains("monitor"), "{text}");
+    assert!(!text.contains("throw null"), "{text}");
+    assert!(text.contains("synchronized (TryCatch.class) {"), "{text}");
+    assert!(text.contains("catch (Throwable"), "{text}");
+    // A lock that may be null: guarded by `if (obj == null) throw null;` before `try`
+    // so `NullPointerException` escapes outside the clause as `monitor-enter` did.
+    let (_, guarded) = handler_with_tail(1, false).unwrap();
+    assert!(!guarded.contains("monitor"), "{guarded}");
+    assert!(guarded.contains("if (obj == null)"), "{guarded}");
+    assert!(guarded.contains("throw null;"), "{guarded}");
+    assert!(guarded.contains("synchronized (obj) {"), "{guarded}");
+    assert!(guarded.contains("catch (Throwable"), "{guarded}");
+    // A lock computed once (`str.trim()`) is bound to a variable before the check.
+    let (_, bound) = handler_with_tail(2, false).unwrap();
+    assert!(bound.contains("== null)"), "{bound}");
+    assert_eq!(bound.matches("trim(").count(), 1, "{bound}");
+    // `monitor-exit; throw null` leaves outside the handler: inside the printed `try` the
+    // clause would run `parse(s)` for it, so no statement is formed.
+    let r = handler_with_tail(0, true);
+    assert!(
+        matches!(r, Err(crate::Error::Monitor { why, .. }) if why.starts_with("a throw after")),
+        "{r:?}"
+    );
+}
+
 #[test]
 fn a_synchronized_region_inside_one_on_the_same_lock_nests() {
     // R8 inlines a synchronized method into another that holds the same lock (hink

@@ -24,7 +24,8 @@
 //!   its class is not applied (undoing it is rebuilding the unit without it).
 //!
 //! A fixpoint that runs out of fuel drops the methods it was rewriting one tier with the
-//! reason `budget`, and the round after it is a whole one. Rounds end when every printed
+//! reason `budget` (only the largest, when it holds more than half of their code), and the
+//! round after it is a whole one. Rounds end when every printed
 //! body passes, or when no failing method can drop further (another round would assemble
 //! the same unit); a method listed by the printer as nested too deep drops a tier too.
 //!
@@ -501,7 +502,8 @@ pub(crate) fn run(
 
 /// A whole-unit round's assembly and idioms: the unit built from every method's current
 /// tier, the idiom fixpoint, then legalise. A fixpoint that runs out of fuel drops the
-/// methods it was rewriting one tier (every body of the unit when it changed none yet);
+/// methods it was rewriting one tier (every body of the unit when it changed none yet; only
+/// the largest when it holds more than half of their code, so the others may fit next round);
 /// a legalise run that does drops every body at tier 1 or 2, since which ones it reached
 /// is not known.
 fn whole(
@@ -520,7 +522,21 @@ fn whole(
         let changed: Vec<MethodId> = if report.changed.is_empty() {
             states.iter().map(|s| s.id).collect()
         } else {
-            report.changed.keys().copied().collect()
+            // One method holding more than half of the rewritten code (a merged dispatcher
+            // the size of the rest together) drops alone first, so the next round can fit
+            // the others in the budget.
+            let all: Vec<MethodId> = report.changed.keys().copied().collect();
+            let w = weights(states, &ast);
+            let size = |m: MethodId| w.get(&m).copied().unwrap_or(0);
+            let total: u64 = all.iter().map(|&m| size(m)).sum();
+            match all
+                .iter()
+                .copied()
+                .max_by_key(|&m| (size(m), std::cmp::Reverse(m)))
+            {
+                Some(big) if all.len() > 1 && size(big).saturating_mul(2) > total => vec![big],
+                _ => all,
+            }
         };
         for m in changed {
             if state(states, m).is_some_and(|s| s.has_code && s.tier <= Tier::Statement) {
