@@ -357,7 +357,9 @@ fn list_labels(cx: &mut Cx<'_>, list: &mut Vec<Stmt>, at: ListAt) -> bool {
                 let room = dexrs_ast::MAX_DEPTH
                     .max(before)
                     .saturating_sub(at.depth.saturating_add(1));
-                let Some(new) = eliminate(cx, *label, stmt, ret, room) else {
+                let Some(new) = eliminate(cx, *label, stmt, ret, room)
+                    .or_else(|| exit_tail_into_loop(cx, *label, stmt))
+                else {
                     break;
                 };
                 (before, new)
@@ -695,6 +697,7 @@ impl Elim<'_> {
                 {
                     return None;
                 }
+                let body_reaches_k = dexrs_ast::can_complete_normally(&body);
                 if let Some(k) = k {
                     if finally.is_some() || !resources.is_empty() {
                         return None;
@@ -708,13 +711,30 @@ impl Elim<'_> {
                     }
                     // A store into a `final` local in both the body and a clause is a second
                     // assignment to javac (JLS §16.2.15).
-                    let quiet = quiet_stmts(&c.stmts, self.ret.as_ref(), self.locals)
-                        && !crate::tidy::util::writes_any(&c.stmts, &self.finals);
-                    if !quiet {
+                    if crate::tidy::util::writes_any(&c.stmts, &self.finals) {
                         return None;
                     }
+                    // When the `try` body can fall through into `k`, `k` moves under the
+                    // `try`'s handlers and must be quiet. When `!body_reaches_k`, `body`
+                    // never runs `k` and `k` moves only into `catch` clauses that can
+                    // complete normally: a non-quiet `k` is allowed only when at most one
+                    // catch clause can complete normally (moved without duplication).
+                    let quiet = quiet_stmts(&c.stmts, self.ret.as_ref(), self.locals);
+                    if !quiet {
+                        if body_reaches_k {
+                            return None;
+                        }
+                        let falling_catches = catches
+                            .iter()
+                            .filter(|cl| dexrs_ast::can_complete_normally(&cl.body))
+                            .count();
+                        if falling_catches > 1 {
+                            return None;
+                        }
+                    }
                 }
-                let (body, mut deep) = self.process(body, k, inner)?;
+                let body_k = if body_reaches_k { k } else { None };
+                let (body, mut deep) = self.process(body, body_k, inner)?;
                 let mut out = Vec::with_capacity(catches.len());
                 for mut clause in catches {
                     let (handler, handler_deep) = self.process(clause.body, k, inner)?;
@@ -841,8 +861,51 @@ impl Elim<'_> {
                 if sites > room {
                     return None;
                 }
+            } else if is_switch {
+                // R2-10: a `switch` with a `default` arm cannot skip all cases; copy `r`
+                // before every `break` leaving the switch and at the end of the last case
+                // group when it can complete normally. To avoid duplicating computations
+                // across switch arms, allow multi-site placement only for pure control-flow
+                // exits (`return;`, `return x/lit;`, `break`, `continue`).
+                let Stmt::Switch { cases, .. } = inner else {
+                    return None;
+                };
+                if !cases.iter().any(|c| c.labels.is_empty()) {
+                    return None;
+                }
+                for c in cases.iter_mut() {
+                    insert_at_exits(
+                        &mut c.body,
+                        &labels,
+                        true,
+                        &r,
+                        &mut sites,
+                        room,
+                        &mut in_loop,
+                        true,
+                        0,
+                    )?;
+                }
+                if let Some(last) = cases.last_mut() {
+                    if dexrs_ast::can_complete_normally(&last.body) {
+                        last.body.extend(r.iter().cloned());
+                        sites = sites.saturating_add(1);
+                    }
+                }
+                let pure_exit = matches!(
+                    r.as_slice(),
+                    [Stmt::Return(None) | Stmt::Break(_) | Stmt::Continue(_)]
+                ) || matches!(
+                    r.as_slice(),
+                    [Stmt::Return(Some(e))]
+                        if matches!(e.kind, ExprKind::Local(_) | ExprKind::Lit(_))
+                            && quiet_stmts(&r, self.ret.as_ref(), self.locals)
+                );
+                if sites > room || (sites > 1 && !pure_exit) {
+                    return None;
+                }
             } else {
-                if is_switch || !infinite(inner) {
+                if !infinite(inner) {
                     return None;
                 }
                 let mut ok = Some(());
@@ -984,10 +1047,119 @@ impl Elim<'_> {
     }
 }
 
+/// R2-3 (`docs/DECOMPILE.md` §8.1, *labeled blocks* case (e)): for `L: { P; LOOP; T }` where
+/// every `break L` lies in `LOOP` (`while (c)` or `do { .. } while (c)` with no unlabeled
+/// `break` or `continue` targeting it), `T` cannot complete normally and is copyable, rewrites
+/// `LOOP; T` to `while (true) { .. if (¬c) { T } .. }` and retargets `break L` to `break`.
+fn exit_tail_into_loop(cx: &mut Cx<'_>, label: LabelId, stmt: &Stmt) -> Option<Vec<Stmt>> {
+    let Stmt::Nested(ys) = stmt else {
+        return None;
+    };
+    let loop_idx = ys.iter().position(|s| {
+        matches!(s, Stmt::DoWhile { .. } | Stmt::While { .. })
+            && names_label(std::slice::from_ref(s), label)
+    })?;
+    if loop_idx + 1 >= ys.len() {
+        return None;
+    }
+    let prefix = ys.get(..loop_idx)?;
+    let tail = ys.get(loop_idx + 1..)?;
+    if names_label(prefix, label) || names_label(tail, label) {
+        return None;
+    }
+    if dexrs_ast::can_complete_normally(tail) || !copyable(tail) {
+        return None;
+    }
+    if tail.iter().any(|s| matches!(s, Stmt::LocalClass(_))) {
+        return None;
+    }
+    let finals: Vec<LocalId> = cx
+        .locals
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.is_final)
+        .filter_map(|(i, _)| LocalId::from_index(i))
+        .collect();
+    if crate::tidy::util::writes_any(tail, &finals) {
+        return None;
+    }
+    let lp = ys.get(loop_idx)?;
+    let (is_do, cond, body) = match lp {
+        Stmt::DoWhile {
+            label: None,
+            body,
+            cond,
+        } => (true, cond, body),
+        Stmt::While {
+            label: None,
+            cond,
+            body,
+        } => (false, cond, body),
+        _ => return None,
+    };
+    // Refuse if `body` already has an unlabeled `break` or `continue` targeting this loop
+    // (a `break` would jump to `tail`, and a `continue` in `do-while` tests `cond`).
+    if crate::tidy::util::jumps_out(
+        body,
+        crate::tidy::util::LoopTarget {
+            labels: &[],
+            is_loop: true,
+        },
+        false,
+    ) {
+        return None;
+    }
+    // Check that `tail` declares no local sharing a program-given name with `body`.
+    let tail_names: Vec<&str> = tail
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Declare { local, .. } => {
+                crate::tidy::util::hint_of(&cx.locals, cx.symbols(), *local)
+            }
+            _ => None,
+        })
+        .collect();
+    if !tail_names.is_empty() {
+        let inside = crate::tidy::util::declared_deep(body)?;
+        if inside.iter().any(|l| {
+            crate::tidy::util::hint_of(&cx.locals, cx.symbols(), *l)
+                .is_some_and(|n| tail_names.contains(&n))
+        }) {
+            return None;
+        }
+    }
+    let mut new_body = body.clone();
+    if !retarget_innermost(&mut new_body, label, 0) {
+        return None;
+    }
+    let exit_if = Stmt::If {
+        cond: crate::tidy::util::negate_cond(cond.clone()),
+        then: tail.to_vec(),
+        else_: Vec::new(),
+    };
+    if is_do {
+        new_body.push(exit_if);
+    } else {
+        new_body.insert(0, exit_if);
+    }
+    let new_loop = Stmt::While {
+        label: None,
+        cond: Expr::lit(dexrs_ast::Literal::Bool(true), JType::BOOLEAN),
+        body: new_body,
+    };
+    let mut out = prefix.to_vec();
+    out.push(new_loop);
+    let cost = walk::node_count(&out) as u64 + 1;
+    if !cx.charge(cost) {
+        return None;
+    }
+    Some(out)
+}
+
 /// Whether `stmts` may be copied to several places as a tail: at most [`MAX_TAIL`]
 /// statements of at most [`MAX_TAIL_NODES`] nodes, with no loop, `try`, `switch`,
 /// `synchronized`, label, block, local or anonymous class, lambda, comment or raw node.
-fn copyable(stmts: &[Stmt]) -> bool {
+pub(crate) fn copyable(stmts: &[Stmt]) -> bool {
     if stmts.len() > MAX_TAIL {
         return false;
     }
@@ -1083,7 +1255,11 @@ fn eliminate(
 /// the body's local table `locals` declares: `int v = boxed;` unboxes, which throws on
 /// `null`), and `return` of such a value when the code's result type `ret` is known and
 /// needs no conversion either.
-fn quiet_stmts(stmts: &[Stmt], ret: Option<&JType>, locals: &[dexrs_ast::LocalDecl]) -> bool {
+pub(crate) fn quiet_stmts(
+    stmts: &[Stmt],
+    ret: Option<&JType>,
+    locals: &[dexrs_ast::LocalDecl],
+) -> bool {
     let prim = |t: &JType| matches!(t, JType::Prim(_));
     stmts.iter().all(|s| match s {
         Stmt::Declare { local, init } => init.as_ref().is_none_or(|e| {
@@ -1092,7 +1268,7 @@ fn quiet_stmts(stmts: &[Stmt], ret: Option<&JType>, locals: &[dexrs_ast::LocalDe
                 .is_some_and(|d| prim(&d.ty) == prim(&e.ty))
                 && quiet(e, 0)
         }),
-        Stmt::Return(None) => true,
+        Stmt::Return(None) | Stmt::Break(Some(_)) | Stmt::Continue(Some(_)) => true,
         Stmt::Return(Some(v)) => ret.is_some_and(|t| prim(t) == prim(&v.ty)) && quiet(v, 0),
         Stmt::Expr(Expr {
             kind: ExprKind::Assign { target, op, value },
@@ -1121,7 +1297,7 @@ fn quiet_op(op: JBinOp, ty: &JType) -> bool {
 /// expressions over a primitive `boolean` condition whose arms are primitive exactly when
 /// the conditional is (no arm unboxes or boxes), primitive casts of primitive operands and
 /// `instanceof` of such.
-fn quiet(e: &Expr, depth: usize) -> bool {
+pub(crate) fn quiet(e: &Expr, depth: usize) -> bool {
     if depth > WALK_DEPTH {
         return false;
     }
@@ -1223,9 +1399,15 @@ fn insert_at_exits(
             }
             *nested_site |= in_loop;
             let n = r.len();
-            stmts.splice(i..i, r.iter().cloned());
-            *sites = sites.saturating_add(1);
-            i += n + 1;
+            if dexrs_ast::can_complete_normally(r) {
+                stmts.splice(i..i, r.iter().cloned());
+                *sites = sites.saturating_add(1);
+                i += n + 1;
+            } else {
+                stmts.splice(i..=i, r.iter().cloned());
+                *sites = sites.saturating_add(1);
+                i += n;
+            }
             continue;
         }
         let Some(s) = stmts.get_mut(i) else { break };

@@ -6778,6 +6778,101 @@ fn canonicalise_catches_and_monitors(
             }
         }
     }
+
+    // §3.13b: Collapse pure multi-catch exception trampoline blocks (`move-exception v; goto M`).
+    // When every predecessor of `M` is a distinct catch-only trampoline block `T_i` with no phis,
+    // no instructions, no catches, `Goto(M)`, and `T_i.exception == Some(e_i)` used only as the
+    // matching phi argument in `M`, redirect all catch edges targeting any `T_i` directly to `M`
+    // and replace `M`'s exception-merging phis with `M.exception`.
+    if changed {
+        c.rebuild_indices_fueled(fuel)?;
+    }
+    let uses = count_uses(c, fuel)?;
+    for mi in 0..c.blocks.len() {
+        fuel.consume(1).ok()?;
+        let mid = CanonBlockId(mi as u32);
+        if mid == c.entry {
+            continue;
+        }
+        let Some(m_info) = c.blocks.get(mi).and_then(|mblk| {
+            if mblk.exception.is_some() || mblk.preds.len() < 2 {
+                return None;
+            }
+            if mblk.preds.iter().any(|p| p.is_catch || p.block == mid) {
+                return None;
+            }
+            // All predecessors must be distinct pure exception trampolines jumping to `mid`.
+            let mut tramps: Vec<(CanonBlockId, CanonValueId)> =
+                Vec::with_capacity(mblk.preds.len());
+            let mut seen = BTreeSet::new();
+            for p in &mblk.preds {
+                if !seen.insert(p.block) {
+                    return None;
+                }
+                let tblk = c.blocks.get(p.block.index())?;
+                if tblk.preds.is_empty()
+                    || tblk.preds.iter().any(|tp| !tp.is_catch)
+                    || !tblk.phis.is_empty()
+                    || !tblk.insts.is_empty()
+                    || !tblk.catches.is_empty()
+                    || tblk.term != CanonTerm::Goto(mid)
+                {
+                    return None;
+                }
+                let exc_t = tblk.exception?;
+                tramps.push((p.block, exc_t));
+            }
+            // Every phi in `M` must merge exactly the trampoline `Exception` values in pred order.
+            let mut phi_dsts: Vec<CanonValueId> = Vec::with_capacity(mblk.phis.len());
+            for phi in &mblk.phis {
+                if phi.args.len() != tramps.len() {
+                    return None;
+                }
+                for (arg, &(_, exc_t)) in phi.args.iter().zip(&tramps) {
+                    if *arg != CanonOperand::Val(exc_t) {
+                        return None;
+                    }
+                }
+                phi_dsts.push(phi.dst);
+            }
+            // Each trampoline's `exc_t` must be used ONLY in `M`'s phis (use count == phi_dsts.len()).
+            for &(_, exc_t) in &tramps {
+                if uses.get(exc_t.index()).copied().unwrap_or(0) != phi_dsts.len() as u32 {
+                    return None;
+                }
+            }
+            Some((tramps, phi_dsts))
+        }) else {
+            continue;
+        };
+        let (tramps, phi_dsts) = m_info;
+        let tramp_set: BTreeSet<CanonBlockId> = tramps.iter().map(|&(t, _)| t).collect();
+        let exc_m = c.alloc_val(None);
+        if let Some(mblk) = c.blocks.get_mut(mi) {
+            mblk.exception = Some(exc_m);
+            mblk.phis.clear();
+        }
+        // Redirect all catch edges from any trampoline `T_i` directly to `M`.
+        for blk in &mut c.blocks {
+            for ca in &mut blk.catches {
+                if tramp_set.contains(&ca.handler) {
+                    ca.handler = mid;
+                }
+            }
+        }
+        let mut repl: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
+        for dst in phi_dsts {
+            repl.insert(dst, CanonOperand::Val(exc_m));
+        }
+        for (_, exc_t) in tramps {
+            repl.insert(exc_t, CanonOperand::Val(exc_m));
+        }
+        if !repl.is_empty() {
+            replace_uses_map(c, &repl, fuel)?;
+        }
+        changed = true;
+    }
+
     if changed {
         c.rebuild_indices_fueled(fuel)?;
     }

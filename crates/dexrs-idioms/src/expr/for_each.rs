@@ -505,10 +505,37 @@ fn iterator_loop(
     let source_ty = cx.sure_type(source)?;
     let elem_ty = iterable_element(cx, &source_ty)?;
     let element = element_of(cx, body, n, &is_next, &elem_ty)?;
+    // When a fresh element read `it.next()` is directly cast only to a strict supertype of
+    // `elem_ty` (e.g. Kotlin's `((Number) it.next()).intValue()` on `List<Integer>`), use that
+    // cast type for the enhanced-for variable so javac emits `check-cast Number` instead of
+    // inventing a narrower `check-cast Integer` absent from the bytecode.
+    let loop_elem_ty = if matches!(element, Element::Fresh) {
+        let mut widened: Option<JType> = None;
+        if let Some(head) = body.first().and_then(head_expr) {
+            let elem_erased = cx.erasure(&elem_ty);
+            let _ = walk::for_each_expr_in(head, &mut |e| {
+                if widened.is_none() {
+                    if let ExprKind::Cast { ty, e: inner } = &e.kind {
+                        if is_next(inner) {
+                            let cast_erased = cx.erasure(ty);
+                            if !crate::typing::same_type(&elem_erased, &cast_erased)
+                                && cx.subtype(&elem_erased, &cast_erased) == Subtype::Yes
+                            {
+                                widened = Some(ty.clone());
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        widened.unwrap_or(elem_ty)
+    } else {
+        elem_ty
+    };
     let label = *label;
     let body = body.clone();
     let iter = source.clone();
-    let (var, body) = finish_loop(cx, body, element, &is_next, &elem_ty)?;
+    let (var, body) = finish_loop(cx, body, element, &is_next, &loop_elem_ty)?;
     let start = k - 1;
     stmts.splice(
         start..=k,

@@ -724,6 +724,18 @@ pub fn for_each_expr_in<'a>(e: &'a Expr, f: &mut impl FnMut(&'a Expr)) -> Walked
     w
 }
 
+/// Calls `on_stmt` and `on_expr` on `e` and every statement and expression inside it (those
+/// of block lambdas included), in one pre-order walk.
+pub fn for_each_node_in<'a>(
+    e: &'a Expr,
+    on_stmt: &mut impl FnMut(&'a Stmt),
+    on_expr: &mut impl FnMut(&'a Expr),
+) -> Walked {
+    let mut w = Walked::default();
+    walk_expr(e, on_stmt, on_expr, 0, &mut w);
+    w
+}
+
 /// Calls `on_stmt` and `on_expr` on every statement and expression of `stmts`, in one
 /// pre-order walk.
 pub fn for_each_node<'a>(
@@ -1110,9 +1122,15 @@ pub struct LocalUses {
 /// everything.
 #[must_use]
 pub fn local_uses(body: &Body) -> (Vec<LocalUses>, Walked) {
-    let mut uses = vec![LocalUses::default(); body.locals.len()];
+    local_uses_in(&body.stmts, body.locals.len())
+}
+
+/// Like [`local_uses`], over a statement slice `stmts` with `local_count` locals.
+#[must_use]
+pub fn local_uses_in(stmts: &[Stmt], local_count: usize) -> (Vec<LocalUses>, Walked) {
+    let mut uses = vec![LocalUses::default(); local_count];
     let mut w = Walked::default();
-    count_uses_list(&body.stmts, &mut uses, false, 0, &mut w);
+    count_uses_list(stmts, &mut uses, false, 0, &mut w);
     (uses, w)
 }
 

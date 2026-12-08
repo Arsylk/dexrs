@@ -408,7 +408,7 @@ feature per plugin crate (`string-decrypt`, `smart-naming`), both in its default
 
 ## 6. Smart naming
 
-The port of `jadx-smart-var-naming` 1.1.2 (`/opt/github/jadx/jadx-plugins/jadx-smart-var-naming`),
+The port of `jadx-smart-var-naming` 1.1.2,
 plugin id `smart-naming`, crate `dexrs-naming`. It proposes names; it decides none (§4.3).
 
 ### 6.1 Options

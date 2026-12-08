@@ -754,8 +754,8 @@ Phase 4 acceptance:
 
 ### Navigation data run N1 (planned 2026-11-21, after K01)
 
-Export data that editors need to navigate an export exactly. The user's Neovim plugin
-(`/opt/github/dexrs.nvim`) is the first consumer. Today it rebuilds the program's id
+Export data that editors need to navigate an export exactly. The Neovim plugin
+(`dexrs.nvim`) is the first consumer. Today it rebuilds the program's id
 interning itself, so a change in dex-rs breaks it silently. It also attributes references
 that the source map does not cover to a nearby range, marked `[approx]`. N1 runs after K01,
 whose units own the export and decompile crates.
@@ -833,7 +833,7 @@ Passed on the first gate attempt (`passed: true`, `failures: []`):
   (the 3 load-sensitive wall-clock tests — `anon_scale` in 18.49 s, `javacheck` server pool
   in 10.63 s, and `apk_embedded_set_loads_and_joins_within_budget` in 41.4 ms — all pass in
   isolation), with `fmt`, `clippy --all-targets -- -D warnings`, `rustdoc -D warnings`, and
-  plugin neutrality clean. Follow-up: switch `/opt/github/dexrs.nvim` to read `nav.jsonl` and
+  plugin neutrality clean. Follow-up: switch `dexrs.nvim` to read `nav.jsonl` and
   drop its own ID interning.
 
 ### Error-rate run E1 (completed 2026-12-08)
@@ -1309,3 +1309,23 @@ Left open:
   inner-classes pass keeps the intermediate class's `this$0` first on those shapes; tidy5's
   order test does not assert that every registered tidy pass is in `TIDY_ORDER`; no test
   assigns a char literal to a `char` field as a statement target.
+
+### Readability run R2 (2026-12-08)
+
+Control-flow readability tidy rows (`docs/DECOMPILE.md` §8.1), on by default and off with
+`--no-tidy` (byte-identical to base with `--no-tidy`), each proved exact and verified by the
+Java re-lowering verifier and mutation suite:
+
+- **Multi-catch** (`tidy/multicatch.rs`): folds javac's desugared `catch (A e) { v = e; } catch (B e) { v = e; } T(v)` into `catch (A | B e) { T(e) }` (paired with pure exception-trampoline collapsing in `dexrs-verify/src/canon.rs`).
+- **Jump to return** (`tidy/exits.rs`): replaces `break L` (and unlabeled loop `break`) whose continuation is a quiet `return`, plain `throw local;`, or void method end with that exit, and turns loop-end labeled block breaks into `continue;`.
+- **Nested conditions** (`tidy/conds.rs`): collapses `if (A) { if (B) { X } }` (no `else`) into `if (A && B) { X }` everywhere (capped at 8 leaves).
+- **Return sinking** (`tidy/sink.rs`): rewrites `S; return v;` across `if`/`else`, `try`/`catch`, `switch` (with `default`), blocks, and `synchronized` into direct `return e_i;` (skipping Kotlin local delegates and boxing/unboxing conversions).
+- **Else-if formation & inverted guards** (`tidy/negations.rs`, `tidy/guards.rs`): turns `if (c) { if (d) { X } [else { Y }] } else { Z }` into `if (¬c) { Z } else if (d) { X } [else { Y }]` with clean De Morgan, and flips implicit-else guards `if (c) { long; return; } short_exit;` into `if (¬c) { short_exit; } long; return;`.
+- **Labeled blocks extensions** (`tidy/labels.rs`): allows labeled `break`/`continue` in quiet continuations, moves non-quiet continuations into a single fall-through `catch` when the `try` body cannot complete normally, handles `switch` with `default` for single/pure-exit continuations, and pulls find-first exit tails into loops (`L: { P; LOOP; T }`).
+- **Declaration narrowing & widened `for` init** (`tidy/narrow.rs`, plus `expr/for_each.rs` supertype-cast soundness): narrows uniquely declared bare `T v;` into the child body/assignment that uses it and pulls quiet loop initialisers across quiet intervening statements into `for (init; c; update)`, unlocking enhanced `for-each`.
+
+**Gate & 6-corpus measurement (`hink`, `ollvm`, `mistral`, `gemalto`, `ali`, `mobywatel` — ~540k methods):**
+- `scripts/check.sh --apk` clean (`2,816` dev, `242` release, `54` apk tests passed, `0` failed), `--no-tidy` byte-identical on `hink` (`0` diffs across 2,651 units), `0` tier regressions across all 6 corpora.
+- `shape_then_if_else`: `4,159 → 0 (-100.0%)`; `else_if` links `10,692 → 14,906 (+39.4%)`.
+- `shape_if_if_mergeable`: `10,781 → 136 (-98.7%)`; `shape_catch_assign_merge`: `304 → 17 (-94.4%)`; `shape_inverted_guard`: `1,695 → 107 (-93.7%)`; `shape_find_loop`: `1,066 → 156 (-85.4%)`; `shape_while_as_for_far`: `2,491 → 576 (-76.9%)`; `shape_ret_var_merge`: `7,671 → 3,332 (-56.6%)`; `shape_break_to_end_loop` / `block`: `-96.8%` / `-86.7%`.
+- `for` loops: `9,712 → 11,782 (+21.3%)`; `for-each`: `6,610 → 7,271 (+10.0%)`; `label_loop`: `731 → 315 (-56.9%)`; total `labels`: `15,514 → 10,764 (-30.6%)`; `AliCrackme_1` `Check`: `68 → 61` lines.

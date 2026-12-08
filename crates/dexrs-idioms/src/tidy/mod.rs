@@ -39,14 +39,19 @@ pub mod expr;
 
 mod booleans;
 mod catches;
+mod conds;
 mod copies;
+mod exits;
 pub(crate) mod facts;
 mod guards;
 mod labels;
 mod loops;
+mod multicatch;
+mod narrow;
 mod negations;
 pub(crate) mod pure;
 mod returns;
+mod sink;
 mod tries;
 mod unused;
 mod util;
@@ -88,8 +93,13 @@ pub const TIDY_ORDER: &[&str] = &[
     "literal casts",
     "redundant casts",
     "constant locals",
+    "multi-catch",
     "labeled blocks",
+    "jump to return",
+    "nested conditions",
+    "return sinking",
     "loop conditions",
+    "narrow declarations",
     "guard clauses",
     "boolean values (statements)",
     "boolean values",
@@ -111,10 +121,20 @@ static DEAD_CATCHES: catches::DeadCatches = catches::DeadCatches;
 static ADJACENT_TRIES: tries::AdjacentTries = tries::AdjacentTries;
 /// The redundant copies pass.
 static REDUNDANT_COPIES: copies::RedundantCopies = copies::RedundantCopies;
+/// The multi-catch pass.
+static MULTI_CATCH: multicatch::MultiCatch = multicatch::MultiCatch;
 /// The labeled blocks pass.
 static LABELED_BLOCKS: labels::LabeledBlocks = labels::LabeledBlocks;
+/// The jump to return pass.
+static JUMP_TO_RETURN: exits::JumpToReturn = exits::JumpToReturn;
+/// The nested conditions pass.
+static NESTED_CONDITIONS: conds::NestedConditions = conds::NestedConditions;
+/// The return sinking pass.
+static RETURN_SINKING: sink::ReturnSinking = sink::ReturnSinking;
 /// The loop conditions pass.
 static LOOP_CONDITIONS: loops::LoopConditions = loops::LoopConditions;
+/// The declaration narrowing and widened `for` init pass.
+static NARROW_DECLS: narrow::NarrowDecls = narrow::NarrowDecls;
 /// The guard clauses pass.
 static GUARD_CLAUSES: guards::GuardClauses = guards::GuardClauses;
 /// The statement forms of the boolean values pass.
@@ -134,8 +154,13 @@ fn flow_passes() -> Vec<&'static dyn Pass> {
         &DEAD_CATCHES,
         &ADJACENT_TRIES,
         &REDUNDANT_COPIES,
+        &MULTI_CATCH,
         &LABELED_BLOCKS,
+        &JUMP_TO_RETURN,
+        &NESTED_CONDITIONS,
+        &RETURN_SINKING,
         &LOOP_CONDITIONS,
+        &NARROW_DECLS,
         &GUARD_CLAUSES,
         &BOOLEAN_STATEMENTS,
         &NEGATED_IF_ELSE,

@@ -1,7 +1,7 @@
 # Deobfuscation
 
 This is the contract for the deobfuscation stage, the port of the jadx plugin
-`jadx-string-decrypt` 2.0 (`/opt/github/jadx/jadx-plugins/jadx-string-decrypt`): the
+`jadx-string-decrypt` 2.0: the
 whole-program facts it reads, the evaluator, the folds and removals it makes, reflection
 de-indirection, the JDK emulation boundary and the JVM helper, its options and its oracle.
 Read `docs/PLUGINS.md` (the hook it plugs into), `docs/DECOMPILE.md` and `docs/IR.md` first.

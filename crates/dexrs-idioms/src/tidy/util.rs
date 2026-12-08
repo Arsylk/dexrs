@@ -732,6 +732,86 @@ pub(crate) fn negate(c: Expr) -> Expr {
     }
 }
 
+/// The negation of the condition `c`, by De Morgan's laws when every operand of its `&&`
+/// or `||` tree negates without a `!` left over: `!(a && b)` as `!a || !b` and `!(a || b)`
+/// as `!a && !b` (each evaluates `b` exactly when the original does, and gives the negated
+/// value), where an operand negates cleanly when it is a `!x`, a `boolean` literal, an
+/// `==` or `!=`, or an integral or `char` comparison (a floating one keeps its `!`, NaN);
+/// otherwise [`negate`]. The expression negations pass then writes `!(a < b)` as `a >= b`.
+pub(crate) fn negate_cond(c: Expr) -> Expr {
+    if de_morgan_clean(&c, 0) {
+        de_morgan(c)
+    } else {
+        negate(c)
+    }
+}
+
+/// Whether `c` negates without a `!` left over (see [`negate_cond`]).
+fn de_morgan_clean(c: &Expr, depth: usize) -> bool {
+    use dexrs_ast::JBinOp as B;
+    if depth > WALK_DEPTH {
+        return false;
+    }
+    let integral = |e: &Expr| {
+        matches!(
+            e.ty,
+            JType::Prim(
+                dexrs_model::Prim::Int
+                    | dexrs_model::Prim::Long
+                    | dexrs_model::Prim::Short
+                    | dexrs_model::Prim::Byte
+                    | dexrs_model::Prim::Char
+            )
+        )
+    };
+    match &c.kind {
+        ExprKind::Unary { op: JUnOp::Not, .. }
+        | ExprKind::Lit(Literal::Bool(_))
+        | ExprKind::Binary {
+            op: B::Eq | B::Ne, ..
+        } => true,
+        ExprKind::Binary {
+            op: B::Lt | B::Le | B::Gt | B::Ge,
+            l,
+            r,
+        } => integral(l) && integral(r),
+        ExprKind::Binary {
+            op: B::CondAnd | B::CondOr,
+            l,
+            r,
+        } => de_morgan_clean(l, depth + 1) && de_morgan_clean(r, depth + 1),
+        _ => false,
+    }
+}
+
+/// The De Morgan negation of `c`, whose operands [`de_morgan_clean`] accepted.
+fn de_morgan(c: Expr) -> Expr {
+    use dexrs_ast::JBinOp as B;
+    match c.kind {
+        ExprKind::Binary {
+            op: op @ (B::CondAnd | B::CondOr),
+            l,
+            r,
+        } => {
+            let flipped = if op == B::CondAnd {
+                B::CondOr
+            } else {
+                B::CondAnd
+            };
+            Expr::new(
+                ExprKind::Binary {
+                    op: flipped,
+                    l: Box::new(de_morgan(*l)),
+                    r: Box::new(de_morgan(*r)),
+                },
+                c.ty,
+                c.prov,
+            )
+        }
+        kind => negate(Expr::new(kind, c.ty, c.prov)),
+    }
+}
+
 /// Whether `e` is the literal `true`.
 pub(crate) const fn is_true(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Lit(Literal::Bool(true)))

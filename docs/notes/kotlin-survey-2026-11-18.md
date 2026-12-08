@@ -11,16 +11,16 @@ printer, `dexrs-verify`). Two kinds of count:
   little from the smali counts: tidy's tail copying duplicates calls (`areEqual` 37,730 printed
   for 37,654 invokes). Treat smali as the truth and Java as the printed volume.
 
-Corpora: mobywatel (`/home/arsylk/pl.nask.mobywatel.apk`, 10 DEX files, 112,887 classes, 45,379
-units, 5.54 M lines and 224.2 MB of Java) and hink (`/opt/github/jadx/com.hddoc.hink.apk`, 4,368
+Corpora: mobywatel (`pl.nask.mobywatel.apk`, 10 DEX files, 112,887 classes, 45,379
+units, 5.54 M lines and 224.2 MB of Java) and hink (`com.hddoc.hink.apk`, 4,368
 classes, 2,651 units, 360 k lines). Both are obfuscated release builds (mobywatel's is R8; hink's
 shows R8's class merging), under different regimes, see §3.1.
 
-Commands (binary `target-shared/p5-base/dexrs`, scratch dir `target-orch/kotlin-survey/`):
+Commands (scratch dir `target-orch/kotlin-survey/`):
 
 ```sh
-nice -n 19 dexrs export --threads 4 -o hink-export /opt/github/jadx/com.hddoc.hink.apk   # 17.8 s
-nice -n 19 dexrs export --threads 4 -o moby-export /home/arsylk/pl.nask.mobywatel.apk    # 5 min 49 s
+nice -n 19 dexrs export --threads 4 -o hink-export com.hddoc.hink.apk   # 17.8 s
+nice -n 19 dexrs export --threads 4 -o moby-export pl.nask.mobywatel.apk    # 5 min 49 s
 nice -n 19 dexrs disasm --no-debug-info <apk> | python3 -I scripts/smali_index.py <app>.jsonl
 nice -n 19 dexrs disasm --no-debug-info <apk> | python3 -I scripts/meta_flags.py > <app>-meta.tsv
 python3 -I scripts/identify.py <app>.jsonl <app>-map.json        # runtime classes by shape, smali counts
@@ -37,7 +37,7 @@ The indexes (`moby.jsonl` 181 MB, `moby-meta.tsv`, `hink.jsonl`, the `*-map.json
 | what | where | version |
 |---|---|---|
 | kotlinc | `/usr/bin/kotlinc`, home `/usr/share/kotlin` | 2.4.21 (JRE 25.0.3) |
-| kotlin-stdlib | `/opt/github/jadx/jadx-cli/build/install/jadx/lib/kotlin-stdlib-2.4.21.jar` (also `/usr/share/kotlin/lib/kotlin-stdlib.jar`) | 2.4.21 |
+| kotlin-stdlib | `/usr/share/kotlin/lib/kotlin-stdlib.jar` (or jadx's `kotlin-stdlib-2.4.21.jar`) | 2.4.21 |
 | kotlinx-coroutines-core-jvm | jadx lib `kotlinx-coroutines-core-jvm-1.10.2.jar`; `/usr/share/kotlin/lib/kotlinx-coroutines-core-jvm.jar` (version not checked); several in `~/.gradle` (1.5.0 to 1.10.1) | 1.10.2 (jadx lib) |
 | compiler plugins | `/usr/share/kotlin/lib/compose-compiler-plugin.jar`, `kotlin-serialization-compiler-plugin.jar`, `parcelize-compiler.jar` + `parcelize-runtime.jar` | bundled with 2.4.21 |
 | Compose runtime | `~/.gradle/caches/modules-2/files-2.1/androidx.compose.runtime/runtime-android/1.7.6/.../runtime-release.aar` (classes.jar inside) | 1.7.6 |
@@ -47,9 +47,9 @@ The indexes (`moby.jsonl` 181 MB, `moby-meta.tsv`, `hink.jsonl`, the `*-map.json
 A recompile oracle against android.jar works today:
 
 ```sh
-L=/opt/github/jadx/jadx-cli/build/install/jadx/lib
+L=/usr/share/kotlin/lib
 kotlinc -jvm-target 17 -nowarn -no-stdlib -no-reflect \
-  -classpath /opt/android-sdk/platforms/android-37.0/android.jar:$L/kotlin-stdlib-2.4.21.jar:$L/kotlinx-coroutines-core-jvm-1.10.2.jar \
+  -classpath "$ANDROID_JAR:$L/kotlin-stdlib.jar:$L/kotlinx-coroutines-core-jvm.jar" \
   -d out src/*.kt
 ```
 
@@ -513,7 +513,7 @@ On mobywatel, by how much printed text or how many sites a pass touches:
 
 ## 6. jadx
 
-`/opt/github/jadx` (this fork, branch `feature/kotlin-suspend-p1`) handles Kotlin only for Java
+The jadx fork (`feature/kotlin-suspend-p1`) handles Kotlin only for Java
 output. It has no Kotlin printer.
 
 - **jadx-kotlin-metadata plugin.** Reads `kotlin.Metadata` and renames from it: class and

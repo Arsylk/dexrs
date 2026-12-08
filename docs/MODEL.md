@@ -202,7 +202,7 @@ to the budget.
 
 ## 8. Oracle
 
-`tools/refmodel` (Go, over the `dex-mcp` engine at `/opt/github/dex-mcp`,
+`tools/refmodel` (Go, over the `dex-mcp` engine,
 whose index was validated against jadx in this project's history) prints, for
 an artifact, the class list with superclass and interfaces, the subclass and
 implementer sets, and for every method, field, string and type the count of

@@ -15,7 +15,7 @@ use dexrs_ir::Fuel;
 use crate::driver::Pass;
 use crate::expr::cx::rewrite_code;
 use crate::facts::UnitFacts;
-use crate::tidy::util::{ListKind, negate, rewrite_lists};
+use crate::tidy::util::{ListKind, negate_cond, rewrite_lists};
 
 /// `if (!c) { A } else { B }` as `if (c) { B } else { A }`.
 pub(crate) struct NegatedIfElse;
@@ -47,9 +47,11 @@ impl Pass for NegatedIfElse {
     }
 }
 
-/// Whether `s` is an `if` the pass swaps: `if (!c) { A } else { B }`, or `if (c) { }
-/// else { B }` (an empty arm the other passes leave, which becomes `if (!c) { B }` and
-/// loses its `else`).
+/// Whether `s` is an `if` the pass swaps:
+/// - `if (c) { } else { B }` (empty `then` -> `if (!c) { B }`),
+/// - `if (!c) { A } else { B }` when `B` is not a single `if` (removes a negation), or
+/// - `if (c) { if (d) { X } [else { Y }] } else { Z }` when `Z` is not a single `if`
+///   (forms an `else if` chain, `if (¬c) { Z } else if (d) { X } [else { Y }]`).
 fn swappable(s: &Stmt) -> bool {
     let Stmt::If { cond, then, else_ } = s else {
         return false;
@@ -60,8 +62,11 @@ fn swappable(s: &Stmt) -> bool {
     if then.is_empty() {
         return true;
     }
+    if matches!(else_.as_slice(), [Stmt::If { .. }]) {
+        return false;
+    }
     matches!(cond.kind, ExprKind::Unary { op: JUnOp::Not, .. })
-        && !matches!(else_.as_slice(), [Stmt::If { .. }])
+        || matches!(then.as_slice(), [Stmt::If { .. }])
 }
 
 /// The swaps of one list.
@@ -75,7 +80,7 @@ pub(crate) fn invert_list(list: &mut [Stmt]) -> bool {
             continue;
         };
         let c = std::mem::replace(cond, crate::walk::null_of(dexrs_ast::JType::BOOLEAN));
-        *cond = negate(c);
+        *cond = negate_cond(c);
         std::mem::swap(then, else_);
         changed = true;
     }
@@ -95,7 +100,7 @@ mod tests {
     fn swaps_a_negated_condition() {
         let x = Expr::local(LocalId(0), JType::BOOLEAN);
         let mut list = vec![Stmt::If {
-            cond: negate(x.clone()),
+            cond: crate::tidy::util::negate(x.clone()),
             then: vec![call(1)],
             else_: vec![call(2)],
         }];
@@ -110,14 +115,34 @@ mod tests {
         );
         // An else-if chain stays.
         let mut chain = vec![Stmt::If {
-            cond: negate(x.clone()),
+            cond: crate::tidy::util::negate(x.clone()),
             then: vec![call(1)],
             else_: vec![Stmt::If {
-                cond: x,
+                cond: x.clone(),
                 then: vec![call(2)],
                 else_: vec![],
             }],
         }];
         assert!(!invert_list(&mut chain));
+
+        // Positive (else-if formation): `if (x) { if (y) { 1; } } else { 2; }` ->
+        // `if (!x) { 2; } else if (y) { 1; }`, and does not swap back.
+        let y = Expr::local(LocalId(1), JType::BOOLEAN);
+        let mut nested = vec![Stmt::If {
+            cond: x,
+            then: vec![Stmt::If {
+                cond: y,
+                then: vec![call(1)],
+                else_: vec![],
+            }],
+            else_: vec![call(2)],
+        }];
+        assert!(invert_list(&mut nested));
+        assert!(matches!(
+            nested.as_slice(),
+            [Stmt::If { then, else_, .. }]
+                if then.as_slice() == [call(2)] && matches!(else_.as_slice(), [Stmt::If { .. }])
+        ));
+        assert!(!invert_list(&mut nested));
     }
 }

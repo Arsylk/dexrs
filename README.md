@@ -77,7 +77,7 @@ dexrs plugins
 
 ## 🔬 Plugins in Action (`string-decrypt` + `smart-naming`)
 
-On `AliCrackme_1.apk` (`k2015.a1.Check`) — protected with XOR string tables, `BigInteger` division decoding, and chained reflection (`Class.forName` / `getMethod` / `getField` / `invoke`) — enabling the `string-decrypt` and `smart-naming` plugins collapses **5,578 lines** of obfuscated bytecode down to **68 lines** of clean, recompilable Java:
+On `AliCrackme_1.apk` (`k2015.a1.Check`) — protected with XOR string tables, `BigInteger` division decoding, and chained reflection (`Class.forName` / `getMethod` / `getField` / `invoke`) — enabling the `string-decrypt` and `smart-naming` plugins collapses **5,578 lines** of obfuscated bytecode down to **61 lines** of clean, recompilable Java:
 
 ```java
 /*
@@ -88,33 +88,30 @@ public static boolean check(String str1) {
     long j1 = (long) Integer.parseInt(str1);
     BigDecimal bigDecimal1 = BigDecimal.valueOf(0L, 0);
     BigDecimal bigDecimal2 = BigDecimal.valueOf(4L, 0);
-    boolean z;
-    if (System.out != null) {
-        int i = 1;
-        String str2 = str1;
-        String str3 = null;
-        long j2 = j1;
-        BigDecimal bigDecimal3 = bigDecimal1;
-        while (i < 1001) {
-            str3 = str2.toString();
-            BigDecimal bigDecimal4 = bigDecimal3.add(bigDecimal2.divide(BigDecimal.valueOf((long) i, 0), mathContext), mathContext);
-            BigDecimal bigDecimal5 = bigDecimal4.add(bigDecimal2.divide(BigDecimal.valueOf((long) -(i + 2), 0), mathContext), mathContext);
-            j2 += (long) i;
-            i += 4;
-            bigDecimal3 = bigDecimal5;
-        }
-        str2.hashCode();
-        long j3 = bigDecimal3.scaleByPowerOfTen((int) (7L + (1L + j2) * j2 * (2L + j2) % 6L)).longValue();
-        z = j3 % 1000000L + 124750L == j2;
-    } else {
-        z = "9527".equals(str1);
+    if (System.out == null) {
+        return "9527".equals(str1);
     }
-    return z;
+    int i = 1;
+    String str2 = str1;
+    String str3 = null;
+    long j2 = j1;
+    BigDecimal bigDecimal3 = bigDecimal1;
+    while (i < 1001) {
+        str3 = str2.toString();
+        BigDecimal bigDecimal4 = bigDecimal3.add(bigDecimal2.divide(BigDecimal.valueOf((long) i, 0), mathContext), mathContext);
+        BigDecimal bigDecimal5 = bigDecimal4.add(bigDecimal2.divide(BigDecimal.valueOf((long) -(i + 2), 0), mathContext), mathContext);
+        j2 += (long) i;
+        i += 4;
+        bigDecimal3 = bigDecimal5;
+    }
+    str2.hashCode();
+    long j3 = bigDecimal3.scaleByPowerOfTen((int) (7L + (1L + j2) * j2 * (2L + j2) % 6L)).longValue();
+    return j3 % 1000000L + 124750L == j2;
 }
 ```
 
 <details>
-<summary><strong>See before (5,578 lines without plugins) &amp; Kotlin output sample</strong></summary>
+<summary><strong>See before (5,578 lines without plugins) &amp; Kotlin / coroutine output samples</strong></summary>
 
 Without `--plugins string-decrypt,smart-naming`, the same class contains obfuscated `BigInteger` byte arrays and reflective `Class.forName` / `Method.invoke` / `Field.get` chains:
 
@@ -129,10 +126,12 @@ method.setAccessible(true);
 char[] arr3 = (char[]) method.invoke(str, new Object[0]);
 ```
 
-And under `--target kotlin`, Kotlin metadata and property recovery reconstruct idiomatic declarations (`fx.kotlin.basics.Account`):
+Under `--target kotlin`, `dexrs` reconstructs Kotlin declarations (`fx.kotlin.basics.Account`) and inverts `ContinuationImpl` / `RestrictedSuspendLambda` coroutine state machines back into `suspend fun` and sequence builders (`fx.kotlin.coroutines.CoroutinesKt`):
 
 ```kotlin
 package fx.kotlin.basics
+
+import kotlin.text.StringsKt
 
 class Account(val id: Int, initial: Long) {
     var balance: Long = initial
@@ -148,6 +147,29 @@ class Account(val id: Int, initial: Long) {
         this.balance += amount
         return this.balance
     }
+}
+```
+
+```kotlin
+suspend fun applySuspend(x: Int, f: suspend (Int) -> Int): Int {
+    var i = (f.invoke(x) as Number?)!!.toInt()
+    return i + (f.invoke(x + 1) as Number?)!!.toInt()
+}
+
+suspend fun await(): Int {
+    return suspendCoroutine<Int> { continuation2 ->
+        parked = continuation2
+    }
+}
+
+fun countdown(from: Int): Iterator<Int> {
+    return iterator({
+        var i = from
+        while (i > 0) {
+            yield(i)
+            i--
+        }
+    })
 }
 ```
 
@@ -170,7 +192,8 @@ Every milestone is gated by differential oracles (`dexdump`, `baksmali`, `javap`
 | **Execution equivalence** | **`0`** behavioral divergences across Java & Kotlin execution oracles (`6,483` Kotlin calls + full Java domain) |
 | **Determinism & neutrality** | **`0` diffs** at `1` vs `16` threads (`192` fixtures + `hink` + `mobywatel`); **`0` diffs** with plugin crates compiled in vs out |
 | **Scale & speed** | `151 MB` / `112,887`-class production APK exported in **~52 s** (16 threads, Java & Kotlin); `--nav` overhead `< 10%` |
-| **AliCrackme `Check` deobf** | **5,578 lines → 68 lines**, recompiles cleanly under `javac` |
+| **Control-flow readability (`R2`, 6 corpora)** | Across ~540k methods: `else-if` chains **+39.4%**, `for` loops **+21.3%**, `for-each` **+10.0%**, nested `if` → `&&` **-98.7%**, multi-catch **-94.4%**, inverted guards **-93.7%**, return sinking **-56.6%**, loop labels **-56.9%**, total labels **-30.6%**, **0** tier regressions, `--no-tidy` byte-identical |
+| **AliCrackme `Check` deobf** | **5,578 lines → 61 lines**, recompiles cleanly under `javac` |
 
 ---
 
@@ -222,8 +245,8 @@ APK / DEX (mmap)
 | **Phase 3** | Framework class sets (`android.jar`), type inference, control-flow structuring, idiom & readability passes, deterministic Java export + oracles | ✅ Complete |
 | **Plugins & R1** | Compile-time plugin API, `smart-naming`, `string-decrypt` (static evaluator + isolated JDK helper + reflection de-indirection), char literals & exact anonymous-class inlining | ✅ Complete |
 | **Navigation (`N1`)** | Opt-in zero-cost `export --nav` (`nav.jsonl` v1), `export --progress=json` (plus interactive stderr progress / `--no-progress`), `disasm --offsets` | ✅ Complete |
-| **Error-rate run (`E1`)** | Packer-hollowed & verifier-rejected placeholders (`tiers.hollowed`), R8/Redex/kotlinc enums, Java 17 & Java 25 flexible constructor bodies (JEP 513), monitor handlers & pure static callees, Java/Kotlin `types` & value-class facades (`0.509% → 0.079%` Java, `1.561% → 0.409%` Kotlin over 321 APKs, 0 timeouts) | ✅ Complete |
-| **Phase 4 (Kotlin & Verify)** | `K0–K1` fixtures/foundation, `K2a` declarations, `K2b` expressions, `K3` lambdas & Compose, `V1` Java verifier, `K4` coroutine inversion & 4 R8 inversions, fallback reduction (9 Kotlin AST forms, R8-renamed kotlinx builders; recompile 76.3% d8 / 76.1% R8, mobywatel coroutines 47.29%) — next: `R2` readability, `V2` Kotlin verifier, Compose 1.8+ decision, `K5` gate | 🚧 Active (`K0–K4`, `V1`, fallback reduction, `E1` landed) |
+| **Error-rate & readability (`E1`, `R2`)** | Packer-hollowed & verifier-rejected placeholders (`tiers.hollowed`), Java/Kotlin fallback reduction (`0.509% → 0.079%` Java, `1.561% → 0.409%` Kotlin over 321 APKs, 0 timeouts), and exact control-flow readability passes (`multi-catch`, `jump to return`, `nested conditions`, `return sinking`, `else-if` formation, inverted guards, declaration narrowing & widened `for` init) | ✅ Complete |
+| **Phase 4 (Kotlin & Verify)** | `K0–K1` fixtures/foundation, `K2a` declarations, `K2b` expressions, `K3` lambdas & Compose, `V1` Java verifier, `K4` coroutine inversion & 4 R8 inversions, fallback reduction (9 Kotlin AST forms, R8-renamed kotlinx builders; recompile 76.3% d8 / 76.1% R8, mobywatel coroutines 47.29%) — next: `V2` Kotlin verifier, Compose 1.8+ decision, `K5` gate | 🚧 Active (`K0–K4`, `V1`, fallback reduction, `E1`, `R2` landed) |
 | **Phase 5** | Persistent cache daemon, on-demand LSP & MCP transports, persistent user renames/comments, per-method perf tuning | 📋 Planned |
 
 Full stage-by-stage acceptance criteria live in [`docs/ROADMAP.md`](docs/ROADMAP.md).

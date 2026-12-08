@@ -78,7 +78,7 @@ mod compound;
 mod concat;
 mod enum_switch;
 mod for_each;
-mod for_loop;
+pub(crate) mod for_loop;
 mod generic_cast;
 mod legalise;
 mod string_switch;

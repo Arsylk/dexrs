@@ -26,7 +26,8 @@ use dexrs_ir::Fuel;
 use crate::driver::Pass;
 use crate::expr::cx::{Cx, rewrite_code};
 use crate::facts::UnitFacts;
-use crate::tidy::util::{ListAt, ListKind, Upcoming, negate, rewrite_lists};
+use crate::tidy::labels::copyable;
+use crate::tidy::util::{ListAt, ListKind, Upcoming, negate_cond, rewrite_lists};
 use crate::walk;
 
 /// `if (c) { A } else { B }` with an arm that cannot complete normally, without its `else`.
@@ -42,18 +43,8 @@ impl Pass for GuardClauses {
             unit,
             facts,
             fuel,
-            |m| {
-                crate::tidy::util::any_stmt(
-                    &m.body.stmts,
-                    |s| matches!(s, Stmt::If { else_, .. } if !else_.is_empty()),
-                )
-            },
-            |m| {
-                crate::tidy::util::any_stmt(
-                    &m.body.stmts,
-                    |s| matches!(s, Stmt::If { else_, .. } if !else_.is_empty()),
-                )
-            },
+            |m| crate::tidy::util::any_stmt(&m.body.stmts, |s| matches!(s, Stmt::If { .. })),
+            |m| crate::tidy::util::any_stmt(&m.body.stmts, |s| matches!(s, Stmt::If { .. })),
             |cx, stmts| {
                 rewrite_lists(stmts, ListKind::Body, &mut |list, at| {
                     guard_list(cx, list, at)
@@ -84,6 +75,39 @@ fn guard_list(cx: &Cx<'_>, list: &mut Vec<Stmt>, at: ListAt) -> bool {
             continue;
         };
         if else_.is_empty() {
+            // Implicit-else inverted guard (`docs/DECOMPILE.md` §8.1): `if (c) { A } S` at the
+            // end of a list where `A` cannot complete normally, `S` is 1–2 short statements
+            // that cannot complete normally, and `A` is longer than `S` -> `if (¬c) { S } A`.
+            if !stack.is_empty() && stack.len() <= 2 && then.len() >= 2 {
+                let tail: Vec<Stmt> = stack.iter().rev().cloned().collect();
+                let (then_size, tail_size) = (walk::node_count(then), walk::node_count(&tail));
+                if !cx.charge(then_size.saturating_add(tail_size) as u64 + 1) {
+                    out.push(s);
+                    break;
+                }
+                if then_size > tail_size
+                    && tail_size <= 32
+                    && !can_complete_normally(then)
+                    && !can_complete_normally(&tail)
+                    && copyable(&tail)
+                {
+                    let Stmt::If { cond, then, .. } = s else {
+                        out.push(s);
+                        break;
+                    };
+                    stack.clear();
+                    upcoming = Upcoming::new(&cx.locals, cx.symbols());
+                    out.push(Stmt::If {
+                        cond: negate_cond(cond),
+                        then: tail,
+                        else_: Vec::new(),
+                    });
+                    upcoming.pushed(&then, |n| cx.charge(n));
+                    stack.extend(then.into_iter().rev());
+                    changed = true;
+                    continue;
+                }
+            }
             out.push(s);
             continue;
         }
@@ -120,7 +144,7 @@ fn guard_list(cx: &Cx<'_>, list: &mut Vec<Stmt>, at: ListAt) -> bool {
         let (guard, moved) = if invert {
             (
                 Stmt::If {
-                    cond: negate(cond),
+                    cond: negate_cond(cond),
                     then: else_,
                     else_: Vec::new(),
                 },
@@ -163,7 +187,7 @@ mod tests {
 
     #[test]
     fn negation_of_the_guard_condition() {
-        let c = negate(b(0));
+        let c = negate_cond(b(0));
         assert!(matches!(c.kind, ExprKind::Unary { op: JUnOp::Not, .. }));
         assert!(!can_complete_normally(&[call(1), Stmt::Return(None)]));
     }

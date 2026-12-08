@@ -139,8 +139,8 @@ full in `fixtures/README.md`:
   repository holding `AliCrackme_1.apk`, `com.mistral.jon.classes.dex`,
   `CrackMe_OLLVM.apk` and `gemalto.heavy-obfuscate6.dex` (`docs/DEOBF.md`
   §13.1, §13.4). The tests that read it are `#[ignore]` and skip, saying why,
-  when it is unset or not a directory; `scripts/check.sh --apk` sets it, to
-  `/opt/github/dex-rs-samples` unless it is already set. The deobfuscation
+  when it is unset or not a directory; `scripts/check.sh --apk` uses
+  `DEXRS_DEOBF_SAMPLES` (or a sibling `dex-rs-samples` directory when present). The deobfuscation
   tests that export through the `dexrs` binary read `DEXRS_EXPORT_THREADS`
   (the `--threads` of every export; unset, the binary's default).
 
@@ -261,8 +261,8 @@ there are caches named after their own inputs), the tools' build directories
 by `go build`), `PATH` (the tools it resolves are hashed instead), `TMPDIR`,
 and `RUST_TEST_THREADS` / `NEXTEST_TEST_THREADS` (they cap parallelism and
 server pools; the timing tests run alone either way). Never reused:
-`dexrs::nav_cli`, which builds and runs the Go indexer of
-`/opt/github/dexrs.nvim`, another repository's working tree (`NOT_CACHED` in
+`dexrs::nav_cli`, which builds and runs the Go indexer of a sibling
+`dexrs.nvim` checkout when present (`NOT_CACHED` in
 `scripts/check_helper.py`). Doctests always run (about 5 s).
 
 ### Tree-fingerprint receipt (`--skip-if-unchanged`)
@@ -617,7 +617,7 @@ DEX files), gzipped with `gzip -n -9` for the `external-*` set like every other
 reference of that set. `dexrs_testkit::read_ref` reads them plain or gzipped,
 and `dexrs_testkit::find_ref(stem, suffix)` finds them.
 
-- `tools/refmodel` (Go, over the `dex-mcp` engine at `/opt/github/dex-mcp` and
+- `tools/refmodel` (Go, over the `dex-mcp` engine and
   `github.com/arsylk/dexfile` v0.2.1) writes `<name>.refmodel.txt`: one `class`
   line per class definition with its superclass and interfaces, in load order,
   then one `xref` line per method, field, string and type that instructions
@@ -830,10 +830,10 @@ JDK 17 is present.
   to add 1 when `a` is 7 gives exactly the 6 differences where `a` is 7 and
   `b` is not 0, each with the diff `outcome.returned: int:x | int:y`.
 
-The self-tests removed on 2026-12-06 (javac's and the JVM's own behaviour,
-server/one-shot parity, identical copies of every fixture) are listed in
-`.orchestration/plugins/TEST-TRIM-2026-12-06.md`; `tools/javacheck`'s own
-`self-test` command (`tools/javacheck/README.md`) still runs by hand.
+Redundant self-tests (javac's and the JVM's own behaviour, server/one-shot
+parity, identical copies of every fixture) were trimmed on 2026-12-06;
+`tools/javacheck`'s own `self-test` command (`tools/javacheck/README.md`) still
+runs by hand.
 
 ## Plugin phase oracles
 

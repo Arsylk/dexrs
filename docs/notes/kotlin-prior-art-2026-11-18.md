@@ -19,7 +19,7 @@ Sources, in order of preference:
 - The dex-rs fixture corpus. This is real kotlinc 2.4.21 + d8 9.2.4 +
   R8 9.5.28 output at min-api 26 and `-jvm-target 17` (`fixtures/README.md`).
   It is cited as `fixtures/ref/kotlin-<set>[.r8].baksmali/<class>.smali`.
-- The jadx fork at /opt/github/jadx, branch `feature/kotlin-suspend-p1`, with
+- The jadx fork (branch `feature/kotlin-suspend-p1`), with
   its working tree as of today.
 
 A claim with no source is marked UNVERIFIED.

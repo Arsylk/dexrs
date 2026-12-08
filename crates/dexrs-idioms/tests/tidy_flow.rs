@@ -1485,12 +1485,19 @@ fn smali_shapes_print_tidy() {
     let shapes_off = unit_text(&off, "tf/Shapes.java");
     let flow_on = unit_text(&on, "tf/Flow.java");
     let m = |head: &str| (method(shapes_off, head), method(shapes_on, head));
-    // Labeled blocks gone where the contract allows, kept where it does not.
+    // Labeled blocks gone where the contract allows (including `longTail`, `tailAfterTry`,
+    // `unboxDecl` and `unboxCond`, whose `break label0;` jumps to a quiet `return` and is
+    // eliminated by *jump to return* while keeping the long/throwing/unboxing tail outside
+    // the `try`), kept where it does not (`Twr.g7` has try-with-resources).
     for head in [
         "int tailOne(",
         "boolean rightAngle(",
         "int copiedTail(",
         "int loopExit(",
+        "int longTail(",
+        "int tailAfterTry(",
+        "int unboxDecl(",
+        "int unboxCond(",
     ] {
         let (before, after) = m(head);
         if head != "boolean rightAngle(" {
@@ -1498,16 +1505,22 @@ fn smali_shapes_print_tidy() {
         }
         assert!(!after.contains("label"), "{after}");
     }
-    // Kept: a long tail, and tails a try's handler would catch (a call, an unboxing).
-    for head in [
-        "int longTail(",
-        "int tailAfterTry(",
-        "int unboxDecl(",
-        "int unboxCond(",
+    // `tailAfterTry`, `unboxDecl`, `unboxCond` must keep their throwing/unboxing tails
+    // outside the `try` body (after `catch`).
+    for (head, catch_hdr, tail_tok) in [
+        (
+            "int tailAfterTry(",
+            "catch (IllegalStateException",
+            "return next(",
+        ),
+        ("int unboxDecl(", "catch (RuntimeException", "= num;"),
+        ("int unboxCond(", "catch (RuntimeException", "? "),
     ] {
-        let (before, after) = m(head);
-        assert!(before.contains("label"), "{before}");
-        assert!(after.contains("label"), "{after}");
+        let txt = m(head).1;
+        assert!(
+            txt.find(catch_hdr).unwrap() < txt.rfind(tail_tok).unwrap(),
+            "{head}:\n{txt}"
+        );
     }
     // A try-with-resources: the statement after it stays after the resource's close().
     let (twr_on, twr_off) = (
