@@ -52,6 +52,27 @@ pub(crate) fn default_steps(nodes: usize) -> u64 {
     STEPS_BASE.saturating_add(STEPS_PER_NODE.saturating_mul(nodes))
 }
 
+/// Read-only view of the enclosing method's header (for both `check_kotlin`, which has the
+/// whole `UnitAst`, and `legalise`, which mutably borrows `m.body` while reading `m`'s header).
+#[derive(Clone, Copy)]
+pub(crate) struct MethodView<'m> {
+    pub(crate) id: MethodId,
+    pub(crate) kind: dexrs_ast::MethodKind,
+    pub(crate) params: &'m [dexrs_ast::JParam],
+    pub(crate) kotlin: Option<&'m dexrs_ast::KotlinFunDecl>,
+}
+
+impl<'m> MethodView<'m> {
+    pub(crate) fn of(m: &'m MethodAst) -> Self {
+        Self {
+            id: m.id,
+            kind: m.kind,
+            params: &m.params,
+            kotlin: m.kotlin.as_deref(),
+        }
+    }
+}
+
 /// The context of one typing run: the scope, the local table, the declared Kotlin types of
 /// the locals, stability facts, a work budget and a memo of typed nodes.
 pub(crate) struct Cx<'s, 'a> {
@@ -61,8 +82,8 @@ pub(crate) struct Cx<'s, 'a> {
     pub(crate) known: Known,
     /// The local table.
     pub(crate) locals: &'s [LocalDecl],
-    /// The method whose body this is, when the scope names one of the unit.
-    pub(crate) method: Option<&'a MethodAst>,
+    /// The method whose body this is, when the scope or legalise supplies one.
+    pub(crate) method: Option<MethodView<'s>>,
     /// The method's Kotlin facts from `UnitSignatures`.
     pub(crate) decl: Option<&'a KotlinDecl>,
     /// Per local, the Kotlin type the checker learnt from its declaration (an inferred
@@ -118,6 +139,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             scope,
             program,
             locals,
+            None,
             Cow::Owned(stability),
             units,
             left,
@@ -126,11 +148,14 @@ impl<'s, 'a> Cx<'s, 'a> {
     }
 
     /// A context reusing precomputed `stability` facts (for multi-pass legalise without
-    /// rescanning the body on each pass).
-    pub(crate) fn with_stability(
+    /// rescanning the body on each pass), supplying `method` directly so legalise sees the
+    /// enclosing method's parameters, `kind` and `KotlinFunDecl` even when `scope` has no
+    /// immutable `UnitAst` borrow.
+    pub(crate) fn with_stability_and_method(
         scope: &'s Scope<'a>,
         locals: &'s [LocalDecl],
         stability: &'s BodyStability,
+        method: Option<MethodView<'s>>,
         units: u64,
     ) -> Self {
         let program = scope.program();
@@ -141,6 +166,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             scope,
             program,
             locals,
+            method,
             Cow::Borrowed(stability),
             units,
             units,
@@ -170,16 +196,23 @@ impl<'s, 'a> Cx<'s, 'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments, reason = "internal Cx constructor")]
     fn build(
         scope: &'s Scope<'a>,
         program: &'a Program<'a>,
         locals: &'s [LocalDecl],
+        explicit_method: Option<MethodView<'s>>,
         stability: Cow<'s, BodyStability>,
         initial: u64,
         left: u64,
         exhausted: bool,
     ) -> Self {
-        let method = scope.method().and_then(|m| find_method(scope, m));
+        let method = explicit_method.or_else(|| {
+            scope
+                .method()
+                .and_then(|m| find_method(scope, m))
+                .map(MethodView::of)
+        });
         let decl = scope.method().and_then(|m| scope.sigs().kotlin_method(m));
         let mut params = vec![None; locals.len()];
         if let Some(m) = method {
@@ -342,13 +375,18 @@ impl<'s, 'a> Cx<'s, 'a> {
         if let Some(kl) = &d.kotlin {
             return klocal_declared_type(&self.known, kl);
         }
-        if let Some(kf) = self.method.and_then(|m| m.kotlin.as_deref()) {
+        if let Some(kf) = self.method.and_then(|m| m.kotlin) {
             if kf.receiver_local == Some(l) {
                 if let Some(rec) = &kf.receiver {
                     return of_ktype(&self.known, rec);
                 }
             }
             if let Some(kp) = kf.params.iter().find(|p| p.local == l) {
+                if kp.vararg {
+                    // Inside a function body, a `vararg` parameter has its JVM array type
+                    // (`IntArray`, `Array<out T>`), never its element type `kp.ty`.
+                    return of_jtype(&self.known, &d.ty, Null::NotNull);
+                }
                 return of_ktype(&self.known, &kp.ty);
             }
         }
@@ -403,7 +441,7 @@ impl<'s, 'a> Cx<'s, 'a> {
     /// method's metadata slot, else `T?` for a reference; `None` for `void`/`Unit` or outside
     /// a method.
     pub(crate) fn return_type(&self) -> Option<KTy> {
-        if let Some(kf) = self.method.and_then(|m| m.kotlin.as_deref()) {
+        if let Some(kf) = self.method.and_then(|m| m.kotlin) {
             if kf.ret.ty.is_void() {
                 return None;
             }
@@ -580,6 +618,31 @@ impl<'s, 'a> Cx<'s, 'a> {
                 _ => break,
             }
         }
+        // A local or parameter typed with a Kotlin function type `(P1..PN) -> Ret`:
+        // recover `Ret` directly (including primitives like `Boolean` for predicates).
+        if let ExprKind::Local(l) = &cur.kind {
+            let ft = self
+                .locals
+                .get(l.index())
+                .and_then(|d| d.kotlin.as_ref())
+                .and_then(|kl| kl.ty.fun_type.as_deref())
+                .or_else(|| {
+                    let kf = self.method.and_then(|m| m.kotlin)?;
+                    if kf.receiver_local == Some(*l) {
+                        return kf.receiver.as_ref().and_then(|r| r.fun_type.as_deref());
+                    }
+                    kf.params
+                        .iter()
+                        .find(|p| p.local == *l)
+                        .and_then(|kp| kp.ty.fun_type.as_deref())
+                });
+            if let Some(ft) = ft {
+                let expected = ft.params.len() + usize::from(ft.receiver.is_some());
+                if expected == arity {
+                    return Some(of_ktype(&self.known, &ft.ret));
+                }
+            }
+        }
         let recv_km: &crate::km::KmType = match &cur.kind {
             ExprKind::Call {
                 target: InvokeTarget::Method(rm),
@@ -631,6 +694,28 @@ impl<'s, 'a> Cx<'s, 'a> {
         let crate::km::KmClassifier::Class(rname) = &ret_km.classifier else {
             return None;
         };
+        let null = if ret_km.is_nullable() {
+            Null::Nullable
+        } else {
+            Null::NotNull
+        };
+        if let Some(p) = match rname.as_str() {
+            "kotlin/Boolean" => Some(Prim::Boolean),
+            "kotlin/Byte" => Some(Prim::Byte),
+            "kotlin/Short" => Some(Prim::Short),
+            "kotlin/Char" => Some(Prim::Char),
+            "kotlin/Int" => Some(Prim::Int),
+            "kotlin/Long" => Some(Prim::Long),
+            "kotlin/Float" => Some(Prim::Float),
+            "kotlin/Double" => Some(Prim::Double),
+            _ => None,
+        } {
+            return Some(if null == Null::NotNull {
+                KTy::prim(p)
+            } else {
+                KTy::new(JType::Prim(p), Null::Nullable)
+            });
+        }
         let (jvm_desc, _) = crate::pass::metadata::km_ast::kotlin_class_to_jvm(rname);
         if !jvm_desc.starts_with('L') {
             return None;
@@ -639,11 +724,6 @@ impl<'s, 'a> Cx<'s, 'a> {
         if ret_tid == self.known.object {
             return None;
         }
-        let null = if ret_km.is_nullable() {
-            Null::Nullable
-        } else {
-            Null::NotNull
-        };
         Some(of_jtype(&self.known, &JType::class(ret_tid), null))
     }
 
@@ -886,7 +966,16 @@ impl<'s, 'a> Cx<'s, 'a> {
                 PropRef::Kotlin(pid) => self.property_type(*pid, &expr.ty),
                 PropRef::JavaGetter { get, .. } => self.result_type(Some(*get), &expr.ty),
             },
-            ExprKind::ObjectRef(ty) => KTy::new(JType::class(*ty), Null::NotNull),
+            ExprKind::ObjectRef(ty) => {
+                // An unnamed companion reference (`ObjectRef(Outer)`) prints `Outer` while
+                // carrying its companion class `Outer$Companion` in `expr.ty` (objects.rs).
+                let val_ty = if matches!(expr.ty, JType::Class { .. }) {
+                    expr.ty.clone()
+                } else {
+                    JType::class(*ty)
+                };
+                KTy::new(val_ty, Null::NotNull)
+            }
             ExprKind::NotNullCast { ty, .. } => of_jtype(known, ty, Null::NotNull),
         }
     }

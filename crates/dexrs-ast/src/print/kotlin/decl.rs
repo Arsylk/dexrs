@@ -1296,11 +1296,15 @@ impl<'a> Printer<'a> {
             && !has_explicit_jvm_name
             && !is_auto_mangled_jvm_name(&k.name, jvm_name, is_internal)
         {
+            // The JVM name the alias table renamed (`docs/KOTLIN.md` §5.1): an open or
+            // override function whose own JVM name kotlinc mangles from the printed name
+            // (§4.11) gets that name without `@JvmName`.
+            let own = self.symbols.get_string(self.symbols.method(m.id).name);
             if can_jvm_name {
                 self.out.w("@JvmName(");
                 self.out.w(&super::expr::kt_quote_str(jvm_name));
                 self.out.w(") ");
-            } else {
+            } else if !own.is_some_and(|o| is_auto_mangled_jvm_name(&k.name, o, is_internal)) {
                 self.kt_no_form(None, "JVM name on open/override function");
             }
         }

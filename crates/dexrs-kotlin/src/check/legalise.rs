@@ -15,9 +15,9 @@ use dexrs_ast::{
     MethodAst, MethodKind, PropRef, Stmt, TemplatePart, UnitAst, WhenCond,
 };
 use dexrs_idioms::{IdiomTarget, LEGALISE, Pass, Scope, UnitFacts};
-use dexrs_ir::{Fuel, InvokeTarget};
+use dexrs_ir::{BlockId, Fuel, InstId, InvokeTarget, Terminator};
 use dexrs_model::{InvokeKind, MethodId, Prim, Subtype};
-use dexrs_types::Nullability;
+use dexrs_types::{Nullability, UseAt, UseSite};
 
 use super::flow::{
     BodyStability, Child, Env, Fact, collect_assigned_in_expr, collect_assigned_in_stmts,
@@ -30,7 +30,7 @@ use super::kty::{
 };
 use super::names::{has_accessible_field, java_property_name};
 use super::overload::{CallArgs, CallResolution, check_call, check_ctor};
-use super::typing::{Cx, cast_prints_non_null, parse_desc_jtype, parse_param_descs};
+use super::typing::{Cx, MethodView, cast_prints_non_null, parse_desc_jtype, parse_param_descs};
 
 /// Maximum recursion depth for legalise rewrites (sized for a 2 MiB debug stack).
 const LEG_DEPTH: usize = dexrs_ast::MAX_DEPTH;
@@ -56,8 +56,12 @@ impl Pass for KotlinLegalise {
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
         let mut changed = false;
         // Legalise holds the unit mutably, so the helpers whose results are surely non-null
-        // are found first and read through this thread's slot while the unit is legalised.
-        let _helpers = NonNullHelpers::install(surely_non_null_helpers(unit, fuel));
+        // and the visible static JVM-only methods are found first and read through this
+        // thread's slots while the unit is legalised.
+        let _helpers = NonNullHelpers::install(
+            surely_non_null_helpers(unit, fuel),
+            static_jvm_methods(unit),
+        );
         for class in &mut unit.classes {
             if fuel.remaining() == 0 {
                 break;
@@ -107,7 +111,7 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
             MemberAst::Synth(sm) => {
                 let ret = sm.ret.clone();
                 let scope = Scope::new(facts, class_ty).with_return(&ret);
-                if legalise_body(&mut sm.body, None, &scope, fuel) {
+                if legalise_body(&mut sm.body, None, None, &scope, fuel) {
                     changed = true;
                 }
             }
@@ -213,7 +217,7 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     stmts: std::mem::take(stmts),
                     locals: std::mem::take(&mut kcls.locals),
                 };
-                if legalise_body(&mut tmp, primary_ctor, &init_scope, fuel) {
+                if legalise_body(&mut tmp, primary_ctor, None, &init_scope, fuel) {
                     changed = true;
                 }
                 *stmts = tmp.stmts;
@@ -265,7 +269,7 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     let is_static = method_is_static(facts, class_ty, g);
                     gscope = gscope.with_method(g, is_static);
                 }
-                if legalise_body(gb, prop.getter, &gscope, fuel) {
+                if legalise_body(gb, prop.getter, None, &gscope, fuel) {
                     changed = true;
                 }
             }
@@ -275,7 +279,7 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     let is_static = method_is_static(facts, class_ty, s);
                     sscope = sscope.with_method(s, is_static);
                 }
-                if legalise_body(sb, prop.setter, &sscope, fuel) {
+                if legalise_body(sb, prop.setter, None, &sscope, fuel) {
                     changed = true;
                 }
             }
@@ -335,11 +339,20 @@ fn legalise_method(
     fuel: &mut Fuel,
 ) -> bool {
     let mut changed = false;
+    if m.kind == MethodKind::Constructor && reorder_pure_ctor_prologue(class_ty, m, facts.program) {
+        changed = true;
+    }
     let ret = m.ret.clone();
     let scope = Scope::new(facts, class_ty)
         .with_method(m.id, m.kind.is_static())
         .with_return(&ret);
-    if legalise_body(&mut m.body, Some(m.id), &scope, fuel) {
+    let view = MethodView {
+        id: m.id,
+        kind: m.kind,
+        params: &m.params,
+        kotlin: m.kotlin.as_deref(),
+    };
+    if legalise_body(&mut m.body, Some(m.id), Some(view), &scope, fuel) {
         changed = true;
     }
     if let Some(kf) = m.kotlin.as_deref() {
@@ -364,9 +377,88 @@ fn legalise_method(
     changed
 }
 
+/// Moves pure `this.f = param_or_lit` field stores that sit before a pure `super(..)` call
+/// (`java.lang.Object.<init>()V` or `kotlin.jvm.internal.Lambda.<init>(I)V`) to right after the
+/// `super(..)` call so un-inlined anonymous/lambda class constructors satisfy Kotlin's
+/// `CtorCall`-first requirement (`docs/KOTLIN.md` §3.2) with exact semantics.
+fn reorder_pure_ctor_prologue(
+    class_ty: dexrs_model::TypeId,
+    m: &mut MethodAst,
+    program: &dexrs_model::Program<'_>,
+) -> bool {
+    let stmts = &mut m.body.stmts;
+    let first_code = stmts.iter().position(|s| !matches!(s, Stmt::Comment(_)));
+    let Some(start) = first_code else {
+        return false;
+    };
+    if matches!(stmts.get(start), Some(Stmt::CtorCall { .. })) {
+        return false;
+    }
+    let Some(ctor_pos) = stmts
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find_map(|(i, s)| matches!(s, Stmt::CtorCall { .. }).then_some(i))
+    else {
+        return false;
+    };
+    let s = program.symbols();
+    let Some(Stmt::CtorCall {
+        kind: dexrs_ast::CtorKind::Super,
+        outer: None,
+        ctor: Some(sup_ctor),
+        args,
+        ..
+    }) = stmts.get(ctor_pos)
+    else {
+        return false;
+    };
+    let sup_desc = s.method_descriptor(*sup_ctor);
+    if sup_desc != "Ljava/lang/Object;-><init>()V"
+        && sup_desc != "Lkotlin/jvm/internal/Lambda;-><init>(I)V"
+    {
+        return false;
+    }
+    let is_param_or_lit = |e: &Expr| match &e.kind {
+        ExprKind::Lit(_) => true,
+        ExprKind::Local(l) => m.params.iter().any(|p| p.local == *l),
+        _ => false,
+    };
+    if !args.iter().all(is_param_or_lit) {
+        return false;
+    }
+    let ok = stmts.get(start..ctor_pos).is_some_and(|prefix| {
+        prefix.iter().all(|st| match st {
+            Stmt::Comment(_) => true,
+            Stmt::Expr(e) => match &e.kind {
+                ExprKind::Assign {
+                    target,
+                    op: None,
+                    value,
+                } => {
+                    matches!(
+                        &target.kind,
+                        ExprKind::Field { obj: Some(o), field }
+                            if matches!(o.kind, ExprKind::This) && s.field(*field).class == class_ty
+                    ) && is_param_or_lit(value)
+                }
+                _ => false,
+            },
+            _ => false,
+        })
+    });
+    if !ok {
+        return false;
+    }
+    let call = stmts.remove(ctor_pos);
+    stmts.insert(start, call);
+    true
+}
+
 fn legalise_body(
     body: &mut Body,
     method: Option<MethodId>,
+    view: Option<MethodView<'_>>,
     scope: &Scope<'_>,
     fuel: &mut Fuel,
 ) -> bool {
@@ -417,14 +509,28 @@ fn legalise_body(
     // 2b. Strip redundant widening/identity reference casts (`String as CharSequence`,
     //     `ArrayList as List`, `T as T`) that would otherwise print as nullable `as T?` and break
     //     non-null Kotlin slots (`docs/VERIFY.md` §3.7).
-    if run_pass_on_body(body, scope, &stability, fuel, strip_redundant_casts_stmts) {
+    if run_pass_on_body(
+        body,
+        scope,
+        &stability,
+        view,
+        fuel,
+        strip_redundant_casts_stmts,
+    ) {
         changed = true;
     }
 
     // 2c. Rewrite Kotlin facade extension calls (`StringsKt.trim(s)` -> `s.trim()`,
     //     `TuplesKt.to(a, b)` -> `a.to(b)`) and unwrap `vararg` `ArrayLit` calls
     //     (`listOf(arrayOf(a, b))` -> `listOf(a, b)`).
-    if run_pass_on_body(body, scope, &stability, fuel, rewrite_kotlin_calls_stmts) {
+    if run_pass_on_body(
+        body,
+        scope,
+        &stability,
+        view,
+        fuel,
+        rewrite_kotlin_calls_stmts,
+    ) {
         changed = true;
     }
     if rewrite_check_radix_to_string(body, scope, fuel) {
@@ -455,37 +561,65 @@ fn legalise_body(
     }
 
     // 3. Boxing (`Integer.valueOf(x)`, `x.intValue()`).
-    if run_pass_on_body(body, scope, &stability, fuel, rewrite_boxing_stmts) {
+    if run_pass_on_body(body, scope, &stability, view, fuel, rewrite_boxing_stmts) {
         changed = true;
     }
 
     // 4. Conversions (compound assignment expansion, operator & slot conversions).
-    if run_pass_on_body(body, scope, &stability, fuel, rewrite_conversions_stmts) {
+    if run_pass_on_body(
+        body,
+        scope,
+        &stability,
+        view,
+        fuel,
+        rewrite_conversions_stmts,
+    ) {
         changed = true;
     }
 
     // 5. Primitive equality `!!` on boxed operand.
-    if run_pass_on_body(body, scope, &stability, fuel, rewrite_equality_stmts) {
+    if run_pass_on_body(body, scope, &stability, view, fuel, rewrite_equality_stmts) {
         changed = true;
     }
 
     // 6. `!!` at dereferences of platform-valued `T?` locals and `as T?` casts.
-    if run_pass_on_body(body, scope, &stability, fuel, rewrite_deref_not_null_stmts) {
+    if run_pass_on_body(
+        body,
+        scope,
+        &stability,
+        view,
+        fuel,
+        rewrite_deref_not_null_stmts,
+    ) {
         changed = true;
     }
 
     // 7. Java property syntax (§5.6): fall back to getter/setter call when a field shadows it.
-    if run_pass_on_body(body, scope, &stability, fuel, rewrite_java_props_stmts) {
+    if run_pass_on_body(
+        body,
+        scope,
+        &stability,
+        view,
+        fuel,
+        rewrite_java_props_stmts,
+    ) {
         changed = true;
     }
 
     // 8. SAM arguments (§5.6): set `sam_ctor` on ambiguous bare lambdas.
-    if run_pass_on_body(body, scope, &stability, fuel, rewrite_sam_args_stmts) {
+    if run_pass_on_body(body, scope, &stability, view, fuel, rewrite_sam_args_stmts) {
         changed = true;
     }
 
     // 9. Overload casts (§3.3, §5.6): cast arguments where another overload would win.
-    if run_pass_on_body(body, scope, &stability, fuel, rewrite_overload_casts_stmts) {
+    if run_pass_on_body(
+        body,
+        scope,
+        &stability,
+        view,
+        fuel,
+        rewrite_overload_casts_stmts,
+    ) {
         changed = true;
     }
 
@@ -626,6 +760,7 @@ fn run_pass_on_body(
     body: &mut Body,
     scope: &Scope<'_>,
     stability: &BodyStability,
+    view: Option<MethodView<'_>>,
     fuel: &mut Fuel,
     f: StmtFn,
 ) -> bool {
@@ -633,7 +768,7 @@ fn run_pass_on_body(
         return false;
     }
     let scope = scope.with_locals(&body.locals);
-    let cx = Cx::with_stability(&scope, &body.locals, stability, fuel.remaining());
+    let cx = Cx::with_stability_and_method(&scope, &body.locals, stability, view, fuel.remaining());
     let mut env = Env::empty();
     let mut mutated = Vec::new();
     let (changed, _) = f(&cx, &mut body.stmts, &mut env, &mut mutated, 0);
@@ -1075,6 +1210,20 @@ fn rewrite_kotlin_calls_expr(
     let program = cx.program();
     let s = program.symbols();
 
+    // 0a. Any `vararg` call (Java or Kotlin, static or instance) called with a fresh array
+    //     literal (or kotlinc's spread copy of one, `Arrays.copyOf(arrayOf(a, b), 2)`) passes
+    //     the elements directly: `f(x, arrayOf(a, b))` -> `f(x, a, b)`.
+    if let ExprKind::Call {
+        target: InvokeTarget::Method(m),
+        args,
+        ..
+    } = &mut e.kind
+    {
+        if splice_vararg_literal(cx, *m, args) {
+            changed = true;
+        }
+    }
+
     let ExprKind::Call {
         recv: None,
         target: InvokeTarget::Method(m),
@@ -1105,18 +1254,6 @@ fn rewrite_kotlin_calls_expr(
     }
     if mname.contains('$') {
         return changed;
-    }
-
-    // 0a. A Java `vararg` static method called with a fresh array literal (or kotlinc's spread
-    //     copy of one, `Arrays.copyOf(arrayOf(a, b), 2)`) passes the elements:
-    //     `String.format(f, Arrays.copyOf(arrayOf(a, b), 2))` -> `String.format(f, a, b)`.
-    //     Kotlin packs the elements into a fresh array of the same values, which is all the
-    //     callee can observe of the original's fresh copy.
-    if kp.decl_of_method(mid).is_none()
-        && kp.library().method(mid).is_none()
-        && splice_java_vararg_literal(cx, mid, args)
-    {
-        return true;
     }
 
     // 0b. Rewrite `@JvmName`-mangled Kotlin stdlib facade extensions whose JVM name is not a
@@ -2813,9 +2950,12 @@ fn needs_deref_not_null(cx: &Cx<'_, '_>, e: &Expr, env: &Env) -> bool {
         ExprKind::Call {
             target: InvokeTarget::Method(mid),
             ..
-        } => super::typing::find_method(cx.scope, *mid).is_some_and(|ast_m| {
-            ast_m.hidden.is_none() && ast_m.kotlin.is_none() && ast_m.access.is_static()
-        }),
+        } => {
+            STATIC_JVM_METHODS.with(|s| s.borrow().contains(mid))
+                || super::typing::find_method(cx.scope, *mid).is_some_and(|ast_m| {
+                    ast_m.hidden.is_none() && ast_m.kotlin.is_none() && ast_m.access.is_static()
+                })
+        }
         _ => false,
     }
 }
@@ -2823,14 +2963,18 @@ fn needs_deref_not_null(cx: &Cx<'_, '_>, e: &Expr, env: &Env) -> bool {
 std::thread_local! {
     static NON_NULL_HELPERS: std::cell::RefCell<BTreeSet<MethodId>> =
         const { std::cell::RefCell::new(BTreeSet::new()) };
+    static STATIC_JVM_METHODS: std::cell::RefCell<BTreeSet<MethodId>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
 }
 
-/// The current unit's surely-non-null helpers, installed for one legalise run.
+/// The current unit's surely-non-null helpers and static JVM-only methods, installed for one
+/// legalise run.
 struct NonNullHelpers;
 
 impl NonNullHelpers {
-    fn install(set: BTreeSet<MethodId>) -> Self {
-        NON_NULL_HELPERS.with(|h| *h.borrow_mut() = set);
+    fn install(helpers: BTreeSet<MethodId>, static_jvm: BTreeSet<MethodId>) -> Self {
+        NON_NULL_HELPERS.with(|h| *h.borrow_mut() = helpers);
+        STATIC_JVM_METHODS.with(|s| *s.borrow_mut() = static_jvm);
         Self
     }
 }
@@ -2838,7 +2982,18 @@ impl NonNullHelpers {
 impl Drop for NonNullHelpers {
     fn drop(&mut self) {
         NON_NULL_HELPERS.with(|h| h.borrow_mut().clear());
+        STATIC_JVM_METHODS.with(|s| s.borrow_mut().clear());
     }
+}
+
+/// The visible static JVM-only methods of `unit` (printed with nullable return `T?`).
+fn static_jvm_methods(unit: &UnitAst) -> BTreeSet<MethodId> {
+    unit.classes
+        .iter()
+        .flat_map(ClassAst::methods)
+        .filter(|m| m.hidden.is_none() && m.kotlin.is_none() && m.access.is_static())
+        .map(|m| m.id)
+        .collect()
 }
 
 /// The JVM-only methods of `unit` every `return` of which yields a value that is never `null`
@@ -2908,9 +3063,180 @@ fn surely_non_null_value(v: &Expr, depth: usize) -> bool {
     }
 }
 
-/// `!!` in a slot that is not a dereference: only on a call that surely returns non-null.
-fn maybe_not_null_in_slot(cx: &Cx<'_, '_>, e: &mut Expr, env: &Env) -> bool {
-    if needs_deref_not_null(cx, e, env) && call_surely_non_null(cx.scope, e) {
+/// Whether `e` is proven non-null at `site_prov` (or at a return terminator when `is_return`),
+/// so adding `!!` cannot introduce a `NullPointerException` that the bytecode could not throw.
+fn expr_proven_non_null(
+    cx: &Cx<'_, '_>,
+    e: &Expr,
+    site_prov: Option<dexrs_ast::Provenance>,
+    slot: Option<u32>,
+    is_return: bool,
+) -> bool {
+    if call_surely_non_null(cx.scope, e) {
+        return true;
+    }
+    if let ExprKind::Cast { e: inner, .. } = &e.kind {
+        if surely_non_null_value(inner, 0) {
+            return true;
+        }
+    }
+    let Some(method) = cx.scope.method() else {
+        return false;
+    };
+    let Some(mfact) = cx.scope.facts().method(method) else {
+        return false;
+    };
+    let Some(types) = mfact.types.as_ref() else {
+        return false;
+    };
+    let Some(ir) = mfact.ir.as_ref() else {
+        return false;
+    };
+    // 1. Direct IR value check when `e` is a `Local(l)`.
+    if let ExprKind::Local(l) = &e.kind {
+        if let Some(d) = cx.locals.get(l.index()) {
+            if !d.values.is_empty() {
+                if d.values
+                    .iter()
+                    .all(|v| types.nullability(*v) == Nullability::NotNull)
+                {
+                    return true;
+                }
+                if is_return {
+                    let mut any = false;
+                    let mut all_ok = true;
+                    for (bi, blk) in ir.blocks.iter().enumerate() {
+                        if let Terminator::Return(Some(v)) = blk.term {
+                            if d.values.contains(&v) {
+                                any = true;
+                                let Ok(b_idx) = u32::try_from(bi) else {
+                                    all_ok = false;
+                                    break;
+                                };
+                                let site = UseSite {
+                                    at: UseAt::Term(BlockId(b_idx)),
+                                    slot: 0,
+                                };
+                                if types.nullability_at(site, v) != Nullability::NotNull {
+                                    all_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if any && all_ok {
+                        return true;
+                    }
+                }
+                if let Some(prov) = site_prov.filter(|p| p.method == method) {
+                    let mut any = false;
+                    let mut all_ok = true;
+                    for (ii, inst) in ir.insts.iter().enumerate() {
+                        if inst.at != prov.at || inst.op.is_phi() || inst.op.is_exception() {
+                            continue;
+                        }
+                        let Ok(i_idx) = u32::try_from(ii) else {
+                            all_ok = false;
+                            break;
+                        };
+                        for (u_idx, v) in ir.uses_of(inst).enumerate() {
+                            let Ok(u_slot) = u32::try_from(u_idx) else {
+                                continue;
+                            };
+                            if slot.is_some_and(|want| want != u_slot) {
+                                continue;
+                            }
+                            if d.values.contains(&v) {
+                                any = true;
+                                let site = UseSite {
+                                    at: UseAt::Inst(InstId(i_idx)),
+                                    slot: u_slot,
+                                };
+                                if types.nullability_at(site, v) != Nullability::NotNull {
+                                    all_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if any && all_ok {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    // 2. Non-local expression (`Cast`, `Call`, `Field`, etc.): check its own definition's IR
+    //    nullability at `e.prov` (e.g. `v23 = check-cast v11, JSONArray` after
+    //    `checkNotNullExpressionValue(v11, ...)` or `v11 instanceof JSONArray`).
+    if let Some(ep) = e.prov.filter(|p| p.method == method) {
+        let mut any = false;
+        let mut all_ok = true;
+        for inst in &ir.insts {
+            if inst.at != ep.at || inst.op.is_phi() || inst.op.is_exception() {
+                continue;
+            }
+            if let Some(dst) = inst.op.dst() {
+                any = true;
+                if types.nullability(dst) != Nullability::NotNull {
+                    all_ok = false;
+                    break;
+                }
+            }
+        }
+        if any && all_ok {
+            return true;
+        }
+    }
+    // 3. Operand nullability at the consuming instruction `site_prov` and exact `slot`
+    //    (e.g. `Call`/`New` argument proven `NotNull` at that `UseSite`).
+    if let (Some(prov), Some(want_slot)) = (site_prov.filter(|p| p.method == method), slot) {
+        let mut any = false;
+        let mut all_ok = true;
+        for (ii, inst) in ir.insts.iter().enumerate() {
+            if inst.at != prov.at || inst.op.is_phi() || inst.op.is_exception() {
+                continue;
+            }
+            let Ok(i_idx) = u32::try_from(ii) else {
+                all_ok = false;
+                break;
+            };
+            if let Some(v) = ir.uses_of(inst).nth(want_slot as usize) {
+                any = true;
+                let site = UseSite {
+                    at: UseAt::Inst(InstId(i_idx)),
+                    slot: want_slot,
+                };
+                if types.nullability_at(site, v) != Nullability::NotNull {
+                    all_ok = false;
+                    break;
+                }
+            }
+        }
+        if any && all_ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// `!!` in a slot that is not a dereference: only on an expression proven non-null (a helper
+/// that surely returns non-null, a cast of a fresh non-null value, or a local proven
+/// `Nullability::NotNull` at `site_prov` by `dexrs-types`'s nullness dataflow).
+fn maybe_not_null_in_slot(
+    cx: &Cx<'_, '_>,
+    e: &mut Expr,
+    env: &Env,
+    site_prov: Option<dexrs_ast::Provenance>,
+    slot: Option<u32>,
+    is_return: bool,
+) -> bool {
+    let k = cx.ty(e, env);
+    if k.null.dereferenceable() {
+        return false;
+    }
+    if expr_proven_non_null(cx, e, site_prov, slot, is_return) {
         wrap_not_null(cx, e);
         true
     } else {
@@ -2920,6 +3246,48 @@ fn maybe_not_null_in_slot(cx: &Cx<'_, '_>, e: &mut Expr, env: &Env) -> bool {
 
 fn maybe_not_null(cx: &Cx<'_, '_>, e: &mut Expr, env: &Env) -> bool {
     if needs_deref_not_null(cx, e, env) {
+        wrap_not_null(cx, e);
+        true
+    } else {
+        false
+    }
+}
+
+/// Whether expression `e` is pure and cannot throw or mutate state (so throwing NPE on a
+/// receiver `r!!` before evaluating `e` has identical observable behavior to Dalvik
+/// evaluating `e` before throwing NPE on `r`).
+fn is_pure_sibling_arg(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Lit(_)
+            | ExprKind::Local(_)
+            | ExprKind::This
+            | ExprKind::OuterThis(_)
+            | ExprKind::ObjectRef(_)
+            | ExprKind::ClassLit(_)
+    )
+}
+
+/// Like [`maybe_not_null`], also allowing any nullable non-`null`-literal expression at a
+/// dereference when no sibling arguments can have observable effects before the dereference's
+/// own NPE (exact evaluation order and exceptions), or when `dexrs-types` proves the receiver
+/// non-null at `site_prov`.
+fn maybe_not_null_deref(
+    cx: &Cx<'_, '_>,
+    e: &mut Expr,
+    env: &Env,
+    site_prov: Option<dexrs_ast::Provenance>,
+    no_sibling_effects: bool,
+) -> bool {
+    if maybe_not_null(cx, e, env) {
+        return true;
+    }
+    let k = cx.ty(e, env);
+    if k.null.dereferenceable() || matches!(e.kind, ExprKind::Lit(Literal::Null)) {
+        return false;
+    }
+    let ok = no_sibling_effects || expr_proven_non_null(cx, e, site_prov, Some(0), false);
+    if ok {
         wrap_not_null(cx, e);
         true
     } else {
@@ -2963,18 +3331,19 @@ fn rewrite_deref_not_null_stmts(
             | Stmt::Synchronized { lock: e, .. }
             | Stmt::ForEach { iter: e, .. }
             | Stmt::ForIn { range: e, .. } => {
-                if maybe_not_null(cx, e, env) {
+                if maybe_not_null_deref(cx, e, env, e.prov, true) {
                     changed = true;
                 }
             }
             // A return, a store or an initialiser is not a dereference: `!!` there would throw
             // where the original's `check-cast` lets `null` through (`docs/KOTLIN.md` §3.3,
             // §5.3); the checker drops the method a tier instead (`kotlin: platform value
-            // needs a type`). The one exception is a call that surely returns non-null.
+            // needs a type`). Exceptions: a call that surely returns non-null, or a value
+            // `dexrs-types` proves `Nullability::NotNull` at that use site.
             Stmt::Return(Some(e)) => {
                 let ret = cx.return_type();
                 if ret.as_ref().is_some_and(|r| r.null == Null::NotNull)
-                    && maybe_not_null_in_slot(cx, e, env)
+                    && maybe_not_null_in_slot(cx, e, env, e.prov, None, true)
                 {
                     changed = true;
                 } else if let Some(JType::TypeVar { .. }) = ret.as_ref().map(|r| &r.ty) {
@@ -3011,12 +3380,15 @@ fn rewrite_deref_not_null_stmts(
                     .is_some_and(|kl| {
                         kl.explicit_type && cx.local_type(*local).null == Null::NotNull
                     });
-                if explicit_non_null && maybe_not_null_in_slot(cx, init, env) {
+                if explicit_non_null
+                    && maybe_not_null_in_slot(cx, init, env, init.prov, None, false)
+                {
                     changed = true;
                     declare_in_cx(cx, *local, init, env);
                 }
             }
             Stmt::Expr(e) => {
+                let expr_prov = e.prov;
                 if let ExprKind::Assign {
                     target,
                     op: None,
@@ -3027,7 +3399,9 @@ fn rewrite_deref_not_null_stmts(
                         ExprKind::Local(l) => cx.local_type(l),
                         _ => cx.ty(target, env),
                     };
-                    if slot.null == Null::NotNull && maybe_not_null_in_slot(cx, value, env) {
+                    if slot.null == Null::NotNull
+                        && maybe_not_null_in_slot(cx, value, env, expr_prov, None, false)
+                    {
                         changed = true;
                     }
                 }
@@ -3063,95 +3437,158 @@ fn rewrite_deref_not_null_expr(
         rewrite_deref_not_null_expr,
         rewrite_deref_not_null_stmts,
     );
+    let expr_prov = e.prov;
     match &mut e.kind {
         ExprKind::Field { obj: Some(r), .. }
         | ExprKind::PropertyRead { recv: Some(r), .. }
-        | ExprKind::Call { recv: Some(r), .. }
-        | ExprKind::ExternCall { recv: Some(r), .. }
-        | ExprKind::SynthCall { recv: Some(r), .. }
-        | ExprKind::New { outer: Some(r), .. }
         | ExprKind::CallableRef { recv: Some(r), .. } => {
             if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
-                && maybe_not_null(cx, r, env)
+                && maybe_not_null_deref(cx, r, env, expr_prov, true)
             {
                 changed = true;
             }
         }
-        ExprKind::KCall(kc) => {
-            if let Some(r) = &mut kc.recv {
+        ExprKind::Call {
+            recv,
+            target,
+            kind,
+            args,
+            ..
+        } => {
+            let has_recv = recv.is_some();
+            if let Some(r) = recv.as_deref_mut() {
+                let pure_args = args.iter().all(is_pure_sibling_arg);
                 if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
-                    && maybe_not_null(cx, r, env)
+                    && maybe_not_null_deref(cx, r, env, expr_prov, pure_args)
                 {
                     changed = true;
+                }
+            }
+            if let InvokeTarget::Method(m) = target {
+                if let Some(params) = cx.params_of(*m, *kind) {
+                    if params.len() == args.len() {
+                        for (idx, (a, slot)) in args.iter_mut().zip(&params).enumerate() {
+                            let use_slot = u32::try_from(idx + usize::from(has_recv)).ok();
+                            if slot.null == Null::NotNull
+                                && maybe_not_null_in_slot(cx, a, env, expr_prov, use_slot, false)
+                            {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ExprKind::ExternCall {
+            recv: Some(r),
+            args,
+            ..
+        }
+        | ExprKind::SynthCall {
+            recv: Some(r),
+            args,
+            ..
+        } => {
+            if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
+                && maybe_not_null_deref(cx, r, env, expr_prov, args.is_empty())
+            {
+                changed = true;
+            }
+        }
+        ExprKind::New {
+            outer, ctor, args, ..
+        } => {
+            if let Some(r) = outer.as_deref_mut() {
+                if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
+                    && maybe_not_null_deref(cx, r, env, expr_prov, args.is_empty())
+                {
+                    changed = true;
+                }
+            }
+            if let Some(m) = ctor {
+                if let Some(params) = cx.params_of(*m, InvokeKind::Direct) {
+                    if params.len() == args.len() {
+                        for (idx, (a, slot)) in args.iter_mut().zip(&params).enumerate() {
+                            let use_slot = u32::try_from(idx + 1).ok();
+                            if slot.null == Null::NotNull
+                                && maybe_not_null_in_slot(cx, a, env, expr_prov, use_slot, false)
+                            {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ExprKind::KCall(kc) => {
+            if let Some(r) = &mut kc.recv {
+                let pure_args = kc.args.iter().all(|a| is_pure_sibling_arg(&a.value));
+                if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
+                    && maybe_not_null_deref(cx, r, env, expr_prov, pure_args)
+                {
+                    changed = true;
+                }
+            }
+            if let Some(params) = cx.kcall_params_of(kc.target, kc.kind) {
+                for a in &mut kc.args {
+                    if let Some(slot) = params.get(a.param as usize) {
+                        if slot.null == Null::NotNull
+                            && maybe_not_null_in_slot(cx, &mut a.value, env, expr_prov, None, false)
+                        {
+                            changed = true;
+                        }
+                    }
                 }
             }
         }
         ExprKind::KNew(n) => {
             if let Some(r) = &mut n.outer {
-                if maybe_not_null(cx, r, env) {
+                if maybe_not_null_deref(cx, r, env, expr_prov, n.args.is_empty()) {
                     changed = true;
                 }
             }
         }
-        ExprKind::ArrayIndex { arr, .. }
-        | ExprKind::ArrayLength(arr)
+        ExprKind::ArrayIndex { arr, idx } => {
+            if maybe_not_null_deref(cx, arr, env, expr_prov, is_pure_sibling_arg(idx)) {
+                changed = true;
+            }
+        }
+        ExprKind::ArrayLength(arr)
         | ExprKind::In { range: arr, .. }
         | ExprKind::MethodRef {
             qualifier: dexrs_ast::JRefQualifier::Expr(arr),
             ..
         } => {
-            if maybe_not_null(cx, arr, env) {
+            if maybe_not_null_deref(cx, arr, env, expr_prov, true) {
                 changed = true;
             }
         }
         ExprKind::Unary { op, e: x } if !op.is_increment() => {
-            if maybe_not_null(cx, x, env) {
+            if maybe_not_null_deref(cx, x, env, expr_prov, true) {
                 changed = true;
             }
         }
         ExprKind::Elvis { default, .. } => {
             if let ElvisDefault::Throw(exc) = &mut **default {
-                if maybe_not_null(cx, exc, env) {
+                if maybe_not_null_deref(cx, exc, env, expr_prov, true) {
                     changed = true;
                 }
             }
         }
         ExprKind::Cast { ty, e: x } if ty.is_primitive() => {
-            if maybe_not_null(cx, x, env) {
+            if maybe_not_null_deref(cx, x, env, expr_prov, true) {
                 changed = true;
             }
         }
-        // Call and constructor arguments are not dereferences (`docs/KOTLIN.md` §5.3): `!!`
-        // only on a call that surely returns non-null.
-        ExprKind::Call {
-            target: InvokeTarget::Method(m),
-            kind,
-            args,
-            ..
+        ExprKind::Assign {
+            target,
+            op: None,
+            value,
         } => {
-            if let Some(params) = cx.params_of(*m, *kind) {
-                if params.len() == args.len() {
-                    for (a, slot) in args.iter_mut().zip(&params) {
-                        if slot.null == Null::NotNull && maybe_not_null_in_slot(cx, a, env) {
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-        ExprKind::New {
-            ctor: Some(m),
-            args,
-            ..
-        } => {
-            if let Some(params) = cx.params_of(*m, InvokeKind::Direct) {
-                if params.len() == args.len() {
-                    for (a, slot) in args.iter_mut().zip(&params) {
-                        if slot.null == Null::NotNull && maybe_not_null_in_slot(cx, a, env) {
-                            changed = true;
-                        }
-                    }
-                }
+            if cx.ty(target, env).null == Null::NotNull
+                && maybe_not_null_in_slot(cx, value, env, expr_prov, None, false)
+            {
+                changed = true;
             }
         }
         _ => {}
@@ -5007,14 +5444,28 @@ fn stmt_uses_local_as_call_arg(stmt: &Stmt, target: LocalId) -> bool {
     replace_direct_call_arg(&mut probe, target, &mut slot, 0)
 }
 
-/// The elements of a fresh array literal `e`, or of `Arrays.copyOf(literal, n)` with `n` its
-/// length (kotlinc's spread of a literal).
+/// The elements of a fresh array literal `e`, a zero-length `new T[0]`, or `Arrays.copyOf(literal, n)`
+/// with `n` its length (kotlinc's spread of a literal).
 fn fresh_array_elems(symbols: &dexrs_model::Symbols, e: &Expr) -> Option<usize> {
     match &e.kind {
         ExprKind::ArrayLit(elems)
         | ExprKind::NewArray {
             init: Some(elems), ..
         } => Some(elems.len()),
+        ExprKind::NewArray {
+            dims, init: None, ..
+        } if dims.len() == 1
+            && matches!(
+                dims.first().map(|d| &d.kind),
+                Some(ExprKind::Lit(Literal::Int(0)))
+            ) =>
+        {
+            Some(0)
+        }
+        ExprKind::Cast {
+            ty: JType::Array(_),
+            e: inner,
+        } => fresh_array_elems(symbols, inner),
         ExprKind::Call {
             recv: None,
             target: InvokeTarget::Method(method),
@@ -5031,13 +5482,7 @@ fn fresh_array_elems(symbols: &dexrs_model::Symbols, e: &Expr) -> Option<usize> 
             let [arr, len] = args.as_slice() else {
                 return None;
             };
-            let n = match &arr.kind {
-                ExprKind::ArrayLit(elems)
-                | ExprKind::NewArray {
-                    init: Some(elems), ..
-                } => elems.len(),
-                _ => return None,
-            };
+            let n = fresh_array_elems(symbols, arr)?;
             match len.kind {
                 ExprKind::Lit(Literal::Int(k)) if usize::try_from(k).ok() == Some(n) => Some(n),
                 _ => None,
@@ -5053,6 +5498,7 @@ fn take_fresh_array_elems(e: Expr) -> Vec<Expr> {
         | ExprKind::NewArray {
             init: Some(elems), ..
         } => elems,
+        ExprKind::Cast { e: inner, .. } => take_fresh_array_elems(*inner),
         ExprKind::Call { mut args, .. } => {
             let arr = args.swap_remove(0);
             take_fresh_array_elems(arr)
@@ -5061,18 +5507,19 @@ fn take_fresh_array_elems(e: Expr) -> Vec<Expr> {
     }
 }
 
-/// Splices a fresh array literal passed to the `vararg` slot of Java static method `m` into
-/// separate arguments when no other method of that name in `m`'s class could take the spliced
-/// argument list (Kotlin prefers a non-`vararg` overload, which the original did not call).
-fn splice_java_vararg_literal(cx: &Cx<'_, '_>, method: MethodId, args: &mut Vec<Expr>) -> bool {
+/// Splices a fresh array literal passed to the `vararg` slot of method `m` (Java or Kotlin,
+/// static or instance) into separate arguments when no other method of that name in `m`'s class
+/// could take the spliced argument list (Kotlin prefers a non-`vararg` overload, which the
+/// original did not call).
+fn splice_vararg_literal(cx: &Cx<'_, '_>, method: MethodId, args: &mut Vec<Expr>) -> bool {
     let program = cx.program();
     let symbols = program.symbols();
+    if !cx.last_param_is_vararg(method) {
+        return false;
+    }
     let Some(same) = super::typing::same_name_methods(program, method, &mut || cx.step()) else {
         return false;
     };
-    if !same.iter().any(|x| x.is_self && x.access.is_varargs()) {
-        return false;
-    }
     let Some(proto) = symbols
         .get_method(method)
         .and_then(|sym| symbols.get_proto(sym.proto))
@@ -5085,9 +5532,6 @@ fn splice_java_vararg_literal(cx: &Cx<'_, '_>, method: MethodId, args: &mut Vec<
     let Some(n) = args.last().and_then(|l| fresh_array_elems(symbols, l)) else {
         return false;
     };
-    if n == 0 {
-        return false;
-    }
     let fixed = args.len() - 1;
     let spliced = fixed + n;
     // A rival that agrees on arity is a candidate unless one of the fixed arguments (the

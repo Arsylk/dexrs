@@ -387,6 +387,9 @@ pub fn languages(
             if let Some(r) = check_kotlin_form(kp, program, cid, unit_mod) {
                 push_reason(&mut unit_reasons, r);
             }
+            if let Some(r) = check_value_class_form(kp, program, cid, u.classes()) {
+                push_reason(&mut unit_reasons, r);
+            }
         }
 
         // (2) Coroutines: state-machine classes, suspend functions without a machine (tail-call
@@ -974,6 +977,99 @@ fn check_kotlin_form(
         }
     }
 
+    None
+}
+
+/// A value class (`docs/KOTLIN.md` §4.11) whose value-class row is certain to refuse has no
+/// Kotlin form: the row leaves its statics, which print only in a class, where Kotlin has no
+/// static (§5.2). The row refuses when a static method (other than `<clinit>`) is neither one
+/// of its named helpers nor a metadata function without value parameters taking only the
+/// receiver, and when a static method is called from outside the unit (other units keep their
+/// `-impl` calls).
+fn check_value_class_form(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    cid: ClassId,
+    unit_classes: &[ClassId],
+) -> Option<KotlinRefusal> {
+    let def = program.get_class_by_id(cid)?;
+    let s = program.symbols();
+    let desc = s.type_desc(def.ty);
+    let is_value_class = matches!(
+        kp.metadata(cid).map(|m| &m.metadata),
+        Some(KotlinMetadata::Class(kc))
+            if kc.flags.is_value() && kc.flags.kind() == Some(crate::km::KmClassKind::Class)
+    );
+    if !is_value_class {
+        // A facade or class whose non-synthetic methods are predominantly value-class-mangled
+        // (`name-<hash>`, e.g. `UArraysKt___UArraysKt`, `UComparisonsKt`, `UNumbersKt`,
+        // `DurationKt`) manipulates unboxed value-class values via static `-impl` / mangled
+        // calls that have no Kotlin form; send the unit to Java where its bytecode prints
+        // cleanly at tier 1.
+        let mut total = 0usize;
+        let mut mangled = 0usize;
+        for m in &def.methods {
+            if m.access.is_synthetic() || m.access.is_bridge() {
+                continue;
+            }
+            let name = shape::name(program, m.id);
+            if name == "<init>" || name == "<clinit>" {
+                continue;
+            }
+            total += 1;
+            if name.contains('-') && !name.contains('$') {
+                mangled += 1;
+            }
+        }
+        if mangled > 0 && mangled * 2 >= total {
+            return Some(KotlinRefusal::new(format!(
+                "no Kotlin form: {desc}: value-class-mangled facade ({mangled}/{total})"
+            )));
+        }
+        return None;
+    }
+    for m in &def.methods {
+        if !m.access.is_static() {
+            continue;
+        }
+        let name = shape::name(program, m.id);
+        // `<clinit>`, and the stubs other passes hide before the row runs.
+        if name == "<clinit>" || name.ends_with("$default") || name.ends_with("$annotations") {
+            continue;
+        }
+        let named = matches!(
+            name,
+            "constructor-impl"
+                | "box-impl"
+                | "equals-impl"
+                | "equals-impl0"
+                | "hashCode-impl"
+                | "toString-impl"
+        );
+        let receiver_only = || {
+            kp.decl_of_method(m.id)
+                .and_then(|d| kp.index().function(d))
+                .is_some_and(|kf| kf.value_parameters.is_empty())
+                && s.get_method(m.id)
+                    .and_then(|ms| s.get_proto(ms.proto))
+                    .is_some_and(|p| p.params.len() == 1)
+        };
+        if !named && !receiver_only() {
+            return Some(KotlinRefusal::new(format!(
+                "no Kotlin form: {desc}: value class member {name}"
+            )));
+        }
+        let outside = program.xrefs_to_method(m.id).iter().any(|site| {
+            !program
+                .method_def(site.method)
+                .is_some_and(|(cd, _)| unit_classes.contains(&cd.id))
+        });
+        if outside {
+            return Some(KotlinRefusal::new(format!(
+                "no Kotlin form: {desc}: value class member {name} called from another unit"
+            )));
+        }
+    }
     None
 }
 

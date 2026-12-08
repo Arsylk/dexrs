@@ -2485,9 +2485,24 @@ impl Pass for JvmStaticPass {
                                 }
                             }
                             if !attached {
+                                let overload_target = comp_mut.members.iter().find_map(|mem| {
+                                    let MemberAst::Method(tm) = mem else {
+                                        return None;
+                                    };
+                                    if tm.id != target_id {
+                                        return None;
+                                    }
+                                    match tm.hidden.as_ref().map(|h| &h.why) {
+                                        Some(HideKind::Kotlin(KotlinHide::JvmOverload {
+                                            target,
+                                        })) => Some(*target),
+                                        _ => None,
+                                    }
+                                });
+                                let effective_target = overload_target.unwrap_or(target_id);
                                 for mem in &mut comp_mut.members {
                                     if let MemberAst::Method(tm) = mem {
-                                        if tm.id == target_id && tm.hidden.is_none() {
+                                        if tm.id == effective_target && tm.hidden.is_none() {
                                             if let Some(kf) = tm.kotlin.as_deref_mut() {
                                                 if !kf
                                                     .modifiers

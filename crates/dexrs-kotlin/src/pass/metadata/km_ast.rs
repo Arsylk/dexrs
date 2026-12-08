@@ -345,7 +345,13 @@ fn km_to_ktype_at(
                     km_proj_to_karg(symbols, scope, a, depth + 1)
                 });
                 let elem_jty = match &elem_arg {
-                    KTypeArg::Type(t) | KTypeArg::Out(t) | KTypeArg::In(t) => t.ty.clone(),
+                    KTypeArg::Type(t) | KTypeArg::Out(t) | KTypeArg::In(t) => match t.ty {
+                        // `kotlin/Array<kotlin/Long>` erases to `[Ljava/lang/Long;`, NOT
+                        // `[J` (`LongArray`); keep the boxed element class so the printer
+                        // emits `Array<Long>` and type checks match `[Ljava/lang/Long;`.
+                        JType::Prim(p) => boxed_prim_jtype(symbols, p),
+                        _ => t.ty.clone(),
+                    },
                     KTypeArg::Star => object_jtype(symbols),
                 };
                 return KType {
@@ -505,6 +511,25 @@ pub(crate) fn object_jtype(symbols: &Symbols) -> JType {
     symbols
         .lookup_type("Ljava/lang/Object;")
         .map_or(JType::Null, JType::class)
+}
+
+/// Boxed JVM class `JType` for Kotlin primitive `p` (for `kotlin/Array<Primitive>`), falling
+/// back to `java.lang.Object` when the boxed class is not interned.
+fn boxed_prim_jtype(symbols: &Symbols, p: Prim) -> JType {
+    let desc = match p {
+        Prim::Boolean => "Ljava/lang/Boolean;",
+        Prim::Byte => "Ljava/lang/Byte;",
+        Prim::Short => "Ljava/lang/Short;",
+        Prim::Char => "Ljava/lang/Character;",
+        Prim::Int => "Ljava/lang/Integer;",
+        Prim::Long => "Ljava/lang/Long;",
+        Prim::Float => "Ljava/lang/Float;",
+        Prim::Double => "Ljava/lang/Double;",
+        Prim::Void => "Ljava/lang/Void;",
+    };
+    symbols
+        .lookup_type(desc)
+        .map_or_else(|| object_jtype(symbols), JType::class)
 }
 
 fn kotlin_prim_type(name: &str) -> Option<Prim> {
@@ -1032,7 +1057,14 @@ pub(crate) fn build_fun_decl(
             .kotlin
             .as_deref()
             .is_some_and(|k| matches!(k.kind, KClassKind::Interface | KClassKind::FunInterface));
-    let visibility = km_visibility(kf.flags.visibility());
+    let is_anon_lambda = kf.name == "<anonymous>";
+    let mut visibility = km_visibility(kf.flags.visibility());
+    if is_anon_lambda && m.access.is_public() {
+        // Synthetic lambda metadata (`k = 3`) marks the lambda function `PRIVATE` with name
+        // `<anonymous>`, whereas the JVM method in an un-inlined lambda class is `public
+        // final invoke(...)` overriding `FunctionN.invoke`.
+        visibility = KVisibility::Public;
+    }
     let mut modality = km_modality(kf.flags.modality());
     if m.has_no_body() && !kf.flags.is_external() {
         modality = Modality::Abstract;
@@ -1048,8 +1080,17 @@ pub(crate) fn build_fun_decl(
         jvm.push(dexrs_ast::JvmAnnotation::Strictfp);
     }
 
+    let printed_name: Box<str> = if is_anon_lambda {
+        s.get_method(m.id)
+            .and_then(|sym| s.get_string(sym.name))
+            .unwrap_or("invoke")
+            .into()
+    } else {
+        kf.name.as_str().into()
+    };
+
     Some(KotlinFunDecl {
-        name: kf.name.as_str().into(),
+        name: printed_name,
         modifiers: KModifiers {
             visibility,
             modality,

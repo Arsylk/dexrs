@@ -573,32 +573,47 @@ needs:
   a return slot typed by a type parameter prints `x as T`: kotlinc emits no instruction for
   a cast to a type parameter.
 - **`!!` at a dereference.** A dereference of a value declared with a nullable type (§5.3)
-  whose nullability is `Unknown` prints `x!!.f()`. The dereference positions are exactly: a
-  call, property or field receiver, an array index or `.size`/length access, `throw`,
-  `synchronized`, and the iterable of a `for`-in loop (an outer-instance argument of a
-  constructor call and the receiver of a callable reference are not dereferences). Exact:
-  the `!!` check stands directly before the dereference with nothing between, so both throw
-  `NullPointerException` at the same point; the messages differ (ART's dereference NPE has
-  one, `checkNotNull`'s has none), and exception messages of `NullPointerException` are not
-  part of the compared behaviour (the oracle runs with
+  whose nullability is `Unknown` prints `x!!.f()` (likewise for any nullable non-`null`-literal
+  receiver when all sibling arguments are pure literals/locals/`this`/`ObjectRef`/`ClassLit` so
+  throwing `NullPointerException` on the receiver preserves exact evaluation order). The
+  dereference positions are exactly: a call, property or field receiver, an array index or
+  `.size`/length access, `throw`, `synchronized`, and the iterable of a `for`-in loop (an
+  outer-instance argument of a constructor call and the receiver of a callable reference are
+  not dereferences). Exact: the `!!` check stands directly before the dereference with nothing
+  between, so both throw `NullPointerException` at the same point; the messages differ (ART's
+  dereference NPE has one, `checkNotNull`'s has none), and exception messages of
+  `NullPointerException` are not part of the compared behaviour (the oracle runs with
   `-XX:-ShowCodeDetailsInExceptionMessages`, `docs/DECOMPILE.md` §13.3; `docs/VERIFY.md`
   §3.10). This row is legalise's, not §4.13's, because the Kotlin baseline needs it. In an
   inverted suspend body (§4.2, `tighten_suspend_body_nullability`) the row also covers values
   known `Nullable`: a `Nullable` local, or a local initialised from a nullable cast or a
   nullable field read, with the same positions and the same argument. Outside a dereference
-  `!!` is printed in one case only: on a call of a JVM-only helper of the unit every
-  `return` of which is surely non-null (a non-null literal, a fresh object or array, a
-  lambda, a template, `this`, or `!!`), where it never throws (`surely_non_null_helpers`,
-  computed once per legalise run). Every other use of a nullable value in a non-null
-  argument, store, cast or return slot drops the method a tier (§5.3).
+  `!!` is printed only when the value is proven non-null: a call of a JVM-only helper of the
+  unit every `return` of which is surely non-null (`surely_non_null_helpers`), a cast of a
+  surely non-null value, or an expression whose IR value `dexrs-types`'s nullness dataflow
+  proves `Nullability::NotNull` at that use site (e.g. past `checkNotNullParameter`,
+  `checkParameterIsNotNull`, `checkNotNullExpressionValue`, or an `instanceof` guard), where
+  it never throws. Every other use of a nullable value in a non-null argument, store, cast or
+  return slot drops the method a tier (§5.3).
 - **Varargs.** An array or `null` passed to a vararg parameter has no Kotlin form without
   the spread operator `*`, which the AST does not hold: the method drops a tier (`no Kotlin
   form: array passed to a vararg`, on `Call`, `New`, `KCall` and `KNew`). A fresh array
-  literal in a Java static method's vararg slot, or kotlinc's spread copy
-  `Arrays.copyOf(literal, n)` of one, prints as separate arguments when no method of the
-  class with the same name (from the program or the framework class set) could take the
-  spliced argument list (`splice_java_vararg_literal`); a single spliced element is checked
-  against the element type.
+  literal (including `new T[0]` and kotlinc's spread copy `Arrays.copyOf(literal, n)`) in a
+  Java or Kotlin `vararg` method's vararg slot prints as separate arguments when no method of
+  the class with the same name (from the program or the framework class set) could take the
+  spliced argument list (`splice_vararg_literal`); a single spliced element is checked
+  against the element type. Inside a `vararg` function's body, the parameter is typed by its
+  JVM array type (`IntArray`, `Array<out T>`), not its element type.
+- **Pure constructor prologues & value-class facades.** In Kotlin legalise, a constructor of
+  an un-inlined anonymous or lambda class whose body starts with pure `this.f = param_or_lit`
+  stores before `super()` (`Object.<init>()V` or `Lambda.<init>(I)V`) reorders `super(..)`
+  before those stores. In `plan/languages.rs`, a value class whose value-class row would
+  refuse (or a non-value-class facade where at least half of non-synthetic methods have
+  value-class-mangled names `name-<hash>`) falls back to Java where its bytecode prints at
+  tier 1. Synthetic `k = 3` lambda `KmFunction`s named `<anonymous>` use their JVM method name
+  (`invoke`) and public visibility when un-inlined; `kotlin/Array<Primitive>` preserves its
+  boxed JVM element type (`Array<Long>`, not `LongArray`); `@JvmStatic` proxies forwarding to
+  `@JvmOverloads` stubs on a companion object hide alongside them.
 - **Local typing repairs** (fallback-reduction stage, Wave 3). Each keeps the JVM code and
   changes only what kotlinc must be told, each charged to the method's fuel per node, and a
   truncated walk aborts it: a local whose straight-line overwrites have incompatible types

@@ -4141,3 +4141,25 @@ fn annotation_class_suppresses_element_body_methods() {
         "annotation class must not emit body methods for elements:\n{text}"
     );
 }
+
+/// A local typed by a class whose simple name is a Java identifier that no Kotlin identifier
+/// extends (here a CJK letter) is named from the fallback base `obj`; the namer once searched
+/// every number for a free `中<n>` (minutes per local on packer samples).
+#[test]
+fn kotlin_local_named_from_a_type_kotlin_cannot_spell() {
+    let mut w = World::new();
+    let odd = w.j("Lp/中;");
+    let mut c = w.class("Lp/Cjk;", PUB);
+    let m = w.m("Lp/Cjk;", "f", "()V");
+    let void_t = w.j("V");
+    let mut mb = Mb::new(m, MethodKind::Instance, PUB, void_t);
+    let v = mb.var(&mut w, odd.clone(), None);
+    mb.push(decl(v, Some(Expr::lit(Literal::Null, odd))));
+    c.members.push(mb.done());
+    let u = kt_unit(c.id, vec![c], None);
+    let text = print_kt(&w, &u).body;
+    assert!(
+        text.contains("var obj") || text.contains("val obj"),
+        "{text}"
+    );
+}

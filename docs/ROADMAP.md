@@ -836,6 +836,47 @@ Passed on the first gate attempt (`passed: true`, `failures: []`):
   plugin neutrality clean. Follow-up: switch `/opt/github/dexrs.nvim` to read `nav.jsonl` and
   drop its own ID interning.
 
+### Error-rate run E1 (completed 2026-12-08)
+
+Bring the tier 3/4 stub rate on the fixed 321-sample packer corpus (217 classified packer APKs +
+100 unclassified APKs) to `<= 0.1%` overall and `<= 1%` per packer group for plain Java, and
+bring `--target kotlin` close to Java with exact rewrites only (no new decompiler toggles; proven
+packer-hollowed / ART-verifier-rejected bodies printed as `/* dex-rs: body removed by the packer
+*/` and counted separately under `tiers.hollowed`).
+
+- **E1a (`1319f94`)**: hollowed constructors + R8/Redex/kotlinc enum shapes (`0.509% -> 0.385%`
+  Java; `3,371` Ijiami hollowed constructors counted apart).
+- **E1d (`9fda8e3`)**: Java 17 constructor-prologue hoists & pure framework constructors, Java 25
+  flexible constructor bodies (JEP 513, `--release 25` only for units listed in `report.json`
+  `java25`), `System.identityHashCode(Objects.requireNonNull(x))` for invoke-super
+  `Object.hashCode()` on another object, hollowed `nav.jsonl` tier (`0.385% -> 0.168%` Java).
+- **E1b (`1a3c01c`)**: shared phi-lock monitor handlers, normal phi-lock joins, tail-merged
+  rethrows, pure static callee no-throw proofs, code-after-release try-wrapped `synchronized`,
+  swallowed monitor regions, lifted handler evidence, array element type interning (`structure:
+  unnamed type` `228 -> 0`), `Error::verifier_rejects()`, dominant-method idiom-budget drop
+  (`0.168% -> 0.133%` Java).
+- **Java residue + CLI progress (`d300033`)**: wired `Error::verifier_rejects()` to the hollowed
+  placeholder (`Virbox` `4.032% -> 0.059%`, `1,972` junk methods hollowed), static method
+  signatures ignoring enclosing class type parameters (JLS §8.4.3.2), post-`place()` out-of-scope
+  type-variable erasure and legalise rerun, generalized `raw_receiver` for non-denotable
+  wildcard-capture parameters, `ExprKind::ExternCall` fallback in `init_helper` (`dexrs$init`
+  `130 -> 0`), plus interactive stderr progress indicator / `--no-progress` for `dexrs export`.
+  Final plain Java rate: **`0.079%`** (`5,071 / 6,394,438`, max packer group `AppGuard`
+  `0.190%`, `5,343` hollowed apart, `0` failed/timeouts).
+- **E1c (`--target kotlin`)**: `Namer::base` fallback to `obj` for non-Kotlin identifiers (fixed
+  all 3 600 s timeouts), `MethodView` header plumbing and `STATIC_JVM_METHODS` in Kotlin
+  legalise, `vararg` array local typing + generalized fresh-array `vararg` splicing, boxed
+  element type for `kotlin/Array<Primitive>`, synthetic `k = 3` `<anonymous>` lambda `invoke`
+  name & visibility, `function_invoke_return_type` for locals & primitives, companion `ObjectRef`
+  typing, sound `dexrs-types` nullness-proven `!!` and pure-sibling dereference `!!`, pure
+  constructor prologue reordering before `Object()`/`Lambda(int)`, `@JvmStatic` + `@JvmOverloads`
+  companion proxy hiding, and value-class / value-class-mangled facade Java fallback in
+  `plan/languages.rs`. Final `--target kotlin` rate: **`0.409%`** (`25,652 / 6,273,678`, down from
+  `95,199 = 1.561%` + 3 timeouts; `types` `47,474 -> 7,885`, `verify` `19,332 -> 2,365`, `0`
+  failed/timeouts).
+- **Gate (`scripts/check.sh --apk`)**: `2,810` dev tests, `242` release oracle/deobf tests, `54`
+  APK tests, `fmt`, `clippy -D warnings`, `rustdoc -D warnings`, and plugin neutrality all pass.
+
 ## Phase 5: daemon and performance
 
 - Persistent cache, LSP and MCP transports on one daemon, benchmarks

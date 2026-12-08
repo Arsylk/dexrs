@@ -639,7 +639,14 @@ impl Namer<'_> {
         if catch_param {
             return "e".into();
         }
-        type_base(&decl.ty, self.inputs.symbols, self.inputs.aliases)
+        let base = type_base(&decl.ty, self.inputs.symbols, self.inputs.aliases);
+        // A Java identifier that no Kotlin identifier extends (a class name with a `$` or
+        // a letter Kotlin does not take): `fresh_from` would search every number for a free
+        // name and find none.
+        if self.inputs.kotlin && !super::kotlin::is_kotlin_identifier(&format!("{base}1")) {
+            return "obj".into();
+        }
+        base
     }
 
     fn block(&mut self, stmts: &[Stmt]) {
