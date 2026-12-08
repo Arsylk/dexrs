@@ -2097,10 +2097,15 @@ impl SignaturesBuilder<'_, '_> {
                 names: sig.type_params.iter().map(|p| p.name.clone()).collect(),
             });
         }
-        levels.extend(scope_levels(
-            &self.out,
-            Some(GenericScope::Class(declaring)),
-        ));
+        // A static method cannot reference its declaring class's type parameters (JLS §8.4.3.2);
+        // kotlinc emits class type variables in static value-class `-impl` signatures, which
+        // would be out of scope in Java and must fall back to the erased descriptor.
+        if !decl.access.is_static() {
+            levels.extend(scope_levels(
+                &self.out,
+                Some(GenericScope::Class(declaring)),
+            ));
+        }
         let names_only = Resolver {
             program: self.program,
             sigs: &self.out,
@@ -2965,5 +2970,62 @@ mod tests {
             }
             assert_eq!((got, a.used), (want, b.used), "{used} {limit} {n}");
         }
+    }
+
+    #[test]
+    fn static_method_signature_cannot_reference_class_type_var() {
+        // JLS §8.4.3.2: a static method cannot reference its declaring class's type
+        // parameters (kotlinc value-class `-impl` signatures do); an instance method can.
+        let program = Program::new();
+        let mut b = UnitSignatures::builder(&program);
+        let cls = TypeId(10);
+        b.out.classes.insert(
+            cls,
+            ClassGeneric {
+                ty: cls,
+                type_params: Box::new([TypeParam {
+                    name: "T".into(),
+                    bounds: Box::new([Type::class(TypeId(0))]),
+                }]),
+                superclass: Some(Type::class(TypeId(0))),
+                interfaces: Box::default(),
+                outer: None,
+                from_signature: true,
+            },
+        );
+        let sig = signature::parse_method("(Ljava/lang/Object;)TT;").unwrap();
+        let static_decl = MethodDecl {
+            access: AccessFlags::PUBLIC.with(AccessFlags::STATIC),
+            signature: None,
+            throws: Box::default(),
+            parameters: None,
+            annotation_default: None,
+        };
+        let inst_decl = MethodDecl {
+            access: AccessFlags::PUBLIC,
+            ..static_decl.clone()
+        };
+        let err = b
+            .resolve_method(
+                Some(MethodId(1)),
+                cls,
+                &sig,
+                &static_decl,
+                &["Ljava/lang/Object;"],
+                "Ljava/lang/Object;",
+            )
+            .unwrap_err();
+        assert_eq!(err, IgnoreReason::UnknownTypeVariable("T".into()));
+        let (_, _, ret, _) = b
+            .resolve_method(
+                Some(MethodId(2)),
+                cls,
+                &sig,
+                &inst_decl,
+                &["Ljava/lang/Object;"],
+                "Ljava/lang/Object;",
+            )
+            .unwrap();
+        assert_eq!(ret, var(TypeVarOwner::Class(cls), 0));
     }
 }

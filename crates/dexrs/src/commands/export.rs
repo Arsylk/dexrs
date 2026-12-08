@@ -16,7 +16,7 @@
 //! The command prints one summary line, the report's path and the files that could not be
 //! written; the first of those is the error it fails with.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 use dexrs_decompile::{
@@ -76,6 +76,8 @@ pub struct ExportArgs {
     pub nav: bool,
     /// `--progress=json`: emit newline-delimited JSON progress lines to standard error.
     pub progress_json: bool,
+    /// `--no-progress`: suppress the interactive terminal progress line on standard error.
+    pub no_progress: bool,
 }
 
 impl ExportArgs {
@@ -101,6 +103,7 @@ impl ExportArgs {
             verify: None,
             nav: false,
             progress_json: false,
+            no_progress: false,
         }
     }
 }
@@ -139,10 +142,53 @@ pub fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<ExportReport> {
 }
 
 /// Writes one JSON progress line to standard error.
-fn emit_progress(p: ExportProgress) {
+fn emit_progress_json(p: ExportProgress) {
     let mut err = io::stderr().lock();
     let _ = writeln!(err, "{}", p.to_json_line());
     let _ = err.flush();
+}
+
+/// Formats one interactive terminal progress line (without carriage return or ANSI escapes).
+fn format_terminal_progress(p: ExportProgress) -> String {
+    const WIDTH: usize = 20;
+    if p.phase == "plan" {
+        return "planning...".to_owned();
+    }
+    let done = p.done.min(p.total);
+    let pct = done.saturating_mul(100).checked_div(p.total).unwrap_or(100);
+    let filled = (pct * WIDTH) / 100;
+    let mut bar = String::with_capacity(WIDTH);
+    for i in 0..WIDTH {
+        bar.push(if i < filled { '=' } else { ' ' });
+    }
+    format!("exporting [{bar}] {pct:>3}% ({done}/{})", p.total)
+}
+
+/// Updates the single-line interactive progress indicator on standard error.
+fn emit_progress_terminal(p: ExportProgress) {
+    let line = format_terminal_progress(p);
+    let mut err = io::stderr().lock();
+    let _ = write!(err, "\r\x1b[K{line}");
+    let _ = err.flush();
+}
+
+/// Clears the interactive progress line on standard error when dropped.
+struct TerminalProgressGuard;
+
+impl Drop for TerminalProgressGuard {
+    fn drop(&mut self) {
+        let mut err = io::stderr().lock();
+        let _ = write!(err, "\r\x1b[K");
+        let _ = err.flush();
+    }
+}
+
+/// Whether interactive terminal progress should be shown on standard error.
+fn show_terminal_progress(args: &ExportArgs) -> bool {
+    !args.progress_json
+        && !args.no_progress
+        && io::stderr().is_terminal()
+        && std::env::var_os("TERM").is_none_or(|t| t != "dumb")
 }
 
 /// Plans and exports `program` with the options of `args`, on the current thread pool,
@@ -183,16 +229,26 @@ fn run(
         input: args.out_dir.display().to_string(),
         reason: e.to_string(),
     })?;
+    let terminal_progress = show_terminal_progress(args);
+    let _terminal_guard = terminal_progress.then(|| TerminalProgressGuard);
     if args.progress_json {
-        emit_progress(ExportProgress::new("plan", 0, 0));
+        emit_progress_json(ExportProgress::new("plan", 0, 0));
+    } else if terminal_progress {
+        emit_progress_terminal(ExportProgress::new("plan", 0, 0));
     }
     let plan = dexrs_decompile::plan(program, &opts, &hooks);
     if args.progress_json {
-        emit_progress(ExportProgress::new("plan", 1, 1));
+        emit_progress_json(ExportProgress::new("plan", 1, 1));
     }
-    let progress_cb = emit_progress;
-    let progress: Option<&(dyn Fn(ExportProgress) + Sync)> =
-        args.progress_json.then_some(&progress_cb);
+    let json_cb = emit_progress_json;
+    let term_cb = emit_progress_terminal;
+    let progress: Option<&(dyn Fn(ExportProgress) + Sync)> = if args.progress_json {
+        Some(&json_cb)
+    } else if terminal_progress {
+        Some(&term_cb)
+    } else {
+        None
+    };
     Ok(dexrs_decompile::export_with_progress(
         program,
         &plan,
@@ -201,4 +257,33 @@ fn run(
         &hooks,
         progress,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_progress_formats_plan_and_percentages() {
+        assert_eq!(
+            format_terminal_progress(ExportProgress::new("plan", 0, 0)),
+            "planning..."
+        );
+        assert_eq!(
+            format_terminal_progress(ExportProgress::new("export", 0, 10)),
+            "exporting [                    ]   0% (0/10)"
+        );
+        assert_eq!(
+            format_terminal_progress(ExportProgress::new("export", 5, 10)),
+            "exporting [==========          ]  50% (5/10)"
+        );
+        assert_eq!(
+            format_terminal_progress(ExportProgress::new("export", 10, 10)),
+            "exporting [====================] 100% (10/10)"
+        );
+        assert_eq!(
+            format_terminal_progress(ExportProgress::new("export", 0, 0)),
+            "exporting [====================] 100% (0/0)"
+        );
+    }
 }

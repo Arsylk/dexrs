@@ -242,6 +242,8 @@ options:
                            identifier spans, id tables, tiers, renames and folds
   --progress <format>      write machine-readable progress lines to stderr
                            (only `json` is supported)
+  --no-progress            disable the interactive terminal progress line on
+                           stderr
   -h, --help               this text";
 
 /// The usage text of `plugins`.
@@ -725,9 +727,16 @@ fn parse_export(args: &[String]) -> Result<Command> {
                 }
                 options.progress_json = true;
             }
+            "--no-progress" => {
+                no_value(name, inline)?;
+                options.no_progress = true;
+            }
             _ if plugins.take(name, inline, &mut rest)? => {}
             _ => return Err(usage(format!("unknown option `{name}` for export"))),
         }
+    }
+    if options.progress_json && options.no_progress {
+        return Err(usage("--no-progress cannot be combined with --progress"));
     }
     options.path = path.ok_or_else(|| usage("export needs a file"))?;
     options.out_dir = out_dir.ok_or_else(|| usage("export needs -o <dir>"))?;
@@ -1354,6 +1363,29 @@ mod tests {
         };
         assert!(!e.nav);
         assert!(!e.progress_json);
+        assert!(!e.no_progress);
+
+        let Command::Export(e) = parse_ok(&["export", "--no-progress", "-o", "out", "a.dex"])
+        else {
+            panic!("export")
+        };
+        assert!(e.no_progress);
+        assert!(!e.progress_json);
+        assert_eq!(
+            parse_err(&["export", "--no-progress=1", "-o", "out", "a.dex"]),
+            "option `--no-progress` takes no value"
+        );
+        assert_eq!(
+            parse_err(&[
+                "export",
+                "--progress=json",
+                "--no-progress",
+                "-o",
+                "out",
+                "a.dex"
+            ]),
+            "--no-progress cannot be combined with --progress"
+        );
 
         let Command::Export(e) =
             parse_ok(&["export", "--nav", "--progress=json", "-o", "out", "a.dex"])
@@ -1405,6 +1437,7 @@ mod tests {
 
         assert!(EXPORT_USAGE.contains("--nav"));
         assert!(EXPORT_USAGE.contains("--progress"));
+        assert!(EXPORT_USAGE.contains("--no-progress"));
         assert!(DISASM_USAGE.contains("--offsets"));
     }
 }

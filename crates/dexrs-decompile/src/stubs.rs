@@ -201,11 +201,14 @@ fn record_this_call(
     }
 }
 
-/// Fills `body` with the placeholder of a constructor a packer hollowed
-/// (`docs/DECOMPILE.md` §11): the marker comment, then the stub's constructor call
-/// (`super(<cast defaults>)`, a record constructor's `this(..)`, none for an enum's); then,
-/// when the class declares a final instance field (whose definite assignment javac checks)
-/// or is a record, `if (true) { throw ..; }` with the marker as the reason, else nothing.
+/// Fills `body` with the placeholder of a method a packer hollowed (`docs/DECOMPILE.md` §11):
+/// the marker comment, then:
+/// - for a constructor, the stub's constructor call (`super(<cast defaults>)`, a record
+///   constructor's `this(..)`, none for an enum's), followed by `if (true) { throw ..; }`
+///   with the marker as the reason only when the class declares a final instance field (whose
+///   definite assignment javac checks) or is a record;
+/// - for a static initialiser, `if (true) { throw ..; }`;
+/// - for an ordinary method, `throw ..;`.
 fn fill_hollowed(
     cx: &Cx<'_, '_>,
     info: &ClassInfo<'_>,
@@ -217,6 +220,11 @@ fn fill_hollowed(
     m.tier = Tier::Bytecode;
     m.hollowed = true;
     let mut stmts = vec![Stmt::Comment(format!("dex-rs: {HOLLOWED}").into())];
+    let guarded = || Stmt::If {
+        cond: Expr::lit(Literal::Bool(true), JType::BOOLEAN),
+        then: vec![throw_stmt(cx, HOLLOWED)],
+        else_: Vec::new(),
+    };
     let mut blank_finals = info.record.is_some()
         || info
             .def
@@ -224,19 +232,26 @@ fn fill_hollowed(
             .iter()
             .any(|f| !f.is_static && f.access.is_final());
     match shape {
-        Shape::Ctor => stmts.push(super_call(cx, info, generic)),
+        Shape::Ctor => {
+            stmts.push(super_call(cx, info, generic));
+            if blank_finals {
+                stmts.push(guarded());
+            }
+        }
         Shape::RecordCtor(canonical, types) => {
             stmts.push(record_this_call(cx, info, canonical, &types));
             blank_finals = true;
+            if blank_finals {
+                stmts.push(guarded());
+            }
         }
-        Shape::ThrowOnly | Shape::Method | Shape::StaticInit => {}
-    }
-    if blank_finals {
-        stmts.push(Stmt::If {
-            cond: Expr::lit(Literal::Bool(true), JType::BOOLEAN),
-            then: vec![throw_stmt(cx, HOLLOWED)],
-            else_: Vec::new(),
-        });
+        Shape::ThrowOnly => {
+            if blank_finals {
+                stmts.push(guarded());
+            }
+        }
+        Shape::StaticInit => stmts.push(guarded()),
+        Shape::Method => stmts.push(throw_stmt(cx, HOLLOWED)),
     }
     body.stmts = stmts;
 }

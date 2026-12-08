@@ -477,32 +477,74 @@ fn unit_output(
     }
     states.sort_by_key(|s| s.id);
     // Lift.
-    let lifted: Vec<(Option<MethodIr>, Option<String>, Duration, bool)> = states
+    let lifted: Vec<LiftOutcome> = states
         .par_iter()
         .map(|st| {
             if !st.has_code || st.forced {
-                return (None, None, Duration::ZERO, false);
+                return LiftOutcome {
+                    ir: None,
+                    failure: None,
+                    time: Duration::ZERO,
+                    stage_ir: false,
+                };
             }
             let start = Instant::now();
             // A method the IR stage cleaned is its cleaned IR (`docs/DEOBF.md` §1.2).
             if let crate::stage::StageIr::Cleaned(ir) = irs.cleaned(program, st.id) {
-                return (Some(ir.into_owned()), None, start.elapsed(), true);
+                return LiftOutcome {
+                    ir: Some(ir.into_owned()),
+                    failure: None,
+                    time: start.elapsed(),
+                    stage_ir: true,
+                };
             }
             let r = guarded(program, st.id, || lift_one(program, &classes, st, opts));
             let time = start.elapsed();
             match r {
-                Ok(Ok(ir)) => (Some(ir), None, time, false),
-                Ok(Err(reason)) | Err(reason) => (None, Some(reason), time, false),
+                Ok(Ok(ir)) => LiftOutcome {
+                    ir: Some(ir),
+                    failure: None,
+                    time,
+                    stage_ir: false,
+                },
+                Ok(Err(err)) => LiftOutcome {
+                    ir: None,
+                    failure: Some(err),
+                    time,
+                    stage_ir: false,
+                },
+                Err(reason) => LiftOutcome {
+                    ir: None,
+                    failure: Some((reason, false)),
+                    time,
+                    stage_ir: false,
+                },
             }
         })
         .collect();
     let mut method_irs: Vec<Option<MethodIr>> = Vec::with_capacity(states.len());
-    for (st, (mut ir, failure, time, stage_ir)) in states.iter_mut().zip(lifted) {
+    for (
+        st,
+        LiftOutcome {
+            mut ir,
+            failure,
+            time,
+            stage_ir,
+        },
+    ) in states.iter_mut().zip(lifted)
+    {
         st.time = time;
         st.stage_ir = stage_ir;
-        if let Some(reason) = failure {
+        if let Some((reason, verifier_rejected)) = failure {
             st.tier = Tier::Bytecode;
-            st.note(reason, None);
+            if verifier_rejected {
+                // Hard ART verifier rejection (`dexrs_lift::Error::verifier_rejects`,
+                // `docs/DECOMPILE.md` §11): the bytecode cannot run as it is (packer junk),
+                // so it prints the hollowed placeholder and is counted under `hollowed`.
+                st.hollowed = true;
+            } else {
+                st.note(reason, None);
+            }
         }
         // A constructor a packer hollowed cannot run as it is: it prints the placeholder,
         // without its IR, like a forced method (`docs/DECOMPILE.md` §11).
@@ -757,35 +799,48 @@ struct Analysed {
     time: Duration,
 }
 
-/// Lifts one method.
+/// The outcome of lifting one method of a unit.
+struct LiftOutcome {
+    ir: Option<MethodIr>,
+    failure: Option<(String, bool)>,
+    time: Duration,
+    stage_ir: bool,
+}
+
+/// Lifts one method. Returns `(reason, verifier_rejected)` on failure.
 fn lift_one(
     program: &Program<'_>,
     classes: &[ClassInfo<'_>],
     st: &MethodState,
     opts: &DecompileOptions,
-) -> Result<MethodIr, String> {
+) -> Result<MethodIr, (String, bool)> {
     let info = classes
         .binary_search_by_key(&st.class, |i| i.def.id)
         .ok()
         .and_then(|i| classes.get(i))
-        .ok_or_else(|| "lift: not-defined".to_owned())?;
+        .ok_or_else(|| ("lift: not-defined".to_owned(), false))?;
     let def = info
         .def
         .methods
         .get(st.index)
-        .ok_or_else(|| "lift: not-defined".to_owned())?;
-    let off = def.code.ok_or_else(|| "lift: no-code".to_owned())?;
+        .ok_or_else(|| ("lift: not-defined".to_owned(), false))?;
+    let off = def
+        .code
+        .ok_or_else(|| ("lift: no-code".to_owned(), false))?;
     let dex = program
         .get_dex(info.def.dex)
-        .ok_or_else(|| "lift: not-defined".to_owned())?;
-    let code = dex.code(off).map_err(|e| format!("lift: format: {e}"))?;
+        .ok_or_else(|| ("lift: not-defined".to_owned(), false))?;
+    let code = dex
+        .code(off)
+        .map_err(|e| (format!("lift: format: {e}"), false))?;
     let mut fuel = Fuel::new(opts.budgets.lift);
     dexrs_lift::lift(program, info.def.dex, info.def, def, &code, &mut fuel).map_err(|e| {
-        if e.kind() == "budget" {
+        let reason = if e.kind() == "budget" {
             "budget".to_owned()
         } else {
             format!("lift: {}", e.kind())
-        }
+        };
+        (reason, e.verifier_rejects())
     })
 }
 

@@ -42,11 +42,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    Body, ClassNesting, Expr, ExprKind, HiddenReason, HideKind, JType, KInit, KLocal, KNull, KType,
-    KotlinBodyCx, KotlinHide, Literal, LocalDecl, LocalRole, MemberAst, MemberKey, MethodKind,
-    NameEnv, NameHint, NavSpans, PrintContext, PropRef, PropertyId, RESTRICTED_IDENTIFIERS,
-    RefTarget, SourceMap, Stmt, Tier, UnitAst, is_java_identifier, print_java, print_kotlin,
-    verify, verify_kotlin, verify_kotlin_class, verify_kotlin_method, verify_method,
+    Body, ClassNesting, Expr, ExprKind, HiddenReason, HideKind, JClassKind, JType, JTypeVarOwner,
+    KInit, KLocal, KNull, KType, KotlinBodyCx, KotlinHide, Literal, LocalDecl, LocalRole,
+    MemberAst, MemberKey, MethodKind, NameEnv, NameHint, NavSpans, PrintContext, PropRef,
+    PropertyId, RESTRICTED_IDENTIFIERS, RefTarget, SourceMap, Stmt, Tier, UnitAst,
+    is_java_identifier, print_java, print_kotlin, verify, verify_kotlin, verify_kotlin_class,
+    verify_kotlin_method, verify_method,
 };
 use dexrs_idioms::{
     COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
@@ -57,6 +58,7 @@ use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, MethodIr};
 use dexrs_kotlin::{check_kotlin_expr, check_kotlin_with_fuel};
 use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId};
 use dexrs_plugin::{Hooks, PassScope};
+use dexrs_types::{Type, TypeVar, TypeVarOwner};
 use dexrs_verify::{UnitVerdicts, VerifyMode};
 
 use crate::classlevel;
@@ -315,7 +317,7 @@ pub(crate) fn run(
                     && !(cx.target == IdiomTarget::Kotlin
                         && drops_read_synthetic_static(cx.program, b, &dropped))
             });
-        let (mut ast, report) = if let (true, Some(b)) = (incremental, base.as_mut()) {
+        let (mut ast, mut report) = if let (true, Some(b)) = (incremental, base.as_mut()) {
             rounds.incremental = rounds.incremental.saturating_add(1);
             let start = Instant::now();
             let (ast, report) = rebuild(cx, &facts, states, b, &dropped, &sets);
@@ -362,7 +364,26 @@ pub(crate) fn run(
                 .map(|(method, reason)| Failure::new(method, reason, true)),
         );
         derive_hiding(cx, &mut ast, &mut failures);
-        place(cx, &mut ast);
+        let placed_local = place(cx, &mut ast);
+        let erased_vars = cx.target == IdiomTarget::Java && erase_out_of_scope_vars(cx, &mut ast);
+        // Legalise ran before `place()` inside `whole()`/`rebuild()`, so classes that
+        // `place()` inserted into method bodies (`Stmt::LocalClass`) were not yet in lexical
+        // scope (`enclosing_owns`), and member classes whose out-of-scope type variables were
+        // just erased may now need adjusted casts. Run legalise again only when either
+        // happened.
+        if (placed_local || erased_vars) && cx.target == IdiomTarget::Java {
+            let budget = idiom_budget(cx, &ast, 1);
+            let legal = sets.run_legalise(&mut ast, &facts, &mut Fuel::new(budget));
+            if legal.budget_exhausted {
+                budgets_hit.insert("legalise");
+                for st in states.iter() {
+                    if st.has_code && st.tier <= Tier::Statement {
+                        failures.push(Failure::new(st.id, "budget", false));
+                    }
+                }
+            }
+            report.absorb(legal);
+        }
         failures.extend(named_outside_placed(cx, &ast, states));
         renamed_constants(cx, &mut ast);
         identity_hashes(cx, &mut ast);
@@ -1561,7 +1582,7 @@ fn desc_package(desc: &str) -> &str {
 /// enclosing class, which becomes a member here), and placing it again would declare it
 /// twice. A class placed only in code that stays unreachable after the moves (dead classes
 /// creating each other) is moved too, one at a time, until the top-level class reaches it.
-fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
+fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
     let anywhere = placed_anywhere(ast);
     let mut placed: BTreeSet<ClassId> = printed_classes(ast).into_iter().collect();
     placed.extend(anywhere.iter().copied());
@@ -1715,6 +1736,7 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
         reach = None;
     }
     // Into their methods, where nothing else names them.
+    let mut placed_local = false;
     let mut names: BTreeMap<MethodId, BTreeSet<String>> = BTreeMap::new();
     for (id, m) in locals {
         if !only_named_in(cx, ast, id, m) {
@@ -1748,6 +1770,7 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
             at = at.max(k + 1);
         }
         stmts.insert(at.min(stmts.len()), Stmt::LocalClass(id));
+        placed_local = true;
         for c in &mut ast.classes {
             c.members
                 .retain(|x| !matches!(x, MemberAst::Class(k) if *k == id));
@@ -1773,6 +1796,277 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
     for c in &mut ast.classes {
         dexrs_idioms::class::strip_anonymous_notes(c);
     }
+    placed_local
+}
+
+/// Erases any type in a placed class of `ast` (Java units) that references a type variable
+/// whose declaring class or method does not lexically enclose that class at its placed
+/// position (for example, an `Enclosing::Method` anonymous class that [`place`] left as a
+/// `static` member class because another method also names it). Returns whether any type
+/// changed.
+fn erase_out_of_scope_vars(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
+    let scopes = lexical_class_scopes(ast);
+    let mut changed = false;
+    let object = cx.program.object_type();
+    for c in &mut ast.classes {
+        if c.hidden.is_some() {
+            continue;
+        }
+        let Some(class_scope) = scopes.get(&c.id) else {
+            continue;
+        };
+        for tp in &mut c.type_params {
+            for b in &mut tp.bounds {
+                changed |= erase_if_out_of_scope(cx, b, class_scope);
+            }
+            tp.bounds.retain(|b| {
+                !matches!(b, JType::Class { ty, args, outer: None } if *ty == object && args.is_empty())
+            });
+        }
+        if let Some(sup) = &mut c.superclass {
+            changed |= erase_if_out_of_scope(cx, sup, class_scope);
+        }
+        for iface in &mut c.interfaces {
+            changed |= erase_if_out_of_scope(cx, iface, class_scope);
+        }
+        for rc in &mut c.record_components {
+            changed |= erase_if_out_of_scope(cx, &mut rc.ty, class_scope);
+        }
+        for member in &mut c.members {
+            match member {
+                MemberAst::Field(f) => {
+                    let scope: &[JTypeVarOwner] = if f.access.is_static() {
+                        &[]
+                    } else {
+                        class_scope
+                    };
+                    changed |= erase_if_out_of_scope(cx, &mut f.ty, scope);
+                    if let Some(init) = &mut f.init {
+                        changed |= erase_expr_out_of_scope(cx, init, scope);
+                    }
+                }
+                MemberAst::Method(m) => {
+                    let mut scope = Vec::with_capacity(class_scope.len() + 1);
+                    scope.push(JTypeVarOwner::Method(m.id));
+                    if !m.access.is_static() {
+                        scope.extend_from_slice(class_scope);
+                    }
+                    for tp in &mut m.type_params {
+                        for b in &mut tp.bounds {
+                            changed |= erase_if_out_of_scope(cx, b, &scope);
+                        }
+                        tp.bounds.retain(|b| {
+                            !matches!(b, JType::Class { ty, args, outer: None } if *ty == object && args.is_empty())
+                        });
+                    }
+                    changed |= erase_if_out_of_scope(cx, &mut m.ret, &scope);
+                    for th in &mut m.throws {
+                        changed |= erase_if_out_of_scope(cx, th, &scope);
+                    }
+                    for local in &mut m.body.locals {
+                        changed |= erase_if_out_of_scope(cx, &mut local.ty, &scope);
+                    }
+                    changed |= erase_stmts_out_of_scope(cx, &mut m.body.stmts, &scope);
+                }
+                MemberAst::Synth(_) | MemberAst::Class(_) => {}
+            }
+        }
+    }
+    changed
+}
+
+/// The lexical `JTypeVarOwner`s in scope at each reachable non-hidden class of `ast` after
+/// placement (JLS §6.3): a class's own owner plus, when it is a non-static `Class`, its
+/// enclosing class or method's scope.
+fn lexical_class_scopes(ast: &UnitAst) -> BTreeMap<ClassId, Vec<JTypeVarOwner>> {
+    let by_id: BTreeMap<ClassId, usize> = ast
+        .classes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id, i))
+        .collect();
+    let mut out: BTreeMap<ClassId, Vec<JTypeVarOwner>> = BTreeMap::new();
+    let mut stack: Vec<(ClassId, Vec<JTypeVarOwner>)> = vec![(ast.top, Vec::new())];
+    while let Some((id, enclosing)) = stack.pop() {
+        if out.contains_key(&id) {
+            continue;
+        }
+        let Some(c) = by_id.get(&id).and_then(|&i| ast.classes.get(i)) else {
+            continue;
+        };
+        if c.hidden.is_some() {
+            continue;
+        }
+        let mut class_scope = Vec::with_capacity(enclosing.len() + 1);
+        class_scope.push(JTypeVarOwner::Class(c.ty));
+        if !c.access.is_static() && c.kind == JClassKind::Class {
+            class_scope.extend_from_slice(&enclosing);
+        }
+        for member in &c.members {
+            match member {
+                MemberAst::Class(child) => {
+                    stack.push((*child, class_scope.clone()));
+                }
+                MemberAst::Method(m) => {
+                    let mut method_scope = Vec::with_capacity(class_scope.len() + 1);
+                    method_scope.push(JTypeVarOwner::Method(m.id));
+                    if !m.access.is_static() {
+                        method_scope.extend_from_slice(&class_scope);
+                    }
+                    for s in
+                        walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::LocalClass(_))).items
+                    {
+                        if let Stmt::LocalClass(child) = s {
+                            stack.push((*child, method_scope.clone()));
+                        }
+                    }
+                    for e in walk::find_exprs(&m.body.stmts, |e| {
+                        matches!(e.kind, ExprKind::New { body: Some(_), .. })
+                    })
+                    .items
+                    {
+                        if let ExprKind::New {
+                            body: Some(child), ..
+                        } = e.kind
+                        {
+                            stack.push((child, method_scope.clone()));
+                        }
+                    }
+                }
+                MemberAst::Field(f) => {
+                    if let Some(init) = &f.init {
+                        let field_scope = if f.access.is_static() {
+                            Vec::new()
+                        } else {
+                            class_scope.clone()
+                        };
+                        walk::for_each_expr_in(init, &mut |e| {
+                            if let ExprKind::New {
+                                body: Some(child), ..
+                            } = e.kind
+                            {
+                                stack.push((child, field_scope.clone()));
+                            }
+                        });
+                    }
+                }
+                MemberAst::Synth(_) => {}
+            }
+        }
+        for ec in &c.enum_constants {
+            if let Some(child) = ec.body {
+                stack.push((child, Vec::new()));
+            }
+        }
+        out.insert(id, class_scope);
+    }
+    out
+}
+
+fn has_out_of_scope_var(t: &JType, scope: &[JTypeVarOwner], depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    match t {
+        JType::Prim(_) | JType::Null => false,
+        JType::TypeVar { owner, .. } => *owner != JTypeVarOwner::Synth && !scope.contains(owner),
+        JType::Array(c) => has_out_of_scope_var(c, scope, depth + 1),
+        JType::Class { args, outer, .. } => {
+            outer
+                .as_deref()
+                .is_some_and(|o| has_out_of_scope_var(o, scope, depth + 1))
+                || args.iter().any(|a| {
+                    a.ty()
+                        .is_some_and(|x| has_out_of_scope_var(x, scope, depth + 1))
+                })
+        }
+        JType::Wildcard(a) => a
+            .ty()
+            .is_some_and(|x| has_out_of_scope_var(x, scope, depth + 1)),
+        JType::Intersection(parts) => parts
+            .iter()
+            .any(|p| has_out_of_scope_var(p, scope, depth + 1)),
+    }
+}
+
+fn erase_jtype(cx: &Cx<'_, '_>, t: &JType, depth: usize) -> JType {
+    if depth > walk::WALK_DEPTH {
+        return JType::class(cx.program.object_type());
+    }
+    match t {
+        JType::Prim(_) | JType::Null => t.clone(),
+        JType::Class { ty, .. } => JType::class(*ty),
+        JType::Array(c) => JType::Array(Box::new(erase_jtype(cx, c, depth + 1))),
+        JType::TypeVar { owner, index, .. } => {
+            let tv_owner = match *owner {
+                JTypeVarOwner::Class(c) => Some(TypeVarOwner::Class(c)),
+                JTypeVarOwner::Method(m) => Some(TypeVarOwner::Method(m)),
+                JTypeVarOwner::Synth => None,
+            };
+            tv_owner
+                .and_then(|o| {
+                    let erased = cx.sigs.erasure(
+                        cx.program,
+                        &Type::TypeVar(TypeVar {
+                            owner: o,
+                            index: *index,
+                        }),
+                    );
+                    crate::skeleton::source_type(cx, &erased)
+                })
+                .unwrap_or_else(|| JType::class(cx.program.object_type()))
+        }
+        JType::Wildcard(a) => a.ty().map_or_else(
+            || JType::class(cx.program.object_type()),
+            |x| erase_jtype(cx, x, depth + 1),
+        ),
+        JType::Intersection(parts) => parts.first().map_or_else(
+            || JType::class(cx.program.object_type()),
+            |p| erase_jtype(cx, p, depth + 1),
+        ),
+    }
+}
+
+fn erase_if_out_of_scope(cx: &Cx<'_, '_>, t: &mut JType, scope: &[JTypeVarOwner]) -> bool {
+    if !has_out_of_scope_var(t, scope, 0) {
+        return false;
+    }
+    *t = erase_jtype(cx, t, 0);
+    true
+}
+
+fn erase_one_expr_out_of_scope(cx: &Cx<'_, '_>, x: &mut Expr, scope: &[JTypeVarOwner]) -> bool {
+    let mut ch = erase_if_out_of_scope(cx, &mut x.ty, scope);
+    match &mut x.kind {
+        ExprKind::Cast { ty, .. }
+        | ExprKind::New { ty, .. }
+        | ExprKind::NewArray { ty, .. }
+        | ExprKind::InstanceOf { ty, .. } => {
+            ch |= erase_if_out_of_scope(cx, ty, scope);
+        }
+        ExprKind::Call { type_args, .. }
+        | ExprKind::ExternCall { type_args, .. }
+        | ExprKind::MethodRef { type_args, .. }
+            if type_args.iter().any(|t| has_out_of_scope_var(t, scope, 0)) =>
+        {
+            type_args.clear();
+            ch = true;
+        }
+        _ => {}
+    }
+    ch
+}
+
+fn erase_expr_out_of_scope(cx: &Cx<'_, '_>, e: &mut Expr, scope: &[JTypeVarOwner]) -> bool {
+    walk::rewrite_expr_tree(e, |x| erase_one_expr_out_of_scope(cx, x, scope)).changed
+}
+
+fn erase_stmts_out_of_scope(
+    cx: &Cx<'_, '_>,
+    stmts: &mut Vec<Stmt>,
+    scope: &[JTypeVarOwner],
+) -> bool {
+    walk::rewrite_exprs(stmts, |x| erase_one_expr_out_of_scope(cx, x, scope)).changed
 }
 
 /// The comment of an anonymous class finish places as a member class (followed by the

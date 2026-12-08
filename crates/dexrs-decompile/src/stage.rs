@@ -60,6 +60,7 @@ const CHUNK: usize = 2048;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LiftFailure {
     reason: String,
+    rejected: bool,
 }
 
 impl LiftFailure {
@@ -76,6 +77,13 @@ impl LiftFailure {
         &self.reason
     }
 
+    /// Whether ART's verifier rejects the code for the same reason
+    /// ([`dexrs_lift::Error::verifier_rejects`]).
+    #[must_use]
+    pub const fn verifier_rejects(&self) -> bool {
+        self.rejected
+    }
+
     /// The failure of lifting with `dexrs_lift`.
     pub(crate) fn of(e: &dexrs_lift::Error) -> Self {
         let reason = if e.kind() == "budget" {
@@ -83,7 +91,10 @@ impl LiftFailure {
         } else {
             format!("lift: {}", e.kind())
         };
-        Self { reason }
+        Self {
+            reason,
+            rejected: e.verifier_rejects(),
+        }
     }
 }
 
@@ -811,6 +822,7 @@ pub fn ir_of<'r>(
         if recomputed && *run.hooks() != HooksRecord::of(opts, hooks) {
             return Ok(Err(LiftFailure {
                 reason: LiftFailure::HOOKS_MISMATCH.to_owned(),
+                rejected: false,
             }));
         }
         if let Some(r) = run.cleaned_ir(program, opts, hooks, m) {
@@ -1196,6 +1208,7 @@ mod tests {
     fn a_lift_failure_reads_as_the_driver_reports_it() {
         let f = LiftFailure {
             reason: "budget".to_owned(),
+            rejected: false,
         };
         assert_eq!(f.reason(), "budget");
         assert_eq!(f.to_string(), "budget");

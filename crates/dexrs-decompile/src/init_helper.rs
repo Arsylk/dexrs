@@ -26,8 +26,10 @@
 //! The helper's body names `Class.forName(String, boolean, ClassLoader)`,
 //! `Class.getName()`, `Class.getClassLoader()`, `getMessage()` (of `Throwable` or a
 //! superclass of `ClassNotFoundException` below it), `ClassNotFoundException` and
-//! `NoClassDefFoundError`, which the AST names by their ids in the program: a program that
-//! does not intern them all cannot declare it. Neither can a class of another unit, nor an
+//! `NoClassDefFoundError`. The five classes are named by their `TypeId`s in the program (a
+//! program that does not intern them all cannot declare it); each of the four calls uses
+//! its `MethodId` when the program interns it and falls back to [`ExprKind::ExternCall`]
+//! otherwise. Neither can a class of another unit, nor an
 //! annotation type (which declares no method with a body). A member whose printed code then
 //! calls a helper that is not declared is returned as failing, with
 //! [`UNDECLARABLE`] as the reason, and drops a tier like any other failing body.
@@ -48,7 +50,9 @@ pub(crate) const INIT: &str = "dexrs$init";
 /// The reason of a member whose code calls a helper its class cannot declare.
 pub(crate) const UNDECLARABLE: &str = "no Java form: class initialisation without dexrs$init";
 
-/// The program's ids of what the helper's body names.
+/// The program's ids of what the helper's body names. Each of the four standard calls uses
+/// its `MethodId` when the program interns it and falls back to [`ExprKind::ExternCall`]
+/// otherwise, so a program that only interns the five classes still declares the helper.
 #[derive(Clone, Copy, Debug)]
 struct Names {
     class: TypeId,
@@ -57,16 +61,16 @@ struct Names {
     not_found: TypeId,
     no_def: TypeId,
     no_def_ctor: Option<MethodId>,
-    for_name: MethodId,
-    get_name: MethodId,
-    get_loader: MethodId,
-    get_message: MethodId,
+    for_name: Option<MethodId>,
+    get_name: Option<MethodId>,
+    get_loader: Option<MethodId>,
+    get_message: Option<MethodId>,
 }
 
 impl Names {
-    /// Looks the names up in `s`; `None` when the program does not intern one of them (the
-    /// `NoClassDefFoundError(String)` constructor may be missing: the creation prints the
-    /// same without it).
+    /// Looks the names up in `s`; `None` when the program does not intern one of the five
+    /// required classes (the four standard method ids and `NoClassDefFoundError(String)` may
+    /// be missing: missing methods print as [`ExprKind::ExternCall`]).
     fn of(s: &Symbols) -> Option<Self> {
         let get_message = [
             "Ljava/lang/ClassNotFoundException;",
@@ -75,7 +79,7 @@ impl Names {
             "Ljava/lang/Throwable;",
         ]
         .iter()
-        .find_map(|c| s.lookup_method_desc(&format!("{c}->getMessage()Ljava/lang/String;")))?;
+        .find_map(|c| s.lookup_method_desc(&format!("{c}->getMessage()Ljava/lang/String;")));
         Some(Self {
             class: s.lookup_type("Ljava/lang/Class;")?,
             string: s.lookup_type("Ljava/lang/String;")?,
@@ -86,10 +90,10 @@ impl Names {
                 .lookup_method_desc("Ljava/lang/NoClassDefFoundError;-><init>(Ljava/lang/String;)V"),
             for_name: s.lookup_method_desc(
                 "Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
-            )?,
-            get_name: s.lookup_method_desc("Ljava/lang/Class;->getName()Ljava/lang/String;")?,
+            ),
+            get_name: s.lookup_method_desc("Ljava/lang/Class;->getName()Ljava/lang/String;"),
             get_loader: s
-                .lookup_method_desc("Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;")?,
+                .lookup_method_desc("Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;"),
             get_message,
         })
     }
@@ -104,18 +108,38 @@ impl Names {
     }
 }
 
-/// A call `recv.m(args)` (static without a receiver) returning `ty`.
-fn call(recv: Option<Expr>, m: MethodId, kind: InvokeKind, args: Vec<Expr>, ty: JType) -> Expr {
-    Expr::synth(
-        ExprKind::Call {
+/// A call `recv.m(args)` (static without a receiver) returning `ty`: a normal `Call` when
+/// the program interns `m`, else an `ExternCall` on `(class, name, descriptor)`.
+#[allow(clippy::too_many_arguments, reason = "call target + extern fallback")]
+fn call(
+    recv: Option<Expr>,
+    m: Option<MethodId>,
+    class: TypeId,
+    name: &'static str,
+    descriptor: &'static str,
+    kind: InvokeKind,
+    args: Vec<Expr>,
+    ty: JType,
+) -> Expr {
+    let expr_kind = match m {
+        Some(m) => ExprKind::Call {
             recv: recv.map(Box::new),
             target: InvokeTarget::Method(m),
             kind,
             type_args: Vec::new(),
             args,
         },
-        ty,
-    )
+        None => ExprKind::ExternCall {
+            class,
+            name: name.into(),
+            descriptor: descriptor.into(),
+            kind,
+            recv: recv.map(Box::new),
+            type_args: Vec::new(),
+            args,
+        },
+    };
+    Expr::synth(expr_kind, ty)
 }
 
 /// The helper, caused by member `cause`.
@@ -152,11 +176,17 @@ fn helper(names: &Names, symbols: &Symbols, cause: MemberKey) -> SynthMethodAst 
     let load = call(
         None,
         names.for_name,
+        names.class,
+        "forName",
+        "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
         InvokeKind::Static,
         vec![
             call(
                 Some(c_read()),
                 names.get_name,
+                names.class,
+                "getName",
+                "()Ljava/lang/String;",
                 InvokeKind::Virtual,
                 Vec::new(),
                 string.clone(),
@@ -165,6 +195,9 @@ fn helper(names: &Names, symbols: &Symbols, cause: MemberKey) -> SynthMethodAst 
             call(
                 Some(c_read()),
                 names.get_loader,
+                names.class,
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
                 InvokeKind::Virtual,
                 Vec::new(),
                 JType::class(names.loader),
@@ -175,6 +208,9 @@ fn helper(names: &Names, symbols: &Symbols, cause: MemberKey) -> SynthMethodAst 
     let message = call(
         Some(Expr::local(caught, not_found.clone())),
         names.get_message,
+        names.not_found,
+        "getMessage",
+        "()Ljava/lang/String;",
         InvokeKind::Virtual,
         Vec::new(),
         string,
@@ -578,21 +614,30 @@ mod tests {
         });
     }
 
-    /// In a program that does not intern what the helper's body names (plan.dex names no
-    /// `Class.forName`), a call naming a class of the unit fails its method too.
+    /// When a program interns the helper's classes (here via the framework set) but not its
+    /// `MethodId`s (plan.dex names no `Class.forName`), `ExternCall` still declares the helper
+    /// and javac accepts it; without those classes (no framework set), `Names::of` is `None`
+    /// and the call fails its method.
     #[test]
     fn a_program_without_the_helper_s_names_fails_the_call() {
+        // Positive: `plan.dex` + framework has the classes, not `Class.forName`, so ExternCall
+        // declares the helper.
         with_dex("plan.dex", |program| {
             let opts = DecompileOptions::default();
             let plan = crate::plan(program, &opts, &crate::Hooks::none());
             let s = program.symbols();
-            assert!(Names::of(s).is_none());
+            assert!(
+                s.lookup_method_desc(
+                    "Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;"
+                )
+                .is_none()
+            );
+            assert!(Names::of(s).is_some());
             let io = s.lookup_type("Lt/Io;").unwrap();
             let make = s.lookup_method_desc("Lt/Io;->make()Lt/Io$In;").unwrap();
             let unit = plan.unit_of(program.class_id(io).unwrap()).unwrap();
             let mut out =
                 decompile_unit(program, &plan, unit, &opts, &crate::Hooks::none()).unwrap();
-            assert!(declare(s, &mut out.ast).is_empty());
             let c = out.ast.classes.iter_mut().find(|c| c.ty == io).unwrap();
             for m in &mut c.members {
                 if let MemberAst::Method(x) = m {
@@ -601,13 +646,69 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(declare(s, &mut out.ast), vec![make]);
+            assert!(declare(s, &mut out.ast).is_empty());
+            let text = print(program, &plan, &out.ast);
             assert!(
-                out.ast
-                    .classes
-                    .iter()
-                    .all(|c| c.synth_method(INIT).is_none())
+                text.contains("Class.forName(c.getName(), true, c.getClassLoader());"),
+                "{text}"
             );
         });
+        // Negative: without the framework classes, `ClassNotFoundException` is not interned
+        // and the call fails its method.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("data")
+            .join("plan.dex");
+        let artifact = Artifact::open(&path).unwrap();
+        let entries = artifact.dex_entries().unwrap();
+        let mut program = Program::new();
+        for entry in &entries {
+            let dex = entry.open().unwrap();
+            program
+                .add_dex_with(
+                    &entry.to_string(),
+                    dex,
+                    Role::Primary,
+                    entry.is_art_loadable(),
+                )
+                .unwrap();
+        }
+        program.finish().unwrap();
+        program.build_xrefs();
+        let opts = DecompileOptions::default();
+        let plan = crate::plan(&program, &opts, &crate::Hooks::none());
+        let s = program.symbols();
+        assert!(Names::of(s).is_none());
+        let io = s.lookup_type("Lt/Io;").unwrap();
+        let make = s.lookup_method_desc("Lt/Io;->make()Lt/Io$In;").unwrap();
+        let unit = plan.unit_of(program.class_id(io).unwrap()).unwrap();
+        let mut out = decompile_unit(&program, &plan, unit, &opts, &crate::Hooks::none()).unwrap();
+        let c = out.ast.classes.iter_mut().find(|c| c.ty == io).unwrap();
+        for m in &mut c.members {
+            if let MemberAst::Method(x) = m {
+                if x.id == make {
+                    x.body.stmts.insert(
+                        0,
+                        Stmt::Expr(Expr::synth(
+                            ExprKind::SynthCall {
+                                class: io,
+                                name: INIT.into(),
+                                recv: None,
+                                type_args: Vec::new(),
+                                args: vec![Expr::lit(Literal::Null, JType::Null)],
+                            },
+                            JType::VOID,
+                        )),
+                    );
+                }
+            }
+        }
+        assert_eq!(declare(s, &mut out.ast), vec![make]);
+        assert!(
+            out.ast
+                .classes
+                .iter()
+                .all(|c| c.synth_method(INIT).is_none())
+        );
     }
 }

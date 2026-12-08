@@ -477,13 +477,32 @@ fn sure_slots(
     )
 }
 
-/// Casts the receiver of call `e` to its raw type when the receiver's type is parameterised
-/// with a wildcard and an argument surely does not convert to its parameter, typed by the
-/// capture of that wildcard, while it converts to the parameter's erasure (`t2<?, ?> t;
-/// t.j(t.i(x))`: each evaluation of `t` captures anew, so the captures differ, where the
-/// source captured once in a generic helper R8 inlined, `getUnknownFieldsSerializedSize(
-/// UnknownFieldSchema<UT, UB>, T)` in protobuf): `((t2) t).j(((t2) t).i(x))`, which javac
-/// accepts with an unchecked warning, the raw receiver erasing the parameters.
+/// Whether `t` contains any wildcard type argument or captured wildcard.
+fn has_wildcard(t: &JType, depth: usize) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    match t {
+        JType::Wildcard(_) => true,
+        JType::Array(c) => has_wildcard(c, depth + 1),
+        JType::Class { args, outer, .. } => {
+            args.iter().any(|a| {
+                !matches!(a, JTypeArg::Type(_))
+                    || a.ty().is_some_and(|x| has_wildcard(x, depth + 1))
+            }) || outer.as_deref().is_some_and(|o| has_wildcard(o, depth + 1))
+        }
+        JType::Intersection(parts) => parts.iter().any(|p| has_wildcard(p, depth + 1)),
+        _ => false,
+    }
+}
+
+/// Casts the receiver of call `e` to its raw type when the receiver's type (or a bound of a
+/// type-variable receiver) is parameterised with a wildcard and an argument surely does not
+/// convert to its parameter, typed with a non-denotable wildcard capture, while it converts
+/// to the parameter's erasure (`t2<?, ?> t; t.j(t.i(x))`, or `ObservableSource<? extends U>
+/// other; other.subscribe(observer)` where the parameter is `Observer<? super CAP#1>`):
+/// `((t2) t).j(((t2) t).i(x))`, which javac accepts with an unchecked warning, the raw
+/// receiver erasing the parameters.
 fn raw_receiver(cx: &Cx<'_>, e: &mut Expr) -> bool {
     let ExprKind::Call {
         recv: Some(r),
@@ -502,30 +521,51 @@ fn raw_receiver(cx: &Cx<'_>, e: &mut Expr) -> bool {
     let Some(rt) = cx.sure_type(r) else {
         return false;
     };
-    let JType::Class { args: targs, .. } = &rt else {
-        return false;
+    let wildcard_recv = match &rt {
+        JType::Class { .. } => has_wildcard(&rt, 0),
+        JType::TypeVar { owner, index, .. } => cx
+            .with_typer(|t| t.var_bounds(*owner, *index))
+            .is_some_and(|bs| bs.iter().any(|b| has_wildcard(b, 0))),
+        _ => false,
     };
-    if !targs.iter().any(|a| !matches!(a, JTypeArg::Type(_))) {
+    if !wildcard_recv {
         return false;
     }
     let Some(ps) = params(cx, e) else {
         return false;
     };
-    // A parameter typed by the capture of `?` or `? extends X` (a `? super X` one takes a
-    // cast to X instead, in `fit`) that the argument surely does not convert to while it
-    // converts to the parameter's erasure.
+    // A parameter containing a non-denotable wildcard capture (excluding a top-level
+    // `? super X` with denotable `X`, which `fit` handles by casting the argument to `X`)
+    // that the argument surely does not convert to while it converts to the parameter's
+    // erasure.
     let clash = args.iter().zip(&ps).any(|(a, p)| {
-        let Some(p @ JType::Wildcard(w)) = p else {
+        let Some(p) = p else {
             return false;
         };
-        !matches!(**w, JTypeArg::Super(_))
-            && cx.compatible(a, p, false) == Subtype::No
+        if denotable(p, 0) {
+            return false;
+        }
+        if let JType::Wildcard(w) = p {
+            if let JTypeArg::Super(x) = &**w {
+                if generic(x)
+                    && denotable(x, 0)
+                    && vars_in_scope(cx, x, 0)
+                    && cx.compatible(a, &cx.erasure(x), false) == Subtype::Yes
+                {
+                    return false;
+                }
+            }
+        }
+        cx.compatible(a, p, false) == Subtype::No
             && cx.compatible(a, &cx.erasure(p), false) == Subtype::Yes
     });
     if !clash {
         return false;
     }
     let raw = cx.erasure(&rt);
+    if !matches!(raw, JType::Class { .. }) {
+        return false;
+    }
     if let ExprKind::Call { recv: Some(r), .. } = &mut e.kind {
         let old = walk::take_expr(r);
         walk::replace_expr(r, cast(raw, old));

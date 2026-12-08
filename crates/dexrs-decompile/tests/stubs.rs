@@ -527,4 +527,87 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn verifier_rejected_method_prints_hollowed_placeholder() {
+        // `docs/DECOMPILE.md` §11: a method whose lift fails with a hard ART verifier
+        // rejection (`dexrs_lift::Error::verifier_rejects()`) prints the hollowed
+        // placeholder and is counted under `hollowed`, while a non-verifier lift failure
+        // (such as an exhausted lift budget) keeps a tier-4 stub with its fallback reason.
+        let body = format!(
+            "{}\n.method public static junk()I\n    .registers 2\n    \
+             add-int v0, v1, v1\n    return v0\n.end method\n\n\
+             .method public static ok(I)I\n    .registers 3\n    \
+             add-int/lit8 v0, p0, 0x1\n    return v0\n.end method\n",
+            ctor("public", "", 1, ""),
+        );
+        let Some((_scratch, dex)) = common::smali::assemble(
+            "verifier-hollowed",
+            &[smali("vh/Pack", "java/lang/Object", &body)],
+        ) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let hooks = dexrs_decompile::Hooks::none();
+
+        // Positive: `junk()` reads an undefined register -> hollowed placeholder, compiles.
+        let opts = DecompileOptions::default();
+        let plan = dexrs_decompile::plan(&program, &opts, &hooks);
+        let out = dexrs_decompile::decompile_unit(
+            &program,
+            &plan,
+            plan.unit_ids().next().unwrap(),
+            &opts,
+            &hooks,
+        )
+        .unwrap();
+        let junk = out
+            .methods
+            .iter()
+            .find(|m| m.name.contains("junk"))
+            .unwrap();
+        assert!(junk.hollowed, "{junk:?}");
+        assert!(junk.reasons.is_empty(), "{junk:?}");
+        assert!(
+            out.text
+                .contains("/* dex-rs: body removed by the packer */"),
+            "{}",
+            out.text
+        );
+        assert!(!out.text.contains("dex-rs: tier 4"), "{}", out.text);
+        let mut counts = dexrs_decompile::TierCounts::default();
+        for m in &out.methods {
+            counts.add_method(m);
+        }
+        assert_eq!(counts.hollowed, 1, "{counts:?}");
+        assert_eq!(counts.bytecode, 0, "{counts:?}");
+        if let Some(r) = common::javac(
+            "verifier-hollowed",
+            &[(out.path.as_str(), out.text.as_str())],
+        ) {
+            r.unwrap_or_else(|e| panic!("javac rejects:\n{}\n{e}", out.text));
+        }
+
+        // Negative: exhausting lift budget on `ok(I)I` is NOT a verifier rejection.
+        let mut tight = DecompileOptions::default();
+        tight.budgets.lift = 1;
+        let out_tight = dexrs_decompile::decompile_unit(
+            &program,
+            &plan,
+            plan.unit_ids().next().unwrap(),
+            &tight,
+            &hooks,
+        )
+        .unwrap();
+        let ok = out_tight
+            .methods
+            .iter()
+            .find(|m| m.name.contains("ok"))
+            .unwrap();
+        assert!(!ok.hollowed, "{ok:?}");
+        assert_eq!(ok.tier, dexrs_ast::Tier::Bytecode, "{ok:?}");
+        assert!(ok.reasons.iter().any(|r| r == "budget"), "{ok:?}");
+    }
 }
