@@ -66,6 +66,14 @@ pub(crate) struct JumpTarget {
 }
 
 /// Mutable state for lowering a single Java method body.
+/// Resolved helper methods for a Kotlin `val/var x by delegate` local (`LocalDelegatedPropertyPass`).
+#[derive(Clone, Debug)]
+pub(crate) struct LocalDelegateInfo {
+    pub(crate) getter: Option<MethodId>,
+    pub(crate) setter: Option<MethodId>,
+    pub(crate) val_ty: JType,
+}
+
 pub(crate) struct MethodLowerer<'a, 'b> {
     pub(crate) cx: &'a JavaUnitCx<'a>,
     pub(crate) class: &'a ClassAst,
@@ -98,6 +106,61 @@ pub(crate) struct MethodLowerer<'a, 'b> {
     pub(crate) inline_return: Option<(Option<VarKey>, DraftBlock)>,
     /// Current AST lowering recursion depth (bounded by [`MAX_LOWER_DEPTH`]).
     pub(crate) depth: u16,
+    /// Kotlin lowering state (`docs/VERIFY.md` §2.2).
+    pub(crate) is_suspend: bool,
+    pub(crate) is_composable: bool,
+    pub(crate) cont_val: Option<DraftVal>,
+    pub(crate) compose_val: Option<DraftVal>,
+    pub(crate) backing_field: Option<FieldId>,
+    pub(crate) backing_is_static: bool,
+    pub(crate) in_tail_return: bool,
+    pub(crate) builder_cont_val: Option<DraftVal>,
+    pub(crate) local_delegates: BTreeMap<LocalId, LocalDelegateInfo>,
+    pub(crate) non_null_locals: std::collections::BTreeSet<LocalId>,
+}
+
+impl<'a, 'b> MethodLowerer<'a, 'b> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_kotlin(
+        cx: &'a JavaUnitCx<'a>,
+        class: &'a ClassAst,
+        ret_ty: JType,
+        locals: &'a [LocalDecl],
+        ssa: SsaBuilder,
+        this_val: Option<DraftVal>,
+        enum_ctor_params: Option<(DraftVal, DraftVal)>,
+        lambda_tasks: &'b mut Vec<PendingLambda<'a>>,
+    ) -> Self {
+        Self {
+            cx,
+            class,
+            ret_ty,
+            locals,
+            ssa,
+            this_val,
+            enum_ctor_params,
+            pending_ctor_stores: Vec::new(),
+            pending_field_inits: Vec::new(),
+            compact_record_stores: Vec::new(),
+            cleanup_stack: Vec::new(),
+            jump_stack: Vec::new(),
+            lambda_tasks,
+            captured_map: BTreeMap::new(),
+            synth_local_vars: None,
+            inline_return: None,
+            depth: 0,
+            is_suspend: false,
+            is_composable: false,
+            cont_val: None,
+            compose_val: None,
+            backing_field: None,
+            backing_is_static: false,
+            in_tail_return: false,
+            builder_cont_val: None,
+            local_delegates: BTreeMap::new(),
+            non_null_locals: std::collections::BTreeSet::new(),
+        }
+    }
 }
 
 impl<'a> MethodLowerer<'a, '_> {
@@ -319,10 +382,167 @@ impl<'a> MethodLowerer<'a, '_> {
             }
             Stmt::Declare { local, init } => {
                 if let Some(init_expr) = init {
+                    if let (Some(kp), ExprKind::LocalDelegate(inner)) =
+                        (self.cx.kotlin, &init_expr.kind)
+                    {
+                        let mut del_v = lower_expr(self, inner, true, fuel)?;
+                        let del_ty = self.ssa.val_type(del_v);
+                        let val_ty = init_expr.ty.clone();
+                        let val_tid = erase_jtype(self.cx.symbols(), &val_ty);
+                        let cur_mid = self.ssa.method_id();
+                        let symbols = self.cx.symbols();
+                        let mut getter = None;
+                        let mut setter = None;
+                        let mut helper_param_ty = None;
+                        for mem in &self.class.members {
+                            let dexrs_ast::MemberAst::Method(hm) = mem else {
+                                continue;
+                            };
+                            let is_local_del_helper = hm.hidden.as_ref().is_some_and(|h| {
+                                h.absorbed_by == Some(dexrs_ast::MemberKey::Method(cur_mid))
+                                    && matches!(
+                                        h.why,
+                                        dexrs_ast::HideKind::Kotlin(
+                                            dexrs_ast::KotlinHide::Delegate(pid)
+                                        ) if pid.index == u32::MAX
+                                    )
+                            });
+                            if !is_local_del_helper {
+                                continue;
+                            }
+                            let Some(pr) = symbols
+                                .get_method(hm.id)
+                                .and_then(|ms| symbols.get_proto(ms.proto))
+                            else {
+                                continue;
+                            };
+                            let Some(&p0) = pr.params.first() else {
+                                continue;
+                            };
+                            let p0_desc = symbols.type_desc(p0);
+                            let compat = del_ty.is_none_or(|dt| {
+                                dt == p0
+                                    || self.cx.program.is_subtype(dt, p0)
+                                        == dexrs_model::Subtype::Yes
+                                    || kp.library().class_file_subtype(dt, p0_desc)
+                                    || self.cx.program.superclass(dt).is_some_and(|s| {
+                                        s == p0 || kp.library().class_file_subtype(s, p0_desc)
+                                    })
+                            });
+                            if !compat {
+                                continue;
+                            }
+                            if pr.params.len() == 1 && val_tid.is_none_or(|vt| pr.ret == vt) {
+                                getter = Some(hm.id);
+                                helper_param_ty = Some(p0);
+                            } else if pr.params.len() == 2
+                                && val_tid.is_none_or(|vt| pr.params.get(1).copied() == Some(vt))
+                            {
+                                setter = Some(hm.id);
+                                helper_param_ty = Some(p0);
+                            }
+                        }
+                        if let Some(p0) = helper_param_ty {
+                            if del_ty != Some(p0) {
+                                del_v = self
+                                    .ssa
+                                    .emit_val(
+                                        TypeHint::Exact(p0),
+                                        Some(p0),
+                                        init_expr.prov,
+                                        fuel,
+                                        |dst| DraftOp::CheckCast {
+                                            dst,
+                                            obj: del_v,
+                                            ty: p0,
+                                        },
+                                    )
+                                    .map_err(ssa_to_unverified)?;
+                            }
+                        }
+                        let vk = self.var_of(*local);
+                        self.ssa.write_var(vk, del_v);
+                        self.local_delegates.insert(
+                            *local,
+                            LocalDelegateInfo {
+                                getter,
+                                setter,
+                                val_ty,
+                            },
+                        );
+                        return Ok(());
+                    }
                     let decl_ty = self
                         .local_decl(*local)
                         .map_or_else(|| init_expr.ty.clone(), |d| d.ty.clone());
+                    let init_is_nn = self.cx.kotlin.is_some_and(|kp| {
+                        crate::kotlin::expr::expr_is_kotlin_non_null(self, kp, init_expr)
+                    });
                     let val = lower_expr_to_type(self, init_expr, &decl_ty, fuel)?;
+                    if init_is_nn {
+                        self.non_null_locals.insert(*local);
+                    }
+                    // §2.2: explicit non-null type on a Kotlin local (`val x: T = e`) regenerates
+                    // `checkNotNullExpressionValue` (canonicalised to `NullCheck(val)` by §3.10).
+                    if let Some(kp) = self.cx.kotlin {
+                        let is_platform_source = match &init_expr.kind {
+                            ExprKind::Call {
+                                target: InvokeTarget::Method(mid),
+                                ..
+                            } => {
+                                let is_kotlin_callee =
+                                    self.cx.symbols().get_method(*mid).is_some_and(|ms| {
+                                        let d = self.cx.symbols().type_desc(ms.class);
+                                        d.starts_with("Lkotlin/")
+                                            || d.starts_with("Lkotlinx/")
+                                            || (d == "Ljava/util/Iterator;"
+                                                && self.cx.symbols().get_string(ms.name)
+                                                    == Some("next"))
+                                            || self
+                                                .cx
+                                                .program
+                                                .class(ms.class)
+                                                .is_some_and(|c| kp.is_kotlin_class(c.id))
+                                    });
+                                !is_kotlin_callee
+                            }
+                            ExprKind::Field { field, .. } => {
+                                let is_kotlin_owner =
+                                    self.cx.symbols().get_field(*field).is_some_and(|fs| {
+                                        let d = self.cx.symbols().type_desc(fs.class);
+                                        d.starts_with("Lkotlin/")
+                                            || d.starts_with("Lkotlinx/")
+                                            || self
+                                                .cx
+                                                .program
+                                                .class(fs.class)
+                                                .is_some_and(|c| kp.is_kotlin_class(c.id))
+                                    });
+                                !is_kotlin_owner
+                            }
+                            ExprKind::SynthCall { .. }
+                            | ExprKind::PropertyRead {
+                                prop: dexrs_ast::PropRef::JavaGetter { .. },
+                                ..
+                            } => true,
+                            _ => false,
+                        };
+                        let needs_check = self.local_decl(*local).is_some_and(|d| {
+                            !matches!(d.ty, JType::Prim(_))
+                                && d.kotlin.as_ref().is_some_and(|k| {
+                                    k.explicit_type && k.ty.null() == dexrs_ast::KNull::NotNull
+                                })
+                        }) && is_platform_source;
+                        if needs_check {
+                            crate::kotlin::expr::emit_check_not_null(
+                                self,
+                                kp,
+                                val,
+                                init_expr.prov,
+                                fuel,
+                            )?;
+                        }
+                    }
                     let vk = self.var_of(*local);
                     self.ssa.write_var(vk, val);
                 }
@@ -430,6 +650,17 @@ impl<'a> MethodLowerer<'a, '_> {
                     DraftOp::MonitorExit { obj: v }
                 };
                 self.ssa.emit(op, obj.prov, fuel).map_err(ssa_to_unverified)
+            }
+            Stmt::ForIn {
+                var,
+                range,
+                body,
+                label,
+            } if self.cx.kotlin.is_some() => {
+                crate::kotlin::stmt::lower_for_in(self, *var, range, body, *label, fuel)
+            }
+            Stmt::ComposeKey { keys, body } if self.cx.kotlin.is_some() => {
+                crate::kotlin::stmt::lower_compose_key(self, keys, body, fuel)
             }
             Stmt::ForIn { .. } => Err(Unverified::NoLowering("kotlin: for-in".into())),
             Stmt::ComposeKey { .. } => Err(Unverified::NoLowering("kotlin: compose key".into())),
@@ -2110,15 +2341,49 @@ impl<'a> MethodLowerer<'a, '_> {
         Ok(())
     }
 
-    fn lower_return(
+    pub(crate) fn lower_return(
         &mut self,
         expr_opt: Option<&'a Expr>,
         fuel: &mut Fuel,
     ) -> Result<(), Unverified> {
         let ret_ty = self.ret_ty.clone();
         let ret_val = match expr_opt {
-            Some(e) => Some(lower_expr_to_type(self, e, &ret_ty, fuel)?),
-            None => None,
+            Some(e) => {
+                let is_suspend_tail = self.is_suspend
+                    && matches!(&e.kind, ExprKind::KCall(kc) if kc.suspend)
+                    && self.cleanup_stack.is_empty();
+                let prev = self.in_tail_return;
+                if is_suspend_tail {
+                    self.in_tail_return = true;
+                }
+                let res = lower_expr_to_type(self, e, &ret_ty, fuel);
+                self.in_tail_return = prev;
+                Some(res?)
+            }
+            None => {
+                // In a `suspend fun` returning `Unit`, the JVM return type is `Object` and
+                // kotlinc returns `Unit.INSTANCE`.
+                if self.is_suspend && ret_ty.is_void() {
+                    if let Some(kp) = self.cx.kotlin {
+                        if let Some(unit_ty) = kp
+                            .runtime()
+                            .types(dexrs_kotlin::RuntimeRole::Unit)
+                            .first()
+                            .copied()
+                        {
+                            Some(crate::kotlin::expr::emit_unit_instance(
+                                self, kp, unit_ty, fuel,
+                            )?)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
         };
         // If we are inside an inlined `SynthMethodAst`, store into `inline_return` and goto its
         // continuation block!
@@ -2271,7 +2536,11 @@ impl<'a> MethodLowerer<'a, '_> {
         Ok(())
     }
 
-    fn lower_break(&mut self, label: Option<LabelId>, fuel: &mut Fuel) -> Result<(), Unverified> {
+    pub(crate) fn lower_break(
+        &mut self,
+        label: Option<LabelId>,
+        fuel: &mut Fuel,
+    ) -> Result<(), Unverified> {
         let target = match label {
             Some(l) => self
                 .jump_stack
@@ -2296,7 +2565,7 @@ impl<'a> MethodLowerer<'a, '_> {
         Ok(())
     }
 
-    fn lower_continue(
+    pub(crate) fn lower_continue(
         &mut self,
         label: Option<LabelId>,
         fuel: &mut Fuel,
@@ -2508,6 +2777,16 @@ pub(crate) fn lower_method<'a>(
         synth_local_vars: None,
         inline_return: None,
         depth: 0,
+        is_suspend: false,
+        is_composable: false,
+        cont_val: None,
+        compose_val: None,
+        backing_field: None,
+        backing_is_static: false,
+        in_tail_return: false,
+        builder_cont_val: None,
+        local_delegates: BTreeMap::new(),
+        non_null_locals: std::collections::BTreeSet::new(),
     };
 
     // Compact record constructor starts with implicit `super()` if not already in `stmts`.
@@ -2654,6 +2933,221 @@ pub(crate) fn lower_method<'a>(
             .ssa
             .terminate_return(None, None)
             .map_err(ssa_to_unverified)?;
+    }
+
+    lowerer.ssa.finish(fuel).map_err(ssa_to_unverified)
+}
+
+/// Lowers a Kotlin printed method (`docs/VERIFY.md` §2.2), adding any trailing JVM parameters
+/// (`Continuation`, `Composer`, `$changed`, `$default`), emitting Kotlin entry checks/markers,
+/// lowering the body, and handling `Unit` implicit returns.
+pub(crate) fn lower_method_kotlin<'a>(
+    cx: &'a JavaUnitCx<'a>,
+    kp: &dexrs_kotlin::KotlinProgram,
+    class: &'a ClassAst,
+    m: &'a MethodAst,
+    lambda_tasks: &mut Vec<PendingLambda<'a>>,
+    fuel: &mut Fuel,
+) -> Result<LoweredMethod, Unverified> {
+    if m.kind == MethodKind::StaticInit {
+        return lower_clinit_from_class(cx, class, m, true, lambda_tasks, fuel);
+    }
+
+    let symbols = cx.symbols();
+    let first_temp = m.body.locals.len() as u32 + 16;
+    let mut ssa = SsaBuilder::new(m.id, first_temp);
+    for (i, decl) in m.body.locals.iter().enumerate() {
+        let tid = erase_jtype(symbols, &decl.ty);
+        let hint = type_hint_of_jtype(symbols, &decl.ty);
+        ssa.set_var_hint(VarKey(i as u32), hint, tid);
+    }
+
+    let this_val = if m.kind.is_static() {
+        None
+    } else {
+        Some(ssa.add_param(TypeHint::Exact(class.ty), Some(class.ty)))
+    };
+
+    let proto_params: Vec<TypeId> = symbols
+        .get_method(m.id)
+        .and_then(|ms| symbols.get_proto(ms.proto))
+        .map(|pr| pr.params.to_vec())
+        .unwrap_or_default();
+
+    let entry = DraftBlock(0);
+    let mut all_param_vals: Vec<DraftVal> = Vec::with_capacity(proto_params.len() + 1);
+    if let Some(tv) = this_val {
+        all_param_vals.push(tv);
+    }
+
+    // Bind `m.params` (and extension receiver if recorded in `m.kotlin`), then add any remaining
+    // trailing JVM params (`Continuation`, `Composer`, `$changed`, `$default`).
+    let mut enum_ctor_params = None;
+    let is_enum_or_const_subclass = class.kind == JClassKind::Enum
+        || class
+            .kotlin
+            .as_deref()
+            .is_some_and(|kc| kc.kind == dexrs_ast::KClassKind::Enum)
+        || cx.program.superclass(class.ty).is_some_and(|st| {
+            cx.class_by_ty
+                .get(&st)
+                .is_some_and(|sc| sc.kind == JClassKind::Enum)
+                || cx
+                    .program
+                    .class_decl(st)
+                    .is_some_and(|sd| sd.access.is_enum())
+        });
+    let has_enum_hidden_prefix = is_enum_or_const_subclass
+        && m.kind == MethodKind::Constructor
+        && proto_params.len() >= 2
+        && proto_params
+            .first()
+            .is_some_and(|&p0| symbols.type_desc(p0) == "Ljava/lang/String;")
+        && proto_params
+            .get(1)
+            .is_some_and(|&p1| symbols.prim(p1) == Some(Prim::Int));
+
+    let mut pending_ctor_stores: Vec<(FieldId, DraftVal)> = Vec::new();
+    let mut bound_count = 0usize;
+    if has_enum_hidden_prefix {
+        if let (Some(&p0), Some(&p1)) = (proto_params.first(), proto_params.get(1)) {
+            let p_name = ssa.add_param(type_hint_of_type_id(symbols, p0), Some(p0));
+            let p_ord = ssa.add_param(type_hint_of_type_id(symbols, p1), Some(p1));
+            all_param_vals.push(p_name);
+            all_param_vals.push(p_ord);
+            enum_ctor_params = Some((p_name, p_ord));
+            bound_count = 2;
+        }
+        for (i, jp) in m.params.iter().enumerate() {
+            let pty = proto_params.get(2 + i).copied();
+            let hint = pty.map_or(TypeHint::Unknown, |t| type_hint_of_type_id(symbols, t));
+            let pv = ssa.add_param(hint, pty);
+            ssa.write_var_in(entry, VarKey(jp.local.0), pv);
+            all_param_vals.push(pv);
+            bound_count += 1;
+        }
+    } else if let Some((dropped, stores)) = cx.ctor_folds.get(&m.id) {
+        let mut ast_iter = m.params.iter();
+        for (jvm_i, &pty) in proto_params.iter().enumerate() {
+            let hint = type_hint_of_type_id(symbols, pty);
+            let pv = ssa.add_param(hint, Some(pty));
+            all_param_vals.push(pv);
+            if let Some(d_pos) = dropped.iter().position(|&d| d as usize == jvm_i) {
+                if let Some(&fid) = stores.get(d_pos) {
+                    pending_ctor_stores.push((fid, pv));
+                }
+            } else if let Some(jp) = ast_iter.next() {
+                ssa.write_var_in(entry, VarKey(jp.local.0), pv);
+            }
+            bound_count += 1;
+        }
+    } else if let Some(kd) = m.kotlin.as_deref() {
+        if let Some(rl) = kd.receiver_local {
+            if let Some(&pty) = proto_params.get(bound_count) {
+                let pv = ssa.add_param(type_hint_of_type_id(symbols, pty), Some(pty));
+                ssa.write_var_in(entry, VarKey(rl.0), pv);
+                all_param_vals.push(pv);
+                bound_count += 1;
+            }
+        }
+        for kp_param in &kd.params {
+            let pty = proto_params.get(bound_count).copied().or_else(|| {
+                m.body
+                    .local(kp_param.local)
+                    .and_then(|d| erase_jtype(symbols, &d.ty))
+            });
+            let hint = pty.map_or(TypeHint::Unknown, |t| type_hint_of_type_id(symbols, t));
+            let pv = ssa.add_param(hint, pty);
+            ssa.write_var_in(entry, VarKey(kp_param.local.0), pv);
+            all_param_vals.push(pv);
+            bound_count += 1;
+        }
+    } else {
+        for (i, jp) in m.params.iter().enumerate() {
+            let pty = proto_params.get(i).copied().or_else(|| {
+                m.body
+                    .local(jp.local)
+                    .and_then(|d| erase_jtype(symbols, &d.ty))
+            });
+            let hint = pty.map_or(TypeHint::Unknown, |t| type_hint_of_type_id(symbols, t));
+            let pv = ssa.add_param(hint, pty);
+            ssa.write_var_in(entry, VarKey(jp.local.0), pv);
+            all_param_vals.push(pv);
+            bound_count += 1;
+        }
+    }
+    while let Some(&pty) = proto_params.get(bound_count) {
+        let pv = ssa.add_param(type_hint_of_type_id(symbols, pty), Some(pty));
+        all_param_vals.push(pv);
+        bound_count += 1;
+    }
+
+    let captured_map = build_captured_map(cx, class, &m.body.locals);
+    let pending_field_inits = cx.field_inits_for.get(&m.id).cloned().unwrap_or_default();
+
+    let mut lowerer = MethodLowerer {
+        cx,
+        class,
+        ret_ty: m.ret.clone(),
+        locals: &m.body.locals,
+        ssa,
+        this_val,
+        enum_ctor_params,
+        pending_ctor_stores,
+        pending_field_inits,
+        compact_record_stores: Vec::new(),
+        cleanup_stack: Vec::new(),
+        jump_stack: Vec::new(),
+        lambda_tasks,
+        captured_map,
+        synth_local_vars: None,
+        inline_return: None,
+        depth: 0,
+        is_suspend: false,
+        is_composable: false,
+        cont_val: None,
+        compose_val: None,
+        backing_field: None,
+        backing_is_static: false,
+        in_tail_return: false,
+        builder_cont_val: None,
+        local_delegates: BTreeMap::new(),
+        non_null_locals: std::collections::BTreeSet::new(),
+    };
+
+    crate::kotlin::stmt::emit_kotlin_entry(&mut lowerer, kp, class, m, &all_param_vals, fuel)?;
+    lowerer.lower_stmts(&m.body.stmts, fuel)?;
+
+    if lowerer.ssa.current_block().is_some() {
+        let jvm_ret = symbols
+            .get_method(m.id)
+            .and_then(|ms| symbols.get_proto(ms.proto))
+            .map(|pr| pr.ret);
+        let unit_ty = kp
+            .runtime()
+            .types(dexrs_kotlin::RuntimeRole::Unit)
+            .first()
+            .copied();
+        let needs_unit = (jvm_ret.is_some() && jvm_ret == unit_ty)
+            || (lowerer.is_suspend
+                && m.kotlin
+                    .as_deref()
+                    .map_or_else(|| m.ret.is_void(), |kd| kd.ret.ty.is_void()));
+        if needs_unit {
+            if let Some(ut) = unit_ty {
+                crate::kotlin::stmt::emit_unit_return(&mut lowerer, kp, ut, fuel)?;
+            } else {
+                lowerer
+                    .ssa
+                    .terminate_return(None, None)
+                    .map_err(ssa_to_unverified)?;
+            }
+        } else {
+            lowerer
+                .ssa
+                .terminate_return(None, None)
+                .map_err(ssa_to_unverified)?;
+        }
     }
 
     lowerer.ssa.finish(fuel).map_err(ssa_to_unverified)
@@ -2822,6 +3316,16 @@ pub(crate) fn lower_default_ctor_from_decl<'a>(
         synth_local_vars: None,
         inline_return: None,
         depth: 0,
+        is_suspend: false,
+        is_composable: false,
+        cont_val: None,
+        compose_val: None,
+        backing_field: None,
+        backing_is_static: false,
+        in_tail_return: false,
+        builder_cont_val: None,
+        local_delegates: BTreeMap::new(),
+        non_null_locals: std::collections::BTreeSet::new(),
     };
     lowerer.lower_ctor_call(CtorKind::Super, None, None, &[], fuel)?;
     if lowerer.ssa.current_block().is_some() {
@@ -2875,6 +3379,16 @@ pub(crate) fn lower_clinit_from_class<'a>(
         synth_local_vars: None,
         inline_return: None,
         depth: 0,
+        is_suspend: false,
+        is_composable: false,
+        cont_val: None,
+        compose_val: None,
+        backing_field: None,
+        backing_is_static: false,
+        in_tail_return: false,
+        builder_cont_val: None,
+        local_delegates: BTreeMap::new(),
+        non_null_locals: std::collections::BTreeSet::new(),
     };
 
     // 1. Enum constants + `$VALUES` array store (for ALL `enum` classes, including empty enums!).
@@ -3349,6 +3863,16 @@ pub(crate) fn lower_lambda_impl<'a>(
         synth_local_vars: None,
         inline_return: None,
         depth: 0,
+        is_suspend: false,
+        is_composable: false,
+        cont_val: None,
+        compose_val: None,
+        backing_field: None,
+        backing_is_static: false,
+        in_tail_return: false,
+        builder_cont_val: None,
+        local_delegates: BTreeMap::new(),
+        non_null_locals: std::collections::BTreeSet::new(),
     };
 
     match task.body {
@@ -3448,7 +3972,7 @@ fn java_string_hash(units: &[u16]) -> i32 {
 
 /// Inspects hidden `$SwitchMap` classes in the unit (cached on `cx` and fueled) to see if one
 /// maps constants of `enum_ty`.
-fn find_switch_map(
+pub(crate) fn find_switch_map(
     cx: &JavaUnitCx<'_>,
     enum_ty: TypeId,
     fuel: &mut Fuel,
@@ -3562,7 +4086,7 @@ fn find_switch_map(
 }
 
 /// Returns the ordinal of every `ACC_ENUM` field of `enum_ty` (cached on `cx` and fueled).
-fn enum_ordinals(
+pub(crate) fn enum_ordinals(
     cx: &JavaUnitCx<'_>,
     enum_ty: TypeId,
     fuel: &mut Fuel,

@@ -265,7 +265,9 @@ impl AstScan {
                     LambdaOrigin::SuspendClass(c) => {
                         scan.suspend_lambda_folded.insert(c);
                     }
-                    LambdaOrigin::D8Class { class, .. } | LambdaOrigin::KotlinClass(class) => {
+                    LambdaOrigin::D8Class { class, .. }
+                    | LambdaOrigin::R8Group { class, .. }
+                    | LambdaOrigin::KotlinClass(class) => {
                         scan.lambda_or_ref_folded.insert(class);
                     }
                     LambdaOrigin::Impl(_) | LambdaOrigin::InvokeCustom(_) => {}

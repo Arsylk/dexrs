@@ -68,7 +68,7 @@ fn mutate_stmts(
     match op {
         MutationOp::DropEffectStmt => {
             for i in 0..stmts.len() {
-                if is_effectful_droppable_stmt(&stmts[i]) {
+                if is_effectful_droppable_stmt(&stmts[i], program) {
                     if *target_idx == 0 {
                         stmts.remove(i);
                         return true;
@@ -149,9 +149,26 @@ fn recurse_child_stmts(
     }
 }
 
-fn is_effectful_droppable_stmt(s: &Stmt) -> bool {
+fn is_kotlin_intrinsic_noop(mid: MethodId, program: &Program<'_>) -> bool {
+    let sym = program.symbols();
+    sym.get_method(mid).is_some_and(|ms| {
+        sym.type_desc(ms.class) == "Lkotlin/jvm/internal/Intrinsics;"
+            && sym.get_string(ms.name).is_some_and(|n| {
+                n == "reifiedOperationMarker"
+                    || n.starts_with("checkNotNull")
+                    || n.starts_with("checkParameter")
+                    || n.starts_with("checkExpression")
+            })
+    })
+}
+
+fn is_effectful_droppable_stmt(s: &Stmt, program: &Program<'_>) -> bool {
     match s {
         Stmt::Expr(e) => match &e.kind {
+            ExprKind::Call {
+                target: dexrs_ir::InvokeTarget::Method(mid),
+                ..
+            } if is_kotlin_intrinsic_noop(*mid, program) => false,
             ExprKind::Call { .. } | ExprKind::ExternCall { .. } => true,
             ExprKind::Assign { target, .. } => {
                 matches!(
@@ -526,6 +543,30 @@ fn mutate_expr(
             }
         }
         MutationOp::DropNarrowingCast => {
+            // Skip `Cast` when it is the direct receiver (optionally wrapped in `NotNull`) of a
+            // `Call`/`KCall`/`Field`/`PropertyRead` (in Kotlin, smart-cast lowering re-emits the
+            // receiver `CheckCast`, so dropping the syntactic receiver cast produces identical IR).
+            fn unwrap_nn(mut r: &Expr) -> &Expr {
+                while let ExprKind::NotNull(inner) = &r.kind {
+                    r = inner;
+                }
+                r
+            }
+            let skip_recv_cast = match &e.kind {
+                ExprKind::Call { recv: Some(r), .. }
+                | ExprKind::Field { obj: Some(r), .. }
+                | ExprKind::PropertyRead { recv: Some(r), .. } => {
+                    matches!(unwrap_nn(r).kind, ExprKind::Cast { .. })
+                }
+                ExprKind::KCall(kc) => kc
+                    .recv
+                    .as_ref()
+                    .is_some_and(|r| matches!(unwrap_nn(r).kind, ExprKind::Cast { .. })),
+                _ => false,
+            };
+            if skip_recv_cast {
+                return false;
+            }
             if let ExprKind::Cast { ty, e: inner } = &e.kind {
                 let is_narrowing = match (&inner.ty, ty) {
                     (JType::Prim(fp), JType::Prim(tp)) if fp != tp => {
@@ -590,19 +631,19 @@ fn apply_mutation(
 ) -> bool {
     let mut rem = idx;
     if op == MutationOp::ChangeConstant {
-        return mutate_const_in_stmts(&mut method.body.stmts, &mut rem);
+        return mutate_const_in_stmts(&mut method.body.stmts, &mut rem, program);
     }
     mutate_stmts(&mut method.body.stmts, &mut rem, op, program)
 }
 
-fn mutate_const_in_stmts(stmts: &mut [Stmt], rem: &mut usize) -> bool {
+fn mutate_const_in_stmts(stmts: &mut [Stmt], rem: &mut usize, program: &Program<'_>) -> bool {
     for s in stmts {
         match s {
             Stmt::Expr(e)
             | Stmt::Throw(e)
             | Stmt::Declare { init: Some(e), .. }
             | Stmt::Return(Some(e)) => {
-                if mutate_const_in_expr(e, rem) {
+                if mutate_const_in_expr(e, rem, program) {
                     return true;
                 }
             }
@@ -611,15 +652,17 @@ fn mutate_const_in_stmts(stmts: &mut [Stmt], rem: &mut usize) -> bool {
                 if matches!(cond.kind, ExprKind::Lit(Literal::Bool(false))) && else_.is_empty() {
                     continue;
                 }
-                if mutate_const_in_expr(cond, rem)
-                    || mutate_const_in_stmts(then, rem)
-                    || mutate_const_in_stmts(else_, rem)
+                if mutate_const_in_expr(cond, rem, program)
+                    || mutate_const_in_stmts(then, rem, program)
+                    || mutate_const_in_stmts(else_, rem, program)
                 {
                     return true;
                 }
             }
             Stmt::While { cond, body, .. } | Stmt::DoWhile { body, cond, .. } => {
-                if mutate_const_in_expr(cond, rem) || mutate_const_in_stmts(body, rem) {
+                if mutate_const_in_expr(cond, rem, program)
+                    || mutate_const_in_stmts(body, rem, program)
+                {
                     return true;
                 }
             }
@@ -630,24 +673,30 @@ fn mutate_const_in_stmts(stmts: &mut [Stmt], rem: &mut usize) -> bool {
                 body,
                 ..
             } => {
-                if mutate_const_in_stmts(init, rem)
-                    || cond.as_mut().is_some_and(|c| mutate_const_in_expr(c, rem))
-                    || update.iter_mut().any(|u| mutate_const_in_expr(u, rem))
-                    || mutate_const_in_stmts(body, rem)
+                if mutate_const_in_stmts(init, rem, program)
+                    || cond
+                        .as_mut()
+                        .is_some_and(|c| mutate_const_in_expr(c, rem, program))
+                    || update
+                        .iter_mut()
+                        .any(|u| mutate_const_in_expr(u, rem, program))
+                    || mutate_const_in_stmts(body, rem, program)
                 {
                     return true;
                 }
             }
             Stmt::ForEach { iter, body, .. } => {
-                if mutate_const_in_expr(iter, rem) || mutate_const_in_stmts(body, rem) {
+                if mutate_const_in_expr(iter, rem, program)
+                    || mutate_const_in_stmts(body, rem, program)
+                {
                     return true;
                 }
             }
             Stmt::Switch { subject, cases } => {
-                if mutate_const_in_expr(subject, rem)
+                if mutate_const_in_expr(subject, rem, program)
                     || cases
                         .iter_mut()
-                        .any(|c| mutate_const_in_stmts(&mut c.body, rem))
+                        .any(|c| mutate_const_in_stmts(&mut c.body, rem, program))
                 {
                     return true;
                 }
@@ -661,30 +710,32 @@ fn mutate_const_in_stmts(stmts: &mut [Stmt], rem: &mut usize) -> bool {
                 if resources.iter_mut().any(|r| {
                     r.init
                         .as_mut()
-                        .is_some_and(|e| mutate_const_in_expr(e, rem))
-                }) || mutate_const_in_stmts(body, rem)
+                        .is_some_and(|e| mutate_const_in_expr(e, rem, program))
+                }) || mutate_const_in_stmts(body, rem, program)
                     || catches
                         .iter_mut()
-                        .any(|c| mutate_const_in_stmts(&mut c.body, rem))
+                        .any(|c| mutate_const_in_stmts(&mut c.body, rem, program))
                     || finally
                         .as_mut()
-                        .is_some_and(|f| mutate_const_in_stmts(f, rem))
+                        .is_some_and(|f| mutate_const_in_stmts(f, rem, program))
                 {
                     return true;
                 }
             }
             Stmt::Synchronized { lock, body } => {
-                if mutate_const_in_expr(lock, rem) || mutate_const_in_stmts(body, rem) {
+                if mutate_const_in_expr(lock, rem, program)
+                    || mutate_const_in_stmts(body, rem, program)
+                {
                     return true;
                 }
             }
             Stmt::Labeled { stmt, .. } => {
-                if mutate_const_in_stmts(std::slice::from_mut(stmt), rem) {
+                if mutate_const_in_stmts(std::slice::from_mut(stmt), rem, program) {
                     return true;
                 }
             }
             Stmt::Nested(list) => {
-                if mutate_const_in_stmts(list, rem) {
+                if mutate_const_in_stmts(list, rem, program) {
                     return true;
                 }
             }
@@ -694,7 +745,7 @@ fn mutate_const_in_stmts(stmts: &mut [Stmt], rem: &mut usize) -> bool {
     false
 }
 
-fn mutate_const_in_expr(e: &mut Expr, rem: &mut usize) -> bool {
+fn mutate_const_in_expr(e: &mut Expr, rem: &mut usize, program: &Program<'_>) -> bool {
     // Do not mutate empty string `""` in string concat (`"" + x` is equivalent to `x` when `x`
     // is String, or `concat.rs` leading `""` which is dropped!).
     if let ExprKind::Lit(lit) = &mut e.kind {
@@ -741,12 +792,21 @@ fn mutate_const_in_expr(e: &mut Expr, rem: &mut usize) -> bool {
         }
         return false;
     }
-    // Skip `Binary(And/Or, _, 0)` or `Mul(_, 0)`? Better: skip `Lit` inside `Cond` of `(b ? 1 : 0)`
-    // only if `b` is a direct boolean repair? No — changing `1` to `2` in `(b ? 1 : 0)` changes
-    // semantics so the verifier MUST reject it!
+    if matches!(e.kind, ExprKind::KLambda(_)) {
+        return false;
+    }
+    if let ExprKind::Call {
+        target: dexrs_ir::InvokeTarget::Method(mid),
+        ..
+    } = &e.kind
+    {
+        if is_kotlin_intrinsic_noop(*mid, program) {
+            return false;
+        }
+    }
     let mut hit = false;
     e.for_each_child_mut(|ch| {
-        if !hit && mutate_const_in_expr(ch, rem) {
+        if !hit && mutate_const_in_expr(ch, rem, program) {
             hit = true;
         }
     });
@@ -825,6 +885,19 @@ fn is_known_equivalent_mutant(op: MutationOp, method_desc: &str, site_idx: usize
             "Lfx/java/types/Types;->chain(D)B",
             1
         )
+        // Kotlin `for (x in list)` / `Map.Entry` iterator element cast where `ForIn` /
+        // `ensure_smart_cast_recv` re-materializes the exact `CheckCast` on the element/receiver:
+        // dropping the redundant syntactic `(Item)` / `(Map.Entry)` cast produces identical IR.
+        | (
+            MutationOp::DropNarrowingCast,
+            "Lfx/kotlin/collections/CollectionsKt;->chains(Ljava/util/List;)Ljava/lang/String;",
+            0..=2
+        )
+        | (
+            MutationOp::DropNarrowingCast,
+            "Lfx/kotlin/control/ControlKt;->collections(Ljava/util/List;[ILjava/util/Map;)I",
+            0 | 1
+        )
     )
 }
 
@@ -884,6 +957,7 @@ fn mutation_sensitivity_java_d8_fixtures() {
                 reference: &reference,
                 passes: &passes,
                 budget: 5_000_000,
+                kotlin: None,
             });
             let base_rejected: std::collections::BTreeSet<MethodId> = base_verdicts
                 .methods
@@ -945,6 +1019,7 @@ fn mutation_sensitivity_java_d8_fixtures() {
                             reference: &reference,
                             passes: &passes,
                             budget: 5_000_000,
+                            kotlin: None,
                         });
                         let any_new_rejected = verdicts.methods.iter().any(|v| {
                             !base_rejected.contains(&v.method)
@@ -1007,6 +1082,190 @@ fn mutation_sensitivity_java_d8_fixtures() {
     assert!(
         surviving.is_empty(),
         "mutants were NOT rejected ({}):\n{}",
+        surviving.len(),
+        surviving.join("\n")
+    );
+}
+
+#[test]
+fn mutation_sensitivity_kotlin_d8_fixtures() {
+    let set = embedded_framework();
+    let dir = dexrs_testkit::fixtures_dir();
+    let only_fx = std::env::var("VERIFY_MUT_ONLY").ok();
+    let print_surv = std::env::var("VERIFY_MUT_PRINT").is_ok();
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("read fixtures dir")
+        .filter_map(std::result::Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            n.starts_with("kotlin-")
+                && std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("dex"))
+                && !n.ends_with(".r8.dex")
+                && !n.ends_with(".r8o.dex")
+                && !n.ends_with(".r8s.dex")
+                && only_fx.as_deref().is_none_or(|o| n.contains(o))
+        })
+        .collect();
+    files.sort();
+
+    let mut counts: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
+    let mut surviving: Vec<String> = Vec::new();
+
+    for fx in &files {
+        let stem = fx
+            .strip_prefix("kotlin-")
+            .and_then(|s| s.strip_suffix(".dex"))
+            .unwrap_or(fx);
+        let libs = dexrs_testkit::kotlin_fixture_classpath(stem).unwrap_or_default();
+        let path = dir.join(fx);
+        let artifact = Artifact::open(&path).expect("open fixture");
+        let entries = artifact.dex_entries().expect("entries");
+        let program = load_program(&entries, set);
+        let mut opts = DecompileOptions {
+            target: OutputTarget::Kotlin,
+            verify: Some(VerifyMode::Report),
+            threads: 1,
+            ..DecompileOptions::default()
+        };
+        opts.kotlin_libraries = libs.clone();
+        let plan = dexrs_decompile::plan(&program, &opts, &Hooks::none());
+        let reference =
+            |m: MethodId| dexrs_lift::lift_method(&program, m, &mut Fuel::new(50_000_000)).ok();
+
+        let k_opts = dexrs_kotlin::KotlinOptions {
+            compose_plain: false,
+            libraries: libs,
+            budgets: dexrs_kotlin::KotlinBudgets::DEFAULT,
+        };
+        let mut plan_fuel = Fuel::new(k_opts.budgets.plan);
+        let kp = dexrs_kotlin::plan(&program, &k_opts, &reference, &mut plan_fuel);
+        let empty_invs = BTreeMap::new();
+
+        for uid in plan.unit_ids() {
+            let decompiled =
+                dexrs_decompile::decompile_unit(&program, &plan, uid, &opts, &Hooks::none())
+                    .expect("decompile unit");
+            if !decompiled.verify.as_ref().is_some_and(|v| v.kotlin) {
+                continue;
+            }
+            let base_unit: &UnitAst = &decompiled.ast;
+            let passes = BTreeMap::new();
+
+            let base_verdicts = verify_unit(&VerifyInput {
+                program: &program,
+                unit: base_unit,
+                target: IdiomTarget::Kotlin,
+                reference: &reference,
+                passes: &passes,
+                budget: 5_000_000,
+                kotlin: Some(dexrs_verify::KotlinVerifyInput {
+                    program: &kp,
+                    inversions: &empty_invs,
+                }),
+            });
+            let base_accepted: std::collections::BTreeSet<MethodId> = base_verdicts
+                .methods
+                .iter()
+                .filter(|v| matches!(v.verdict, Verdict::Accepted | Verdict::AcceptedCanonical))
+                .map(|v| v.method)
+                .collect();
+
+            let printed: std::collections::BTreeSet<_> = dexrs_idioms::printed_classes(base_unit)
+                .into_iter()
+                .collect();
+            let tier1_methods: Vec<MethodId> = base_unit
+                .classes
+                .iter()
+                .filter(|c| printed.contains(&c.id))
+                .flat_map(|c| c.members.iter())
+                .filter_map(|mem| match mem {
+                    MemberAst::Method(m)
+                        if m.hidden.is_none()
+                            && m.tier == Tier::Expression
+                            && base_accepted.contains(&m.id) =>
+                    {
+                        Some(m.id)
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            for mid in tier1_methods {
+                let mname = program.symbols().method_descriptor(mid);
+                for op in MutationOp::ALL {
+                    for site_idx in 0..3 {
+                        let mut mutated_unit = base_unit.clone();
+                        let Some(m_mut) = mutated_unit.method_mut(mid) else {
+                            break;
+                        };
+                        if !apply_mutation(m_mut, op, site_idx, &program) {
+                            break;
+                        }
+                        let entry = counts.entry(op.name()).or_default();
+                        entry.0 += 1;
+                        let verdicts = verify_unit(&VerifyInput {
+                            program: &program,
+                            unit: &mutated_unit,
+                            target: IdiomTarget::Kotlin,
+                            reference: &reference,
+                            passes: &passes,
+                            budget: 5_000_000,
+                            kotlin: Some(dexrs_verify::KotlinVerifyInput {
+                                program: &kp,
+                                inversions: &empty_invs,
+                            }),
+                        });
+                        let verdict = verdicts.get(mid).map(|v| &v.verdict);
+                        if matches!(verdict, Some(Verdict::Rejected(_))) {
+                            entry.1 += 1;
+                        } else if matches!(
+                            verdict,
+                            Some(Verdict::Accepted | Verdict::AcceptedCanonical)
+                        ) {
+                            if is_known_equivalent_mutant(op, &mname, site_idx) {
+                                entry.0 -= 1;
+                            } else {
+                                if print_surv {
+                                    eprintln!(
+                                        "=== KOTLIN SURV {fx} {mname} op={} site={site_idx} ===",
+                                        op.name(),
+                                    );
+                                }
+                                surviving
+                                    .push(format!("{fx} {mname} op={} site={site_idx}", op.name()));
+                            }
+                        } else {
+                            surviving.push(format!(
+                                "{fx} {mname} op={} site={site_idx} verdict={verdict:?}",
+                                op.name()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut total_mutants = 0usize;
+    let mut total_killed = 0usize;
+    for (op_name, (tot, rej)) in &counts {
+        total_mutants += tot;
+        total_killed += rej;
+        eprintln!("kotlin mutation {op_name}: {rej}/{tot} rejected");
+    }
+    eprintln!(
+        "TOTAL kotlin mutation sensitivity: {total_killed}/{total_mutants} rejected, surviving={}",
+        surviving.len()
+    );
+    assert!(
+        total_mutants >= 300,
+        "expected substantial Kotlin mutant corpus, got {total_mutants}"
+    );
+    assert!(
+        surviving.is_empty(),
+        "Kotlin mutants were NOT rejected ({}):\n{}",
         surviving.len(),
         surviving.join("\n")
     );

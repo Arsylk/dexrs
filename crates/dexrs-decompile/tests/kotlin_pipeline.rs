@@ -865,8 +865,8 @@ mod tests {
         let program = common::program(&entries, Some(framework));
 
         // 1. Default `--target kotlin` runs `VerifyMode::Enforce`, emits `verify` in report,
-        //    and stamps `dex-rs: not verified:` onto printed tier 1-2 methods.
-        let scratch = dexrs_testkit::ScratchDir::new("dexrs-k1-enforce");
+        //    and verifies `kotlin-basics.dex` cleanly with zero `dex-rs: not verified:` markers.
+        let scratch = dexrs_testkit::ScratchDir::new("dexrs-v2-enforce");
         let opts = DecompileOptions {
             target: OutputTarget::Kotlin,
             verify: None, // default = Enforce for Kotlin
@@ -877,9 +877,14 @@ mod tests {
         let report =
             dexrs_decompile::export(&program, &plan, scratch.path(), &opts, &Hooks::none());
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let vr = report
+            .verify
+            .as_ref()
+            .expect("Enforce must populate report.verify");
+        let vjson = vr.to_json().to_string();
         assert!(
-            report.verify.is_some(),
-            "Enforce must populate report.verify"
+            vjson.contains("\"kotlin\"") && vjson.contains("\"rejected\":0"),
+            "expected Kotlin verification counts in report.verify: {vjson}"
         );
         let files = tree(scratch.path());
         let saw_marker = files.iter().any(|(p, bytes)| {
@@ -887,8 +892,8 @@ mod tests {
                 && String::from_utf8_lossy(bytes).contains("dex-rs: not verified:")
         });
         assert!(
-            saw_marker,
-            "expected VerifyMode::Enforce to emit `dex-rs: not verified:` in exported .kt files"
+            !saw_marker,
+            "expected VerifyMode::Enforce to verify kotlin-basics.dex without `dex-rs: not verified:` markers"
         );
 
         // 2. Unit-level check of `verify_unit` classification:
@@ -997,6 +1002,7 @@ mod tests {
             reference: &no_ref,
             passes: &passes,
             budget: 1_000_000,
+            kotlin: None,
         });
         assert_eq!(
             verdicts.get(m_t1).unwrap().checked,

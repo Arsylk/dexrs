@@ -1967,7 +1967,12 @@ fn expr_may_be_nullable_for_deref(e: &Expr, cx: &NullTightenCx<'_, '_>) -> bool 
     }
     match &e.kind {
         ExprKind::Cast { ty, e: inner } => {
-            !ty.is_primitive() && !dexrs_ast::kotlin_cast_prints_non_null(inner)
+            !ty.is_primitive()
+                && !dexrs_ast::kotlin_cast_prints_non_null(inner)
+                && !matches!(
+                    inner.kind,
+                    ExprKind::Field { field, .. } if field_is_kotlin_non_null(field, cx.facts)
+                )
         }
         ExprKind::Field {
             obj: Some(_),

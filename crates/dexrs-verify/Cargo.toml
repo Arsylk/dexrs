@@ -13,6 +13,7 @@ authors.workspace = true
 # need them.
 [dependencies]
 dexrs-json = { workspace = true }
+dexrs-kotlin = { workspace = true }
 dexrs-idioms = { workspace = true }
 dexrs-ast = { workspace = true }
 dexrs-types = { workspace = true }

@@ -26,6 +26,7 @@
 
 mod canon;
 mod java;
+mod kotlin;
 mod report;
 mod sim;
 mod ssa;
@@ -38,6 +39,7 @@ use dexrs_idioms::IdiomTarget;
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{ClassId, MethodId, Program};
 
+pub use kotlin::KotlinVerifyInput;
 pub use report::VerifyReport;
 
 /// The reason text of the stub's unverified answers: no lowering exists yet (V1 and V2 of
@@ -221,6 +223,8 @@ pub struct VerifyInput<'a> {
     /// The work budget of one method's lowering, canonicalisation and simulation
     /// (`Budgets::verify`).
     pub budget: u64,
+    /// Optional Kotlin plan and coroutine inversions for Kotlin units (`docs/VERIFY.md` §2.2, §6).
+    pub kotlin: Option<KotlinVerifyInput<'a>>,
 }
 
 impl fmt::Debug for VerifyInput<'_> {
@@ -269,20 +273,7 @@ pub fn verify_unit(input: &VerifyInput<'_>) -> UnitVerdicts {
     }
 
     if matches!(input.target, IdiomTarget::Kotlin) {
-        let methods = seen
-            .into_iter()
-            .map(|(method, checked)| MethodVerdict {
-                method,
-                checked,
-                verdict: Verdict::Unverified(Unverified::NoLowering(NOT_BUILT.into())),
-                passes: input.passes.get(&method).cloned().unwrap_or_default(),
-            })
-            .collect();
-        return UnitVerdicts {
-            kotlin: true,
-            methods,
-            param_check_added: 0,
-        };
+        return kotlin::verify_kotlin_unit(input, seen, &printed);
     }
 
     let lowered = java::lower_java_unit(
@@ -361,6 +352,7 @@ fn verify_java_method(
         value_types: Some(&low.value_types),
         inst_provs: Some(&low.inst_provs),
         term_provs: Some(&low.term_provs),
+        kotlin: None,
     };
     let canon_l = match canon::canonicalise(&low.ir, &low_ctx, &mut fuel) {
         Ok(c) => c,
@@ -379,6 +371,7 @@ fn verify_java_method(
         value_types: None,
         inst_provs: None,
         term_provs: None,
+        kotlin: None,
     };
     let canon_r = match canon::canonicalise(&ref_ir, &ref_ctx, &mut fuel) {
         Ok(c) => c,

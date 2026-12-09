@@ -2640,20 +2640,34 @@ impl GroupReplacer<'_, '_> {
         } = &e.kind
         {
             if ty.class_id() == Some(self.class_ty) {
-                let case_idx = args.get(self.id_param).and_then(const_i64).and_then(|k| {
-                    self.cases
+                let case_hit = args.get(self.id_param).and_then(const_i64).and_then(|k| {
+                    let ci = self
+                        .cases
                         .iter()
                         .position(|c| c.labels.contains(&k))
-                        .or(self.default_idx)
+                        .or(self.default_idx)?;
+                    Some((ci, k))
                 });
-                if let Some(ci) = case_idx {
+                if let Some((ci, k)) = case_hit {
                     if let Some(case) = self.cases.get(ci) {
                         let mut fake_impl = self.impl_method.clone();
                         fake_impl.body.stmts.clone_from(&case.stmts);
                         let shift = *self.label_shift;
-                        if let Some(kl) =
+                        if let Some(mut kl) =
                             build_klambda_from_impl(self.body, &fake_impl, args, shift, self.ctx)
                         {
+                            if let LambdaOrigin::D8Class {
+                                class,
+                                forwarder: Some(fwd),
+                            } = self.ctx.origin
+                            {
+                                kl.origin = LambdaOrigin::R8Group {
+                                    class,
+                                    forwarder: fwd,
+                                    id_param: self.id_param as u16,
+                                    id_value: k as i32,
+                                };
+                            }
                             let added = next_label(&case.stmts);
                             *self.label_shift = shift.saturating_add(added);
                             let prov = e.prov;

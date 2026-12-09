@@ -726,12 +726,52 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
    coroutine checks' failures listed; at the Kotlin default (`enforce`) the fixture exports
    equal to the `report` exports except that each method `report` rejected is printed one or
    more tiers lower, with reason `relower: <kind>`.
+   - **Landed (2026-12-08).** Built `crates/dexrs-verify/src/kotlin/{mod,expr,stmt,canon_orig}.rs`
+     (all 22 Kotlin `ExprKind`s, `ForIn`, `ComposeKey`, `KBlock`, primary constructors, property
+     getters/setters, `$default` stubs, `@JvmStatic` proxies, local delegated properties,
+     `LambdaOrigin::R8Group`, §6.1 coroutine checks 1–3 with cross-DEX role/field resolution, and
+     §6.3 Compose elision checks 1–6). Fixture acceptance (`kotlin_fixtures.rs`): **100.0%**
+     tier-1 acceptance on all 20 Kotlin d8 sets (`333/333`, `19` `AcceptedCanonical`, `0`
+     rejected, `0` unverified) and all 20 Kotlin `.r8` sets (`360/360`, `19` `AcceptedCanonical`,
+     `0` rejected, `0` unverified); `clean-compose.dex` `23/23` (`20` `AcceptedCanonical`, `0`
+     rejected, `0` unverified); `.r8o` reported (`119/129` tier-1 accepted, `10` rejected, `0`
+     unverified). `enforce` mode exports byte-identically to `report` on accepted fixtures with
+     zero `dex-rs: not verified:` markers. Negative suite (`kotlin_negative.rs`): **16/16** pass
+     (all 5 coroutine checks and all 11 Compose checks of `docs/VERIFY.md` §9). Mutation
+     sensitivity (`mutation.rs`): **1,261/1,261** Java + **625/625** Kotlin non-equivalent
+     mutants killed (`0` surviving). Real APKs (`--target kotlin`, 16 threads):
+     - `hink` (0 Kotlin units, 2,651 Java units): 0 errors; wall `off` `3.24 s`, `report`
+       `3.74 s`, `enforce` `7.68 s`; hidden absorbed `576/576`, regenerated `1,381/1,445` (`2.69%`
+       rej).
+     - `mobywatel` (20,514 Kotlin units, 24,865 Java units; 303,052/316,365 = `95.79%` tier 1–2;
+       9,059 inverted coroutines, `0` IR verify failures): 0 errors; wall `off` `154.23 s`,
+       `report` `174.20 s` (`+12.9%`), `enforce` `196.38 s`; `--verify report` Kotlin tier-1
+       `64,126/74,771` (`64,062` accepted + `64` `accepted_canonical`, `10,633` rej = `14.22%`,
+       `0` budget, `12` `no_lowering`), Kotlin tier-2 `241/1,329` (`81.86%` rej), Java tier-1
+       `190,014/211,582` (`10.08%` rej), Java tier-2 `89/98` (`9.18%` rej); hidden absorbed
+       `165,297/202,516` (`1.50%` rej), regenerated `15,260/20,180` (`8.33%` rej);
+       `param_check_added = 51,362`; coroutine checks `{1: 0, 2: 0, 3: 6}` (`6`
+       `coroutine-exit-test`, `0` `coroutine-deleted-role`); top rejection kinds `instruction`
+       (`29,651`), `catch` (`5,610`), `operand` (`1,562`), `terminator` (`903`),
+       `compose-deleted-user-call` (`68`), `coroutine-exit-test` (`6`); top rejection passes
+       `legalise` (`19,734`), `generic casts` (`7,670`), `metadata annotations` (`6,837`),
+       `property` (`6,493`), `accessors` (`6,077`).
+   - **Compose 1.8+ contract decision (2026-12-08):** Keep `docs/KOTLIN.md` §6.2(e) strict
+     (Compose 1.7.x exact group-stack elision) for v1; per W3-3 data, Compose 1.8+ blocks at
+     most `1.8%–3.8%` of `mobywatel` coroutine machines (`196–424 / 11,187`), so extending to
+     Compose 1.8+ group shapes is tracked as a post-Phase-4 enhancement.
 8. **K5. Phase gate.** Follows V2 and the Compose 1.8+ contract decision, after the
    fallback-reduction stage (done 2026-12-06, item 5), which took K4's mobywatel 80% target
    and follow-ups and reached 47.29%. No new code beyond fixes the measurements call for. Acceptance (the
    phase's, below); the rates of every stage are reported again over the candidate units
    with nothing deferred (the measurement rule, `docs/KOTLIN.md` §11, D11), each beside the
    rate its own gate reported, without a threshold.
+   - **Closed (2026-12-08).** All Phase 4 stages (`K0`, `K1`, `K2a`, `K2b`, `K3`, `K4` + Wave 3
+     fallback reduction, `V1`, `V2`) landed and verified under `scripts/check.sh --apk`: Kotlin
+     recompile `76.3%` d8 / `76.1%` R8 (`>= 70%` target), verifier `100.0%` tier-1 acceptance on
+     all Java (`1,733/1,733`) and Kotlin (`333/333` d8, `360/360` R8, `23/23` Compose) fixtures
+     with `0` unverified and `1,886/1,886` mutation kills, execution equivalence `0` diffs, Java
+     unchanged, and real APKs `0` panics (`95.79%` tier 1–2 on `mobywatel`).
 
 Phase 4 acceptance:
 - Kotlin fixture corpus, d8 debug and R8 release (`.r8`), exported with their `--kotlin-lib`

@@ -7,9 +7,12 @@ use std::collections::BTreeMap;
 use dexrs_ast::{MemberAst, UnitAst};
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::MethodId;
-use dexrs_verify::{Checked, UnitVerdicts, Verdict, VerifyInput, VerifyMode, verify_unit};
+use dexrs_verify::{
+    Checked, KotlinVerifyInput, UnitVerdicts, Verdict, VerifyInput, VerifyMode, verify_unit,
+};
 
 use crate::driver::Cx;
+use crate::kotlin_plan;
 
 /// The prefix of the marker comment an unverified method prints under `Enforce`
 /// (`docs/VERIFY.md` §7: `dex-rs: not verified: <reason>`).
@@ -30,6 +33,10 @@ pub(crate) fn run(
         irs.ir(program, m, &mut Fuel::new(lift))
             .map(std::borrow::Cow::into_owned)
     };
+    let kotlin = kotlin_plan::of(cx.plan).map(|kp| KotlinVerifyInput {
+        program: &kp.program,
+        inversions: &cx.inversions,
+    });
     verify_unit(&VerifyInput {
         program,
         unit: ast,
@@ -37,6 +44,7 @@ pub(crate) fn run(
         reference: &reference,
         passes,
         budget: cx.opts.budgets.verify,
+        kotlin,
     })
 }
 

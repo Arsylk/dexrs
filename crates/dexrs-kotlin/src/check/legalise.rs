@@ -1063,12 +1063,8 @@ fn strip_redundant_casts_expr(
             *e = *inner;
             changed = true;
         }
-    } else if let ExprKind::Cast {
-        ty: JType::TypeVar { .. },
-        e: inner,
-    } = &e.kind
-    {
-        if cx.ty(inner, env).null == Null::NotNull {
+    } else if let ExprKind::Cast { ty, e: inner } = &e.kind {
+        if !ty.is_primitive() && cx.ty(inner, env).null == Null::NotNull {
             if let ExprKind::Cast { ty, e: inner } =
                 std::mem::replace(&mut e.kind, ExprKind::Lit(Literal::Null))
             {

@@ -502,6 +502,18 @@ pub enum LambdaOrigin {
         /// The forwarder (the class's interface method), when there is one.
         forwarder: Option<MethodId>,
     },
+    /// An R8 horizontally merged lambda group (`switch (this.classId)`), recording which
+    /// constructor parameter holds the group discriminator and its constant value at this site.
+    R8Group {
+        /// The merged lambda group class.
+        class: ClassId,
+        /// The forwarder (the class's interface method).
+        forwarder: MethodId,
+        /// Zero-based constructor parameter index of the `classId` discriminator.
+        id_param: u16,
+        /// Constant discriminator value passed at this creation site.
+        id_value: i32,
+    },
     /// A kotlinc `Lambda` subclass or function-reference class.
     KotlinClass(ClassId),
     /// A kotlinc `SuspendLambda` subclass.

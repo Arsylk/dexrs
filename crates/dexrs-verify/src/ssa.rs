@@ -435,6 +435,15 @@ impl SsaBuilder {
     }
 
     /// Allocates a fresh temporary [`VarKey`] that cannot collide with AST locals.
+    pub(crate) fn fresh_temp(&mut self) -> VarKey {
+        self.fresh_var(TypeHint::Unknown, None)
+    }
+
+    pub(crate) fn add_str(&mut self, s: &str) -> TextId {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        self.add_text(&units)
+    }
+
     pub(crate) fn fresh_var(&mut self, hint: TypeHint, ty: Option<TypeId>) -> VarKey {
         let k = VarKey(self.next_temp);
         self.next_temp = self.next_temp.saturating_add(1);
@@ -755,6 +764,37 @@ impl SsaBuilder {
             b.entry_def.insert(var, resolved);
             b.current_def.insert(var, resolved);
         }
+    }
+
+    /// Method id being lowered by this builder.
+    pub(crate) fn method_id(&self) -> MethodId {
+        self.method
+    }
+
+    /// Whether the builder is currently inside a `try` catch region.
+    pub(crate) fn in_catch_region(&self) -> bool {
+        !self.try_stack.is_empty()
+    }
+
+    /// Whether `v` is defined by a zero constant (`0` / `0L` / `false` / `null`).
+    pub(crate) fn is_zero_const(&mut self, val: DraftVal) -> bool {
+        let rv = self.resolve(val);
+        self.insts.iter().any(|e| {
+            matches!(
+                e.op,
+                DraftOp::Const {
+                    dst,
+                    value: ConstValue::I32(0) | ConstValue::I64(0),
+                } if dst == rv
+            )
+        })
+    }
+
+    /// Whether `var` has been written in any block of this method.
+    pub(crate) fn has_any_def(&self, var: VarKey) -> bool {
+        self.blocks
+            .iter()
+            .any(|b| b.current_def.contains_key(&var) || b.entry_def.contains_key(&var))
     }
 
     /// Reads the current SSA value of `var` in the active block.

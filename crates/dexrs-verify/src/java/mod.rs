@@ -5,8 +5,8 @@
 //! `ExprKind::Lambda::origin`, field initialisers, enum constants, record members, inner/anonymous
 //! dropped constructor parameters, and legalise helpers).
 
-mod expr;
-mod lower;
+pub(crate) mod expr;
+pub(crate) mod lower;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,6 +74,10 @@ pub(crate) struct JavaUnitCx<'a> {
     pub(crate) lambda_classes_cache: RefCell<Option<Vec<LambdaClassCacheEntry>>>,
     /// Lazily populated cache of `LambdaMetafactory` call sites per DEX.
     pub(crate) call_site_cache: RefCell<BTreeMap<DexId, Vec<CallSiteCacheEntry>>>,
+    /// Optional Kotlin program plan when verifying a Kotlin unit (`docs/VERIFY.md` §2.2).
+    pub(crate) kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
+    /// Optional coroutine inversions when verifying a Kotlin unit (`docs/VERIFY.md` §6.1).
+    pub(crate) inversions: Option<&'a BTreeMap<MethodId, dexrs_kotlin::Inversion>>,
 }
 
 impl<'a> JavaUnitCx<'a> {
@@ -81,6 +85,17 @@ impl<'a> JavaUnitCx<'a> {
         program: &'a Program<'a>,
         unit: &'a UnitAst,
         reference: &'a (dyn Fn(MethodId) -> Option<MethodIr> + Sync),
+        unit_fuel: &mut Fuel,
+    ) -> Self {
+        Self::new_with_kotlin(program, unit, reference, None, None, unit_fuel)
+    }
+
+    pub(crate) fn new_with_kotlin(
+        program: &'a Program<'a>,
+        unit: &'a UnitAst,
+        reference: &'a (dyn Fn(MethodId) -> Option<MethodIr> + Sync),
+        kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
+        inversions: Option<&'a BTreeMap<MethodId, dexrs_kotlin::Inversion>>,
         unit_fuel: &mut Fuel,
     ) -> Self {
         let mut class_by_id = BTreeMap::new();
@@ -232,6 +247,8 @@ impl<'a> JavaUnitCx<'a> {
             enum_ordinals_cache: RefCell::new(BTreeMap::new()),
             lambda_classes_cache: RefCell::new(None),
             call_site_cache: RefCell::new(BTreeMap::new()),
+            kotlin,
+            inversions,
         }
     }
 
@@ -694,6 +711,7 @@ fn verify_absorbed_hidden<'a>(
                 value_types: None,
                 inst_provs: None,
                 term_provs: None,
+                kotlin: None,
             };
             match crate::canon::is_accessor_shape(m.id, &canon_ctx, fuel) {
                 Ok(true) => AbsorbedOutcome::Accepted,
@@ -753,6 +771,18 @@ pub(crate) struct PendingLambda<'a> {
     /// Captured variables from the enclosing method, in the order of the implementation method's
     /// leading captured parameters.
     pub(crate) captured_locals: Vec<LocalId>,
+}
+
+/// Public crate wrapper around [`lower_regenerated`] for Kotlin fallback hidden members.
+pub(crate) fn lower_regenerated_public<'a>(
+    cx: &'a JavaUnitCx<'a>,
+    class: &'a ClassAst,
+    m: &'a MethodAst,
+    why: &HideKind,
+    lambda_tasks: &mut Vec<PendingLambda<'a>>,
+    fuel: &mut Fuel,
+) -> Result<LoweredMethod, Unverified> {
+    lower_regenerated(cx, class, m, why, lambda_tasks, fuel)
 }
 
 /// Lowers a regenerated hidden member strictly from printed class/member declarations (§5.2),

@@ -342,6 +342,7 @@ dependencies = [
  "dexrs-idioms",
  "dexrs-ir",
  "dexrs-json",
+ "dexrs-kotlin",
  "dexrs-lift",
  "dexrs-model",
  "dexrs-plugin",

@@ -1922,6 +1922,55 @@ fn match_op(
             }
             Ok(None)
         }
+        (
+            CanonOp::ContinuationOf {
+                dst: dl,
+                completion: cl,
+            },
+            CanonOp::ContinuationOf {
+                dst: dr,
+                completion: cr,
+            },
+        ) => {
+            if !m.related(cl, cr) {
+                return Err("operand");
+            }
+            Ok(Some((*dl, *dr)))
+        }
+        (CanonOp::CoroutineSuspended { dst: dl }, CanonOp::CoroutineSuspended { dst: dr })
+        | (CanonOp::ComposeMarker { dst: dl }, CanonOp::ComposeMarker { dst: dr }) => {
+            Ok(Some((*dl, *dr)))
+        }
+        (CanonOp::RememberKeys { keys: kl }, CanonOp::RememberKeys { keys: kr })
+        | (CanonOp::MovableKeys { keys: kl }, CanonOp::MovableKeys { keys: kr }) => {
+            if kl.len() != kr.len() {
+                return Err("instruction");
+            }
+            if !kl.iter().zip(kr).all(|(a, b)| m.related(a, b)) {
+                return Err("operand");
+            }
+            Ok(None)
+        }
+        (
+            CanonOp::ComposableLambda {
+                dst: dl,
+                class: cl,
+                captures: al,
+            },
+            CanonOp::ComposableLambda {
+                dst: dr,
+                class: cr,
+                captures: ar,
+            },
+        ) => {
+            if cl != cr || al.len() != ar.len() || dl.is_some() != dr.is_some() {
+                return Err("instruction");
+            }
+            if !al.iter().zip(ar).all(|(a, b)| m.related(a, b)) {
+                return Err("operand");
+            }
+            Ok(dl.zip(*dr))
+        }
         _ => Err("instruction"),
     }
 }
