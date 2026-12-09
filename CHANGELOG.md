@@ -32,3 +32,12 @@ First public release of `dexrs`, completing Phases 0–4 of [`docs/ROADMAP.md`](
 - **Java & Kotlin re-lowering equivalence verifier (Phase 4: `V1`, `V2`)**
   - Independent AST → SSA re-lowering, canonicalisation, and simulation-based equivalence checking (`--verify off|report|enforce`, defaulting to `off` for Java and `enforce` for Kotlin).
   - `100.0%` tier-1 acceptance on all Java (`1,733/1,733`) and Kotlin (`333/333` d8, `360/360` R8, `23/23` Compose with `20` `AcceptedCanonical`) fixtures, `16/16` negative coroutine/Compose soundness checks, and `1,886/1,886` (`100%`) mutation-test kills (`1,261` Java + `625` Kotlin).
+- **Development process documentation**
+  - [`docs/PROCESS.md`](docs/PROCESS.md) and [`docs/process/`](docs/process/README.md) document the multi-agent orchestration loop, blind review schemas, oracle gates, wins, and losses.
+
+### Planned next (Phase 5)
+
+- Persistent content-addressed cache daemon
+- On-demand LSP and MCP transports
+- Persistent user renames, type overrides, and comments
+- Per-method latency tuning (`<= 200 ms` budget) and `cargo bench` tracking

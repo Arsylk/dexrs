@@ -1,0 +1,102 @@
+{
+  "IMPL_SCHEMA": {
+    "type": "object",
+    "properties": {
+      "unit": { "type": "string" },
+      "files_written": { "type": "array", "items": { "type": "string" } },
+      "public_api": {
+        "type": "string",
+        "description": "Concise listing of the public types and functions with one-line meanings"
+      },
+      "tests": {
+        "type": "string",
+        "description": "What is tested and how many tests; name the integration test files"
+      },
+      "test_output": {
+        "type": "string",
+        "description": "Last lines of cargo test, and of clippy if not clean"
+      },
+      "known_gaps": { "type": "array", "items": { "type": "string" } },
+      "notes": {
+        "type": "string",
+        "description": "Anything the orchestrator must know: files outside your ownership that need changes, API decisions other crates depend on"
+      }
+    },
+    "required": [
+      "unit",
+      "files_written",
+      "public_api",
+      "tests",
+      "test_output",
+      "known_gaps",
+      "notes"
+    ]
+  },
+  "FINDINGS_SCHEMA": {
+    "type": "object",
+    "properties": {
+      "unit": { "type": "string" },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "file": { "type": "string" },
+            "line": { "type": "integer" },
+            "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+            "category": { "type": "string" },
+            "summary": { "type": "string" },
+            "failure_scenario": {
+              "type": "string",
+              "description": "Concrete input or state that produces the wrong result, panic, or spec violation"
+            },
+            "fix_hint": { "type": "string" }
+          },
+          "required": [
+            "file",
+            "line",
+            "severity",
+            "category",
+            "summary",
+            "failure_scenario",
+            "fix_hint"
+          ]
+        }
+      },
+      "verdict": {
+        "type": "string",
+        "description": "One paragraph: is this unit acceptable for the phase, and what would change your mind"
+      }
+    },
+    "required": ["unit", "findings", "verdict"]
+  },
+  "FIX_SCHEMA": {
+    "type": "object",
+    "properties": {
+      "unit": { "type": "string" },
+      "fixed": { "type": "array", "items": { "type": "string" } },
+      "rejected": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Findings you did not apply, each with the reason"
+      },
+      "test_output": { "type": "string" },
+      "notes": { "type": "string" }
+    },
+    "required": ["unit", "fixed", "rejected", "test_output", "notes"]
+  },
+  "GATE_SCHEMA": {
+    "type": "object",
+    "properties": {
+      "passed": { "type": "boolean" },
+      "check_output_tail": { "type": "string" },
+      "failures": { "type": "array", "items": { "type": "string" } },
+      "acceptance": {
+        "type": "string",
+        "description": "Status of each acceptance item from docs/ROADMAP.md with evidence (numbers, test names)"
+      },
+      "timings": { "type": "string" }
+    },
+    "required": ["passed", "check_output_tail", "failures", "acceptance", "timings"]
+  }
+}

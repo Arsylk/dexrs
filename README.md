@@ -1,48 +1,26 @@
-<div align="center">
-
 # dexrs
 
-**From-scratch Android DEX/APK disassembler, program-analysis engine, and Java/Kotlin decompiler in safe Rust.**
-
-*Zero-copy Dalvik parsing · Single SSA IR · Zero-overhead plugin architecture (`string-decrypt`, `smart-naming`) · Re-lowering equivalence verifier*
-
-[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![CI](https://github.com/Arsylk/dexrs/actions/workflows/ci.yml/badge.svg)](https://github.com/Arsylk/dexrs/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Unsafe: Forbidden](https://img.shields.io/badge/unsafe-forbid-brightgreen.svg)](docs/CONVENTIONS.md)
-[![Crates: 21](https://img.shields.io/badge/workspace-21%20crates-informational.svg)](docs/ARCHITECTURE.md)
+[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)](https://www.rust-lang.org/)
 
-[Quickstart](#-quickstart) · [Highlights](#-why-dexrs) · [Plugins in Action](#-plugins-in-action-string-decrypt--smart-naming) · [Architecture](#-architecture) · [Roadmap](#-roadmap) · [Acknowledgements](#-acknowledgements)
+An Android DEX and APK disassembler, static analysis engine, and Java/Kotlin decompiler written in Rust.
 
-</div>
+`dexrs` parses DEX 035-041 and multidex APKs without copying bytecode buffers, lifts methods into a verified SSA intermediate representation, recovers Java and Kotlin source code, and checks output equivalence by re-lowering the emitted AST back to SSA. All library crates use `#![forbid(unsafe_code)]` (the single `unsafe` call in the workspace wraps `memmap2` in `dexrs-container`), and the binary links only four external runtime crates (`memmap2`, `miniz_oxide`, `sha2`, `rayon`).
 
----
+## Features
 
-`dexrs` lifts Android Dalvik bytecode (`DEX 035–041`, multidex APKs) into a single verified SSA intermediate representation, recovers types, control flow, and Java/Kotlin idioms, and prints recompilable source code — backed by an integrated symbol/cross-reference program model and a re-lowering semantic verifier.
+- **DEX parsing and disassembly**: zero-copy reader for DEX 035-041 and multidex APKs, instruction decoding matching `dexdump -d`, and reassemblable `baksmali`-compatible smali output with optional code-unit offset tags (`disasm --offsets`).
+- **Java and Kotlin decompilation (`--target java|kotlin`)**: constraint-based type inference, dominance-tree structuring, and idiom recovery. Under `--target kotlin`, decodes `kotlin.Metadata`, identifies R8-obfuscated Kotlin, coroutine, and Compose runtime members by bytecode shape rather than name, recovers `data class`, `object`, `companion`, properties, delegates, default arguments, `when`, templates, lambdas, and Jetpack Compose boilerplate (`--compose-plain` disables elision), and inverts coroutine state machines (`ContinuationImpl`, `SuspendLambda`, `RestrictedSuspendLambda`, loops, `try/catch`, `suspendCoroutine`, `suspendCancellableCoroutine`, `suspendCoroutineUninterceptedOrReturn`) plus four R8 transformations (merged continuations, outlines, enum unboxing, inlined accessors).
+- **Re-lowering semantic verification (`--verify off|report|enforce`)**: re-lowers emitted Java and Kotlin AST independently back to SSA, canonicalises both sides, and checks simulation-based equivalence against the original IR (`off` by default for Java, `enforce` by default for Kotlin). Methods that fail verification or cannot be recovered cleanly degrade through explicit fallback tiers (`expr -> stmt -> IR listing -> smali`). Proven packer-hollowed or ART-verifier-rejected bodies are marked separately with `/* dex-rs: body removed by the packer */`.
+- **Optional zero-cost plugins**: compiled in behind Cargo features (`--no-default-features` removes them) and byte-identical to a core-only build when not enabled on the command line:
+  - `string-decrypt` (`dexrs-deobf`): pure IR-to-IR stage that gathers `<clinit>` key tables, folds constants and decryption calls under a fuel budget and `-P string-decrypt.min-sdk=<N>` semantics guard, de-indirects `Class.forName` / `getMethod` / `getField` / `invoke` reflection chains, and delegates JCE/`BigInteger` folding to an isolated `java.base` subprocess that never loads APK bytecode.
+  - `smart-naming` (`dexrs-naming`): hierarchy-aware naming for locals, fields, classes, and verified accessors.
+- **Deterministic execution and editor navigation**: every analysis pass uses deterministic fuel budgets instead of wall-clock timeouts (zero panics on fuzzed/truncated DEX inputs, byte-identical exports at 1 vs 16 threads). `export --nav` writes `nav.jsonl` with exact UTF-16 identifier cross-references, per-method tiers, rename provenance, and fold records at zero cost when off.
 
-> **Find `dexrs` useful for Android reverse engineering, malware analysis, or compiler research?**
-> A ⭐ on GitHub helps others discover the project and supports Phase 5 work on the persistent cache daemon, LSP/MCP transports, and performance tuning.
+## Build and usage
 
----
-
-## ✨ Why `dexrs`?
-
-- **Memory-safe & hostile-input hardened** — `#![forbid(unsafe_code)]` across library crates (only `memmap2` in `dexrs-container`), only **4 external runtime dependencies** (`memmap2`, `miniz_oxide`, `sha2`, `rayon`), bounded fuel on every stage, and zero panics on truncated or mutated DEX/APK inputs.
-- **Deterministic & fast at production scale** — Exports a **112,887-class / 7.0M-instruction** production Kotlin APK (`151 MB`, 10 DEX files) in **~52 s** on 16 threads (`--verify off`), **byte-identical at 1 vs 16 threads**.
-- **Extensible, zero-cost plugin architecture (`dexrs-plugin`)** — Ships with two first-party plugins wired through optional Cargo features (`--no-default-features` compiles them out cleanly) and strictly neutral (byte-identical output) when disabled:
-  - **`string-decrypt` plugin (`dexrs-deobf`)** — Fuel-bounded constant & key-table evaluator, emulated JDK/JCE decryption (`Cipher`, `Mac`, `MessageDigest`, `Base64`, `BigInteger`), and reflective call/field de-indirection.
-  - **`smart-naming` plugin (`dexrs-naming`)** — Hierarchy-aware variable, field, class, and accessor naming via pluggable name providers.
-- **First-class Kotlin recovery (`--target kotlin`)** — Decodes `kotlin.Metadata`, resolves R8-obfuscated Kotlin runtime roles by structure (not name), recovers properties, `data class` / `object` / `companion` / `by` delegation, default arguments, `when`, string templates, lambdas, Jetpack Compose boilerplate, and coroutines: suspend state machines are inverted back to `suspend fun` and suspend lambdas (loops and `try` included, plus `suspendCoroutine`, `suspendCancellableCoroutine` and `suspendCoroutineUninterceptedOrReturn`), and four R8 transformations are inverted (merged continuations, outlines, enum unboxing, inlined accessors).
-- **Semantic verification (`--verify <off|report|enforce>`)** — Re-lowers emitted Java and Kotlin AST back to SSA independently and checks simulation-based equivalence against the original IR (`off` by default for Java, `enforce` by default for Kotlin; `100%` tier-1 acceptance across Java and Kotlin d8/R8/Compose fixtures, `1,261/1,261` Java + `625/625` Kotlin mutation-test kill rate, 16/16 negative coroutine & Compose soundness checks). Never silently drops semantics: unrecoverable methods degrade through explicit fallback tiers (`expr → stmt → IR listing → smali`).
-- **Editor-ready without slowing down the decompiler** — Opt-in `--nav` exports exact UTF-16 identifier cross-references, per-method tiers, rename provenance, and fold records (`nav.jsonl`), paired with `disasm --offsets` and `--progress=json` (zero overhead when off).
-
----
-
-## 🚀 Quickstart
-
-### Build from source
-
-Requires **Rust 1.85+**. (Optional: JDK 17+ on `PATH` enables `string-decrypt`'s isolated JCE/JDK helper process.)
+Requires **Rust 1.85+**. Installing **JDK 17+** on `PATH` is optional and enables `string-decrypt`'s isolated `java.base` helper for `Cipher`, `Mac`, `BigInteger`, and non-SHA-2 digests (without a JDK, those calls are skipped).
 
 ```bash
 git clone https://github.com/Arsylk/dexrs.git
@@ -50,34 +28,32 @@ cd dexrs
 cargo build --release -p dexrs --bin dexrs
 ```
 
-The compiled binary is at `target/release/dexrs`.
-
-### Common commands
+The binary is built at `target/release/dexrs`.
 
 ```bash
 # Inspect an APK or DEX container
-dexrs info app.apk
+./target/release/dexrs info app.apk
 
-# Disassemble a class to reassemblable smali (optionally with DEX code-unit offsets)
-dexrs disasm app.apk --class com.example.Auth --offsets
+# Disassemble one class to reassemblable smali with DEX code-unit offsets
+./target/release/dexrs disasm app.apk --class com.example.Auth --offsets
 
-# Decompile one class to Java with the string-decrypt and smart-naming plugins enabled
-dexrs decompile app.apk --class com.example.Auth \
+# Decompile one class to Java with string-decrypt and smart-naming enabled
+./target/release/dexrs decompile app.apk --class com.example.Auth \
   --plugins string-decrypt,smart-naming \
   -P string-decrypt.min-sdk=21
 
-# Export an entire APK to Kotlin (with Java fallback where needed) + navigation index
-dexrs export app.apk -o ./out --target kotlin --nav --progress=json
+# Export an APK to Kotlin (falling back to Java where exact recovery is not proven) + nav index
+./target/release/dexrs export app.apk -o ./out --target kotlin --nav --progress=json
 
-# List compiled-in plugins and every -P option
-dexrs plugins
+# List compiled-in plugins and all -P options
+./target/release/dexrs plugins
 ```
 
----
+## Examples
 
-## 🔬 Plugins in Action (`string-decrypt` + `smart-naming`)
+### Deobfuscation (`string-decrypt` + `smart-naming`)
 
-On `AliCrackme_1.apk` (`k2015.a1.Check`) — protected with XOR string tables, `BigInteger` division decoding, and chained reflection (`Class.forName` / `getMethod` / `getField` / `invoke`) — enabling the `string-decrypt` and `smart-naming` plugins collapses **5,578 lines** of obfuscated bytecode down to **61 lines** of clean, recompilable Java:
+On `AliCrackme_1.apk` (`k2015.a1.Check`), XOR-mutated byte arrays, `BigInteger` division string decoding, and chained reflection collapse from **5,578 lines** down to **61 lines** of recompilable Java:
 
 ```java
 /*
@@ -111,9 +87,9 @@ public static boolean check(String str1) {
 ```
 
 <details>
-<summary><strong>See before (5,578 lines without plugins) &amp; Kotlin / coroutine output samples</strong></summary>
+<summary>Before (without plugins) and Kotlin / coroutine output</summary>
 
-Without `--plugins string-decrypt,smart-naming`, the same class contains obfuscated `BigInteger` byte arrays and reflective `Class.forName` / `Method.invoke` / `Field.get` chains:
+Without `--plugins string-decrypt,smart-naming`, the same class expands to 5,578 lines of `BigInteger` decoding and reflection:
 
 ```java
 byte[] arr = new byte[]{0x21, (byte) 0xA1, 0x74, (byte) 0xFE, 0x5E, ...};
@@ -126,7 +102,7 @@ method.setAccessible(true);
 char[] arr3 = (char[]) method.invoke(str, new Object[0]);
 ```
 
-Under `--target kotlin`, `dexrs` reconstructs Kotlin declarations (`fx.kotlin.basics.Account`) and inverts `ContinuationImpl` / `RestrictedSuspendLambda` coroutine state machines back into `suspend fun` and sequence builders (`fx.kotlin.coroutines.CoroutinesKt`):
+Under `--target kotlin`, `dexrs` reconstructs Kotlin declarations (`fx.kotlin.basics.Account`) and inverts `ContinuationImpl` and `RestrictedSuspendLambda` state machines back into `suspend fun` and sequence builders (`fx.kotlin.coroutines.CoroutinesKt`):
 
 ```kotlin
 package fx.kotlin.basics
@@ -175,105 +151,94 @@ fun countdown(from: Int): Iterator<Int> {
 
 </details>
 
----
+## Benchmarks and verification
 
-## 📊 Verified Engineering Metrics
+Every stage is tested against differential oracles (`dexdump`, `baksmali`, `javap`, `javac`, `kotlinc 2.4.21`, JVM execution equivalence, and real production APKs):
 
-Every milestone is gated by differential oracles (`dexdump`, `baksmali`, `javap`, `javac`, `kotlinc`, JVM execution equivalence, and real production APKs):
-
-| Dimension | Measured Result |
+| Area | Measured result |
 |---|---|
-| **Instruction & format parity** | `100%` agreement with `dexdump -d` across fixtures & `7.0M` real-APK instructions; `100%` `baksmali` / `smali` round-trip |
-| **Type inference oracle** | `100%` determined agreement across Java & Kotlin debug corpora; `0` panics on hostile/mutated DEX |
-| **Java & Kotlin re-lowering verifier (`V1`, `V2`)** | **`100.0%`** tier-1 acceptance on all Java fixtures (`1,733/1,733`: d8 debug, d8 release, R8) and all Kotlin fixtures (`333/333` d8, `360/360` R8, `23/23` Compose with `20` `AcceptedCanonical`); **`1,886/1,886` (`100%`)** mutation kills; **16/16** negative coroutine/Compose checks |
-| **Kotlin coroutine inversion (`K4` + fallback reduction)** | **`88/90` (`97.8%`)** of fixture state machines inverted (`coroutines` / `coroutinesx`, d8 & `.r8`, none excluded); production APK: **`5,291/11,187` (`47.29%`)** machines rewritten (`15.07%` at K4), `0` raw state machines printed in `20,710` `.kt` files |
-| **Kotlin recompile (`kotlinc` 2.4.21)** | **`76.3%`** (`360/472`) d8 and **`76.1%`** (`359/472`) R8 of Kotlin methods across 20 fixture sets recompile (`29.4%` / `24.2%` before the fallback-reduction stage) |
-| **Packer corpus fallback rate (`E1`, 321 APKs)** | Plain Java: **`0.079%`** (`5,071 / 6,394,438`, max packer group `0.190%`, down from `0.509%`); `--target kotlin`: **`0.409%`** (`25,652 / 6,273,678`, down from `1.561%` + 3 timeouts); `5,343` proven packer-hollowed / verifier-rejected bodies counted apart; `0` failures/timeouts |
-| **Execution equivalence** | **`0`** behavioral divergences across Java & Kotlin execution oracles (`6,483` Kotlin calls + full Java domain) |
-| **Determinism & neutrality** | **`0` diffs** at `1` vs `16` threads (`192` fixtures + 2 production APKs); **`0` diffs** with plugin crates compiled in vs out |
-| **Scale & speed** | `151 MB` / `112,887`-class production APK exported in **~52 s** (16 threads, Java & Kotlin `--verify off`; Kotlin default `--verify enforce` also completes with `0` errors); `--nav` overhead `< 10%` |
-| **Control-flow readability (`R2`, 6 corpora)** | Across ~540k methods: `else-if` chains **+39.4%**, `for` loops **+21.3%**, `for-each` **+10.0%**, nested `if` → `&&` **-98.7%**, multi-catch **-94.4%**, inverted guards **-93.7%**, return sinking **-56.6%**, loop labels **-56.9%**, total labels **-30.6%**, **0** tier regressions, `--no-tidy` byte-identical |
-| **AliCrackme `Check` deobf** | **5,578 lines → 61 lines**, recompiles cleanly under `javac` |
+| Instruction and disassembly parity | 100% agreement with `dexdump -d` across fixtures and 7.0M real-APK instructions; 100% `baksmali`/`smali` round-trip |
+| Java and Kotlin re-lowering verifier (`V1`, `V2`) | 100.0% tier-1 acceptance on Java fixtures (`1,733/1,733`: d8 debug, d8 release, R8) and Kotlin fixtures (`333/333` d8, `360/360` R8, `23/23` Compose with `20` canonical); `1,886/1,886` (100%) AST mutation kills (`1,261` Java, `625` Kotlin); `16/16` negative coroutine and Compose soundness checks |
+| Kotlin coroutine inversion (`K4`, Wave 3) | `88/90` (97.8%) fixture state machines inverted; `5,291/11,187` (47.29%) inverted on a 151 MB R8-obfuscated production Kotlin APK with 0 raw state machines printed in `20,710` `.kt` files |
+| Kotlin recompilation and execution (`K0-K5`) | `76.3%` (`360/472`) d8 and `76.1%` (`359/472`) R8 Kotlin fixture methods recompile under `kotlinc 2.4.21`; 0 behavioral differences across Java and Kotlin execution oracles (`6,483` Kotlin calls) |
+| Packer and obfuscation corpus (`E1`, 321 APKs) | Plain Java fallback rate `0.079%` (`5,071 / 6,394,438`, max packer group `0.190%`); `--target kotlin` fallback rate `0.409%` (`25,652 / 6,273,678`); `5,343` hollowed/verifier-rejected bodies counted separately; 0 crashes or timeouts |
+| Control-flow readability (`R2`, ~540k methods) | `else-if` chains `+39.4%`, `for` loops `+21.3%`, `for-each` `+10.0%`, nested `if` to `&&` `-98.7%`, multi-catch `-94.4%`, inverted guards `-93.7%`, loop labels `-56.9%`, 0 tier regressions, `--no-tidy` byte-identical |
+| Scale, speed, and determinism (`N1`) | 151 MB / 112,887-class / 10-DEX production APK exported in ~52 s on 16 threads (`--verify off`; `--verify report` adds ~13%, `--verify enforce` ~27%; `--nav` adds <10%); 0 byte diffs between 1 and 16 threads across 192 fixtures and 2 production APKs; 0 byte diffs with plugins compiled in vs out |
 
----
+## Limitations
 
-## 🏗 Architecture
+- **CLI only**: no GUI yet. Use `export --nav` (`nav.jsonl`) to wire cross-references into an external editor such as Neovim.
+- **Static analysis only**: `dexrs` does not dynamically unpack encrypted or method-extracting shells. Pair it with a runtime DEX dumper and pass the recovered DEX files in.
+- **Out of scope**: APK repackaging, smali re-patching, ODEX/VDEX/CDEX formats, and Android resource decoding (`resources.arsc` and binary `AndroidManifest.xml`).
+- **Conservative Kotlin fallbacks**: on heavily R8-obfuscated production APKs, ~53% of complex coroutine machines either fall back to Java at the unit level or degrade to a per-method fallback tier rather than emitting unverified Kotlin. Compose elision currently targets Compose 1.7.x group shapes; Compose 1.8+ support is deferred past v0.1.
 
-`dexrs` is structured as an acyclic **21-crate Rust workspace** where each crate has a single responsibility and a written design contract under [`docs/`](docs/ARCHITECTURE.md):
+## Architecture
 
-```
+`dexrs` is organized as an acyclic 21-crate Rust workspace. Each layer has a written specification under [`docs/`](docs/ARCHITECTURE.md):
+
+```text
 APK / DEX (mmap)
-  └─▶ dexrs-container ──▶ dexrs-format ──▶ dexrs-insn ──▶ dexrs-smali
-                              │
-                              ▼
-                         dexrs-model (symbols, hierarchy, xrefs) + dexrs-classfile
-                              │
-                              ▼
-                         dexrs-lift ──▶ dexrs-ir (verified SSA)
-                                            │
-                       [optional] dexrs-deobf (constant / cipher / reflection IR stage)
-                                            │
-                                            ▼
-                         dexrs-types ──▶ dexrs-structure ──▶ dexrs-ast
-                                                                │
-                       dexrs-idioms + dexrs-kotlin + [optional] dexrs-naming
-                                                                │
-                                                                ▼
-                         dexrs-verify (re-lower & simulate) ──▶ Java / Kotlin + .map + nav.jsonl
+  -> dexrs-container -> dexrs-format -> dexrs-insn -> dexrs-smali
+                           |
+                           v
+                      dexrs-model (symbols, hierarchy, xrefs) + dexrs-classfile
+                           |
+                           v
+                      dexrs-lift -> dexrs-ir (verified SSA)
+                                       |
+                  [optional] dexrs-deobf (constant / cipher / reflection IR stage)
+                                       |
+                                       v
+                      dexrs-types -> dexrs-structure -> dexrs-ast
+                                                           |
+                  dexrs-idioms + dexrs-kotlin + [optional] dexrs-naming
+                                                           |
+                                                           v
+                      dexrs-verify (re-lower & simulate) -> Java / Kotlin + .map + nav.jsonl
 ```
 
 <details>
-<summary><strong>Workspace crates &amp; design contracts</strong></summary>
+<summary>Workspace crates and design contracts</summary>
 
 | Layer | Crates | Contract |
 |---|---|---|
-| **Format & disassembly** | `dexrs-insn`, `dexrs-format`, `dexrs-container`, `dexrs-smali`, `dexrs-classfile`, `dexrs-json` | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
-| **Model & SSA IR** | `dexrs-model`, `dexrs-ir`, `dexrs-lift` | [`docs/MODEL.md`](docs/MODEL.md), [`docs/IR.md`](docs/IR.md) |
-| **Decompilation pipeline** | `dexrs-types`, `dexrs-structure`, `dexrs-ast`, `dexrs-idioms`, `dexrs-decompile` | [`docs/TYPES.md`](docs/TYPES.md), [`docs/STRUCTURE.md`](docs/STRUCTURE.md), [`docs/DECOMPILE.md`](docs/DECOMPILE.md) |
-| **Kotlin & verifier** | `dexrs-kotlin`, `dexrs-verify` | [`docs/KOTLIN.md`](docs/KOTLIN.md), [`docs/VERIFY.md`](docs/VERIFY.md) |
-| **Plugins & CLI** | `dexrs-plugin`, `dexrs-naming`, `dexrs-deobf`, `dexrs`, `dexrs-testkit` | [`docs/PLUGINS.md`](docs/PLUGINS.md), [`docs/DEOBF.md`](docs/DEOBF.md) |
+| Format and disassembly | `dexrs-insn`, `dexrs-format`, `dexrs-container`, `dexrs-smali`, `dexrs-classfile`, `dexrs-json` | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| Model and SSA IR | `dexrs-model`, `dexrs-ir`, `dexrs-lift` | [`docs/MODEL.md`](docs/MODEL.md), [`docs/IR.md`](docs/IR.md) |
+| Decompilation pipeline | `dexrs-types`, `dexrs-structure`, `dexrs-ast`, `dexrs-idioms`, `dexrs-decompile` | [`docs/TYPES.md`](docs/TYPES.md), [`docs/STRUCTURE.md`](docs/STRUCTURE.md), [`docs/DECOMPILE.md`](docs/DECOMPILE.md) |
+| Kotlin and verifier | `dexrs-kotlin`, `dexrs-verify` | [`docs/KOTLIN.md`](docs/KOTLIN.md), [`docs/VERIFY.md`](docs/VERIFY.md) |
+| Plugins and CLI | `dexrs-plugin`, `dexrs-naming`, `dexrs-deobf`, `dexrs`, `dexrs-testkit` | [`docs/PLUGINS.md`](docs/PLUGINS.md), [`docs/DEOBF.md`](docs/DEOBF.md) |
 
 </details>
 
----
+## Roadmap
 
-## 🗺 Roadmap
-
-| Phase | Scope | Status |
+| Phase / Stage | Scope | Status |
 |---|---|---|
-| **Phase 0–2** | Zero-copy DEX 035–041, instruction decoder, `baksmali`-exact smali, program model & xrefs, verified SSA lifter, `kotlin.Metadata` protobuf decoder | ✅ Complete |
-| **Phase 3** | Framework class sets (`android.jar`), type inference, control-flow structuring, idiom & readability passes, deterministic Java export + oracles | ✅ Complete |
-| **Plugins & R1** | Compile-time plugin API, `smart-naming`, `string-decrypt` (static evaluator + isolated JDK helper + reflection de-indirection), char literals & exact anonymous-class inlining | ✅ Complete |
-| **Navigation (`N1`)** | Opt-in zero-cost `export --nav` (`nav.jsonl` v1), `export --progress=json` (plus interactive stderr progress / `--no-progress`), `disasm --offsets` | ✅ Complete |
-| **Error-rate & readability (`E1`, `R2`)** | Packer-hollowed & verifier-rejected placeholders (`tiers.hollowed`), Java/Kotlin fallback reduction (`0.509% → 0.079%` Java, `1.561% → 0.409%` Kotlin over 321 APKs, 0 timeouts), and exact control-flow readability passes (`multi-catch`, `jump to return`, `nested conditions`, `return sinking`, `else-if` formation, inverted guards, declaration narrowing & widened `for` init) | ✅ Complete |
-| **Phase 4 (Kotlin & Verify)** | `K0–K1` fixtures/foundation, `K2a` declarations, `K2b` expressions, `K3` lambdas & Compose, `V1` Java verifier, `K4` coroutine inversion & 4 R8 inversions, fallback reduction (9 Kotlin AST forms, R8-renamed kotlinx builders; recompile 76.3% d8 / 76.1% R8, production APK coroutines 47.29%), `V2` Kotlin verifier (100% d8/R8/Compose tier-1, 16/16 negative checks, 625/625 Kotlin mutation kills), `K5` gate | ✅ Complete |
-| **Phase 5** | Persistent cache daemon, on-demand LSP & MCP transports, persistent user renames/comments, per-method perf tuning | 📋 Planned |
+| Phase 0-2 | Zero-copy DEX 035-041, instruction decoder, `baksmali`-exact smali, program model and xrefs, verified SSA lifter, `kotlin.Metadata` protobuf decoder | Complete |
+| Phase 3 | Embedded `android.jar` class set, type inference, control-flow structuring, idiom and readability passes, deterministic Java export and oracles | Complete |
+| Plugins (`P1-P5`, `R1`) | Compile-time plugin API, `smart-naming`, `string-decrypt` (static evaluator, isolated `java.base` helper, reflection de-indirection), char literals, exact anonymous-class inlining | Complete |
+| Navigation (`N1`) | Opt-in zero-cost `export --nav` (`nav.jsonl` v1), `export --progress=json`, `disasm --offsets` | Complete |
+| Error-rate and readability (`E1`, `R2`) | Packer-hollowed and verifier-rejected placeholders (`tiers.hollowed`), Java/Kotlin fallback reduction across 321 APKs, exact control-flow readability passes | Complete |
+| Phase 4 (`K0-K5`, `V1-V2`) | Kotlin corpus, R8 structural runtime map, declarations, expressions, lambdas and Compose, coroutine inversion and 4 R8 inversions, Java and Kotlin re-lowering verifier, phase gate | Complete |
+| Phase 5 | Persistent content-addressed cache daemon, on-demand LSP and MCP transports, persistent user renames/types/comments, per-method latency tuning (`<= 200 ms`) | Planned |
 
-Full stage-by-stage acceptance criteria live in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+Full stage-by-stage acceptance criteria and gate records live in [`docs/ROADMAP.md`](docs/ROADMAP.md). For how the multi-agent development process, blind review loop, and oracle gates worked in practice (including what succeeded and what failed), see [`docs/PROCESS.md`](docs/PROCESS.md) and [`docs/process/`](docs/process/README.md).
 
----
-
-## 🧪 Development & Testing
+## Development and testing
 
 ```bash
-scripts/check.sh              # preflight, fmt, clippy -D warnings, docs, plugin neutrality, tests (passes reused per test binary)
-scripts/check.sh --preflight  # only the prerequisites (jars, JDK, SDK, nextest), in about a second
-scripts/check.sh --apk        # plus real-application tests (set DEXRS_APKS=a.apk:b.apk)
+scripts/check.sh              # preflight, fmt, clippy -D warnings, docs, plugin neutrality, tests
+scripts/check.sh --preflight  # check prerequisites only (JDK, SDK, jars, nextest)
+scripts/check.sh --apk        # include real-application tests (set DEXRS_APKS=a.apk:b.apk)
 scripts/build-fixtures.sh     # rebuild Java/Kotlin/smali/deobf fixtures reproducibly
 ```
 
-See [`docs/TESTING.md`](docs/TESTING.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md) for oracle details and engineering conventions.
+See [`docs/TESTING.md`](docs/TESTING.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md) for oracle details and coding conventions.
 
----
+## Acknowledgements
 
-## 🙏 Acknowledgements
+Thanks to [skylot](https://github.com/skylot) and the [jadx](https://github.com/skylot/jadx) community. `smart-naming` and `string-decrypt` originated as custom jadx plugins, and much of our understanding of Dalvik, d8, and R8 edge cases builds directly on jadx's work.
 
-A deep and heartfelt thank-you to **[skylot](https://github.com/skylot)**, the author of **[jadx](https://github.com/skylot/jadx)**, and the entire jadx community.
+## License
 
-`jadx` has been the cornerstone of open-source Android, DEX, and Java reverse engineering for over a decade — setting the bar for decompiler quality, usability, and real-world resilience against Android toolchains and obfuscators. `dexrs`'s `smart-naming` and `string-decrypt` plugins originated from custom jadx plugins, and much of our understanding of Dalvik/d8/R8 corner cases owes a direct debt to skylot's extraordinary work and open-source stewardship.
-
----
-
-## 📄 License
-
-Licensed under the **Apache License, Version 2.0** — see [`LICENSE`](LICENSE) for details.
+Licensed under the Apache License, Version 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

@@ -1,0 +1,30 @@
+{
+  "unit": "k4p",
+  "note": "Sanitized excerpt of the 3 critical findings from Phase 4 Wave 3 blind review (8 major findings omitted for brevity). Every finding required a concrete failure_scenario verified against kotlinc/JVM execution.",
+  "findings": [
+    {
+      "file": "crates/dexrs-kotlin/src/check/legalise.rs",
+      "line": 2854,
+      "severity": "critical",
+      "summary": "rewrite_deref_not_null_stmts and rewrite_deref_not_null_expr wrap non-dereference positions (returns, local initialisers, assignment RHS, Call/New arguments) in `!!` whenever they see a platform-typed local, JVM `as T?` cast, or JVM-only static call, violating docs/KOTLIN.md §3.3 and §5.3.",
+      "failure_scenario": "1) Side-effect reordering: `foo((x as String?)!!, sideEffect())` where `x` is null throws NPE before `sideEffect()` runs, whereas original DEX `check-cast` succeeds on null and runs `sideEffect()`. 2) Spurious NPE on null return/store where original bytecode stored or returned null without throwing.",
+      "fix_hint": "Keep `!!` strictly at dereferences per docs/KOTLIN.md §3.3 and §5.3; let `check_kotlin` drop a tier when a platform-typed nullable local reaches a non-null non-dereference slot."
+    },
+    {
+      "file": "crates/dexrs-kotlin/src/check/legalise.rs",
+      "line": 7096,
+      "severity": "critical",
+      "summary": "coerce_jvm_mutable_collection_returns and coerce_method_returns emit `as MutableList<...>` / `as MutableSet<...>` / `as MutableMap<...>` on Kotlin read-only collections (`listOf`, `emptyList`, etc.). Kotlinc compiles casts to `Mutable*` using `TypeIntrinsics.asMutableList/Set/Map`, throwing `ClassCastException` at runtime on any read-only collection implementing `KMappedMarker`.",
+      "failure_scenario": "Verified live with `kotlinc` + `java` and `kotlin_execution_equivalence`: calling `castGeneric(emptyList<String>())` or `castList(emptyList<Int>())` throws `ClassCastException: kotlin.collections.EmptyList cannot be cast to kotlin.collections.MutableList`, whereas original DEX succeeds.",
+      "fix_hint": "Do not cast Kotlin read-only collections to `Mutable*`. Preserve mutability on mapped collection casts and default to read-only `List`/`Set`/`Map` unless metadata proves `Mutable*`."
+    },
+    {
+      "file": "crates/dexrs-kotlin/src/check/legalise.rs",
+      "line": 4690,
+      "severity": "critical",
+      "summary": "`kotlin_execution_equivalence` fails on `d8 strings` with 172 behavioral differences in `StringsKt.formats`: `String.format(fmt, Arrays.copyOf(arrayOf<Any?>(...), 3))` is printed without Kotlin's `*` spread operator on the Java vararg array argument.",
+      "failure_scenario": "Verified live: `formats(0, 0.0)` returns `\"00000|   0.000|00000\"` on original DEX, but throws `IllegalFormatConversionException: d != [Ljava.lang.Object;` on recompiled Kotlin because `Arrays.copyOf(...)` is passed as a single `Object` element instead of spread with `*`.",
+      "fix_hint": "Emit `*` spread when passing an array expression to a Java or Kotlin `vararg` parameter and run `kotlin_execution_equivalence` as a required gate check."
+    }
+  ]
+}
