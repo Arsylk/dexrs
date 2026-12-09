@@ -4,3 +4,5 @@
 *.log
 .DS_Store
 /.orchestration
+__pycache__/
+*.pyc
