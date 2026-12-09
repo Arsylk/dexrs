@@ -38,8 +38,8 @@ deterministically in `ClassId` order, and never changes afterwards. A step
 that fails for one method drops that method to a fallback tier (§11); it
 never fails the unit. Every stage of a method (lift, infer, structure,
 idioms) runs under a deterministic fuel budget (`dexrs_ir::Fuel`, counted in
-work units, not time). `structure` takes the output target (Java now, Kotlin
-in Phase 4), and so does every cache key.
+work units, not time). `structure` takes the output target (Java or Kotlin),
+and so will Phase 5's cache keys.
 
 With an IR stage enabled (`docs/PLUGINS.md` §4.1), the plan computes the
 stage's whole-program facts and runs it over every method with code before

@@ -85,7 +85,7 @@ then `-cp <classpath joined with the path separator>` (left out, with an empty
 user class path, when `classpath` is empty), then `-d <output>`.
 
 ```json
-{"sources": ["/abs/A.java"], "flags": [], "classpath": ["/opt/android-sdk/platforms/android-37.0/android.jar"],
+{"sources": ["/abs/A.java"], "flags": [], "classpath": ["/path/to/android.jar"],
  "output": "/abs/out"}
 ```
 

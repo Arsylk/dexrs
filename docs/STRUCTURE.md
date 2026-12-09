@@ -1,8 +1,8 @@
 # Structuring and the AST
 
 `dexrs-structure` turns a typed SSA method into a tree of statements and
-expressions; `dexrs-ast` holds that tree and prints it as Java (and, in
-Phase 4, Kotlin). This is the contract for both. Read `docs/IR.md`,
+expressions; `dexrs-ast` holds that tree and prints it as Java or Kotlin. This
+is the contract for both. Read `docs/IR.md`,
 `docs/TYPES.md` and `docs/DECOMPILE.md` first.
 
 ## 1. Principles
@@ -361,16 +361,17 @@ ExprKind ::= Lit(Literal) | Local(LocalId) | This | Super | OuterThis(TypeId) | 
           | ExternCall { class: TypeId, name, descriptor, kind, recv, args, type_args }   // plugin phase: a framework method without a MethodId (docs/DEOBF.md §2.2)
           | ExternField { class: TypeId, name, descriptor }   // plugin run P5: a framework static field without a FieldId, printed `Cls.name` (docs/DEOBF.md §2.2)
           | raw, no Java form: CallSite { site: CallSiteId, args } | MethodHandleConst(MethodHandleId) | MethodTypeConst(ProtoId)
-          | Kotlin only (Phase 4): SafeCall, Elvis, NotNull, StringTemplate, When, IfExpr, TryExpr, Range, In, Is
+          | Kotlin only (docs/KOTLIN.md §8): SafeCall, Elvis, NotNull, NotNullCast, SafeCast, StructEq, StringTemplate, When, IfExpr, TryExpr, Range, In, Is, Run, KCall, KNew, KLambda, CallableRef, PropertyRead, ObjectRef, BackingField, IsInitialized, LocalDelegate, CoroutineContext, Remember
 Stmt    ::= Expr(Expr) | Declare { local: LocalId, init: Option<Expr> } | If { cond, then, else_ }
           | While { cond, body, label } | DoWhile { .. } | For { init, cond, update, body, label } | ForEach { var, iter, body, label }
           | Switch { subject, cases: [Case { labels, body }] } | Try { resources, body, catches: [CatchClause { types, param, body }], finally }
           | Synchronized { lock, body } | CtorCall { kind: Super | This, outer: Option<Expr>, args, implicit: bool }
           | LocalClass(ClassId) | Return(Option<Expr>) | Throw(Expr) | Break(label) | Continue(label)
           | Labeled { label, stmt } | Nested(Body) | Comment(String) | Assert { cond: Expr, message: Option<Expr> }
+          | Kotlin only (docs/KOTLIN.md §8): ForIn { .. } | ComposeKey { .. }
           | raw, no Java form: Monitor { enter: bool, obj }
 Body    { stmts: [Stmt], locals: [LocalDecl { name_hint: Option<NameHint>, ty: JType, values: [ValueId], is_final, origin: Option<MethodId> }] }
-NameHint ::= Dex(StringId) | Proposed(Box<str>)                // plugin phase (docs/PLUGINS.md §4.3)
+NameHint ::= Dex(StringId) | Proposed(Box<str>) | KotlinParam(Box<str>) | KotlinReceiver | KotlinLocal(Box<str>) | KotlinGenerated(Box<str>)
                                                                // origin (plugin phase): the method whose IR `values` index, set when an idiom moved the local from another body
 ```
 

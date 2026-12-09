@@ -62,8 +62,6 @@ DEOBF_SAMPLES = [  # docs/TESTING.md, "Obfuscated samples"
 ]
 # Paths the tests read outside the repository when they exist (stat fingerprints).
 FIXED_EXTERNAL_FILES = [
-    "/opt/github/jadx/com.hddoc.hink.apk",
-    "/home/arsylk/pl.nask.mobywatel.apk",
     "/usr/share/kotlin/lib/kotlin-stdlib.jar",
     "/usr/share/kotlin/lib/kotlinx-coroutines-core-jvm.jar",
     "/usr/share/kotlin/lib/compose-compiler-plugin.jar",

@@ -21,19 +21,19 @@
 `dexrs` lifts Android Dalvik bytecode (`DEX 035–041`, multidex APKs) into a single verified SSA intermediate representation, recovers types, control flow, and Java/Kotlin idioms, and prints recompilable source code — backed by an integrated symbol/cross-reference program model and a re-lowering semantic verifier.
 
 > **Find `dexrs` useful for Android reverse engineering, malware analysis, or compiler research?**
-> A ⭐ on GitHub helps others discover the project and supports continued work on Kotlin coroutines, Compose recovery, and the LSP/MCP daemon.
+> A ⭐ on GitHub helps others discover the project and supports Phase 5 work on the persistent cache daemon, LSP/MCP transports, and performance tuning.
 
 ---
 
 ## ✨ Why `dexrs`?
 
 - **Memory-safe & hostile-input hardened** — `#![forbid(unsafe_code)]` across library crates (only `memmap2` in `dexrs-container`), only **4 external runtime dependencies** (`memmap2`, `miniz_oxide`, `sha2`, `rayon`), bounded fuel on every stage, and zero panics on truncated or mutated DEX/APK inputs.
-- **Deterministic & fast at production scale** — Exports a **112,887-class / 7.0M-instruction** production Kotlin APK (`151 MB`, 10 DEX files) in **~52 s** on 16 threads, **byte-identical at 1 vs 16 threads**.
+- **Deterministic & fast at production scale** — Exports a **112,887-class / 7.0M-instruction** production Kotlin APK (`151 MB`, 10 DEX files) in **~52 s** on 16 threads (`--verify off`), **byte-identical at 1 vs 16 threads**.
 - **Extensible, zero-cost plugin architecture (`dexrs-plugin`)** — Ships with two first-party plugins wired through optional Cargo features (`--no-default-features` compiles them out cleanly) and strictly neutral (byte-identical output) when disabled:
   - **`string-decrypt` plugin (`dexrs-deobf`)** — Fuel-bounded constant & key-table evaluator, emulated JDK/JCE decryption (`Cipher`, `Mac`, `MessageDigest`, `Base64`, `BigInteger`), and reflective call/field de-indirection.
   - **`smart-naming` plugin (`dexrs-naming`)** — Hierarchy-aware variable, field, class, and accessor naming via pluggable name providers.
 - **First-class Kotlin recovery (`--target kotlin`)** — Decodes `kotlin.Metadata`, resolves R8-obfuscated Kotlin runtime roles by structure (not name), recovers properties, `data class` / `object` / `companion` / `by` delegation, default arguments, `when`, string templates, lambdas, Jetpack Compose boilerplate, and coroutines: suspend state machines are inverted back to `suspend fun` and suspend lambdas (loops and `try` included, plus `suspendCoroutine`, `suspendCancellableCoroutine` and `suspendCoroutineUninterceptedOrReturn`), and four R8 transformations are inverted (merged continuations, outlines, enum unboxing, inlined accessors).
-- **Semantic verification (`--verify`)** — Re-lowers emitted Java and Kotlin AST back to SSA independently and checks simulation-based equivalence against the original IR (`100%` tier-1 acceptance across Java and Kotlin d8/R8/Compose fixtures, `1,261/1,261` Java + `625/625` Kotlin mutation-test kill rate, 16/16 negative coroutine & Compose soundness checks). Never silently drops semantics: unrecoverable methods degrade through explicit fallback tiers (`expr → stmt → IR listing → smali`).
+- **Semantic verification (`--verify <off|report|enforce>`)** — Re-lowers emitted Java and Kotlin AST back to SSA independently and checks simulation-based equivalence against the original IR (`off` by default for Java, `enforce` by default for Kotlin; `100%` tier-1 acceptance across Java and Kotlin d8/R8/Compose fixtures, `1,261/1,261` Java + `625/625` Kotlin mutation-test kill rate, 16/16 negative coroutine & Compose soundness checks). Never silently drops semantics: unrecoverable methods degrade through explicit fallback tiers (`expr → stmt → IR listing → smali`).
 - **Editor-ready without slowing down the decompiler** — Opt-in `--nav` exports exact UTF-16 identifier cross-references, per-method tiers, rename provenance, and fold records (`nav.jsonl`), paired with `disasm --offsets` and `--progress=json` (zero overhead when off).
 
 ---
@@ -187,11 +187,11 @@ Every milestone is gated by differential oracles (`dexdump`, `baksmali`, `javap`
 | **Type inference oracle** | `100%` determined agreement across Java & Kotlin debug corpora; `0` panics on hostile/mutated DEX |
 | **Java & Kotlin re-lowering verifier (`V1`, `V2`)** | **`100.0%`** tier-1 acceptance on all Java fixtures (`1,733/1,733`: d8 debug, d8 release, R8) and all Kotlin fixtures (`333/333` d8, `360/360` R8, `23/23` Compose with `20` `AcceptedCanonical`); **`1,886/1,886` (`100%`)** mutation kills; **16/16** negative coroutine/Compose checks |
 | **Kotlin coroutine inversion (`K4` + fallback reduction)** | **`88/90` (`97.8%`)** of fixture state machines inverted (`coroutines` / `coroutinesx`, d8 & `.r8`, none excluded); production APK: **`5,291/11,187` (`47.29%`)** machines rewritten (`15.07%` at K4), `0` raw state machines printed in `20,710` `.kt` files |
-| **Kotlin recompile (`kotlinc` 2.4.21)** | **`76.3%`** (`360/472`) d8 and **`76.1%`** (`359/472`) R8 of Kotlin units across 20 fixture sets recompile (`29.4%` / `24.2%` before the fallback-reduction stage) |
+| **Kotlin recompile (`kotlinc` 2.4.21)** | **`76.3%`** (`360/472`) d8 and **`76.1%`** (`359/472`) R8 of Kotlin methods across 20 fixture sets recompile (`29.4%` / `24.2%` before the fallback-reduction stage) |
 | **Packer corpus fallback rate (`E1`, 321 APKs)** | Plain Java: **`0.079%`** (`5,071 / 6,394,438`, max packer group `0.190%`, down from `0.509%`); `--target kotlin`: **`0.409%`** (`25,652 / 6,273,678`, down from `1.561%` + 3 timeouts); `5,343` proven packer-hollowed / verifier-rejected bodies counted apart; `0` failures/timeouts |
 | **Execution equivalence** | **`0`** behavioral divergences across Java & Kotlin execution oracles (`6,483` Kotlin calls + full Java domain) |
-| **Determinism & neutrality** | **`0` diffs** at `1` vs `16` threads (`192` fixtures + `hink` + `mobywatel`); **`0` diffs** with plugin crates compiled in vs out |
-| **Scale & speed** | `151 MB` / `112,887`-class production APK exported in **~52 s** (16 threads, Java & Kotlin); `--nav` overhead `< 10%` |
+| **Determinism & neutrality** | **`0` diffs** at `1` vs `16` threads (`192` fixtures + 2 production APKs); **`0` diffs** with plugin crates compiled in vs out |
+| **Scale & speed** | `151 MB` / `112,887`-class production APK exported in **~52 s** (16 threads, Java & Kotlin `--verify off`; Kotlin default `--verify enforce` also completes with `0` errors); `--nav` overhead `< 10%` |
 | **Control-flow readability (`R2`, 6 corpora)** | Across ~540k methods: `else-if` chains **+39.4%**, `for` loops **+21.3%**, `for-each` **+10.0%**, nested `if` → `&&` **-98.7%**, multi-catch **-94.4%**, inverted guards **-93.7%**, return sinking **-56.6%**, loop labels **-56.9%**, total labels **-30.6%**, **0** tier regressions, `--no-tidy` byte-identical |
 | **AliCrackme `Check` deobf** | **5,578 lines → 61 lines**, recompiles cleanly under `javac` |
 
@@ -246,7 +246,7 @@ APK / DEX (mmap)
 | **Plugins & R1** | Compile-time plugin API, `smart-naming`, `string-decrypt` (static evaluator + isolated JDK helper + reflection de-indirection), char literals & exact anonymous-class inlining | ✅ Complete |
 | **Navigation (`N1`)** | Opt-in zero-cost `export --nav` (`nav.jsonl` v1), `export --progress=json` (plus interactive stderr progress / `--no-progress`), `disasm --offsets` | ✅ Complete |
 | **Error-rate & readability (`E1`, `R2`)** | Packer-hollowed & verifier-rejected placeholders (`tiers.hollowed`), Java/Kotlin fallback reduction (`0.509% → 0.079%` Java, `1.561% → 0.409%` Kotlin over 321 APKs, 0 timeouts), and exact control-flow readability passes (`multi-catch`, `jump to return`, `nested conditions`, `return sinking`, `else-if` formation, inverted guards, declaration narrowing & widened `for` init) | ✅ Complete |
-| **Phase 4 (Kotlin & Verify)** | `K0–K1` fixtures/foundation, `K2a` declarations, `K2b` expressions, `K3` lambdas & Compose, `V1` Java verifier, `K4` coroutine inversion & 4 R8 inversions, fallback reduction (9 Kotlin AST forms, R8-renamed kotlinx builders; recompile 76.3% d8 / 76.1% R8, mobywatel coroutines 47.29%), `V2` Kotlin verifier (100% d8/R8/Compose tier-1, 16/16 negative checks, 625/625 Kotlin mutation kills), `K5` gate | ✅ Complete |
+| **Phase 4 (Kotlin & Verify)** | `K0–K1` fixtures/foundation, `K2a` declarations, `K2b` expressions, `K3` lambdas & Compose, `V1` Java verifier, `K4` coroutine inversion & 4 R8 inversions, fallback reduction (9 Kotlin AST forms, R8-renamed kotlinx builders; recompile 76.3% d8 / 76.1% R8, production APK coroutines 47.29%), `V2` Kotlin verifier (100% d8/R8/Compose tier-1, 16/16 negative checks, 625/625 Kotlin mutation kills), `K5` gate | ✅ Complete |
 | **Phase 5** | Persistent cache daemon, on-demand LSP & MCP transports, persistent user renames/comments, per-method perf tuning | 📋 Planned |
 
 Full stage-by-stage acceptance criteria live in [`docs/ROADMAP.md`](docs/ROADMAP.md).

@@ -2,7 +2,7 @@
 //! (`docs/ROADMAP.md` Phase 4 item 4).
 //!
 //! Run with:
-//! `DEXRS_APKS=/home/arsylk/pl.nask.mobywatel.apk cargo test -p dexrs-kotlin --test k3_apk -- --ignored --nocapture`
+//! `DEXRS_APKS=/path/to/pl.nask.mobywatel.apk cargo test -p dexrs-kotlin --test k3_apk -- --ignored --nocapture`
 
 #![allow(
     clippy::unwrap_used,
@@ -24,6 +24,12 @@ use dexrs_kotlin::{Construct, KotlinBudgets, KotlinOptions, KotlinStage, languag
 use common::plan_util;
 
 fn mobywatel_path() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("DEXRS_MOBYWATEL_APK") {
+        let pb = PathBuf::from(path.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
     if let Ok(env) = std::env::var("DEXRS_APKS") {
         for p in env.split(':') {
             let pb = PathBuf::from(p.trim());
@@ -36,12 +42,11 @@ fn mobywatel_path() -> Option<PathBuf> {
             }
         }
     }
-    let default = PathBuf::from("/home/arsylk/pl.nask.mobywatel.apk");
-    default.is_file().then_some(default)
+    None
 }
 
 #[test]
-#[ignore = "real APK test (requires /home/arsylk/pl.nask.mobywatel.apk)"]
+#[ignore = "real APK test (set DEXRS_APKS or DEXRS_MOBYWATEL_APK)"]
 fn apk_mobywatel_k3_plan_and_compose_refusals() {
     let Some(path) = mobywatel_path() else {
         eprintln!("skipping: mobywatel APK not found");

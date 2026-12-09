@@ -916,16 +916,24 @@ kotlinx.coroutines.CancellableContinuationImpl -> ju.p:
 /// Positive floor for the K4f resolvers on a real R8 app through a synthetic mapping, plus
 /// the tie-break and alias negatives (`docs/KOTLIN.md` §4.2 K4 scope, review finding 6).
 #[test]
-#[ignore = "real APK test (requires /home/arsylk/pl.nask.mobywatel.apk)"]
+#[ignore = "real APK test (set DEXRS_MOBYWATEL_APK or DEXRS_APKS)"]
 fn coroutine_helpers_match_synthetic_mobywatel_mapping() {
-    let path = std::env::var_os("DEXRS_MOBYWATEL_APK").map_or_else(
-        || PathBuf::from("/home/arsylk/pl.nask.mobywatel.apk"),
-        PathBuf::from,
-    );
-    if !path.is_file() {
-        eprintln!("skipping: mobywatel APK not found");
+    let path = std::env::var_os("DEXRS_MOBYWATEL_APK")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::env::var("DEXRS_APKS").ok().and_then(|env| {
+                env.split(':').map(|p| PathBuf::from(p.trim())).find(|pb| {
+                    pb.file_name()
+                        .is_some_and(|n| n.to_string_lossy().contains("mobywatel"))
+                        && pb.is_file()
+                })
+            })
+        });
+    let Some(path) = path else {
+        eprintln!("skipping: set DEXRS_MOBYWATEL_APK or DEXRS_APKS");
         return;
-    }
+    };
     let mapping = R8Mapping::parse(MOBYWATEL_COROUTINE_MAPPING);
     let opts = KotlinOptions::default();
     plan_util::with_program(&path, |program| {

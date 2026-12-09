@@ -16,7 +16,7 @@ units, 5.54 M lines and 224.2 MB of Java) and hink (`com.hddoc.hink.apk`, 4,368
 classes, 2,651 units, 360 k lines). Both are obfuscated release builds (mobywatel's is R8; hink's
 shows R8's class merging), under different regimes, see §3.1.
 
-Commands (scratch dir `target-orch/kotlin-survey/`):
+Commands (local scratch directory):
 
 ```sh
 nice -n 19 dexrs export --threads 4 -o hink-export com.hddoc.hink.apk   # 17.8 s
@@ -28,20 +28,19 @@ python3 -I scripts/survey_java.py <app>-export <map>.json         # Java-text co
 python3 -I scripts/extra_counts.py <app>-export '<json of extra regexes>'
 ```
 
-The scripts are in `target-orch/kotlin-survey/scripts/`. That directory is scratch, not a durable
-place like `.orchestration/`, so move them if the design wants them kept. The exports are deleted.
-The indexes (`moby.jsonl` 181 MB, `moby-meta.tsv`, `hink.jsonl`, the `*-map.json` files) remain.
+The survey helper scripts and intermediate indexes (`moby.jsonl` 181 MB, `moby-meta.tsv`,
+`hink.jsonl`, and `*-map.json`) were kept in local scratch space and not committed.
 
 ## 1. Tools
 
 | what | where | version |
 |---|---|---|
-| kotlinc | `/usr/bin/kotlinc`, home `/usr/share/kotlin` | 2.4.21 (JRE 25.0.3) |
-| kotlin-stdlib | `/usr/share/kotlin/lib/kotlin-stdlib.jar` (or jadx's `kotlin-stdlib-2.4.21.jar`) | 2.4.21 |
-| kotlinx-coroutines-core-jvm | jadx lib `kotlinx-coroutines-core-jvm-1.10.2.jar`; `/usr/share/kotlin/lib/kotlinx-coroutines-core-jvm.jar` (version not checked); several in `~/.gradle` (1.5.0 to 1.10.1) | 1.10.2 (jadx lib) |
-| compiler plugins | `/usr/share/kotlin/lib/compose-compiler-plugin.jar`, `kotlin-serialization-compiler-plugin.jar`, `parcelize-compiler.jar` + `parcelize-runtime.jar` | bundled with 2.4.21 |
-| Compose runtime | `~/.gradle/caches/modules-2/files-2.1/androidx.compose.runtime/runtime-android/1.7.6/.../runtime-release.aar` (classes.jar inside) | 1.7.6 |
-| android.jar | `/opt/android-sdk/platforms/android-37.0/android.jar` (also 32, 34, 35, 36) | |
+| kotlinc | `kotlinc` (Kotlin home `/usr/share/kotlin`) | 2.4.21 (JRE 25.0.3) |
+| kotlin-stdlib | `$KOTLIN_HOME/lib/kotlin-stdlib.jar` (or jadx's `kotlin-stdlib-2.4.21.jar`) | 2.4.21 |
+| kotlinx-coroutines-core-jvm | jadx lib `kotlinx-coroutines-core-jvm-1.10.2.jar` | 1.10.2 (jadx lib) |
+| compiler plugins | `$KOTLIN_HOME/lib/compose-compiler-plugin.jar`, `kotlin-serialization-compiler-plugin.jar`, `parcelize-compiler.jar` + `parcelize-runtime.jar` | bundled with 2.4.21 |
+| Compose runtime | `androidx.compose.runtime:runtime-android:1.7.6` (`classes.jar` from AAR) | 1.7.6 |
+| android.jar | `$ANDROID_HOME/platforms/android-37.0/android.jar` (also 32, 34, 35, 36) | |
 | kotlin-metadata-jvm | jadx lib `kotlin-metadata-jvm-2.4.21.jar` (the `tools/kmdump` oracle) | 2.4.21 |
 
 A recompile oracle against android.jar works today:
@@ -221,7 +220,7 @@ mobywatel. In the fixtures it is on the classpath only and does not print.
 
 Notes on the table:
 
-- The earlier count of 8,785 coroutine classes placed as local classes (`.orchestration/plugins/decisions-R1.md`)
+- The earlier count of 8,785 coroutine classes placed as local classes (R1 readability survey)
   counted only the placed ones. The full machinery is 11,263 classes, and 11,124 anonymous
   classes are placed as local classes in total.
 - My first split of state machines by method shape (a `create` method marks a lambda) said

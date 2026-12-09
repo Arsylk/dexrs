@@ -1,6 +1,6 @@
 [package]
 name = "dexrs-ast"
-description = "Language-neutral typed JVM AST, its structural verifier, and the Java printer with source maps"
+description = "Language-neutral typed JVM AST, its structural verifier, and Java/Kotlin printers with source maps"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -954,12 +954,23 @@ fn coroutines_negative_e1_to_e8_and_kotlinx_builders_refused() {
 }
 
 #[test]
-#[ignore = "real-application APK test; run with DEXRS_APKS or --ignored"]
+#[ignore = "real-application APK test; run with DEXRS_APKS or DEXRS_MOBYWATEL_APK"]
 fn apk_k4_mobywatel_coroutines() {
-    let apk = PathBuf::from("/home/arsylk/pl.nask.mobywatel.apk");
-    if !apk.is_file() {
+    let apk = std::env::var_os("DEXRS_MOBYWATEL_APK")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::env::var("DEXRS_APKS").ok().and_then(|env| {
+                env.split(':').map(|p| PathBuf::from(p.trim())).find(|pb| {
+                    pb.file_name()
+                        .is_some_and(|n| n.to_string_lossy().contains("mobywatel"))
+                        && pb.is_file()
+                })
+            })
+        });
+    let Some(apk) = apk else {
         return;
-    }
+    };
     let opts = KotlinOptions::default();
     plan_util::with_program(&apk, |program| {
         let unit_plan = plan_util::build_units(program);

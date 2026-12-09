@@ -601,7 +601,7 @@ lands in Phase 5).
 - Fuel: `Budgets::verify` per method, for its lowering, canonicalisation and simulation;
   exhaustion is `unverified: budget`, never a rejection.
 
-`dexrs-verify` depends on `dexrs-kotlin` (roles, inversion records, `kotlin_type`),
+`dexrs-verify` depends on `dexrs-json`, `dexrs-kotlin` (roles, inversion records, `kotlin_type`),
 `dexrs-idioms` (`java_type`, `Scope`, the accessor shapes of §3.9), `dexrs-ast`,
 `dexrs-types`, `dexrs-ir` and `dexrs-model`, all below it (`docs/ARCHITECTURE.md` §2);
 `dexrs-decompile` calls it.

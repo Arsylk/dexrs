@@ -12,7 +12,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -503,18 +503,45 @@ fn measure_apk_java_verify(apk_path: &Path) {
     );
 }
 
-#[test]
-#[ignore = "real application measurement (set APK path)"]
-fn apk_hink_java_verify_report() {
-    let path = std::env::var("DEXRS_HINK_APK")
-        .unwrap_or_else(|_| "/opt/github/jadx/com.hddoc.hink.apk".to_owned());
-    measure_apk_java_verify(Path::new(&path));
+fn find_apk_in_env(specific_var: &str, needle: &str) -> Option<PathBuf> {
+    if let Ok(path) = std::env::var(specific_var) {
+        let pb = PathBuf::from(path.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Ok(apks) = std::env::var("DEXRS_APKS") {
+        for part in apks.split(':').filter(|s| !s.is_empty()) {
+            let pb = PathBuf::from(part.trim());
+            if pb
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(needle))
+                && pb.is_file()
+            {
+                return Some(pb);
+            }
+        }
+    }
+    None
 }
 
 #[test]
-#[ignore = "real application measurement (set APK path)"]
+#[ignore = "real application measurement (set DEXRS_HINK_APK or DEXRS_APKS)"]
+fn apk_hink_java_verify_report() {
+    let Some(path) = find_apk_in_env("DEXRS_HINK_APK", "hink") else {
+        eprintln!("skipping: set DEXRS_HINK_APK or DEXRS_APKS");
+        return;
+    };
+    measure_apk_java_verify(&path);
+}
+
+#[test]
+#[ignore = "real application measurement (set DEXRS_MOBYWATEL_APK or DEXRS_APKS)"]
 fn apk_mobywatel_java_verify_report() {
-    let path = std::env::var("DEXRS_MOBYWATEL_APK")
-        .unwrap_or_else(|_| "/home/arsylk/pl.nask.mobywatel.apk".to_owned());
-    measure_apk_java_verify(Path::new(&path));
+    let Some(path) = find_apk_in_env("DEXRS_MOBYWATEL_APK", "mobywatel") else {
+        eprintln!("skipping: set DEXRS_MOBYWATEL_APK or DEXRS_APKS");
+        return;
+    };
+    measure_apk_java_verify(&path);
 }

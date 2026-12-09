@@ -32,12 +32,11 @@ unpaired surrogate, so nothing was left out.
 
 ## Regenerating
 
-From the workspace root, with the SDK at `/opt/android-sdk` (or another
-`$ANDROID_HOME`):
+From the workspace root, with `$ANDROID_HOME` pointing at your Android SDK:
 
 ```sh
 cargo run --release -p dexrs -- classset \
-    /opt/android-sdk/platforms/android-37.0/android.jar \
+    "$ANDROID_HOME/platforms/android-37.0/android.jar" \
     --label android-37.0/android.jar --compress \
     -o assets/framework/android-37.dxcs
 ```
@@ -59,7 +58,7 @@ release-17 declarations of the running JDK's `lib/ct.sym` followed by the same
 
 ```sh
 dexrs classset "$JAVA_HOME/lib/ct.sym" \
-    /opt/android-sdk/platforms/android-37.0/android.jar \
+    "$ANDROID_HOME/platforms/android-37.0/android.jar" \
     --release 17 -o platform.dxcs
 ```
 

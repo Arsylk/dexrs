@@ -56,8 +56,8 @@ fi
 HELPER=(python3 -I scripts/check_helper.py)
 CACHE_DIR="$TARGET/test-cache"
 # The apk step's inputs; exported only for that step, as the other steps never saw them.
-APKS="${DEXRS_APKS:-/opt/github/jadx/com.hddoc.hink.apk:/home/arsylk/pl.nask.mobywatel.apk}"
-SAMPLES="${DEXRS_DEOBF_SAMPLES:-/opt/github/dex-rs-samples}"
+APKS="${DEXRS_APKS:-}"
+SAMPLES="${DEXRS_DEOBF_SAMPLES:-}"
 
 # Heavy whole-corpus integration oracle, fuzz, and scale binaries that spend minutes running
 # the full decompiler, verifier, smali, or JVM oracle pipeline. They run in the `release-test`

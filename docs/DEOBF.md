@@ -10,7 +10,7 @@ between lift and infer and turns a `MethodIr` into a new, cleaned `MethodIr`; Ru
 the small, exactly specified part of the JDK and an optional JVM helper the rest; a folded
 value equals what running the original code produces.
 
-The plugin's code is cited as `Class.method:line` against the checkout named above. A
+The upstream plugin's code is cited as `Class.method:line` against `jadx-string-decrypt` 2.0. A
 behaviour of the plugin that this document does not port is listed in §14 with its reason.
 
 ## 1. Place in the pipeline

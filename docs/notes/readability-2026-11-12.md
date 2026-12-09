@@ -2,7 +2,7 @@
 
 The tidy passes of `docs/DECOMPILE.md` §8.1 were chosen from these counts, taken on the exports of
 commit d7ddcca without plugins (`dexrs export`), by text patterns over the printed Java
-(`.orchestration/plugins/tidy-survey/survey.py`, `labels.py`, `tails.py`; heuristic counts, good
+(local survey scripts `survey.py`, `labels.py`, `tails.py`; heuristic counts, good
 for ranking, not exact).
 
 Corpora: hink (`com.hddoc.hink.apk`, 2,651 units), mobywatel (`pl.nask.mobywatel.apk`, 45,379),

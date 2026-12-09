@@ -116,7 +116,7 @@ full in `fixtures/README.md`:
   `baksmali` of the original.
 - Model vs the Go `dex-mcp` engine: counts and sets.
 - Kotlin metadata vs a JSON oracle from `kotlin-metadata-jvm`.
-- Decompiler: recompile with `javac` / `kotlinc`; later, Phase 4 re-lowering.
+- Decompiler: recompile with `javac` / `kotlinc` and Phase 4 re-lowering equivalence verification (`dexrs-verify`).
 
 ## 4. Robustness tests
 
@@ -132,9 +132,9 @@ full in `fixtures/README.md`:
   lands in an instruction stream; the lifter does the same
   (`dexrs-lift/tests/mutation.rs`).
 - Real applications: when `DEXRS_APKS=/path/a.apk:/path/b.apk` is set, the
-  `apk` integration tests parse, decode, lift and (later) decompile every
-  class, assert no error from the format layer, and print timings. CI on this
-  machine sets it to the two local applications.
+  `apk` integration tests parse, decode, lift, and decompile every
+  class, assert no error from the format layer, and print timings. Local
+  `scripts/check.sh --apk` runs set it to the configured test APKs.
 - Obfuscated samples: `DEXRS_DEOBF_SAMPLES` names a directory outside the
   repository holding `AliCrackme_1.apk`, `com.mistral.jon.classes.dex`,
   `CrackMe_OLLVM.apk` and `gemalto.heavy-obfuscate6.dex` (`docs/DEOBF.md`
@@ -806,10 +806,10 @@ which git ignores. Every command reads one JSON document and writes one;
   only after a day. `platform_class_set_or_skip(test)` skips without a JDK,
   without `ct.sym` release 17 or without the SDK's `android.jar`.
 - `JsonValue` reads and writes the tools' JSON, strings as UTF-16 units so
-  that lone surrogates survive (in the plugin phase it moves to the new leaf
-  crate `dexrs-json`, which `dexrs-testkit` and `dexrs-plugin` re-export,
-  `docs/PLUGINS.md` §2); `ScratchDir` is a temporary directory removed
-  on drop (kept when `DEXRS_KEEP_SCRATCH` is set); `copy_tree` copies one.
+  that lone surrogates survive (defined in the leaf crate `dexrs-json` and
+  re-exported by `dexrs-testkit` and `dexrs-plugin`, `docs/PLUGINS.md` §2);
+  `ScratchDir` is a temporary directory removed on drop (kept when
+  `DEXRS_KEEP_SCRATCH` is set); `copy_tree` copies one.
 
 ### Smoke tests (`crates/dexrs-testkit/tests/javacheck.rs`)
 
@@ -1070,33 +1070,42 @@ tests. The pieces:
     all 20 `.r8s` variants), `tests/plan.rs`, `tests/apk_plan.rs` (`#[ignore]`,
     real-APK runtime map and census), `tests/check.rs` and
     `tests/check_kotlinc.rs` (kotlinc 2.4.21 + `javap -c` ground-truth tests of
-    `check_kotlin` and legalise), plus Wave 2 pass suites (`tests/k2a.rs`,
+    `check_kotlin` and legalise), Wave 2 pass suites (`tests/k2a.rs`,
     `tests/k2a_fixes.rs`, `tests/k2b_expressions.rs`, `tests/k3_lambdas.rs`,
-    `tests/k3_compose.rs`, and `#[ignore]` `tests/k3_apk.rs`).
+    `tests/k3_compose.rs`, and `#[ignore]` `tests/k3_apk.rs`), and K4 / Wave 3
+    coroutine and R8 suites (`tests/k4_coroutines.rs`, `tests/k4_coro_builders.rs`,
+    `tests/k4_coro_fixes.rs`, `tests/k4_r8.rs`, `tests/k4_r8_fixes.rs`,
+    `tests/k4f_apk.rs`, `tests/k4f_unit.rs`, `tests/k4p_forms.rs`).
   - `dexrs-ast`: `tests/kotlin.rs` (every §5.1–§5.6 printer rule, all 37 mapped
     JDK builtins verified with `javap -c`, nested `/*` escaping, and Compose
     forms compiled with `compose-compiler-plugin.jar`).
   - `dexrs-decompile`: `tests/kotlin_pipeline.rs` (Java-unchanged & `--verify
     report` neutrality, COMMON fold records, 80-variant Kotlin export
     determinism, `Pass::targets`, smart-naming under Kotlin, `VerifyMode`),
+    `tests/k4_guarded.rs` (unreachable-tail regression under coroutines),
     `tests/kotlin_recompile.rs` (kotlinc recompile oracle over `ktcheck serve` +
     `javacheck` on d8, `.r8`, and `compose --compose-plain`; respects
     `DEXRS_ORACLE_SETS`, `DEXRS_KOTLIN_VARIANTS` and `DEXRS_ORACLE_FRESH`),
     `tests/kotlin_exec.rs` (automated Kotlin execution-equivalence oracle over
-    `ktcheck serve` + `javacheck exec`, comparing original and decompiled
-    Kotlin methods side by side across the default 7 d8 sets — `basics`,
-    `classes`, `concat18`, `control`, `legacy`, `objects`, `strings` — or
-    `DEXRS_ORACLE_SETS=all` / `DEXRS_KOTLIN_VARIANTS=d8,r8`), and
-    `tests/kotlin_apk.rs` (`#[ignore]`, real-APK `--target kotlin` exports and
-    determinism on hink and mobywatel).
+    `ktcheck serve` + `javacheck exec`, including `kotlin_exec_coroutines`,
+    comparing original and decompiled Kotlin methods side by side across the
+    default 7 d8 sets — `basics`, `classes`, `concat18`, `control`, `legacy`,
+    `objects`, `strings` — or `DEXRS_ORACLE_SETS=all` /
+    `DEXRS_KOTLIN_VARIANTS=d8,r8`), and `tests/kotlin_apk.rs` (`#[ignore]`,
+    real-APK `--target kotlin` exports and determinism).
   - `dexrs-verify`: `tests/java_fixtures.rs` (V1 Java re-lowering verifier in
     `--verify report` mode across all Java d8 debug, d8 release, and R8
     fixtures and Kotlin d8/R8 fixtures under `--target java`, `--verify
     off`/`report`/`enforce` output-invariance checks, plus `#[ignore]`
     `apk_hink_java_verify_report` and `apk_mobywatel_java_verify_report`, a
-    `--verify report` export of each application without errors, timed), and
-    `tests/mutation.rs` (V1 mutation-sensitivity suite applying 8 semantic AST
-    mutation operators across tier-1 Java d8 debug methods — 1,278
+    `--verify report` export of each application without errors, timed),
+    `tests/kotlin_fixtures.rs` (V2 Kotlin re-lowering verifier across all 20
+    Kotlin d8, `.r8`, and `.r8o` fixture sets, `clean-compose.dex` canonical
+    elision acceptance, and `enforce` == `report` invariance),
+    `tests/kotlin_negative.rs` (all 16 negative coroutine and Compose soundness
+    checks of `docs/VERIFY.md` §9), and `tests/mutation.rs` (Java and Kotlin
+    mutation-sensitivity suites applying 8 semantic AST mutation operators
+    across tier-1 Java and Kotlin d8 debug methods — 1,261 Java and 625 Kotlin
     non-equivalent mutants — and asserting 0 surviving mutants).
   - `scripts/check.sh --neutrality` checks plugin neutrality on all 192
     fixtures for `--target java` and on all 80 `kotlin-*.dex` fixtures for

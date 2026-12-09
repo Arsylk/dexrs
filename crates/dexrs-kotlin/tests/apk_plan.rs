@@ -28,7 +28,7 @@ use dexrs_kotlin::{Construct, KotlinOptions, MachineKind, RuntimeRole, languages
 
 use common::plan_util;
 
-fn locate_apk(needle: &str, default_path: &str) -> Option<PathBuf> {
+fn locate_apk(needle: &str) -> Option<PathBuf> {
     if let Ok(env) = std::env::var("DEXRS_APKS") {
         for part in env.split(':').filter(|s| !s.is_empty()) {
             let p = PathBuf::from(part);
@@ -41,14 +41,13 @@ fn locate_apk(needle: &str, default_path: &str) -> Option<PathBuf> {
             }
         }
     }
-    let fallback = PathBuf::from(default_path);
-    fallback.is_file().then_some(fallback)
+    None
 }
 
 #[test]
-#[ignore = "real-application APK test (run with --ignored or scripts/check.sh --apk)"]
+#[ignore = "real-application APK test (set DEXRS_APKS)"]
 fn apk_hink_runtime_map_and_no_candidates() {
-    let Some(apk) = locate_apk("hink", "/opt/github/jadx/com.hddoc.hink.apk") else {
+    let Some(apk) = locate_apk("hink") else {
         eprintln!("skipping apk_hink_runtime_map_and_no_candidates: APK not found");
         return;
     };
@@ -104,7 +103,7 @@ fn apk_hink_runtime_map_and_no_candidates() {
 #[test]
 #[ignore = "real-application APK test (run with --ignored or scripts/check.sh --apk)"]
 fn apk_mobywatel_runtime_map_and_census() {
-    let Some(apk) = locate_apk("mobywatel", "/home/arsylk/pl.nask.mobywatel.apk") else {
+    let Some(apk) = locate_apk("mobywatel") else {
         eprintln!("skipping apk_mobywatel_runtime_map_and_census: APK not found");
         return;
     };

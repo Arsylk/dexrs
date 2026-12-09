@@ -11,8 +11,8 @@ The measurements behind the order and the acceptance numbers are in
 `docs/notes/kotlin-survey-2026-11-18.md` (cited as "survey §n"); what kotlinc, d8 and R8 emit
 per construct, and the jadx linearizer, are in `docs/notes/kotlin-prior-art-2026-11-18.md`
 (cited as "prior art §n"). The rules below were written against kotlinc 2.4.21, d8 9.2.4 and
-R8 9.5.28, the versions that build the fixture corpus. A rule that rests on a fact not yet
-seen in the corpus is marked *(to confirm, §9)* and names the stage that settles it.
+R8 9.5.28, the versions that build the fixture corpus. Every corpus fact listed in §9 has
+been settled against the Phase 4 fixtures.
 
 Three rules hold throughout, as they do for Java:
 
@@ -851,7 +851,7 @@ outside it`). On mobywatel that reason fell from 573 units to 2.
   to `T` again on recompilation. The trust basis is the callee's metadata return type, the
   same trust (E6) and the `L_j` `check-cast` already place in it; behaviour differs only when
   the callee returns a value that is not a `T` (heap pollution). The user accepted this
-  (2026-12-05, `decisions-K4pf.md` W3-6, §11 D3);
+  (2026-12-05, Wave 3 decision W3-6, §11 D3);
 - `return f(..)` of a suspend `KCall` whose metadata return type is a type parameter is
   typed as the enclosing function's return type (`specialize_generic_suspend_returns`): the
   text is unchanged, and kotlinc infers the type argument from the expected type.
@@ -1091,14 +1091,15 @@ that output is exact.
 | composable call | a call whose last arguments are `c`, the `$changed` mask expressions and, for a callee with defaults, its `$default` masks; or `invoke` of a `Function` family interface on a value whose Kotlin type is a function type the metadata annotates `@Composable` (`KmType::annotations` holds `androidx/compose/runtime/Composable`), with `c` and the boxed mask (`Integer.valueOf`) as its last arguments (`content()` for `content: @Composable () -> Unit` compiles so, checked) | the callee is a composable (by metadata, a program method in a unit the plan makes Kotlin or a `--kotlin-lib` declaration), or the value's type is such a function type; each `$default` mask is a constant (indexing value parameters only, skipping context parameters and extension receiver), and each omitted defaulted argument passes the zero value of its JVM type (settled in K3, §9) | the call without the Composer and masks and without the arguments whose `$default` bit is set (`KCall::composable`, its `args` the others; for a function value, the invocation `content()`, whose `KFunType::composable` is set) | a callee that is not a composable by metadata, or lies in a Java unit; a `$default` mask that is not a constant: the unit is Java |
 | stability field | a `public static final int $stable` field, in a class with metadata, that the metadata does not name, never written or written once in `<clinit>` by a constant (or with that constant as its DEX static value); the plugin adds it to every public class of a module it compiles, composable or not (`class Model(val name: String)` gets `$stable` never written, `class Unstable(var x: Int)` gets `$stable = 8` in `<clinit>`, checked) | under elision (the default): the unit is compiled with the plugin, which writes the field again with the stability it infers | under elision: hidden (`KotlinHide::ComposeStability`), listed in the report as a Compose regeneration; the class's methods are not marked, since the field is not code. Under `--compose-plain` (no plugin): printed as `` const val `$stable`: Int = v `` in the class's companion object (one added when the class has none, an addition §5.2 allows), which kotlinc compiles to a `public static final int $stable` field of the class with that constant (checked) | under `--compose-plain`, a `$stable` written by anything but one constant: the unit is Java (reason `compose`) |
 
-**Open design note (Compose 1.8+, observed on mobywatel in K3).** Inlined `@Composable inline`
+**Design decision (Compose 1.8+, closed 2026-12-08).** Inlined `@Composable inline`
 UI functions (`Column`, `Row`, `Box`, `Layout`) emit direct non-boilerplate `Composer` calls
 (`getInserting`, `getApplier`, `createNode`, `startReusableNode`, `useNode`, `endNode`,
 `consume`, `apply`) in ~85% of mobywatel restart groups (`686` first-reason / `1,119`
 multi-reason fallback units under §6.2(e) and `docs/VERIFY.md` §6.3 check 2), and
 strong-skipping `remember(p)` emits 2/3-way boolean phis over `$dirty` (`173` first-reason /
-`367` multi-reason fallback units). Supporting either requires an explicit contract decision
-extending §4.4, §6.2(e), and `docs/VERIFY.md` §6.3.
+`367` multi-reason fallback units). For v1, §6.2(e) and `docs/VERIFY.md` §6.3 stay strict
+(Compose 1.7.x exact group-stack elision); extending to Compose 1.8+ group shapes is tracked
+as a post-Phase-4 enhancement (`docs/ROADMAP.md`, Phase 4 item 7).
 
 Verifier: canonicalise, with the checks of `docs/VERIFY.md` §6.3: `remember` keys, `key`
 blocks and composable lambdas compare through the pseudo-instructions `RememberKeys`,
@@ -1961,7 +1962,7 @@ and class initialisers as instance code). The Java printer rejects every new nod
 **Wave 3 additions.** K1 landed the definitions above so that no stage would edit the AST;
 the fallback-reduction stage (Wave 3, unit `k4p`) found nine Kotlin forms missing and added
 them additively, with no field of an existing type changed and no new `Stmt` variant
-(`reports/k4p-api.md`): the six `ExprKind` variants marked above, `PrimaryCtor::jvm`, the
+(Wave 3 `k4p` AST forms): the six `ExprKind` variants marked above, `PrimaryCtor::jvm`, the
 header-less printing of an object's `PrimaryCtor::delegation`, and the hiding of annotation
 classes' element methods (§5.2). The new variants are visited by `Expr::for_each_child{,_mut}`,
 so every existing `_ =>` walk reaches their children; `ExprKind::raw_name()` is unchanged for
@@ -1974,12 +1975,10 @@ a declaration's initialiser) and `ObjectPrimaryParams` (an object's `PrimaryCtor
 parameters). `--target java` output is unchanged (192 fixtures and hink byte-identical to
 `k4-base`).
 
-## 9. Facts to confirm
+## 9. Settled corpus facts
 
-The rows marked *(to confirm)* rest on facts the fixture corpus does not show. Each is
-settled by the stage named, against the new fixture sets of `docs/ROADMAP.md` (Phase 4, K0),
-before the row is built; a fact that turns out otherwise changes the row, never the rule that
-a row is exact or absent.
+The rows below originally rested on facts outside the initial corpus and were settled across
+Phase 4 stages K0, K3, K4, and Wave 3 against the Kotlin fixture sets (`docs/ROADMAP.md`):
 
 | fact | where | stage |
 |---|---|---|
@@ -2048,7 +2047,7 @@ from them (by their original names in the mapping file).
 For the obfuscated variants the build also runs R8 in `--classfile` mode with the same
 configuration and `-applymapping` of the DEX run, giving class files with the same renaming
 (`kotlin-<set>.r8o.jar`), which the recompile oracle's final round and the execution oracle
-use as the variant's original classes *(to confirm, §9)*. The mapping files check the runtime
+use as the variant's original classes (confirmed in K0, §9). The mapping files check the runtime
 map (§2.2): every role resolved on an obfuscated variant must be the member the mapping names
 for it, and every role the mapping shows present must be resolved, apart from roles listed
 as not resolvable with their reason.
@@ -2224,7 +2223,7 @@ noted.
   rewritten came from two functions that "(b) with (i)" refused, each taking its whole unit
   to Java (`coroutines`' `intrinsic()`, with `Fetcher` by cascade, and `coroutinesx`'
   `await()`).
-  *Amended 2026-12-05 (user decision, fallback-reduction stage, `decisions-K4pf.md` W3-6):*
+  *Amended 2026-12-05 (user decision, fallback-reduction stage, W3-6):*
   a suspend call's result may be typed by the callee's metadata return type: a single-assigned
   `Object` local initialised by a suspend call whose metadata return type is a concrete class
   `T` is retyped to `T`, and a `check-cast` of it to `T` or a known supertype is removed

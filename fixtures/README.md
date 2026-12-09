@@ -67,7 +67,7 @@ SDK is found). `MIN_API` defaults to 26, which selects DEX version 038; the smal
 `opcodes` set asks for API 28 (DEX 039) and the smali `v040` set for API 30
 (DEX 040, which smali 3.0.10 writes from API 30 on; d8 9.2.4 writes 039 for every
 API level from 28). The script locates the jars in a jadx
-distribution (`JADX_LIB`, default `/opt/github/jadx/jadx-cli/build/install/jadx/lib`);
+distribution (`JADX_LIB` environment variable);
 `SMALI_CP`, `R8_JAR`, `KOTLIN_STDLIB`, `ANDROID_JAR` and the tool names can all
 be overridden through the environment.
 

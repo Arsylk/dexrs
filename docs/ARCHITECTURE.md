@@ -37,12 +37,12 @@ All crates live under `crates/`. Arrows point at dependencies. A crate may only
 depend on crates below it in this list.
 
 ```
-dexrs              (bin)   CLI: info, dump, disasm, xrefs, classset, decompile, export;
+dexrs              (bin)   CLI: info, dump, disasm, classset, decompile, export, plugins;
                            wires the enabled plugins, owns the JVM helper client
                            and the replacement-pipeline host
 dexrs-deobf                plugin `string-decrypt`: the deobfuscation stage (docs/DEOBF.md)
 dexrs-naming               plugin `smart-naming`: name proposals (docs/PLUGINS.md §6)
-dexrs-decompile            program plan, per-unit driver, class assembly, fallback tiers, cache
+dexrs-decompile            program plan, per-unit driver, class assembly, fallback tiers
 dexrs-plugin               plugin API: hook traits, option schema, records, their JSON
                            encodings (docs/PLUGINS.md)
 dexrs-verify               re-lowering verifier: AST -> SSA, compare with the SSA the method
@@ -382,19 +382,18 @@ the IR the method was structured from; a method of a Kotlin unit is
 structured from `kir_of`, and the verifier checks the coroutine inversion
 against `ir_of` as `docs/VERIFY.md` §6.1 says. It is off by default for Java
 output, on (`enforce`) for Kotlin output; the contract is `docs/VERIFY.md`.
-`dexrs-verify` lands in Phase 4 stage K1 with `VerifyMode` (`Off`, `Report`,
-`Enforce`), a stub `verify_unit` (answering `Unverified::NoLowering("verifier
-not built")` until stages V1 and V2 replace it with the real lowerings and
-simulation), and `VerifyReport`, called from `dexrs-decompile`'s finish step.
-The driver computes
+`dexrs-verify` implements `VerifyMode` (`Off`, `Report`, `Enforce`),
+`verify_unit` (Java and Kotlin re-lowering, canonicalisation, simulation, and
+coroutine/Compose checks), and `VerifyReport`, called from `dexrs-decompile`'s
+finish step. The driver computes
 the program plan once, runs the pipeline per unit (a top-level class and
 everything printed inside it) in parallel, and per method inside a unit,
 applies fallback tiers per method (expression, statement, IR listing,
-bytecode listing), and keeps a content-addressed cache keyed by the hashes of
+bytecode listing). Persistent content-addressed caching (keyed by the hashes of
 every input artifact and of the class set, the unit, the output target, the
-options (the enabled plugins and their options included), each enabled
-plugin's version, the JVM helper's identity or absence, the registered
-replacement pipelines with their versions, and the tool version.
+options including enabled plugins and their versions, the JVM helper's identity
+or absence, registered replacement pipelines, and the tool version) is planned
+for the Phase 5 daemon.
 `docs/DECOMPILE.md` is the contract for the pipeline, framework knowledge
 (`dexrs-classfile` and the class set of `android.jar`), the idiom passes of
 `dexrs-idioms`, class assembly, and the recompilation and execution oracles.

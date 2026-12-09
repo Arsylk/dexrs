@@ -17,7 +17,7 @@ All runs: `--plugins string-decrypt -P string-decrypt.min-sdk=21`, no JVM helper
   writes+lookups 50,451 / 64,732; all three 2,224 / 12,569 (upper bound: the switch removed
   callback edges wholesale, also widening init-purity). Remaining: 9,607 clinit-order
   refusals, 143 helper-absent (AES needs the evaluator's helper calls). Plugin: 5 `^`.
-- CrackMe_OLLVM (~/Downloads, = ~/Workspace/com.xihan.crackme): StringFog-style
+- CrackMe_OLLVM (`com.xihan.crackme`): StringFog-style
   `d.d.a.b.a(base64)` with 13 `static final` key arrays; even reflective field names are
   encrypted. Blocked by gson's `Field.set` on `getDeclaredFields()` of an unknown class
   (writes) and the same lookups. writes+lookups: 2,527 new decrypted string literals,
@@ -37,9 +37,9 @@ All runs: `--plugins string-decrypt -P string-decrypt.min-sdk=21`, no JVM helper
 
 ## Prevalence (facts probe, strict vs writes+lookups relaxed)
 
-- ~/packer-samples (1,809 probed): strict keeps any static array in 20; 1,694 poisoned;
+- local packer corpus (1,809 probed): strict keeps any static array in 20; 1,694 poisoned;
   relaxed 1,598 with arrays (1,145 with non-final ones).
-- ~/Workspace + crackmes (246 probed): strict arrays in 5; 109 poisoned; relaxed 109.
+- local app + crackme corpus (246 probed): strict arrays in 5; 109 poisoned; relaxed 109.
 - mobywatel's 511 unresolved writes: protobuf-lite Unsafe, Atomic*FieldUpdater
   (kotlinx/guava/androidx), gson/Dynamite/androidx `Field.set`.
 

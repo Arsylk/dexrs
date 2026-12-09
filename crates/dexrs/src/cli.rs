@@ -29,9 +29,9 @@ commands:
   classset <input>... -o <file>
                  framework class set from JARs, .jmod files and ct.sym
   decompile <file>
-                 Java source of every class, or of one with --class
+                 Java or Kotlin source of every class, or of one with --class
   export <file> -o <dir>
-                 Java source of every class as files, with source maps
+                 Java or Kotlin source of every class as files, with source maps
   plugins        the plugins compiled into this build, with their options
   help           this text
 
@@ -145,7 +145,8 @@ options:
 pub const DECOMPILE_USAGE: &str = "\
 usage: dexrs decompile [options] <file>
 
-Decompiles the classes of the artifact's DEX files into Java and writes the
+Decompiles the classes of the artifact's DEX files into Java (or Kotlin with
+--target kotlin) and writes the
 source to the output: the unit (a top-level class and everything printed
 inside it) holding the class --class names, or every unit, each after a
 `// <path>` line naming the file export would write. The DEX files form one
@@ -191,8 +192,8 @@ options:
 pub const EXPORT_USAGE: &str = "\
 usage: dexrs export [options] -o <dir> <file>
 
-Decompiles every class of the artifact into Java and writes one .java file
-per unit under its package path, its source map beside it as .java.map, and
+Decompiles every class of the artifact into Java (or Kotlin with --target kotlin)
+and writes one .java/.kt file per unit under its package path, its source map beside it, and
 report.json (tier distribution, fallback reasons, budgets hit, framework set,
 timings) at the root. The files are the same whatever the thread count. Files
 that cannot be written are reported on `!!` lines and make the exit code 1.

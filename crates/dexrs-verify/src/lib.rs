@@ -2,12 +2,12 @@
 //! and checks, for each original method, that the result is isomorphic modulo names to the
 //! method's reference IR (`ir_of`, `docs/DEOBF.md` §1.2) after one shared canonicalisation.
 //!
-//! Phase 4 stage K1 landed the modes ([`VerifyMode`], §7), the call finish makes
-//! ([`verify_unit`]), the verdicts it returns ([`UnitVerdicts`], [`Verdict`]) and the report
-//! section `dexrs-decompile` writes ([`VerifyReport`], §8). Stage V1 implements the Java
-//! re-lowering (§2.1, Braun et al. SSA construction), exact canonicalisation (§3), and
-//! simulation-based isomorphism modulo names (§4, D9) for Java units; Kotlin units continue
-//! answering [`Unverified::NoLowering`] of [`NOT_BUILT`] until stage V2 lands `src/kotlin/`.
+//! Phase 4 landed the modes ([`VerifyMode`], §7), the call finish makes ([`verify_unit`]),
+//! the verdicts it returns ([`UnitVerdicts`], [`Verdict`]), the report section
+//! `dexrs-decompile` writes ([`VerifyReport`], §8), the Java re-lowering (stage V1, §2.1,
+//! Braun et al. SSA construction), the Kotlin re-lowering and coroutine/Compose checks
+//! (stage V2, `src/kotlin/`, §2.2 & §6), shared canonicalisation (§3), and simulation-based
+//! isomorphism modulo names (§4, D9).
 //!
 //! The verifier is a pure function of the unit's AST, the reference IRs, the program and the
 //! options; it never changes the AST or an IR (§1). What a verdict does is finish's decision
@@ -42,8 +42,8 @@ use dexrs_model::{ClassId, MethodId, Program};
 pub use kotlin::KotlinVerifyInput;
 pub use report::VerifyReport;
 
-/// The reason text of the stub's unverified answers: no lowering exists yet (V1 and V2 of
-/// `docs/ROADMAP.md` Phase 4 build them).
+/// The reason text returned when a Kotlin unit is verified without [`KotlinVerifyInput`]
+/// attached (and previously used by K1's pre-V1/V2 stub).
 pub const NOT_BUILT: &str = "verifier not built";
 
 /// How the verifier runs in finish (`docs/VERIFY.md` §7). `DecompileOptions::verify` is an
@@ -241,9 +241,10 @@ impl fmt::Debug for VerifyInput<'_> {
 /// hidden member with code.
 ///
 /// For Java units (`IdiomTarget::Java`), re-lowers the unit's AST, canonicalises both sides
-/// under `docs/VERIFY.md` §3 and checks simulation-based isomorphism under §4. Kotlin units
-/// (`IdiomTarget::Kotlin`) answer [`Verdict::Unverified`] with [`Unverified::NoLowering`] of
-/// [`NOT_BUILT`] until stage V2 lands `src/kotlin/`.
+/// under `docs/VERIFY.md` §3 and checks simulation-based isomorphism under §4. For Kotlin units
+/// (`IdiomTarget::Kotlin`), dispatches to V2 Kotlin re-lowering (`src/kotlin/`, `docs/VERIFY.md`
+/// §2.2 & §6), answering [`Verdict::Unverified`] with [`Unverified::NoLowering`] of
+/// [`NOT_BUILT`] only if [`VerifyInput::kotlin`] is `None`.
 #[must_use]
 pub fn verify_unit(input: &VerifyInput<'_>) -> UnitVerdicts {
     let printed: BTreeSet<ClassId> = dexrs_idioms::printed_classes(input.unit)

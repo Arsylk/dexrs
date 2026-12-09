@@ -542,12 +542,23 @@ fn kir_of_reports_its_refusal() {
 /// On mobywatel, every machine of every Kotlin unit inverts under the final languages: the
 /// plan never leaves a raw machine to a Kotlin unit's rows (D3).
 #[test]
-#[ignore = "real-application APK test; run with DEXRS_APKS or --ignored"]
+#[ignore = "real-application APK test; run with DEXRS_APKS or DEXRS_MOBYWATEL_APK"]
 fn apk_k4_mobywatel_final_languages_invert_every_machine() {
-    let apk = PathBuf::from("/home/arsylk/pl.nask.mobywatel.apk");
-    if !apk.is_file() {
+    let apk = std::env::var_os("DEXRS_MOBYWATEL_APK")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::env::var("DEXRS_APKS").ok().and_then(|env| {
+                env.split(':').map(|p| PathBuf::from(p.trim())).find(|pb| {
+                    pb.file_name()
+                        .is_some_and(|n| n.to_string_lossy().contains("mobywatel"))
+                        && pb.is_file()
+                })
+            })
+        });
+    let Some(apk) = apk else {
         return;
-    }
+    };
     let (checked, failures) = check_final_languages(&apk, Vec::new());
     println!(
         "mobywatel: {checked} machines of Kotlin units checked, {} failed",

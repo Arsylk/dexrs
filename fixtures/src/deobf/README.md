@@ -1,8 +1,7 @@
 # Deobfuscation fixtures
 
 The fixture sets of `docs/DEOBF.md` §13.1: the Java sources of the
-jadx-string-decrypt plugin's test samples
-(`/opt/github/jadx/jadx-plugins/jadx-string-decrypt/src/test/resources/test-samples`),
+`jadx-string-decrypt` plugin's test samples (`src/test/resources/test-samples`),
 copied unchanged with their package names; the set `trust` of plugin run P4,
 which exercises §4.1's fifth assumption (`trust-statics`) from both sides; the
 sets `forward` (§9) and `appkey` (§11.2) of plugin run P5; and the manifest of

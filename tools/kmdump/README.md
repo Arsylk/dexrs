@@ -13,7 +13,7 @@ kmdump is one Java source file, `KmDump.java`, built against the jars of a jadx
 distribution:
 
 ```
-J=/opt/github/jadx/jadx-cli/build/install/jadx/lib
+J="$JADX_LIB"  # e.g., path to a jadx distribution's lib/ directory
 CP=$J/smali-dexlib2-3.0.10.jar:$J/guava-33.6.0-jre.jar:$J/kotlin-metadata-jvm-2.4.21.jar:$J/kotlin-stdlib-2.4.21.jar
 javac --release 17 -Xlint:all -Werror -cp "$CP" -d tools/kmdump/build tools/kmdump/KmDump.java   # build/ is ignored by git
 java -cp "tools/kmdump/build:$CP" KmDump [-o file] [-q] path
@@ -361,7 +361,6 @@ tools/kmdump/regen-fixtures.sh kotlin-basics.dex ... # only these fixture files
 ```
 
 It compiles the tool into `tools/kmdump/build`, runs `--self-test`, then
-rewrites the files. The jars are found in `JADX_LIB` (default
-`/opt/github/jadx/jadx-cli/build/install/jadx/lib`), or `KMDUMP_CP` gives the
+rewrites the files. The jars are found in `JADX_LIB`, or `KMDUMP_CP` gives the
 whole classpath; `EXTERNAL_REF_GZIP=0` writes the external files plain. The
 output is deterministic, so an unchanged fixture gives an unchanged file.

@@ -25,6 +25,12 @@ use dexrs_kotlin::{KotlinOptions, languages, plan};
 use common::plan_util;
 
 fn mobywatel_path() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("DEXRS_MOBYWATEL_APK") {
+        let pb = PathBuf::from(path.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
     if let Ok(env) = std::env::var("DEXRS_APKS") {
         for p in env.split(':') {
             let pb = PathBuf::from(p.trim());
@@ -37,12 +43,11 @@ fn mobywatel_path() -> Option<PathBuf> {
             }
         }
     }
-    let default = PathBuf::from("/home/arsylk/pl.nask.mobywatel.apk");
-    default.is_file().then_some(default)
+    None
 }
 
 #[test]
-#[ignore = "real APK test (requires /home/arsylk/pl.nask.mobywatel.apk)"]
+#[ignore = "real APK test (set DEXRS_APKS or DEXRS_MOBYWATEL_APK)"]
 fn apk_k4f_mobywatel_builder_roles() {
     let Some(path) = mobywatel_path() else {
         eprintln!("skipping: mobywatel APK not found");
@@ -86,7 +91,7 @@ fn apk_k4f_mobywatel_builder_roles() {
 }
 
 #[test]
-#[ignore = "real APK test (requires /home/arsylk/pl.nask.mobywatel.apk)"]
+#[ignore = "real APK test (set DEXRS_APKS or DEXRS_MOBYWATEL_APK)"]
 fn apk_k4f_mobywatel_builder_sites() {
     let Some(path) = mobywatel_path() else {
         eprintln!("skipping: mobywatel APK not found");
@@ -199,7 +204,7 @@ fn apk_k4f_mobywatel_builder_sites() {
 }
 
 #[test]
-#[ignore = "real APK test (requires /home/arsylk/pl.nask.mobywatel.apk)"]
+#[ignore = "real APK test (set DEXRS_APKS or DEXRS_MOBYWATEL_APK)"]
 fn apk_k4f_mobywatel_m5_fallback_buckets() {
     let Some(path) = mobywatel_path() else {
         eprintln!("skipping: mobywatel APK not found");

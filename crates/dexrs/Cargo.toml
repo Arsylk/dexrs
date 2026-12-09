@@ -1,6 +1,6 @@
 [package]
 name = "dexrs"
-description = "Command line interface: info, dump, disasm, xrefs, classset, decompile, export, plugins"
+description = "Command line interface: info, dump, disasm, classset, decompile, export, plugins"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

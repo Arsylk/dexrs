@@ -5,7 +5,7 @@ container it prints every class definition with its superclass and interfaces,
 and for every method, field, string and type that instructions reference, the
 number of instructions that reference it. The numbers come from the per-DEX
 symbol and reverse-reference index of the `dex-mcp` engine
-(`github.com/arsylk/dex-mcp/index` at `/opt/github/dex-mcp`, over
+(`github.com/arsylk/dex-mcp/index` via a local `replace` directive in `go.mod`, over
 [`github.com/arsylk/dexfile`](https://github.com/arsylk/dexfile) v0.2.1), the
 index this project validated against jadx. `dexrs-model` prints the same
 listing from its own program model and compares the two
@@ -21,7 +21,7 @@ bin/refmodel [-o file] [-q] path
 `path` is one DEX file, DEX 041 container or ZIP archive (APK, JAR). The
 listing goes to standard output (or `-o file`); a summary with counts and the
 elapsed time goes to standard error unless `-q` is given. The build needs no
-network: `dex-mcp` is taken from `/opt/github/dex-mcp` through a `replace`
+network: `dex-mcp` is resolved from a local checkout through a `replace`
 directive in `go.mod`, and `dexfile` from the module cache.
 
 The exit status is 2 for a usage error and 1 when the listing cannot be
