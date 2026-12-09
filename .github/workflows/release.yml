@@ -57,6 +57,11 @@ jobs:
           fi
           echo "name=$TAG" >> "$GITHUB_OUTPUT"
 
+      - name: Allow sparse checkout on Windows (repo fixtures contain <init> filenames)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.protectNTFS false
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.tag.outputs.name }}
