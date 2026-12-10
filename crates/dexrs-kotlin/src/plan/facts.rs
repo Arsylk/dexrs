@@ -195,6 +195,13 @@ impl ProgramFacts {
         &self.d8_lambdas
     }
 
+    /// All kotlinc 2.x `Object`-extending class lambdas / SAM lambdas (kept disjoint from
+    /// [`Self::d8_lambdas`] so the fixed K1 census stays identical).
+    #[must_use]
+    pub fn object_class_lambdas(&self) -> &BTreeSet<ClassId> {
+        &self.object_class_lambdas
+    }
+
     /// All concrete subclasses of the `Lambda` role (`lambda.kotlin_class`).
     #[must_use]
     pub fn kotlin_class_lambdas(&self) -> &BTreeSet<ClassId> {
@@ -419,7 +426,7 @@ pub(crate) fn compute(
             if let Some(&base) = machine_subclasses.get(&cid) {
                 let kind = classify_machine(runtime, def, base, &family);
                 let owner_function = if kind.is_continuation() {
-                    find_continuation_owner(program, def, runtime)
+                    find_continuation_owner(program, index, def, runtime)
                 } else {
                     None
                 };
@@ -789,21 +796,63 @@ fn is_object_shape(program: &Program<'_>, def: &ClassDef) -> bool {
     if !def.access.is_final() || def.access.is_interface() || def.access.is_enum() {
         return false;
     }
-    let has_instance = def
+    let self_static_finals: Vec<&dexrs_model::FieldDef> = def
         .fields
         .iter()
-        .any(|f| f.is_static && f.access.is_final() && program.symbols().field(f.id).ty == def.ty);
-    let has_private_ctor = def.methods.iter().any(|m| {
-        shape::name(program, m.id) == "<init>"
-            && shape::proto_desc(program, m.id) == "()V"
-            && m.access.is_private()
-    });
-    let all_ctors_private = def
+        .filter(|f| {
+            f.is_static && f.access.is_final() && program.symbols().field(f.id).ty == def.ty
+        })
+        .collect();
+    if self_static_finals.is_empty() {
+        return false;
+    }
+    let ctors: Vec<&dexrs_model::MethodDef> = def
         .methods
         .iter()
         .filter(|m| shape::name(program, m.id) == "<init>")
-        .all(|m| m.access.is_private());
-    has_instance && has_private_ctor && all_ctors_private
+        .collect();
+    let has_private_ctor = ctors
+        .iter()
+        .any(|m| shape::proto_desc(program, m.id) == "()V" && m.access.is_private());
+    let all_ctors_private = ctors.iter().all(|m| m.access.is_private());
+    if has_private_ctor && all_ctors_private {
+        return true;
+    }
+    // R8 `-allowaccessmodification` can widen an `object`'s private `()V` constructor to
+    // package-private or public. Admit that only when `def` is non-synthetic, has a single
+    // `static final Self` field, a single `()V` constructor called at a single site inside its
+    // own `<clinit>`, and its `INSTANCE` field is written exclusively from `<clinit>`.
+    let [inst] = self_static_finals.as_slice() else {
+        return false;
+    };
+    if def.access.is_synthetic() || ctors.len() != 1 {
+        return false;
+    }
+    let Some(&only_ctor) = ctors.first() else {
+        return false;
+    };
+    if shape::proto_desc(program, only_ctor.id) != "()V" {
+        return false;
+    }
+    let Some(clinit) = def
+        .methods
+        .iter()
+        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+    else {
+        return false;
+    };
+    let ctor_sites = program.xrefs_to_method(only_ctor.id);
+    if ctor_sites.len() != 1 || ctor_sites.first().is_none_or(|s| s.method != clinit.id) {
+        return false;
+    }
+    let mut saw_write = false;
+    for w in program.field_writes(inst.id) {
+        if w.method != clinit.id {
+            return false;
+        }
+        saw_write = true;
+    }
+    saw_write
 }
 
 fn classify_machine(
@@ -829,6 +878,7 @@ fn classify_machine(
 
 fn find_continuation_owner(
     program: &Program<'_>,
+    index: &MetadataIndex,
     def: &ClassDef,
     runtime: &RuntimeMap,
 ) -> Option<MethodId> {
@@ -857,11 +907,52 @@ fn find_continuation_owner(
     }
     candidates.sort_unstable();
     candidates.dedup();
-    if let [only] = candidates.as_slice() {
-        Some(*only)
-    } else {
-        None
+    let [only] = candidates.as_slice() else {
+        return None;
+    };
+    let owner = *only;
+    // If `invokeSuspend` calls through a `k = 4` `MultiFileClassFacade` forwarder (e.g.
+    // `FlowKt.first` -> `FlowKt__ReduceKt.first`), resolve directly to the `k = 5` part method
+    // that actually owns the state machine.
+    if let Some((c_def, m_def)) = shape::method_def(program, owner) {
+        if m_def.access.is_static() {
+            if let Some(KotlinMetadata::MultiFileClassFacade(part_names)) =
+                index.metadata(c_def.id).map(|meta| &meta.metadata)
+            {
+                let f_proto = program.symbols().method(owner).proto;
+                let mut forwarded: Vec<MethodId> = program
+                    .callees(owner)
+                    .map(|(_, c, _)| c)
+                    .filter(|&c| c != owner)
+                    .collect();
+                forwarded.sort_unstable();
+                forwarded.dedup();
+                if let [target] = forwarded.as_slice() {
+                    if program.symbols().method(*target).proto == f_proto {
+                        if let Some((t_def, t_mdef)) = shape::method_def(program, *target) {
+                            let t_desc = program.symbols().type_desc(t_def.ty);
+                            let t_internal = t_desc
+                                .strip_prefix('L')
+                                .and_then(|s| s.strip_suffix(';'))
+                                .unwrap_or(t_desc);
+                            let is_listed_part = part_names.iter().any(|p| p == t_internal);
+                            let is_k5_part = matches!(
+                                index.metadata(t_def.id).map(|meta| &meta.metadata),
+                                Some(KotlinMetadata::MultiFileClassPart { .. })
+                            );
+                            if t_def.id != c_def.id
+                                && t_mdef.access.is_static()
+                                && (is_listed_part || is_k5_part)
+                            {
+                                return Some(*target);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+    Some(owner)
 }
 
 /// Checks whether `def` has a `Ldalvik/annotation/InnerClass;` annotation.
@@ -951,11 +1042,115 @@ fn is_d8_lambda_shape(
     !has_inner_class_annotation(program, def)
 }
 
+/// Whether `(name, proto)` is one of the `java.lang.Object` methods that Java functional
+/// interfaces (such as `java.util.Comparator`) may redeclare without counting toward SAM arity.
+fn is_java_object_method(name: &str, proto: &str) -> bool {
+    matches!(
+        (name, proto),
+        ("equals", "(Ljava/lang/Object;)Z")
+            | ("hashCode", "()I")
+            | ("toString", "()Ljava/lang/String;")
+    )
+}
+
+/// Checks whether external/framework type `iface` is a single-abstract-method interface using
+/// `program.framework()`, walking superinterfaces in the framework class set and excluding
+/// `java.lang.Object` methods (`equals`, `hashCode`, `toString`).
+fn is_framework_sam_interface(program: &Program<'_>, iface: TypeId) -> bool {
+    let Some(fw_set) = program.framework() else {
+        return false;
+    };
+    let root_desc = program.symbols().type_desc(iface);
+    let Some(root) = fw_set.find(root_desc) else {
+        return false;
+    };
+    let root_acc = dexrs_model::AccessFlags(root.access());
+    if !root_acc.is_interface() || root_acc.is_annotation() {
+        return false;
+    }
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    let mut abstracts: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut concretes: BTreeSet<(&str, &str)> = BTreeSet::new();
+    visited.insert(root.descriptor());
+    queue.push_back(root);
+    while let Some(ci) = queue.pop_front() {
+        for m in ci.methods() {
+            let macc = dexrs_model::AccessFlags(m.access());
+            if macc.is_static() || is_java_object_method(m.name(), m.descriptor()) {
+                continue;
+            }
+            if macc.is_abstract() {
+                abstracts.insert((m.name(), m.descriptor()));
+            } else {
+                concretes.insert((m.name(), m.descriptor()));
+            }
+        }
+        for sup_desc in ci.interfaces() {
+            let Some(sup) = fw_set.find(sup_desc) else {
+                return false;
+            };
+            if !visited.contains(sup.descriptor()) {
+                if visited.len() >= 16 {
+                    return false;
+                }
+                visited.insert(sup.descriptor());
+                queue.push_back(sup);
+            }
+        }
+    }
+    abstracts.difference(&concretes).count() == 1
+}
+
+/// Collects all non-static method names declared by interface `iface` (and its superinterfaces
+/// when resolved from `program.framework()`).
+fn interface_method_names<'a>(program: &'a Program<'a>, iface: TypeId) -> BTreeSet<&'a str> {
+    let mut names = BTreeSet::new();
+    if let Some(ic) = program.class(iface) {
+        for m in &ic.methods {
+            if !m.access.is_static() {
+                names.insert(shape::name(program, m.id));
+            }
+        }
+        return names;
+    }
+    let Some(fw_set) = program.framework() else {
+        return names;
+    };
+    let Some(root) = fw_set.find(program.symbols().type_desc(iface)) else {
+        return names;
+    };
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    visited.insert(root.descriptor());
+    queue.push_back(root);
+    while let Some(ci) = queue.pop_front() {
+        for m in ci.methods() {
+            let macc = dexrs_model::AccessFlags(m.access());
+            if !macc.is_static() {
+                names.insert(m.name());
+            }
+        }
+        for sup_desc in ci.interfaces() {
+            if visited.len() >= 16 {
+                break;
+            }
+            if let Some(sup) = fw_set.find(sup_desc) {
+                if visited.insert(sup.descriptor()) {
+                    queue.push_back(sup);
+                }
+            }
+        }
+    }
+    names
+}
+
 /// Kotlinc 2.x `Object`-extending class lambda / SAM lambda shape (either `k = 3`
 /// `SyntheticClass` metadata or R8-stripped without `ACC_SYNTHETIC`, implementing one `FunctionN`
 /// or single-abstract-method interface, with only final/synthetic capture fields or a single
 /// `static final Self` singleton `INSTANCE` field, one constructor, and only interface-implementing
-/// or bridge methods). Kept disjoint from `d8_lambdas` so the fixed K1 census stays identical.
+/// or bridge/bridge-target methods). Kept disjoint from `d8_lambdas` so the fixed K1 census stays
+/// identical.
 fn is_object_class_lambda_shape(
     program: &Program<'_>,
     index: &MetadataIndex,
@@ -988,13 +1183,22 @@ fn is_object_class_lambda_shape(
     let is_sam_iface = is_func_family
         || program.class(iface).is_some_and(|ic| {
             ic.access.is_interface()
+                && !ic.access.is_annotation()
                 && ic
                     .methods
                     .iter()
-                    .filter(|m| !m.access.is_static() && m.access.is_abstract())
+                    .filter(|m| {
+                        !m.access.is_static()
+                            && m.access.is_abstract()
+                            && !is_java_object_method(
+                                shape::name(program, m.id),
+                                &shape::proto_desc(program, m.id),
+                            )
+                    })
                     .count()
                     == 1
-        });
+        })
+        || (program.class(iface).is_none() && is_framework_sam_interface(program, iface));
     if !is_sam_iface {
         return false;
     }
@@ -1022,13 +1226,25 @@ fn is_object_class_lambda_shape(
     if !is_k3 && !is_func_family && !has_synth_capture && !def.access.is_synthetic() {
         return false;
     }
+    if !is_k3
+        && !is_func_family
+        && !def.access.is_synthetic()
+        && program
+            .class_decl(def.ty)
+            .is_some_and(|d| d.nested && d.simple_name.is_some())
+    {
+        return false;
+    }
 
-    let mut ctors = 0u32;
+    let mut only_ctor: Option<MethodId> = None;
     let mut impl_methods = 0u32;
     for m in &def.methods {
         let name = shape::name(program, m.id);
         if name == "<init>" {
-            ctors += 1;
+            if only_ctor.is_some() {
+                return false;
+            }
+            only_ctor = Some(m.id);
         } else if name == "<clinit>" {
             if !has_instance {
                 return false;
@@ -1039,26 +1255,57 @@ fn is_object_class_lambda_shape(
             impl_methods += 1;
         }
     }
-    if ctors != 1 || impl_methods == 0 {
+    let Some(ctor) = only_ctor else {
+        return false;
+    };
+    if impl_methods == 0 {
         return false;
     }
-    if let Some(ic) = program.class(iface) {
-        let iface_names: BTreeSet<&str> = ic
-            .methods
-            .iter()
-            .filter(|m| !m.access.is_static())
-            .map(|m| shape::name(program, m.id))
-            .collect();
-        if !iface_names.is_empty() {
-            for m in &def.methods {
-                let name = shape::name(program, m.id);
-                if name == "<init>" || name == "<clinit>" {
-                    continue;
-                }
-                if !m.access.is_bridge() && !m.access.is_synthetic() && !iface_names.contains(name)
+    if !is_k3
+        && !is_func_family
+        && !def.access.is_synthetic()
+        && !has_instance
+        && program.xrefs_to_method(ctor).len() > 1
+    {
+        return false;
+    }
+    let iface_names = interface_method_names(program, iface);
+    if !iface_names.is_empty() {
+        // Under R8, a bridge implementing the erased interface method (e.g. `b(Object)Object`)
+        // calls the typed specialization (e.g. `c(Foo)Bar`) whose minified name differs from
+        // `iface_names`. Allow a non-bridge instance method when it is the same-arity target
+        // called by a bridge method whose name is in `iface_names`.
+        let mut bridge_targets: BTreeSet<MethodId> = BTreeSet::new();
+        for bm in &def.methods {
+            if !bm.access.is_bridge() {
+                continue;
+            }
+            if !iface_names.contains(shape::name(program, bm.id)) {
+                continue;
+            }
+            let Some((b_params, _)) = shape::signature(program, bm.id) else {
+                continue;
+            };
+            for (_, callee, _) in program.callees(bm.id) {
+                if program.symbols().method(callee).class == def.ty
+                    && shape::signature(program, callee)
+                        .is_some_and(|(cp, _)| cp.len() == b_params.len())
                 {
-                    return false;
+                    bridge_targets.insert(callee);
                 }
+            }
+        }
+        for m in &def.methods {
+            let name = shape::name(program, m.id);
+            if name == "<init>" || name == "<clinit>" {
+                continue;
+            }
+            if !m.access.is_bridge()
+                && !m.access.is_synthetic()
+                && !iface_names.contains(name)
+                && !bridge_targets.contains(&m.id)
+            {
+                return false;
             }
         }
     }
@@ -1075,13 +1322,20 @@ fn detect_mapping_class(
     if def.access.is_interface() || def.access.is_enum() || def.access.is_annotation() {
         return None;
     }
-    // KOTLIN §4.6: `$WhenMappings` is a synthetic class (or `k = 3` SyntheticClass).
+    let has_meta = index.metadata(def.id).is_some() || index.error(def.id).is_some();
+    // KOTLIN §4.6: `$WhenMappings` is a synthetic class (or `k = 3` SyntheticClass); when R8
+    // strips both `@Metadata` and `ACC_SYNTHETIC`, accept a final Object subclass whose only
+    // fields are `static final int[]` initialized from `Enum.ordinal()` in `<clinit>`.
     let is_synthetic_class = def.access.is_synthetic()
         || matches!(
             index.metadata(def.id).map(|m| &m.metadata),
             Some(KotlinMetadata::SyntheticClass(_))
         );
-    if !is_synthetic_class {
+    let r8_stripped_shape = !has_meta
+        && def.access.is_final()
+        && def.superclass == Some(program.object_type())
+        && def.interfaces.is_empty();
+    if !is_synthetic_class && !r8_stripped_shape {
         return None;
     }
     if def.fields.is_empty() {
@@ -1089,8 +1343,10 @@ fn detect_mapping_class(
     }
     let mut fields = Vec::new();
     for f in &def.fields {
-        if !f.is_static || !f.access.is_synthetic() || program.symbols().field(f.id).ty != int_array
-        {
+        let field_ok = f.is_static
+            && program.symbols().field(f.id).ty == int_array
+            && (f.access.is_synthetic() || (r8_stripped_shape && f.access.is_final()));
+        if !field_ok {
             return None;
         }
         fields.push(f.id);
@@ -1100,7 +1356,7 @@ fn detect_mapping_class(
         let n = shape::name(program, m.id);
         if n == "<clinit>" {
             clinit = Some(m.id);
-        } else if n != "<init>" {
+        } else if n != "<init>" || !is_synthetic_class {
             return None;
         }
     }
@@ -1111,10 +1367,23 @@ fn detect_mapping_class(
     if !calls_ordinal {
         return None;
     }
-    let writes_any = fields
-        .iter()
-        .any(|&f| program.field_writes(f).any(|s| s.method == clinit));
-    if !writes_any {
+    let writes_ok = if is_synthetic_class {
+        fields
+            .iter()
+            .any(|&f| program.field_writes(f).any(|s| s.method == clinit))
+    } else {
+        fields.iter().all(|&f| {
+            let mut saw = false;
+            for w in program.field_writes(f) {
+                if w.method != clinit {
+                    return false;
+                }
+                saw = true;
+            }
+            saw
+        })
+    };
+    if !writes_ok {
         return None;
     }
     Some(MappingClass {

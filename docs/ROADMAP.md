@@ -671,6 +671,35 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
        1.8 to 3.8 points.
      - Follow-on items (`V2`, the Compose 1.8+ strict contract decision, and `K5`) are now
        complete (items 7–8 below).
+   - **Wave 4 (`K4g`, 2026-12-10):** Landed two disjoint units (`k4g-check` + `k4g-plan`) with
+     dual blind reviews (`spec` + `robust`) and full fix passes:
+     - Exact suspend return nullability (`plan/decl.rs` excluding `kotlin/Result` and nullable
+       `@JvmInline value class` underlying types, `check/typing.rs` post-retype suspend `KCall`
+       recovery), exact `KCall`/`KNew` `UseSite` operand slots, `LocalDecl::origin` & cross-method
+       provenance lookup for folded lambdas, `widen_uncasted_erased_locals` (`var x: Any? = ...`
+       matching `kotlinc` & `dexrs-verify` with zero extra `checkcast`), `align_generic_super_overrides`
+       generic type-parameter erasure (`delegation`), fail-closed `CLASS_CAPTURED_LOCALS` for
+       `Stmt::LocalClass` overwrite splitting (`coroutinesx`), `collectionSizeOrDefault`/`windowed`/
+       `emptyList` (`collections`).
+     - Framework SAM detection (`program.framework()`) & R8 bridge-target lambdas in
+       `is_object_class_lambda_shape`, single-site anonymous-class K1 exemption, R8-relaxed
+       single-instance `object` `<init>` & R8-stripped `$WhenMappings`, `const_super_delegation`
+       pure `sget*`/`const-class`, R8-repackaged `k = 4` multi-file facade linking, value-class
+       `unbox-impl` in suspend-lambda `create()`, and exact V2 `canon_orig.rs` handling for
+       R8-renamed `invokeSuspend`, `SafeContinuation(CONT).getOrThrow()`,
+       `CancellableContinuationImpl(CONT).getResult()`, and `$default` suspend stubs.
+     - **Mobywatel candidate units (`kotlin_apk`)**: rewritten machines jumped **`47.29%` ->
+       `64.40%`** (`7,205 / 11,187`; `machine.continuation` `608 -> 1,438 / 2,972` = `48.4%`,
+       `machine.suspend_lambda` `4,683 -> 5,767 / 8,215` = `70.2%`; `throw_on_failure`
+       `14,661 / 22,631` = `64.8%`, `resume_before_invoke` `7,619 / 11,195` = `68.1%`). All 21
+       fixed K01 census counts remain 100% identical, `D3 = 0`, and V2 `coroutine-exit-test`
+       rejections on `mobywatel` dropped `41 -> 0` (`verify.coroutine_checks: 0/0/0`).
+     - **Kotlin 20-set recompile (`kotlinc 2.4.21`)**: d8 **`388/441` (`88.0%`, up from `76.3%`)**
+       and `.r8` **`384/439` (`87.5%`, up from `76.1%`)**; **every set now passes K5's 40%
+       per-set bar** (`delegation` d8 `33.3% -> 100.0%` [18/18], `.r8` `31.6% -> 84.2%` [16/19];
+       `coroutinesx` d8 `96.6%` [28/29], `.r8` `96.8%` [30/31]; `collections` d8 `33.3% -> 52.6%`,
+       `.r8` `81.2%`; `coroutines` `100.0%` on both). Tier-1 `dexrs-verify` acceptance holds at
+       **100.0%** (`333/333` d8, `364/364` `.r8`, `16/16` negative tests).
 6. **V1. Verifier for Java.** Owns `crates/dexrs-verify/` except `src/kotlin/`: the Java
    lowering (with its own SSA construction), the canonicalisation, the simulation, the modes
    and the report (`docs/VERIFY.md` §2.1, §3 to §5, §7 to §9). Depends on K1. Acceptance: in

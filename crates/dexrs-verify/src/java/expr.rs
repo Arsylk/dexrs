@@ -262,7 +262,7 @@ pub(crate) fn lower_expr_to_type_id<'a>(
 
 /// Lowers a reference expression without inserting an implicit erasure `CheckCast` on its
 /// outermost `Call` / `ExternCall` / `Field` (used when the consumer only needs `Object`).
-fn lower_expr_no_erasure<'a>(
+pub(crate) fn lower_expr_no_erasure<'a>(
     low: &mut MethodLowerer<'a, '_>,
     expr: &'a Expr,
     fuel: &mut Fuel,
@@ -278,7 +278,8 @@ fn lower_expr_no_erasure_inner<'a>(
     let obj_jty = JType::class(low.cx.program.object_type());
     match &expr.kind {
         ExprKind::Cast { ty, e }
-            if erase_jtype(low.cx.symbols(), ty) == Some(low.cx.program.object_type()) =>
+            if e.ty.is_reference()
+                && erase_jtype(low.cx.symbols(), ty) == Some(low.cx.program.object_type()) =>
         {
             lower_expr_no_erasure(low, e, fuel)
         }

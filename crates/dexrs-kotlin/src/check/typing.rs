@@ -419,9 +419,9 @@ impl<'s, 'a> Cx<'s, 'a> {
     /// The nullability a variable declared with an explicit type prints with: non-null when
     /// the type table says every value it holds is, nullable otherwise.
     fn values_null(&self, d: &LocalDecl) -> Null {
-        let types = self
-            .scope
-            .method()
+        let types = d
+            .origin
+            .or_else(|| self.scope.method())
             .and_then(|m| self.scope.facts().method(m))
             .and_then(|f| f.types.as_ref());
         match types {
@@ -520,7 +520,14 @@ impl<'s, 'a> Cx<'s, 'a> {
     }
 
     /// The Kotlin type of the result of a call of `m` (`ty` the call's Java type).
-    pub(crate) fn result_type(&self, m: Option<MethodId>, ty: &JType) -> KTy {
+    /// `is_suspend_kcall` is `true` only for Kotlin-level `ExprKind::KCall` nodes with
+    /// `suspend == true`, never for raw JVM `ExprKind::Call`s (which stay erased to `Object`).
+    pub(crate) fn result_type(
+        &self,
+        m: Option<MethodId>,
+        ty: &JType,
+        is_suspend_kcall: bool,
+    ) -> KTy {
         let null = m
             .and_then(|mid| self.scope.sigs().kotlin_method(mid))
             .map_or_else(
@@ -541,42 +548,78 @@ impl<'s, 'a> Cx<'s, 'a> {
                 },
                 |d| Null::of_slot(&d.ret),
             );
-        // A `suspend fun` erases its JVM return type to `java.lang.Object`; recover the Kotlin
-        // class return type from metadata when present so redundant upcasts (e.g. `(Iterable)
-        // awaitAll()`) can be stripped.
-        if let Some(mid) = m {
-            if ty.class_id() == Some(self.known.object) {
-                if let Some(planned) = self
-                    .scope
-                    .facts()
-                    .plan
-                    .kotlin()
-                    .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
-                {
-                    let km_fn = planned
-                        .program
-                        .library()
-                        .method(mid)
-                        .and_then(|d| planned.program.library().function(d))
-                        .or_else(|| {
-                            planned
-                                .program
-                                .decl_of_method(mid)
-                                .and_then(|d| planned.program.index().function(d))
-                        });
-                    if let Some(kf) = km_fn.filter(|f| f.flags.is_suspend()) {
-                        if let crate::km::KmClassifier::Class(name) = &kf.return_type.classifier {
-                            let (jvm_desc, _) =
-                                crate::pass::metadata::km_ast::kotlin_class_to_jvm(name);
-                            if let Some(ret_tid) = self.program().symbols().lookup_type(&jvm_desc) {
-                                if ret_tid != self.known.object {
-                                    let k_null = if kf.return_type.is_nullable() {
-                                        Null::Nullable
-                                    } else {
-                                        Null::NotNull
-                                    };
-                                    return of_jtype(&self.known, &JType::class(ret_tid), k_null);
+        // A `suspend fun` erases its JVM return type to `java.lang.Object`; for a Kotlin-level
+        // suspend `KCall`, recover the Kotlin return type and exact nullability from metadata
+        // regardless of whether `e.ty` was already retyped from `Object` (e.g. by
+        // `coroutines/passes.rs` on rewritten `KCall`s).
+        if is_suspend_kcall {
+            if let Some(mid) = m {
+                let s = self.program().symbols();
+                let jvm_returns_object = s
+                    .get_method(mid)
+                    .and_then(|ms| s.get_proto(ms.proto))
+                    .is_some_and(|p| p.ret == self.known.object);
+                if jvm_returns_object || ty.class_id() == Some(self.known.object) {
+                    if let Some(planned) = self
+                        .scope
+                        .facts()
+                        .plan
+                        .kotlin()
+                        .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+                    {
+                        let km_fn = planned
+                            .program
+                            .library()
+                            .method(mid)
+                            .and_then(|d| planned.program.library().function(d))
+                            .or_else(|| {
+                                planned
+                                    .program
+                                    .decl_of_method(mid)
+                                    .and_then(|d| planned.program.index().function(d))
+                            });
+                        if let Some(kf) = km_fn.filter(|f| f.flags.is_suspend()) {
+                            let k_null = if kf.return_type.flexible_type_upper_bound.is_some() {
+                                Null::Platform
+                            } else if kf.return_type.is_nullable() {
+                                Null::Nullable
+                            } else {
+                                Null::NotNull
+                            };
+                            match &kf.return_type.classifier {
+                                crate::km::KmClassifier::Class(name) => {
+                                    if ty.class_id() == Some(self.known.object) {
+                                        if let Some(prim) = kotlin_prim_name(name) {
+                                            return KTy::new(JType::Prim(prim), k_null);
+                                        }
+                                        let (jvm_desc, _) =
+                                            crate::pass::metadata::km_ast::kotlin_class_to_jvm(
+                                                name,
+                                            );
+                                        if let Some(ret_tid) = s.lookup_type(&jvm_desc) {
+                                            if ret_tid != self.known.object {
+                                                return of_jtype(
+                                                    &self.known,
+                                                    &JType::class(ret_tid),
+                                                    k_null,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    return of_jtype(&self.known, ty, k_null);
                                 }
+                                crate::km::KmClassifier::TypeParameter(_) => {
+                                    if kf.return_type.flexible_type_upper_bound.is_some() {
+                                        return of_jtype(&self.known, ty, Null::Platform);
+                                    }
+                                    if kf.return_type.is_nullable() {
+                                        return of_jtype(&self.known, ty, Null::Nullable);
+                                    }
+                                    if kf.return_type.flags.is_definitely_non_null() {
+                                        return of_jtype(&self.known, ty, Null::NotNull);
+                                    }
+                                }
+                                crate::km::KmClassifier::TypeAlias(_) => {}
                             }
                         }
                     }
@@ -788,7 +831,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                         return kty;
                     }
                 }
-                self.result_type(method, &expr.ty)
+                self.result_type(method, &expr.ty, false)
             }
             ExprKind::Unary { op, e: inner } => {
                 let kty = self.ty_at(inner, env, next);
@@ -961,10 +1004,10 @@ impl<'s, 'a> Cx<'s, 'a> {
                 .block_ty(b, env, next)
                 .unwrap_or_else(|| KTy::unknown(expr.ty.clone())),
             ExprKind::SafeCast { ty, .. } => of_ktype(known, ty).with_null(Null::Nullable),
-            ExprKind::KCall(kc) => self.result_type(Some(kc.target), &expr.ty),
+            ExprKind::KCall(kc) => self.result_type(Some(kc.target), &expr.ty, kc.suspend),
             ExprKind::PropertyRead { prop, .. } => match prop {
                 PropRef::Kotlin(pid) => self.property_type(*pid, &expr.ty),
-                PropRef::JavaGetter { get, .. } => self.result_type(Some(*get), &expr.ty),
+                PropRef::JavaGetter { get, .. } => self.result_type(Some(*get), &expr.ty, false),
             },
             ExprKind::ObjectRef(ty) => {
                 // An unnamed companion reference (`ObjectRef(Outer)`) prints `Outer` while
@@ -1492,6 +1535,21 @@ pub(crate) fn parse_param_descs(desc: &str) -> Option<Vec<&str>> {
         out.push(inner.get(start..i)?);
     }
     Some(out)
+}
+
+/// Maps a Kotlin metadata primitive class name (`"kotlin/Int"`, etc.) to its [`Prim`].
+pub(crate) fn kotlin_prim_name(name: &str) -> Option<Prim> {
+    match name {
+        "kotlin/Boolean" => Some(Prim::Boolean),
+        "kotlin/Byte" => Some(Prim::Byte),
+        "kotlin/Short" => Some(Prim::Short),
+        "kotlin/Char" => Some(Prim::Char),
+        "kotlin/Int" => Some(Prim::Int),
+        "kotlin/Long" => Some(Prim::Long),
+        "kotlin/Float" => Some(Prim::Float),
+        "kotlin/Double" => Some(Prim::Double),
+        _ => None,
+    }
 }
 
 /// The Kotlin type of literal `l` (`ty` its Java type).

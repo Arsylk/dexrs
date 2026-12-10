@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dexrs_ast::{ConcatMode, GroupId, JvmDefaultMode};
 use dexrs_idioms::{DeclRefs, KotlinPlan, RefKey, UnitId, UnitPlan};
-use dexrs_ir::{Fuel, InvokeKind, Terminator};
-use dexrs_model::{ClassDef, ClassId, MethodId, Program, TypeId};
+use dexrs_ir::{BlockId, Fuel, InvokeKind, InvokeTarget, Op, Terminator, ValueId};
+use dexrs_model::{ClassDef, ClassId, Enclosing, MethodId, Program, TypeId};
 
 use super::census::{self, Census, CensusEntry};
 use super::index::MemberDeclKind;
@@ -358,6 +358,30 @@ pub fn languages(
         let method_cap = kp.options().budgets.method;
         let mut any_exhausted = remaining.is_exhausted();
         let mut unit_named_java: Vec<UnitId> = Vec::new();
+        let mut unit_reasons: Vec<KotlinRefusal> = Vec::new();
+
+        // (1) No Kotlin form (§1.2, §5.1, §5.2).
+        for &cid in u.classes() {
+            if let Some(r) = check_kotlin_form(
+                kp,
+                program,
+                cid,
+                u.top(),
+                uid,
+                &class_to_unit,
+                unit_mod,
+                &mut remaining,
+            ) {
+                push_reason(&mut unit_reasons, r);
+            }
+            if remaining.is_exhausted() {
+                any_exhausted = true;
+            }
+            if let Some(r) = check_value_class_form(kp, program, cid, u.classes()) {
+                push_reason(&mut unit_reasons, r);
+            }
+        }
+
         let mut run_capped =
             |f: &mut dyn FnMut(&PlanCx<'_>) -> Option<KotlinRefusal>| -> Option<KotlinRefusal> {
                 let cap = remaining.remaining().min(method_cap);
@@ -379,18 +403,6 @@ pub fn languages(
                 unit_named_java.extend(sub_cx.take_named_java());
                 res
             };
-
-        let mut unit_reasons: Vec<KotlinRefusal> = Vec::new();
-
-        // (1) No Kotlin form (§1.2, §5.1, §5.2).
-        for &cid in u.classes() {
-            if let Some(r) = check_kotlin_form(kp, program, cid, unit_mod) {
-                push_reason(&mut unit_reasons, r);
-            }
-            if let Some(r) = check_value_class_form(kp, program, cid, u.classes()) {
-                push_reason(&mut unit_reasons, r);
-            }
-        }
 
         // (2) Coroutines: state-machine classes, suspend functions without a machine (tail-call
         // and no-point rows) + E6 checks.
@@ -835,25 +847,137 @@ fn push_reason(list: &mut Vec<KotlinRefusal>, r: KotlinRefusal) {
     }
 }
 
+/// Checks whether `def` is a single-site anonymous class inside unit `uid` (matching `COMMON`'s
+/// `anonymous classes` fold condition): nested inside the unit (`cid != unit_top`), not an enum,
+/// interface, or annotation, no static fields or methods, anonymous declaration (`InnerClass`
+/// without a simple name, or `EnclosingMethod` without `InnerClass`), exactly one `<init>` called
+/// at a single site inside unit `uid` (not inside `def` itself), and all type/field/method
+/// xrefs staying within unit `uid` (charged against `fuel`).
+fn is_single_site_anonymous_in_unit(
+    program: &Program<'_>,
+    def: &ClassDef,
+    unit_top: ClassId,
+    uid: UnitId,
+    class_to_unit: &BTreeMap<ClassId, UnitId>,
+    fuel: &mut Fuel,
+) -> bool {
+    if def.id == unit_top
+        || def.access.is_enum()
+        || def.access.is_interface()
+        || def.access.is_annotation()
+    {
+        return false;
+    }
+    if def
+        .superclass
+        .is_some_and(|s| program.symbols().type_desc(s) == "Ljava/lang/Enum;")
+    {
+        return false;
+    }
+    if def.fields.iter().any(|f| f.is_static) || def.methods.iter().any(|m| m.access.is_static()) {
+        return false;
+    }
+    let is_anon_decl = program.class_decl(def.ty).is_some_and(|d| {
+        if d.nested {
+            d.simple_name.is_none()
+        } else {
+            matches!(d.enclosing, Enclosing::Method(_))
+        }
+    });
+    if !is_anon_decl {
+        return false;
+    }
+    let mut only_ctor: Option<MethodId> = None;
+    for m in &def.methods {
+        if shape::name(program, m.id) == "<init>" {
+            if only_ctor.is_some() {
+                return false;
+            }
+            only_ctor = Some(m.id);
+        }
+    }
+    let Some(ctor_id) = only_ctor else {
+        return false;
+    };
+    let ctor_sites = program.xrefs_to_method(ctor_id);
+    if ctor_sites.len() != 1 {
+        return false;
+    }
+    let Some(site) = ctor_sites.first() else {
+        return false;
+    };
+    let caller_cid = program.method_def(site.method).map(|(cd, _)| cd.id);
+    if !caller_cid.is_some_and(|c| c != def.id && class_to_unit.get(&c) == Some(&uid)) {
+        return false;
+    }
+    let site_in_unit = |m: MethodId| -> bool {
+        program
+            .method_def(m)
+            .is_some_and(|(cd, _)| class_to_unit.get(&cd.id) == Some(&uid))
+    };
+    let type_xrefs = program.xrefs_to_type(def.ty);
+    if fuel.consume((type_xrefs.len() as u64).max(1)).is_err() {
+        return false;
+    }
+    if type_xrefs.iter().any(|s| !site_in_unit(s.method)) {
+        return false;
+    }
+    for f in &def.fields {
+        let fx = program.xrefs_to_field(f.id);
+        if fuel.consume((fx.len() as u64).max(1)).is_err() {
+            return false;
+        }
+        if fx.iter().any(|s| !site_in_unit(s.method)) {
+            return false;
+        }
+    }
+    for m in &def.methods {
+        let mx = program.xrefs_to_method(m.id);
+        if fuel.consume((mx.len() as u64).max(1)).is_err() {
+            return false;
+        }
+        if mx.iter().any(|s| !site_in_unit(s.method)) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Checks whether class `cid` inside a candidate unit has a JVM-faithful Kotlin form
 /// (`docs/KOTLIN.md` §1.2, §5.1, §5.2, §6.2).
+#[allow(clippy::too_many_arguments)]
 fn check_kotlin_form(
     kp: &KotlinProgram,
     program: &Program<'_>,
     cid: ClassId,
+    unit_top: ClassId,
+    uid: UnitId,
+    class_to_unit: &BTreeMap<ClassId, UnitId>,
     unit_module: &str,
+    fuel: &mut Fuel,
 ) -> Option<KotlinRefusal> {
     let facts = kp.facts();
-    // State machines, singleton holders, mapping classes, lambda classes and DefaultImpls
-    // are judged by their own checks or folded by passes.
+    let def = program.get_class_by_id(cid)?;
+    // State machines, singleton holders, mapping classes, foldable lambda classes and DefaultImpls
+    // are judged by their own checks or folded by passes. Note that:
+    // - `ClassLambdaPass` never folds `unit.top()`, so a top-level `object_class_lambda` (e.g. an
+    //   R8-lifted singleton) still goes through the Kotlin form checks below.
+    // - `FunctionReferencePass` sets `ref_ty = class_ty` when a reference subclass declares no
+    //   direct interfaces (e.g. legacy `PropertyReference*Impl` subclasses with `static INSTANCE`),
+    //   so `printed_refs` keeps the class unhidden and its `static` field has no Kotlin form.
+    let unhidable_static_prop_ref = facts.function_references().contains(&cid)
+        && def.interfaces.is_empty()
+        && def.fields.iter().any(|f| f.is_static);
+    let is_foldable_lambda = facts.is_lambda_class(cid)
+        && !(cid == unit_top && facts.object_class_lambdas().contains(&cid))
+        && !unhidable_static_prop_ref;
     if facts.machine(cid).is_some()
         || facts.is_singleton_holder(cid)
         || facts.is_mapping_class(cid)
-        || facts.is_lambda_class(cid)
+        || is_foldable_lambda
     {
         return None;
     }
-    let def = program.get_class_by_id(cid)?;
     if is_default_impls_class(program, def) {
         return None;
     }
@@ -936,6 +1060,8 @@ fn check_kotlin_form(
             kp.metadata(cid).map(|m| &m.metadata),
             Some(KotlinMetadata::FileFacade(_) | KotlinMetadata::MultiFileClassPart { .. })
         );
+    let is_single_site_anon =
+        is_single_site_anonymous_in_unit(program, def, unit_top, uid, class_to_unit, fuel);
 
     for f in &def.fields {
         if f.access.is_synthetic() {
@@ -946,6 +1072,11 @@ fn check_kotlin_form(
             .get_string(program.symbols().field(f.id).name)
             .unwrap_or("?");
         if !f.access.is_public() && !f.access.is_protected() && !f.access.is_private() {
+            // Single-site anonymous classes' final capture fields are folded by `anonymous classes`
+            // into `object : Super(args) { ... }`.
+            if is_single_site_anon && !f.is_static && f.access.is_final() {
+                continue;
+            }
             return Some(KotlinRefusal::new(format!(
                 "no Kotlin form: {desc}: package-private field {fname}"
             )));
@@ -966,6 +1097,15 @@ fn check_kotlin_form(
             continue;
         }
         if !m.access.is_public() && !m.access.is_protected() && !m.access.is_private() {
+            // Single-site anonymous class `<init>` is folded by `anonymous classes`, and an R8
+            // access-widened `object` `()V` constructor is hidden by `ObjectPass`.
+            if mname == "<init>"
+                && (is_single_site_anon
+                    || (facts.objects().contains(&cid)
+                        && shape::proto_desc(program, m.id) == "()V"))
+            {
+                continue;
+            }
             return Some(KotlinRefusal::new(format!(
                 "no Kotlin form: {desc}: package-private method {mname}"
             )));
@@ -1356,48 +1496,94 @@ fn check_multifile_facades(
 ) -> (BTreeMap<UnitId, Vec<KotlinRefusal>>, bool) {
     let mut refusals: BTreeMap<UnitId, Vec<KotlinRefusal>> = BTreeMap::new();
     let mut budget_exhausted = fuel.is_exhausted();
-    let mut parts_by_facade: BTreeMap<String, Vec<ClassId>> = BTreeMap::new();
-    let mut facades: Vec<(ClassId, String)> = Vec::new();
+
+    // 1. Collect all k = 4 facades and resolve their listed part classes (`d1` entries),
+    //    which R8 updates even when it leaves k = 5 `xs` (`facade_class_name`) un-obfuscated.
+    let mut facade_parts: BTreeMap<ClassId, BTreeSet<ClassId>> = BTreeMap::new();
+    let mut facade_by_internal: BTreeMap<String, ClassId> = BTreeMap::new();
+    let mut part_to_facade: BTreeMap<ClassId, ClassId> = BTreeMap::new();
+    let mut orphan_parts: BTreeMap<String, Vec<ClassId>> = BTreeMap::new();
 
     for (cid, _) in kp.index().classes() {
         let Some(meta) = kp.metadata(cid) else {
             continue;
         };
-        match &meta.metadata {
-            KotlinMetadata::MultiFileClassPart {
-                facade_class_name, ..
-            } => {
-                parts_by_facade
+        if let KotlinMetadata::MultiFileClassFacade(part_names) = &meta.metadata {
+            if let Some(def) = program.get_class_by_id(cid) {
+                let desc = program.symbols().type_desc(def.ty);
+                let internal = desc
+                    .strip_prefix('L')
+                    .and_then(|s| s.strip_suffix(';'))
+                    .unwrap_or(desc);
+                facade_by_internal.insert(internal.to_owned(), cid);
+                let entry = facade_parts.entry(cid).or_default();
+                for p in part_names {
+                    let pdesc = format!("L{p};");
+                    if let Some(pcid) = program
+                        .symbols()
+                        .lookup_type(&pdesc)
+                        .and_then(|t| program.class_id(t))
+                    {
+                        if pcid == cid
+                            || matches!(
+                                kp.metadata(pcid).map(|m| &m.metadata),
+                                Some(KotlinMetadata::MultiFileClassFacade(_))
+                            )
+                        {
+                            continue;
+                        }
+                        entry.insert(pcid);
+                        part_to_facade.entry(pcid).or_insert(cid);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Attach every k = 5 part to its k = 4 facade (via `part_names` or `facade_class_name`)
+    //    or group orphan k = 5 parts (whose k = 4 facade is absent from `program`) by `facade_class_name`.
+    for (cid, _) in kp.index().classes() {
+        let Some(meta) = kp.metadata(cid) else {
+            continue;
+        };
+        if let KotlinMetadata::MultiFileClassPart {
+            facade_class_name, ..
+        } = &meta.metadata
+        {
+            if let Some(&fcid) = part_to_facade
+                .get(&cid)
+                .or_else(|| facade_by_internal.get(facade_class_name))
+            {
+                facade_parts.entry(fcid).or_default().insert(cid);
+                part_to_facade.entry(cid).or_insert(fcid);
+            } else {
+                orphan_parts
                     .entry(facade_class_name.clone())
                     .or_default()
                     .push(cid);
             }
-            KotlinMetadata::MultiFileClassFacade(_) => {
-                if let Some(def) = program.get_class_by_id(cid) {
-                    let desc = program.symbols().type_desc(def.ty);
-                    let internal = desc
-                        .strip_prefix('L')
-                        .and_then(|s| s.strip_suffix(';'))
-                        .unwrap_or(desc);
-                    facades.push((cid, internal.to_owned()));
-                }
-            }
-            _ => {}
         }
     }
 
-    // Check package consistency of all parts of each facade.
-    let mut bad_facades: BTreeSet<String> = BTreeSet::new();
-    for (facade_name, parts) in &parts_by_facade {
+    // 3. Check package consistency for orphan k = 5 groups (all parts, plus the facade if present,
+    //    must lie in one DEX package).
+    for (facade_name, parts) in &orphan_parts {
         let mut pkgs: BTreeSet<&str> = BTreeSet::new();
-        pkgs.insert(internal_package(facade_name));
+        let fdesc = format!("L{facade_name};");
+        if program
+            .symbols()
+            .lookup_type(&fdesc)
+            .and_then(|t| program.class_id(t))
+            .is_some()
+        {
+            pkgs.insert(internal_package(facade_name));
+        }
         for &cid in parts {
             if let Some(def) = program.get_class_by_id(cid) {
                 pkgs.insert(desc_package(program.symbols().type_desc(def.ty)));
             }
         }
         if pkgs.len() > 1 {
-            bad_facades.insert(facade_name.clone());
             let r = KotlinRefusal::new("multi-file facade: parts in different packages");
             for &cid in parts {
                 if let Some(&u) = class_to_unit.get(&cid) {
@@ -1407,23 +1593,45 @@ fn check_multifile_facades(
         }
     }
 
-    // Check k = 4 facade classes: package match and forwarder-only methods.
-    for (cid, internal) in facades {
+    // 4. Check k = 4 facade classes: DEX package consistency with all their parts, and
+    //    forwarder-only methods.
+    for (cid, parts) in facade_parts {
+        if budget_exhausted {
+            break;
+        }
         let Some(&u) = class_to_unit.get(&cid) else {
             continue;
         };
-        if bad_facades.contains(&internal) {
-            push_reason(
-                refusals.entry(u).or_default(),
-                KotlinRefusal::new("multi-file facade: parts in different packages"),
-            );
+        let mut pkgs: BTreeSet<&str> = BTreeSet::new();
+        if let Some(def) = program.get_class_by_id(cid) {
+            pkgs.insert(desc_package(program.symbols().type_desc(def.ty)));
+        }
+        for &pcid in &parts {
+            if let Some(def) = program.get_class_by_id(pcid) {
+                pkgs.insert(desc_package(program.symbols().type_desc(def.ty)));
+            }
+        }
+        if pkgs.len() > 1 {
+            let r = KotlinRefusal::new("multi-file facade: parts in different packages");
+            push_reason(refusals.entry(u).or_default(), r.clone());
+            for &pcid in &parts {
+                if let Some(&pu) = class_to_unit.get(&pcid) {
+                    push_reason(refusals.entry(pu).or_default(), r.clone());
+                }
+            }
             continue;
         }
-        let part_types: BTreeSet<TypeId> = parts_by_facade
-            .get(&internal)
-            .into_iter()
-            .flatten()
-            .filter_map(|&p| program.get_class_by_id(p).map(|d| d.ty))
+        let part_types: BTreeSet<TypeId> = parts
+            .iter()
+            .copied()
+            .filter(|&p| {
+                p != cid
+                    && !matches!(
+                        kp.metadata(p).map(|m| &m.metadata),
+                        Some(KotlinMetadata::MultiFileClassFacade(_))
+                    )
+            })
+            .filter_map(|p| program.get_class_by_id(p).map(|d| d.ty))
             .collect();
         if let Some(def) = program.get_class_by_id(cid) {
             let mut non_forwarder = false;
@@ -1490,40 +1698,82 @@ fn is_multifile_forwarder(
         .symbols()
         .get_proto(m_proto)
         .is_some_and(|p| program.symbols().type_desc(p.ret) == "V");
-    let calls: Vec<_> = shape::calls(&ir).collect();
-    let [(InvokeKind::Static, callee, args, dst)] = calls.as_slice() else {
-        return ForwarderCheck::No;
-    };
-    let c_sym = program.symbols().method(*callee);
-    if !part_types.contains(&c_sym.class)
-        || shape::name(program, *callee) != m_name
-        || c_sym.proto != m_proto
-        || *args != ir.params.as_slice()
-        || shape::effect_count(&ir) != 1
-    {
-        return ForwarderCheck::No;
-    }
-    // §1.3: "and a return of its result" — no throw/branch, and one Return terminator returning
-    // `dst` (for non-void) or `None` (for void).
-    let mut saw_return = false;
-    for b in &ir.blocks {
-        match b.term {
-            Terminator::Return(ret_val) => {
-                let ret_ok = if is_void {
-                    ret_val.is_none() && dst.is_none()
-                } else {
-                    dst.is_some() && ret_val == *dst
-                };
-                if !ret_ok {
-                    return ForwarderCheck::No;
+
+    // Trace the single straight-line `Goto` path starting from `ir.entry`, rejecting `Goto`
+    // cycles, catches, unreachable blocks, and any op other than one exact same-name,
+    // same-descriptor static call to a resolved part method.
+    let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+    let mut cur = ir.entry;
+    let mut main_call: Option<(&[ValueId], Option<ValueId>)> = None;
+    let ret_value: Option<ValueId>;
+
+    loop {
+        if !visited.insert(cur) {
+            return ForwarderCheck::No;
+        }
+        let Some(b) = ir.block(cur) else {
+            return ForwarderCheck::No;
+        };
+        if !b.catches.is_empty() {
+            return ForwarderCheck::No;
+        }
+        for &ii in &b.insts {
+            let Some(inst) = ir.inst(ii) else {
+                return ForwarderCheck::No;
+            };
+            match inst.op {
+                Op::Invoke {
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(callee),
+                    args,
+                    dst,
+                } => {
+                    let c_sym = program.symbols().method(callee);
+                    let valid_part_target = part_types.contains(&c_sym.class)
+                        && shape::name(program, callee) == m_name
+                        && c_sym.proto == m_proto
+                        && shape::method_def(program, callee)
+                            .is_some_and(|(cd, md)| cd.ty == c_sym.class && md.access.is_static());
+                    if main_call.is_some() || !valid_part_target {
+                        return ForwarderCheck::No;
+                    }
+                    main_call = Some((ir.operands_of(args), dst));
                 }
-                saw_return = true;
+                _ => return ForwarderCheck::No,
             }
-            Terminator::Goto(_) => {}
+        }
+        match b.term {
+            Terminator::Goto(next) => {
+                cur = next;
+            }
+            Terminator::Return(rv) => {
+                ret_value = rv;
+                break;
+            }
             _ => return ForwarderCheck::No,
         }
     }
-    if saw_return {
+
+    // Reject any unreachable blocks.
+    if visited.len() != ir.blocks.len() {
+        return ForwarderCheck::No;
+    }
+
+    let Some((args, dst)) = main_call else {
+        return ForwarderCheck::No;
+    };
+
+    // §1.3: exact 1-to-1 forwarding of all parameters in order, and returning its result.
+    if args != ir.params.as_slice() {
+        return ForwarderCheck::No;
+    }
+
+    let ret_ok = if is_void {
+        ret_value.is_none() && dst.is_none()
+    } else {
+        ret_value.is_some() && ret_value == dst
+    };
+    if ret_ok {
         ForwarderCheck::Yes
     } else {
         ForwarderCheck::No

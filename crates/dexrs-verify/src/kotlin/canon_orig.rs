@@ -536,24 +536,306 @@ pub(crate) fn apply_coroutine_orig(
                                 }
                                 break;
                             }
+                            let is_const_i32 = |v: ValueId| -> bool {
+                                ref_ir
+                                    .value(v)
+                                    .and_then(|val| val.def.inst())
+                                    .and_then(|iid| ref_ir.inst(iid))
+                                    .is_some_and(|i| {
+                                        matches!(
+                                            i.op,
+                                            Op::Const {
+                                                value: ConstValue::I32(_),
+                                                ..
+                                            }
+                                        )
+                                    })
+                            };
+                            let is_const_null = |v: ValueId| -> bool {
+                                ref_ir
+                                    .value(v)
+                                    .and_then(|val| val.def.inst())
+                                    .and_then(|iid| ref_ir.inst(iid))
+                                    .is_some_and(|i| {
+                                        matches!(
+                                            i.op,
+                                            Op::Const {
+                                                value: ConstValue::I32(0),
+                                                ..
+                                            }
+                                        )
+                                    })
+                            };
+                            let peel_to_new_instance =
+                                |start: ValueId| -> Option<(ValueId, TypeId)> {
+                                    let mut cur_v = start;
+                                    for _ in 0..8 {
+                                        let di = ref_ir.value(cur_v).and_then(|v| v.def.inst())?;
+                                        match ref_ir.inst(di).map(|i| i.op) {
+                                            Some(Op::NewInstance { dst, ty }) => {
+                                                return Some((dst, ty));
+                                            }
+                                            Some(Op::CheckCast { obj, .. }) => {
+                                                cur_v = obj;
+                                            }
+                                            Some(Op::Phi { args: pargs, .. }) => {
+                                                let pblk = ref_ir
+                                                    .inst(di)
+                                                    .and_then(|i| ref_ir.block(i.block))?;
+                                                let live_arg = pblk
+                                                    .preds
+                                                    .iter()
+                                                    .zip(ref_ir.operands_of(pargs))
+                                                    .find_map(|(pr, &av)| {
+                                                        (!del_blocks.contains(&pr.block)
+                                                            && !del_edges
+                                                                .contains(&(pr.block, pr.edge)))
+                                                        .then_some(av)
+                                                    })?;
+                                                cur_v = live_arg;
+                                            }
+                                            _ => return None,
+                                        }
+                                    }
+                                    None
+                                };
+                            // Traces `start` strictly to `CONT` (never an arbitrary `NewInstance`
+                            // or `CheckCast` to `Continuation`), allowing `intercepted(CONT)`
+                            // (including R8-inlined `((ContinuationImpl) CONT).intercepted()`).
+                            let is_strict_cont_or_intercepted = |start: ValueId| -> bool {
+                                let mut seen = BTreeSet::new();
+                                let mut q = VecDeque::new();
+                                seen.insert(start);
+                                q.push_back(start);
+                                while let Some(v_cur) = q.pop_front() {
+                                    if prologue_cont_vals.contains(&v_cur)
+                                        || (!is_suspend_lambda
+                                            && ref_ir.params.last() == Some(&v_cur))
+                                        || (is_suspend_lambda
+                                            && ref_ir.params.first() == Some(&v_cur))
+                                    {
+                                        return true;
+                                    }
+                                    let Some(di) = ref_ir.value(v_cur).and_then(|v| v.def.inst())
+                                    else {
+                                        continue;
+                                    };
+                                    match ref_ir.inst(di).map(|i| i.op) {
+                                        Some(Op::CheckCast { obj, .. }) => {
+                                            if seen.insert(obj) {
+                                                q.push_back(obj);
+                                            }
+                                        }
+                                        Some(Op::Phi { args: pargs, .. }) => {
+                                            if let Some(pblk) =
+                                                ref_ir.inst(di).and_then(|i| ref_ir.block(i.block))
+                                            {
+                                                for (pr, &pa) in
+                                                    pblk.preds.iter().zip(ref_ir.operands_of(pargs))
+                                                {
+                                                    if !del_blocks.contains(&pr.block)
+                                                        && !del_edges.contains(&(pr.block, pr.edge))
+                                                        && seen.insert(pa)
+                                                    {
+                                                        q.push_back(pa);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Some(Op::Invoke {
+                                            kind: ik,
+                                            target: InvokeTarget::Method(im),
+                                            args: iargs,
+                                            ..
+                                        }) => {
+                                            let iops = ref_ir.operands_of(iargs);
+                                            let is_static_intercepted = ik == InvokeKind::Static
+                                                && iops.len() == 1
+                                                && (runtime.is_intercepted(im)
+                                                    || symbols.get_method(im).and_then(|ms| {
+                                                        symbols.get_string(ms.name)
+                                                    }) == Some("intercepted"));
+                                            let is_inlined_intercepted = matches!(
+                                                ik,
+                                                InvokeKind::Virtual | InvokeKind::Direct
+                                            ) && iops.len() == 1
+                                                && symbols
+                                                    .get_method(im)
+                                                    .and_then(|ms| symbols.get_proto(ms.proto))
+                                                    .is_some_and(|pr| {
+                                                        pr.params.is_empty()
+                                                            && (cont_types.contains(&pr.ret)
+                                                                || is_cont_type(pr.ret))
+                                                    });
+                                            if is_static_intercepted || is_inlined_intercepted {
+                                                if let Some(&arg0) = iops.first() {
+                                                    if seen.insert(arg0) {
+                                                        q.push_back(arg0);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                false
+                            };
+                            let is_builder_receiver_with_cont = |recv: ValueId| -> bool {
+                                let Some((new_v, new_ty)) = peel_to_new_instance(recv) else {
+                                    return false;
+                                };
+                                for (cbi, cblk) in ref_ir.blocks.iter().enumerate() {
+                                    let cbid = BlockId(cbi as u32);
+                                    if del_blocks.contains(&cbid) {
+                                        continue;
+                                    }
+                                    for &ciid in &cblk.insts {
+                                        if del_insts.contains_key(&ciid) {
+                                            continue;
+                                        }
+                                        let Some(Op::Invoke {
+                                            kind: InvokeKind::Direct,
+                                            target: InvokeTarget::Method(ctor),
+                                            args: cargs,
+                                            ..
+                                        }) = ref_ir.inst(ciid).map(|i| i.op)
+                                        else {
+                                            continue;
+                                        };
+                                        let ctor_matches =
+                                            symbols.get_method(ctor).is_some_and(|ms| {
+                                                ms.class == new_ty
+                                                    && symbols.get_string(ms.name) == Some("<init>")
+                                            });
+                                        if !ctor_matches {
+                                            continue;
+                                        }
+                                        let cops = ref_ir.operands_of(cargs);
+                                        let recv_matches = cops.first().copied().is_some_and(|r| {
+                                            r == new_v
+                                                || peel_to_new_instance(r) == Some((new_v, new_ty))
+                                        });
+                                        if recv_matches
+                                            && cops.get(1..).is_some_and(|rest| {
+                                                rest.iter()
+                                                    .copied()
+                                                    .any(is_strict_cont_or_intercepted)
+                                            })
+                                        {
+                                            return true;
+                                        }
+                                    }
+                                }
+                                false
+                            };
                             ref_ir.value(cur).is_some_and(|v| {
                                 if let Def::Inst(di) = v.def {
                                     if let Some(inst) = ref_ir.inst(di) {
-                                        if let Op::Invoke { target, args, .. } = inst.op {
-                                            let has_cont_arg = ref_ir
-                                                .operands_of(args)
-                                                .iter()
-                                                .copied()
-                                                .any(is_cont_arg);
+                                        if let Op::Invoke {
+                                            kind, target, args, ..
+                                        } = inst.op
+                                        {
+                                            let ops = ref_ir.operands_of(args);
+                                            // `suspendCoroutine` (`SafeContinuation.getOrThrow()`)
+                                            // and `suspendCancellableCoroutine`
+                                            // (`CancellableContinuationImpl.getResult()`) produce
+                                            // the suspension point result only when invoked on a
+                                            // local `NewInstance` whose `<init>` received `CONT`
+                                            // or `intercepted(CONT)`.
+                                            let is_builder_method = match target {
+                                                InvokeTarget::Method(cm) => {
+                                                    runtime.is_safe_continuation_get_or_throw(cm)
+                                                        || runtime
+                                                            .kotlinx_cancellable()
+                                                            .is_some_and(|c| c.get_result == cm)
+                                                }
+                                                _ => false,
+                                            };
+                                            if is_builder_method {
+                                                return ops.len() == 1
+                                                    && ops.first().copied().is_some_and(
+                                                        is_builder_receiver_with_cont,
+                                                    );
+                                            }
+                                            let has_cont_arg = ops.iter().copied().any(is_cont_arg);
+                                            let obj_ty = program.object_type();
+                                            let int_ty = symbols.lookup_type("I");
+                                            let has_cont_available = !prologue_cont_vals.is_empty()
+                                                || !ref_ir.params.is_empty();
                                             let proto_has_cont = match target {
                                                 InvokeTarget::Method(cm) => symbols
                                                     .get_method(cm)
                                                     .and_then(|ms| symbols.get_proto(ms.proto))
                                                     .is_some_and(|pr| {
-                                                        pr.params.last().is_some_and(|t| {
+                                                        if pr.params.last().is_some_and(|t| {
                                                             cont_types.contains(t)
                                                                 || is_cont_type(*t)
-                                                        })
+                                                        }) {
+                                                            return true;
+                                                        }
+                                                        // Suspend `$default` stub:
+                                                        // `static (..., Continuation, int+, Object)Object`
+                                                        // with constant mask slots, null marker,
+                                                        // and `CONT` at the continuation slot when
+                                                        // `CONT` is available.
+                                                        if kind == InvokeKind::Static
+                                                            && pr.ret == obj_ty
+                                                            && pr.params.len() >= 3
+                                                            && pr.params.last() == Some(&obj_ty)
+                                                            && ops.len() == pr.params.len()
+                                                        {
+                                                            if let Some(ity) = int_ty {
+                                                                let trailing_ints = pr
+                                                                    .params
+                                                                    .iter()
+                                                                    .rev()
+                                                                    .skip(1)
+                                                                    .take_while(|&&t| t == ity)
+                                                                    .count();
+                                                                if trailing_ints > 0
+                                                                    && pr.params.len()
+                                                                        > trailing_ints + 1
+                                                                {
+                                                                    let idx = pr.params.len()
+                                                                        - trailing_ints
+                                                                        - 2;
+                                                                    let cont_param_ok = pr
+                                                                        .params
+                                                                        .get(idx)
+                                                                        .is_some_and(|t| {
+                                                                            cont_types.contains(t)
+                                                                                || is_cont_type(*t)
+                                                                        });
+                                                                    let masks_ok = ops
+                                                                        .get(idx + 1..ops.len() - 1)
+                                                                        .is_some_and(|ms| {
+                                                                            ms.iter().all(|&mv| {
+                                                                                is_const_i32(mv)
+                                                                            })
+                                                                        });
+                                                                    let marker_ok =
+                                                                        ops.last().is_some_and(
+                                                                            |&mv| is_const_null(mv),
+                                                                        );
+                                                                    let cont_arg_ok =
+                                                                        !has_cont_available
+                                                                            || ops
+                                                                                .get(idx)
+                                                                                .is_some_and(
+                                                                                    |&cv| {
+                                                                                        is_cont_arg(
+                                                                                            cv,
+                                                                                        )
+                                                                                    },
+                                                                                );
+                                                                    return cont_param_ok
+                                                                        && masks_ok
+                                                                        && marker_ok
+                                                                        && cont_arg_ok;
+                                                                }
+                                                            }
+                                                        }
+                                                        false
                                                     }),
                                                 _ => false,
                                             };
@@ -2348,6 +2630,157 @@ pub(crate) fn verify_compose_singletons(kp: &KotlinProgram, class_id: ClassId) -
     kp.facts().is_singleton_holder(class_id)
 }
 
+/// Helper: checks whether method `mid` on `class_ty` is a `SuspendLambda`'s `invokeSuspend`
+/// (including R8-renamed `invokeSuspend` methods matching `(Ljava/lang/Object;)Ljava/lang/Object;`
+/// on a recognized `SuspendLambda` / `RestrictedSuspendLambda` machine class, excluding
+/// implemented interface methods such as `Function1.invoke` and matching `BaseContinuationImpl`'s
+/// `invokeSuspend` name when present in the hierarchy).
+fn is_suspend_lambda_method_id(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    class_ty: TypeId,
+    mid: MethodId,
+) -> bool {
+    let symbols = program.symbols();
+    let Some(ms) = symbols.get_method(mid) else {
+        return false;
+    };
+    let Some(m_name) = symbols.get_string(ms.name) else {
+        return false;
+    };
+    if m_name == "invokeSuspend"
+        && kp
+            .runtime()
+            .machine_bases()
+            .iter()
+            .any(|&base| program.is_subtype(class_ty, base) == dexrs_model::Subtype::Yes)
+    {
+        return true;
+    }
+    let Some(cid) = program.class_id(class_ty) else {
+        return false;
+    };
+    let Some(def) = program.get_class_by_id(cid) else {
+        return false;
+    };
+    if !kp
+        .facts()
+        .machine(cid)
+        .is_some_and(|mc| mc.kind.is_suspend_lambda())
+    {
+        return false;
+    }
+    let obj = program.object_type();
+    let non_static_concrete = program
+        .method_def(mid)
+        .and_then(|(cd, i)| cd.methods.get(i))
+        .is_some_and(|md| {
+            !md.access.is_static() && !md.access.is_abstract() && !md.access.is_bridge()
+        });
+    let is_unary_obj = symbols
+        .get_proto(ms.proto)
+        .is_some_and(|p| p.params.as_ref() == [obj] && p.ret == obj);
+    if !non_static_concrete || !is_unary_obj {
+        return false;
+    }
+
+    // Exclude methods whose name matches any implemented interface's `(Object)Object` method
+    // (e.g. `Function1.invoke` or its R8-renamed equivalent), matching `find_invoke_suspend`.
+    let mut iface_unary_names: BTreeSet<&str> = BTreeSet::new();
+    let mut iface_seen: BTreeSet<TypeId> = BTreeSet::new();
+    let mut iface_q: VecDeque<TypeId> = def.interfaces.iter().copied().collect();
+    while let Some(iface_ty) = iface_q.pop_front() {
+        if iface_seen.len() >= 16 || !iface_seen.insert(iface_ty) {
+            continue;
+        }
+        if let Some(ic) = program.class(iface_ty) {
+            for im in &ic.methods {
+                if !im.access.is_static() {
+                    if let Some(ims) = symbols.get_method(im.id) {
+                        if symbols
+                            .get_proto(ims.proto)
+                            .is_some_and(|p| p.params.as_ref() == [obj] && p.ret == obj)
+                        {
+                            if let Some(iname) = symbols.get_string(ims.name) {
+                                iface_unary_names.insert(iname);
+                            }
+                        }
+                    }
+                }
+            }
+            for &sup_i in ic.interfaces.iter() {
+                iface_q.push_back(sup_i);
+            }
+        } else if symbols
+            .type_desc(iface_ty)
+            .starts_with("Lkotlin/jvm/functions/Function")
+        {
+            iface_unary_names.insert("invoke");
+        }
+    }
+    if iface_unary_names.contains(m_name) {
+        return false;
+    }
+
+    // Match the base `BaseContinuationImpl.invokeSuspend` method name when present in the
+    // superclass hierarchy (supporting both abstract and R8-concrete-non-final `invokeSuspend`).
+    let base_cont_roots: BTreeSet<TypeId> = kp
+        .runtime()
+        .types(RuntimeRole::BaseContinuationImpl)
+        .into_iter()
+        .collect();
+    let mut base_invoke_names: BTreeSet<&str> = BTreeSet::new();
+    let mut cur_sup = def.superclass;
+    for _ in 0..16 {
+        let Some(sup_ty) = cur_sup else {
+            break;
+        };
+        let Some(sup_def) = program.class(sup_ty) else {
+            break;
+        };
+        if base_cont_roots.contains(&sup_ty) || kp.runtime().machine_bases().contains(&sup_ty) {
+            let mut abstract_names = Vec::new();
+            let mut overridable_names = Vec::new();
+            for bm in &sup_def.methods {
+                if bm.access.is_static() || bm.access.is_final() {
+                    continue;
+                }
+                let Some(bms) = symbols.get_method(bm.id) else {
+                    continue;
+                };
+                if !symbols
+                    .get_proto(bms.proto)
+                    .is_some_and(|p| p.params.as_ref() == [obj] && p.ret == obj)
+                {
+                    continue;
+                }
+                let Some(bname) = symbols.get_string(bms.name) else {
+                    continue;
+                };
+                if iface_unary_names.contains(bname) {
+                    continue;
+                }
+                if bm.access.is_abstract() {
+                    abstract_names.push(bname);
+                } else {
+                    overridable_names.push(bname);
+                }
+            }
+            if !abstract_names.is_empty() {
+                base_invoke_names.extend(abstract_names);
+            } else if base_cont_roots.contains(&sup_ty) {
+                base_invoke_names.extend(overridable_names);
+            }
+        }
+        cur_sup = sup_def.superclass;
+    }
+    if !base_invoke_names.is_empty() {
+        return base_invoke_names.contains(m_name);
+    }
+
+    true
+}
+
 /// Helper: checks whether a `MethodAst` is a `SuspendLambda`'s `invokeSuspend`.
 pub(crate) fn is_suspend_lambda_method(
     program: &Program<'_>,
@@ -2355,16 +2788,374 @@ pub(crate) fn is_suspend_lambda_method(
     class_ty: TypeId,
     m: &MethodAst,
 ) -> bool {
-    let symbols = program.symbols();
-    if symbols
-        .get_method(m.id)
-        .and_then(|ms| symbols.get_string(ms.name))
-        != Some("invokeSuspend")
-    {
-        return false;
+    is_suspend_lambda_method_id(program, kp, class_ty, m.id)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use dexrs_ir::{Cond, IrBuilder, TypeHint};
+    use dexrs_model::{CodeUnit, Role};
+
+    #[test]
+    fn exit_test_accepts_safe_continuation_get_or_throw_and_rejects_non_suspend() {
+        let path = dexrs_testkit::fixtures_dir().join("kotlin-coroutines.dex");
+        let artifact = dexrs_container::Artifact::open(&path).expect("open");
+        let entries = artifact.dex_entries().expect("entries");
+        let fw = dexrs_decompile::embedded_framework().expect("framework");
+        let mut program = Program::new();
+        program.set_framework(&fw).expect("set_framework");
+        for e in &entries {
+            let dex = e.open().expect("dex");
+            program
+                .add_dex_with(&e.to_string(), dex, Role::Primary, e.is_art_loadable())
+                .expect("add_dex");
+        }
+        program.finish().expect("finish");
+        program.build_xrefs();
+
+        let lift = |m: MethodId| {
+            let mut f = Fuel::new(2_000_000);
+            dexrs_lift::lift_method(&program, m, &mut f).ok()
+        };
+        let k_opts = dexrs_kotlin::KotlinOptions {
+            libraries: dexrs_testkit::kotlin_fixture_classpath("coroutines").unwrap_or_default(),
+            ..dexrs_kotlin::KotlinOptions::default()
+        };
+        let mut fuel = Fuel::new(k_opts.budgets.plan);
+        let kp = dexrs_kotlin::plan(&program, &k_opts, &lift, &mut fuel);
+
+        let get_susp = kp
+            .runtime()
+            .methods(RuntimeRole::GetCoroutineSuspended)
+            .first()
+            .copied()
+            .expect("getCOROUTINE_SUSPENDED");
+        let target_mid = program
+            .classes()
+            .flat_map(|c| c.methods.iter())
+            .find(|m| {
+                program
+                    .symbols()
+                    .method_descriptor(m.id)
+                    .contains("CoroutinesKt;->twoSteps(")
+            })
+            .expect("twoSteps")
+            .id;
+        let orig_meta = lift(target_mid).expect("lift").meta;
+
+        // 1. Positive path: `SafeContinuation` constructed in `ref_ir` with `CONT` (via
+        //    `intercepted(CONT)` when present) and calling `getOrThrow()` MUST be accepted.
+        let get_or_throw = program
+            .symbols()
+            .method_ids()
+            .find(|&mid| kp.runtime().is_safe_continuation_get_or_throw(mid))
+            .expect("SafeContinuation.getOrThrow must be interned in kotlin-coroutines.dex");
+        let safe_cont_ty = kp
+            .runtime()
+            .safe_continuation()
+            .expect("SafeContinuation type must resolve");
+        let safe_cont_ctor = program
+            .symbols()
+            .method_ids()
+            .find(|&mid| {
+                let ms = program.symbols().method(mid);
+                ms.class == safe_cont_ty && program.symbols().get_string(ms.name) == Some("<init>")
+            })
+            .expect("SafeContinuation.<init> must be interned in kotlin-coroutines.dex");
+        let ctor_param_count = program
+            .symbols()
+            .get_proto(program.symbols().method(safe_cont_ctor).proto)
+            .expect("ctor proto")
+            .params
+            .len();
+
+        let checked = {
+            let mut b = IrBuilder::new(target_mid, orig_meta.clone());
+            let b0 = b.new_block(CodeUnit(0));
+            let b_ret = b.new_block(CodeUnit(20));
+            let b_ok = b.new_block(CodeUnit(30));
+            b.set_entry(b0);
+            let p_cont = b.new_param(TypeHint::Ref);
+            let susp_v = b.new_value(TypeHint::Ref);
+            let empty_ops = b.operands(&[]);
+            let susp_iid = b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: Some(susp_v),
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(get_susp),
+                    args: empty_ops,
+                },
+                CodeUnit(0),
+            );
+            let sc_v = b.new_value(TypeHint::Ref);
+            let _ = b.push_inst(
+                b0,
+                Op::NewInstance {
+                    dst: sc_v,
+                    ty: safe_cont_ty,
+                },
+                CodeUnit(2),
+            );
+            let cont_arg = if let Some(intercepted_mid) = kp.runtime().intercepted() {
+                let ic_v = b.new_value(TypeHint::Ref);
+                let ic_ops = b.operands(&[p_cont]);
+                let _ = b.push_inst(
+                    b0,
+                    Op::Invoke {
+                        dst: Some(ic_v),
+                        kind: InvokeKind::Static,
+                        target: InvokeTarget::Method(intercepted_mid),
+                        args: ic_ops,
+                    },
+                    CodeUnit(4),
+                );
+                ic_v
+            } else {
+                p_cont
+            };
+            let mut ctor_arg_vals = vec![sc_v, cont_arg];
+            while ctor_arg_vals.len() < 1 + ctor_param_count {
+                ctor_arg_vals.push(susp_v);
+            }
+            let ctor_ops = b.operands(&ctor_arg_vals);
+            let _ = b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(safe_cont_ctor),
+                    args: ctor_ops,
+                },
+                CodeUnit(6),
+            );
+            let res_v = b.new_value(TypeHint::Ref);
+            let sc_ops = b.operands(&[sc_v]);
+            let _ = b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: Some(res_v),
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(get_or_throw),
+                    args: sc_ops,
+                },
+                CodeUnit(10),
+            );
+            b.set_term(
+                b0,
+                Terminator::If {
+                    cond: Cond::Eq,
+                    lhs: res_v,
+                    rhs: Some(susp_v),
+                    then_: b_ret,
+                    else_: b_ok,
+                },
+                Some(CodeUnit(14)),
+            );
+            b.set_term(b_ret, Terminator::Return(Some(res_v)), Some(CodeUnit(20)));
+            b.set_term(b_ok, Terminator::Return(Some(res_v)), Some(CodeUnit(30)));
+            let (ir, remap) = b.finish_with_remap().expect("finish");
+            let inv = Inversion {
+                deleted_blocks: vec![b_ret],
+                deleted_edges: vec![(b0, EdgeKind::IfTrue)],
+                deleted_insts: vec![(susp_iid, DeletedRole::Sentinel)],
+                remap,
+            };
+            let mut vfuel = Fuel::new(1_000_000);
+            let out = apply_coroutine_orig(&program, &kp, &lift, &ir, &inv, false, &mut vfuel);
+            match out {
+                OrigOutcome::Ok(_) => true,
+                OrigOutcome::Rejected(r) => panic!(
+                    "SafeContinuation(CONT).getOrThrow() exit test must be accepted, got Rejected({}: {})",
+                    r.kind, r.original
+                ),
+                OrigOutcome::Budget => panic!("unexpected Budget"),
+            }
+        };
+        assert!(
+            checked,
+            "positive SafeContinuation.getOrThrow test must execute"
+        );
+
+        // 2. Negative path A: an unrelated `SafeContinuation` parameter (not constructed with
+        //    `CONT`) MUST be rejected with `coroutine-exit-test`!
+        {
+            let mut b = IrBuilder::new(target_mid, orig_meta.clone());
+            let b0 = b.new_block(CodeUnit(0));
+            let b_ret = b.new_block(CodeUnit(10));
+            let b_ok = b.new_block(CodeUnit(20));
+            b.set_entry(b0);
+            let p_sc = b.new_param(TypeHint::Ref);
+            let _p_cont = b.new_param(TypeHint::Ref);
+            let susp_v = b.new_value(TypeHint::Ref);
+            let empty_ops = b.operands(&[]);
+            let susp_iid = b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: Some(susp_v),
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(get_susp),
+                    args: empty_ops,
+                },
+                CodeUnit(0),
+            );
+            let res_v = b.new_value(TypeHint::Ref);
+            let sc_ops = b.operands(&[p_sc]);
+            let _ = b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: Some(res_v),
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(get_or_throw),
+                    args: sc_ops,
+                },
+                CodeUnit(4),
+            );
+            b.set_term(
+                b0,
+                Terminator::If {
+                    cond: Cond::Eq,
+                    lhs: res_v,
+                    rhs: Some(susp_v),
+                    then_: b_ret,
+                    else_: b_ok,
+                },
+                Some(CodeUnit(8)),
+            );
+            b.set_term(b_ret, Terminator::Return(Some(res_v)), Some(CodeUnit(10)));
+            b.set_term(b_ok, Terminator::Return(Some(res_v)), Some(CodeUnit(20)));
+            let (ir, remap) = b.finish_with_remap().expect("finish");
+            let inv = Inversion {
+                deleted_blocks: vec![b_ret],
+                deleted_edges: vec![(b0, EdgeKind::IfTrue)],
+                deleted_insts: vec![(susp_iid, DeletedRole::Sentinel)],
+                remap,
+            };
+            let mut vfuel = Fuel::new(1_000_000);
+            let out = apply_coroutine_orig(&program, &kp, &lift, &ir, &inv, false, &mut vfuel);
+            match out {
+                OrigOutcome::Rejected(r) => assert_eq!(
+                    r.kind.as_ref(),
+                    "coroutine-exit-test",
+                    "unrelated SafeContinuation parameter must be rejected as coroutine-exit-test"
+                ),
+                OrigOutcome::Ok(_) => {
+                    panic!("unrelated SafeContinuation parameter must be rejected")
+                }
+                OrigOutcome::Budget => panic!("unexpected Budget"),
+            }
+        }
+
+        // 3. Negative path B: a non-suspend call tested against `COROUTINE_SUSPENDED` MUST be
+        //    rejected with `coroutine-exit-test`!
+        let non_suspend_mid = program
+            .symbols()
+            .method_ids()
+            .find(|&mid| {
+                let ms = program.symbols().method(mid);
+                program.symbols().get_string(ms.name) == Some("toString")
+                    && program
+                        .symbols()
+                        .get_proto(ms.proto)
+                        .is_some_and(|p| p.params.is_empty())
+            })
+            .expect("toString() method ref in kotlin-coroutines.dex");
+        {
+            let mut b = IrBuilder::new(target_mid, orig_meta);
+            let b0 = b.new_block(CodeUnit(0));
+            let b_ret = b.new_block(CodeUnit(10));
+            let b_ok = b.new_block(CodeUnit(20));
+            b.set_entry(b0);
+            let p_other = b.new_param(TypeHint::Ref);
+            let _p_cont = b.new_param(TypeHint::Ref);
+            let susp_v = b.new_value(TypeHint::Ref);
+            let empty_ops = b.operands(&[]);
+            let susp_iid = b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: Some(susp_v),
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(get_susp),
+                    args: empty_ops,
+                },
+                CodeUnit(0),
+            );
+            let res_v = b.new_value(TypeHint::Ref);
+            let call_ops = b.operands(&[p_other]);
+            let _ = b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: Some(res_v),
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(non_suspend_mid),
+                    args: call_ops,
+                },
+                CodeUnit(4),
+            );
+            b.set_term(
+                b0,
+                Terminator::If {
+                    cond: Cond::Eq,
+                    lhs: res_v,
+                    rhs: Some(susp_v),
+                    then_: b_ret,
+                    else_: b_ok,
+                },
+                Some(CodeUnit(8)),
+            );
+            b.set_term(b_ret, Terminator::Return(Some(res_v)), Some(CodeUnit(10)));
+            b.set_term(b_ok, Terminator::Return(Some(res_v)), Some(CodeUnit(20)));
+            let (ir, remap) = b.finish_with_remap().expect("finish");
+            let inv = Inversion {
+                deleted_blocks: vec![b_ret],
+                deleted_edges: vec![(b0, EdgeKind::IfTrue)],
+                deleted_insts: vec![(susp_iid, DeletedRole::Sentinel)],
+                remap,
+            };
+            let mut vfuel = Fuel::new(1_000_000);
+            let out = apply_coroutine_orig(&program, &kp, &lift, &ir, &inv, false, &mut vfuel);
+            match out {
+                OrigOutcome::Rejected(r) => assert_eq!(
+                    r.kind.as_ref(),
+                    "coroutine-exit-test",
+                    "non-suspend call must be rejected as coroutine-exit-test"
+                ),
+                OrigOutcome::Ok(_) => panic!("non-suspend call must be rejected"),
+                OrigOutcome::Budget => panic!("unexpected Budget"),
+            }
+        }
+
+        // Verify every recognized SuspendLambda's `invokeSuspend` passes `is_suspend_lambda_method_id`
+        // while `FunctionN.invoke` does NOT.
+        let mut checked_sl = 0usize;
+        let mut checked_invoke = 0usize;
+        for (&cid, mc) in kp.facts().machines() {
+            if !mc.kind.is_suspend_lambda() {
+                continue;
+            }
+            let def = program.get_class_by_id(cid).expect("class");
+            for m in &def.methods {
+                let mname = program
+                    .symbols()
+                    .get_string(program.symbols().method(m.id).name);
+                if mname == Some("invokeSuspend") {
+                    assert!(is_suspend_lambda_method_id(&program, &kp, def.ty, m.id));
+                    checked_sl += 1;
+                } else if mname == Some("invoke") {
+                    assert!(
+                        !is_suspend_lambda_method_id(&program, &kp, def.ty, m.id),
+                        "FunctionN.invoke must not be misidentified as invokeSuspend"
+                    );
+                    checked_invoke += 1;
+                }
+            }
+        }
+        assert!(checked_sl > 0, "expected >= 1 SuspendLambda in fixture");
+        assert!(
+            checked_invoke > 0,
+            "expected >= 1 SuspendLambda.invoke in fixture"
+        );
     }
-    kp.runtime()
-        .machine_bases()
-        .iter()
-        .any(|&base| program.is_subtype(class_ty, base) == dexrs_model::Subtype::Yes)
 }

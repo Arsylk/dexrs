@@ -1526,17 +1526,27 @@ pub(crate) fn analyze_suspend_lambda_fields(
                             break;
                         }
                     }
-                    // Unboxing a boxed `Object` parameter (e.g. `((Number) p1).intValue()`) before
-                    // storing into `I$0` (seen in `CoroutinesKt$viaLambda$2.create`).
+                    // Unboxing a boxed `Object` parameter (e.g. `((Number) p1).intValue()`) or a
+                    // Kotlin `@JvmInline value class` parameter (`((ValueClass) p1).unbox-impl()`,
+                    // including R8-renamed `unbox-impl`) before storing into the parameter field.
                     Op::Invoke {
+                        kind,
                         target: InvokeTarget::Method(m),
                         args,
                         dst: Some(dst),
-                        ..
-                    } if crate::pass::lambdas::fold::is_unbox_method(program, m).is_some() => {
+                    } if kind != InvokeKind::Static
+                        && (crate::pass::lambdas::fold::is_unbox_method(program, m).is_some()
+                            || is_value_class_unbox(program, kp, m, lift)) =>
+                    {
                         let ops = c_ir.operands_of(args);
-                        if let Some(&pi) = ops.first().and_then(|v| unboxed_from_param.get(v)) {
-                            unboxed_from_param.insert(dst, pi);
+                        if ops.len() == 1 {
+                            if let Some(&pi) = ops.first().and_then(|v| unboxed_from_param.get(v)) {
+                                unboxed_from_param.insert(dst, pi);
+                            } else if !is_inlined_invoke {
+                                return Err(KotlinRefusal::new(
+                                    "coroutine: create does more than store",
+                                ));
+                            }
                         } else if !is_inlined_invoke {
                             return Err(KotlinRefusal::new(
                                 "coroutine: create does more than store",
@@ -1580,6 +1590,105 @@ pub(crate) fn analyze_suspend_lambda_fields(
     }
     layout.param_fields.sort_by_key(|(pi, _)| *pi);
     Ok(layout)
+}
+
+/// Checks whether `m` is provably a Kotlin `@JvmInline value class` `unbox-impl()` method (either
+/// un-obfuscated `unbox-impl` on a program/library value class, or an R8-renamed 0-arg instance
+/// method on a program value class whose body is solely `return this.<only_instance_field>`).
+fn is_value_class_unbox(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    m: MethodId,
+    lift: &dyn Fn(MethodId) -> Option<MethodIr>,
+) -> bool {
+    let Some((ps, ret_ty)) = shape::signature(program, m) else {
+        return false;
+    };
+    if !ps.is_empty() {
+        return false;
+    }
+    let mname = shape::name(program, m);
+    if let Some((vc_def, vc_m)) = shape::method_def(program, m) {
+        if vc_m.access.is_static()
+            || vc_m.access.is_abstract()
+            || (!vc_def.access.is_final() && !vc_m.access.is_final())
+        {
+            return false;
+        }
+        let is_value_cls = matches!(
+            kp.metadata(vc_def.id).map(|meta| &meta.metadata),
+            Some(crate::metadata::KotlinMetadata::Class(kc)) if kc.flags.is_value()
+        );
+        if !is_value_cls {
+            return false;
+        }
+        // A value class has exactly one instance field whose type matches `ret_ty`.
+        let mut only_field = None;
+        for f in &vc_def.fields {
+            if !f.is_static {
+                if only_field.is_some() {
+                    return false;
+                }
+                only_field = Some(f.id);
+            }
+        }
+        let Some(uf) = only_field else {
+            return false;
+        };
+        if program.symbols().field(uf).ty != ret_ty {
+            return false;
+        }
+        // Inspect raw DEX code first for all program value-class methods (including `unbox-impl`)
+        // to bound work to O(1) before lifting and verify the body is strictly `return this.<uf>`.
+        let Some(code_off) = vc_m.code else {
+            return false;
+        };
+        let Some(code) = program
+            .get_dex(vc_def.dex)
+            .and_then(|d| d.code(code_off).ok())
+        else {
+            return false;
+        };
+        if code.tries_size() != 0 || code.insns.len() / 2 > 8 {
+            return false;
+        }
+        let Some(ir) = lift(m) else {
+            return false;
+        };
+        let Some(this_v) = shape::param(&ir, 0) else {
+            return false;
+        };
+        if ir.blocks.len() != 1 {
+            return false;
+        }
+        let Some(blk) = ir.blocks.first() else {
+            return false;
+        };
+        if !blk.catches.is_empty() || blk.insts.len() != 1 {
+            return false;
+        }
+        let Some(&ii) = blk.insts.first() else {
+            return false;
+        };
+        let Some(inst) = ir.inst(ii) else {
+            return false;
+        };
+        matches!(
+            (inst.op, blk.term),
+            (
+                Op::InstanceGet { dst, obj, field, .. },
+                Terminator::Return(Some(rv))
+            ) if obj == this_v && field == uf && rv == dst
+        )
+    } else if mname == "unbox-impl" {
+        let cls_ty = program.symbols().method(m).class;
+        matches!(
+            kp.library().metadata(cls_ty).map(|meta| &meta.metadata),
+            Some(crate::metadata::KotlinMetadata::Class(kc)) if kc.flags.is_value()
+        )
+    } else {
+        false
+    }
 }
 
 fn is_pure_storing_ctor_to_bases(

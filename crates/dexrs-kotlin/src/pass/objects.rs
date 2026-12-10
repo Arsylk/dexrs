@@ -32,7 +32,7 @@ use super::metadata::km_ast::{
 };
 use super::{KotlinRow, RowScope};
 use crate::cx::{KotlinRefusal, PlanCx};
-use crate::km::KmClassKind;
+use crate::km::{KmClassKind, KmModality, KmVisibility};
 use crate::metadata::KotlinMetadata;
 use crate::plan::runtime::RuntimeRole;
 use crate::plan::{KotlinPlanned, KotlinProgram, shape};
@@ -1183,21 +1183,22 @@ impl Pass for ObjectPass {
                     ),
                 );
             }
-            let private_ctors: Vec<MethodId> = unit
+            let hidden_ctors: Vec<MethodId> = unit
                 .class(cid)
                 .map(|c| {
                     c.methods()
                         .filter(|m| {
                             m.kind == MethodKind::Constructor
                                 && m.params.is_empty()
-                                && m.access.is_private()
                                 && m.hidden.is_none()
+                                && (m.access.is_private()
+                                    || ctor_only_called_in_clinit(program, clinit_id, m.id))
                         })
                         .map(|m| m.id)
                         .collect()
                 })
                 .unwrap_or_default();
-            for ctor in private_ctors {
+            for ctor in hidden_ctors {
                 changed |= hide::hide(
                     unit,
                     MemberKey::Method(ctor),
@@ -1335,11 +1336,28 @@ pub(crate) fn marker_accessor_target(
     (forwarded == expected && calls_target).then_some(target.id)
 }
 
+/// Whether 0-arg constructor `ctor_id` of an `object` class is called at a single site inside its
+/// own `<clinit>` (covers R8 `-allowaccessmodification` widening `private <init>()V` to
+/// package-private or public).
+fn ctor_only_called_in_clinit(
+    program: &Program<'_>,
+    clinit_id: Option<MethodId>,
+    ctor_id: MethodId,
+) -> bool {
+    let Some(clinit) = clinit_id else {
+        return false;
+    };
+    let sites = program.xrefs_to_method(ctor_id);
+    sites.len() == 1 && sites.first().is_some_and(|s| s.method == clinit)
+}
+
 /// Whether `def`'s 0-arg constructor `ctor_id` calling `sm` of superclass `sup_def` prints
 /// as an object delegation (see [`object_has_non_empty_super_ctor`]): its raw instructions
-/// are constant loads, exactly one `invoke-direct` and `return-void`, without try blocks;
-/// `sm` is not a `$default` stub, and when synthetic it is a [`marker_accessor_target`] of a
-/// class enclosing `def`.
+/// are pure constant / class-literal / static-field loads and register moves strictly before
+/// exactly one `invoke-direct`, followed immediately by `return-void`, without try blocks;
+/// `sm` is not a `$default` stub, and when synthetic it is a [`marker_accessor_target`] on an
+/// enclosing class or on a same-package Kotlin `sealed` superclass whose target constructor is
+/// not Kotlin-`private`.
 fn const_super_delegation(
     program: &Program<'_>,
     kp: &KotlinProgram,
@@ -1353,21 +1371,75 @@ fn const_super_delegation(
         return false;
     }
     if sm.access.is_synthetic() {
+        let Some(target_id) = marker_accessor_target(program, kp, sup_def, sm) else {
+            return false;
+        };
         let s = program.symbols();
         let sup_desc = s.type_desc(sup_def.ty);
+        let def_desc = s.type_desc(def.ty);
         let nested = sup_desc
             .strip_suffix(';')
-            .is_some_and(|stem| s.type_desc(def.ty).starts_with(&format!("{stem}$")));
-        if !nested || marker_accessor_target(program, kp, sup_def, sm).is_none() {
-            return false;
+            .is_some_and(|stem| def_desc.starts_with(&format!("{stem}$")));
+        if !nested {
+            let same_pkg = sup_desc.rsplit_once('/').map(|(p, _)| p)
+                == def_desc.rsplit_once('/').map(|(p, _)| p);
+            if !same_pkg {
+                return false;
+            }
+            let sup_kc = match kp.metadata(sup_def.id).map(|m| &m.metadata) {
+                Some(KotlinMetadata::Class(kc)) => Some(kc),
+                _ => None,
+            };
+            let sup_is_sealed = sup_kc.is_some_and(|kc| kc.flags.modality() == KmModality::Sealed)
+                || !kp.facts().sealed_subclasses(sup_def.id).is_empty();
+            if !sup_is_sealed {
+                return false;
+            }
+            let target_is_kotlin_private = sup_kc.is_some_and(|kc| {
+                let by_decl = kp.index().method(target_id).and_then(|d| {
+                    if d.class == sup_def.id {
+                        if let crate::plan::index::MemberDeclKind::Constructor(i) = d.kind {
+                            return kc.constructors.get(i as usize);
+                        }
+                    }
+                    None
+                });
+                let km_ctor = by_decl.or_else(|| {
+                    let t_proto = shape::proto_desc(program, target_id);
+                    kc.constructors.iter().find(|c| {
+                        c.signature
+                            .as_ref()
+                            .is_some_and(|sig| sig.name == "<init>" && sig.descriptor == t_proto)
+                    })
+                });
+                km_ctor.is_some_and(|c| {
+                    matches!(
+                        c.flags.visibility(),
+                        Some(
+                            KmVisibility::Private
+                                | KmVisibility::PrivateToThis
+                                | KmVisibility::Local
+                        )
+                    )
+                })
+            });
+            if target_is_kotlin_private {
+                return false;
+            }
         }
     }
-    let Some(code_off) = def
+    let Some(ctor_def) = def.methods.iter().find(|m| m.id == ctor_id) else {
+        return false;
+    };
+    let clinit_id = def
         .methods
         .iter()
-        .find(|m| m.id == ctor_id)
-        .and_then(|m| m.code)
-    else {
+        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+        .map(|m| m.id);
+    if !ctor_def.access.is_private() && !ctor_only_called_in_clinit(program, clinit_id, ctor_id) {
+        return false;
+    }
+    let Some(code_off) = ctor_def.code else {
         return false;
     };
     let Some(code) = program.get_dex(def.dex).and_then(|d| d.code(code_off).ok()) else {
@@ -1377,10 +1449,14 @@ fn const_super_delegation(
         return false;
     }
     let mut invokes = 0usize;
+    let mut saw_ret = false;
     for insn in dexrs_insn::real_insns(code.insns) {
         let Ok(insn) = insn else {
             return false;
         };
+        if saw_ret {
+            return false;
+        }
         match insn.opcode() {
             O::Const4
             | O::Const16
@@ -1392,12 +1468,43 @@ fn const_super_delegation(
             | O::ConstWideHigh16
             | O::ConstString
             | O::ConstStringJumbo
-            | O::ReturnVoid => {}
-            O::InvokeDirect | O::InvokeDirectRange => invokes += 1,
+            | O::ConstClass
+            | O::Sget
+            | O::SgetWide
+            | O::SgetObject
+            | O::SgetBoolean
+            | O::SgetByte
+            | O::SgetChar
+            | O::SgetShort
+            | O::Move
+            | O::MoveFrom16
+            | O::Move16
+            | O::MoveWide
+            | O::MoveWideFrom16
+            | O::MoveWide16
+            | O::MoveObject
+            | O::MoveObjectFrom16
+            | O::MoveObject16 => {
+                if invokes != 0 {
+                    return false;
+                }
+            }
+            O::InvokeDirect | O::InvokeDirectRange => {
+                if invokes != 0 {
+                    return false;
+                }
+                invokes = 1;
+            }
+            O::ReturnVoid => {
+                if invokes != 1 {
+                    return false;
+                }
+                saw_ret = true;
+            }
             _ => return false,
         }
     }
-    invokes == 1
+    invokes == 1 && saw_ret
 }
 
 /// The superclass delegation of object class `c` (`docs/KOTLIN.md` §4.10): `None` when its
@@ -1419,7 +1526,13 @@ fn object_delegation(
     if !ctor_has_non_empty_super_args(program, kp, c, ctor) {
         return Ok(None);
     }
-    if !ctor.access.is_private() || ctor.tier > Tier::Statement {
+    let clinit_id = c
+        .methods()
+        .find(|m| m.kind == MethodKind::StaticInit)
+        .map(|m| m.id);
+    if (!ctor.access.is_private() && !ctor_only_called_in_clinit(program, clinit_id, ctor.id))
+        || ctor.tier > Tier::Statement
+    {
         return Err("object superclass delegation: constructor not a private statement body");
     }
     let stmts: Vec<&Stmt> = ctor

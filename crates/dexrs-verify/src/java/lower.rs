@@ -478,7 +478,21 @@ impl<'a> MethodLowerer<'a, '_> {
                     let init_is_nn = self.cx.kotlin.is_some_and(|kp| {
                         crate::kotlin::expr::expr_is_kotlin_non_null(self, kp, init_expr)
                     });
-                    let val = lower_expr_to_type(self, init_expr, &decl_ty, fuel)?;
+                    let kotlin_explicit_any = self.cx.kotlin.is_some()
+                        && init_expr.ty.is_reference()
+                        && decl_ty.class_id() == Some(self.cx.program.object_type())
+                        && self.local_decl(*local).is_some_and(|d| {
+                            d.kotlin.as_ref().is_some_and(|k| {
+                                k.explicit_type
+                                    && k.ty.ty.class_id() == Some(self.cx.program.object_type())
+                                    && k.ty.fun_type.is_none()
+                            })
+                        });
+                    let val = if kotlin_explicit_any {
+                        super::expr::lower_expr_no_erasure(self, init_expr, fuel)?
+                    } else {
+                        lower_expr_to_type(self, init_expr, &decl_ty, fuel)?
+                    };
                     if init_is_nn {
                         self.non_null_locals.insert(*local);
                     }

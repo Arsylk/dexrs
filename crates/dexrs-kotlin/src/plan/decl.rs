@@ -216,7 +216,18 @@ fn decl_of_function(
     }
     let ret = if f.flags.is_suspend() {
         // A suspend function's JVM method returns Object (may be COROUTINE_SUSPENDED or boxed).
-        KotlinSlot::default()
+        // `COROUTINE_SUSPENDED` is a non-null enum singleton, and post-inversion `kir_of` removes
+        // all `COROUTINE_SUSPENDED` edges; keep `ty: None` so JVM `Object` erasure in
+        // `dexrs-types` is unaffected, while recording exact nullability from metadata.
+        if f.return_type.flexible_type_upper_bound.is_some() {
+            KotlinSlot::platform()
+        } else if f.return_type.flags.is_nullable() {
+            KotlinSlot::new(Nullability::Nullable)
+        } else if suspend_return_is_non_null(cx, &f.return_type, 0) {
+            KotlinSlot::new(Nullability::NotNull)
+        } else {
+            KotlinSlot::default()
+        }
     } else {
         slot_of_km_type(cx, &f.return_type, jvm_ret)
     };
@@ -562,6 +573,33 @@ fn value_class_underlying<'a>(cx: &'a DeclCx<'a>, expected_desc: &str) -> Option
     None
 }
 
+/// Whether a `suspend fun` return type `km` is guaranteed non-null on the JVM (excluding
+/// `COROUTINE_SUSPENDED`, which is itself non-null). On the JVM, `kotlin/Result<T>` and
+/// `@JvmInline value class`es return their unboxed underlying value, which may be `null` when
+/// the underlying type is nullable, flexible, `kotlin/Result`, or an unconstrained type parameter.
+fn suspend_return_is_non_null(cx: &DeclCx<'_>, km: &KmType, depth: usize) -> bool {
+    if km.flexible_type_upper_bound.is_some() || km.flags.is_nullable() {
+        return false;
+    }
+    match &km.classifier {
+        KmClassifier::Class(name) => {
+            if name == "kotlin/Result" {
+                return false;
+            }
+            let expected = crate::class_descriptor(name);
+            if let Some(underlying) = value_class_underlying(cx, &expected) {
+                if depth >= MAX_VALUE_CLASS_DEPTH {
+                    return false;
+                }
+                return suspend_return_is_non_null(cx, underlying, depth + 1);
+            }
+            true
+        }
+        KmClassifier::TypeParameter(_) => km.flags.is_definitely_non_null(),
+        KmClassifier::TypeAlias(_) => false,
+    }
+}
+
 fn is_kotlin_prim(name: &str) -> bool {
     matches!(
         name,
@@ -892,5 +930,87 @@ mod tests {
         assert_eq!(d_inner.params[0].nullability, Nullability::NotNull); // this
         assert_eq!(d_inner.params[1].nullability, Nullability::Unknown); // this$0
         assert_eq!(d_inner.params[2].nullability, Nullability::Nullable); // peer: Outer?
+    }
+
+    #[test]
+    fn suspend_return_excludes_kotlin_result_and_unwraps_value_classes() {
+        use crate::km::{KmFlexibleTypeUpperBound, KmFunctionFlags};
+
+        let mut symbols = Symbols::default();
+        let obj_ty = symbols.intern_type("Ljava/lang/Object;").unwrap();
+        let cont_ty = symbols
+            .intern_type("Lkotlin/coroutines/Continuation;")
+            .unwrap();
+
+        let program = Program::new();
+        let index = MetadataIndex::default();
+        let library = LibraryMetadata::default();
+        let cx = DeclCx {
+            program: &program,
+            symbols: &symbols,
+            index: &index,
+            library: &library,
+        };
+
+        let mk_suspend = |ret: KmType| KmFunction {
+            flags: KmFunctionFlags(6 | (1 << 13)),
+            name: "f".to_owned(),
+            type_parameters: Vec::new(),
+            receiver_parameter_type: None,
+            companion_extension_receiver_type: None,
+            extension_receiver_parameter_annotations: Vec::new(),
+            context_parameters: Vec::new(),
+            value_parameters: Vec::new(),
+            return_type: ret,
+            contract: None,
+            version_requirements: Vec::new(),
+            compiler_plugin_data: Vec::new(),
+            annotations: Vec::new(),
+            signature: None,
+            lambda_class_origin_name: None,
+        };
+
+        // `suspend fun(): Result<String>` -> unboxes to Object (may be null), must stay Unknown.
+        let d_res = decl_of_function(
+            &cx,
+            &mk_suspend(km_type("kotlin/Result", false)),
+            true,
+            &[cont_ty],
+            obj_ty,
+        );
+        assert_eq!(d_res.ret, KotlinSlot::default());
+
+        // `suspend fun(): String` -> non-null concrete class -> NotNull.
+        let d_str = decl_of_function(
+            &cx,
+            &mk_suspend(km_type("kotlin/String", false)),
+            true,
+            &[cont_ty],
+            obj_ty,
+        );
+        assert_eq!(d_str.ret, KotlinSlot::new(Nullability::NotNull));
+
+        // `suspend fun <T> (): T!` -> flexible -> Platform.
+        let mut flex_tp = KmType {
+            flags: KmTypeFlags(0),
+            classifier: KmClassifier::TypeParameter(0),
+            arguments: Vec::new(),
+            abbreviated_type: None,
+            outer_type: None,
+            flexible_type_upper_bound: Some(Box::new(KmFlexibleTypeUpperBound {
+                type_: km_type("kotlin/Any", true),
+                type_flexibility_id: Some("kotlin.jvm.PlatformType".to_owned()),
+            })),
+            is_raw: false,
+            annotations: Vec::new(),
+        };
+        let d_flex = decl_of_function(&cx, &mk_suspend(flex_tp.clone()), true, &[cont_ty], obj_ty);
+        assert_eq!(d_flex.ret, KotlinSlot::platform());
+
+        // `suspend fun <T> (): T & Any` -> definitely non-null -> NotNull.
+        flex_tp.flexible_type_upper_bound = None;
+        flex_tp.flags = KmTypeFlags(1 << 2);
+        let d_dnn = decl_of_function(&cx, &mk_suspend(flex_tp), true, &[cont_ty], obj_ty);
+        assert_eq!(d_dnn.ret, KotlinSlot::new(Nullability::NotNull));
     }
 }
