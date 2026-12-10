@@ -403,7 +403,7 @@ impl<'a> Printer<'a> {
             } => {
                 if !typed_params && params.len() == 1 {
                     if let Some(p) = params.first() {
-                        self.local_name(*p);
+                        self.local_name_decl(*p);
                     }
                 } else {
                     self.out.w("(");
@@ -416,7 +416,7 @@ impl<'a> Printer<'a> {
                             self.ty(ty, TyMode::Decl);
                             self.out.w(" ");
                         }
-                        self.local_name(*p);
+                        self.local_name_decl(*p);
                     }
                     self.out.w(")");
                 }

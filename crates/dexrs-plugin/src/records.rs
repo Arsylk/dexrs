@@ -307,6 +307,31 @@ impl FoldRecord {
             ),
         ])
     }
+
+    /// Decodes a fold record from its JSON representation (`at`, `kind`, `value`, `root`,
+    /// `assumption`), matching [`to_json`](Self::to_json). Returns `None` when any required
+    /// member is missing or malformed.
+    #[must_use]
+    pub fn from_json(v: &JsonValue) -> Option<Self> {
+        const WHAT: &str = "fold record";
+        let at_raw = v.get("at")?.as_i64()?;
+        let at = CodeUnit(u32::try_from(at_raw).ok()?);
+        let kind_name = text_field(v, "kind", WHAT).ok()?;
+        let kind = FoldKind::from_name(&kind_name)?;
+        let value = optional_value(v, "value", WHAT).ok()?;
+        let root = FoldRoot::from_json(field(v, "root", WHAT).ok()?).ok()?;
+        let assumption = match field(v, "assumption", WHAT).ok()? {
+            JsonValue::Null => None,
+            _ => Some(text_field(v, "assumption", WHAT).ok()?),
+        };
+        Some(Self {
+            at,
+            kind,
+            value,
+            root,
+            assumption,
+        })
+    }
 }
 
 /// A site an assumption mode would fold were it on (`docs/DEOBF.md` §11), which the report
@@ -638,5 +663,56 @@ mod tests {
         assert_eq!(r.get("folds"), Some(&JsonValue::int(3)));
         assert_eq!(r.members().len(), 2);
         assert!(r.get("nope").is_none());
+    }
+
+    #[test]
+    fn fold_records_round_trip() {
+        let records = [
+            FoldRecord {
+                at: CodeUnit(0x12),
+                kind: FoldKind::HelperCall,
+                value: Some(WireValue::string("hello")),
+                root: call_root(),
+                assumption: None,
+            },
+            FoldRecord {
+                at: CodeUnit(0x20),
+                kind: FoldKind::Removal,
+                value: None,
+                root: FoldRoot::Other,
+                assumption: Some("pipeline p 1".into()),
+            },
+            FoldRecord {
+                at: CodeUnit(0),
+                kind: FoldKind::Constant,
+                value: Some(WireValue::Int(-42)),
+                root: FoldRoot::StaticElement {
+                    field: MemberRef::new("La/T;", "TABLE", "[I"),
+                    indices: vec![3],
+                },
+                assumption: Some("assumes device-ranges".into()),
+            },
+        ];
+        for r in &records {
+            let text = r.to_json().to_json();
+            for v in [
+                JsonValue::parse(&text).unwrap(),
+                JsonValue::parse_compact(&text).unwrap(),
+            ] {
+                assert_eq!(FoldRecord::from_json(&v).as_ref(), Some(r), "{text}");
+            }
+        }
+        for bad in [
+            r"{}",
+            r#"{"at":-1,"kind":"constant","value":null,"root":{"kind":"other"},"assumption":null}"#,
+            r#"{"at":1,"kind":"unknown-kind","value":null,"root":{"kind":"other"},"assumption":null}"#,
+            r#"{"at":1,"kind":"constant","value":123,"root":{"kind":"other"},"assumption":null}"#,
+            r#"{"at":1,"kind":"constant","value":null,"root":{"kind":"nope"},"assumption":null}"#,
+            r#"{"at":1,"kind":"constant","value":null,"root":{"kind":"other"},"assumption":123}"#,
+            r#"{"at":1,"kind":"constant","value":null,"root":{"kind":"other"}}"#,
+        ] {
+            let v = JsonValue::parse(bad).unwrap();
+            assert!(FoldRecord::from_json(&v).is_none(), "{bad}");
+        }
     }
 }

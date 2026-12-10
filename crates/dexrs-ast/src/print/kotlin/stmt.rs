@@ -1,7 +1,7 @@
 //! Kotlin statements (`docs/KOTLIN.md` §5.3, §5.5), `for` and `switch` lowering, labeled
 //! blocks and `key(..) { }`.
 
-use dexrs_model::Prim;
+use dexrs_model::{MethodId, Prim};
 
 use super::types::KtNull;
 use crate::expr::{Expr, ExprKind, JUnOp, LambdaBody};
@@ -40,6 +40,34 @@ pub(super) enum Jump<'a> {
 }
 
 impl<'a> Printer<'a> {
+    /// Prints a method's top-level `{ .. }` body block, emitting any user offset comments
+    /// attached to `method` before their matching statements and emitting unmatched or
+    /// unconsumed offset comments at the top of the method body.
+    pub(in crate::print) fn kt_method_body_block(&mut self, method: MethodId, stmts: &'a [Stmt]) {
+        let Some(comments) = self.prepare_body_comments(method, stmts) else {
+            self.kt_body_block(stmts);
+            return;
+        };
+        if stmts.is_empty() && comments.unmatched.is_empty() && comments.by_stmt.is_empty() {
+            self.out.w("{}");
+            return;
+        }
+        let saved = self.stmt_comments.replace(comments.by_stmt);
+        self.out.w("{");
+        self.out.nl();
+        self.out.indent += 1;
+        for text in comments.unmatched {
+            self.user_comment_lines(text);
+        }
+        let cp = self.out.checkpoint();
+        let indent = self.out.indent;
+        self.kt_stmts(stmts);
+        self.flush_unconsumed_stmt_comments(cp, indent);
+        self.out.indent -= 1;
+        self.out.w("}");
+        self.stmt_comments = saved;
+    }
+
     /// Prints a `{ .. }` block of statements.
     pub(in crate::print) fn kt_body_block(&mut self, stmts: &'a [Stmt]) {
         if stmts.is_empty() {
@@ -151,6 +179,7 @@ impl<'a> Printer<'a> {
                 .w("/* dex-rs: nesting too deep */ `dexrs$tooDeep`()");
             return;
         }
+        self.emit_stmt_user_comments(s);
         let start = self.out.start();
         match s {
             Stmt::Expr(e) => {
@@ -160,7 +189,7 @@ impl<'a> Printer<'a> {
                 let decl = self.local_decl(*local);
                 let is_final = decl.is_some_and(|d| d.is_final);
                 self.out.w(if is_final { "val " } else { "var " });
-                self.kt_local_name(*local);
+                self.kt_local_name_decl(*local);
                 let init_is_null =
                     matches!(init, Some(e) if matches!(e.kind, ExprKind::Lit(Literal::Null)));
                 let delegate = match init {
@@ -247,7 +276,7 @@ impl<'a> Printer<'a> {
                 let kt_lbl = self.kt_loop_label(lbl, body, false);
                 self.kt_write_label_prefix(kt_lbl.as_deref());
                 self.out.w("for (");
-                self.kt_local_name(*var);
+                self.kt_local_name_decl(*var);
                 self.out.w(" in ");
                 self.kt_expr(iter, 0);
                 self.out.w(") ");
@@ -269,7 +298,7 @@ impl<'a> Printer<'a> {
                 let kt_lbl = self.kt_loop_label(lbl, body, false);
                 self.kt_write_label_prefix(kt_lbl.as_deref());
                 self.out.w("for (");
-                self.kt_local_name(*var);
+                self.kt_local_name_decl(*var);
                 self.out.w(" in ");
                 self.kt_expr(range, 0);
                 self.out.w(") ");
@@ -376,14 +405,16 @@ impl<'a> Printer<'a> {
         }
         self.out.w(" else ");
         if let [
-            Stmt::If {
+            inner @ Stmt::If {
                 cond: c2,
                 then: t2,
                 else_: e2,
             },
         ] = else_
         {
-            if self.enter() {
+            if self.has_stmt_user_comments(inner) {
+                self.kt_body_block(else_);
+            } else if self.enter() {
                 self.kt_if_stmt(c2, t2, e2);
                 self.leave();
             } else {
@@ -726,7 +757,7 @@ impl<'a> Printer<'a> {
         if let Some(init) = &first.init {
             let decl = self.local_decl(first.local);
             self.out.w("val ");
-            self.kt_local_name(first.local);
+            self.kt_local_name_decl(first.local);
             if let Some(d) = decl {
                 self.out.w(": ");
                 match &d.kotlin {
@@ -833,7 +864,7 @@ impl<'a> Printer<'a> {
             let types: &[JType] = if c.types.is_empty() { &[] } else { &c.types };
             if types.is_empty() {
                 self.out.w(" catch (");
-                self.kt_local_name(c.param);
+                self.kt_local_name_decl(c.param);
                 self.out.w(": ");
                 self.kt_builtin("kotlin.Throwable");
                 self.out.w(") ");
@@ -841,7 +872,7 @@ impl<'a> Printer<'a> {
             } else {
                 for ty in types {
                     self.out.w(" catch (");
-                    self.kt_local_name(c.param);
+                    self.kt_local_name_decl(c.param);
                     self.out.w(": ");
                     self.kt_ty_nav(ty, KtNull::NotNull, NavKind::Catch);
                     self.out.w(") ");
@@ -1453,7 +1484,7 @@ fn switch_needs_do_wrap(cases: &[Case], label: Option<LabelId>) -> bool {
 /// whose `finally` cannot or whose body and every `catch` cannot. Loops, `switch`,
 /// labeled statements and constant conditions are never claimed (Kotlin and JLS §14.22
 /// differ on constant expressions), so a statement after one of them is always printed.
-fn kt_cannot_complete(s: &Stmt, depth: usize) -> bool {
+pub(in crate::print) fn kt_cannot_complete(s: &Stmt, depth: usize) -> bool {
     if depth > crate::MAX_DEPTH {
         return false;
     }

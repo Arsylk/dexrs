@@ -398,22 +398,22 @@ pub struct PlanParts {
 /// shared by every unit.
 #[derive(Clone, Debug)]
 pub struct Plan {
-    units: Box<[UnitPlan]>,
+    units: Arc<[UnitPlan]>,
     /// For each `ClassId` index, the unit's index plus one; zero for a class in no unit.
-    unit_of: Box<[u32]>,
+    unit_of: Arc<[u32]>,
     aliases: AliasTable,
     env: NameEnv,
-    throws: BTreeMap<MethodId, MethodThrows>,
+    throws: Arc<BTreeMap<MethodId, MethodThrows>>,
     framework: Option<FrameworkInfo>,
-    decl_refs: DeclRefs,
+    decl_refs: Arc<DeclRefs>,
     known: KnownTypes,
-    inner: Option<InnerTable>,
+    inner: Option<Arc<InnerTable>>,
     this_keeping: ThisKeepingCtors,
     stage: Option<Arc<dyn StagePlan>>,
     kotlin: Option<Arc<dyn KotlinPlan>>,
     /// The `throws` clause of the constructor `docs/DECOMPILE.md` §9 synthesises for each
     /// class that gets one, `None` when the plan holds no such table.
-    synthesised_ctors: Option<BTreeMap<ClassId, Box<[TypeId]>>>,
+    synthesised_ctors: Option<Arc<BTreeMap<ClassId, Box<[TypeId]>>>>,
     /// The program's root packages ([`root_packages`](Self::root_packages)), computed on
     /// first use and shared by the plan's clones.
     roots: Arc<OnceLock<BTreeSet<Box<str>>>>,
@@ -502,13 +502,13 @@ impl Plan {
         }
         decl_refs.finish();
         Ok(Self {
-            units: units.into_boxed_slice(),
-            unit_of: unit_of.into_boxed_slice(),
+            units: Arc::from(units),
+            unit_of: Arc::from(unit_of),
             aliases,
             env,
-            throws,
+            throws: Arc::new(throws),
             framework,
-            decl_refs,
+            decl_refs: Arc::new(decl_refs),
             known: KnownTypes::of(program.symbols()),
             inner: None,
             this_keeping: ThisKeepingCtors::builtin(),
@@ -558,10 +558,26 @@ impl Plan {
         self
     }
 
+    /// Returns this plan with its [`AliasTable`] and [`NameEnv`] replaced while reusing all
+    /// other computed tables (units, throws, declaration references, inner table, synthesised
+    /// constructors, IR stage results, and Kotlin plan) via `Arc` sharing.
+    #[must_use]
+    pub fn with_aliases_and_env(mut self, aliases: AliasTable, env: NameEnv) -> Self {
+        self.aliases = aliases;
+        self.env = env;
+        self
+    }
+
     /// The IR stage's results, `None` when no stage ran.
     #[must_use]
     pub fn stage(&self) -> Option<&dyn StagePlan> {
         self.stage.as_deref()
+    }
+
+    /// Clones the shared handle to the IR stage's results, `None` when no stage ran.
+    #[must_use]
+    pub fn stage_arc(&self) -> Option<Arc<dyn StagePlan>> {
+        self.stage.as_ref().map(Arc::clone)
     }
 
     /// The plan with the Kotlin plan (`docs/KOTLIN.md` §2.1), under `--target kotlin`;
@@ -578,13 +594,19 @@ impl Plan {
         self.kotlin.as_deref()
     }
 
+    /// Clones the shared handle to the Kotlin plan, `None` under `--target java`.
+    #[must_use]
+    pub fn kotlin_arc(&self) -> Option<Arc<dyn KotlinPlan>> {
+        self.kotlin.as_ref().map(Arc::clone)
+    }
+
     /// The plan with the program's inner-class decisions ([`inner_table()`]); without them
     /// (the default) each unit decides for itself which of its classes are inner.
     ///
     /// [`inner_table()`]: crate::inner_table()
     #[must_use]
     pub fn with_inner(mut self, table: InnerTable) -> Self {
-        self.inner = Some(table);
+        self.inner = Some(Arc::new(table));
         self
     }
 
@@ -611,7 +633,7 @@ impl Plan {
     /// default) a superclass without a constructor offers none.
     #[must_use]
     pub fn with_synthesised_ctors(mut self, table: BTreeMap<ClassId, Box<[TypeId]>>) -> Self {
-        self.synthesised_ctors = Some(table);
+        self.synthesised_ctors = Some(Arc::new(table));
         self
     }
 
@@ -625,20 +647,20 @@ impl Plan {
     /// `None` when the class gets none or the plan holds no table.
     #[must_use]
     pub fn synthesised_ctor(&self, class: ClassId) -> Option<&[TypeId]> {
-        self.synthesised_ctors.as_ref()?.get(&class).map(|t| &**t)
+        self.synthesised_ctors.as_deref()?.get(&class).map(|t| &**t)
     }
 
     /// The plan's decision that `class` is inner, `None` when the plan holds no table or
     /// the table does not make the class inner.
     #[must_use]
     pub fn inner(&self, class: ClassId) -> Option<&InnerDecision> {
-        self.inner.as_ref()?.get(class)
+        self.inner.as_deref()?.get(class)
     }
 
     /// The inner-class decisions, `None` when the plan holds none.
     #[must_use]
-    pub const fn inner_table(&self) -> Option<&InnerTable> {
-        self.inner.as_ref()
+    pub fn inner_table(&self) -> Option<&InnerTable> {
+        self.inner.as_deref()
     }
 
     /// The units, in the order of their top-level classes.
@@ -711,7 +733,7 @@ impl Plan {
 
     /// The references declarations make.
     #[must_use]
-    pub const fn decl_refs(&self) -> &DeclRefs {
+    pub fn decl_refs(&self) -> &DeclRefs {
         &self.decl_refs
     }
 
@@ -940,5 +962,66 @@ mod tests {
         assert_eq!(k.unbox(integer), Some(Prim::Int));
         assert_eq!(k.unbox(ch), Some(Prim::Char));
         assert_eq!(k.unbox(TypeId(999)), None);
+    }
+
+    #[test]
+    fn with_aliases_and_env_replaces_aliases_and_reuses_other_tables() {
+        let p = empty_program();
+        let m = MethodId(5);
+        let mut throws = BTreeMap::new();
+        throws.insert(
+            m,
+            MethodThrows {
+                printed: vec![TypeId(1)].into_boxed_slice(),
+                from_annotation: true,
+                raised: Box::default(),
+                undeclarable: Box::default(),
+            },
+        );
+        let mut decl_refs = DeclRefs::new();
+        decl_refs.add(RefKey::Class(TypeId(4)), ClassId(2));
+        let mut inner = InnerTable::new();
+        inner.insert(ClassId(1), InnerDecision::default());
+        let mut synth = BTreeMap::new();
+        synth.insert(ClassId(1), vec![TypeId(2)].into_boxed_slice());
+
+        let base = Plan::new(
+            &p,
+            PlanParts {
+                units: vec![unit(1, &[2])],
+                throws,
+                decl_refs,
+                ..PlanParts::default()
+            },
+        )
+        .unwrap()
+        .with_inner(inner)
+        .with_synthesised_ctors(synth);
+
+        let mut new_aliases = AliasTable::default();
+        new_aliases.rename_field(FieldId(7), "apiToken", "a");
+        let mut new_env = NameEnv::default();
+        new_env.add_field_name(TypeId(1), "apiToken");
+
+        let replanned = base.clone().with_aliases_and_env(new_aliases, new_env);
+        assert_eq!(
+            replanned.aliases().field(FieldId(7)).map(|a| &*a.name),
+            Some("apiToken")
+        );
+        assert!(base.aliases().field(FieldId(7)).is_none());
+        assert!(replanned.env().has_field(TypeId(1), "apiToken"));
+        assert!(!base.env().has_field(TypeId(1), "apiToken"));
+        // Shared via Arc::clone — pointer identity preserved.
+        assert!(std::ptr::eq(base.units(), replanned.units()));
+        assert!(std::ptr::eq(base.decl_refs(), replanned.decl_refs()));
+        assert!(std::ptr::eq(
+            base.inner_table().unwrap(),
+            replanned.inner_table().unwrap()
+        ));
+        assert_eq!(replanned.throws(m), base.throws(m));
+        assert_eq!(
+            replanned.synthesised_ctor(ClassId(1)),
+            base.synthesised_ctor(ClassId(1))
+        );
     }
 }

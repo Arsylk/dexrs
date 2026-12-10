@@ -16,6 +16,7 @@ An Android DEX and APK disassembler, static analysis engine, and Java/Kotlin dec
 - **Optional zero-cost plugins**: compiled in behind Cargo features (`--no-default-features` removes them) and byte-identical to a core-only build when not enabled on the command line:
   - `string-decrypt` (`dexrs-deobf`): pure IR-to-IR stage that gathers `<clinit>` key tables, folds constants and decryption calls under a fuel budget and `-P string-decrypt.min-sdk=<N>` semantics guard, de-indirects `Class.forName` / `getMethod` / `getField` / `invoke` reflection chains, and delegates JCE/`BigInteger` folding to an isolated `java.base` subprocess that never loads APK bytecode.
   - `smart-naming` (`dexrs-naming`): hierarchy-aware naming for locals, fields, classes, and verified accessors.
+- **On-demand LSP 3.17 and MCP `2025-03-26` server (`dexrs lsp`, `dexrs mcp`, `dexrs serve`)**: optional feature-gated crate (`server`, stripped cleanly by `--no-default-features`) sharing a multi-project engine, two-level readiness (instant Level-1 symbol/string/xref/call-graph/smali index + lazy on-demand decompilation), content-addressed `.dxu`/`.dxs` disk cache, and lockfile-merged `.dexrs-project.json` persistent renames and comments synced live across editors and AI agents.
 - **Deterministic execution and editor navigation**: every analysis pass uses deterministic fuel budgets instead of wall-clock timeouts (zero panics on fuzzed/truncated DEX inputs, byte-identical exports at 1 vs 16 threads). `export --nav` writes `nav.jsonl` with exact UTF-16 identifier cross-references, per-method tiers, rename provenance, and fold records at zero cost when off.
 
 ## Build and usage
@@ -47,7 +48,48 @@ The binary is built at `target/release/dexrs`.
 
 # List compiled-in plugins and all -P options
 ./target/release/dexrs plugins
+
+# Start the LSP 3.17 server over stdio (direct APK/DEX/unpacked dir, or --export <dir> --input <apk>)
+./target/release/dexrs lsp --input app.apk --target kotlin
+
+# Start the MCP 2025-03-26 server over stdio (or Streamable HTTP at http://127.0.0.1:8787/mcp)
+./target/release/dexrs mcp --input app.apk --target kotlin
+
+# Run one shared multi-client daemon for both Neovim (LSP) and AI agents (MCP)
+./target/release/dexrs serve --lsp-socket /run/user/$UID/dexrs/lsp.sock --mcp-socket /run/user/$UID/dexrs/mcp.sock --http 127.0.0.1:8787
 ```
+
+### Editor (Neovim 0.11+) and MCP client setup
+
+For **zero-export on-demand analysis**, point `dexrs lsp` at an APK/DEX and trigger `workspace/symbol` (e.g. `:lua vim.lsp.buf.workspace_symbol("")` or your Snacks/Telescope symbol picker) to open any class — `dexrs` lazily decompiles and materializes it under `~/.cache/dexrs/v1/projects/<project_id>/src/`. Materialized files are read-only views; renames (`textDocument/rename`) and notes (`dexrs/setComment`) persist to `<input>.dexrs-project.json` beside the APK.
+
+```lua
+-- Neovim 0.11+: attach dexrs LSP directly to an APK/DEX (or unpacked APK dir)
+vim.lsp.config("dexrs", {
+  cmd = { "dexrs", "lsp", "--input", "/path/to/app.apk", "--target", "kotlin" },
+  filetypes = { "java", "kotlin" },
+  init_options = { dexrsReload = true }, -- atomic disk reload + dexrs/buffersReloaded
+})
+vim.lsp.enable("dexrs")
+-- To open the first class before any .java/.kt buffer exists, call vim.lsp.start(...) or use dexrs.nvim.
+```
+
+Claude Code / OpenCode / Claude Desktop MCP config (stdio — valid JSON, ready to paste):
+
+```json
+{
+  "mcpServers": {
+    "dexrs": {
+      "command": "dexrs",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+For Streamable HTTP (`dexrs mcp --http 127.0.0.1:8787`), connect your MCP client to `http://127.0.0.1:8787/mcp`.
+
+**Live editor + AI agent sync:** Standalone `dexrs lsp` and `dexrs mcp` targeting the same APK automatically share `<input>.dexrs-project.json` (LSP polls for external edits every 1 s and reloads open buffers live). To share one in-memory `ProjectManager` instead, run `dexrs serve` and connect with `dexrs lsp --connect <lsp.sock>` and `dexrs mcp --connect <mcp.sock>` (note: `--connect` is a pure proxy and takes no `--input`/`--target` flags — open projects dynamically via MCP `open_project` or LSP `dexrs/openProject`).
 
 ## Examples
 
@@ -164,17 +206,18 @@ Every stage is tested against differential oracles (`dexdump`, `baksmali`, `java
 | Packer and obfuscation corpus (`E1`, 321 APKs) | Plain Java fallback rate `0.079%` (`5,071 / 6,394,438`, max packer group `0.190%`); `--target kotlin` fallback rate `0.409%` (`25,652 / 6,273,678`); `5,343` hollowed/verifier-rejected bodies counted separately; 0 crashes or timeouts |
 | Control-flow readability (`R2`, ~540k methods) | `else-if` chains `+39.4%`, `for` loops `+21.3%`, `for-each` `+10.0%`, nested `if` to `&&` `-98.7%`, multi-catch `-94.4%`, inverted guards `-93.7%`, loop labels `-56.9%`, 0 tier regressions, `--no-tidy` byte-identical |
 | Scale, speed, and determinism (`N1`) | 151 MB / 112,887-class / 10-DEX production APK exported in ~52 s on 16 threads (`--verify off`; `--verify report` adds ~13%, `--verify enforce` ~27%; `--nav` adds <10%); 0 byte diffs between 1 and 16 threads across 192 fixtures and 2 production APKs; 0 byte diffs with plugins compiled in vs out |
+| On-demand server, LSP, and MCP (`D1-D6`) | On the 144.7 MiB / 112,887-class / 539,184-method production APK: Level-1 cold open `1.70 s`, `workspace/symbol` across 650k symbols `5.51 ms`, `list_packages` `2.38 ms`, `get_xrefs` `0.51 ms`, cold single-unit decompile median `2.81 ms`, warm RAM lookup `0.018 ms`, warm `.dxu` disk cache `0.11 ms`, live `rename_symbol` + targeted invalidation `44.74 ms` |
 
 ## Limitations
 
-- **CLI only**: no GUI yet. Use `export --nav` (`nav.jsonl`) to wire cross-references into an external editor such as Neovim.
+- **CLI, LSP, and MCP only**: no standalone GUI. Connect any LSP 3.17 editor (Neovim, VS Code, Helix, Zed) directly via `dexrs lsp`, or use `export --nav` (`nav.jsonl`).
 - **Static analysis only**: `dexrs` does not dynamically unpack encrypted or method-extracting shells. Pair it with a runtime DEX dumper and pass the recovered DEX files in.
-- **Out of scope**: APK repackaging, smali re-patching, ODEX/VDEX/CDEX formats, and Android resource decoding (`resources.arsc` and binary `AndroidManifest.xml`).
+- **Out of scope**: APK repackaging, smali re-patching, ODEX/VDEX/CDEX formats, and Android resource table decoding (`resources.arsc`; binary `AndroidManifest.xml` / AXML is decoded directly with zero dependencies).
 - **Conservative Kotlin fallbacks**: on heavily R8-obfuscated production APKs, ~53% of complex coroutine machines either fall back to Java at the unit level or degrade to a per-method fallback tier rather than emitting unverified Kotlin. Compose elision currently targets Compose 1.7.x group shapes; Compose 1.8+ support is deferred past v0.1.
 
 ## Architecture
 
-`dexrs` is organized as an acyclic 21-crate Rust workspace. Each layer has a written specification under [`docs/`](docs/ARCHITECTURE.md):
+`dexrs` is organized as an acyclic 22-crate Rust workspace. Each layer has a written specification under [`docs/`](docs/ARCHITECTURE.md):
 
 ```text
 APK / DEX (mmap)
@@ -206,7 +249,7 @@ APK / DEX (mmap)
 | Model and SSA IR | `dexrs-model`, `dexrs-ir`, `dexrs-lift` | [`docs/MODEL.md`](docs/MODEL.md), [`docs/IR.md`](docs/IR.md) |
 | Decompilation pipeline | `dexrs-types`, `dexrs-structure`, `dexrs-ast`, `dexrs-idioms`, `dexrs-decompile` | [`docs/TYPES.md`](docs/TYPES.md), [`docs/STRUCTURE.md`](docs/STRUCTURE.md), [`docs/DECOMPILE.md`](docs/DECOMPILE.md) |
 | Kotlin and verifier | `dexrs-kotlin`, `dexrs-verify` | [`docs/KOTLIN.md`](docs/KOTLIN.md), [`docs/VERIFY.md`](docs/VERIFY.md) |
-| Plugins and CLI | `dexrs-plugin`, `dexrs-naming`, `dexrs-deobf`, `dexrs`, `dexrs-testkit` | [`docs/PLUGINS.md`](docs/PLUGINS.md), [`docs/DEOBF.md`](docs/DEOBF.md) |
+| Plugins, server, and CLI | `dexrs-plugin`, `dexrs-naming`, `dexrs-deobf`, `dexrs-server`, `dexrs`, `dexrs-testkit` | [`docs/PLUGINS.md`](docs/PLUGINS.md), [`docs/DEOBF.md`](docs/DEOBF.md), [`docs/DAEMON.md`](docs/DAEMON.md) |
 
 </details>
 
@@ -220,7 +263,7 @@ APK / DEX (mmap)
 | Navigation (`N1`) | Opt-in zero-cost `export --nav` (`nav.jsonl` v1), `export --progress=json`, `disasm --offsets` | Complete |
 | Error-rate and readability (`E1`, `R2`) | Packer-hollowed and verifier-rejected placeholders (`tiers.hollowed`), Java/Kotlin fallback reduction across 321 APKs, exact control-flow readability passes | Complete |
 | Phase 4 (`K0-K5`, `V1-V2`) | Kotlin corpus, R8 structural runtime map, declarations, expressions, lambdas and Compose, coroutine inversion and 4 R8 inversions, Java and Kotlin re-lowering verifier, phase gate | Complete |
-| Phase 5 | Persistent content-addressed cache daemon, on-demand LSP and MCP transports, persistent user renames/types/comments, per-method latency tuning (`<= 200 ms`) | Planned |
+| Phase 5 (`D0-D4`, `D5` interactive perf, `D6`) | Multi-project on-demand engine and content-addressed `.dxu`/`.dxs` disk cache (`dexrs-server`), zero-dep binary `AndroidManifest.xml` & generic binary XML (AXML) decoder, Thompson NFA package regex filters/presets and `regex` string search, persistent `.dexrs-project.json` renames/comments/filters with live background watcher, ProGuard/Tiny v2/JOBF mapping import/export, constant/call/call-path queries, full LSP 3.17 server (`dexrs lsp`, 27 `dexrs/*` extensions), MCP `2025-03-26` server (`dexrs mcp`, stdio + loopback Streamable HTTP, 27 tools), shared daemon (`dexrs serve`); remaining: `cargo bench` harness and worst-case 200 ms per-method tail profiling | Landed (`D0-D4`, `D5` perf, `D6`); `cargo bench` / tail profiling next |
 
 Full stage-by-stage acceptance criteria and gate records live in [`docs/ROADMAP.md`](docs/ROADMAP.md). For how the multi-agent development process, blind review loop, and oracle gates worked in practice (including what succeeded and what failed), see [`docs/PROCESS.md`](docs/PROCESS.md) and [`docs/process/`](docs/process/README.md).
 
@@ -233,7 +276,7 @@ scripts/check.sh --apk        # include real-application tests (set DEXRS_APKS=a
 scripts/build-fixtures.sh     # rebuild Java/Kotlin/smali/deobf fixtures reproducibly
 ```
 
-See [`docs/TESTING.md`](docs/TESTING.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md) for oracle details and coding conventions.
+See [`docs/TESTING.md`](docs/TESTING.md), [`docs/VERSIONING.md`](docs/VERSIONING.md), and [`CONTRIBUTING.md`](CONTRIBUTING.md) for oracle details, versioning/release rules, and coding conventions.
 
 ## Acknowledgements
 

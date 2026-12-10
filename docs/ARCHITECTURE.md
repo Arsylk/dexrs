@@ -29,7 +29,9 @@ changing the code.
 
 Non-goals: rebuilding or patching APKs, ODEX/VDEX/CDEX, executing
 application code outside the deobfuscation stage's fuel-bounded evaluator
-(`docs/DEOBF.md`), resource decoding beyond the binary manifest.
+(`docs/DEOBF.md`), Android resource table decoding (`resources.arsc`;
+binary `AndroidManifest.xml` and generic binary XML files are decoded
+with zero dependencies in `dexrs-server::axml`).
 
 ## 2. Crate graph
 
@@ -37,9 +39,12 @@ All crates live under `crates/`. Arrows point at dependencies. A crate may only
 depend on crates below it in this list.
 
 ```
-dexrs              (bin)   CLI: info, dump, disasm, classset, decompile, export, plugins;
-                           wires the enabled plugins, owns the JVM helper client
-                           and the replacement-pipeline host
+dexrs              (bin)   CLI: info, dump, disasm, classset, decompile, export, plugins,
+                           lsp, mcp, serve; wires enabled plugins, JVM helper client,
+                           replacement-pipeline host, and optional `server` feature
+dexrs-server               optional feature `server`: multi-project on-demand cache/index
+                           engine, persistent `.dexrs-project.json` edits, LSP 3.17 server,
+                           and MCP 2025-03-26 server (docs/DAEMON.md)
 dexrs-deobf                plugin `string-decrypt`: the deobfuscation stage (docs/DEOBF.md)
 dexrs-naming               plugin `smart-naming`: name proposals (docs/PLUGINS.md §6)
 dexrs-decompile            program plan, per-unit driver, class assembly, fallback tiers
@@ -391,9 +396,9 @@ everything printed inside it) in parallel, and per method inside a unit,
 applies fallback tiers per method (expression, statement, IR listing,
 bytecode listing). Persistent content-addressed caching (keyed by the hashes of
 every input artifact and of the class set, the unit, the output target, the
-options including enabled plugins and their versions, the JVM helper's identity
-or absence, registered replacement pipelines, and the tool version) is planned
-for the Phase 5 daemon.
+options including enabled plugins and their options, the JVM helper's identity
+or absence, and cache layout/format versions) is implemented in `dexrs-server`
+(`docs/DAEMON.md`).
 `docs/DECOMPILE.md` is the contract for the pipeline, framework knowledge
 (`dexrs-classfile` and the class set of `android.jar`), the idiom passes of
 `dexrs-idioms`, class assembly, and the recompilation and execution oracles.

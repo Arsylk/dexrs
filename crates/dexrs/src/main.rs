@@ -67,7 +67,56 @@ fn main() -> ExitCode {
                 }))
             })
         }),
+        Command::Lsp(options) => run_lsp(&options),
+        Command::Mcp(options) => run_mcp(&options),
+        Command::Serve(options) => run_serve(&options),
     }
+}
+
+#[cfg(feature = "server")]
+fn run_lsp(options: &cli::LspCliOptions) -> ExitCode {
+    match dexrs::commands::lsp::run(options) {
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(e) => fail(&e),
+    }
+}
+
+#[cfg(not(feature = "server"))]
+fn run_lsp(_options: &cli::LspCliOptions) -> ExitCode {
+    server_disabled("lsp")
+}
+
+#[cfg(feature = "server")]
+fn run_mcp(options: &cli::McpCliOptions) -> ExitCode {
+    match dexrs::commands::mcp::run(options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&e),
+    }
+}
+
+#[cfg(not(feature = "server"))]
+fn run_mcp(_options: &cli::McpCliOptions) -> ExitCode {
+    server_disabled("mcp")
+}
+
+#[cfg(feature = "server")]
+fn run_serve(options: &cli::ServeCliOptions) -> ExitCode {
+    match dexrs::commands::serve::run(options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&e),
+    }
+}
+
+#[cfg(not(feature = "server"))]
+fn run_serve(_options: &cli::ServeCliOptions) -> ExitCode {
+    server_disabled("serve")
+}
+
+#[cfg(not(feature = "server"))]
+fn server_disabled(subcommand: &str) -> ExitCode {
+    fail(&Error::Usage(format!(
+        "`dexrs {subcommand}` is unavailable: this build was compiled without the `server` feature"
+    )))
 }
 
 /// A command's outcome from the first error its summary records.

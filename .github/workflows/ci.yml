@@ -55,4 +55,5 @@ jobs:
           -p dexrs-types
           -p dexrs-structure
           -p dexrs-verify
+          -p dexrs-server
           --lib

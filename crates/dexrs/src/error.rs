@@ -105,6 +105,8 @@ pub enum Error {
     /// differ from those the plan was computed with, or a JVM helper failure
     /// stopped it (`docs/PLUGINS.md` §3.2).
     Decompile(dexrs_decompile::DecompileError),
+    /// An LSP, MCP, or shared daemon server operation failed (`docs/DAEMON.md`).
+    Server(String),
 }
 
 impl Error {
@@ -138,7 +140,7 @@ struct Message<'a>(&'a Error);
 impl fmt::Display for Message<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            Error::Usage(msg) => f.write_str(msg),
+            Error::Usage(msg) | Error::Server(msg) => f.write_str(msg),
             Error::Io(e) => write!(f, "writing output: {e}"),
             Error::Open(e) => write!(f, "{e}"),
             Error::Format { entry, source } => write!(f, "{entry}: {source}"),
@@ -190,7 +192,8 @@ impl std::error::Error for Error {
             | Self::ClassNotFound { .. }
             | Self::EntryNotFound { .. }
             | Self::Incomplete { .. }
-            | Self::ClassSetInput { .. } => None,
+            | Self::ClassSetInput { .. }
+            | Self::Server(_) => None,
         }
     }
 }

@@ -21,8 +21,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    ClassAst, GroupId, NavKind, NavSpan, NavSpans, NavTarget, PrintContext, SourceMap, Tier,
-    UnitAst, kotlin_import_ident_range, kotlin_name, print_java,
+    ClassAst, GroupId, LocalNavSpan, NavKind, NavSpan, NavSpans, NavTarget, PrintContext,
+    SourceMap, Tier, UnitAst, kotlin_import_ident_range, kotlin_name, normalize_local_nav,
+    print_java,
 };
 use dexrs_idioms::{FrameworkInfo, Plan, UnitId};
 use dexrs_model::{ClassId, Program};
@@ -40,6 +41,202 @@ use crate::nav::{NAV_FILE, NavSpool, prepare_nav_unit};
 use crate::options::DecompileOptions;
 use crate::report::{ClassReport, MethodReport, TierCounts};
 use crate::stage::{HooksRecord, StageRun};
+
+/// Identity of a single source file produced by decompilation: either one compilation unit
+/// (Java or standalone/split Kotlin) or a merged Kotlin file group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FileKey {
+    /// A single compilation unit.
+    Unit(UnitId),
+    /// A merged Kotlin file group (`docs/KOTLIN.md` §1.3).
+    Group(GroupId),
+}
+
+/// A deterministically planned output file for a unit or Kotlin file group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedFile {
+    /// Identity of the file (`Unit` or `Group`).
+    pub key: FileKey,
+    /// Relative path under the export or cache source root (e.g. `com/example/Foo.java` or
+    /// `com/example/Main.kt`), deduplicated deterministically.
+    pub path: String,
+    /// The units belonging to this file, in `UnitId` order.
+    pub units: Vec<UnitId>,
+    /// Whether this file prints as Kotlin (`true`) or Java (`false`).
+    pub is_kotlin: bool,
+}
+
+/// Borrowed per-unit Kotlin printer parts passed to [`can_merge_kotlin_group`] and
+/// [`assemble_kotlin_group`].
+#[derive(Clone, Copy, Debug)]
+pub struct KotlinGroupMember<'a> {
+    /// The unit id.
+    pub unit: UnitId,
+    /// The unit's printed Kotlin parts.
+    pub output: &'a KotlinUnitOutput,
+    /// Printed simple name of the top-level class when this unit is a `FacadeKind::File`,
+    /// used to inject `@file:JvmName` when the final `.kt` stem differs from kotlinc's
+    /// default facade class name (`docs/KOTLIN.md` §1.3).
+    pub facade_simple: Option<&'a str>,
+}
+
+/// The assembled `.kt` file produced by [`assemble_kotlin_group`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssembledKotlinGroup {
+    /// Combined `.kt` file text (file annotations, package, deduplicated imports, bodies).
+    pub text: String,
+    /// Combined source map with all unit spans shifted to [`text`](Self::text) offsets.
+    pub source_map: SourceMap,
+    /// Combined identifier navigation spans (import spans + shifted body spans), when
+    /// requested.
+    pub nav: Option<NavSpans>,
+    /// Combined local-variable navigation spans (shifted body spans), `Some` when any
+    /// member carries [`KotlinUnitOutput::body_local_nav`].
+    pub local_nav: Option<Vec<LocalNavSpan>>,
+}
+
+/// Returns the printed simple name of `out`'s top-level class when `out` is a Kotlin
+/// `FacadeKind::File` unit (needed by [`KotlinGroupMember::facade_simple`]).
+#[must_use]
+pub fn kotlin_facade_simple(
+    program: &Program<'_>,
+    plan: &Plan,
+    out: &UnitOutput,
+) -> Option<String> {
+    out.ast
+        .kotlin
+        .as_ref()
+        .and_then(|ku| {
+            let f = ku.facade.as_ref()?;
+            matches!(f.kind, dexrs_ast::FacadeKind::File).then(|| {
+                program
+                    .get_class_by_id(f.class)
+                    .map(|d| {
+                        plan.aliases()
+                            .class_name(program.symbols(), d.ty)
+                            .simple
+                            .into_owned()
+                    })
+                    .unwrap_or_default()
+            })
+        })
+        .filter(|s| !s.is_empty())
+}
+
+/// Returns the `.kt` filename stem of a relative path like `com/x/Foo.kt` (`"Foo"`).
+#[must_use]
+pub fn kotlin_file_stem(path: &str) -> &str {
+    crate::kotlin_plan::kt_file_stem(path)
+}
+
+/// Deterministically plans canonical relative output paths for every unit and Kotlin file
+/// group of `plan`, matching [`export`]'s path assignment rules.
+///
+/// When `case_fold` is `true`, path collisions are checked case-insensitively and resolved
+/// with `$unit<N>` suffixes.
+#[must_use]
+pub fn plan_file_paths(
+    program: &Program<'_>,
+    plan: &Plan,
+    opts: &DecompileOptions,
+    case_fold: bool,
+) -> Vec<PlannedFile> {
+    let ids: Vec<UnitId> = plan.unit_ids().collect();
+    let Some(kplan) = plan.kotlin() else {
+        let planned: Vec<String> = ids
+            .par_iter()
+            .map(|&id| unit_path(program, plan, id, opts))
+            .collect();
+        let paths = assign_paths(&ids, &planned, case_fold);
+        return ids
+            .into_iter()
+            .zip(paths)
+            .map(|(id, path)| PlannedFile {
+                key: FileKey::Unit(id),
+                path,
+                units: vec![id],
+                is_kotlin: false,
+            })
+            .collect();
+    };
+
+    let mut java_ids: Vec<UnitId> = Vec::new();
+    let mut groups: BTreeMap<GroupId, Vec<UnitId>> = BTreeMap::new();
+    for &id in &ids {
+        if kplan.is_kotlin_unit(id) {
+            groups.entry(kplan.file_group(id)).or_default().push(id);
+        } else {
+            java_ids.push(id);
+        }
+    }
+
+    let mut out = Vec::with_capacity(java_ids.len() + groups.len());
+    if !java_ids.is_empty() {
+        let planned: Vec<String> = java_ids
+            .par_iter()
+            .map(|&id| unit_path(program, plan, id, opts))
+            .collect();
+        let paths = assign_paths(&java_ids, &planned, case_fold);
+        for (id, path) in java_ids.into_iter().zip(paths) {
+            out.push(PlannedFile {
+                key: FileKey::Unit(id),
+                path,
+                units: vec![id],
+                is_kotlin: false,
+            });
+        }
+    }
+
+    let mut taken_kt: BTreeSet<String> = BTreeSet::new();
+    let key_fn = |p: &str| {
+        if case_fold {
+            p.to_lowercase()
+        } else {
+            p.to_owned()
+        }
+    };
+    let mut claim_kt = |planned: &str, id: UnitId| -> String {
+        if planned.is_empty() {
+            return String::new();
+        }
+        if taken_kt.insert(key_fn(planned)) {
+            return planned.to_owned();
+        }
+        let stem = planned.strip_suffix(".kt").unwrap_or(planned);
+        let base = format!("{stem}$unit{}", id.0);
+        let mut candidate = format!("{base}.kt");
+        let mut k = 0u32;
+        while !taken_kt.insert(key_fn(&candidate)) {
+            k = k.saturating_add(1);
+            candidate = format!("{base}_{k}.kt");
+        }
+        candidate
+    };
+
+    for (gid, members) in groups {
+        let Some(&first) = members.first() else {
+            continue;
+        };
+        let planned = if members.len() > 1 {
+            planned_kotlin_group_path(program, plan, first)
+        } else {
+            kt_unit_path(program, plan, first)
+        };
+        let path = claim_kt(&planned, first);
+        let key = if members.len() > 1 {
+            FileKey::Group(gid)
+        } else {
+            FileKey::Unit(first)
+        };
+        out.push(PlannedFile {
+            key,
+            path,
+            units: members,
+            is_kotlin: true,
+        });
+    }
+    out
+}
 
 /// The name of the report file at the export root.
 pub const REPORT_FILE: &str = "report.json";
@@ -896,25 +1093,7 @@ struct ExportedKotlinUnit {
 
 impl ExportedKotlinUnit {
     fn from_output(program: &Program<'_>, plan: &Plan, out: UnitOutput, time: Duration) -> Self {
-        let facade_simple = out
-            .ast
-            .kotlin
-            .as_ref()
-            .and_then(|ku| {
-                let f = ku.facade.as_ref()?;
-                matches!(f.kind, dexrs_ast::FacadeKind::File).then(|| {
-                    program
-                        .get_class_by_id(f.class)
-                        .map(|d| {
-                            plan.aliases()
-                                .class_name(program.symbols(), d.ty)
-                                .simple
-                                .into_owned()
-                        })
-                        .unwrap_or_default()
-                })
-            })
-            .filter(|s| !s.is_empty());
+        let facade_simple = kotlin_facade_simple(program, plan, &out);
         let fallback_text =
             out.kotlin_output
                 .is_none()
@@ -1273,14 +1452,13 @@ fn export_units_kotlin(
 /// (`docs/KOTLIN.md` §1.3): same package, at most one `@file:JvmName` / file facade, no two
 /// imports binding different types to one simple name, and no unit's `qualified` simple name
 /// imported by another unit (without that unit itself importing the same path).
-fn can_merge_group(outs: &[ExportedKotlinUnit]) -> bool {
+#[must_use]
+pub fn can_merge_kotlin_group(members: &[KotlinGroupMember<'_>]) -> bool {
     let mut package: Option<&str> = None;
     let mut jvm_name: Option<String> = None;
     let mut imported_by_simple: BTreeMap<String, (&str, BTreeSet<UnitId>)> = BTreeMap::new();
-    for out in outs {
-        let Some(ko) = &out.kotlin_output else {
-            return false;
-        };
+    for m in members {
+        let ko = m.output;
         if ko.body.trim().is_empty() {
             continue;
         }
@@ -1289,7 +1467,7 @@ fn can_merge_group(outs: &[ExportedKotlinUnit]) -> bool {
             Some(p) if p != ko.package => return false,
             Some(_) => {}
         }
-        if let Some(simple) = &out.facade_simple {
+        if let Some(simple) = m.facade_simple {
             let ann = crate::kotlin_plan::file_jvm_name_annotation(simple);
             match &jvm_name {
                 None => jvm_name = Some(ann),
@@ -1312,18 +1490,16 @@ fn can_merge_group(outs: &[ExportedKotlinUnit]) -> bool {
                 if *prev != imp.as_str() {
                     return false;
                 }
-                units.insert(out.unit);
+                units.insert(m.unit);
             } else {
                 let mut units = BTreeSet::new();
-                units.insert(out.unit);
+                units.insert(m.unit);
                 imported_by_simple.insert(simple, (imp.as_str(), units));
             }
         }
     }
-    for out in outs {
-        let Some(ko) = &out.kotlin_output else {
-            return false;
-        };
+    for m in members {
+        let ko = m.output;
         if ko.body.trim().is_empty() {
             continue;
         }
@@ -1331,13 +1507,28 @@ fn can_merge_group(outs: &[ExportedKotlinUnit]) -> bool {
             if let Some((_, importers)) = imported_by_simple.get(q.as_str()) {
                 // Split only when another unit introduces an import of `q` that this unit
                 // itself did not already import.
-                if !importers.contains(&out.unit) {
+                if !importers.contains(&m.unit) {
                     return false;
                 }
             }
         }
     }
     true
+}
+
+fn can_merge_group(outs: &[ExportedKotlinUnit]) -> bool {
+    let mut members = Vec::with_capacity(outs.len());
+    for out in outs {
+        let Some(ko) = out.kotlin_output.as_ref() else {
+            return false;
+        };
+        members.push(KotlinGroupMember {
+            unit: out.unit,
+            output: ko,
+            facade_simple: out.facade_simple.as_deref(),
+        });
+    }
+    can_merge_kotlin_group(&members)
 }
 
 /// The simple name an import line introduces (the alias after ` as `, else the last segment
@@ -1401,39 +1592,41 @@ fn group_file_path(program: &Program<'_>, plan: &Plan, outs: &[ExportedKotlinUni
     }
 }
 
-/// Assembles one or more Kotlin units into a single `.kt` file text and combined `.kt.map`,
-/// injecting `@file:JvmName` when a file facade's class name differs from kotlinc's default
-/// for `final_stem`, and offsetting each unit's `body`-relative source map in O(total bytes)
-/// (`docs/KOTLIN.md` §1.3).
-fn assemble_group(
-    outs: &[ExportedKotlinUnit],
+/// Assembles one or more Kotlin units into a single `.kt` file text, combined `.kt.map`,
+/// optional identifier navigation spans (`collect_nav`), and combined local-variable
+/// navigation spans (when present on members), injecting `@file:JvmName` when a file
+/// facade's class name differs from kotlinc's default for `final_stem`, and offsetting each
+/// unit's `body`-relative spans in O(total bytes) (`docs/KOTLIN.md` §1.3).
+#[must_use]
+pub fn assemble_kotlin_group(
+    members: &[KotlinGroupMember<'_>],
     final_stem: &str,
     collect_nav: bool,
-) -> (String, SourceMap, Option<NavSpans>) {
-    let parts: Vec<(&ExportedKotlinUnit, &KotlinUnitOutput)> = outs
+) -> AssembledKotlinGroup {
+    let collect_local_nav = members.iter().any(|m| m.output.body_local_nav.is_some());
+    let parts: Vec<&KotlinGroupMember<'_>> = members
         .iter()
-        .filter_map(|u| {
-            let ko = u.kotlin_output.as_ref()?;
-            (!ko.body.trim().is_empty()).then_some((u, ko))
-        })
+        .filter(|m| !m.output.body.trim().is_empty())
         .collect();
-    let Some(&(_, first)) = parts.first() else {
-        return (
-            String::new(),
-            SourceMap::default(),
-            collect_nav.then(NavSpans::new),
-        );
+    let Some(&first) = parts.first() else {
+        return AssembledKotlinGroup {
+            text: String::new(),
+            source_map: SourceMap::default(),
+            nav: collect_nav.then(NavSpans::new),
+            local_nav: collect_local_nav.then(Vec::new),
+        };
     };
     let mut annotations: BTreeSet<String> = BTreeSet::new();
     let mut imports: BTreeSet<&str> = BTreeSet::new();
     let mut import_targets: BTreeMap<&str, NavTarget> = BTreeMap::new();
-    let package = first.package.as_str();
-    for &(u, k) in &parts {
+    let package = first.output.package.as_str();
+    for m in &parts {
+        let k = m.output;
         for a in &k.file_annotations {
             annotations.insert(a.clone());
         }
-        if let Some(simple) = &u.facade_simple {
-            if crate::kotlin_plan::default_facade_class_name(final_stem) != *simple {
+        if let Some(simple) = m.facade_simple {
+            if crate::kotlin_plan::default_facade_class_name(final_stem) != simple {
                 annotations.insert(crate::kotlin_plan::file_jvm_name_annotation(simple));
             }
         }
@@ -1469,6 +1662,7 @@ fn assemble_group(
         text.push_str("\n\n");
     }
     let mut nav = collect_nav.then(NavSpans::new);
+    let mut local_nav = collect_local_nav.then(Vec::new);
     let mut utf16_len = if collect_nav {
         text.encode_utf16().count()
     } else {
@@ -1511,7 +1705,8 @@ fn assemble_group(
         utf16_len = text.encode_utf16().count();
     }
     let mut map = SourceMap::default();
-    for (idx, &(_, k)) in parts.iter().enumerate() {
+    for (idx, m) in parts.iter().enumerate() {
+        let k = m.output;
         if idx > 0 {
             if !text.ends_with('\n') {
                 text.push('\n');
@@ -1548,12 +1743,129 @@ fn assemble_group(
                 });
             }
         }
+        if let (Some(lnav), Some(body_lnav)) = (local_nav.as_mut(), k.body_local_nav.as_ref()) {
+            for s in body_lnav {
+                let mut shifted = *s;
+                shifted.start = shifted.start.saturating_add(shift);
+                shifted.end = shifted.end.saturating_add(shift);
+                lnav.push(shifted);
+            }
+        }
     }
     map.normalize();
     if let Some(ref mut nav_spans) = nav {
         nav_spans.normalize();
     }
-    (text, map, nav)
+    if let Some(ref mut lnav) = local_nav {
+        normalize_local_nav(lnav);
+    }
+    AssembledKotlinGroup {
+        text,
+        source_map: map,
+        nav,
+        local_nav,
+    }
+}
+
+fn assemble_group(
+    outs: &[ExportedKotlinUnit],
+    final_stem: &str,
+    collect_nav: bool,
+) -> (String, SourceMap, Option<NavSpans>) {
+    let members: Vec<KotlinGroupMember<'_>> = outs
+        .iter()
+        .filter_map(|u| {
+            let ko = u.kotlin_output.as_ref()?;
+            Some(KotlinGroupMember {
+                unit: u.unit,
+                output: ko,
+                facade_simple: u.facade_simple.as_deref(),
+            })
+        })
+        .collect();
+    let assembled = assemble_kotlin_group(&members, final_stem, collect_nav);
+    (assembled.text, assembled.source_map, assembled.nav)
+}
+
+/// Computes the planned `.kt` path for a single Kotlin unit from `plan` without
+/// decompiling it, matching `Printer::kt_path`.
+fn kt_unit_path(program: &Program<'_>, plan: &Plan, id: UnitId) -> String {
+    let Some(def) = plan.unit(id).and_then(|u| program.get_class_by_id(u.top())) else {
+        return String::new();
+    };
+    let cn = plan.aliases().class_name(program.symbols(), def.ty);
+    let simple = cn.simple.into_owned();
+    let pkg = cn.package.into_owned();
+    let is_facade = crate::kotlin_plan::of(plan).is_some_and(|kp| {
+        matches!(
+            kp.program.metadata(def.id).map(|m| &m.metadata),
+            Some(
+                dexrs_kotlin::KotlinMetadata::FileFacade(_)
+                    | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { .. }
+            )
+        )
+    });
+    let stem = if is_facade {
+        simple
+            .strip_suffix("Kt")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&simple)
+            .to_owned()
+    } else {
+        simple
+    };
+    let stem = sanitize_path_ident(&stem);
+    if pkg.is_empty() {
+        format!("{stem}.kt")
+    } else {
+        let dirs: Vec<String> = pkg.split('.').map(sanitize_path_ident).collect();
+        format!("{}/{stem}.kt", dirs.join("/"))
+    }
+}
+
+/// Computes the planned `.kt` path for a multi-unit Kotlin file group from `plan`, matching
+/// [`group_file_path`].
+fn planned_kotlin_group_path(program: &Program<'_>, plan: &Plan, first: UnitId) -> String {
+    let Some(top) = plan.unit(first).map(dexrs_idioms::UnitPlan::top) else {
+        return String::new();
+    };
+    let source = program
+        .get_class_by_id(top)
+        .and_then(|d| d.source_file)
+        .and_then(|sid| program.symbols().get_string(sid))
+        .filter(|s| is_safe_kt_filename(s));
+    let Some(file) = source else {
+        return kt_unit_path(program, plan, first);
+    };
+    let pkg = program
+        .get_class_by_id(top)
+        .map(|d| {
+            plan.aliases()
+                .class_name(program.symbols(), d.ty)
+                .package
+                .into_owned()
+        })
+        .unwrap_or_default();
+    if pkg.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{}/{file}", pkg.replace('.', "/"))
+    }
+}
+
+/// Matches `dexrs_ast::print::sanitize_ident`.
+fn sanitize_path_ident(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if dexrs_ast::is_printable(c) && !matches!(c, '\\' | '/' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty() { "_".into() } else { s }
 }
 
 /// The file the printer gives unit `id`: the package path and name of its top-level class
@@ -1706,6 +2018,7 @@ mod tests {
                 qualified: qualified.iter().map(|s| (*s).to_owned()).collect(),
                 body_nav: None,
                 import_targets: Vec::new(),
+                body_local_nav: None,
             }),
             fallback_text: None,
             methods: Vec::new(),

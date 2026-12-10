@@ -507,7 +507,8 @@ fn declared_walk(stmts: &[Stmt]) -> (Vec<LocalId>, walk::Walked) {
 fn hint_text<'a>(d: &'a LocalDecl, symbols: &'a Symbols) -> Option<&'a str> {
     match d.name_hint.as_ref()? {
         NameHint::Dex(s) => symbols.get_string(*s),
-        NameHint::Proposed(p)
+        NameHint::User(p)
+        | NameHint::Proposed(p)
         | NameHint::Metadata(p)
         | NameHint::DebugMetadata(p)
         | NameHint::Intrinsic(p)

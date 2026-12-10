@@ -64,6 +64,9 @@ impl Body {
 /// Where the name hint of a local comes from (`docs/PLUGINS.md` §4.3).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NameHint {
+    /// A name assigned explicitly by the user (persistent rename edit). Outranks every
+    /// program, metadata, and plugin hint ([`source_rank`](Self::source_rank) == `0`).
+    User(Box<str>),
     /// A name of the program: debug info, `MethodParameters`, or one an idiom carried over.
     /// The printer takes it when it is a Java identifier and not a restricted identifier.
     Dex(StringId),
@@ -97,7 +100,8 @@ impl NameHint {
     pub fn text(&self) -> Option<&str> {
         match self {
             Self::Dex(_) => None,
-            Self::Proposed(s)
+            Self::User(s)
+            | Self::Proposed(s)
             | Self::Metadata(s)
             | Self::DebugMetadata(s)
             | Self::Intrinsic(s)
@@ -105,12 +109,13 @@ impl NameHint {
         }
     }
 
-    /// The hint's source number in `docs/KOTLIN.md` §2.4 (lower wins): metadata 2, the
-    /// program (debug info, `MethodParameters`) 3, `@DebugMetadata` 4, an intrinsic's
+    /// The hint's source number in `docs/KOTLIN.md` §2.4 (lower wins): user 0, metadata 2,
+    /// the program (debug info, `MethodParameters`) 3, `@DebugMetadata` 4, an intrinsic's
     /// argument 5, a generated `toString` 6, a provider's proposal 7.
     #[must_use]
     pub const fn source_rank(&self) -> u8 {
         match self {
+            Self::User(_) => 0,
             Self::Metadata(_) => 2,
             Self::Dex(_) => 3,
             Self::DebugMetadata(_) => 4,
@@ -188,6 +193,14 @@ impl LocalDecl {
     #[must_use]
     pub fn proposed(mut self, name: impl Into<Box<str>>) -> Self {
         self.name_hint = Some(NameHint::Proposed(name.into()));
+        self
+    }
+
+    /// The same declaration with the user-assigned name `name` as its hint
+    /// ([`NameHint::User`]).
+    #[must_use]
+    pub fn user_named(mut self, name: impl Into<Box<str>>) -> Self {
+        self.name_hint = Some(NameHint::User(name.into()));
         self
     }
 

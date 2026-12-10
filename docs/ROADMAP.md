@@ -901,39 +901,75 @@ packer-hollowed / ART-verifier-rejected bodies printed as `/* dex-rs: body remov
 - **Gate (`scripts/check.sh --apk`)**: `2,810` dev tests, `242` release oracle/deobf tests, `54`
   APK tests, `fmt`, `clippy -D warnings`, `rustdoc -D warnings`, and plugin neutrality all pass.
 
-## Phase 5: daemon and performance
+## Phase 5: daemon, persistent cache, LSP 3.17, MCP, and performance
 
-- Persistent cache, LSP and MCP transports on one daemon, benchmarks
-  (`cargo bench`) against the budgets in `docs/ARCHITECTURE.md`.
-- The per-method budget of `docs/DECOMPILE.md` §13.8 (no method over 200 ms,
-  own time plus its share of its unit's work), deferred from Phase 3.
-- **Editor requirements (2026-11-21, from the Neovim integration).** These are an
-  addition, under the standing rule of N1: dex-rs is first a decompiler.
-  - **Separate crates.** The daemon, its cache, LSP and MCP live in crates above
-    `dexrs-decompile`, and the decompiler crates never depend on them.
-  - **Nothing slower.** The batch export path, its per-method work and its output stay as
-    they are; the daemon reuses the pipeline and adds nothing to it. The Phase 5 benchmarks
-    measure the batch export with the daemon crates present and absent, and they must be
-    equal.
-  - **On demand.** The daemon opens an APK or DEX by planning once, decompiles units on
-    demand as an editor opens them, and caches them by the content key of
-    `docs/ARCHITECTURE.md` §4.10. Opening an application costs the plan, not a whole
-    export.
-  - **LSP.** The LSP transport serves the navigation of N1 from the same `nav` data:
-    `textDocument/definition`, `references`, `implementation`, `hover` (descriptor, tier,
-    renames, fold records), `documentSymbol`, `workspace/symbol`, and a custom request for
-    the smali of a method at a position.
-  - **User edits that persist.**
-    - Renames of classes, fields, methods and locals, and comments, made from an editor
-      through LSP `rename` and code actions.
-    - Stored in a project file beside the input, never in the input itself.
-    - Applied on every later decompile through the existing alias table and naming hooks,
-      with no cost when no project file exists. They rank above every derived name and
-      smart-naming's proposals (`docs/PLUGINS.md` §4.3).
-    - This is a design step of Phase 5, not an export flag.
+Contract: [`docs/DAEMON.md`](docs/DAEMON.md).
 
-  With these, the Neovim plugin reduces to an LSP client setup, the APK-open prompt and the
-  smali view.
+- **Standing rules (2026-11-21, Neovim integration & N1):**
+  - **One separate feature-gated crate.** `dexrs-server` (internal modules `uri`, `line_index`,
+    `hooks`, `edits`, `cache`, `index`, `index_ext`, `axml`, `filter`, `mappings`, `project`,
+    `rpc`, `lsp`, `mcp`) lives strictly above
+    `dexrs-decompile` behind Cargo feature `server` (enabled in `default`, stripped by
+    `--no-default-features`); no decompiler crate depends on it; dependency allowlist
+    (`memmap2`, `miniz_oxide`, `sha2`, `rayon`) and `#![forbid(unsafe_code)]` remain unchanged.
+  - **Nothing slower.** Batch `dexrs export` output and performance remain unchanged with
+    the `server` feature enabled vs disabled.
+  - **On demand & multi-project isolated.** Two-level readiness (instant Level-1 symbol/string/xref/smali
+    index + lazy/cached Level-2 `Plan` and per-unit decompilation) keyed by content SHA-256 + options +
+    plugin versions + per-unit effective edit hash so switching or concurrently opening multiple APKs
+    never confuses state or stalls the editor.
+  - **Persistent user edits.** Renames (classes, fields, methods, locals) and comments stored in
+    a sidecar project file beside the input (never modifying the APK/DEX), outranking derived names
+    and `smart-naming` with zero cost when absent, shared live between LSP and MCP.
+
+### Phase 5 stages
+
+1. **D0. Design round & contract freeze.** Draft `docs/DAEMON.md`, run dual blind design review
+   (`review-d0-arch` + `review-d0-protocol`), revise and freeze contracts and `crates/dexrs-server`
+   workspace skeleton. *(Done.)*
+2. **D1. Seams + `dexrs-server` core engine (two parallel disjoint units + `project` wiring).**
+   - **Done (2026-12-09).** Landed `d1-seams` (`dexrs-ast` `NameHint::User`, `PrintOptions::local_nav`,
+     `UserComments`; `dexrs-idioms` `Plan::with_aliases_and_env`; `dexrs-plugin` `FoldRecord::from_json`;
+     `dexrs-decompile` `UserRenames`, `replan_aliases`, public Kotlin group assembly & canonical path
+     helpers), `d1-server-core` (`hooks`, `uri`, `line_index`, `edits`, `cache`, `index`, `rpc`), and
+     `d1-project` (`ProjectManager` + stack-scoped actors with fast/compute lanes, immutable blob
+     snapshots, single-flight hash-keyed unit cache, Kotlin split-group handling, and live sidecar
+     sync). All three units passed independent blind review (`review-d1-seams`, `review-d1-core`,
+     `review-d1-project`) and full fix passes (0 rejected findings).
+3. **D2 + D3 (parallel). `lsp/` (LSP 3.17) and `mcp/` (MCP `2025-03-26`).**
+   - **Done (2026-12-09).** Landed `crates/dexrs-server/src/lsp/` (full LSP 3.17 protocol, bounded
+     OS-thread `references`, `workspace/symbol` + `workspaceSymbol/resolve`, generic `WorkspaceEdit` +
+     `dexrsReload` rename modes, Neovim `didOpen` lazy recovery, hierarchies, `semanticTokens/full`,
+     diagnostics, and 14 `dexrs/*` extensions) and `crates/dexrs-server/src/mcp/` (stdio + pure-std
+     loopback Streamable HTTP `2025-03-26`, RFC 9110/9112 hardened, all 18 token-bounded tools with
+     `ToolAnnotations`, resources/templates, prompts, linearizable cancellation). Both passed
+     independent blind reviews (`review-d2-lsp`, `review-d3-mcp`) and full fix passes (0 rejected).
+4. **D4. CLI wiring (`dexrs lsp`, `dexrs mcp`, `dexrs serve`).**
+   - **Done (2026-12-09).** Wired `dexrs-server` behind optional Cargo feature `server` (in `default`,
+     stripped by `--no-default-features`), added `CliHookFactory`/`CliHookSession`, `dexrs lsp`,
+     `dexrs mcp`, and `dexrs serve` (`0700` private dir enforcement, `0600` Unix sockets, `MAX_UNIX_SESSIONS`,
+     clean active-session shutdown, `--connect` proxy), plus `tests/cross_transport.rs` verifying live
+     LSP↔MCP edit sync both on a shared daemon and across standalone processes. Passed blind review
+     `review-d4-cli` and full fix pass (0 rejected).
+5. **D5. Performance, `cargo bench`, & 200 ms per-method budget (`docs/DECOMPILE.md` §13.8).**
+   - **Interactive server budgets landed (2026-12-09, `d5-perf-opt`):** Verified in `--profile release-test`
+     (`tests/perf_budgets.rs`) on `hink` (8.5 MiB) and `mobywatel` (144.7 MiB, 10 DEX, 112,887 classes,
+     539,184 methods):
+     - `hink`: Level-1 open `91.0 ms`, `search_symbols` `1.84 ms`, `list_packages` `0.19 ms`,
+       `search_strings` `1.68 ms`, `get_xrefs` `0.14 ms`, cold p50 `2.45 ms`, warm RAM `0.018 ms`,
+       warm `.dxu` `0.10 ms`.
+     - `mobywatel`: Level-1 open `1.70 s` (`< 2.5 s`), `search_symbols` `260.1 ms -> 5.51 ms`,
+       `list_packages` `2.38 ms`, `get_xrefs` `0.51 ms`, cold single-unit decompile p50 `2.81 ms`,
+       warm RAM p50 `0.018 ms`, warm `.dxu` disk cache p50 `0.11 ms`, `apply_rename`
+       `1,569.7 ms -> 44.74 ms` (verified bit-for-bit identical to full `replan_aliases`).
+   - Remaining D5 polish: `cargo bench` harness and worst-case 200 ms per-method tail profiling.
+6. **D6. High-leverage RE extensions (AXML manifest, package filters, constant/call-path queries, mappings, live watcher, buffer toggles).**
+   - **Done (2026-12-10).** Implemented in two waves (`d6-axml`, `d6-filter-mappings`, `d6-index-queries` in parallel, then core + parallel `d6-lsp` and `d6-mcp` wiring), audited by dual blind reviews (`review-d6-spec` + `review-d6-robust`) and full fix pass:
+     - Zero-dependency binary `AndroidManifest.xml` (AXML) decoder (`axml.rs`): UTF-16LE and UTF-8/MUTF-8 string pools with offset-aliasing OOM caps, `RES_XML_RESOURCE_MAP_TYPE` resource-ID attribute recovery, permissions, components with explicit + implicit `effective_exported`, intent-filters/deep links, exposed in MCP `get_apk_info` and LSP `dexrs/manifest`, plus automatic `string-decrypt.min-sdk` defaulting from manifest `minSdkVersion`.
+     - Zero-dependency linear-time Thompson NFA package regex filter engine (`filter.rs`): `<= 256 B` / `<= 512` states, built-in presets (`android_libs`, `google_gms`, `kotlin_std`, `third_party`, `app_only`), saved presets, MRU history (cap 25) persisted in `.dexrs-project.json`, dense `AllowedClassBitSet`, package tree picker (`dexrs/listPackages`), and `ignore_filters?` across search/list queries.
+     - Extended Level-1 RE queries (`index_ext.rs`): lazy parallel `ConstantIndex` + `search_constants` (int/hex/range/float32/float64/ALU literals/switch keys/`fill-array-data` & static byte arrays), pattern-based `find_calls` (defined + external framework APIs), and bounded bidirectional BFS `find_call_path` (with optional override expansion).
+     - Symbol mapping import & export (`mappings.rs`): ProGuard/R8 (two-pass reverse type mapping), Tiny v2, and JADX JOBF with identifier & external-override validation and round-trip export.
+     - Live 1s background `.dexrs-project.json` sidecar watcher in LSP (`dexrs/buffersReloaded` + `workspace/applyEdit` for generic clients + `workspace/*/refresh`, revision-tracked so fast-lane syncs and multi-session daemons never drop updates), `dexrs/ir` and `dexrs/reconfigureBuffer` per-buffer overrides (target/tidy/`rename_short`/`compose_plain`), `regex` string search mode, generic binary XML decoding (`decode_axml_to_xml`), MCP `read_archive_entry` and `get_edits`, and on-the-fly `target` switching on MCP `decompile_class`/`decompile_method`. MCP expanded from 18 to **27 tools**.
 
 ## Plugins (complete; a standing design constraint)
 

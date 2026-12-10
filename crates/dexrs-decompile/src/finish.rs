@@ -43,11 +43,11 @@ use std::time::{Duration, Instant};
 
 use dexrs_ast::{
     Body, ClassNesting, Expr, ExprKind, HiddenReason, HideKind, JClassKind, JType, JTypeVarOwner,
-    KInit, KLocal, KNull, KType, KotlinBodyCx, KotlinHide, Literal, LocalDecl, LocalRole,
-    MemberAst, MemberKey, MethodKind, NameEnv, NameHint, NavSpans, PrintContext, PropRef,
-    PropertyId, RESTRICTED_IDENTIFIERS, RefTarget, SourceMap, Stmt, Tier, UnitAst,
-    is_java_identifier, print_java, print_kotlin, verify, verify_kotlin, verify_kotlin_class,
-    verify_kotlin_method, verify_method,
+    KInit, KLocal, KNull, KType, KotlinBodyCx, KotlinHide, Literal, LocalDecl, LocalId,
+    LocalNavSpan, LocalRole, MemberAst, MemberKey, MethodKind, NameEnv, NameHint, NavSpans,
+    PrintContext, PropRef, PropertyId, RESTRICTED_IDENTIFIERS, RefTarget, SourceMap, Stmt, Tier,
+    UnitAst, is_java_identifier, print_java, print_kotlin, verify, verify_kotlin,
+    verify_kotlin_class, verify_kotlin_method, verify_method,
 };
 use dexrs_idioms::{
     COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
@@ -56,7 +56,7 @@ use dexrs_idioms::{
 };
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, MethodIr};
 use dexrs_kotlin::{check_kotlin_expr, check_kotlin_with_fuel};
-use dexrs_model::{AccessFlags, ClassId, Enclosing, FieldId, MethodId};
+use dexrs_model::{AccessFlags, ClassId, CodeUnit, Enclosing, FieldId, MethodId};
 use dexrs_plugin::{Hooks, PassScope};
 use dexrs_types::{Type, TypeVar, TypeVarOwner};
 use dexrs_verify::{UnitVerdicts, VerifyMode};
@@ -87,6 +87,7 @@ pub(crate) struct PrintedOutput {
     pub text: String,
     pub source_map: SourceMap,
     pub nav: Option<NavSpans>,
+    pub local_nav: Option<Vec<LocalNavSpan>>,
     pub path: String,
     pub too_deep: Vec<MemberKey>,
     pub obscured: Vec<String>,
@@ -1107,6 +1108,9 @@ fn unit_size(ast: &UnitAst) -> u64 {
 /// method never (it has no IR). A proposal becomes the local's hint; asking again gives the
 /// same answer, and a local already holding one is not asked again.
 fn propose_locals(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
+    if let Some(ur) = cx.opts.user_renames.as_deref().filter(|u| !u.is_empty()) {
+        apply_user_renames_to_unit(cx, ast, ur);
+    }
     let Some(provider) = cx.hooks.locals else {
         return;
     };
@@ -1118,10 +1122,11 @@ fn propose_locals(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
             return;
         }
         match &decl.name_hint {
-            // A name from `docs/KOTLIN.md` §2.4's sources 2 to 6 comes before a proposal
-            // (§7): a proposal fills only what they left.
+            // A user rename (`NameHint::User`) or a name from `docs/KOTLIN.md` §2.4's
+            // sources 2 to 6 comes before a proposal (§7): a proposal fills only what they left.
             Some(
-                NameHint::Proposed(_)
+                NameHint::User(_)
+                | NameHint::Proposed(_)
                 | NameHint::Metadata(_)
                 | NameHint::DebugMetadata(_)
                 | NameHint::Intrinsic(_)
@@ -1212,6 +1217,526 @@ fn propose_locals(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
     }
 }
 
+/// Computes the earliest bytecode definition offset of `decl`'s SSA values in `ir`.
+fn local_def_at(ir: &MethodIr, decl: &LocalDecl) -> Option<CodeUnit> {
+    decl.values
+        .iter()
+        .filter_map(|&v| {
+            let inst_id = ir.value(v)?.def.inst()?;
+            Some(ir.inst(inst_id)?.at)
+        })
+        .min()
+}
+
+/// Resolves `fid` to its declaring [`FieldId`] in `program` (returning `fid` unchanged
+/// when already a declaration or unresolved).
+pub(crate) fn resolve_declaring_field_id(
+    program: &dexrs_model::Program<'_>,
+    fid: FieldId,
+) -> FieldId {
+    if program.field_def(fid).is_some() {
+        return fid;
+    }
+    match program.resolve_field(fid) {
+        dexrs_model::Resolution::Defined { class, def }
+        | dexrs_model::Resolution::DefinedInSuper {
+            found: class, def, ..
+        } => program
+            .get_class_by_id(class)
+            .and_then(|c| c.fields.get(def))
+            .map_or(fid, |d| d.id),
+        _ => fid,
+    }
+}
+
+/// Clears Kotlin lambda implicit `it` flags for any local in `renamed` across `stmts`.
+fn clear_klambda_it_in_stmts(stmts: &mut Vec<Stmt>, renamed: &BTreeSet<LocalId>) {
+    if renamed.is_empty() {
+        return;
+    }
+    walk::rewrite_exprs(stmts, |e| {
+        if let ExprKind::KLambda(lam) = &mut e.kind {
+            for p in &mut lam.params {
+                if p.it && renamed.contains(&p.local) {
+                    p.it = false;
+                }
+            }
+        }
+        false
+    });
+}
+
+/// Clears Kotlin lambda implicit `it` flags for any local in `renamed` across `expr`.
+fn clear_klambda_it_in_expr(expr: &mut Expr, renamed: &BTreeSet<LocalId>) {
+    if renamed.is_empty() {
+        return;
+    }
+    walk::rewrite_expr_tree(expr, |e| {
+        if let ExprKind::KLambda(lam) = &mut e.kind {
+            for p in &mut lam.params {
+                if p.it && renamed.contains(&p.local) {
+                    p.it = false;
+                }
+            }
+        }
+        false
+    });
+}
+
+/// Whether rewriting Kotlin property `prop.name` to `new_name` is safe for its getter and
+/// setter JVM names: `final` non-override properties may carry `@get:`/`@set:JvmName`, while
+/// `open`, `abstract`, and `override` properties require their accessor JVM names to match
+/// `new_name` in lockstep (`dexrs_ast::kotlin_accessor_name_prints`).
+fn kotlin_property_rename_allowed(
+    s: &dexrs_model::Symbols,
+    aliases: &dexrs_ast::AliasTable,
+    prop: &dexrs_ast::PropertyAst,
+    new_name: &str,
+) -> bool {
+    let is_internal = prop.modifiers.visibility == dexrs_ast::KVisibility::Internal;
+    let getter_ok = prop.getter.is_none_or(|g| {
+        dexrs_ast::kotlin_accessor_name_prints(
+            &prop.modifiers,
+            new_name,
+            aliases.method_name(s, g),
+            true,
+            is_internal,
+        )
+    });
+    let setter_ok = prop.setter.is_none_or(|st| {
+        let setter_internal = prop.setter_access == Some(dexrs_ast::KVisibility::Internal)
+            || (prop.setter_access.is_none() && is_internal);
+        dexrs_ast::kotlin_accessor_name_prints(
+            &prop.modifiers,
+            new_name,
+            aliases.method_name(s, st),
+            false,
+            setter_internal,
+        )
+    });
+    getter_ok && setter_ok
+}
+
+/// Applies [`UserRenames`](crate::UserRenames) parameter/local renames as
+/// [`NameHint::User`] and syncs Kotlin metadata declaration names (`KotlinFunDecl::name`,
+/// `PropertyAst::name`) with user-renamed methods and backing fields.
+fn apply_user_renames_to_unit(
+    cx: &Cx<'_, '_>,
+    ast: &mut UnitAst,
+    ur: &crate::renames::UserRenames,
+) {
+    let kotlin = cx.target == IdiomTarget::Kotlin;
+    let aliases = cx.plan.aliases();
+    let s = cx.program.symbols();
+    let mut others: BTreeMap<MethodId, Option<MethodIr>> = BTreeMap::new();
+    let mut apply_body_locals = |own: Option<MethodId>,
+                                 params: &[dexrs_ast::JParam],
+                                 locals: &mut [LocalDecl],
+                                 stmts: Option<&mut Vec<Stmt>>|
+     -> BTreeSet<LocalId> {
+        let mut renamed_locals: BTreeSet<LocalId> = BTreeSet::new();
+        if !ur.has_local_renames() {
+            return renamed_locals;
+        }
+        // 1. Parameter renames (`#param:<k>`).
+        if let Some(m) = own {
+            for (idx, p) in params.iter().enumerate() {
+                let Ok(k) = u16::try_from(idx) else {
+                    continue;
+                };
+                if let Some(name) = ur.params.get(&(m, k)) {
+                    if crate::renames::is_valid_user_identifier(name, false, kotlin) {
+                        if let Some(decl) = locals.get_mut(p.local.index()) {
+                            decl.name_hint = Some(NameHint::User(name.clone()));
+                            renamed_locals.insert(p.local);
+                        }
+                    }
+                }
+            }
+        }
+        // 2. Local variable renames (`#def:@0x<cu>` then `#local:<idx>`).
+        if !ur.locals_by_def.is_empty() || !ur.locals_by_index.is_empty() {
+            for (idx, decl) in locals.iter_mut().enumerate() {
+                let Some(lid) = LocalId::from_index(idx) else {
+                    continue;
+                };
+                if matches!(decl.role, LocalRole::Captured(_)) || renamed_locals.contains(&lid) {
+                    continue;
+                }
+                let Some(owner) = decl.origin.or(own) else {
+                    continue;
+                };
+                let mut applied = None;
+                if !ur.locals_by_def.is_empty() {
+                    let ir = if let Some(ir) = cx.facts_ir(owner) {
+                        Some(ir)
+                    } else {
+                        others
+                            .entry(owner)
+                            .or_insert_with(|| {
+                                cx.irs
+                                    .ir(cx.program, owner, &mut Fuel::new(cx.opts.budgets.lift))
+                                    .map(|ir| cx.kotlin_ir(ir.into_owned()))
+                            })
+                            .as_ref()
+                    };
+                    if let Some(cu) = ir.and_then(|ir| local_def_at(ir, decl)) {
+                        if let Some(name) = ur.locals_by_def.get(&(owner, cu)) {
+                            if crate::renames::is_valid_user_identifier(name, false, kotlin) {
+                                applied = Some(name.clone());
+                            }
+                        }
+                    }
+                }
+                if applied.is_none() && !ur.locals_by_index.is_empty() {
+                    if let Some(name) = ur.locals_by_index.get(&(owner, lid.0)) {
+                        if crate::renames::is_valid_user_identifier(name, false, kotlin) {
+                            applied = Some(name.clone());
+                        }
+                    }
+                }
+                if let Some(name) = applied {
+                    decl.name_hint = Some(NameHint::User(name));
+                    renamed_locals.insert(lid);
+                }
+            }
+        }
+        // If a user explicitly renamed a Kotlin lambda's implicit `it` parameter, print it explicitly.
+        if kotlin && !renamed_locals.is_empty() {
+            if let Some(stmts) = stmts {
+                clear_klambda_it_in_stmts(stmts, &renamed_locals);
+            }
+        }
+        renamed_locals
+    };
+
+    // Normalize `ur.fields` keys to declaring `FieldId`s so call-site/subclass-qualified keys
+    // match Kotlin property backing fields.
+    let user_field_targets: BTreeSet<FieldId> = if kotlin && !ur.fields.is_empty() {
+        ur.fields
+            .keys()
+            .map(|&fid| resolve_declaring_field_id(cx.program, fid))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+
+    for class in &mut ast.classes {
+        for member in &mut class.members {
+            match member {
+                MemberAst::Method(m) => {
+                    let id = m.id;
+                    let renamed_locals = apply_body_locals(
+                        Some(id),
+                        &m.params,
+                        &mut m.body.locals,
+                        Some(&mut m.body.stmts),
+                    );
+                    if let Some(kf) = &mut m.kotlin {
+                        // Sync Kotlin parameter names with user-renamed locals, and clear `it`
+                        // in parameter default lambdas when needed.
+                        for kp in &mut kf.params {
+                            if let Some(NameHint::User(u)) = m
+                                .body
+                                .locals
+                                .get(kp.local.index())
+                                .and_then(|d| d.name_hint.as_ref())
+                            {
+                                kp.name = u.clone();
+                            }
+                            if let Some(def) = &mut kp.default {
+                                clear_klambda_it_in_expr(def, &renamed_locals);
+                            }
+                        }
+                        // Sync Kotlin function name if this method or its override group (including
+                        // bridges, inherited-interface links, and call-site keys) was user-renamed.
+                        if aliases.is_user_renamed_method(id) {
+                            if let Some(alias) = aliases.method(id) {
+                                kf.name = alias.name.clone();
+                            }
+                        }
+                    }
+                }
+                MemberAst::Field(f) => {
+                    apply_body_locals(None, &[], &mut f.locals, None);
+                }
+                MemberAst::Class(_) | MemberAst::Synth(_) => {}
+            }
+        }
+        for c in &mut class.enum_constants {
+            apply_body_locals(None, &[], &mut c.locals, None);
+        }
+        for (_, c) in &mut class.named_enum_constants {
+            apply_body_locals(None, &[], &mut c.locals, None);
+        }
+        if let Some(kd) = &mut class.kotlin {
+            let mut kd_renamed: BTreeSet<LocalId> = BTreeSet::new();
+            if let Some(primary) = &mut kd.primary {
+                let ctor_id = primary.ctor;
+                for (idx, kp) in primary.params.iter_mut().enumerate() {
+                    if let Ok(k) = u16::try_from(idx) {
+                        if let Some(name) = ur.params.get(&(ctor_id, k)) {
+                            if crate::renames::is_valid_user_identifier(name, false, true) {
+                                if let Some(decl) = kd.locals.get_mut(kp.local.index()) {
+                                    decl.name_hint = Some(NameHint::User(name.clone()));
+                                }
+                                kp.name = name.clone();
+                                kd_renamed.insert(kp.local);
+                            }
+                        }
+                    }
+                }
+            }
+            let primary_ctor = kd.primary.as_ref().map(|p| p.ctor);
+            kd_renamed.extend(apply_body_locals(primary_ctor, &[], &mut kd.locals, None));
+            if !kd_renamed.is_empty() {
+                for init in &mut kd.init_order {
+                    if let KInit::Block(stmts) = init {
+                        clear_klambda_it_in_stmts(stmts, &kd_renamed);
+                    }
+                }
+                for prop in &mut kd.properties {
+                    if let Some(e) = &mut prop.init {
+                        clear_klambda_it_in_expr(e, &kd_renamed);
+                    }
+                    if let Some(e) = &mut prop.delegate {
+                        clear_klambda_it_in_expr(e, &kd_renamed);
+                    }
+                }
+                if let Some(primary) = &mut kd.primary {
+                    for kp in &mut primary.params {
+                        if let Some(e) = &mut kp.default {
+                            clear_klambda_it_in_expr(e, &kd_renamed);
+                        }
+                    }
+                    if let Some(deleg) = &mut primary.delegation {
+                        for e in deleg {
+                            clear_klambda_it_in_expr(e, &kd_renamed);
+                        }
+                    }
+                }
+            }
+            // Sync Kotlin property names when their backing field was user-renamed, skipping
+            // open/abstract/override properties whose accessors cannot print in lockstep.
+            if !user_field_targets.is_empty() {
+                for (pi, prop) in kd.properties.iter_mut().enumerate() {
+                    if let Some(fid) = prop.field {
+                        let decl_fid = resolve_declaring_field_id(cx.program, fid);
+                        if aliases.is_user_renamed_field(decl_fid)
+                            && user_field_targets.contains(&decl_fid)
+                        {
+                            if let Some(alias) = aliases.field(decl_fid) {
+                                if kotlin_property_rename_allowed(s, aliases, prop, &alias.name) {
+                                    prop.name = alias.name.clone();
+                                    if let Some(primary) = &mut kd.primary {
+                                        for (i, prop_idx) in primary.property.iter().enumerate() {
+                                            if prop_idx.and_then(|x| usize::try_from(x).ok())
+                                                == Some(pi)
+                                            {
+                                                if let Some(kp) = primary.params.get_mut(i) {
+                                                    kp.name = alias.name.clone();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for prop in &mut kd.properties {
+                if let Some(body) = &mut prop.get_body {
+                    apply_body_locals(prop.getter, &[], &mut body.locals, Some(&mut body.stmts));
+                }
+                if let Some(body) = &mut prop.set_body {
+                    if let Some(setter) = prop.setter {
+                        if let Some(val_idx) =
+                            body.locals.iter().position(|d| d.role == LocalRole::Param)
+                        {
+                            if let Some(name) = ur.params.get(&(setter, 0)) {
+                                if crate::renames::is_valid_user_identifier(name, false, true) {
+                                    if let Some(decl) = body.locals.get_mut(val_idx) {
+                                        decl.name_hint = Some(NameHint::User(name.clone()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    apply_body_locals(prop.setter, &[], &mut body.locals, Some(&mut body.stmts));
+                }
+            }
+        }
+    }
+}
+
+/// Enriches `LocalNavSpan::def_at` with exact SSA definition offsets from `MethodIr` so
+/// `LocalNavSpan::def_at` matches `UserRenames::locals_by_def` lookup in `propose_locals`.
+///
+/// Lifts cross-unit origin IRs via `cx.irs.ir(...)` (matching `apply_user_renames_to_unit`)
+/// and indexes locals by enclosing method/container `(enclosing, LocalId)` rather than
+/// `(origin, LocalId)` so inlined lambda locals across distinct methods never collide.
+fn enrich_local_nav_def_ats(
+    cx: &Cx<'_, '_>,
+    ast: &UnitAst,
+    source_map: &SourceMap,
+    spans: &mut [LocalNavSpan],
+) {
+    if spans.is_empty() {
+        return;
+    }
+    let mut others: BTreeMap<MethodId, Option<MethodIr>> = BTreeMap::new();
+    let mut by_method: BTreeMap<(MethodId, LocalId), (MethodId, CodeUnit)> = BTreeMap::new();
+    let mut by_field: BTreeMap<(FieldId, MethodId, LocalId), CodeUnit> = BTreeMap::new();
+    let mut by_class: BTreeMap<(ClassId, MethodId, LocalId), CodeUnit> = BTreeMap::new();
+    let mut setter_of_getter: BTreeMap<MethodId, MethodId> = BTreeMap::new();
+
+    let mut compute_def_at = |origin: MethodId, decl: &LocalDecl| -> Option<CodeUnit> {
+        let ir = if let Some(ir) = cx.facts_ir(origin) {
+            Some(ir)
+        } else {
+            others
+                .entry(origin)
+                .or_insert_with(|| {
+                    cx.irs
+                        .ir(cx.program, origin, &mut Fuel::new(cx.opts.budgets.lift))
+                        .map(|ir| cx.kotlin_ir(ir.into_owned()))
+                })
+                .as_ref()
+        };
+        ir.and_then(|ir| local_def_at(ir, decl))
+    };
+
+    for c in &ast.classes {
+        for member in &c.members {
+            if let MemberAst::Method(m) = member {
+                for (i, decl) in m.body.locals.iter().enumerate() {
+                    let Some(lid) = LocalId::from_index(i) else {
+                        continue;
+                    };
+                    let origin = decl.origin.unwrap_or(m.id);
+                    if let Some(cu) = compute_def_at(origin, decl) {
+                        by_method.insert((m.id, lid), (origin, cu));
+                    }
+                }
+            }
+        }
+        if let Some(kd) = &c.kotlin {
+            let primary_ctor = kd.primary.as_ref().map(|p| p.ctor);
+            for (i, decl) in kd.locals.iter().enumerate() {
+                let Some(lid) = LocalId::from_index(i) else {
+                    continue;
+                };
+                let Some(origin) = decl.origin.or(primary_ctor) else {
+                    continue;
+                };
+                if let Some(cu) = compute_def_at(origin, decl) {
+                    by_class.insert((c.id, origin, lid), cu);
+                    if let Some(ctor) = primary_ctor {
+                        by_method.insert((ctor, lid), (origin, cu));
+                    }
+                }
+            }
+            for prop in &kd.properties {
+                if let (Some(g), Some(st)) = (prop.getter, prop.setter) {
+                    setter_of_getter.insert(g, st);
+                }
+                if let Some(b) = &prop.get_body {
+                    for (i, decl) in b.locals.iter().enumerate() {
+                        let Some(lid) = LocalId::from_index(i) else {
+                            continue;
+                        };
+                        let Some(origin) = decl.origin.or(prop.getter) else {
+                            continue;
+                        };
+                        if let Some(cu) = compute_def_at(origin, decl) {
+                            if let Some(g) = prop.getter {
+                                by_method.insert((g, lid), (origin, cu));
+                            }
+                            if let Some(f) = prop.field {
+                                by_field.insert((f, origin, lid), cu);
+                            }
+                        }
+                    }
+                }
+                if let Some(b) = &prop.set_body {
+                    for (i, decl) in b.locals.iter().enumerate() {
+                        let Some(lid) = LocalId::from_index(i) else {
+                            continue;
+                        };
+                        let Some(origin) = decl.origin.or(prop.setter) else {
+                            continue;
+                        };
+                        if let Some(cu) = compute_def_at(origin, decl) {
+                            if let Some(st) = prop.setter {
+                                by_method.insert((st, lid), (origin, cu));
+                            }
+                            if let Some(f) = prop.field {
+                                by_field.insert((f, origin, lid), cu);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Container spans sorted innermost-first (smallest span length first) so nested methods
+    // and captured outer locals both resolve unambiguously.
+    let mut containers: Vec<(u32, u32, dexrs_ast::SpanId)> = source_map
+        .spans
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.id,
+                dexrs_ast::SpanId::Method(_)
+                    | dexrs_ast::SpanId::Field(_)
+                    | dexrs_ast::SpanId::Class(_)
+            )
+        })
+        .map(|s| (s.start, s.end, s.id))
+        .collect();
+    containers.sort_by_key(|&(start, end, _)| (end.saturating_sub(start), start));
+
+    for sp in spans {
+        let mut resolved = None;
+        for &(c_start, c_end, span_id) in &containers {
+            if c_start > sp.start || sp.end > c_end {
+                continue;
+            }
+            resolved = match span_id {
+                dexrs_ast::SpanId::Method(enc) => by_method
+                    .get(&(enc, sp.local))
+                    .filter(|&&(origin, _)| origin == sp.method)
+                    .map(|&(_, cu)| cu)
+                    .or_else(|| {
+                        setter_of_getter.get(&enc).and_then(|&st| {
+                            by_method
+                                .get(&(st, sp.local))
+                                .filter(|&&(origin, _)| origin == sp.method)
+                                .map(|&(_, cu)| cu)
+                        })
+                    }),
+                dexrs_ast::SpanId::Field(fid) => by_field.get(&(fid, sp.method, sp.local)).copied(),
+                dexrs_ast::SpanId::Class(cid) => by_class.get(&(cid, sp.method, sp.local)).copied(),
+                dexrs_ast::SpanId::Expr(_) => None,
+            };
+            if resolved.is_some() {
+                break;
+            }
+        }
+        if resolved.is_none() {
+            resolved = by_method
+                .get(&(sp.method, sp.local))
+                .filter(|&&(origin, _)| origin == sp.method)
+                .map(|&(_, cu)| cu);
+        }
+        if let Some(cu) = resolved {
+            sp.def_at = Some(cu);
+        }
+    }
+}
+
 /// Whether a debug-info name `n` prints as it is, so that no proposal replaces it: a Java
 /// identifier that is not restricted, or under Kotlin (`kotlin`) a Kotlin identifier that is
 /// no hard keyword (`docs/KOTLIN.md` §5.1, §7).
@@ -1254,6 +1779,7 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
                 ast,
                 &classes,
                 &refs.types,
+                cx.opts.user_renames.as_deref(),
                 &mut env,
             );
             if cx.print.nav {
@@ -1266,7 +1792,10 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
             env: &env,
             options: &cx.print,
         };
-        let ko = print_kotlin(ast, &ctx);
+        let mut ko = print_kotlin(ast, &ctx);
+        if let Some(ref mut spans) = ko.local_nav {
+            enrich_local_nav_def_ats(cx, ast, &ko.source_map, spans);
+        }
         let text = ko.file_text();
         let source_map = ko.file_source_map();
         let nav = if cx.build_kotlin_file_nav {
@@ -1274,10 +1803,16 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
         } else {
             None
         };
+        let local_nav = if cx.build_kotlin_file_nav {
+            ko.file_local_nav()
+        } else {
+            None
+        };
         return PrintedOutput {
             text,
             source_map,
             nav,
+            local_nav,
             path: ko.path,
             too_deep: ko.too_deep,
             obscured: ko.obscured,
@@ -1291,6 +1826,7 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
                 qualified: ko.qualified,
                 body_nav: ko.nav,
                 import_targets: ko.import_targets,
+                body_local_nav: ko.local_nav,
             }),
         };
     }
@@ -1300,11 +1836,15 @@ fn print(cx: &Cx<'_, '_>, ast: &UnitAst) -> PrintedOutput {
         env: &env,
         options: &cx.print,
     };
-    let jo = print_java(ast, &ctx);
+    let mut jo = print_java(ast, &ctx);
+    if let Some(ref mut spans) = jo.local_nav {
+        enrich_local_nav_def_ats(cx, ast, &jo.source_map, spans);
+    }
     PrintedOutput {
         text: jo.text,
         source_map: jo.source_map,
         nav: jo.nav,
+        local_nav: jo.local_nav,
         path: jo.path,
         too_deep: jo.too_deep,
         obscured: jo.obscured,

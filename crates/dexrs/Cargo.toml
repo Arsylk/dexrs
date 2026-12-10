@@ -1,6 +1,6 @@
 [package]
 name = "dexrs"
-description = "Command line interface: info, dump, disasm, classset, decompile, export, plugins"
+description = "Command line interface: info, dump, disasm, classset, decompile, export, plugins, lsp, mcp, serve"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,13 +18,15 @@ path = "src/lib.rs"
 name = "dexrs"
 path = "src/main.rs"
 
-# One feature per plugin crate (docs/PLUGINS.md §5), both on by default. A plugin compiled in
-# but not enabled with --plugins has no effect: the output is byte-identical to a build
-# without its crate, which scripts/check.sh checks with a --no-default-features build.
+# One feature per plugin crate (`string-decrypt`, `smart-naming`; docs/PLUGINS.md §5) plus
+# `server` for the LSP/MCP/daemon subcommands (docs/DAEMON.md), all on by default. A plugin
+# compiled in but not enabled with --plugins has no effect: the output is byte-identical to a
+# build without its crate, which scripts/check.sh checks with a --no-default-features build.
 [features]
-default = ["string-decrypt", "smart-naming"]
+default = ["string-decrypt", "smart-naming", "server"]
 string-decrypt = ["dep:dexrs-deobf"]
 smart-naming = ["dep:dexrs-naming"]
+server = ["dep:dexrs-server"]
 
 [dependencies]
 dexrs-format = { workspace = true }
@@ -38,6 +40,7 @@ dexrs-idioms = { workspace = true }
 dexrs-plugin = { workspace = true }
 dexrs-naming = { workspace = true, optional = true }
 dexrs-deobf = { workspace = true, optional = true }
+dexrs-server = { workspace = true, optional = true }
 miniz_oxide = { workspace = true }
 # The digest that names the JVM helper's build directory (docs/DEOBF.md §3.4).
 sha2 = { workspace = true }

@@ -1,0 +1,36 @@
+[package]
+name = "dexrs-server"
+description = "Multi-project on-demand decompiler engine, persistent cache, LSP 3.17 server, and MCP server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+memmap2 = { workspace = true }
+miniz_oxide = { workspace = true }
+rayon = { workspace = true }
+sha2 = { workspace = true }
+
+dexrs-ast = { workspace = true }
+dexrs-container = { workspace = true }
+dexrs-decompile = { workspace = true }
+dexrs-format = { workspace = true }
+dexrs-idioms = { workspace = true }
+dexrs-insn = { workspace = true }
+dexrs-ir = { workspace = true }
+dexrs-json = { workspace = true }
+dexrs-lift = { workspace = true }
+dexrs-model = { workspace = true }
+dexrs-plugin = { workspace = true }
+dexrs-smali = { workspace = true }
+dexrs-structure = { workspace = true }
+dexrs-verify = { workspace = true }
+
+[dev-dependencies]
+dexrs-testkit = { workspace = true }
+
+[lints]
+workspace = true

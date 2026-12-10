@@ -60,6 +60,7 @@ mod nav;
 mod options;
 mod plan;
 mod record_order;
+mod renames;
 mod report;
 mod skeleton;
 mod stage;
@@ -71,14 +72,17 @@ mod verifier;
 pub use driver::{KotlinUnitOutput, UnitOutput, decompile_unit};
 pub use error::{DecompileError, Error, Result};
 pub use export::{
-    ExportProgress, ExportReport, ExportTimings, REPORT_FILE, UnitSummary, decompile_units, export,
-    export_with_progress, with_threads,
+    AssembledKotlinGroup, ExportProgress, ExportReport, ExportTimings, FileKey, KotlinGroupMember,
+    PlannedFile, REPORT_FILE, UnitSummary, assemble_kotlin_group, can_merge_kotlin_group,
+    decompile_units, export, export_with_progress, kotlin_facade_simple, kotlin_file_stem,
+    plan_file_paths, with_threads,
 };
 pub use finish::FinishRounds;
 pub use kotlin_report::{CensusRowReport, KotlinReport, KotlinUnitSummary, PassLogSummary};
 pub use nav::NAV_FILE;
 pub use options::{Budgets, DecompileOptions};
-pub use plan::{plan, plan_units};
+pub use plan::{plan, plan_units, replan_aliases};
+pub use renames::{UserRenames, is_valid_user_identifier};
 pub use report::{ClassReport, MethodReport, TierCounts};
 pub use stage::{HooksRecord, LiftFailure, StageRun, ir_of, stage_records};
 

@@ -2,7 +2,7 @@
 //! declaration or in their JVM-faithful form, properties, functions, constructors and
 //! annotations.
 
-use dexrs_model::AccessFlags;
+use dexrs_model::{AccessFlags, MethodId};
 
 use super::types::KtNull;
 use crate::expr::{Expr, LocalId};
@@ -13,7 +13,8 @@ use crate::kotlin::{
 use crate::nav::{NavKind, NavTarget};
 use crate::print::flow::ConstLocals;
 use crate::print::names::{NameInputs, name_locals, name_locals_with_blocks};
-use crate::print::{CodeFrame, Frame, Printer};
+use crate::print::out::OutCheckpoint;
+use crate::print::{CodeFrame, Frame, PrimaryCtorComments, Printer};
 use crate::source_map::SpanId;
 use crate::stmt::{CtorKind, LocalDecl, Stmt};
 use crate::ty::JType;
@@ -126,9 +127,10 @@ impl<'a> Printer<'a> {
             return;
         };
         let start = self.out.start();
+        self.emit_class_user_comment(c.id);
         self.frames.push(Frame::Class(c));
         if let Some(decl) = c.kotlin.as_deref() {
-            self.kt_class_code(c, decl, Container::Facade, true);
+            self.kt_class_code(c, decl, Container::Facade, true, None, None);
         }
         let mut first = true;
         self.kt_members(c, Container::Facade, &mut first);
@@ -152,6 +154,35 @@ impl<'a> Printer<'a> {
             return;
         };
         let start = self.out.start();
+        self.emit_class_user_comment(c.id);
+        let mut primary_comments = None;
+        let mut header_cp = None;
+        if self.user_comments.is_some() {
+            if let Some(decl) = c.kotlin.as_deref() {
+                if let Some(p) = &decl.primary {
+                    self.emit_method_user_comment(p.ctor);
+                    for &pi in p.property.iter().flatten() {
+                        if let Some(prop) = usize::try_from(pi)
+                            .ok()
+                            .and_then(|x| decl.properties.get(x))
+                        {
+                            self.emit_property_user_comment(prop);
+                        }
+                    }
+                    if let Some(mut pc) = self.prepare_primary_ctor_comments(p.ctor, decl) {
+                        let has_init_block =
+                            decl.init_order.iter().any(|i| matches!(i, KInit::Block(_)));
+                        if !has_init_block {
+                            for text in pc.unmatched.drain(..) {
+                                self.user_comment_lines(text);
+                            }
+                        }
+                        header_cp = Some((self.out.checkpoint(), self.out.indent));
+                        primary_comments = Some(pc);
+                    }
+                }
+            }
+        }
         for text in &c.comments {
             self.kt_comment_lines(text);
         }
@@ -188,7 +219,7 @@ impl<'a> Printer<'a> {
             Container::Class
         };
         self.out.w(" ");
-        self.kt_class_body(c, container, false);
+        self.kt_class_body(c, container, false, primary_comments, header_cp);
         self.frames.pop();
         self.out.span(start, SpanId::Class(c.id));
         self.out.nl();
@@ -477,16 +508,56 @@ impl<'a> Printer<'a> {
         let fixed: Vec<(LocalId, Box<str>)> = decl
             .primary
             .iter()
-            .flat_map(|p| p.params.iter().map(|x| (x.local, x.name.clone())))
+            .flat_map(|p| {
+                p.params.iter().map(|x| {
+                    let name = decl
+                        .locals
+                        .get(x.local.index())
+                        .and_then(|d| match &d.name_hint {
+                            Some(crate::stmt::NameHint::User(u))
+                                if super::is_kotlin_identifier(u) =>
+                            {
+                                Some(u.clone())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| x.name.clone());
+                    (x.local, name)
+                })
+            })
             .collect();
-        self.kt_push_code_blocks(&decl.locals, &params, &blocks, &exprs, &fixed);
+        let method = decl.primary.as_ref().map(|p| p.ctor);
+        let param_indices: Vec<(LocalId, u16)> = if self.out.local_nav_enabled() {
+            params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &id)| u16::try_from(i).ok().map(|k| (id, k)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.kt_push_code_blocks(
+            method,
+            &decl.locals,
+            &params,
+            &param_indices,
+            &blocks,
+            &exprs,
+            &fixed,
+        );
     }
 
     /// Like [`kt_push_code`], taking scoped statement slices without cloning.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors kt_push_code with multiple scoped init blocks"
+    )]
     fn kt_push_code_blocks(
         &mut self,
+        method: Option<MethodId>,
         locals: &'a [LocalDecl],
         params: &[LocalId],
+        param_indices_in: &[(LocalId, u16)],
         blocks: &[&[Stmt]],
         exprs: &[&Expr],
         fixed: &[(LocalId, Box<str>)],
@@ -507,21 +578,31 @@ impl<'a> Printer<'a> {
             };
             name_locals_with_blocks(&inputs, locals, params, &[], blocks, exprs)
         };
+        let local_nav =
+            self.build_local_nav_meta(method, locals, param_indices_in, &[], blocks, exprs);
         self.frames.push(Frame::Code(CodeFrame {
             names,
             locals,
             init_ctx: false,
             consts: ConstLocals::default(),
+            method,
+            local_nav,
         }));
     }
 
     /// Pushes a code frame over `locals`, naming them with Kotlin's rules; `fixed` gives
     /// parameters their Kotlin names (a Kotlin parameter's name is part of its
     /// declaration: named arguments bind to it).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared frame setup for Kotlin functions, constructors, accessors and initialisers"
+    )]
     pub(in crate::print) fn kt_push_code(
         &mut self,
+        method: Option<MethodId>,
         locals: &'a [LocalDecl],
         params: &[LocalId],
+        param_indices_in: &[(LocalId, u16)],
         stmts: &[Stmt],
         exprs: &[&Expr],
         fixed: &[(LocalId, Box<str>)],
@@ -542,16 +623,27 @@ impl<'a> Printer<'a> {
             };
             name_locals(&inputs, locals, params, stmts, exprs)
         };
+        let local_nav =
+            self.build_local_nav_meta(method, locals, param_indices_in, stmts, &[], exprs);
         self.frames.push(Frame::Code(CodeFrame {
             names,
             locals,
             init_ctx: false,
             consts: ConstLocals::default(),
+            method,
+            local_nav,
         }));
     }
 
     /// Prints `{ members }` of a class, an object or an anonymous object's body.
-    fn kt_class_body(&mut self, c: &'a ClassAst, container: Container, anonymous: bool) {
+    fn kt_class_body(
+        &mut self,
+        c: &'a ClassAst,
+        container: Container,
+        anonymous: bool,
+        primary_comments: Option<PrimaryCtorComments<'a>>,
+        header_cp: Option<(OutCheckpoint, usize)>,
+    ) {
         self.out.w("{");
         self.out.nl();
         self.out.indent += 1;
@@ -580,7 +672,7 @@ impl<'a> Printer<'a> {
         }
         if let Some(decl) = c.kotlin.as_deref() {
             if !anonymous {
-                self.kt_class_code(c, decl, container, first);
+                self.kt_class_code(c, decl, container, first, primary_comments, header_cp);
                 first = false;
                 // The class-level frame pushed by the header.
                 self.frames.pop();
@@ -600,11 +692,18 @@ impl<'a> Printer<'a> {
         decl: &'a KotlinClassDecl,
         container: Container,
         own_frame: bool,
+        mut primary_comments: Option<PrimaryCtorComments<'a>>,
+        header_cp: Option<(OutCheckpoint, usize)>,
     ) {
         let _ = container;
         if own_frame && container == Container::Facade {
             self.kt_class_frame(c, decl);
         }
+        let saved_stmt_comments = primary_comments
+            .as_mut()
+            .map(|pc| self.stmt_comments.replace(std::mem::take(&mut pc.by_stmt)));
+        let mut fallback_cp = header_cp;
+        let mut has_init_cp = false;
         let mut printed = vec![false; decl.properties.len()];
         if let Some(p) = &decl.primary {
             for &pi in p.property.iter().flatten() {
@@ -627,20 +726,62 @@ impl<'a> Printer<'a> {
                     }
                     *slot = true;
                     if let Some(p) = decl.properties.get(idx) {
+                        if let Some(lines) = primary_comments
+                            .as_mut()
+                            .and_then(|pc| pc.by_prop.remove(&idx))
+                        {
+                            for text in lines {
+                                self.user_comment_lines(text);
+                            }
+                        }
                         self.kt_property(c, p);
                     }
                 }
                 KInit::Block(stmts) => {
+                    let leading: Vec<&'a str> = primary_comments
+                        .as_mut()
+                        .map(|pc| std::mem::take(&mut pc.unmatched))
+                        .unwrap_or_default();
                     self.out.w("init ");
-                    self.kt_body_block(stmts);
+                    if !leading.is_empty() || (!stmts.is_empty() && primary_comments.is_some()) {
+                        self.out.w("{");
+                        self.out.nl();
+                        self.out.indent += 1;
+                        for text in leading {
+                            self.user_comment_lines(text);
+                        }
+                        if !has_init_cp {
+                            fallback_cp = Some((self.out.checkpoint(), self.out.indent));
+                            has_init_cp = true;
+                        }
+                        self.kt_stmts(stmts);
+                        self.out.indent -= 1;
+                        self.out.w("}");
+                    } else {
+                        self.kt_body_block(stmts);
+                    }
                     self.out.nl();
                 }
             }
         }
         for (i, p) in decl.properties.iter().enumerate() {
             if !printed.get(i).copied().unwrap_or(false) {
+                if let Some(lines) = primary_comments
+                    .as_mut()
+                    .and_then(|pc| pc.by_prop.remove(&i))
+                {
+                    for text in lines {
+                        self.user_comment_lines(text);
+                    }
+                }
                 self.kt_property(c, p);
             }
+        }
+        if let Some(saved) = saved_stmt_comments {
+            if let Some((cp, indent)) = fallback_cp {
+                self.flush_unconsumed_stmt_comments(cp, indent);
+            }
+            self.stmt_comments = saved;
         }
         if own_frame && container == Container::Facade {
             self.frames.pop();
@@ -682,10 +823,36 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// Emits any user comments attached to a Kotlin property's backing field, getter, or
+    /// setter (in that order).
+    fn emit_property_user_comment(&mut self, p: &PropertyAst) {
+        let Some(uc) = self.user_comments else {
+            return;
+        };
+        if let Some(f) = p.field {
+            if let Some(text) = uc.field(f) {
+                self.user_comment_lines(text);
+            }
+        }
+        if let Some(g) = p.getter {
+            if let Some(text) = uc.method(g) {
+                self.user_comment_lines(text);
+            }
+        }
+        if let Some(s) = p.setter {
+            if Some(s) != p.getter {
+                if let Some(text) = uc.method(s) {
+                    self.user_comment_lines(text);
+                }
+            }
+        }
+    }
+
     /// Prints a property of a metadata declaration (`docs/KOTLIN.md` §4.9).
     fn kt_property(&mut self, c: &'a ClassAst, p: &'a PropertyAst) {
         let _ = c;
         let start = self.out.start();
+        self.emit_property_user_comment(p);
         for a in &p.annotations {
             self.kt_annotation(a, None);
             self.out.nl();
@@ -741,7 +908,7 @@ impl<'a> Printer<'a> {
                 self.out.w("get");
             }
             self.out.w("() ");
-            self.kt_accessor_body(b, &[]);
+            self.kt_accessor_body(p.getter, b, &[]);
         }
         if let Some(b) = &p.set_body {
             self.out.nl();
@@ -760,7 +927,7 @@ impl<'a> Printer<'a> {
                 .iter()
                 .position(|d| d.role == crate::stmt::LocalRole::Param)
                 .and_then(LocalId::from_index);
-            self.kt_accessor_body_with_param(b, value);
+            self.kt_accessor_body_with_param(p.setter, b, value);
         } else if let Some(v) = p.setter_access {
             self.out.nl();
             self.kt_visibility(v);
@@ -783,28 +950,74 @@ impl<'a> Printer<'a> {
     }
 
     /// A getter body: `{ .. }` over its own table.
-    fn kt_accessor_body(&mut self, b: &'a crate::stmt::Body, params: &[LocalId]) {
+    fn kt_accessor_body(
+        &mut self,
+        method: Option<MethodId>,
+        b: &'a crate::stmt::Body,
+        params: &[LocalId],
+    ) {
         let saved = std::mem::replace(&mut self.ktp.in_accessor, true);
-        self.kt_push_code(&b.locals, params, &b.stmts, &[], &[]);
-        self.kt_body_block(&b.stmts);
+        self.kt_push_code(method, &b.locals, params, &[], &b.stmts, &[], &[]);
+        if let Some(m) = method {
+            self.kt_method_body_block(m, &b.stmts);
+        } else {
+            self.kt_body_block(&b.stmts);
+        }
         self.frames.pop();
         self.ktp.in_accessor = saved;
     }
 
     /// A setter: `value) { .. }`, its first parameter named `value`.
-    fn kt_accessor_body_with_param(&mut self, b: &'a crate::stmt::Body, value: Option<LocalId>) {
+    fn kt_accessor_body_with_param(
+        &mut self,
+        method: Option<MethodId>,
+        b: &'a crate::stmt::Body,
+        value: Option<LocalId>,
+    ) {
         let saved = std::mem::replace(&mut self.ktp.in_accessor, true);
-        let params: Vec<LocalId> = value.into_iter().collect();
-        let fixed: Vec<(LocalId, Box<str>)> =
-            value.map(|v| (v, "value".into())).into_iter().collect();
-        self.kt_push_code(&b.locals, &params, &b.stmts, &[], &fixed);
+        let params: &[LocalId] = value.as_slice();
+        let param_indices_opt = if self.out.local_nav_enabled() {
+            value.map(|v| (v, 0u16))
+        } else {
+            None
+        };
+        let param_indices: &[(LocalId, u16)] = param_indices_opt.as_slice();
+        let fixed: Vec<(LocalId, Box<str>)> = value
+            .map(|v| {
+                let name = b
+                    .locals
+                    .get(v.index())
+                    .and_then(|d| match &d.name_hint {
+                        Some(crate::stmt::NameHint::User(u)) if super::is_kotlin_identifier(u) => {
+                            Some(u.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "value".into());
+                (v, name)
+            })
+            .into_iter()
+            .collect();
+        self.kt_push_code(
+            method,
+            &b.locals,
+            params,
+            param_indices,
+            &b.stmts,
+            &[],
+            &fixed,
+        );
         if let Some(v) = value {
-            self.kt_local_name(v);
+            self.kt_local_name_decl(v);
         } else {
             self.out.w("value");
         }
         self.out.w(") ");
-        self.kt_body_block(&b.stmts);
+        if let Some(m) = method {
+            self.kt_method_body_block(m, &b.stmts);
+        } else {
+            self.kt_body_block(&b.stmts);
+        }
         self.frames.pop();
         self.ktp.in_accessor = saved;
     }
@@ -869,6 +1082,7 @@ impl<'a> Printer<'a> {
     fn kt_field_decl(&mut self, c: &'a ClassAst, f: &'a FieldAst, container: Container) {
         let outer_member = self.member.replace(MemberKey::Field(f.id));
         let start = self.out.start();
+        self.emit_field_user_comment(f.id);
         for text in &f.comments {
             self.kt_comment_lines(text);
         }
@@ -936,7 +1150,7 @@ impl<'a> Printer<'a> {
         self.kt_ty(&f.ty, nullable);
         if let Some(init) = &f.init {
             self.out.w(" = ");
-            self.kt_push_code(&f.locals, &[], &[], &[init], &[]);
+            self.kt_push_code(None, &f.locals, &[], &[], &[], &[init], &[]);
             self.kt_expr(init, 0);
             self.frames.pop();
         } else if is_val {
@@ -1020,6 +1234,9 @@ impl<'a> Printer<'a> {
             None => self.member,
         };
         let start = self.out.start();
+        if let Some(f) = field {
+            self.emit_field_user_comment(f);
+        }
         for text in k.comments() {
             self.kt_comment_lines(text);
         }
@@ -1037,7 +1254,7 @@ impl<'a> Printer<'a> {
         let args = k.args();
         if !args.is_empty() {
             let exprs: Vec<&Expr> = args.iter().collect();
-            self.kt_push_code(k.locals(), &[], &[], &exprs, &[]);
+            self.kt_push_code(None, k.locals(), &[], &[], &[], &exprs, &[]);
             self.kt_args(args);
             self.frames.pop();
         }
@@ -1065,7 +1282,7 @@ impl<'a> Printer<'a> {
         };
         let start = self.out.start();
         self.frames.push(Frame::Class(c));
-        self.kt_class_body(c, Container::Class, true);
+        self.kt_class_body(c, Container::Class, true, None, None);
         self.frames.pop();
         self.out.span(start, SpanId::Class(c.id));
         self.leave_class(saved);
@@ -1077,6 +1294,7 @@ impl<'a> Printer<'a> {
     fn kt_method_decl(&mut self, c: &'a ClassAst, m: &'a MethodAst, container: Container) {
         let outer_member = self.member.replace(MemberKey::Method(m.id));
         let start = self.out.start();
+        self.emit_method_user_comment(m.id);
         self.kt_notes(&m.notes);
         for text in &m.comments {
             self.kt_comment_lines(text);
@@ -1106,9 +1324,17 @@ impl<'a> Printer<'a> {
                     self.kt_decl_no_form("static initialiser outside an object");
                     self.out.nl();
                 }
-                self.kt_push_code(&m.body.locals, &[], &m.body.stmts, &[], &[]);
+                self.kt_push_code(
+                    Some(m.id),
+                    &m.body.locals,
+                    &[],
+                    &[],
+                    &m.body.stmts,
+                    &[],
+                    &[],
+                );
                 self.out.w("init ");
-                self.kt_body_block(&m.body.stmts);
+                self.kt_method_body_block(m.id, &m.body.stmts);
                 self.frames.pop();
             }
             (_, MethodKind::Constructor) => self.kt_constructor(c, m),
@@ -1127,7 +1353,24 @@ impl<'a> Printer<'a> {
             self.out.nl();
         }
         let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
-        self.kt_push_code(&m.body.locals, &params, &m.body.stmts, &[], &[]);
+        let param_indices: Vec<(LocalId, u16)> = if self.out.local_nav_enabled() {
+            params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &id)| u16::try_from(i).ok().map(|k| (id, k)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.kt_push_code(
+            Some(m.id),
+            &m.body.locals,
+            &params,
+            &param_indices,
+            &m.body.stmts,
+            &[],
+            &[],
+        );
         let enum_ctor = c.kind == JClassKind::Enum;
         let is_local_class = matches!(
             self.aliases.class_name(self.symbols, c.ty).nesting,
@@ -1189,14 +1432,18 @@ impl<'a> Printer<'a> {
                 }
             }
         }
-        if !rest.is_empty() {
+        if !rest.is_empty()
+            || self
+                .user_comments
+                .is_some_and(|uc| uc.has_method_offsets(m.id))
+        {
             let body_stmts = if m.tier >= Tier::Listing {
                 unwrap_stub_guarded_throw(rest)
             } else {
                 rest
             };
             self.out.w(" ");
-            self.kt_body_block(body_stmts);
+            self.kt_method_body_block(m.id, body_stmts);
         }
         self.frames.pop();
     }
@@ -1278,11 +1525,42 @@ impl<'a> Printer<'a> {
         let fixed: Vec<(LocalId, Box<str>)> = k
             .params
             .iter()
-            .map(|p| (p.local, p.name.clone()))
+            .map(|p| {
+                let name = m
+                    .body
+                    .locals
+                    .get(p.local.index())
+                    .and_then(|d| match &d.name_hint {
+                        Some(crate::stmt::NameHint::User(u)) if super::is_kotlin_identifier(u) => {
+                            Some(u.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| p.name.clone());
+                (p.local, name)
+            })
             .chain(k.receiver_local.map(|r| (r, "this".into())))
             .collect();
+        let param_indices: Vec<(LocalId, u16)> = if self.out.local_nav_enabled() {
+            let off = usize::from(k.receiver.is_some());
+            k.params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| u16::try_from(i + off).ok().map(|idx| (p.local, idx)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let defaults: Vec<&Expr> = k.params.iter().filter_map(|p| p.default.as_ref()).collect();
-        self.kt_push_code(&m.body.locals, &params, &m.body.stmts, &defaults, &fixed);
+        self.kt_push_code(
+            Some(m.id),
+            &m.body.locals,
+            &params,
+            &param_indices,
+            &m.body.stmts,
+            &defaults,
+            &fixed,
+        );
         let can_jvm_name = !matches!(k.modifiers.modality, Modality::Open | Modality::Abstract)
             && !k.modifiers.flags.contains(KFlags::OVERRIDE);
         let is_internal = k.modifiers.visibility == KVisibility::Internal;
@@ -1381,7 +1659,7 @@ impl<'a> Printer<'a> {
         let saved = std::mem::replace(&mut self.ktp.this_local, ret_local);
         if !m.has_no_body() {
             self.out.w(" ");
-            self.kt_body_block(&m.body.stmts);
+            self.kt_method_body_block(m.id, &m.body.stmts);
         }
         self.ktp.this_local = saved;
         self.frames.pop();
@@ -1404,10 +1682,10 @@ impl<'a> Printer<'a> {
         }
         if let Some((kind, target)) = prop_nav.filter(|_| self.out.nav_enabled()) {
             let start = self.out.start();
-            self.kt_local_name(p.local);
+            self.kt_local_name_decl(p.local);
             self.out.nav_span(start, kind, target);
         } else {
-            self.kt_local_name(p.local);
+            self.kt_local_name_decl(p.local);
         }
         self.out.w(": ");
         if unsafe_variance {
@@ -1427,7 +1705,24 @@ impl<'a> Printer<'a> {
             self.out.nl();
         }
         let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
-        self.kt_push_code(&m.body.locals, &params, &m.body.stmts, &[], &[]);
+        let param_indices: Vec<(LocalId, u16)> = if self.out.local_nav_enabled() {
+            params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &id)| u16::try_from(i).ok().map(|k| (id, k)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.kt_push_code(
+            Some(m.id),
+            &m.body.locals,
+            &params,
+            &param_indices,
+            &m.body.stmts,
+            &[],
+            &[],
+        );
         let a = m.access;
         if a.is_static() {
             match container {
@@ -1502,7 +1797,7 @@ impl<'a> Printer<'a> {
         self.kt_where(&m.type_params);
         if !m.has_no_body() {
             self.out.w(" ");
-            self.kt_body_block(&m.body.stmts);
+            self.kt_method_body_block(m.id, &m.body.stmts);
         }
         self.frames.pop();
     }
@@ -1525,7 +1820,7 @@ impl<'a> Printer<'a> {
             if var {
                 self.out.w("vararg ");
             }
-            self.kt_local_name(p.local);
+            self.kt_local_name_decl(p.local);
             self.out.w(": ");
             match (decl.and_then(|d| d.kotlin.as_ref()), ty) {
                 (Some(k), _) if !var => self.kt_ktype(&k.ty),
@@ -1552,7 +1847,7 @@ impl<'a> Printer<'a> {
             self.kt_comment_lines(text);
         }
         let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
-        self.kt_push_code(&m.body.locals, &params, &m.body.stmts, &[], &[]);
+        self.kt_push_code(None, &m.body.locals, &params, &[], &m.body.stmts, &[], &[]);
         let a = m.access;
         if a.is_static() && !m.constructor {
             match container {

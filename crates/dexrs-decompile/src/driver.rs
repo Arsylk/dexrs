@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    ClassNesting, JType, MethodKind, NavSpans, NavTarget, PrintOptions, SourceMap, Tier, UnitAst,
+    ClassNesting, JType, LocalNavSpan, MethodKind, NavSpans, NavTarget, PrintOptions, SourceMap,
+    Tier, UnitAst,
 };
 use dexrs_idioms::{IdiomTarget, MethodFacts, Plan, StagePlan, UnitId};
 use dexrs_ir::{Fuel, MethodIr};
@@ -60,6 +61,10 @@ pub struct KotlinUnitOutput {
     /// Resolved navigation targets for [`imports`](Self::imports), sorted by import string;
     /// empty unless [`DecompileOptions::nav`] is enabled.
     pub import_targets: Vec<(String, NavTarget)>,
+    /// Local variable and parameter navigation spans relative to [`body`](Self::body),
+    /// `Some` only when [`DecompileOptions::local_nav`] (or [`PrintOptions::local_nav`])
+    /// is enabled.
+    pub body_local_nav: Option<Vec<LocalNavSpan>>,
 }
 
 /// What decompiling one unit produced (`docs/DECOMPILE.md` §12).
@@ -78,6 +83,10 @@ pub struct UnitOutput {
     /// Identifier navigation spans relative to [`text`](Self::text), `Some` only when
     /// [`DecompileOptions::nav`] (or [`PrintOptions::nav`]) is enabled.
     pub nav: Option<NavSpans>,
+    /// Local variable and parameter navigation spans relative to [`text`](Self::text),
+    /// `Some` only when [`DecompileOptions::local_nav`] (or [`PrintOptions::local_nav`])
+    /// is enabled.
+    pub local_nav: Option<Vec<LocalNavSpan>>,
     /// The file's path relative to the export root (`com/x/Top.java` or `com/x/Top.kt`); the
     /// source map goes to the same path with `.map` appended.
     pub path: String,
@@ -692,6 +701,11 @@ fn unit_output(
         // `DecompileOptions::tidy`, whatever `opts.print` says.
         tidy: opts.tidy,
         nav: opts.nav || opts.print.nav,
+        local_nav: opts.local_nav || opts.print.local_nav,
+        user_comments: opts
+            .user_comments
+            .clone()
+            .or_else(|| opts.print.user_comments.clone()),
         ..opts.print.clone()
     };
     let mut cx = Cx {
@@ -757,6 +771,7 @@ fn unit_output(
         text: done.output.text,
         source_map: done.output.source_map,
         nav: done.output.nav,
+        local_nav: done.output.local_nav,
         path: done.output.path,
         methods,
         classes,
@@ -777,6 +792,7 @@ fn empty_output(unit: UnitId) -> UnitOutput {
         text: String::new(),
         source_map: SourceMap::default(),
         nav: None,
+        local_nav: None,
         path: String::new(),
         methods: Vec::new(),
         classes: Vec::new(),

@@ -9,6 +9,7 @@ Thank you for your interest in contributing to `dexrs`!
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — crate boundaries, acyclic dependency rules, and core goals.
 - [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) — Rust style, error handling, fuel bounds, and lint rules.
 - [`docs/TESTING.md`](docs/TESTING.md) — fixtures, differential oracles, and running checks.
+- [`docs/VERSIONING.md`](docs/VERSIONING.md) — semantic versioning, schema compatibility, and release checklist.
 
 ## Non-Negotiable Engineering Rules
 

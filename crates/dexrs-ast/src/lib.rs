@@ -160,6 +160,7 @@
 )]
 
 mod alias;
+mod comments;
 mod env;
 mod error;
 mod expr;
@@ -178,6 +179,9 @@ pub use alias::{
     AliasTable, ClassAlias, ClassName, ClassNesting, MemberAlias, RESERVED_WORDS,
     RESTRICTED_IDENTIFIERS, is_java_identifier, is_reserved_word,
 };
+pub use comments::{
+    MAX_USER_COMMENT_BYTES, UserComments, sanitize_user_comment, sanitize_user_comment_lines,
+};
 pub use env::{MAX_SUPERTYPE_WALK, NameEnv};
 pub use error::{Error, Result};
 pub use expr::{Expr, ExprKind, JBinOp, JRefQualifier, JUnOp, LambdaBody, LocalId, Provenance};
@@ -192,7 +196,10 @@ pub use kotlin::{
     WhenSubject,
 };
 pub use literal::{JString, Literal, escape_comment, is_printable};
-pub use nav::{NavKind, NavSpan, NavSpans, NavTarget, kotlin_import_ident_range};
+pub use nav::{
+    LocalNavSpan, NavKind, NavSpan, NavSpans, NavTarget, kotlin_import_ident_range,
+    normalize_local_nav, shift_local_nav,
+};
 pub use print::{
     BuiltinForm, JavaOutput, KOTLIN_HARD_KEYWORDS, KotlinOutput, MappedBuiltin, PrintContext,
     PrintOptions, can_complete_normally, is_kotlin_hard_keyword, is_kotlin_identifier,

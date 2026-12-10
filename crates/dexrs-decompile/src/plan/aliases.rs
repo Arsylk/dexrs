@@ -50,6 +50,7 @@ use super::bridges::Bridges;
 use super::units::{Membership, Units};
 use crate::enum_order::{self, IrSource, Lifter};
 use crate::names::binary_name;
+use crate::renames::{UserRenames, is_valid_user_identifier};
 use crate::stage::StageIrs;
 
 /// The package the unnamed package is printed as when classes of named packages refer to
@@ -70,6 +71,8 @@ pub(crate) struct AliasOptions<'a> {
     /// enables Kotlin unprintable-name renaming (`docs/KOTLIN.md` §5.1) and excludes
     /// `KmProperty` accessors from smart-naming's accessor rule (§7).
     pub kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
+    /// Optional user-specified symbol renames (`docs/DAEMON.md` §3.6).
+    pub user_renames: Option<&'a UserRenames>,
 }
 
 /// The alias table as a provider reads it (`NameView`, `docs/PLUGINS.md` §4.3): the printed
@@ -117,6 +120,9 @@ pub(crate) fn compute(
     if let Some(p) = opts.names {
         propose_classes(program, units, p, short, kotlin, &renamed_classes, &mut t);
     }
+    if let Some(ur) = opts.user_renames.filter(|u| !u.classes.is_empty()) {
+        apply_user_classes(program, units, kotlin, &ur.classes, &mut t);
+    }
     let constants = enum_constant_names(program, opts.lift_budget, irs);
     let kept = fields(program, units, decl_refs, &constants, short, kotlin, &mut t);
     // The enum constants named like a root package obscure it in their units; the classes
@@ -155,7 +161,7 @@ pub(crate) fn compute(
             renamed.insert(f);
         }
     }
-    // The hierarchy the field and accessor proposals are checked against, shared by both.
+    // The hierarchy the field, accessor, and user-rename checks share.
     let mut hierarchy = Hierarchy::default();
     if let Some(p) = opts.names {
         let fields = FieldProposals {
@@ -167,6 +173,18 @@ pub(crate) fn compute(
         };
         propose_fields(program, &fields, &kept.derived, &mut hierarchy, &mut t);
     }
+    if let Some(ur) = opts.user_renames.filter(|u| !u.fields.is_empty()) {
+        apply_user_fields(
+            program,
+            units,
+            decl_refs,
+            kotlin,
+            &ur.fields,
+            &mut hierarchy,
+            &mut renamed,
+            &mut t,
+        );
+    }
     resolve_renamed_fields(program, &renamed, &mut t);
     let mut accessors = opts
         .names
@@ -177,9 +195,18 @@ pub(crate) fn compute(
             lift_budget: opts.lift_budget,
             short,
             kotlin: opts.kotlin,
-            hierarchy,
         });
-    methods(program, bridges, short, kotlin, accessors.as_mut(), &mut t);
+    let user_methods = opts.user_renames.map(|u| &u.methods);
+    methods(
+        program,
+        bridges,
+        short,
+        kotlin,
+        accessors.as_mut(),
+        user_methods,
+        &mut hierarchy,
+        &mut t,
+    );
     t
 }
 
@@ -1287,10 +1314,10 @@ fn resolve_renamed_fields(program: &Program<'_>, renamed: &BTreeSet<FieldId>, t:
                 .map(|d| d.id),
             _ => None,
         };
-        let Some(new) = decl
-            .filter(|d| renamed.contains(d))
-            .and_then(|d| t.field(d).map(|a| a.name.clone()))
-        else {
+        let Some(decl_id) = decl.filter(|d| renamed.contains(d)) else {
+            continue;
+        };
+        let Some(new) = t.field(decl_id).map(|a| a.name.clone()) else {
             continue;
         };
         let original = s
@@ -1299,6 +1326,9 @@ fn resolve_renamed_fields(program: &Program<'_>, renamed: &BTreeSet<FieldId>, t:
             .unwrap_or("")
             .to_owned();
         t.rename_field(f, &new, &original);
+        if t.is_user_renamed_field(decl_id) {
+            t.mark_user_field(f);
+        }
     }
 }
 
@@ -1443,15 +1473,22 @@ fn method_name<'s>(program: &'s Program<'_>, m: MethodId) -> &'s str {
 /// Method renames by override group, at the declarations and under every id resolving to
 /// a renamed declaration. With `accessors`, a verified accessor among the renamed methods
 /// is named after its field ([`name_accessors`]) before the ids resolving to it are.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "method alias planning with optional smart accessors, user renames, and shared hierarchy"
+)]
 fn methods(
     program: &Program<'_>,
     bridges: &Bridges,
     short: Option<&ShortRule<'_>>,
     kotlin: bool,
     accessors: Option<&mut Accessors<'_, '_, '_, '_>>,
+    user_methods: Option<&BTreeMap<MethodId, Box<str>>>,
+    hierarchy: &mut Hierarchy,
     t: &mut AliasTable,
 ) {
     let s = program.symbols();
+    let has_user = user_methods.is_some_and(|m| !m.is_empty());
     let mut seeds: BTreeSet<MethodId> = BTreeSet::new();
     // The methods the short-name rule would rename, by group once the groups are known.
     let mut short_seeds: BTreeSet<MethodId> = BTreeSet::new();
@@ -1491,7 +1528,7 @@ fn methods(
         }
         duplicates.extend(by_params.into_values().filter(|same| same.len() > 1));
     }
-    if seeds.is_empty() && duplicates.is_empty() && short_seeds.is_empty() {
+    if seeds.is_empty() && duplicates.is_empty() && short_seeds.is_empty() && !has_user {
         return;
     }
     let groups = OverrideGroups::compute(program, bridges);
@@ -1544,11 +1581,25 @@ fn methods(
             renamed.insert(m);
         }
     }
+    if !renamed.is_empty() {
+        if let Some(a) = accessors {
+            name_accessors(program, &groups, &renamed, a, hierarchy, t);
+        }
+    }
+    if let Some(um) = user_methods.filter(|m| !m.is_empty()) {
+        apply_user_methods(
+            program,
+            bridges,
+            &groups,
+            kotlin,
+            um,
+            hierarchy,
+            &mut renamed,
+            t,
+        );
+    }
     if renamed.is_empty() {
         return;
-    }
-    if let Some(a) = accessors {
-        name_accessors(program, &groups, &renamed, a, t);
     }
     let kinds = [
         InvokeKind::Virtual,
@@ -1568,6 +1619,9 @@ fn methods(
         if let Some(d) = decl {
             if let Some(alias) = t.method(d).map(|a| a.name.clone()) {
                 t.rename_method(m, &alias, method_name(program, m));
+                if t.is_user_renamed_method(d) {
+                    t.mark_user_method(m);
+                }
             }
         }
     }
@@ -2134,14 +2188,13 @@ impl FieldIndex {
 }
 
 /// What naming accessors needs (`docs/PLUGINS.md` §6.4): the provider, the IRs with the
-/// plan's lift budget, the short-name rule, and the hierarchy the field proposals walked.
+/// plan's lift budget, and the short-name rule.
 pub(crate) struct Accessors<'p, 'i, 's, 'k> {
     provider: &'p dyn NameProvider,
     irs: &'i StageIrs<'i>,
     lift_budget: u64,
     short: Option<&'s ShortRule<'s>>,
     kotlin: Option<&'k dexrs_kotlin::KotlinProgram>,
-    hierarchy: Hierarchy,
 }
 
 /// How many types the walk for one class's related types (its supertypes, its subtypes and
@@ -2167,6 +2220,7 @@ fn name_accessors(
     groups: &OverrideGroups,
     renamed: &BTreeSet<MethodId>,
     a: &mut Accessors<'_, '_, '_, '_>,
+    hierarchy: &mut Hierarchy,
     t: &mut AliasTable,
 ) {
     let s = program.symbols();
@@ -2207,8 +2261,8 @@ fn name_accessors(
             a.provider.accessor(program, m, &ir)
         })
         .collect();
-    a.hierarchy.start();
-    let mut index = MethodIndex::default();
+    hierarchy.start();
+    let mut index = MethodIndex::accessors_only();
     for (&m, acc) in candidates.iter().zip(found) {
         let Some(acc) = acc else {
             continue;
@@ -2226,13 +2280,13 @@ fn name_accessors(
         if !is_constant_name(&name) || a.short.is_some_and(|r| r.renames_method(&name)) {
             continue;
         }
-        let Some(related) = a.hierarchy.related(program, class.ty) else {
+        let Some(related) = hierarchy.related(program, class.ty) else {
             continue;
         };
         let count = arity(program, m);
         let taken = related
             .iter()
-            .any(|&ty| index.clashes(program, t, &mut a.hierarchy, ty, m, &name, count));
+            .any(|&ty| index.clashes(program, t, hierarchy, ty, m, &name, count));
         if !taken {
             t.rename_method(m, &name, method_name(program, m));
             let varargs = class.methods.get(i).is_some_and(|d| d.access.is_varargs());
@@ -2323,14 +2377,63 @@ fn arity(program: &Program<'_>, m: MethodId) -> usize {
 /// variable arity.
 type IndexedMethod = (MethodId, usize, bool);
 
-/// The methods of each program class the accessor names looked a name up in whose printed
-/// names start with `get` or `set` (the only names an accessor takes), by printed name.
-#[derive(Default)]
+/// The methods of each program class looked up by printed name (restricted to `get`/`set`
+/// names for accessor naming, or all non-initialiser methods for user method renames).
 struct MethodIndex {
     by_type: BTreeMap<TypeId, BTreeMap<Box<str>, Vec<IndexedMethod>>>,
+    accessors_only: bool,
 }
 
 impl MethodIndex {
+    fn accessors_only() -> Self {
+        Self {
+            by_type: BTreeMap::new(),
+            accessors_only: true,
+        }
+    }
+
+    fn all() -> Self {
+        Self {
+            by_type: BTreeMap::new(),
+            accessors_only: false,
+        }
+    }
+
+    fn index_type(
+        &mut self,
+        program: &Program<'_>,
+        t: &AliasTable,
+        hierarchy: &mut Hierarchy,
+        ty: TypeId,
+        def: &ClassDef,
+    ) -> Option<&BTreeMap<Box<str>, Vec<IndexedMethod>>> {
+        let accessors_only = self.accessors_only;
+        match self.by_type.entry(ty) {
+            Entry::Occupied(e) => Some(e.into_mut()),
+            Entry::Vacant(e) => {
+                if !hierarchy.charge(def.methods.len().max(1)) {
+                    return None;
+                }
+                let s = program.symbols();
+                let mut names: BTreeMap<Box<str>, Vec<IndexedMethod>> = BTreeMap::new();
+                for d in &def.methods {
+                    let printed = t.method_name(s, d.id);
+                    if printed == "<init>" || printed == "<clinit>" {
+                        continue;
+                    }
+                    if !accessors_only || printed.starts_with("get") || printed.starts_with("set") {
+                        names.entry(printed.into()).or_default().push((
+                            d.id,
+                            arity(program, d.id),
+                            d.access.is_varargs(),
+                        ));
+                    }
+                }
+                Some(e.insert(names))
+            }
+        }
+    }
+
     /// Whether a method of type `ty` other than `m` prints as `name` with `count`
     /// parameters, or as a variable-arity method with no more fixed parameters than that
     /// (`docs/PLUGINS.md` §4.3), or the budget is spent. A program class's methods are read
@@ -2363,26 +2466,8 @@ impl MethodIndex {
                 clash(params, fm.decl.access.is_varargs())
             });
         };
-        let names = match self.by_type.entry(ty) {
-            Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => {
-                if !hierarchy.charge(def.methods.len().max(1)) {
-                    return true;
-                }
-                let s = program.symbols();
-                let mut names: BTreeMap<Box<str>, Vec<IndexedMethod>> = BTreeMap::new();
-                for d in &def.methods {
-                    let printed = t.method_name(s, d.id);
-                    if printed.starts_with("get") || printed.starts_with("set") {
-                        names.entry(printed.into()).or_default().push((
-                            d.id,
-                            arity(program, d.id),
-                            d.access.is_varargs(),
-                        ));
-                    }
-                }
-                e.insert(names)
-            }
+        let Some(names) = self.index_type(program, t, hierarchy, ty, def) else {
+            return true;
         };
         if !hierarchy.charge(1) {
             return true;
@@ -2393,10 +2478,74 @@ impl MethodIndex {
         })
     }
 
+    /// Whether a method of type `ty` outside `group_set` (and not a regenerated bridge
+    /// targeting `group_set`) prints as `name` with a clashing arity or varargs count.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "hierarchy clash lookup across override group and bridge exclusions"
+    )]
+    fn clashes_group(
+        &mut self,
+        program: &Program<'_>,
+        t: &AliasTable,
+        hierarchy: &mut Hierarchy,
+        bridges: &Bridges,
+        ty: TypeId,
+        group_set: &BTreeSet<MethodId>,
+        name: &str,
+        count: usize,
+        is_varargs: bool,
+    ) -> bool {
+        let clash = |params: usize, varargs: bool| {
+            params == count
+                || (varargs && params.saturating_sub(1) <= count)
+                || (is_varargs && count.saturating_sub(1) <= params)
+        };
+        let Some(def) = program.class(ty) else {
+            if !hierarchy.charge(1) {
+                return true;
+            }
+            return program.framework_methods(ty, name).iter().any(|fm| {
+                let params =
+                    dexrs_ir::split_method_descriptor(&fm.descriptor).map_or(0, |(p, _)| p.len());
+                clash(params, fm.decl.access.is_varargs())
+            });
+        };
+        let Some(names) = self.index_type(program, t, hierarchy, ty, def) else {
+            return true;
+        };
+        if !hierarchy.charge(1) {
+            return true;
+        }
+        names.get(name).is_some_and(|list| {
+            list.iter().any(|&(id, params, varargs)| {
+                !group_set.contains(&id)
+                    && !bridges
+                        .target(id)
+                        .is_some_and(|tgt| group_set.contains(&tgt))
+                    && clash(params, varargs)
+            })
+        })
+    }
+
     /// Records that method `entry.0` of program class `ty` now prints as `name`.
     fn add(&mut self, ty: TypeId, name: &str, entry: IndexedMethod) {
         if let Some(names) = self.by_type.get_mut(&ty) {
             names.entry(name.into()).or_default().push(entry);
+        }
+    }
+
+    /// Updates the index when method `entry.0` of program class `ty` changes from
+    /// `old_name` to `new_name`.
+    fn rename(&mut self, ty: TypeId, old_name: &str, new_name: &str, entry: IndexedMethod) {
+        if let Some(names) = self.by_type.get_mut(&ty) {
+            if let Some(list) = names.get_mut(old_name) {
+                list.retain(|&(id, _, _)| id != entry.0);
+                if list.is_empty() {
+                    names.remove(old_name);
+                }
+            }
+            names.entry(new_name.into()).or_default().push(entry);
         }
     }
 }
@@ -2672,6 +2821,619 @@ pub(crate) fn superinterfaces(
         }
     }
     out
+}
+
+/// Applies analyst-requested class renames (`UserRenames::classes`) in deterministic
+/// `ClassId` order, validating identifiers and disambiguating collisions in the class's
+/// scope (package for top-level classes; siblings, enclosing classes, and nested classes
+/// for member/local classes).
+fn apply_user_classes(
+    program: &Program<'_>,
+    units: &Units,
+    kotlin: bool,
+    user_classes: &BTreeMap<ClassId, Box<str>>,
+    t: &mut AliasTable,
+) {
+    let s = program.symbols();
+    let count = units.membership.len();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for i in 0..count {
+        if let Some(p) = nesting_parent(units, i) {
+            if let Some(list) = children.get_mut(p) {
+                list.push(i);
+            }
+        }
+    }
+    let mut prefixes: BTreeSet<String> = BTreeSet::new();
+    let mut pkg_counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    let mut sibling_counts: BTreeMap<usize, BTreeMap<String, usize>> = BTreeMap::new();
+    for c in program.classes() {
+        let i = c.id.index();
+        let cn = t.class_name(s, c.ty);
+        let simple = cn.simple.into_owned();
+        if let Some(p) = nesting_parent(units, i) {
+            if cn.nesting == ClassNesting::Member {
+                *sibling_counts
+                    .entry(p)
+                    .or_default()
+                    .entry(simple)
+                    .or_insert(0) += 1;
+            }
+        } else {
+            let pkg = cn.package.into_owned();
+            *pkg_counts
+                .entry(pkg.clone())
+                .or_default()
+                .entry(simple)
+                .or_insert(0) += 1;
+            let mut acc = String::new();
+            for seg in pkg.split('.').filter(|x| !x.is_empty()) {
+                if !acc.is_empty() {
+                    acc.push('.');
+                }
+                acc.push_str(seg);
+                prefixes.insert(acc.clone());
+            }
+        }
+    }
+    let dec = |map: &mut BTreeMap<String, usize>, k: &str| {
+        if let Some(n) = map.get_mut(k) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                map.remove(k);
+            }
+        }
+    };
+    for (&cid, wanted) in user_classes {
+        if !is_valid_user_identifier(wanted, true, kotlin) {
+            continue;
+        }
+        let Some(def) = program.get_class_by_id(cid) else {
+            continue;
+        };
+        let i = cid.index();
+        let cn = t.class_name(s, def.ty);
+        if cn.nesting == ClassNesting::Anonymous {
+            continue;
+        }
+        let pkg = cn.package.into_owned();
+        let old_simple = cn.simple.into_owned();
+        let outer = cn.outer;
+        let nesting = cn.nesting;
+        let parent = nesting_parent(units, i);
+        // Collect names currently printed by enclosing classes and classes nested inside `cid`.
+        let mut forbidden: BTreeSet<String> = BTreeSet::new();
+        let mut cur = parent;
+        for _ in 0..MAX_NESTING_WALK {
+            let Some(p) = cur else { break };
+            if let Some(pdef) = u32::try_from(p)
+                .ok()
+                .and_then(|id| program.get_class_by_id(ClassId(id)))
+            {
+                forbidden.insert(t.class_name(s, pdef.ty).simple.into_owned());
+            }
+            cur = nesting_parent(units, p);
+        }
+        let mut stack: Vec<usize> = children.get(i).cloned().unwrap_or_default();
+        let mut seen_sub: BTreeSet<usize> = BTreeSet::new();
+        while let Some(sub) = stack.pop() {
+            if !seen_sub.insert(sub) {
+                continue;
+            }
+            if let Some(sdef) = u32::try_from(sub)
+                .ok()
+                .and_then(|id| program.get_class_by_id(ClassId(id)))
+            {
+                forbidden.insert(t.class_name(s, sdef.ty).simple.into_owned());
+            }
+            if let Some(ch) = children.get(sub) {
+                stack.extend(ch.iter().copied());
+            }
+        }
+        // Temporarily remove old simple name from scope counts so renaming to self or swapping works.
+        if let Some(p) = parent {
+            if nesting == ClassNesting::Member {
+                if let Some(m) = sibling_counts.get_mut(&p) {
+                    dec(m, &old_simple);
+                }
+            }
+        } else if let Some(m) = pkg_counts.get_mut(&pkg) {
+            dec(m, &old_simple);
+        }
+        let is_free = |cand: &str| -> bool {
+            if !is_valid_user_identifier(cand, true, kotlin) || forbidden.contains(cand) {
+                return false;
+            }
+            if let Some(p) = parent {
+                nesting != ClassNesting::Member
+                    || sibling_counts
+                        .get(&p)
+                        .is_none_or(|m| m.get(cand).copied().unwrap_or(0) == 0)
+            } else {
+                let qualified = if pkg.is_empty() {
+                    cand.to_owned()
+                } else {
+                    format!("{pkg}.{cand}")
+                };
+                !prefixes.contains(&qualified)
+                    && pkg_counts
+                        .get(&pkg)
+                        .is_none_or(|m| m.get(cand).copied().unwrap_or(0) == 0)
+            }
+        };
+        let chosen = disambiguate_user_name(wanted, cid.0, is_free);
+        if let Some(p) = parent {
+            if nesting == ClassNesting::Member {
+                *sibling_counts
+                    .entry(p)
+                    .or_default()
+                    .entry(chosen.clone())
+                    .or_insert(0) += 1;
+            }
+        } else {
+            *pkg_counts
+                .entry(pkg.clone())
+                .or_default()
+                .entry(chosen.clone())
+                .or_insert(0) += 1;
+        }
+        let mut alias = match t.class(def.ty).cloned() {
+            Some(existing) => existing,
+            None => match outer {
+                Some(outer_ty) => {
+                    let mut member_alias = ClassAlias::member(&pkg, outer_ty, &chosen);
+                    member_alias.nesting = nesting;
+                    member_alias
+                }
+                None => ClassAlias::top_level(&pkg, &chosen),
+            },
+        };
+        alias.simple = chosen.clone().into();
+        if alias.renamed_from.is_none() {
+            let orig_own = own_name(program, units, i);
+            if orig_own.as_deref() != Some(chosen.as_str()) {
+                alias.renamed_from = Some(binary_name(s, def.ty).replace('/', ".").into());
+            }
+        }
+        t.set_class(def.ty, alias);
+    }
+}
+
+/// Field-name index for [`apply_user_fields`], keyed by printed name to declaring
+/// [`FieldId`]s for program classes so a field never collides with itself while still
+/// detecting collisions across the full inheritance hierarchy and framework classes.
+#[derive(Default)]
+struct UserFieldIndex {
+    program: BTreeMap<TypeId, BTreeMap<Box<str>, Vec<FieldId>>>,
+    framework: BTreeMap<TypeId, Option<BTreeSet<Box<str>>>>,
+}
+
+impl UserFieldIndex {
+    fn holds_other(
+        &mut self,
+        program: &Program<'_>,
+        t: &AliasTable,
+        hierarchy: &mut Hierarchy,
+        ty: TypeId,
+        self_fid: FieldId,
+        name: &str,
+    ) -> bool {
+        let s = program.symbols();
+        if let Some(def) = program.class(ty) {
+            let names = match self.program.entry(ty) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    if !hierarchy.charge(def.fields.len().max(1)) {
+                        return true;
+                    }
+                    let mut map: BTreeMap<Box<str>, Vec<FieldId>> = BTreeMap::new();
+                    for d in &def.fields {
+                        let printed = t.field_name(s, d.id);
+                        map.entry(printed.into()).or_default().push(d.id);
+                    }
+                    e.insert(map)
+                }
+            };
+            if !hierarchy.charge(1) {
+                return true;
+            }
+            return names
+                .get(name)
+                .is_some_and(|list| list.iter().any(|&id| id != self_fid));
+        }
+        let names = match self.framework.entry(ty) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let set = program
+                    .framework()
+                    .and_then(|fw| fw.find(s.type_desc(ty)))
+                    .map(|c| c.fields().map(|f| f.name().into()).collect::<BTreeSet<_>>());
+                if !hierarchy.charge(set.as_ref().map_or(1, |n| n.len().max(1))) {
+                    return true;
+                }
+                e.insert(set)
+            }
+        };
+        if !hierarchy.charge(1) {
+            return true;
+        }
+        names.as_ref().is_none_or(|set| set.contains(name))
+    }
+
+    fn rename(&mut self, ty: TypeId, fid: FieldId, old_name: &str, new_name: &str) {
+        if let Some(names) = self.program.get_mut(&ty) {
+            if let Some(list) = names.get_mut(old_name) {
+                list.retain(|&id| id != fid);
+                if list.is_empty() {
+                    names.remove(old_name);
+                }
+            }
+            names.entry(new_name.into()).or_default().push(fid);
+        }
+    }
+}
+
+/// Best-effort known related types of `ty` (itself, its known subtypes/implementers, and
+/// their known supertypes, plus `java.lang.Object` when known) used as a fallback when
+/// [`Hierarchy::related`] declines because an unrelated branch has an unknown type.
+fn collect_known_related(program: &Program<'_>, ty: TypeId) -> Arc<[TypeId]> {
+    let mut subtypes: Vec<TypeId> = vec![ty];
+    let mut seen: BTreeSet<TypeId> = BTreeSet::from([ty]);
+    let mut at = 0usize;
+    while let Some(&t) = subtypes.get(at) {
+        at += 1;
+        if seen.len() >= MAX_RELATED_TYPES {
+            break;
+        }
+        for &c in program.subclasses(t).iter().chain(program.implementers(t)) {
+            let Some(d) = program.get_class_by_id(c) else {
+                continue;
+            };
+            if seen.insert(d.ty) {
+                subtypes.push(d.ty);
+                if seen.len() >= MAX_RELATED_TYPES {
+                    break;
+                }
+            }
+        }
+    }
+    let mut out: BTreeSet<TypeId> = BTreeSet::new();
+    let mut stack: Vec<TypeId> = subtypes;
+    while let Some(t) = stack.pop() {
+        if out.len() >= MAX_RELATED_TYPES {
+            break;
+        }
+        if !out.insert(t) {
+            continue;
+        }
+        let Some(decl) = program.class_decl(t) else {
+            out.remove(&t);
+            continue;
+        };
+        stack.extend(
+            decl.superclass
+                .into_iter()
+                .chain(decl.interfaces.iter().copied())
+                .filter(|x| !out.contains(x)),
+        );
+    }
+    let object_ty = program.object_type();
+    if program.class_decl(object_ty).is_some() {
+        out.insert(object_ty);
+    }
+    out.insert(ty);
+    out.into_iter().collect()
+}
+
+/// Whether `ty` has any unresolved/external ancestor in its superclass chain or
+/// superinterface closure (or a cyclic/truncated hierarchy).
+fn has_unknown_ancestor(program: &Program<'_>, ty: TypeId) -> bool {
+    let mut chain = program.superclass_chain(ty);
+    if chain.by_ref().any(|t| program.class_decl(t).is_none()) {
+        return true;
+    }
+    if !matches!(chain.end(), Some(dexrs_model::ChainEnd::Root)) {
+        return true;
+    }
+    let mut budget = MAX_SUPERTYPE_WALK;
+    let ifaces = superinterfaces(program, ty, &mut budget);
+    budget == 0 || ifaces.iter().any(|&i| program.class_decl(i).is_none())
+}
+
+/// Applies analyst-requested field renames (`UserRenames::fields`) in deterministic
+/// `FieldId` order, validating identifiers, avoiding root-package obscuring and
+/// hierarchy field shadowing via [`Hierarchy::related`]/[`UserFieldIndex`], skipping
+/// `renamed_from` when `chosen == original`, and recording each renamed declaring field
+/// in `renamed` so [`resolve_renamed_fields`] propagates the rename to all resolving
+/// subclass references.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "user field alias resolution needs units, decl_refs, shared hierarchy, and alias table"
+)]
+fn apply_user_fields(
+    program: &Program<'_>,
+    units: &Units,
+    decl_refs: &DeclRefs,
+    kotlin: bool,
+    user_fields: &BTreeMap<FieldId, Box<str>>,
+    hierarchy: &mut Hierarchy,
+    renamed: &mut BTreeSet<FieldId>,
+    t: &mut AliasTable,
+) {
+    let s = program.symbols();
+    let roots = root_packages(program);
+    let wanted_roots: BTreeSet<String> = user_fields
+        .values()
+        .filter(|n| roots.contains(n.as_ref()))
+        .map(ToString::to_string)
+        .collect();
+    let mut scopes = if wanted_roots.is_empty() {
+        BTreeMap::new()
+    } else {
+        root_scopes(program, units, decl_refs, &wanted_roots)
+    };
+    hierarchy.start();
+    let mut index = UserFieldIndex::default();
+    let mut done_fields: BTreeSet<FieldId> = BTreeSet::new();
+    for (&fid, wanted) in user_fields {
+        if !is_valid_user_identifier(wanted, false, kotlin) {
+            continue;
+        }
+        let Some((c_def, decl_fid)) = resolve_declaring_field(program, fid) else {
+            continue;
+        };
+        if !done_fields.insert(decl_fid) {
+            continue;
+        }
+        let related = hierarchy
+            .related(program, c_def.ty)
+            .unwrap_or_else(|| collect_known_related(program, c_def.ty));
+        let old_printed = t.field_name(s, decl_fid).to_owned();
+        let chosen = disambiguate_user_name(wanted, decl_fid.0, |cand| {
+            if !is_valid_user_identifier(cand, false, kotlin) {
+                return false;
+            }
+            if roots.contains(cand) {
+                let marked = scopes.entry(cand.to_owned()).or_insert_with(|| {
+                    let single = BTreeSet::from([cand.to_owned()]);
+                    root_scopes(program, units, decl_refs, &single)
+                        .remove(cand)
+                        .unwrap_or_default()
+                });
+                if marked.contains(&c_def.ty) {
+                    return false;
+                }
+            }
+            !related
+                .iter()
+                .any(|&ty| index.holds_other(program, t, hierarchy, ty, decl_fid, cand))
+        });
+        index.rename(c_def.ty, decl_fid, &old_printed, &chosen);
+        let original = s
+            .get_field(decl_fid)
+            .and_then(|x| s.get_string(x.name))
+            .unwrap_or("");
+        if chosen == original {
+            t.clear_field(decl_fid);
+            renamed.remove(&decl_fid);
+        } else {
+            t.rename_field(decl_fid, &chosen, original);
+            t.mark_user_field(decl_fid);
+            renamed.insert(decl_fid);
+        }
+    }
+}
+
+/// Resolves `fid` to its declaring `(ClassDef, FieldId)` in `program`.
+fn resolve_declaring_field<'p>(
+    program: &'p Program<'_>,
+    fid: FieldId,
+) -> Option<(&'p ClassDef, FieldId)> {
+    if let Some((c, _)) = program.field_def(fid) {
+        return Some((c, fid));
+    }
+    match program.resolve_field(fid) {
+        Resolution::Defined { class, def }
+        | Resolution::DefinedInSuper {
+            found: class, def, ..
+        } => {
+            let c = program.get_class_by_id(class)?;
+            let decl_id = c.fields.get(def)?.id;
+            Some((c, decl_id))
+        }
+        _ => None,
+    }
+}
+
+/// Precomputed hierarchy metadata for one member of a user-renamed method override group.
+struct UserMethodGroupMember {
+    id: MethodId,
+    class_ty: TypeId,
+    arity: usize,
+    varargs: bool,
+    related: Arc<[TypeId]>,
+    old_printed: String,
+}
+
+/// Applies analyst-requested method renames (`UserRenames::methods`) in deterministic
+/// `MethodId` order, enforcing identifier validation, refusing `<init>`/`<clinit>`,
+/// framework-tainted override groups, and overridable groups with external/unresolved
+/// ancestors (`docs/DAEMON.md` §3.6), closing over the override group, disambiguating
+/// hierarchy-wide collisions (including `java.lang.Object` and framework supertypes), and
+/// skipping `renamed_from` when `chosen == original`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "user method alias resolution needs bridges, override groups, shared hierarchy, and alias table"
+)]
+fn apply_user_methods(
+    program: &Program<'_>,
+    bridges: &Bridges,
+    groups: &OverrideGroups,
+    kotlin: bool,
+    user_methods: &BTreeMap<MethodId, Box<str>>,
+    hierarchy: &mut Hierarchy,
+    renamed: &mut BTreeSet<MethodId>,
+    t: &mut AliasTable,
+) {
+    let resolve_kinds = [
+        InvokeKind::Virtual,
+        InvokeKind::Interface,
+        InvokeKind::Direct,
+        InvokeKind::Static,
+    ];
+    let object_ty = program.object_type();
+    let object_known = program.class_decl(object_ty).is_some();
+    hierarchy.start();
+    let mut index = MethodIndex::all();
+    let mut done_groups: BTreeSet<MethodId> = BTreeSet::new();
+    for (&m_key, wanted) in user_methods {
+        if !is_valid_user_identifier(wanted, false, kotlin) {
+            continue;
+        }
+        let decl_m = if program.method_def(m_key).is_some() {
+            Some(m_key)
+        } else {
+            resolve_kinds.iter().find_map(|&k| {
+                program
+                    .resolve_method_def(m_key, k)
+                    .and_then(|(c, i)| program.get_class_by_id(c)?.methods.get(i).map(|d| d.id))
+            })
+        };
+        let Some(decl_m) = decl_m else {
+            continue;
+        };
+        let orig = method_name(program, decl_m);
+        if orig == "<init>" || orig == "<clinit>" {
+            continue;
+        }
+        let Some(group) = groups.renamable_group(decl_m) else {
+            continue;
+        };
+        if group.iter().any(|&gm| {
+            let n = method_name(program, gm);
+            n == "<init>" || n == "<clinit>"
+        }) {
+            continue;
+        }
+        let Some(&rep) = group.first() else {
+            continue;
+        };
+        if !done_groups.insert(rep) {
+            continue;
+        }
+        // Refuse renaming overridable groups if any declaring class has an unresolved/external
+        // ancestor (`docs/DAEMON.md` §3.6).
+        let unknown_ancestor = group.iter().any(|&gm| {
+            let Some((c_def, idx)) = program.method_def(gm) else {
+                return false;
+            };
+            c_def
+                .methods
+                .get(idx)
+                .is_some_and(|d| overridable(d.access))
+                && has_unknown_ancestor(program, c_def.ty)
+        });
+        if unknown_ancestor {
+            continue;
+        }
+        let group_set: BTreeSet<MethodId> = group.iter().copied().collect();
+        let member_info: Vec<UserMethodGroupMember> = group
+            .iter()
+            .filter_map(|&gm| {
+                let (c_def, idx) = program.method_def(gm)?;
+                let count = arity(program, gm);
+                let is_varargs = c_def
+                    .methods
+                    .get(idx)
+                    .is_some_and(|d| d.access.is_varargs());
+                let related = hierarchy
+                    .related(program, c_def.ty)
+                    .unwrap_or_else(|| collect_known_related(program, c_def.ty));
+                let old_printed = t.method_name(program.symbols(), gm).to_owned();
+                Some(UserMethodGroupMember {
+                    id: gm,
+                    class_ty: c_def.ty,
+                    arity: count,
+                    varargs: is_varargs,
+                    related,
+                    old_printed,
+                })
+            })
+            .collect();
+        let chosen = disambiguate_user_name(wanted, rep.0, |cand| {
+            if !is_valid_user_identifier(cand, false, kotlin) {
+                return false;
+            }
+            for info in &member_info {
+                let mut hit = info.related.iter().any(|&ty| {
+                    index.clashes_group(
+                        program,
+                        t,
+                        hierarchy,
+                        bridges,
+                        ty,
+                        &group_set,
+                        cand,
+                        info.arity,
+                        info.varargs,
+                    )
+                });
+                if !hit && object_known && !info.related.contains(&object_ty) {
+                    hit = index.clashes_group(
+                        program,
+                        t,
+                        hierarchy,
+                        bridges,
+                        object_ty,
+                        &group_set,
+                        cand,
+                        info.arity,
+                        info.varargs,
+                    );
+                }
+                if hit {
+                    return false;
+                }
+            }
+            true
+        });
+        for info in member_info {
+            index.rename(
+                info.class_ty,
+                &info.old_printed,
+                &chosen,
+                (info.id, info.arity, info.varargs),
+            );
+            let orig_gm = method_name(program, info.id);
+            if chosen == orig_gm {
+                t.clear_method(info.id);
+                renamed.remove(&info.id);
+            } else {
+                t.rename_method(info.id, &chosen, orig_gm);
+                t.mark_user_method(info.id);
+                renamed.insert(info.id);
+            }
+        }
+    }
+}
+
+/// Picks `wanted` if `is_free(wanted)`, else `wanted_<id>`, else `wanted_<id>_<k>` until free.
+fn disambiguate_user_name(wanted: &str, id: u32, mut is_free: impl FnMut(&str) -> bool) -> String {
+    if is_free(wanted) {
+        return wanted.to_owned();
+    }
+    let numbered = format!("{wanted}_{id}");
+    if is_free(&numbered) {
+        return numbered;
+    }
+    let mut k = 1u32;
+    loop {
+        let cand = format!("{wanted}_{id}_{k}");
+        if is_free(&cand) || k == u32::MAX {
+            return cand;
+        }
+        k = k.saturating_add(1);
+    }
 }
 
 #[cfg(test)]

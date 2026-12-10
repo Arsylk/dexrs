@@ -19,7 +19,7 @@
 //!   the original name for the `/* renamed from: .. */` comment.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_model::{FieldId, MethodId, Symbols, TypeId};
 
@@ -29,6 +29,8 @@ pub struct AliasTable {
     classes: BTreeMap<TypeId, ClassAlias>,
     fields: BTreeMap<FieldId, MemberAlias>,
     methods: BTreeMap<MethodId, MemberAlias>,
+    user_fields: BTreeSet<FieldId>,
+    user_methods: BTreeSet<MethodId>,
 }
 
 /// The printed identity of a class.
@@ -124,6 +126,8 @@ impl AliasTable {
             classes: BTreeMap::new(),
             fields: BTreeMap::new(),
             methods: BTreeMap::new(),
+            user_fields: BTreeSet::new(),
+            user_methods: BTreeSet::new(),
         }
     }
 
@@ -143,6 +147,23 @@ impl AliasTable {
         );
     }
 
+    /// Removes any alias for field `id` (restoring its original name without `renamed_from`).
+    pub fn clear_field(&mut self, id: FieldId) {
+        self.fields.remove(&id);
+        self.user_fields.remove(&id);
+    }
+
+    /// Marks field `id` as renamed by an analyst `UserRenames` override.
+    pub fn mark_user_field(&mut self, id: FieldId) {
+        self.user_fields.insert(id);
+    }
+
+    /// Whether field `id` was renamed by an analyst `UserRenames` override.
+    #[must_use]
+    pub fn is_user_renamed_field(&self, id: FieldId) -> bool {
+        self.user_fields.contains(&id)
+    }
+
     /// Renames method `id` to `name`, recording the original.
     pub fn rename_method(&mut self, id: MethodId, name: &str, original: &str) {
         self.methods.insert(
@@ -152,6 +173,25 @@ impl AliasTable {
                 renamed_from: Some(original.into()),
             },
         );
+    }
+
+    /// Removes any alias for method `id` (restoring its original name without `renamed_from`).
+    pub fn clear_method(&mut self, id: MethodId) {
+        self.methods.remove(&id);
+        self.user_methods.remove(&id);
+    }
+
+    /// Marks method `id` as renamed (directly or via override-group closure) by an analyst
+    /// `UserRenames` override.
+    pub fn mark_user_method(&mut self, id: MethodId) {
+        self.user_methods.insert(id);
+    }
+
+    /// Whether method `id` was renamed (directly or via override-group closure) by an analyst
+    /// `UserRenames` override.
+    #[must_use]
+    pub fn is_user_renamed_method(&self, id: MethodId) -> bool {
+        self.user_methods.contains(&id)
     }
 
     /// The entry of class `ty`.

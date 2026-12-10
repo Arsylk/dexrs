@@ -1,6 +1,6 @@
 //! The output buffer: text, its length in UTF-16 code units, indentation and spans.
 
-use crate::nav::{NavKind, NavSpan, NavTarget};
+use crate::nav::{LocalNavSpan, NavKind, NavSpan, NavTarget};
 use crate::source_map::{SourceSpan, SpanId};
 
 /// Four spaces per level.
@@ -9,6 +9,18 @@ const INDENT: &str = "    ";
 /// The deepest indentation written, in levels: deeper code keeps this indentation, so that
 /// the text of deeply nested code grows with its size, not with the square of its depth.
 const MAX_INDENT: usize = 64;
+
+/// Snapshot of an [`Out`] buffer position and recorded span lengths, used to splice
+/// unconsumed statement offset comments at a safe prior line boundary while keeping all
+/// recorded UTF-16 spans exact.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OutCheckpoint {
+    byte_offset: usize,
+    spans_len: usize,
+    synth_len: usize,
+    nav_len: usize,
+    local_nav_len: usize,
+}
 
 /// The text being printed. In a dry run (`emit` false) nothing is stored.
 pub(crate) struct Out {
@@ -25,10 +37,13 @@ pub(crate) struct Out {
     /// Optional identifier navigation spans; `None` when `PrintOptions::nav` is false or
     /// during a dry run.
     pub nav: Option<Vec<NavSpan>>,
+    /// Optional local variable and parameter navigation spans; `None` when
+    /// `PrintOptions::local_nav` is false or during a dry run.
+    pub local_nav: Option<Vec<LocalNavSpan>>,
 }
 
 impl Out {
-    pub(crate) fn new(emit: bool, nav: bool) -> Self {
+    pub(crate) fn new(emit: bool, nav: bool, local_nav: bool) -> Self {
         Self {
             buf: String::new(),
             pos: 0,
@@ -38,6 +53,7 @@ impl Out {
             spans: Vec::new(),
             synthesised: Vec::new(),
             nav: (emit && nav).then(Vec::new),
+            local_nav: (emit && local_nav).then(Vec::new),
         }
     }
 
@@ -45,6 +61,29 @@ impl Out {
     #[inline]
     pub(crate) const fn nav_enabled(&self) -> bool {
         self.nav.is_some()
+    }
+
+    /// Whether local variable and parameter navigation spans are being collected.
+    #[inline]
+    pub(crate) const fn local_nav_enabled(&self) -> bool {
+        self.local_nav.is_some()
+    }
+
+    /// Records a local variable or parameter navigation span when `local_nav` collection
+    /// is enabled and `span.start < span.end`.
+    #[inline]
+    pub(crate) fn push_local_nav(&mut self, span: LocalNavSpan) {
+        if let Some(ref mut v) = self.local_nav {
+            if span.start < span.end {
+                v.push(span);
+            }
+        }
+    }
+
+    /// The current UTF-16 position without flushing indentation.
+    #[inline]
+    pub(crate) const fn pos(&self) -> u32 {
+        self.pos
     }
 
     /// Records an identifier navigation span from `start` to the current position when
@@ -161,6 +200,66 @@ impl Out {
             self.at_line_start = false;
         }
     }
+
+    /// Captures a checkpoint at the current buffer end and span list lengths.
+    pub(crate) fn checkpoint(&self) -> OutCheckpoint {
+        OutCheckpoint {
+            byte_offset: self.buf.len(),
+            spans_len: self.spans.len(),
+            synth_len: self.synthesised.len(),
+            nav_len: self.nav.as_ref().map_or(0, Vec::len),
+            local_nav_len: self.local_nav.as_ref().map_or(0, Vec::len),
+        }
+    }
+
+    /// Returns the indentation prefix string for `indent` levels (capped at [`MAX_INDENT`]).
+    pub(crate) fn indent_prefix(indent: usize) -> String {
+        INDENT.repeat(indent.min(MAX_INDENT))
+    }
+
+    /// Splices `s` into `self.buf` at `cp` and shifts `self.pos` and every span recorded
+    /// after `cp` by the UTF-16 code-unit length of `s`.
+    pub(crate) fn insert_at(&mut self, cp: OutCheckpoint, s: &str) {
+        if !self.emit || s.is_empty() || cp.byte_offset > self.buf.len() {
+            return;
+        }
+        let units = if s.is_ascii() {
+            s.len()
+        } else {
+            s.chars().map(char::len_utf16).sum()
+        };
+        let delta = u32::try_from(units).unwrap_or(u32::MAX);
+        self.buf.insert_str(cp.byte_offset, s);
+        self.pos = self.pos.saturating_add(delta);
+        if let Some(tail) = self.spans.get_mut(cp.spans_len..) {
+            for sp in tail {
+                sp.start = sp.start.saturating_add(delta);
+                sp.end = sp.end.saturating_add(delta);
+            }
+        }
+        if let Some(tail) = self.synthesised.get_mut(cp.synth_len..) {
+            for sp in tail {
+                sp.start = sp.start.saturating_add(delta);
+                sp.end = sp.end.saturating_add(delta);
+            }
+        }
+        if let Some(tail) = self.nav.as_mut().and_then(|v| v.get_mut(cp.nav_len..)) {
+            for sp in tail {
+                sp.start = sp.start.saturating_add(delta);
+                sp.end = sp.end.saturating_add(delta);
+            }
+        }
+        if let Some(tail) = self
+            .local_nav
+            .as_mut()
+            .and_then(|v| v.get_mut(cp.local_nav_len..))
+        {
+            for sp in tail {
+                sp.start = sp.start.saturating_add(delta);
+                sp.end = sp.end.saturating_add(delta);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -169,7 +268,7 @@ mod tests {
 
     #[test]
     fn positions_count_utf16_units_after_indentation() {
-        let mut o = Out::new(true, false);
+        let mut o = Out::new(true, false, false);
         o.indent = 1;
         let s = o.start();
         assert_eq!(s, 4);
@@ -179,20 +278,22 @@ mod tests {
         assert_eq!(o.spans[0].end, 4 + 5);
         assert_eq!(o.buf, "    \"é😀\"\n");
         assert!(o.nav.is_none());
-        let mut deep = Out::new(true, false);
+        assert!(o.local_nav.is_none());
+        let mut deep = Out::new(true, false, false);
         deep.indent = 1000;
         deep.w("x");
         assert_eq!(deep.buf.len(), MAX_INDENT * INDENT.len() + 1);
-        let mut dry = Out::new(false, true);
+        let mut dry = Out::new(false, true, true);
         dry.w("abc");
         assert_eq!(dry.start(), 0);
         assert!(dry.buf.is_empty());
         assert!(dry.nav.is_none());
+        assert!(dry.local_nav.is_none());
     }
 
     #[test]
     fn empty_w_nav_at_line_start_does_not_flush_indent() {
-        let mut off = Out::new(true, false);
+        let mut off = Out::new(true, false, false);
         off.indent = 1;
         off.w_nav(
             "",
@@ -201,7 +302,7 @@ mod tests {
         );
         off.nl();
 
-        let mut on = Out::new(true, true);
+        let mut on = Out::new(true, true, false);
         on.indent = 1;
         on.w_nav(
             "",

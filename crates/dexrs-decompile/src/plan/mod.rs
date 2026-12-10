@@ -109,6 +109,7 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
             rename_short: opts.rename_short,
             names: hooks.names,
             kotlin: kotlin_program.as_ref(),
+            user_renames: opts.user_renames.as_deref(),
         },
         &irs,
     );
@@ -169,6 +170,52 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
     // table, so they are decided once the plan holds both.
     let synthesised = crate::stubs::synthesised_table(program, &plan);
     plan.with_inner(table).with_synthesised_ctors(synthesised)
+}
+
+/// Recomputes only the [`AliasTable`](dexrs_ast::AliasTable) and [`NameEnv`](dexrs_ast::NameEnv)
+/// of `base_plan` under `opts` (typically after a [`UserRenames`](crate::UserRenames) edit),
+/// reusing `base_plan`'s `StageRun`, `KotlinPlanned`, `decl_refs`, `units`, `throws`,
+/// `inner`, and `synthesised_ctors` via `Arc::clone`.
+///
+/// Never re-runs `StageRun::compute` (`IrStage::scan` / `merge`), `dexrs_kotlin::plan`,
+/// `dexrs_kotlin::languages`, or `throws::compute`, and produces aliases and name
+/// environments identical to a full [`plan`] call.
+#[must_use]
+pub fn replan_aliases(
+    program: &Program<'_>,
+    base_plan: &Plan,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+) -> Plan {
+    if base_plan.stage().and_then(StagePlan::fatal).is_some() {
+        return base_plan.clone();
+    }
+    let decl_refs = base_plan.decl_refs();
+    let run = StageRun::of(base_plan);
+    let irs = StageIrs::new(run, opts, hooks);
+    let kotlin_program = crate::kotlin_plan::of(base_plan).map(|kp| &kp.program);
+    let memberships = units::memberships(program, decl_refs);
+    let bridges = bridges::Bridges::compute(program, &opts.erase_class);
+    let aliases = aliases::compute(
+        program,
+        &memberships,
+        decl_refs,
+        &bridges,
+        &aliases::AliasOptions {
+            lift_budget: opts.budgets.lift,
+            rename_short: opts.rename_short,
+            names: hooks.names,
+            kotlin: kotlin_program,
+            user_renames: opts.user_renames.as_deref(),
+        },
+        &irs,
+    );
+    let env = env::compute(program, &aliases);
+    if let (Some(f), Some(run)) = (irs.failure(), run) {
+        run.note_fatal(f);
+    }
+    drop(irs);
+    base_plan.clone().with_aliases_and_env(aliases, env)
 }
 
 /// The units of `program` (`docs/DECOMPILE.md` §2, "Units"), as [`plan`] computes them:

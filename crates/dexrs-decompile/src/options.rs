@@ -2,13 +2,16 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use dexrs_ast::PrintOptions;
+use dexrs_ast::{PrintOptions, UserComments};
 use dexrs_idioms::IdiomTarget;
 use dexrs_model::{ClassId, MethodId};
 use dexrs_plugin::PluginOptions;
 use dexrs_structure::OutputTarget;
 use dexrs_verify::VerifyMode;
+
+use crate::renames::UserRenames;
 
 /// The deterministic work budgets of the stages of one method or unit, in the work units
 /// of [`dexrs_ir::Fuel`] (`docs/DECOMPILE.md` §1). A stage that runs out drops the method
@@ -161,6 +164,15 @@ pub struct DecompileOptions {
     /// Lowercase hex SHA-256 of the input artifact bytes, written into the `nav.jsonl` header
     /// when [`nav`](Self::nav) is enabled (`""` when `None`). Ignored when `nav` is false.
     pub input_sha256: Option<String>,
+    /// Optional user-specified symbol and local-variable renames applied during alias
+    /// planning and local naming (`docs/DAEMON.md` §3.6). Default `None`.
+    pub user_renames: Option<Arc<UserRenames>>,
+    /// Optional analyst-authored comments rendered as sanitized `// <line>` lines during
+    /// printing (`docs/DAEMON.md` §3.6). Default `None`.
+    pub user_comments: Option<Arc<UserComments>>,
+    /// Collect exact UTF-16 local variable and parameter navigation spans
+    /// ([`UnitOutput::local_nav`](crate::UnitOutput::local_nav)). Default `false`.
+    pub local_nav: bool,
 }
 
 impl DecompileOptions {
@@ -200,6 +212,9 @@ impl Default for DecompileOptions {
             verify: None,
             nav: false,
             input_sha256: None,
+            user_renames: None,
+            user_comments: None,
+            local_nav: false,
         }
     }
 }

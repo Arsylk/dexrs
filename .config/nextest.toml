@@ -80,7 +80,7 @@ priority = 100
 # DEXRS_STRICT_WALL_CLOCK=1), and isolating them keeps wall-clock telemetry and VmHWM peak
 # memory measurements free from concurrent test noise.
 [[profile.default.overrides]]
-filter = 'test(/linear/) | test(/_within_budget$/) | test(/apk_model_budgets$/)'
+filter = 'test(/linear/) | test(/_within_budget$/) | test(/apk_model_budgets$/) | binary_id(dexrs-server::perf_budgets)'
 threads-required = "num-test-threads"
 
 # The profile of check.sh's apk step: every test it runs is in the `apk` group, at most 2 at

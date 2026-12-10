@@ -497,6 +497,7 @@ pub(crate) fn add_kotlin_facts(
     ast: &dexrs_ast::UnitAst,
     classes: &[TypeId],
     referenced: &BTreeSet<TypeId>,
+    user_renames: Option<&crate::renames::UserRenames>,
     env: &mut NameEnv,
 ) {
     let s = program.symbols();
@@ -890,19 +891,51 @@ pub(crate) fn add_kotlin_facts(
             }
         }
     }
+    let user_field_targets: BTreeSet<dexrs_model::FieldId> = user_renames
+        .filter(|u| !u.fields.is_empty())
+        .map(|ur| {
+            ur.fields
+                .keys()
+                .map(|&f| crate::finish::resolve_declaring_field_id(program, f))
+                .collect()
+        })
+        .unwrap_or_default();
     for p in props {
-        let name = kp.metadata(p.class).and_then(|m| match &m.metadata {
-            dexrs_kotlin::KotlinMetadata::Class(c) => c
-                .properties
-                .get(p.index as usize)
-                .map(|pr| pr.name.as_str()),
+        let km_prop = kp.metadata(p.class).and_then(|m| match &m.metadata {
+            dexrs_kotlin::KotlinMetadata::Class(c) => c.properties.get(p.index as usize),
             dexrs_kotlin::KotlinMetadata::FileFacade(pkg)
-            | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { package: pkg, .. } => pkg
-                .properties
-                .get(p.index as usize)
-                .map(|pr| pr.name.as_str()),
+            | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { package: pkg, .. } => {
+                pkg.properties.get(p.index as usize)
+            }
             _ => None,
         });
+        let user_override = if user_field_targets.is_empty() {
+            None
+        } else {
+            let (field, getter, setter) =
+                crate::finish::resolve_kotlin_property_members(program, aliases, kp, p);
+            field.and_then(|f| {
+                let decl_f = crate::finish::resolve_declaring_field_id(program, f);
+                if !aliases.is_user_renamed_field(decl_f) || !user_field_targets.contains(&decl_f) {
+                    return None;
+                }
+                let alias = aliases.field(decl_f)?;
+                let pr = km_prop?;
+                if !kotlin_km_property_rename_allowed(
+                    program,
+                    aliases,
+                    p.class,
+                    pr,
+                    getter,
+                    setter,
+                    &alias.name,
+                ) {
+                    return None;
+                }
+                Some(alias.name.as_ref())
+            })
+        };
+        let name = user_override.or_else(|| km_prop.map(|pr| pr.name.as_str()));
         if let Some(name) = name {
             env.add_kotlin_property(p, name);
             if let Some(def) = program.get_class_by_id(p.class) {
@@ -910,6 +943,80 @@ pub(crate) fn add_kotlin_facts(
             }
         }
     }
+}
+
+/// Whether rewriting a cross-unit Kotlin property `pr` (declared on `owner`) to `new_name`
+/// matches `finish::kotlin_property_rename_allowed` (refusing `open`/`abstract`/`override`
+/// properties whose getter/setter JVM names cannot print in lockstep).
+fn kotlin_km_property_rename_allowed(
+    program: &Program<'_>,
+    aliases: &AliasTable,
+    owner: dexrs_model::ClassId,
+    pr: &dexrs_kotlin::KmProperty,
+    getter: Option<dexrs_model::MethodId>,
+    setter: Option<dexrs_model::MethodId>,
+    new_name: &str,
+) -> bool {
+    let mut modality = match pr.flags.modality() {
+        dexrs_kotlin::KmModality::Final => dexrs_ast::Modality::Final,
+        dexrs_kotlin::KmModality::Open => dexrs_ast::Modality::Open,
+        dexrs_kotlin::KmModality::Abstract => dexrs_ast::Modality::Abstract,
+        dexrs_kotlin::KmModality::Sealed => dexrs_ast::Modality::Sealed,
+    };
+    let visibility = match pr.flags.visibility() {
+        Some(dexrs_kotlin::KmVisibility::Private | dexrs_kotlin::KmVisibility::PrivateToThis) => {
+            dexrs_ast::KVisibility::Private
+        }
+        Some(dexrs_kotlin::KmVisibility::Protected) => dexrs_ast::KVisibility::Protected,
+        Some(dexrs_kotlin::KmVisibility::Internal) => dexrs_ast::KVisibility::Internal,
+        _ => dexrs_ast::KVisibility::Public,
+    };
+    if program
+        .get_class_by_id(owner)
+        .is_some_and(|d| d.access.is_interface())
+        && modality == dexrs_ast::Modality::Final
+        && visibility != dexrs_ast::KVisibility::Private
+    {
+        modality = dexrs_ast::Modality::Open;
+    }
+    let is_override = getter.is_some_and(|g| !program.overridden_by(g).is_empty())
+        || setter.is_some_and(|st| !program.overridden_by(st).is_empty());
+    let mut flags = dexrs_ast::KFlags::NONE;
+    if is_override {
+        flags = flags.with(dexrs_ast::KFlags::OVERRIDE);
+    }
+    let modifiers = dexrs_ast::KModifiers {
+        visibility,
+        modality,
+        flags,
+        jvm: Vec::new(),
+    };
+    let is_internal = visibility == dexrs_ast::KVisibility::Internal;
+    let setter_internal = match pr.setter.as_ref().and_then(|st| st.flags.visibility()) {
+        Some(dexrs_kotlin::KmVisibility::Internal) => true,
+        Some(_) => false,
+        None => is_internal,
+    };
+    let s = program.symbols();
+    let getter_ok = getter.is_none_or(|g| {
+        dexrs_ast::kotlin_accessor_name_prints(
+            &modifiers,
+            new_name,
+            aliases.method_name(s, g),
+            true,
+            is_internal,
+        )
+    });
+    let setter_ok = setter.is_none_or(|st| {
+        dexrs_ast::kotlin_accessor_name_prints(
+            &modifiers,
+            new_name,
+            aliases.method_name(s, st),
+            false,
+            setter_internal,
+        )
+    });
+    getter_ok && setter_ok
 }
 
 /// Direct supertypes of `ty` from the program/framework, falling back to `--kotlin-lib`

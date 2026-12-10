@@ -6,6 +6,7 @@
 //! the parser does not understand is an [`Error::Usage`], which the binary
 //! reports with the usage text and exit code 2.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use crate::commands::classset::{ClassSetOptions, release_letter};
@@ -33,6 +34,10 @@ commands:
   export <file> -o <dir>
                  Java or Kotlin source of every class as files, with source maps
   plugins        the plugins compiled into this build, with their options
+  lsp [options]  LSP 3.17 language server (stdio or --connect)
+  mcp [options]  MCP 2025-03-26 server (stdio, --http, or --connect)
+  serve [options]
+                 shared multi-project daemon (Unix sockets and/or HTTP)
   help           this text
 
 run `dexrs <command> --help` for the options of a command.";
@@ -261,6 +266,199 @@ plugin this build leaves out are usage errors.
 options:
   -h, --help  this text";
 
+/// The usage text of `lsp`.
+pub const LSP_USAGE: &str = "\
+usage: dexrs lsp [options]
+
+Runs the Language Server Protocol 3.17 server over standard input/output
+(`Content-Length`-framed JSON-RPC 2.0), or proxies transparently to a running
+`dexrs serve` instance with --connect <socket> (a transparent byte proxy that
+exits 0 on socket EOF). All diagnostics and helper messages go to standard
+error.
+
+options:
+  --input <apk|dex|dir>   artifact or unpacked APK directory to open at
+                          startup (or paired binary when --export is given)
+  --export <dir>          existing `dexrs export` directory to attach at
+                          startup
+  --target <lang>         java (the default) or kotlin
+  --plugins <id,..>       enable these plugins (`dexrs plugins` lists them)
+  -P <plugin>.<option>=<value>
+                          set an option of an enabled plugin; may be repeated
+  --verify <mode>         off, report or enforce (default: off for java,
+                          enforce for kotlin)
+  --no-tidy               leave out the readability passes
+  --rename-short          also rename classes, fields and methods whose names
+                          are shorter than 3 or longer than 64 characters
+  --compose-plain         under --target kotlin, print composable units as Java
+  --kotlin-lib <jar>      class-path jar with Kotlin metadata; may be repeated
+  --project-file <path>   explicit `.dexrs-project.json` sidecar file path
+  --cache-dir <dir>       override the persistent cache root directory
+  --jdk <path>            JDK 17+ home or java executable for string-decrypt's
+                          JVM helper
+  --no-jdk-helper         run string-decrypt without the JVM helper
+  --connect <socket>      transparent byte proxy from stdio to a running
+                          `dexrs serve` LSP socket (exits 0 on socket EOF;
+                          cannot be combined with --input/--export/--target/
+                          --plugins; open projects via RPC/initializationOptions)
+  -h, --help              this text";
+
+/// The usage text of `mcp`.
+pub const MCP_USAGE: &str = "\
+usage: dexrs mcp [options]
+
+Runs the Model Context Protocol 2025-03-26 server over newline-delimited
+JSON-RPC 2.0 on standard input/output, over Loopback Streamable HTTP with
+--http <addr>, or proxied to a running `dexrs serve` instance with
+--connect <socket>. All diagnostics and helper messages go to standard error.
+
+options:
+  --input <apk|dex|dir>   artifact, unpacked APK directory, or export directory
+                          to open at startup
+  --target <lang>         java (the default) or kotlin
+  --plugins <id,..>       enable these plugins (`dexrs plugins` lists them)
+  -P <plugin>.<option>=<value>
+                          set an option of an enabled plugin; may be repeated
+  --verify <mode>         off, report or enforce (default: off for java,
+                          enforce for kotlin)
+  --no-tidy               leave out the readability passes
+  --rename-short          also rename classes, fields and methods whose names
+                          are shorter than 3 or longer than 64 characters
+  --compose-plain         under --target kotlin, print composable units as Java
+  --kotlin-lib <jar>      class-path jar with Kotlin metadata; may be repeated
+  --project-file <path>   explicit `.dexrs-project.json` sidecar file path
+  --cache-dir <dir>       override the persistent cache root directory
+  --jdk <path>            JDK 17+ home or java executable for string-decrypt's
+                          JVM helper
+  --no-jdk-helper         run string-decrypt without the JVM helper
+  --http <addr>           serve Streamable HTTP on <ip:port> instead of stdio
+  --allow-remote          allow --http on a non-loopback address (requires
+                          --auth-token)
+  --auth-token <token>    require `Authorization: Bearer <token>` on HTTP
+  --connect <socket>      proxy stdio to a running `dexrs serve` MCP socket
+                          (cannot be combined with --input/--target/--plugins/
+                          --http; open projects via the `open_project` tool)
+  -h, --help              this text";
+
+/// The usage text of `serve`.
+pub const SERVE_USAGE: &str = "\
+usage: dexrs serve [options]
+
+Runs the shared multi-project daemon hosting one ProjectManager across
+separate LSP Unix socket, MCP Unix socket, and/or MCP Streamable HTTP
+listeners. If no listener flag is given on Unix, listens on default `lsp.sock`
+and `mcp.sock` under `$XDG_RUNTIME_DIR/dexrs/` (or `<cache_dir>/run/`). Passing
+only `--http` starts HTTP alone; pass `--lsp-socket` explicitly to combine both.
+Unix socket parent directories must be mode 0700 (not world-writable `/tmp`).
+Projects are opened dynamically by connected LSP/MCP clients.
+
+options:
+  --lsp-socket <path>     Unix domain socket path for LSP 3.17 clients
+  --mcp-socket <path>     Unix domain socket path for MCP 2025-03-26 clients
+  --http <addr>           Streamable HTTP MCP 2025-03-26 listener (<ip:port>)
+  --allow-remote          allow --http on a non-loopback address (requires
+                          --auth-token)
+  --auth-token <token>    require `Authorization: Bearer <token>` on HTTP
+  --cache-dir <dir>       override the persistent cache root directory
+  --jdk <path>            JDK 17+ home or java executable for string-decrypt's
+                          JVM helper
+  --no-jdk-helper         run string-decrypt without the JVM helper
+  --max-projects <N>      maximum resident in-memory projects before LRU
+                          eviction (default: 4)
+  -h, --help              this text";
+
+/// Command-line options for `dexrs lsp` (`docs/DAEMON.md` §4.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LspCliOptions {
+    /// `--input <apk|dex|dir>`: artifact or unpacked APK directory to open at startup
+    /// (or paired binary when `--export` is also supplied).
+    pub input: Option<PathBuf>,
+    /// `--export <dir>`: existing `dexrs export` directory to attach at startup.
+    pub export: Option<PathBuf>,
+    /// `--target java|kotlin`: output language target.
+    pub target: OutputTarget,
+    /// `--plugins <id,..>`: enabled plugin identifiers.
+    pub plugins: Vec<String>,
+    /// `-P <plugin>.<option>=<value>`: plugin option key-value pairs.
+    pub plugin_options: Vec<(String, String)>,
+    /// `--verify off|report|enforce`: optional explicit verifier mode.
+    pub verify: Option<VerifyMode>,
+    /// `--no-tidy`: disable readability tidy passes.
+    pub no_tidy: bool,
+    /// `--rename-short`: also rename short and long obfuscated identifiers.
+    pub rename_short: bool,
+    /// `--compose-plain`: print composable units as Java under `--target kotlin`.
+    pub compose_plain: bool,
+    /// `--kotlin-lib <jar>`: additional Kotlin library classpath JARs.
+    pub kotlin_libraries: Vec<PathBuf>,
+    /// `--project-file <path>`: explicit `.dexrs-project.json` sidecar path.
+    pub project_file: Option<PathBuf>,
+    /// `--cache-dir <dir>`: override persistent disk cache root.
+    pub cache_dir: Option<PathBuf>,
+    /// `--jdk <path>` or `--no-jdk-helper`: JVM helper selection for `string-decrypt`.
+    pub jdk: JdkChoice,
+    /// `--connect <socket>`: proxy stdio transparently to a running `dexrs serve` LSP socket.
+    pub connect: Option<PathBuf>,
+}
+
+/// Command-line options for `dexrs mcp` (`docs/DAEMON.md` §5.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpCliOptions {
+    /// `--input <apk|dex|dir>`: artifact, unpacked directory, or export directory to open at startup.
+    pub input: Option<PathBuf>,
+    /// `--target java|kotlin`: output language target.
+    pub target: OutputTarget,
+    /// `--plugins <id,..>`: enabled plugin identifiers.
+    pub plugins: Vec<String>,
+    /// `-P <plugin>.<option>=<value>`: plugin option key-value pairs.
+    pub plugin_options: Vec<(String, String)>,
+    /// `--verify off|report|enforce`: optional explicit verifier mode.
+    pub verify: Option<VerifyMode>,
+    /// `--no-tidy`: disable readability tidy passes.
+    pub no_tidy: bool,
+    /// `--rename-short`: also rename short and long obfuscated identifiers.
+    pub rename_short: bool,
+    /// `--compose-plain`: print composable units as Java under `--target kotlin`.
+    pub compose_plain: bool,
+    /// `--kotlin-lib <jar>`: additional Kotlin library classpath JARs.
+    pub kotlin_libraries: Vec<PathBuf>,
+    /// `--project-file <path>`: explicit `.dexrs-project.json` sidecar path.
+    pub project_file: Option<PathBuf>,
+    /// `--cache-dir <dir>`: override persistent disk cache root.
+    pub cache_dir: Option<PathBuf>,
+    /// `--jdk <path>` or `--no-jdk-helper`: JVM helper selection for `string-decrypt`.
+    pub jdk: JdkChoice,
+    /// `--http <addr>`: serve Streamable HTTP MCP `2025-03-26` on `<addr>` instead of stdio.
+    pub http: Option<SocketAddr>,
+    /// `--allow-remote`: allow `--http` to bind a non-loopback address (requires `--auth-token`).
+    pub allow_remote: bool,
+    /// `--auth-token <token>`: require `Authorization: Bearer <token>` on HTTP requests.
+    pub auth_token: Option<String>,
+    /// `--connect <socket>`: proxy stdio transparently to a running `dexrs serve` MCP socket.
+    pub connect: Option<PathBuf>,
+}
+
+/// Command-line options for `dexrs serve` (`docs/DAEMON.md` §6).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServeCliOptions {
+    /// `--lsp-socket <path>`: Unix domain socket path for LSP 3.17 clients.
+    pub lsp_socket: Option<PathBuf>,
+    /// `--mcp-socket <path>`: Unix domain socket path for MCP `2025-03-26` NDJSON clients.
+    pub mcp_socket: Option<PathBuf>,
+    /// `--http <addr>`: Streamable HTTP MCP `2025-03-26` listener address.
+    pub http: Option<SocketAddr>,
+    /// `--allow-remote`: allow `--http` to bind a non-loopback address (requires `--auth-token`).
+    pub allow_remote: bool,
+    /// `--auth-token <token>`: require `Authorization: Bearer <token>` on HTTP requests.
+    pub auth_token: Option<String>,
+    /// `--cache-dir <dir>`: override persistent disk cache root.
+    pub cache_dir: Option<PathBuf>,
+    /// `--jdk <path>` or `--no-jdk-helper`: JVM helper selection for `string-decrypt`.
+    pub jdk: JdkChoice,
+    /// `--max-projects <N>`: maximum resident in-memory project actors before LRU eviction.
+    pub max_projects: Option<usize>,
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -282,6 +480,12 @@ pub enum Command {
     Export(ExportArgs),
     /// List the plugins of this build.
     Plugins,
+    /// Run the LSP 3.17 server (`dexrs lsp`).
+    Lsp(LspCliOptions),
+    /// Run the MCP `2025-03-26` server (`dexrs mcp`).
+    Mcp(McpCliOptions),
+    /// Run the shared multi-project daemon (`dexrs serve`).
+    Serve(ServeCliOptions),
 }
 
 /// Parses the arguments after the program name.
@@ -304,6 +508,9 @@ where
         "decompile" => parse_decompile(rest),
         "export" => parse_export(rest),
         "plugins" => parse_plugins(rest),
+        "lsp" => parse_lsp(rest),
+        "mcp" => parse_mcp(rest),
+        "serve" => parse_serve(rest),
         other if other.starts_with('-') => Err(usage(format!("unknown option `{other}`"))),
         other => Err(usage(format!("unknown command `{other}`"))),
     }
@@ -496,7 +703,7 @@ fn parse_decompile(args: &[String]) -> Result<Command> {
             "--framework" | "--no-framework" => {
                 options.framework = framework_option(name, inline, &mut rest, &mut framework_set)?;
             }
-            _ if plugins.take(name, inline, &mut rest)? => {}
+            _ if plugins.take(name, inline, &mut rest, true)? => {}
             _ => return Err(usage(format!("unknown option `{name}` for decompile"))),
         }
     }
@@ -547,6 +754,7 @@ impl PluginFlags {
         name: &str,
         inline: Option<&'x str>,
         rest: &mut impl Iterator<Item = &'x str>,
+        allow_keep_stage_irs: bool,
     ) -> Result<bool> {
         match name {
             "--plugins" => {
@@ -610,7 +818,7 @@ impl PluginFlags {
                     return Err(usage("give --verify once"));
                 }
             }
-            "--keep-stage-irs" => {
+            "--keep-stage-irs" if allow_keep_stage_irs => {
                 let v = take_value(name, inline, rest)?;
                 self.keep_stage_irs = v.parse().map_err(|_| {
                     usage(format!(
@@ -647,6 +855,33 @@ impl PluginFlags {
     /// The plugin options the flags give.
     fn resolve(&self) -> Result<dexrs_plugin::PluginOptions> {
         crate::plugins::resolve(self.enabled.as_deref().unwrap_or_default(), &self.settings)
+    }
+
+    /// Returns the first set local-engine flag name, if any.
+    fn first_set_flag(&self) -> Option<&'static str> {
+        if self.target.is_some() {
+            Some("--target")
+        } else if self.enabled.is_some() {
+            Some("--plugins")
+        } else if !self.settings.is_empty() {
+            Some("-P")
+        } else if self.verify.is_some() {
+            Some("--verify")
+        } else if self.no_tidy {
+            Some("--no-tidy")
+        } else if self.rename_short {
+            Some("--rename-short")
+        } else if self.compose_plain {
+            Some("--compose-plain")
+        } else if !self.kotlin_libraries.is_empty() {
+            Some("--kotlin-lib")
+        } else {
+            match self.jdk {
+                Some(JdkChoice::Jdk(_)) => Some("--jdk"),
+                Some(JdkChoice::Off) => Some("--no-jdk-helper"),
+                Some(JdkChoice::Auto) | None => None,
+            }
+        }
     }
 }
 
@@ -732,7 +967,7 @@ fn parse_export(args: &[String]) -> Result<Command> {
                 no_value(name, inline)?;
                 options.no_progress = true;
             }
-            _ if plugins.take(name, inline, &mut rest)? => {}
+            _ if plugins.take(name, inline, &mut rest, true)? => {}
             _ => return Err(usage(format!("unknown option `{name}` for export"))),
         }
     }
@@ -763,6 +998,287 @@ fn parse_plugins(args: &[String]) -> Result<Command> {
         _ if is_option(arg) => Err(usage(format!("unknown option `{name}` for plugins"))),
         _ => Err(usage(format!("unexpected argument `{arg}`"))),
     }
+}
+
+/// Takes a non-empty path option at most once.
+fn take_path_once<'x>(
+    slot: &mut Option<PathBuf>,
+    name: &str,
+    inline: Option<&'x str>,
+    rest: &mut impl Iterator<Item = &'x str>,
+) -> Result<()> {
+    let value = take_value(name, inline, rest)?;
+    if value.is_empty() {
+        return Err(usage(format!("option `{name}` needs a non-empty path")));
+    }
+    if slot.replace(PathBuf::from(value)).is_some() {
+        return Err(usage(format!("give `{name}` once")));
+    }
+    Ok(())
+}
+
+/// Takes a non-empty `--http <ip:port>` address at most once.
+fn take_http_once<'x>(
+    slot: &mut Option<SocketAddr>,
+    name: &str,
+    inline: Option<&'x str>,
+    rest: &mut impl Iterator<Item = &'x str>,
+) -> Result<()> {
+    let value = take_value(name, inline, rest)?;
+    let addr: SocketAddr = value.parse().map_err(|_| {
+        usage(format!(
+            "--http needs a socket address `<ip:port>`, not `{value}`"
+        ))
+    })?;
+    if slot.replace(addr).is_some() {
+        return Err(usage("give `--http` once"));
+    }
+    Ok(())
+}
+
+/// Takes a non-empty `--auth-token <token>` value at most once.
+fn take_token_once<'x>(
+    slot: &mut Option<String>,
+    name: &str,
+    inline: Option<&'x str>,
+    rest: &mut impl Iterator<Item = &'x str>,
+) -> Result<()> {
+    let value = take_value(name, inline, rest)?;
+    if value.is_empty() {
+        return Err(usage("--auth-token needs a non-empty token"));
+    }
+    if slot.replace(value.to_owned()).is_some() {
+        return Err(usage("give `--auth-token` once"));
+    }
+    Ok(())
+}
+
+/// Splits validated `-P <plugin>.<option>=<value>` settings into `(key, value)` pairs.
+fn split_plugin_settings(settings: &[String]) -> Result<Vec<(String, String)>> {
+    settings
+        .iter()
+        .map(|s| {
+            let (k, v) = s.split_once('=').ok_or_else(|| {
+                usage(format!(
+                    "`-P {s}`: a setting is written <plugin>.<option>=<value>"
+                ))
+            })?;
+            Ok((k.to_owned(), v.to_owned()))
+        })
+        .collect()
+}
+
+/// Validates `--http`, `--allow-remote`, and `--auth-token` combinations for `mcp` and `serve`.
+fn validate_http_options(
+    http: Option<SocketAddr>,
+    allow_remote: bool,
+    auth_token: Option<&str>,
+) -> Result<()> {
+    let Some(addr) = http else {
+        if allow_remote {
+            return Err(usage("--allow-remote requires --http <addr>"));
+        }
+        if auth_token.is_some() {
+            return Err(usage("--auth-token requires --http <addr>"));
+        }
+        return Ok(());
+    };
+    if !addr.ip().is_loopback() {
+        let has_token = auth_token.is_some_and(|t| !t.is_empty());
+        if !allow_remote || !has_token {
+            return Err(usage(format!(
+                "--http {addr} is non-loopback and requires both --allow-remote and \
+                 --auth-token <token>"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_lsp(args: &[String]) -> Result<Command> {
+    let mut options = LspCliOptions::default();
+    let mut plugins = PluginFlags::default();
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if !is_option(arg) {
+            return Err(usage(format!("unexpected argument `{arg}` for lsp")));
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "-h" | "--help" => return Ok(Command::Help(LSP_USAGE)),
+            "--input" => take_path_once(&mut options.input, name, inline, &mut rest)?,
+            "--export" => take_path_once(&mut options.export, name, inline, &mut rest)?,
+            "--project-file" => {
+                take_path_once(&mut options.project_file, name, inline, &mut rest)?;
+            }
+            "--cache-dir" => take_path_once(&mut options.cache_dir, name, inline, &mut rest)?,
+            "--connect" => take_path_once(&mut options.connect, name, inline, &mut rest)?,
+            _ if plugins.take(name, inline, &mut rest, false)? => {}
+            _ => return Err(usage(format!("unknown option `{name}` for lsp"))),
+        }
+    }
+    if options.connect.is_some() {
+        let conflict = if options.input.is_some() {
+            Some("--input")
+        } else if options.export.is_some() {
+            Some("--export")
+        } else if options.project_file.is_some() {
+            Some("--project-file")
+        } else if options.cache_dir.is_some() {
+            Some("--cache-dir")
+        } else {
+            plugins.first_set_flag()
+        };
+        if let Some(flag) = conflict {
+            return Err(usage(format!("{flag} cannot be combined with --connect")));
+        }
+    }
+    let _ = plugins.resolve()?;
+    options.jdk = plugins.jdk();
+    options.target = plugins.target.unwrap_or_default();
+    options.plugins = plugins.enabled.unwrap_or_default();
+    options.plugin_options = split_plugin_settings(&plugins.settings)?;
+    options.verify = plugins.verify;
+    options.no_tidy = plugins.no_tidy;
+    options.rename_short = plugins.rename_short;
+    options.compose_plain = plugins.compose_plain;
+    options.kotlin_libraries = plugins.kotlin_libraries;
+    Ok(Command::Lsp(options))
+}
+
+fn parse_mcp(args: &[String]) -> Result<Command> {
+    let mut options = McpCliOptions::default();
+    let mut plugins = PluginFlags::default();
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if !is_option(arg) {
+            return Err(usage(format!("unexpected argument `{arg}` for mcp")));
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "-h" | "--help" => return Ok(Command::Help(MCP_USAGE)),
+            "--input" => take_path_once(&mut options.input, name, inline, &mut rest)?,
+            "--project-file" => {
+                take_path_once(&mut options.project_file, name, inline, &mut rest)?;
+            }
+            "--cache-dir" => take_path_once(&mut options.cache_dir, name, inline, &mut rest)?,
+            "--http" => take_http_once(&mut options.http, name, inline, &mut rest)?,
+            "--allow-remote" => {
+                no_value(name, inline)?;
+                options.allow_remote = true;
+            }
+            "--auth-token" => take_token_once(&mut options.auth_token, name, inline, &mut rest)?,
+            "--connect" => take_path_once(&mut options.connect, name, inline, &mut rest)?,
+            _ if plugins.take(name, inline, &mut rest, false)? => {}
+            _ => return Err(usage(format!("unknown option `{name}` for mcp"))),
+        }
+    }
+    if options.connect.is_some() {
+        let conflict = if options.http.is_some() {
+            Some("--http")
+        } else if options.allow_remote {
+            Some("--allow-remote")
+        } else if options.auth_token.is_some() {
+            Some("--auth-token")
+        } else if options.input.is_some() {
+            Some("--input")
+        } else if options.project_file.is_some() {
+            Some("--project-file")
+        } else if options.cache_dir.is_some() {
+            Some("--cache-dir")
+        } else {
+            plugins.first_set_flag()
+        };
+        if let Some(flag) = conflict {
+            return Err(usage(format!("{flag} cannot be combined with --connect")));
+        }
+    }
+    validate_http_options(
+        options.http,
+        options.allow_remote,
+        options.auth_token.as_deref(),
+    )?;
+    let _ = plugins.resolve()?;
+    options.jdk = plugins.jdk();
+    options.target = plugins.target.unwrap_or_default();
+    options.plugins = plugins.enabled.unwrap_or_default();
+    options.plugin_options = split_plugin_settings(&plugins.settings)?;
+    options.verify = plugins.verify;
+    options.no_tidy = plugins.no_tidy;
+    options.rename_short = plugins.rename_short;
+    options.compose_plain = plugins.compose_plain;
+    options.kotlin_libraries = plugins.kotlin_libraries;
+    Ok(Command::Mcp(options))
+}
+
+fn parse_serve(args: &[String]) -> Result<Command> {
+    let mut options = ServeCliOptions::default();
+    let mut jdk: Option<JdkChoice> = None;
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if !is_option(arg) {
+            return Err(usage(format!("unexpected argument `{arg}` for serve")));
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "-h" | "--help" => return Ok(Command::Help(SERVE_USAGE)),
+            "--lsp-socket" => take_path_once(&mut options.lsp_socket, name, inline, &mut rest)?,
+            "--mcp-socket" => take_path_once(&mut options.mcp_socket, name, inline, &mut rest)?,
+            "--http" => take_http_once(&mut options.http, name, inline, &mut rest)?,
+            "--allow-remote" => {
+                no_value(name, inline)?;
+                options.allow_remote = true;
+            }
+            "--auth-token" => take_token_once(&mut options.auth_token, name, inline, &mut rest)?,
+            "--cache-dir" => take_path_once(&mut options.cache_dir, name, inline, &mut rest)?,
+            "--max-projects" => {
+                let value = take_value(name, inline, &mut rest)?;
+                let n: usize = value
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=1024).contains(n))
+                    .ok_or_else(|| {
+                        usage(format!(
+                            "--max-projects needs a number from 1 to 1024, not `{value}`"
+                        ))
+                    })?;
+                if options.max_projects.replace(n).is_some() {
+                    return Err(usage("give `--max-projects` once"));
+                }
+            }
+            "--jdk" | "--no-jdk-helper" => {
+                let choice = if name == "--jdk" {
+                    let v = take_value(name, inline, &mut rest)?;
+                    if v.is_empty() {
+                        return Err(usage("--jdk needs the path of a JDK"));
+                    }
+                    JdkChoice::Jdk(PathBuf::from(v))
+                } else {
+                    no_value(name, inline)?;
+                    JdkChoice::Off
+                };
+                if jdk.is_some() {
+                    return Err(usage("give one of --jdk and --no-jdk-helper, once"));
+                }
+                jdk = Some(choice);
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for serve"))),
+        }
+    }
+    if let (Some(lsp), Some(mcp)) = (&options.lsp_socket, &options.mcp_socket) {
+        if lsp == mcp {
+            return Err(usage(
+                "--lsp-socket and --mcp-socket must be different paths",
+            ));
+        }
+    }
+    validate_http_options(
+        options.http,
+        options.allow_remote,
+        options.auth_token.as_deref(),
+    )?;
+    options.jdk = jdk.unwrap_or_default();
+    Ok(Command::Serve(options))
 }
 
 fn parse_classset(args: &[String]) -> Result<Command> {
@@ -1440,5 +1956,400 @@ mod tests {
         assert!(EXPORT_USAGE.contains("--progress"));
         assert!(EXPORT_USAGE.contains("--no-progress"));
         assert!(DISASM_USAGE.contains("--offsets"));
+    }
+
+    #[test]
+    fn lsp_arguments() {
+        assert_eq!(parse_ok(&["lsp"]), Command::Lsp(LspCliOptions::default()));
+        assert_eq!(parse_ok(&["lsp", "--help"]), Command::Help(LSP_USAGE));
+        assert_eq!(parse_ok(&["lsp", "-h"]), Command::Help(LSP_USAGE));
+
+        let Command::Lsp(opts) = parse_ok(&[
+            "lsp",
+            "--input",
+            "app.apk",
+            "--export=out-dir",
+            "--target",
+            "kotlin",
+            "--verify=report",
+            "--no-tidy",
+            "--rename-short",
+            "--compose-plain",
+            "--kotlin-lib",
+            "k1.jar",
+            "--kotlin-lib=k2.jar",
+            "--project-file",
+            "edits.json",
+            "--cache-dir=/tmp/cache",
+            "--no-jdk-helper",
+        ]) else {
+            panic!("lsp");
+        };
+        assert_eq!(opts.input, Some(PathBuf::from("app.apk")));
+        assert_eq!(opts.export, Some(PathBuf::from("out-dir")));
+        assert_eq!(opts.target, OutputTarget::Kotlin);
+        assert_eq!(opts.verify, Some(VerifyMode::Report));
+        assert!(opts.no_tidy);
+        assert!(opts.rename_short);
+        assert!(opts.compose_plain);
+        assert_eq!(
+            opts.kotlin_libraries,
+            vec![PathBuf::from("k1.jar"), PathBuf::from("k2.jar")]
+        );
+        assert_eq!(opts.project_file, Some(PathBuf::from("edits.json")));
+        assert_eq!(opts.cache_dir, Some(PathBuf::from("/tmp/cache")));
+        assert_eq!(opts.jdk, JdkChoice::Off);
+        assert!(opts.connect.is_none());
+
+        let Command::Lsp(proxied) = parse_ok(&["lsp", "--connect", "/run/dexrs/lsp.sock"]) else {
+            panic!("lsp");
+        };
+        assert_eq!(
+            proxied,
+            LspCliOptions {
+                connect: Some(PathBuf::from("/run/dexrs/lsp.sock")),
+                ..LspCliOptions::default()
+            }
+        );
+
+        // Local-server/project flags cannot be combined with --connect.
+        for (flag, extra) in [
+            ("--input", &["--input", "app.apk"][..]),
+            ("--export", &["--export", "out-dir"]),
+            ("--target", &["--target", "java"]),
+            ("--plugins", &["--plugins", "smart-naming"]),
+            ("-P", &["-P", "smart-naming.impl-naming=false"]),
+            ("--verify", &["--verify", "off"]),
+            ("--no-tidy", &["--no-tidy"]),
+            ("--rename-short", &["--rename-short"]),
+            ("--compose-plain", &["--compose-plain"]),
+            ("--kotlin-lib", &["--kotlin-lib", "k.jar"]),
+            ("--project-file", &["--project-file", "p.json"]),
+            ("--cache-dir", &["--cache-dir", "/tmp/c"]),
+            ("--jdk", &["--jdk", "/opt/jdk"]),
+            ("--no-jdk-helper", &["--no-jdk-helper"]),
+        ] {
+            let mut args = vec!["lsp", "--connect", "/run/dexrs/lsp.sock"];
+            args.extend_from_slice(extra);
+            assert_eq!(
+                parse_err(&args),
+                format!("{flag} cannot be combined with --connect"),
+                "{args:?}"
+            );
+        }
+
+        assert_eq!(
+            parse_err(&["lsp", "extra.apk"]),
+            "unexpected argument `extra.apk` for lsp"
+        );
+        assert_eq!(
+            parse_err(&["lsp", "--bogus"]),
+            "unknown option `--bogus` for lsp"
+        );
+        assert_eq!(
+            parse_err(&["lsp", "--input="]),
+            "option `--input` needs a non-empty path"
+        );
+        assert_eq!(
+            parse_err(&["lsp", "--input", "a", "--input", "b"]),
+            "give `--input` once"
+        );
+        assert_eq!(
+            parse_err(&["lsp", "--keep-stage-irs", "5"]),
+            "unknown option `--keep-stage-irs` for lsp"
+        );
+        assert!(USAGE.contains("lsp [options]"));
+        assert!(LSP_USAGE.contains("--connect <socket>"));
+        assert!(LSP_USAGE.contains("transparent byte proxy"));
+        assert!(LSP_USAGE.contains("--export <dir>"));
+    }
+
+    #[test]
+    fn mcp_arguments() {
+        assert_eq!(parse_ok(&["mcp"]), Command::Mcp(McpCliOptions::default()));
+        assert_eq!(parse_ok(&["mcp", "--help"]), Command::Help(MCP_USAGE));
+        assert_eq!(parse_ok(&["mcp", "-h"]), Command::Help(MCP_USAGE));
+
+        let Command::Mcp(opts) = parse_ok(&[
+            "mcp",
+            "--input=app.apk",
+            "--target=kotlin",
+            "--verify",
+            "enforce",
+            "--no-tidy",
+            "--rename-short",
+            "--compose-plain",
+            "--kotlin-lib",
+            "lib.jar",
+            "--project-file=p.json",
+            "--cache-dir",
+            "/tmp/c",
+            "--jdk=/opt/jdk-21",
+            "--http",
+            "127.0.0.1:8765",
+            "--allow-remote",
+            "--auth-token=secret",
+        ]) else {
+            panic!("mcp");
+        };
+        assert_eq!(opts.input, Some(PathBuf::from("app.apk")));
+        assert_eq!(opts.target, OutputTarget::Kotlin);
+        assert_eq!(opts.verify, Some(VerifyMode::Enforce));
+        assert!(opts.no_tidy && opts.rename_short && opts.compose_plain);
+        assert_eq!(opts.kotlin_libraries, vec![PathBuf::from("lib.jar")]);
+        assert_eq!(opts.project_file, Some(PathBuf::from("p.json")));
+        assert_eq!(opts.cache_dir, Some(PathBuf::from("/tmp/c")));
+        assert_eq!(opts.jdk, JdkChoice::Jdk(PathBuf::from("/opt/jdk-21")));
+        assert_eq!(opts.http, Some("127.0.0.1:8765".parse().unwrap()));
+        assert!(opts.allow_remote);
+        assert_eq!(opts.auth_token.as_deref(), Some("secret"));
+        assert!(opts.connect.is_none());
+
+        // Non-loopback --http is accepted when BOTH --allow-remote and --auth-token are supplied,
+        // and IPv6 loopback [::1] needs neither.
+        assert!(matches!(
+            parse_ok(&[
+                "mcp",
+                "--http",
+                "0.0.0.0:8765",
+                "--allow-remote",
+                "--auth-token",
+                "secret"
+            ]),
+            Command::Mcp(_)
+        ));
+        assert!(matches!(
+            parse_ok(&["mcp", "--http", "[::1]:8765"]),
+            Command::Mcp(_)
+        ));
+
+        let Command::Mcp(proxied) = parse_ok(&["mcp", "--connect=/run/dexrs/mcp.sock"]) else {
+            panic!("mcp");
+        };
+        assert_eq!(proxied.connect, Some(PathBuf::from("/run/dexrs/mcp.sock")));
+
+        // Local-server/project/HTTP flags cannot be combined with --connect.
+        for (flag, extra) in [
+            ("--http", &["--http", "127.0.0.1:8080"][..]),
+            ("--allow-remote", &["--allow-remote"]),
+            ("--auth-token", &["--auth-token", "secret"]),
+            ("--input", &["--input", "app.apk"]),
+            ("--target", &["--target", "kotlin"]),
+            ("--plugins", &["--plugins", "smart-naming"]),
+            ("-P", &["-P", "smart-naming.impl-naming=false"]),
+            ("--verify", &["--verify", "report"]),
+            ("--no-tidy", &["--no-tidy"]),
+            ("--rename-short", &["--rename-short"]),
+            ("--compose-plain", &["--compose-plain"]),
+            ("--kotlin-lib", &["--kotlin-lib", "lib.jar"]),
+            ("--project-file", &["--project-file", "p.json"]),
+            ("--cache-dir", &["--cache-dir", "/tmp/c"]),
+            ("--jdk", &["--jdk", "/opt/jdk"]),
+            ("--no-jdk-helper", &["--no-jdk-helper"]),
+        ] {
+            let mut args = vec!["mcp", "--connect", "/tmp/m.sock"];
+            args.extend_from_slice(extra);
+            assert_eq!(
+                parse_err(&args),
+                format!("{flag} cannot be combined with --connect"),
+                "{args:?}"
+            );
+        }
+
+        // --allow-remote and --auth-token require --http.
+        assert_eq!(
+            parse_err(&["mcp", "--allow-remote"]),
+            "--allow-remote requires --http <addr>"
+        );
+        assert_eq!(
+            parse_err(&["mcp", "--auth-token", "secret"]),
+            "--auth-token requires --http <addr>"
+        );
+
+        // Non-loopback --http requires BOTH --allow-remote and --auth-token.
+        for bad in [
+            &["mcp", "--http", "0.0.0.0:8765"][..],
+            &["mcp", "--http", "0.0.0.0:8765", "--allow-remote"],
+            &["mcp", "--http", "0.0.0.0:8765", "--auth-token", "secret"],
+            &["mcp", "--http", "[::]:8765", "--allow-remote"],
+        ] {
+            let err = parse_err(bad);
+            assert!(
+                err.contains("non-loopback")
+                    && err.contains("--allow-remote")
+                    && err.contains("--auth-token"),
+                "{bad:?}: {err}"
+            );
+        }
+
+        assert_eq!(
+            parse_err(&["mcp", "--http", "not-an-addr"]),
+            "--http needs a socket address `<ip:port>`, not `not-an-addr`"
+        );
+        assert_eq!(
+            parse_err(&["mcp", "--allow-remote=1"]),
+            "option `--allow-remote` takes no value"
+        );
+        assert_eq!(
+            parse_err(&["mcp", "--auth-token="]),
+            "--auth-token needs a non-empty token"
+        );
+        assert_eq!(
+            parse_err(&["mcp", "extra.dex"]),
+            "unexpected argument `extra.dex` for mcp"
+        );
+        assert!(USAGE.contains("mcp [options]"));
+        assert!(MCP_USAGE.contains("--http <addr>"));
+        assert!(MCP_USAGE.contains("--auth-token <token>"));
+    }
+
+    #[test]
+    fn serve_arguments() {
+        assert_eq!(
+            parse_ok(&["serve"]),
+            Command::Serve(ServeCliOptions::default())
+        );
+        assert_eq!(parse_ok(&["serve", "--help"]), Command::Help(SERVE_USAGE));
+        assert_eq!(parse_ok(&["serve", "-h"]), Command::Help(SERVE_USAGE));
+
+        let Command::Serve(opts) = parse_ok(&[
+            "serve",
+            "--lsp-socket",
+            "/tmp/lsp.sock",
+            "--mcp-socket=/tmp/mcp.sock",
+            "--http=127.0.0.1:0",
+            "--allow-remote",
+            "--auth-token",
+            "tok123",
+            "--cache-dir=/tmp/cache",
+            "--no-jdk-helper",
+            "--max-projects",
+            "8",
+        ]) else {
+            panic!("serve");
+        };
+        assert_eq!(opts.lsp_socket, Some(PathBuf::from("/tmp/lsp.sock")));
+        assert_eq!(opts.mcp_socket, Some(PathBuf::from("/tmp/mcp.sock")));
+        assert_eq!(opts.http, Some("127.0.0.1:0".parse().unwrap()));
+        assert!(opts.allow_remote);
+        assert_eq!(opts.auth_token.as_deref(), Some("tok123"));
+        assert_eq!(opts.cache_dir, Some(PathBuf::from("/tmp/cache")));
+        assert_eq!(opts.jdk, JdkChoice::Off);
+        assert_eq!(opts.max_projects, Some(8));
+
+        assert!(matches!(
+            parse_ok(&[
+                "serve",
+                "--http",
+                "0.0.0.0:8765",
+                "--allow-remote",
+                "--auth-token",
+                "tok123"
+            ]),
+            Command::Serve(_)
+        ));
+
+        // --allow-remote and --auth-token require --http.
+        assert_eq!(
+            parse_err(&["serve", "--allow-remote"]),
+            "--allow-remote requires --http <addr>"
+        );
+        assert_eq!(
+            parse_err(&["serve", "--auth-token", "tok123"]),
+            "--auth-token requires --http <addr>"
+        );
+
+        // Non-loopback --http requires BOTH --allow-remote and --auth-token.
+        for bad in [
+            &["serve", "--http", "0.0.0.0:8765"][..],
+            &["serve", "--http", "0.0.0.0:8765", "--allow-remote"],
+            &["serve", "--http", "0.0.0.0:8765", "--auth-token", "tok123"],
+        ] {
+            let err = parse_err(bad);
+            assert!(
+                err.contains("non-loopback")
+                    && err.contains("--allow-remote")
+                    && err.contains("--auth-token"),
+                "{bad:?}: {err}"
+            );
+        }
+
+        assert_eq!(
+            parse_err(&[
+                "serve",
+                "--lsp-socket",
+                "/tmp/same.sock",
+                "--mcp-socket",
+                "/tmp/same.sock"
+            ]),
+            "--lsp-socket and --mcp-socket must be different paths"
+        );
+        assert_eq!(
+            parse_err(&["serve", "--max-projects", "0"]),
+            "--max-projects needs a number from 1 to 1024, not `0`"
+        );
+        assert_eq!(
+            parse_err(&["serve", "--max-projects", "abc"]),
+            "--max-projects needs a number from 1 to 1024, not `abc`"
+        );
+        assert_eq!(
+            parse_err(&["serve", "--jdk", "/a", "--no-jdk-helper"]),
+            "give one of --jdk and --no-jdk-helper, once"
+        );
+        assert_eq!(
+            parse_err(&["serve", "extra"]),
+            "unexpected argument `extra` for serve"
+        );
+        assert!(USAGE.contains("serve [options]"));
+        assert!(SERVE_USAGE.contains("--lsp-socket <path>"));
+        assert!(SERVE_USAGE.contains("--mcp-socket <path>"));
+        assert!(SERVE_USAGE.contains("--max-projects <N>"));
+    }
+
+    #[cfg(all(feature = "smart-naming", feature = "string-decrypt"))]
+    #[test]
+    fn lsp_and_mcp_resolve_plugin_options() {
+        let Command::Lsp(lsp) = parse_ok(&[
+            "lsp",
+            "--plugins=string-decrypt,smart-naming",
+            "-P",
+            "string-decrypt.min-sdk=24",
+            "-P",
+            "smart-naming.number-duplicates=no",
+        ]) else {
+            panic!("lsp");
+        };
+        assert_eq!(lsp.plugins, vec!["string-decrypt", "smart-naming"]);
+        assert_eq!(
+            lsp.plugin_options,
+            vec![
+                ("string-decrypt.min-sdk".to_owned(), "24".to_owned()),
+                ("smart-naming.number-duplicates".to_owned(), "no".to_owned()),
+            ]
+        );
+
+        let Command::Mcp(mcp) = parse_ok(&[
+            "mcp",
+            "--plugins",
+            "smart-naming",
+            "-P",
+            "smart-naming.impl-naming=false",
+        ]) else {
+            panic!("mcp");
+        };
+        assert_eq!(mcp.plugins, vec!["smart-naming"]);
+        assert_eq!(
+            mcp.plugin_options,
+            vec![("smart-naming.impl-naming".to_owned(), "false".to_owned())]
+        );
+
+        assert_eq!(
+            parse_err(&["lsp", "--plugins", "nope"]),
+            "unknown plugin `nope`"
+        );
+        assert!(
+            parse_err(&["mcp", "-P", "smart-naming.impl-naming=false"])
+                .contains("which is not enabled")
+        );
     }
 }

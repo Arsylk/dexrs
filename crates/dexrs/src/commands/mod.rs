@@ -10,7 +10,15 @@ pub mod disasm;
 pub mod dump;
 pub mod export;
 pub mod info;
+#[cfg(feature = "server")]
+pub mod lsp;
+#[cfg(feature = "server")]
+pub mod mcp;
 pub(crate) mod render;
+#[cfg(feature = "server")]
+pub mod serve;
+#[cfg(feature = "server")]
+pub mod server_hooks;
 
 pub use classset::{
     ClassSetOptions, ClassSetProblem, ClassSetProblemKind, ClassSetSummary, InputKind,
@@ -24,3 +32,7 @@ pub use disasm::{DisasmOptions, DisasmSummary, disasm};
 pub use dump::{DumpOptions, DumpSummary, Section, class_descriptor, dump};
 pub use export::{ExportArgs, export};
 pub use info::{CodeCounts, EntrySummary, InfoOptions, InfoSummary, TableCounts, info};
+#[cfg(feature = "server")]
+pub use serve::{ServeHandle, start_daemon};
+#[cfg(feature = "server")]
+pub use server_hooks::{CliHookFactory, CliHookSession};

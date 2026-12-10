@@ -9,7 +9,9 @@
 //! When `PrintOptions::nav` is `false` (the default), no [`NavSpan`]s are collected or
 //! allocated.
 
-use dexrs_model::{ClassId, FieldId, MethodId, TypeId};
+use dexrs_model::{ClassId, CodeUnit, FieldId, MethodId, TypeId};
+
+use crate::expr::LocalId;
 
 /// The syntactic role of a printed identifier in navigation data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -186,6 +188,66 @@ impl NavSpans {
     /// Returns all spans containing UTF-16 code-unit position `pos`.
     pub fn at(&self, pos: u32) -> impl Iterator<Item = &NavSpan> {
         self.spans.iter().filter(move |s| s.contains(pos))
+    }
+}
+
+/// One local variable or parameter occurrence span in printed Java or Kotlin output:
+/// half-open UTF-16 code-unit range `[start, end)`.
+///
+/// Collected only when [`PrintOptions::local_nav`](crate::PrintOptions::local_nav) is
+/// `true` (separate from [`PrintOptions::nav`](crate::PrintOptions::nav) so `nav.jsonl`
+/// stays byte-identical).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocalNavSpan {
+    /// The first UTF-16 code unit of the printed local or parameter identifier.
+    pub start: u32,
+    /// One past the last UTF-16 code unit of the printed local or parameter identifier.
+    pub end: u32,
+    /// The declaring method (for an inlined lambda local, its
+    /// [`LocalDecl::origin`](crate::LocalDecl::origin) when set, else the printed method).
+    pub method: MethodId,
+    /// The local table index in the declaring code frame.
+    pub local: LocalId,
+    /// Whether this occurrence is a declaration site (parameter, local declaration, loop
+    /// variable, catch parameter, try resource, lambda parameter, or `when` binding).
+    pub is_decl: bool,
+    /// Whether this local is a method parameter (`LocalRole::Param`).
+    pub is_param: bool,
+    /// Zero-based parameter index in the method's parameter list (`this` excluded) when
+    /// `is_param` is `true`; `None` for non-parameter locals.
+    pub param_index: Option<u16>,
+    /// The bytecode code-unit offset where this local's initial value was defined, if known.
+    pub def_at: Option<CodeUnit>,
+    /// The erased [`TypeId`] of the local's declared class type, if it is a class type.
+    pub ty: Option<TypeId>,
+}
+
+impl LocalNavSpan {
+    /// Whether UTF-16 code-unit position `pos` lies in `[start, end)`.
+    #[must_use]
+    pub const fn contains(&self, pos: u32) -> bool {
+        self.start <= pos && pos < self.end
+    }
+}
+
+/// Sorts local navigation spans into canonical order and removes duplicates.
+pub fn normalize_local_nav(spans: &mut Vec<LocalNavSpan>) {
+    spans.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then(a.end.cmp(&b.end))
+            .then(a.method.cmp(&b.method))
+            .then(a.local.cmp(&b.local))
+            .then(a.is_decl.cmp(&b.is_decl))
+    });
+    spans.dedup();
+}
+
+/// Adds `offset` (saturating) to `start` and `end` of every local navigation span in place.
+pub fn shift_local_nav(spans: &mut [LocalNavSpan], offset: u32) {
+    for s in spans {
+        s.start = s.start.saturating_add(offset);
+        s.end = s.end.saturating_add(offset);
     }
 }
 

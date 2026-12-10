@@ -1,6 +1,6 @@
 //! Declarations: the unit, classes, fields, methods, annotations.
 
-use dexrs_model::{AccessFlags, ClassId};
+use dexrs_model::{AccessFlags, ClassId, MethodId};
 
 use super::flow::ConstLocals;
 use super::names::{NameInputs, name_locals};
@@ -57,6 +57,7 @@ impl<'a> Printer<'a> {
             return;
         };
         let start = self.out.start();
+        self.emit_class_user_comment(c.id);
         for text in &c.comments {
             self.comment_lines(text);
         }
@@ -272,8 +273,13 @@ impl<'a> Printer<'a> {
     }
 
     /// Pushes a code frame for code with table `locals`, naming its locals.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the code frame's inputs, shared by methods, initialisers and enum constants"
+    )]
     pub(super) fn push_code(
         &mut self,
+        method: Option<MethodId>,
         locals: &'a [LocalDecl],
         params: &[LocalId],
         stmts: &'a [crate::stmt::Stmt],
@@ -297,17 +303,30 @@ impl<'a> Printer<'a> {
             };
             name_locals(&inputs, locals, params, stmts, exprs)
         };
+        let local_nav = if self.out.local_nav_enabled() {
+            let indexed: Vec<(LocalId, u16)> = params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &id)| u16::try_from(i).ok().map(|k| (id, k)))
+                .collect();
+            self.build_local_nav_meta(method, locals, &indexed, stmts, &[], exprs)
+        } else {
+            None
+        };
         self.frames.push(Frame::Code(CodeFrame {
             names,
             locals,
             init_ctx,
             consts: ConstLocals::default(),
+            method,
+            local_nav,
         }));
     }
 
     fn field_decl(&mut self, _c: &'a ClassAst, f: &'a FieldAst) {
         let outer_member = self.member.replace(MemberKey::Field(f.id));
         let start = self.out.start();
+        self.emit_field_user_comment(f.id);
         for text in &f.comments {
             self.comment_lines(text);
         }
@@ -347,7 +366,7 @@ impl<'a> Printer<'a> {
         let name = self.aliases.field_name(self.symbols, f.id);
         self.ident_nav(name, NavKind::DeclField, NavTarget::Field(f.id));
         if let Some(init) = &f.init {
-            self.push_code(&f.locals, &[], &[], &[init], true, &[]);
+            self.push_code(None, &f.locals, &[], &[], &[init], true, &[]);
             self.out.w(" = ");
             self.initializer(init);
             self.frames.pop();
@@ -370,6 +389,9 @@ impl<'a> Printer<'a> {
             None => self.member,
         };
         let start = self.out.start();
+        if let Some(f) = field {
+            self.emit_field_user_comment(f);
+        }
         for text in k.comments() {
             self.comment_lines(text);
         }
@@ -387,7 +409,7 @@ impl<'a> Printer<'a> {
         let args = k.args();
         if !args.is_empty() {
             let exprs: Vec<&Expr> = args.iter().collect();
-            self.push_code(k.locals(), &[], &[], &exprs, true, &[]);
+            self.push_code(None, k.locals(), &[], &[], &exprs, true, &[]);
             self.args(args);
             self.frames.pop();
         }
@@ -425,6 +447,7 @@ impl<'a> Printer<'a> {
     fn method_decl(&mut self, c: &'a ClassAst, m: &'a MethodAst) {
         let outer_member = self.member.replace(MemberKey::Method(m.id));
         let start = self.out.start();
+        self.emit_method_user_comment(m.id);
         self.notes(&m.notes);
         for text in &m.comments {
             self.comment_lines(text);
@@ -462,6 +485,7 @@ impl<'a> Printer<'a> {
         };
         let compact = m.compact && c.can_be_compact(m);
         self.push_code(
+            Some(m.id),
             &m.body.locals,
             &params,
             &m.body.stmts,
@@ -471,7 +495,7 @@ impl<'a> Printer<'a> {
         );
         if m.kind == MethodKind::StaticInit {
             self.out.w("static ");
-            self.body_block(&m.body.stmts);
+            self.method_body_block(m.id, &m.body.stmts);
         } else {
             for a in &m.annotations {
                 self.annotation(a);
@@ -513,7 +537,7 @@ impl<'a> Printer<'a> {
                 self.out.w(";");
             } else {
                 self.out.w(" ");
-                self.body_block(&m.body.stmts);
+                self.method_body_block(m.id, &m.body.stmts);
             }
         }
         self.frames.pop();
@@ -607,7 +631,7 @@ impl<'a> Printer<'a> {
                 t => self.ty(t, TyMode::Decl),
             }
             self.out.w(" ");
-            self.local_name(p.local);
+            self.local_name_decl(p.local);
         }
         self.out.w(")");
     }
@@ -623,7 +647,15 @@ impl<'a> Printer<'a> {
             self.comment_lines(text);
         }
         let params: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
-        self.push_code(&m.body.locals, &params, &m.body.stmts, &[], false, &[]);
+        self.push_code(
+            None,
+            &m.body.locals,
+            &params,
+            &m.body.stmts,
+            &[],
+            false,
+            &[],
+        );
         let a = m.access;
         if m.constructor {
             self.access_modifier(a, true);
@@ -757,13 +789,29 @@ impl<'a> Printer<'a> {
         self.leave();
     }
 
-    /// Writes the name of local `id` in the innermost code.
+    /// Writes the name of local `id` at a use site in the innermost code.
     pub(super) fn local_name(&mut self, id: LocalId) {
+        self.local_name_with(id, false);
+    }
+
+    /// Writes the name of local `id` at a declaration site in the innermost code.
+    pub(super) fn local_name_decl(&mut self, id: LocalId) {
+        self.local_name_with(id, true);
+    }
+
+    fn local_name_with(&mut self, id: LocalId, is_decl: bool) {
         let name = self.code().map_or_else(
             || "local$unknown".to_owned(),
             |c| c.names.name(id).to_owned(),
         );
-        self.ident(&name);
+        if self.out.local_nav_enabled() {
+            let start = self.out.start();
+            self.ident(&name);
+            let end = self.out.pos();
+            self.record_local_nav(id, start, end, is_decl);
+        } else {
+            self.ident(&name);
+        }
     }
 
     /// The declaration of local `id` in the innermost code.

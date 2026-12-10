@@ -14,15 +14,19 @@ mod out;
 mod stmt;
 mod types;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
-use dexrs_model::{ClassId, Symbols, TypeId};
+use dexrs_model::{ClassId, CodeUnit, FieldId, MethodId, Symbols, TypeId};
 
 use crate::alias::{AliasTable, ClassNesting};
+use crate::comments::UserComments;
 use crate::env::NameEnv;
-use crate::nav::{NavKind, NavSpans, NavTarget};
+use crate::expr::{Expr, ExprKind, LambdaBody, LocalId};
+use crate::kotlin::{KInit, KotlinClassDecl};
+use crate::nav::{LocalNavSpan, NavKind, NavSpans, NavTarget, normalize_local_nav};
 use crate::source_map::SourceMap;
-use crate::stmt::LocalDecl;
+use crate::stmt::{LocalDecl, LocalRole, Stmt};
 use crate::unit::{ClassAst, MemberKey, UnitAst};
 
 pub use flow::can_complete_normally;
@@ -34,7 +38,7 @@ pub use kotlin::{
 
 use flow::ConstLocals;
 use names::LocalNames;
-use out::Out;
+use out::{Out, OutCheckpoint};
 
 /// The deepest cumulative nesting the printer follows: the statement and expression levels
 /// of every enclosing body plus [`CLASS_COST`] per enclosing class. It bounds the stack
@@ -78,6 +82,14 @@ pub struct PrintOptions {
     /// [`KotlinOutput::nav`]). Default `false`: when `false`, printing performs zero
     /// navigation work and allocates nothing for it.
     pub nav: bool,
+    /// Collect exact UTF-16 local variable and parameter navigation spans
+    /// ([`JavaOutput::local_nav`], [`KotlinOutput::local_nav`]). Default `false`, kept
+    /// separate from [`nav`](Self::nav) so `nav.jsonl` stays byte-identical.
+    pub local_nav: bool,
+    /// Optional analyst-authored comments rendered as sanitized `// <line>` lines during
+    /// printing, kept outside [`UnitAst`] so semantic verification never sees them.
+    /// Default `None`.
+    pub user_comments: Option<Arc<UserComments>>,
 }
 
 /// Everything the printer reads besides the unit.
@@ -91,6 +103,14 @@ pub struct PrintContext<'a> {
     pub env: &'a NameEnv,
     /// The options.
     pub options: &'a PrintOptions,
+}
+
+impl<'a> PrintContext<'a> {
+    /// The analyst-authored comments attached to [`options`](Self::options), if any.
+    #[must_use]
+    pub fn user_comments(&self) -> Option<&'a UserComments> {
+        self.options.user_comments.as_deref()
+    }
 }
 
 /// A printed unit.
@@ -130,6 +150,9 @@ pub struct JavaOutput {
     /// Identifier navigation spans relative to [`text`](Self::text), in canonical order,
     /// when [`PrintOptions::nav`] is `true`; `None` when `false`.
     pub nav: Option<NavSpans>,
+    /// Local variable and parameter navigation spans relative to [`text`](Self::text), in
+    /// canonical order, when [`PrintOptions::local_nav`] is `true`; `None` when `false`.
+    pub local_nav: Option<Vec<LocalNavSpan>>,
 }
 
 /// Prints `unit` as one Java compilation unit with its source map.
@@ -161,6 +184,10 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
         ns.normalize();
         ns
     });
+    let local_nav = p.out.local_nav.take().map(|mut spans| {
+        normalize_local_nav(&mut spans);
+        spans
+    });
     let path = p.path();
     JavaOutput {
         text: std::mem::take(&mut p.out.buf),
@@ -169,6 +196,7 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
         too_deep: std::mem::take(&mut p.too_deep).into_iter().collect(),
         obscured: std::mem::take(&mut p.obscured_names).into_iter().collect(),
         nav,
+        local_nav,
     }
 }
 
@@ -187,6 +215,39 @@ struct ClassState {
     member: Option<MemberKey>,
 }
 
+/// Per-frame local navigation metadata allocated only when `PrintOptions::local_nav` is `true`.
+pub(super) struct LocalNavMeta {
+    /// Zero-based parameter index per `LocalId` index.
+    pub param_indices: Vec<Option<u16>>,
+    /// Best-effort bytecode definition offset per `LocalId` index from AST provenance.
+    pub def_ats: Vec<Option<CodeUnit>>,
+}
+
+/// Prepared statement-attached and fallback offset comments for a method body.
+pub(super) struct BodyComments<'a> {
+    pub unmatched: Vec<&'a str>,
+    pub by_stmt: HashMap<usize, Vec<(CodeUnit, &'a str)>>,
+}
+
+/// Prepared offset comments for a Kotlin primary constructor (`decl.primary.ctor`), split
+/// across `KInit::Block` statements, property initialisers/delegates, and unmatched fallback
+/// comments.
+pub(super) struct PrimaryCtorComments<'a> {
+    pub unmatched: Vec<&'a str>,
+    pub by_stmt: HashMap<usize, Vec<(CodeUnit, &'a str)>>,
+    pub by_prop: HashMap<usize, Vec<&'a str>>,
+}
+
+/// Resolved local navigation target from the active code frame(s).
+struct ResolvedLocalNav {
+    method: MethodId,
+    local: LocalId,
+    is_param: bool,
+    param_index: Option<u16>,
+    def_at: Option<CodeUnit>,
+    ty: Option<TypeId>,
+}
+
 struct CodeFrame<'a> {
     names: LocalNames,
     locals: &'a [LocalDecl],
@@ -194,6 +255,10 @@ struct CodeFrame<'a> {
     /// fields of the class are read qualified there.
     init_ctx: bool,
     consts: ConstLocals,
+    /// The declaring method for this code frame, when it belongs to a method.
+    method: Option<MethodId>,
+    /// Local navigation metadata; `None` (zero allocation) unless `local_nav` is enabled.
+    local_nav: Option<Box<LocalNavMeta>>,
 }
 
 /// The printer's state for one run.
@@ -216,6 +281,12 @@ struct Printer<'a> {
     tidy: bool,
     /// Whether identifier navigation spans are enabled ([`PrintOptions::nav`]).
     nav_enabled: bool,
+    /// Optional analyst-authored comments from [`PrintOptions::user_comments`].
+    user_comments: Option<&'a UserComments>,
+    /// Per-statement offset comments for the method body currently being printed, keyed by
+    /// statement address (`names::addr`); `None` when `user_comments` is `None` or the
+    /// current method has no offset comments.
+    stmt_comments: Option<HashMap<usize, Vec<(CodeUnit, &'a str)>>>,
     /// Import decisions: the top-level types that print by simple name.
     simple_types: HashSet<(String, String)>,
     /// The simple names of `simple_types`.
@@ -346,12 +417,14 @@ impl<'a> Printer<'a> {
             env: ctx.env,
             classes,
             by_type,
-            out: Out::new(emit, ctx.options.nav),
+            out: Out::new(emit, ctx.options.nav, ctx.options.local_nav),
             pkg,
             qualify_all: ctx.options.qualify_all.contains(&unit.top),
             number_duplicates: ctx.options.number_duplicates,
             tidy: ctx.options.tidy,
             nav_enabled: ctx.options.nav,
+            user_comments: ctx.user_comments(),
+            stmt_comments: None,
             simple_types: HashSet::new(),
             simple_names: HashSet::new(),
             imports: Vec::new(),
@@ -619,6 +692,706 @@ impl<'a> Printer<'a> {
             self.ident(name);
         }
     }
+
+    /// Writes sanitized analyst-authored comment lines as `// <line>`.
+    pub(super) fn user_comment_lines(&mut self, text: &str) {
+        if !self.emit() {
+            return;
+        }
+        for line in crate::comments::sanitize_user_comment_lines(text) {
+            if line.is_empty() {
+                self.out.w("//");
+            } else {
+                self.out.w("// ");
+                self.out.w(&line);
+            }
+            self.out.nl();
+        }
+    }
+
+    /// Emits any user comment attached to class `id`.
+    pub(super) fn emit_class_user_comment(&mut self, id: ClassId) {
+        if let Some(text) = self.user_comments.and_then(|uc| uc.class(id)) {
+            self.user_comment_lines(text);
+        }
+    }
+
+    /// Emits any user comment attached to field `id`.
+    pub(super) fn emit_field_user_comment(&mut self, id: FieldId) {
+        if let Some(text) = self.user_comments.and_then(|uc| uc.field(id)) {
+            self.user_comment_lines(text);
+        }
+    }
+
+    /// Emits any user comment attached to method `id`.
+    pub(super) fn emit_method_user_comment(&mut self, id: MethodId) {
+        if let Some(text) = self.user_comments.and_then(|uc| uc.method(id)) {
+            self.user_comment_lines(text);
+        }
+    }
+
+    /// Prepares statement-attached and unmatched (fallback) offset comments for `method`'s
+    /// body `stmts`. Returns `None` with zero allocations when `user_comments` is `None`,
+    /// during a dry run, or when `method` has no offset comments.
+    pub(super) fn prepare_body_comments(
+        &self,
+        method: MethodId,
+        stmts: &'a [Stmt],
+    ) -> Option<BodyComments<'a>> {
+        if !self.emit() {
+            return None;
+        }
+        let uc = self.user_comments?;
+        if !uc.has_method_offsets(method) {
+            return None;
+        }
+        let wanted: BTreeMap<CodeUnit, &'a str> = uc.offsets_for_method(method).collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let mut remaining: BTreeSet<CodeUnit> = wanted.keys().copied().collect();
+        let mut by_stmt: HashMap<usize, Vec<(CodeUnit, &'a str)>> = HashMap::new();
+        let hoisted = self.code().map(|c| &c.names.hoisted);
+        scan_stmts_for_offsets(
+            stmts,
+            method,
+            &wanted,
+            &mut remaining,
+            &mut by_stmt,
+            hoisted,
+            self.kt,
+            0,
+        );
+        let unmatched: Vec<&'a str> = remaining
+            .into_iter()
+            .filter_map(|cu| wanted.get(&cu).copied())
+            .collect();
+        Some(BodyComments { unmatched, by_stmt })
+    }
+
+    /// Prepares offset comments attached to a Kotlin primary constructor (`decl.primary.ctor`),
+    /// scanning `KInit::Block` statements and non-primary property initialiser/delegate
+    /// expressions in source print order. Returns `None` with zero allocations when
+    /// `user_comments` is `None`, during a dry run, or when `method` has no offset comments.
+    pub(super) fn prepare_primary_ctor_comments(
+        &self,
+        method: MethodId,
+        decl: &'a KotlinClassDecl,
+    ) -> Option<PrimaryCtorComments<'a>> {
+        if !self.emit() {
+            return None;
+        }
+        let uc = self.user_comments?;
+        if !uc.has_method_offsets(method) {
+            return None;
+        }
+        let wanted: BTreeMap<CodeUnit, &'a str> = uc.offsets_for_method(method).collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let mut remaining: BTreeSet<CodeUnit> = wanted.keys().copied().collect();
+        let mut by_stmt: HashMap<usize, Vec<(CodeUnit, &'a str)>> = HashMap::new();
+        let mut by_prop: HashMap<usize, Vec<&'a str>> = HashMap::new();
+        let mut printed = vec![false; decl.properties.len()];
+        if let Some(p) = &decl.primary {
+            for &pi in p.property.iter().flatten() {
+                if let Some(slot) = usize::try_from(pi).ok().and_then(|x| printed.get_mut(x)) {
+                    *slot = true;
+                }
+            }
+        }
+        for init in &decl.init_order {
+            if remaining.is_empty() {
+                break;
+            }
+            match init {
+                KInit::Property(i) => {
+                    let Some(idx) = usize::try_from(*i).ok() else {
+                        continue;
+                    };
+                    let Some(slot) = printed.get_mut(idx) else {
+                        continue;
+                    };
+                    if *slot {
+                        continue;
+                    }
+                    *slot = true;
+                    if let Some(p) = decl.properties.get(idx) {
+                        scan_prop_for_offsets(
+                            idx,
+                            p,
+                            method,
+                            &wanted,
+                            &mut remaining,
+                            &mut by_stmt,
+                            &mut by_prop,
+                        );
+                    }
+                }
+                KInit::Block(stmts) => {
+                    scan_stmts_for_offsets(
+                        stmts,
+                        method,
+                        &wanted,
+                        &mut remaining,
+                        &mut by_stmt,
+                        None,
+                        true,
+                        0,
+                    );
+                }
+            }
+        }
+        for (idx, prop) in decl.properties.iter().enumerate() {
+            if remaining.is_empty() {
+                break;
+            }
+            if !printed.get(idx).copied().unwrap_or(false) {
+                scan_prop_for_offsets(
+                    idx,
+                    prop,
+                    method,
+                    &wanted,
+                    &mut remaining,
+                    &mut by_stmt,
+                    &mut by_prop,
+                );
+            }
+        }
+        let unmatched: Vec<&'a str> = remaining
+            .into_iter()
+            .filter_map(|cu| wanted.get(&cu).copied())
+            .collect();
+        Some(PrimaryCtorComments {
+            unmatched,
+            by_stmt,
+            by_prop,
+        })
+    }
+
+    /// Whether statement `s` has pending user offset comments attached to it.
+    pub(super) fn has_stmt_user_comments(&self, s: &Stmt) -> bool {
+        self.stmt_comments
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&names::addr(s)))
+    }
+
+    /// Emits any user offset comments attached to statement `s`.
+    pub(super) fn emit_stmt_user_comments(&mut self, s: &Stmt) {
+        let Some(lines) = self
+            .stmt_comments
+            .as_mut()
+            .and_then(|m| m.remove(&names::addr(s)))
+        else {
+            return;
+        };
+        for (_, text) in lines {
+            self.user_comment_lines(text);
+        }
+    }
+
+    /// Splices any remaining unconsumed statement offset comments (whose target statement was
+    /// skipped due to non-completing flow, nesting depth limit, `FallthroughTooBig`, etc.)
+    /// at `cp` with indentation `indent`, preserving ascending bytecode-offset order and
+    /// keeping all recorded spans UTF-16-exact.
+    pub(super) fn flush_unconsumed_stmt_comments(&mut self, cp: OutCheckpoint, indent: usize) {
+        if !self.emit() {
+            return;
+        }
+        let Some(map) = self.stmt_comments.as_mut() else {
+            return;
+        };
+        if map.is_empty() {
+            return;
+        }
+        let mut leftover: Vec<(CodeUnit, &'a str)> = map.drain().flat_map(|(_, v)| v).collect();
+        leftover.sort_by_key(|(cu, _)| *cu);
+        let pad = Out::indent_prefix(indent);
+        let mut buf = String::new();
+        for (_, text) in leftover {
+            for line in crate::comments::sanitize_user_comment_lines(text) {
+                buf.push_str(&pad);
+                if line.is_empty() {
+                    buf.push_str("//\n");
+                } else {
+                    buf.push_str("// ");
+                    buf.push_str(&line);
+                    buf.push('\n');
+                }
+            }
+        }
+        if !buf.is_empty() {
+            self.out.insert_at(cp, &buf);
+        }
+    }
+
+    /// Builds [`LocalNavMeta`] for a `CodeFrame` only when `local_nav` is enabled; returns
+    /// `None` (zero allocation) otherwise.
+    pub(super) fn build_local_nav_meta(
+        &self,
+        method: Option<MethodId>,
+        locals: &[LocalDecl],
+        params: &[(LocalId, u16)],
+        stmts: &[Stmt],
+        scoped_blocks: &[&[Stmt]],
+        exprs: &[&Expr],
+    ) -> Option<Box<LocalNavMeta>> {
+        if !self.out.local_nav_enabled() {
+            return None;
+        }
+        let mut param_indices = vec![None; locals.len()];
+        for &(id, idx) in params {
+            if let Some(slot) = param_indices.get_mut(id.index()) {
+                *slot = Some(idx);
+            }
+        }
+        let mut def_ats = vec![None; locals.len()];
+        if let Some(m) = method {
+            collect_local_def_ats(stmts, m, &mut def_ats, 0);
+            for b in scoped_blocks {
+                collect_local_def_ats(b, m, &mut def_ats, 0);
+            }
+            for e in exprs {
+                collect_expr_local_def_ats(e, m, &mut def_ats, 0);
+            }
+        }
+        Some(Box::new(LocalNavMeta {
+            param_indices,
+            def_ats,
+        }))
+    }
+
+    /// Records a [`LocalNavSpan`] for `id` covering UTF-16 range `[start, end)` when
+    /// `local_nav` is enabled.
+    pub(super) fn record_local_nav(&mut self, id: LocalId, start: u32, end: u32, is_decl: bool) {
+        if !self.out.local_nav_enabled() || start >= end {
+            return;
+        }
+        let Some(res) = self.resolve_local_nav_target(id) else {
+            return;
+        };
+        self.out.push_local_nav(LocalNavSpan {
+            start,
+            end,
+            method: res.method,
+            local: res.local,
+            is_decl,
+            is_param: res.is_param,
+            param_index: res.param_index,
+            def_at: res.def_at,
+            ty: res.ty,
+        });
+    }
+
+    /// Resolves `id` in the innermost code frame (following [`LocalRole::Captured`] up to
+    /// its enclosing code frame).
+    fn resolve_local_nav_target(&self, id: LocalId) -> Option<ResolvedLocalNav> {
+        let mut frame_idx = self.frames.len().checked_sub(1)?;
+        let mut cur_id = id;
+        for _ in 0..MAX_CLASS_NESTING {
+            let Some(Frame::Code(cf)) = self.frames.get(frame_idx) else {
+                return None;
+            };
+            let decl = cf.locals.get(cur_id.index())?;
+            if let LocalRole::Captured(outer_id) = decl.role {
+                // Walk down to the enclosing code frame below the enclosing class frame.
+                let mut prev = frame_idx;
+                let mut found_class = false;
+                let mut enclosing_code = None;
+                while prev > 0 {
+                    prev -= 1;
+                    match self.frames.get(prev) {
+                        Some(Frame::Class(_)) => found_class = true,
+                        Some(Frame::Code(_)) if found_class => {
+                            enclosing_code = Some(prev);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(next_idx) = enclosing_code {
+                    frame_idx = next_idx;
+                    cur_id = outer_id;
+                    continue;
+                }
+            }
+            let method = decl.origin.or(cf.method)?;
+            let is_param = decl.role == LocalRole::Param;
+            let meta = cf.local_nav.as_deref();
+            let param_index =
+                meta.and_then(|m| m.param_indices.get(cur_id.index()).copied().flatten());
+            let def_at = meta.and_then(|m| m.def_ats.get(cur_id.index()).copied().flatten());
+            let ty = decl.ty.class_id();
+            return Some(ResolvedLocalNav {
+                method,
+                local: cur_id,
+                is_param,
+                param_index,
+                def_at,
+                ty,
+            });
+        }
+        None
+    }
+}
+
+/// Scans a Kotlin property's delegate or initialiser expression for primary-constructor
+/// offset comments, attributing direct offsets to `by_prop[idx]` and nested statement
+/// offsets to `by_stmt`.
+fn scan_prop_for_offsets<'c>(
+    idx: usize,
+    prop: &crate::kotlin::PropertyAst,
+    method: MethodId,
+    wanted: &BTreeMap<CodeUnit, &'c str>,
+    remaining: &mut BTreeSet<CodeUnit>,
+    by_stmt: &mut HashMap<usize, Vec<(CodeUnit, &'c str)>>,
+    by_prop: &mut HashMap<usize, Vec<&'c str>>,
+) {
+    let mut found: BTreeSet<CodeUnit> = BTreeSet::new();
+    let expr = prop.delegate.as_ref().or(prop.init.as_ref());
+    if let Some(e) = expr {
+        collect_expr_offsets(e, method, remaining, &mut found, 0);
+        if !found.is_empty() {
+            let slot = by_prop.entry(idx).or_default();
+            for cu in found {
+                remaining.remove(&cu);
+                if let Some(&text) = wanted.get(&cu) {
+                    slot.push(text);
+                }
+            }
+        }
+        scan_expr_nested_stmts(e, method, wanted, remaining, by_stmt, None, true, 0);
+    }
+}
+
+/// Walks statements in print order attributing matching `(method, CodeUnit)` offset
+/// comments to the first statement whose direct expression subtree contains them.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive pre-scan state shared across statement and expression helpers"
+)]
+fn scan_stmts_for_offsets<'c>(
+    stmts: &[Stmt],
+    method: MethodId,
+    wanted: &BTreeMap<CodeUnit, &'c str>,
+    remaining: &mut BTreeSet<CodeUnit>,
+    by_stmt: &mut HashMap<usize, Vec<(CodeUnit, &'c str)>>,
+    hoisted: Option<&HashSet<usize>>,
+    kotlin: bool,
+    depth: usize,
+) {
+    if remaining.is_empty() || depth > crate::MAX_DEPTH {
+        return;
+    }
+    let slice = if kotlin {
+        let reach = stmts
+            .iter()
+            .position(|s| kotlin::kt_cannot_complete(s, 0))
+            .map_or(stmts.len(), |i| i + 1);
+        stmts.get(..reach).unwrap_or(stmts)
+    } else {
+        stmts
+    };
+    for s in slice {
+        if remaining.is_empty() {
+            return;
+        }
+        if matches!(s, Stmt::CtorCall { implicit: true, .. }) {
+            continue;
+        }
+        // Check expressions owned directly by `s`.
+        let mut found: BTreeSet<CodeUnit> = BTreeSet::new();
+        s.for_each_expr(|e| collect_expr_offsets(e, method, remaining, &mut found, depth + 1));
+        // A non-hoisted `for` init prints inside the `for (...)` header, not via `stmt()`,
+        // so attribute its offsets to the `for` statement itself.
+        if let Stmt::For { init, .. } = s {
+            let is_hoisted = !kotlin && hoisted.is_some_and(|h| h.contains(&names::addr(s)));
+            if !is_hoisted && !kotlin {
+                for init_s in init {
+                    init_s.for_each_expr(|e| {
+                        collect_expr_offsets(e, method, remaining, &mut found, depth + 1);
+                    });
+                }
+            }
+        }
+        if !found.is_empty() {
+            let slot = by_stmt.entry(names::addr(s)).or_default();
+            for cu in found {
+                remaining.remove(&cu);
+                if let Some(&text) = wanted.get(&cu) {
+                    slot.push((cu, text));
+                }
+            }
+        }
+        // Recurse into nested statement lists inside expressions (block lambdas, KBlocks, etc.).
+        s.for_each_expr(|e| {
+            scan_expr_nested_stmts(
+                e,
+                method,
+                wanted,
+                remaining,
+                by_stmt,
+                hoisted,
+                kotlin,
+                depth + 1,
+            );
+        });
+        // Recurse into child statement lists.
+        if let Stmt::For { init, body, .. } = s {
+            // In Kotlin, `kt_for_stmt` always emits `init` statements via `kt_stmt` before `while`.
+            let scan_init = kotlin || hoisted.is_some_and(|h| h.contains(&names::addr(s)));
+            if scan_init {
+                scan_stmts_for_offsets(
+                    init,
+                    method,
+                    wanted,
+                    remaining,
+                    by_stmt,
+                    hoisted,
+                    kotlin,
+                    depth + 1,
+                );
+            }
+            scan_stmts_for_offsets(
+                body,
+                method,
+                wanted,
+                remaining,
+                by_stmt,
+                hoisted,
+                kotlin,
+                depth + 1,
+            );
+        } else {
+            for list in s.child_lists() {
+                scan_stmts_for_offsets(
+                    list,
+                    method,
+                    wanted,
+                    remaining,
+                    by_stmt,
+                    hoisted,
+                    kotlin,
+                    depth + 1,
+                );
+            }
+        }
+    }
+}
+
+/// Collects matching `(method, CodeUnit)` offsets from `e` and its sub-expressions without
+/// descending into nested statement lists (those are attributed to their own statements).
+fn collect_expr_offsets(
+    e: &Expr,
+    method: MethodId,
+    remaining: &BTreeSet<CodeUnit>,
+    out: &mut BTreeSet<CodeUnit>,
+    depth: usize,
+) {
+    if depth > crate::MAX_DEPTH {
+        return;
+    }
+    if let Some(p) = e.prov {
+        if p.method == method && remaining.contains(&p.at) {
+            out.insert(p.at);
+        }
+    }
+    e.for_each_child(|c| collect_expr_offsets(c, method, remaining, out, depth + 1));
+    e.for_each_block(|b| {
+        if let Some(v) = &b.value {
+            collect_expr_offsets(v, method, remaining, out, depth + 1);
+        }
+    });
+}
+
+/// Recurses into statements nested inside expressions (`LambdaBody::Block`, `KBlock::stmts`,
+/// `TryExpr::finally`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive pre-scan state shared across statement and expression helpers"
+)]
+fn scan_expr_nested_stmts<'c>(
+    e: &Expr,
+    method: MethodId,
+    wanted: &BTreeMap<CodeUnit, &'c str>,
+    remaining: &mut BTreeSet<CodeUnit>,
+    by_stmt: &mut HashMap<usize, Vec<(CodeUnit, &'c str)>>,
+    hoisted: Option<&HashSet<usize>>,
+    kotlin: bool,
+    depth: usize,
+) {
+    if remaining.is_empty() || depth > crate::MAX_DEPTH {
+        return;
+    }
+    if let ExprKind::Lambda {
+        body: LambdaBody::Block(stmts),
+        ..
+    } = &e.kind
+    {
+        scan_stmts_for_offsets(
+            stmts,
+            method,
+            wanted,
+            remaining,
+            by_stmt,
+            hoisted,
+            kotlin,
+            depth + 1,
+        );
+    }
+    e.for_each_child(|c| {
+        scan_expr_nested_stmts(
+            c,
+            method,
+            wanted,
+            remaining,
+            by_stmt,
+            hoisted,
+            kotlin,
+            depth + 1,
+        );
+    });
+    e.for_each_block(|b| {
+        scan_stmts_for_offsets(
+            &b.stmts,
+            method,
+            wanted,
+            remaining,
+            by_stmt,
+            hoisted,
+            kotlin,
+            depth + 1,
+        );
+        if let Some(v) = &b.value {
+            scan_expr_nested_stmts(
+                v,
+                method,
+                wanted,
+                remaining,
+                by_stmt,
+                hoisted,
+                kotlin,
+                depth + 1,
+            );
+        }
+    });
+    for list in e.kind.stmt_lists() {
+        scan_stmts_for_offsets(
+            list,
+            method,
+            wanted,
+            remaining,
+            by_stmt,
+            hoisted,
+            kotlin,
+            depth + 1,
+        );
+    }
+}
+
+fn note_def_at(def_ats: &mut [Option<CodeUnit>], local: LocalId, at: Option<CodeUnit>) {
+    if let (Some(cu), Some(slot)) = (at, def_ats.get_mut(local.index())) {
+        *slot = Some(match *slot {
+            Some(prev) => prev.min(cu),
+            None => cu,
+        });
+    }
+}
+
+/// Records the earliest bytecode definition offset for each local from AST provenance.
+fn collect_local_def_ats(
+    stmts: &[Stmt],
+    method: MethodId,
+    def_ats: &mut [Option<CodeUnit>],
+    depth: usize,
+) {
+    if depth > crate::MAX_DEPTH {
+        return;
+    }
+    for s in stmts {
+        match s {
+            Stmt::Declare {
+                local,
+                init: Some(e),
+            } => note_def_at(def_ats, *local, expr_min_prov(e, method, 0)),
+            Stmt::ForEach { var, iter, .. }
+            | Stmt::ForIn {
+                var, range: iter, ..
+            } => {
+                note_def_at(def_ats, *var, expr_min_prov(iter, method, 0));
+            }
+            Stmt::Try { resources, .. } => {
+                for r in resources {
+                    if let Some(e) = &r.init {
+                        note_def_at(def_ats, r.local, expr_min_prov(e, method, 0));
+                    }
+                }
+            }
+            _ => {}
+        }
+        s.for_each_expr(|e| collect_expr_local_def_ats(e, method, def_ats, depth + 1));
+        for list in s.child_lists() {
+            collect_local_def_ats(list, method, def_ats, depth + 1);
+        }
+    }
+}
+
+fn collect_expr_local_def_ats(
+    e: &Expr,
+    method: MethodId,
+    def_ats: &mut [Option<CodeUnit>],
+    depth: usize,
+) {
+    if depth > crate::MAX_DEPTH {
+        return;
+    }
+    match &e.kind {
+        ExprKind::Assign { target, value, .. } => {
+            if let ExprKind::Local(id) = target.kind {
+                let at = e
+                    .prov
+                    .filter(|p| p.method == method)
+                    .map(|p| p.at)
+                    .or_else(|| expr_min_prov(value, method, 0));
+                note_def_at(def_ats, id, at);
+            }
+        }
+        ExprKind::When(w) => {
+            if let Some(s) = &w.subject {
+                if let Some(b) = s.binding {
+                    note_def_at(def_ats, b, expr_min_prov(&s.e, method, 0));
+                }
+            }
+        }
+        ExprKind::Lambda {
+            body: LambdaBody::Block(stmts),
+            ..
+        } => collect_local_def_ats(stmts, method, def_ats, depth + 1),
+        _ => {}
+    }
+    e.for_each_child(|c| collect_expr_local_def_ats(c, method, def_ats, depth + 1));
+    e.for_each_block(|b| {
+        collect_local_def_ats(&b.stmts, method, def_ats, depth + 1);
+        if let Some(v) = &b.value {
+            collect_expr_local_def_ats(v, method, def_ats, depth + 1);
+        }
+    });
+    for list in e.kind.stmt_lists() {
+        collect_local_def_ats(list, method, def_ats, depth + 1);
+    }
+}
+
+fn expr_min_prov(e: &Expr, method: MethodId, depth: usize) -> Option<CodeUnit> {
+    if depth > crate::MAX_DEPTH {
+        return None;
+    }
+    let mut best = e.prov.filter(|p| p.method == method).map(|p| p.at);
+    e.for_each_child(|c| {
+        if let Some(at) = expr_min_prov(c, method, depth + 1) {
+            best = Some(best.map_or(at, |b| b.min(at)));
+        }
+    });
+    best
 }
 
 /// `name` with every character that is not printable, a backslash, a slash or a space

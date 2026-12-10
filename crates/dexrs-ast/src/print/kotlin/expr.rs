@@ -202,13 +202,29 @@ fn lit_prec(l: &Literal) -> u8 {
 }
 
 impl<'a> Printer<'a> {
-    /// Writes the name of local `id` using Kotlin identifier escaping.
+    /// Writes the name of local `id` at a use site using Kotlin identifier escaping.
     pub(in crate::print) fn kt_local_name(&mut self, id: LocalId) {
+        self.kt_local_name_with(id, false);
+    }
+
+    /// Writes the name of local `id` at a declaration site using Kotlin identifier escaping.
+    pub(in crate::print) fn kt_local_name_decl(&mut self, id: LocalId) {
+        self.kt_local_name_with(id, true);
+    }
+
+    fn kt_local_name_with(&mut self, id: LocalId, is_decl: bool) {
         let name = self.code().map_or_else(
             || "local$unknown".to_owned(),
             |c| c.names.name(id).to_owned(),
         );
-        self.kt_ident(&name);
+        if self.out.local_nav_enabled() {
+            let start = self.out.start();
+            self.kt_ident(&name);
+            let end = self.out.pos();
+            self.record_local_nav(id, start, end, is_decl);
+        } else {
+            self.kt_ident(&name);
+        }
     }
 
     /// Writes `(a, b, ..)`.
@@ -577,7 +593,7 @@ impl<'a> Printer<'a> {
                 self.kt_kblock_braced(body);
                 for c in catches {
                     self.out.w(" catch (");
-                    self.kt_local_name(c.param);
+                    self.kt_local_name_decl(c.param);
                     self.out.w(": ");
                     self.kt_ty_nav(&c.ty, KtNull::NotNull, NavKind::Catch);
                     self.out.w(") ");
@@ -1833,7 +1849,7 @@ impl<'a> Printer<'a> {
                 if i > 0 {
                     self.out.w(", ");
                 }
-                self.kt_local_name(*p);
+                self.kt_local_name_decl(*p);
                 if typed_params {
                     if let Some(d) = self.local_decl(*p) {
                         self.out.w(": ");
@@ -1892,7 +1908,7 @@ impl<'a> Printer<'a> {
                 if i > 0 {
                     self.out.w(", ");
                 }
-                self.kt_local_name(p.local);
+                self.kt_local_name_decl(p.local);
                 if p.typed {
                     if let Some(d) = self.local_decl(p.local) {
                         self.out.w(": ");
@@ -2418,7 +2434,7 @@ impl<'a> Printer<'a> {
                                 .code()
                                 .map(|c| c.names.name(*id).to_owned())
                                 .unwrap_or_default();
-                            is_kotlin_identifier(&name).then_some(name)
+                            is_kotlin_identifier(&name).then_some((*id, name))
                         }
                         _ => None,
                     };
@@ -2430,9 +2446,16 @@ impl<'a> Printer<'a> {
                             .is_some_and(|c| c == '_' || c.is_alphanumeric()),
                         TemplatePart::Expr(_) => false,
                     });
-                    if let Some(name) = simple_var.filter(|_| !followed_by_ident) {
+                    if let Some((id, name)) = simple_var.filter(|_| !followed_by_ident) {
                         self.out.w("$");
-                        self.out.w(&name);
+                        if self.out.local_nav_enabled() {
+                            let start = self.out.start();
+                            self.out.w(&name);
+                            let end = self.out.pos();
+                            self.record_local_nav(id, start, end, false);
+                        } else {
+                            self.out.w(&name);
+                        }
                     } else {
                         self.out.w("${");
                         self.kt_expr(e, P_NONE);
@@ -2450,7 +2473,7 @@ impl<'a> Printer<'a> {
             self.out.w(" (");
             if let Some(b) = s.binding {
                 self.out.w("val ");
-                self.kt_local_name(b);
+                self.kt_local_name_decl(b);
                 self.out.w(" = ");
             }
             self.kt_expr(&s.e, P_NONE);

@@ -1,5 +1,7 @@
 //! Statements.
 
+use dexrs_model::MethodId;
+
 use super::Printer;
 use super::decl::Placement;
 use super::flow::Flow;
@@ -12,6 +14,30 @@ use crate::stmt::{Case, CaseLabel, CtorKind, LabelId, Stmt};
 use crate::ty::JType;
 
 impl<'a> Printer<'a> {
+    /// Prints a method's top-level `{ .. }` body block, emitting any user offset comments
+    /// attached to `method` before their matching statements and emitting unmatched or
+    /// unconsumed offset comments at the top of the method body.
+    pub(super) fn method_body_block(&mut self, method: MethodId, stmts: &'a [Stmt]) -> Flow {
+        let Some(comments) = self.prepare_body_comments(method, stmts) else {
+            return self.body_block(stmts);
+        };
+        let saved = self.stmt_comments.replace(comments.by_stmt);
+        self.out.w("{");
+        self.out.nl();
+        self.out.indent += 1;
+        for text in comments.unmatched {
+            self.user_comment_lines(text);
+        }
+        let cp = self.out.checkpoint();
+        let indent = self.out.indent;
+        let f = self.stmts(stmts);
+        self.flush_unconsumed_stmt_comments(cp, indent);
+        self.out.indent -= 1;
+        self.out.w("}");
+        self.stmt_comments = saved;
+        f
+    }
+
     /// Prints `{`, the statements, `}` (no line break after it) and returns their flow.
     pub(super) fn body_block(&mut self, stmts: &'a [Stmt]) -> Flow {
         self.out.w("{");
@@ -55,6 +81,7 @@ impl<'a> Printer<'a> {
             self.out.end_line();
             return Flow::normal();
         }
+        self.emit_stmt_user_comments(s);
         let f = self.stmt_inner(s);
         self.out.end_line();
         self.leave();
@@ -194,7 +221,7 @@ impl<'a> Printer<'a> {
                         self.top_level("java.lang", "Throwable", false);
                     }
                     self.out.w(" ");
-                    self.local_name(c.param);
+                    self.local_name_decl(c.param);
                     self.out.w(") ");
                     cf.push(self.body_block(&c.body));
                 }
@@ -308,6 +335,7 @@ impl<'a> Printer<'a> {
                     return Flow::normal();
                 }
                 self.pending_labels.push(*label);
+                self.emit_stmt_user_comments(stmt);
                 let inner = self.stmt_inner(stmt);
                 self.leave();
                 if is_loop {
@@ -368,7 +396,7 @@ impl<'a> Printer<'a> {
         }
         self.out.w(" else ");
         let e = match else_ {
-            [Stmt::If { cond, then, else_ }] => {
+            [inner @ Stmt::If { cond, then, else_ }] if !self.has_stmt_user_comments(inner) => {
                 if self.enter() {
                     let f = self.if_chain(cond, then, else_);
                     self.leave();
@@ -404,7 +432,7 @@ impl<'a> Printer<'a> {
         let ty = decl.map_or(&JType::Null, |d| &d.ty);
         self.decl_type(ty);
         self.out.w(" ");
-        self.local_name(local);
+        self.local_name_decl(local);
     }
 
     /// Writes the type of a variable declaration (`Object` for a type Java cannot write).
@@ -463,7 +491,7 @@ impl<'a> Printer<'a> {
                             self.local_type_and_name(*local);
                         } else {
                             self.out.w(", ");
-                            self.local_name(*local);
+                            self.local_name_decl(*local);
                         }
                         if let Some(e) = e {
                             self.out.w(" = ");

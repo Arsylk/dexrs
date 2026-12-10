@@ -32,9 +32,13 @@ use dexrs_model::{MethodId, Symbols};
 use super::{PrintContext, Printer};
 use crate::env::NameEnv;
 use crate::kotlin::KotlinUnit;
-use crate::nav::{NavKind, NavSpan, NavSpans, NavTarget, kotlin_import_ident_range, utf16_len};
+use crate::nav::{
+    LocalNavSpan, NavKind, NavSpan, NavSpans, NavTarget, kotlin_import_ident_range,
+    normalize_local_nav, shift_local_nav, utf16_len,
+};
 use crate::source_map::SourceMap;
 use crate::unit::{MemberKey, UnitAst};
+pub(super) use stmt::kt_cannot_complete;
 
 pub use decl::kotlin_accessor_name_prints;
 pub use expr::kotlin_cast_prints_non_null;
@@ -85,6 +89,11 @@ pub struct KotlinOutput {
     /// Resolved navigation targets for entries in [`imports`](Self::imports), sorted by
     /// import path. Empty when [`PrintOptions::nav`](crate::PrintOptions::nav) is `false`.
     pub import_targets: Vec<(String, NavTarget)>,
+    /// Local variable and parameter navigation spans relative to [`body`](Self::body)
+    /// (matching [`source_map`](Self::source_map)), in canonical order, when
+    /// [`PrintOptions::local_nav`](crate::PrintOptions::local_nav) is `true`; `None` when
+    /// `false`.
+    pub local_nav: Option<Vec<LocalNavSpan>>,
 }
 
 impl KotlinOutput {
@@ -166,6 +175,17 @@ impl KotlinOutput {
         }
         out.normalize();
         Some(out)
+    }
+
+    /// The local variable navigation spans of [`file_text`](Self::file_text):
+    /// [`local_nav`](Self::local_nav) shifted past the header. Returns `None` when
+    /// [`local_nav`](Self::local_nav) is `None`.
+    #[must_use]
+    pub fn file_local_nav(&self) -> Option<Vec<LocalNavSpan>> {
+        let mut spans = self.local_nav.clone()?;
+        let shift = utf16_len(&self.header());
+        shift_local_nav(&mut spans, shift);
+        Some(spans)
     }
 
     /// The file annotations, the package header and the imports, each followed by a
@@ -477,6 +497,10 @@ pub fn print_kotlin(unit: &UnitAst, ctx: &PrintContext<'_>) -> KotlinOutput {
         ns.normalize();
         ns
     });
+    let local_nav = p.out.local_nav.take().map(|mut spans| {
+        normalize_local_nav(&mut spans);
+        spans
+    });
     let path = p.kt_path();
     KotlinOutput {
         file_annotations: p.kt_file_annotations(),
@@ -491,6 +515,7 @@ pub fn print_kotlin(unit: &UnitAst, ctx: &PrintContext<'_>) -> KotlinOutput {
         no_form: std::mem::take(&mut p.ktp.no_form).into_iter().collect(),
         nav,
         import_targets: std::mem::take(&mut p.ktp.import_targets),
+        local_nav,
     }
 }
 
