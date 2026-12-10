@@ -1,6 +1,6 @@
 //! Model Context Protocol `2025-03-26` server (`docs/DAEMON.md` §5).
 //!
-//! Exposes all 27 reverse-engineering tools, `dexrs://` resources and templates, and guided
+//! Exposes all 28 reverse-engineering tools, `dexrs://` resources and templates, and guided
 //! prompts (`triage_apk`, `trace_method`) over:
 //!
 //! - Newline-delimited JSON-RPC 2.0 on stdio ([`serve_stdio`]) or any `Read` + `Write` stream

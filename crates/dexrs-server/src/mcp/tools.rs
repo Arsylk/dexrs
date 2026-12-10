@@ -1,4 +1,4 @@
-//! Implementation of all 27 MCP tools (`docs/DAEMON.md` §5.2) wired directly to
+//! Implementation of all 28 MCP tools (`docs/DAEMON.md` §5.2) wired directly to
 //! [`ProjectManager`].
 
 use std::collections::HashMap;
@@ -91,6 +91,7 @@ pub(crate) fn call_tool(
         "export_mappings" => tool_export_mappings(manager, args),
         "read_archive_entry" => tool_read_archive_entry(manager, args),
         "get_edits" => tool_get_edits(manager, args),
+        "resolve_resource" => tool_resolve_resource(manager, args),
         _ => Err(invalid_params(format!("unknown tool `{name}`"))),
     }
 }
@@ -428,6 +429,13 @@ fn tool_get_apk_info(
             info.manifest
                 .as_ref()
                 .map_or(JsonValue::Null, AndroidManifest::to_json),
+        ),
+        ("resource_count", json_usize(info.resource_count)),
+        (
+            "network_security_config_resource",
+            info.network_security_config_resource
+                .as_ref()
+                .map_or(JsonValue::Null, crate::arsc::ResourceEntry::to_json),
         ),
         ("dex_entries", JsonValue::Array(dex_entries)),
         ("anomalies", JsonValue::strs(&info.anomalies)),
@@ -2440,6 +2448,80 @@ fn tool_get_edits(manager: &ProjectManager, args: &JsonValue) -> Result<JsonValu
     let payload = JsonValue::object([
         ("project_id", JsonValue::str(pid.as_str())),
         ("edits", edits.to_json()),
+    ]);
+    Ok(tool_ok(&payload))
+}
+
+// ---------------------------------------------------------------------------
+// 28. resolve_resource
+// ---------------------------------------------------------------------------
+
+fn tool_resolve_resource(
+    manager: &ProjectManager,
+    args: &JsonValue,
+) -> Result<JsonValue, RpcErrorObject> {
+    let pid = match resolve_project_id(manager, args)? {
+        Ok(id) => id,
+        Err(err_val) => return Ok(err_val),
+    };
+    let raw_id = opt_i64_or_str(args, "id")?;
+    let type_filter = opt_str(args, "type_filter")?;
+    let query = opt_str(args, "query")?;
+    let limit = opt_usize_clamped(args, "limit", DEFAULT_LIST_LIMIT, 1, MAX_LIST_LIMIT)?;
+    let cursor = opt_str(args, "cursor")?;
+
+    if let Some(raw_id) = raw_id {
+        let Ok(res_id) = u32::try_from(raw_id) else {
+            return Err(invalid_params(
+                "`id` must be an unsigned 32-bit Android resource ID (e.g. `0x7f1304a2`)",
+            ));
+        };
+        let entry = match manager.resolve_resource(&pid, res_id) {
+            Ok(e) => e,
+            Err(err) => return Ok(domain_error(err)),
+        };
+        let payload = JsonValue::object([
+            ("project_id", JsonValue::str(pid.as_str())),
+            (
+                "resource",
+                entry
+                    .as_ref()
+                    .map_or(JsonValue::Null, crate::arsc::ResourceEntry::to_json),
+            ),
+        ]);
+        return Ok(tool_ok(&payload));
+    }
+
+    let query = query.unwrap_or_default();
+    let page = match manager.search_resources(
+        &pid,
+        type_filter.as_deref(),
+        &query,
+        limit,
+        cursor.as_deref(),
+    ) {
+        Ok(p) => p,
+        Err(err) => return Ok(domain_error(err)),
+    };
+    let payload = JsonValue::object([
+        ("project_id", JsonValue::str(pid.as_str())),
+        ("total", json_usize(page.total)),
+        ("truncated", JsonValue::Bool(page.next_cursor.is_some())),
+        (
+            "next_cursor",
+            page.next_cursor
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::str),
+        ),
+        (
+            "items",
+            JsonValue::Array(
+                page.items
+                    .iter()
+                    .map(crate::arsc::ResourceEntry::to_json)
+                    .collect(),
+            ),
+        ),
     ]);
     Ok(tool_ok(&payload))
 }

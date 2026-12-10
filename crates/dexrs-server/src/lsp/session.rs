@@ -1505,6 +1505,8 @@ fn dispatch_request<W: Write + Send>(
         "dexrs/outline" => custom::handle_outline(ctx, params, cancel),
         "dexrs/info" => custom::handle_info(ctx, params, cancel),
         "dexrs/manifest" => custom::handle_manifest(ctx, params),
+        "dexrs/resolveResource" => custom::handle_resolve_resource(ctx, params),
+        "dexrs/searchResources" => custom::handle_search_resources(ctx, params),
         "dexrs/listPackages" => custom::handle_list_packages(ctx, params),
         "dexrs/getFilters" => custom::handle_get_filters(ctx, params),
         "dexrs/setFilters" => custom::handle_set_filters(ctx, params),

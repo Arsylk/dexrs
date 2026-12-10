@@ -18,6 +18,7 @@
     )
 )]
 
+pub mod arsc;
 pub mod axml;
 pub mod cache;
 pub mod edits;
@@ -33,6 +34,10 @@ pub mod project;
 pub mod rpc;
 pub mod uri;
 
+pub use arsc::{
+    ArscError, MAX_ARSC_BYTES, MAX_ENTRIES as MAX_ARSC_ENTRIES, ResourceEntry, ResourceTable,
+    extract_resources_from_zip, parse_arsc, parse_resources_from_artifact,
+};
 pub use axml::{
     AndroidManifest, AxmlError, IntentData, IntentFilter, ManifestComponent, ManifestComponentKind,
     decode_axml_to_xml, extract_manifest_from_zip, is_axml_bytes, parse_axml,

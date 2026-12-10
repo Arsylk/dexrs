@@ -316,7 +316,7 @@ mod server_enabled {
     }
 
     #[test]
-    fn live_mcp_stdio_session_lists_27_tools_and_searches_strings() {
+    fn live_mcp_stdio_session_lists_28_tools_and_searches_strings() {
         let tmp = TempDir::new("mcp");
         let cache_dir = tmp.path().join("cache");
 
@@ -370,8 +370,8 @@ mod server_enabled {
         let tools = list_res.get("tools").unwrap().items();
         assert_eq!(
             tools.len(),
-            27,
-            "expected exactly 27 MCP tools, got {}",
+            28,
+            "expected exactly 28 MCP tools, got {}",
             tools.len()
         );
 

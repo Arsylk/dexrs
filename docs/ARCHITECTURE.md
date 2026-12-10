@@ -29,9 +29,10 @@ changing the code.
 
 Non-goals: rebuilding or patching APKs, ODEX/VDEX/CDEX, executing
 application code outside the deobfuscation stage's fuel-bounded evaluator
-(`docs/DEOBF.md`), Android resource table decoding (`resources.arsc`;
-binary `AndroidManifest.xml` and generic binary XML files are decoded
-with zero dependencies in `dexrs-server::axml`).
+(`docs/DEOBF.md`), full resource XML reconstruction (binary
+`AndroidManifest.xml`, generic binary XML files, and lightweight
+`resources.arsc` ID → name/value resolution are decoded with zero
+dependencies in `dexrs-server::{axml,arsc}`).
 
 ## 2. Crate graph
 

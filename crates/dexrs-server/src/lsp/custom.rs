@@ -1204,6 +1204,13 @@ pub(crate) fn handle_info<W: Write + Send>(
         ),
         ("androidComponents", JsonValue::Array(components)),
         ("nativeMethods", JsonValue::Array(natives)),
+        ("resourceCount", JsonValue::int(info.resource_count as i64)),
+        (
+            "networkSecurityConfigResource",
+            info.network_security_config_resource
+                .as_ref()
+                .map_or(JsonValue::Null, crate::arsc::ResourceEntry::to_json),
+        ),
         (
             "manifest",
             info.manifest
@@ -1228,11 +1235,93 @@ pub(crate) fn handle_manifest<W: Write + Send>(
         .map_err(|e| project_err_to_rpc(&e))?;
     Ok(JsonValue::object([
         ("projectId", JsonValue::str(pid.as_str())),
+        ("resourceCount", JsonValue::int(info.resource_count as i64)),
+        (
+            "networkSecurityConfigResource",
+            info.network_security_config_resource
+                .as_ref()
+                .map_or(JsonValue::Null, crate::arsc::ResourceEntry::to_json),
+        ),
         (
             "manifest",
             info.manifest
                 .as_ref()
                 .map_or(JsonValue::Null, AndroidManifest::to_json),
+        ),
+    ]))
+}
+
+pub(crate) fn handle_resolve_resource<W: Write + Send>(
+    ctx: &Arc<LspContext<W>>,
+    params: Option<&JsonValue>,
+) -> Result<JsonValue, RpcErrorObject> {
+    let params =
+        params.ok_or_else(|| invalid_params("missing `dexrs/resolveResource` parameters"))?;
+    let pid = resolve_project_id_param(&ctx.manager, Some(params))?;
+    let raw_id = params
+        .get("id")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| invalid_params("missing required `id` (integer or hex string)"))?;
+    let parsed = parse_i64_or_hex(raw_id, "id")?;
+    let res_id = u32::try_from(parsed)
+        .map_err(|_| invalid_params("`id` must be an unsigned 32-bit resource ID"))?;
+    let entry = ctx
+        .manager
+        .resolve_resource(&pid, res_id)
+        .map_err(|e| project_err_to_rpc(&e))?;
+    Ok(JsonValue::object([
+        ("projectId", JsonValue::str(pid.as_str())),
+        (
+            "resource",
+            entry
+                .as_ref()
+                .map_or(JsonValue::Null, crate::arsc::ResourceEntry::to_json),
+        ),
+    ]))
+}
+
+pub(crate) fn handle_search_resources<W: Write + Send>(
+    ctx: &Arc<LspContext<W>>,
+    params: Option<&JsonValue>,
+) -> Result<JsonValue, RpcErrorObject> {
+    let pid = resolve_project_id_param(&ctx.manager, params)?;
+    let type_filter = params.and_then(|p| string_field(p, &["type", "typeFilter", "type_filter"]));
+    let query = params
+        .and_then(|p| string_field_allow_empty(p, &["query"]))
+        .unwrap_or_default();
+    let limit = params
+        .and_then(|p| usize_field(p, &["limit"]))
+        .unwrap_or(100)
+        .clamp(1, 500);
+    let cursor = params.and_then(|p| string_field(p, &["cursor"]));
+
+    let page = ctx
+        .manager
+        .search_resources(
+            &pid,
+            type_filter.as_deref(),
+            &query,
+            limit,
+            cursor.as_deref(),
+        )
+        .map_err(|e| project_err_to_rpc(&e))?;
+    Ok(JsonValue::object([
+        ("projectId", JsonValue::str(pid.as_str())),
+        ("total", JsonValue::int(page.total as i64)),
+        (
+            "nextCursor",
+            page.next_cursor
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::str),
+        ),
+        (
+            "items",
+            JsonValue::Array(
+                page.items
+                    .iter()
+                    .map(crate::arsc::ResourceEntry::to_json)
+                    .collect(),
+            ),
         ),
     ]))
 }

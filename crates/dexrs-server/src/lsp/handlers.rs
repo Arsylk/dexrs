@@ -1215,6 +1215,41 @@ pub(crate) fn handle_hover<W: Write + Send>(
         }
     }
 
+    // Check Android `resources.arsc` ID literal (`0x7fXXXXXX` or decimal `2130706432..=2147483647`)
+    // under the cursor.
+    if let Some((res_id, lit_range)) =
+        extract_resource_id_at_position(&cursor.file.text, &cursor.file.line_index, cursor.position)
+    {
+        if let Ok(Some(entry)) = ctx.manager.resolve_resource(pid, res_id) {
+            if !md.is_empty() {
+                md.push_str("\n---\n");
+            }
+            let _ = writeln!(
+                md,
+                "**Android Resource:** `{}` (`0x{:08x}`)",
+                entry.qualified_name(),
+                entry.id
+            );
+            if let Some(val) = &entry.value {
+                let clean: String = val
+                    .chars()
+                    .map(|c| match c {
+                        '\r' | '\n' | '\t' => ' ',
+                        '`' => '\'',
+                        other => other,
+                    })
+                    .take(256)
+                    .collect();
+                let ellipsis = if val.chars().count() > 256 { "…" } else { "" };
+                let _ = writeln!(md, "- Value: `{clean}{ellipsis}`");
+            }
+            let _ = writeln!(md, "- Package: `{}`", entry.package);
+            if hover_range.is_none() {
+                hover_range = Some(lit_range);
+            }
+        }
+    }
+
     // Check offset-level user comment if bytecode provenance is known.
     if let Some((mid, cu)) = cursor.bytecode_offset {
         if let Ok(info) = ctx.manager.describe_symbol(pid, NavTarget::Method(mid)) {
@@ -2757,7 +2792,246 @@ pub(crate) fn handle_inlay_hint<W: Write + Send>(
         }
     }
 
+    // 4. Android `resources.arsc` ID inline hints (`0x7fXXXXXX` / `2130706432..=2147483647`).
+    let res_sites = scan_resource_ids_in_range(&file.text, &file.line_index, req_range, 64);
+    if !res_sites.is_empty() {
+        let mut unique_ids: Vec<u32> = res_sites.iter().map(|&(id, _)| id).collect();
+        unique_ids.sort_unstable();
+        unique_ids.dedup();
+        if let Ok(resolved) = ctx
+            .manager
+            .resolve_resources_batch(&file.project_id, &unique_ids)
+        {
+            if !resolved.is_empty() {
+                let by_id: HashMap<u32, _> = resolved.into_iter().map(|e| (e.id, e)).collect();
+                for (res_id, end_pos) in res_sites {
+                    let Some(entry) = by_id.get(&res_id) else {
+                        continue;
+                    };
+                    let label = match &entry.value {
+                        Some(val) if !val.is_empty() => {
+                            let clean = val.replace(['\r', '\n', '\t'], " ");
+                            let truncated: String = clean.chars().take(40).collect();
+                            let ellipsis = if clean.chars().count() > 40 {
+                                "…"
+                            } else {
+                                ""
+                            };
+                            format!(
+                                " /* {} = \"{truncated}{ellipsis}\" */",
+                                entry.qualified_name()
+                            )
+                        }
+                        _ => format!(" /* {} */", entry.qualified_name()),
+                    };
+                    let tooltip = match &entry.value {
+                        Some(val) => {
+                            format!("{} (0x{:08x}) = {val}", entry.qualified_name(), entry.id)
+                        }
+                        None => format!("{} (0x{:08x})", entry.qualified_name(), entry.id),
+                    };
+                    hints.push(JsonValue::object([
+                        ("position", position_to_json(end_pos)),
+                        ("label", JsonValue::str(&label)),
+                        ("kind", JsonValue::int(inlay_hint_kind::TYPE)),
+                        ("tooltip", JsonValue::str(&tooltip)),
+                        ("paddingLeft", JsonValue::Bool(true)),
+                    ]));
+                }
+            }
+        }
+    }
+
     Ok(JsonValue::Array(hints))
+}
+
+/// Checks whether `b` can be part of an identifier or numeric token in Java/Kotlin (treating
+/// non-ASCII UTF-8 bytes as identifier characters so `α0x7f010001` never false-matches).
+const fn is_num_boundary_char(b: u8) -> bool {
+    !b.is_ascii() || b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+/// Parses an Android app resource ID literal (`0x7fXXXXXX` or decimal `2130706432..=2147483647`).
+fn parse_android_res_id_token(tok: &str) -> Option<u32> {
+    let val = if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+        if hex.len() != 8 {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()?
+    } else if tok.len() == 10 && tok.bytes().all(|b| b.is_ascii_digit()) {
+        tok.parse::<u32>().ok()?
+    } else {
+        return None;
+    };
+    (0x7f00_0000..=0x7fff_ffff).contains(&val).then_some(val)
+}
+
+/// Converts a UTF-8 byte offset within `line_str` to its LSP UTF-16 code-unit column.
+fn byte_col_to_utf16(line_str: &str, byte_col: usize) -> u32 {
+    if line_str.is_ascii() {
+        return u32::try_from(byte_col.min(line_str.len())).unwrap_or(u32::MAX);
+    }
+    let prefix = line_str
+        .get(..byte_col.min(line_str.len()))
+        .unwrap_or(line_str);
+    u32::try_from(prefix.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
+/// Scans one line of Java/Kotlin source for Android resource ID literals outside string
+/// literals, char literals, `//` line comments, and inline `/* ... */` block comments.
+/// Calls `on_hit(res_id, start_utf16, end_utf16)` for each hit; returning `true` stops early.
+fn scan_line_resource_ids(line_str: &str, mut on_hit: impl FnMut(u32, u32, u32) -> bool) {
+    let bytes = line_str.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut in_char = false;
+    let mut in_block_comment = false;
+
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else { break };
+        if in_block_comment {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_str {
+            if b == b'\\' {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_char {
+            if b == b'\\' {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if b == b'\'' {
+                in_char = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' {
+            in_char = true;
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if b.is_ascii_digit()
+            && (i == 0 || !bytes.get(i - 1).copied().is_some_and(is_num_boundary_char))
+        {
+            let start = i;
+            let mut end = i;
+            while let Some(&c) = bytes.get(end) {
+                if is_num_boundary_char(c) {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Some(tok) = line_str.get(start..end) {
+                if let Some(id) = parse_android_res_id_token(tok) {
+                    let start_u16 = byte_col_to_utf16(line_str, start);
+                    let end_u16 = byte_col_to_utf16(line_str, end);
+                    if on_hit(id, start_u16, end_u16) {
+                        return;
+                    }
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+/// Extracts an Android resource ID literal at LSP cursor `pos` (in UTF-16 code units), if present.
+fn extract_resource_id_at_position(
+    text: &str,
+    line_index: &crate::line_index::LineIndex,
+    pos: Position,
+) -> Option<(u32, Range)> {
+    let line_str = line_index.line_text(text, pos.line as usize)?;
+    let target_col = pos.character;
+    let mut found = None;
+    scan_line_resource_ids(line_str, |id, start_u16, end_u16| {
+        if target_col >= start_u16 && target_col <= end_u16 {
+            found = Some((
+                id,
+                Range {
+                    start: Position {
+                        line: pos.line,
+                        character: start_u16,
+                    },
+                    end: Position {
+                        line: pos.line,
+                        character: end_u16,
+                    },
+                },
+            ));
+            return true;
+        }
+        false
+    });
+    found
+}
+
+/// Scans visible lines in `req_range` for Android resource ID literals (`0x7fXXXXXX` or
+/// `2130706432..=2147483647`), returning up to `max_hits` `(res_id, end_position)` pairs in
+/// exact LSP UTF-16 coordinates.
+fn scan_resource_ids_in_range(
+    text: &str,
+    line_index: &crate::line_index::LineIndex,
+    req_range: Option<Range>,
+    max_hits: usize,
+) -> Vec<(u32, Position)> {
+    let total_lines = line_index.line_byte_starts().len();
+    let start_line = req_range.map_or(0, |r| (r.start.line as usize).min(total_lines));
+    let end_line = req_range
+        .map_or(total_lines, |r| (r.end.line as usize).saturating_add(1))
+        .min(total_lines);
+    let mut hits = Vec::new();
+
+    for line_idx in start_line..end_line {
+        if hits.len() >= max_hits {
+            break;
+        }
+        let Some(line_str) = line_index.line_text(text, line_idx) else {
+            continue;
+        };
+        scan_line_resource_ids(line_str, |id, _start_u16, end_u16| {
+            let end_pos = Position {
+                line: line_idx as u32,
+                character: end_u16,
+            };
+            if req_range.is_none_or(|r| end_pos >= r.start && end_pos <= r.end) {
+                hits.push((id, end_pos));
+            }
+            hits.len() >= max_hits
+        });
+    }
+    hits
 }
 
 pub(crate) fn handle_code_lens<W: Write + Send>(

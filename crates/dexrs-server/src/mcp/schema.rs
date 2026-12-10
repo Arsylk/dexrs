@@ -42,7 +42,7 @@ pub(crate) const DEFAULT_HIERARCHY_MAX_NODES: usize = 200;
 /// Maximum nodes per direction returned by `get_type_hierarchy`.
 pub(crate) const MAX_HIERARCHY_MAX_NODES: usize = 500;
 
-/// Builds the full MCP `tools/list` catalog (all 27 tools with JSON Schemas and
+/// Builds the full MCP `tools/list` catalog (all 28 tools with JSON Schemas and
 /// MCP `2025-03-26` tool annotations).
 #[must_use]
 pub(crate) fn tool_definitions() -> Vec<JsonValue> {
@@ -115,7 +115,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
         ),
         tool_def(
             "get_apk_info",
-            "Inspect DEX entries, loading anomalies, decoded AndroidManifest.xml metadata, APK archive entries (.so/assets), Android framework components (Activity/Service/Receiver/Provider/Application), and ACC_NATIVE JNI methods.",
+            "Inspect DEX entries, loading anomalies, decoded AndroidManifest.xml metadata, resources.arsc count and resolved network_security_config_resource, APK archive entries (.so/assets), Android framework components (Activity/Service/Receiver/Provider/Application), and ACC_NATIVE JNI methods.",
             schema_obj(
                 vec![
                     ("project_id", prop_project_id()),
@@ -943,6 +943,47 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
             schema_obj(vec![("project_id", prop_project_id())], &[]),
             annotations_readonly(),
         ),
+        tool_def(
+            "resolve_resource",
+            "Resolve an Android resources.arsc ID (e.g. `0x7f1304a2` or `2131952802`) to its `@type/name` and value, or search resources by type (`string`, `xml`, `id`, etc.) and name/value substring.",
+            schema_obj(
+                vec![
+                    ("project_id", prop_project_id()),
+                    (
+                        "id",
+                        prop_int_or_str(
+                            "Optional unsigned 32-bit resource ID (decimal integer or hex string like `0x7f170007`) for exact lookup.",
+                        ),
+                    ),
+                    (
+                        "type_filter",
+                        prop_str(
+                            "Optional resource type filter when searching (e.g. `string`, `xml`, `id`, `layout`, `raw`).",
+                        ),
+                    ),
+                    (
+                        "query",
+                        prop_str(
+                            "Case-insensitive substring matched against resource name, `@type/name`, or value when `id` is omitted.",
+                        ),
+                    ),
+                    (
+                        "limit",
+                        prop_int_range(
+                            "Maximum matching resources to return (default: 50, max: 500).",
+                            1,
+                            MAX_LIST_LIMIT as i64,
+                        ),
+                    ),
+                    (
+                        "cursor",
+                        prop_str("Pagination cursor from a previous search."),
+                    ),
+                ],
+                &[],
+            ),
+            annotations_readonly(),
+        ),
     ]
 }
 
@@ -1536,6 +1577,14 @@ pub(crate) fn allowed_tool_keys(name: &str) -> Option<&'static [&'static str]> {
         "import_mappings" => Some(&["project_id", "path", "content", "format", "overwrite"]),
         "export_mappings" => Some(&["project_id", "format"]),
         "read_archive_entry" => Some(&["project_id", "entry", "encoding", "max_bytes"]),
+        "resolve_resource" => Some(&[
+            "project_id",
+            "id",
+            "type_filter",
+            "query",
+            "limit",
+            "cursor",
+        ]),
         _ => None,
     }
 }
@@ -1572,7 +1621,7 @@ mod tests {
     #[test]
     fn allowed_tool_keys_match_input_schema_properties() {
         let defs = tool_definitions();
-        assert_eq!(defs.len(), 27);
+        assert_eq!(defs.len(), 28);
         for def in &defs {
             let name = def.get("name").and_then(JsonValue::as_string).unwrap();
             let allowed = allowed_tool_keys(&name)

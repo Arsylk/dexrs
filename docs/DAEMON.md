@@ -34,6 +34,7 @@ dexrs-server               Unified server crate:
                              - uri, line_index, hooks, edits, cache, project (engine & persistence)
                              - index, index_ext (Level-1 symbols/xrefs/hierarchy + constants/calls/paths)
                              - axml (binary AndroidManifest.xml + generic binary XML decoder)
+                             - arsc (lightweight resources.arsc ID -> @type/name + value resolver)
                              - filter (linear-time Thompson NFA regex engine, presets, class bitsets)
                              - mappings (ProGuard/R8, Tiny v2, and JADX JOBF import & export)
                              - rpc (shared JSON-RPC 2.0 framing, ID preservation, cancellation)
@@ -223,7 +224,7 @@ Concurrency and safety guarantees:
   - For **currently open** affected buffers: generic LSP clients receive a `WorkspaceEdit` (`documentChanges` or `changes` per client capability) without conflicting disk overwrites; `dexrs.nvim` clients setting `initializationOptions.dexrsReload: true` get atomic disk rewrite + `dexrs/buffersReloaded { projectId, revision, filtersChanged, uris, files: [{ uri, relPath, text }] }` + empty `WorkspaceEdit {}` so read-only buffers reload cleanly with zero dirty state.
 - **LSP 3.17 full method surface:** `textDocument/didOpen|didChange|didClose|didSave` (`textDocumentSync: Full`), `definition`, `declaration`, `typeDefinition`, `implementation`, `references`, `hover`, `documentHighlight`, `documentSymbol` (non-empty names, `selectionRange ⊆ range`), `workspace/symbol` + `workspaceSymbol/resolve`, `prepareCallHierarchy` / `incomingCalls` / `outgoingCalls`, `prepareTypeHierarchy` / `supertypes` / `subtypes`, `inlayHint`, `codeLens`, `codeAction`, `workspace/executeCommand`, `prepareRename` / `rename`, `semanticTokens/full` (single-line, sorted, non-overlapping tokens), `publishDiagnostics`.
 - **Custom `dexrs/*` extensions (27 methods):**
-  - **Project lifecycle:** `dexrs/openProject`, `dexrs/closeProject`, `dexrs/reloadProject`, `dexrs/listProjects`, `dexrs/status`, `dexrs/info`, `dexrs/manifest`.
+  - **Project lifecycle:** `dexrs/openProject`, `dexrs/closeProject`, `dexrs/reloadProject`, `dexrs/listProjects`, `dexrs/status`, `dexrs/info`, `dexrs/manifest` (including resolved `networkSecurityConfigResource` & `resourceCount`), `dexrs/resolveResource`, `dexrs/searchResources`.
   - **Disassembly, IR & per-buffer views:** `dexrs/smali` (alias `dexrs/smaliTarget`), `dexrs/fromSmali`, `dexrs/ir` (SSA IR with `@<hex>` cursor line highlighting), `dexrs/reconfigureBuffer` (on-the-fly per-buffer `target`, `noTidy`, `renameShort`, `composePlain` overrides without mutating project cache), `dexrs/outline`.
   - **Navigation, search & fallbacks:** `dexrs/references` (paginated), `dexrs/referencesSupers`, `dexrs/fallbacks` (default `scope: "cached"` unless export `report.json` exists), `dexrs/searchStrings` (`contains|prefix|exact|glob|regex`, `ignoreFilters?`), `dexrs/searchConstants`, `dexrs/findCalls`, `dexrs/findCallPath`.
   - **Package tree & filters:** `dexrs/listPackages` (tree-picker metadata with `visibleClassCount`, `excluded`, `partiallyExcluded`, overall `stats`), `dexrs/getFilters`, `dexrs/setFilters`, `dexrs/togglePreset`, `dexrs/addExcludePackage`.
@@ -250,14 +251,15 @@ Concurrency and safety guarantees:
   - `project_id` omission: 0 projects -> `isError` telling model to call `open_project`; 1 project -> auto-select; 2+ projects -> `isError` listing all open `{ project_id, input, target }`.
   - All class-taking tools accept both DEX descriptors (`Lcom/foo/Bar;`) and dotted names (`com.foo.Bar`).
 
-### 5.2 MCP tool catalog (27 focused, token-bounded tools)
+### 5.2 MCP tool catalog (28 focused, token-bounded tools)
 
 | Tool | Read-Only | Inputs | Output |
 |---|---|---|---|
 | `open_project` | No | `path`, `target?`, `plugins?`, `plugin_options?`, `verify?`, `project_file?` | `project_id`, SHA-256, DEX/class/method counts, Kotlin count, readiness state, resolved `project_file` |
 | `list_projects` | Yes | `{}` | Open projects (`project_id`, input, target, plugins, cache stats) |
 | `close_project` | No | `project_id` | Releases in-memory actor (disk cache & sidecar remain intact) |
-| `get_apk_info` | Yes | `project_id?`, `include_archive_entries?`, `limit?`, `cursor?` | DEX entries/anomalies, decoded `manifest` (binary `AndroidManifest.xml`), APK `.so`/asset entries, Android components, `ACC_NATIVE` JNI methods |
+| `get_apk_info` | Yes | `project_id?`, `include_archive_entries?`, `limit?`, `cursor?` | DEX entries/anomalies, decoded `manifest` (binary `AndroidManifest.xml`), `resource_count`, resolved `network_security_config_resource`, APK `.so`/asset entries, Android components, `ACC_NATIVE` JNI methods |
+| `resolve_resource` | Yes | `project_id?`, `id?`, `type_filter?`, `query?`, `limit?`, `cursor?` | Resolves an Android `resources.arsc` ID (`0x7f...`) to `@type/name` + value, or searches decoded resources by type and substring |
 | `read_archive_entry` | Yes | `project_id?`, `entry`, `encoding?` (`auto`\|`utf8`\|`hex`\|`base64`\|`axml`), `max_bytes?` | Bounded file read from snapshotted APK/ZIP or unpacked dir (auto-decodes binary AXML such as `res/xml/network_security_config.xml`) |
 | `list_packages` | Yes | `project_id?`, `prefix?`, `depth?`, `ignore_filters?`, `limit?`, `cursor?` | Paginated package list with `class_count`, `kotlin_count`, `method_count` |
 | `list_classes` | Yes | `project_id?`, `package?`, `query?`, `superclass?`, `implements?`, `has_kotlin?`, `is_native?`, `ignore_filters?`, `limit?`, `cursor?` | Paginated classes with descriptor, printed name, flags, method count |

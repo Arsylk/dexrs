@@ -121,6 +121,24 @@ impl LineIndex {
         &self.line_byte_starts
     }
 
+    /// Returns the content slice of 0-based `line` (excluding its trailing `\r`/`\n`), matching
+    /// [`LineIndex`]'s exact `\r\n` / `\n` / `\r` splitting in `O(1)`.
+    #[must_use]
+    pub fn line_text<'a>(&self, text: &'a str, line: usize) -> Option<&'a str> {
+        let start = *self.line_byte_starts.get(line)? as usize;
+        let next = self
+            .line_byte_starts
+            .get(line + 1)
+            .map_or(text.len(), |&b| (b as usize).min(text.len()));
+        let slice = text.get(start..next)?;
+        let trimmed = slice
+            .strip_suffix("\r\n")
+            .or_else(|| slice.strip_suffix('\n'))
+            .or_else(|| slice.strip_suffix('\r'))
+            .unwrap_or(slice);
+        Some(trimmed)
+    }
+
     /// Converts a flat UTF-16 code-unit offset into a 0-based [`Position`] in `O(log lines)`.
     ///
     /// Offsets landing inside an EOL sequence (`\r\n`) or past EOF are clamped to the end of

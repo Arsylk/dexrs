@@ -42,6 +42,9 @@ use dexrs_plugin::{PluginOptions, WireValue};
 use dexrs_verify::Verdict;
 use sha2::{Digest, Sha256};
 
+use crate::arsc::{
+    MAX_ARSC_BYTES, ResourceEntry, ResourceTable, parse_arsc, parse_resources_from_artifact,
+};
 use crate::axml::{
     AndroidManifest, decode_axml_to_xml, is_axml_bytes, parse_axml, parse_manifest_from_artifact,
 };
@@ -399,6 +402,10 @@ pub struct ApkInfo {
     pub native_methods: Vec<NativeMethodInfo>,
     /// Decoded binary `AndroidManifest.xml`, when present in an APK/ZIP or unpacked directory.
     pub manifest: Option<AndroidManifest>,
+    /// Resolved `resources.arsc` entry for `manifest.network_security_config`, when present.
+    pub network_security_config_resource: Option<ResourceEntry>,
+    /// Total number of decoded `resources.arsc` entries (`0` if absent).
+    pub resource_count: usize,
 }
 
 /// Active package filter configuration, manifest package, and visibility statistics.
@@ -475,6 +482,9 @@ pub struct ReconfiguredFile {
     /// Effective `compose_plain` setting.
     pub compose_plain: bool,
 }
+
+/// Maximum resource IDs accepted in a single [`ProjectManager::resolve_resources_batch`] call.
+pub const MAX_RESOURCE_BATCH_IDS: usize = 512;
 
 /// Default maximum bytes read by [`ProjectManager::read_archive_entry`] (256 KiB).
 pub const DEFAULT_ARCHIVE_READ_BYTES: usize = 256 * 1024;
@@ -2345,6 +2355,47 @@ impl ProjectManager {
         actor.read_archive_entry(entry.to_owned(), encoding, max_bytes)
     }
 
+    /// Resolves a single Android resource ID (e.g. `0x7f1304a2`) from `resources.arsc` (lazily
+    /// parsed once per project; fast lane).
+    pub fn resolve_resource(
+        &self,
+        id: &ProjectId,
+        res_id: u32,
+    ) -> Result<Option<ResourceEntry>, ProjectError> {
+        let actor = self.get_or_activate_actor(id)?;
+        actor.resolve_resource(res_id)
+    }
+
+    /// Batch-resolves multiple Android resource IDs from `resources.arsc` in a single round-trip
+    /// (used by LSP inlay hints; fast lane).
+    pub fn resolve_resources_batch(
+        &self,
+        id: &ProjectId,
+        res_ids: &[u32],
+    ) -> Result<Vec<ResourceEntry>, ProjectError> {
+        let actor = self.get_or_activate_actor(id)?;
+        actor.resolve_resources_batch(res_ids.to_vec())
+    }
+
+    /// Searches decoded `resources.arsc` entries by optional type (`"string"`, `"xml"`, `"id"`,
+    /// etc.) and case-insensitive name/value substring with pagination (fast lane).
+    pub fn search_resources(
+        &self,
+        id: &ProjectId,
+        type_filter: Option<&str>,
+        query: &str,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<PagedResult<ResourceEntry>, ProjectError> {
+        let actor = self.get_or_activate_actor(id)?;
+        actor.search_resources(
+            type_filter.map(ToOwned::to_owned),
+            query.to_owned(),
+            limit,
+            cursor.map(ToOwned::to_owned),
+        )
+    }
+
     // -----------------------------------------------------------------------
     // Internal registry & actor management
     // -----------------------------------------------------------------------
@@ -2550,6 +2601,7 @@ impl ProjectManager {
         let compute_queue = Arc::new(WorkQueue::new());
         let shutdown = Arc::new(AtomicBool::new(false));
         let constant_index_ready = Arc::new(AtomicBool::new(false));
+        let resources_ready = Arc::new(AtomicBool::new(false));
         let input_stamps = loaded.stamps.clone();
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<ProjectSummary, ProjectError>>(1);
@@ -2572,6 +2624,7 @@ impl ProjectManager {
             compute_queue: Arc::clone(&compute_queue),
             shutdown: Arc::clone(&shutdown),
             constant_index_ready: Arc::clone(&constant_index_ready),
+            resources_ready: Arc::clone(&resources_ready),
             ready_tx,
         };
 
@@ -2591,6 +2644,7 @@ impl ProjectManager {
                     compute_queue,
                     shutdown,
                     constant_index_ready,
+                    resources_ready,
                     input_stamps,
                     join_handle: Mutex::new(Some(handle)),
                 }),
@@ -2714,6 +2768,7 @@ struct ProjectActor {
     compute_queue: Arc<WorkQueue<ActorJob>>,
     shutdown: Arc<AtomicBool>,
     constant_index_ready: Arc<AtomicBool>,
+    resources_ready: Arc<AtomicBool>,
     input_stamps: Vec<InputFileStamp>,
     join_handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -3055,6 +3110,21 @@ enum ActorJob {
         max_bytes: usize,
         reply: Reply<ArchiveEntryContent>,
     },
+    ResolveResource {
+        res_id: u32,
+        reply: Reply<Option<ResourceEntry>>,
+    },
+    ResolveResourcesBatch {
+        res_ids: Vec<u32>,
+        reply: Reply<Vec<ResourceEntry>>,
+    },
+    SearchResources {
+        type_filter: Option<String>,
+        query: String,
+        limit: usize,
+        cursor: Option<String>,
+        reply: Reply<PagedResult<ResourceEntry>>,
+    },
 }
 
 /// Bridges a borrowed `&AtomicBool` cancellation flag into a request-scoped `Arc<AtomicBool>`
@@ -3154,12 +3224,17 @@ impl ProjectActor {
         limit: usize,
         cursor: Option<String>,
     ) -> Result<ApkInfo, ProjectError> {
-        self.call_fast(|reply| ActorJob::ApkInfo {
+        let build = |reply| ActorJob::ApkInfo {
             include_archive_entries,
             limit,
             cursor,
             reply,
-        })
+        };
+        if self.resources_ready.load(Ordering::Acquire) {
+            self.call_fast(build)
+        } else {
+            self.call_compute(build)
+        }
     }
 
     fn list_packages(
@@ -3787,6 +3862,51 @@ impl ProjectActor {
             reply,
         })
     }
+
+    fn resolve_resource(&self, res_id: u32) -> Result<Option<ResourceEntry>, ProjectError> {
+        let build = |reply| ActorJob::ResolveResource { res_id, reply };
+        if self.resources_ready.load(Ordering::Acquire) {
+            self.call_fast(build)
+        } else {
+            self.call_compute(build)
+        }
+    }
+
+    fn resolve_resources_batch(
+        &self,
+        mut res_ids: Vec<u32>,
+    ) -> Result<Vec<ResourceEntry>, ProjectError> {
+        res_ids.sort_unstable();
+        res_ids.dedup();
+        res_ids.truncate(MAX_RESOURCE_BATCH_IDS);
+        let build = |reply| ActorJob::ResolveResourcesBatch { res_ids, reply };
+        if self.resources_ready.load(Ordering::Acquire) {
+            self.call_fast(build)
+        } else {
+            self.call_compute(build)
+        }
+    }
+
+    fn search_resources(
+        &self,
+        type_filter: Option<String>,
+        query: String,
+        limit: usize,
+        cursor: Option<String>,
+    ) -> Result<PagedResult<ResourceEntry>, ProjectError> {
+        let build = |reply| ActorJob::SearchResources {
+            type_filter,
+            query,
+            limit,
+            cursor,
+            reply,
+        };
+        if self.resources_ready.load(Ordering::Acquire) {
+            self.call_fast(build)
+        } else {
+            self.call_compute(build)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3820,6 +3940,7 @@ struct SupervisorInit {
     compute_queue: Arc<WorkQueue<ActorJob>>,
     shutdown: Arc<AtomicBool>,
     constant_index_ready: Arc<AtomicBool>,
+    resources_ready: Arc<AtomicBool>,
     ready_tx: mpsc::SyncSender<Result<ProjectSummary, ProjectError>>,
 }
 
@@ -4284,6 +4405,8 @@ struct ProjectContext<'a> {
     level1: &'a Level1Index,
     artifacts: &'a [Artifact],
     manifest: Option<AndroidManifest>,
+    resources: OnceLock<Result<Option<ResourceTable>, Box<str>>>,
+    resources_ready: &'a AtomicBool,
     constant_index: OnceLock<ConstantIndex>,
     constant_index_ready: &'a AtomicBool,
     alt_plans: Mutex<HashMap<(OutputTarget, bool, bool), Arc<Plan>>>,
@@ -4475,6 +4598,8 @@ fn run_project_supervisor(init: SupervisorInit) {
         level1: &level1,
         artifacts: &artifacts,
         manifest,
+        resources: OnceLock::new(),
+        resources_ready: &init.resources_ready,
         constant_index: OnceLock::new(),
         constant_index_ready: &init.constant_index_ready,
         alt_plans: Mutex::new(HashMap::new()),
@@ -5140,6 +5265,36 @@ impl ProjectContext<'_> {
             } => {
                 let _ = reply.send(self.handle_read_archive_entry(&entry, encoding, max_bytes));
             }
+            ActorJob::ResolveResource { res_id, reply } => {
+                let _ = reply.send(Ok(self
+                    .resource_table()
+                    .and_then(|t| t.get(res_id))
+                    .cloned()));
+            }
+            ActorJob::ResolveResourcesBatch { res_ids, reply } => {
+                let resolved = match self.resource_table() {
+                    Some(table) => res_ids
+                        .iter()
+                        .filter_map(|&id| table.get(id).cloned())
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let _ = reply.send(Ok(resolved));
+            }
+            ActorJob::SearchResources {
+                type_filter,
+                query,
+                limit,
+                cursor,
+                reply,
+            } => {
+                let _ = reply.send(Ok(self.handle_search_resources(
+                    type_filter.as_deref(),
+                    &query,
+                    limit,
+                    cursor.as_deref(),
+                )));
+            }
         }
     }
 
@@ -5406,12 +5561,30 @@ impl ProjectContext<'_> {
                 })
             })
             .collect();
-        let anomalies: Vec<String> = self
+        let mut anomalies: Vec<String> = self
             .program
             .anomalies()
             .iter()
             .map(|a| format!("{a:?}"))
             .collect();
+
+        let (network_security_config_resource, resource_count) = match self.resource_table_result()
+        {
+            Ok(Some(table)) => {
+                let nsc = self
+                    .manifest
+                    .as_ref()
+                    .and_then(|m| m.network_security_config)
+                    .and_then(|id| table.get(id))
+                    .cloned();
+                (nsc, table.len())
+            }
+            Ok(None) => (None, 0),
+            Err(err) => {
+                anomalies.push(format!("resources.arsc: {err}"));
+                (None, 0)
+            }
+        };
 
         ApkInfo {
             dex_entries: self.level1.dex_entries().to_vec(),
@@ -5420,6 +5593,8 @@ impl ProjectContext<'_> {
             android_components: self.level1.android_components().to_vec(),
             native_methods,
             manifest: self.manifest.clone(),
+            network_security_config_resource,
+            resource_count,
         }
     }
 
@@ -8379,6 +8554,71 @@ impl ProjectContext<'_> {
             truncated,
             content,
         })
+    }
+
+    /// Lazily parses `resources.arsc` once per project from snapshotted APK/ZIP artifacts or an
+    /// unpacked directory (zero startup overhead on Level-1 open).
+    fn resource_table_result(&self) -> Result<Option<&ResourceTable>, &str> {
+        let cell = self.resources.get_or_init(|| {
+            let res = (|| {
+                for art in self.artifacts {
+                    if art.kind() == ArtifactKind::Zip {
+                        if let Some(parsed) = parse_resources_from_artifact(art) {
+                            return parsed.map(Some).map_err(|e| e.to_string().into_boxed_str());
+                        }
+                    }
+                }
+                if self.canonical_input.is_dir() {
+                    let arsc_path = self.canonical_input.join("resources.arsc");
+                    if arsc_path.exists() {
+                        return match read_bounded_regular_file(&arsc_path, MAX_ARSC_BYTES) {
+                            Ok(raw) => parse_arsc(&raw)
+                                .map(Some)
+                                .map_err(|e| e.to_string().into_boxed_str()),
+                            Err(e) => Err(e.to_string().into_boxed_str()),
+                        };
+                    }
+                }
+                Ok(None)
+            })();
+            self.resources_ready.store(true, Ordering::Release);
+            res
+        });
+        match cell {
+            Ok(opt) => Ok(opt.as_ref()),
+            Err(e) => Err(e.as_ref()),
+        }
+    }
+
+    fn resource_table(&self) -> Option<&ResourceTable> {
+        self.resource_table_result().ok().flatten()
+    }
+
+    fn handle_search_resources(
+        &self,
+        type_filter: Option<&str>,
+        query: &str,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> PagedResult<ResourceEntry> {
+        let Some(table) = self.resource_table() else {
+            return PagedResult {
+                items: Vec::new(),
+                total: 0,
+                next_cursor: None,
+            };
+        };
+        let offset = cursor.and_then(|c| c.parse::<usize>().ok()).unwrap_or(0);
+        let page_limit = if limit == 0 { 50 } else { limit.min(500) };
+        let (refs, total) = table.search(type_filter, query, page_limit, offset);
+        let items: Vec<ResourceEntry> = refs.into_iter().cloned().collect();
+        let next_offset = offset.saturating_add(items.len());
+        let next_cursor = (next_offset < total).then(|| next_offset.to_string());
+        PagedResult {
+            items,
+            total,
+            next_cursor,
+        }
     }
 
     // -----------------------------------------------------------------------

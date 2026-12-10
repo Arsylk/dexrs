@@ -212,7 +212,7 @@ Every stage is tested against differential oracles (`dexdump`, `baksmali`, `java
 
 - **CLI, LSP, and MCP only**: no standalone GUI. Connect any LSP 3.17 editor (Neovim, VS Code, Helix, Zed) directly via `dexrs lsp`, or use `export --nav` (`nav.jsonl`).
 - **Static analysis only**: `dexrs` does not dynamically unpack encrypted or method-extracting shells. Pair it with a runtime DEX dumper and pass the recovered DEX files in.
-- **Out of scope**: APK repackaging, smali re-patching, ODEX/VDEX/CDEX formats, and Android resource table decoding (`resources.arsc`; binary `AndroidManifest.xml` / AXML is decoded directly with zero dependencies).
+- **Out of scope**: APK repackaging, smali re-patching, ODEX/VDEX/CDEX formats, and full APK resource XML reconstruction (binary `AndroidManifest.xml`, generic binary XML files, and `resources.arsc` ID → `@type/name`/value resolution are decoded directly with zero dependencies).
 - **Conservative Kotlin fallbacks**: on heavily R8-obfuscated production APKs, ~53% of complex coroutine machines either fall back to Java at the unit level or degrade to a per-method fallback tier rather than emitting unverified Kotlin. Compose elision currently targets Compose 1.7.x group shapes; Compose 1.8+ support is deferred past v0.1.
 
 ## Architecture
