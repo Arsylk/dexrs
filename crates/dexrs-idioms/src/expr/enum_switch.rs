@@ -378,11 +378,7 @@ impl Pass for EnumSwitch {
             unit,
             facts,
             fuel,
-            |m| {
-                !walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::Switch { .. }))
-                    .items
-                    .is_empty()
-            },
+            |m| walk::any_stmt(&m.body.stmts, |s| matches!(s, Stmt::Switch { .. })),
             |cx, stmts| {
                 let cx: &Cx<'_> = cx;
                 walk::rewrite_stmt_lists(stmts, |list| {

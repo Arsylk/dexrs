@@ -60,6 +60,10 @@ pub struct MetadataIndex {
     /// Declarations whose JVM signature resolves to no member (R8 removed it, §4.11).
     without_code: Vec<(MemberDecl, Box<str>)>,
     errors: BTreeMap<String, u64>,
+    /// Precomputed sorted, deduplicated Kotlin extension property names declared in
+    /// `FileFacade` / `MultiFileClassPart` classes, keyed by descriptor package prefix
+    /// (`type_desc.rsplit_once('/').map_or("", |(p, _)| p)`).
+    facade_ext_props_by_pkg: BTreeMap<Box<str>, Vec<Box<str>>>,
 }
 
 impl MetadataIndex {
@@ -169,6 +173,16 @@ impl MetadataIndex {
             MemberDeclKind::Function(_) | MemberDeclKind::Constructor(_) => return None,
         };
         properties(&self.metadata(decl.class)?.metadata).get(i as usize)
+    }
+
+    /// Extension property names declared in Kotlin `FileFacade` / `MultiFileClassPart` classes
+    /// of package `pkg` (keyed by `type_desc.rsplit_once('/').map_or("", |(p, _)| p)`), sorted
+    /// and deduplicated.
+    #[must_use]
+    pub fn facade_ext_props_in_package(&self, pkg: &str) -> &[Box<str>] {
+        self.facade_ext_props_by_pkg
+            .get(pkg)
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -396,6 +410,50 @@ pub(crate) fn build(program: &Program<'_>) -> MetadataIndex {
             index.ambiguous_fields.push(f);
         }
     }
+
+    // Precompute per-package extension property names from `FileFacade` and
+    // `MultiFileClassPart` classes so `JavaPropertySyntaxPass` resolves same-package facade
+    // extension properties in O(log P) instead of scanning every class in `program` per unit
+    // per fixpoint round.
+    let mut facade_ext_props_by_pkg: BTreeMap<Box<str>, Vec<Box<str>>> = BTreeMap::new();
+    for (&c, m) in &index.classes {
+        let ClassMeta::Decoded(m) = m else { continue };
+        let (KotlinMetadata::FileFacade(pkg_meta)
+        | KotlinMetadata::MultiFileClassPart {
+            package: pkg_meta, ..
+        }) = &m.metadata
+        else {
+            continue;
+        };
+        if !pkg_meta
+            .properties
+            .iter()
+            .any(|p| p.receiver_parameter_type.is_some())
+        {
+            continue;
+        }
+        let Some(def) = program.get_class_by_id(c) else {
+            continue;
+        };
+        let d = program.symbols().type_desc(def.ty);
+        let pkg = d.rsplit_once('/').map_or("", |(p, _)| p);
+        let entry = if let Some(v) = facade_ext_props_by_pkg.get_mut(pkg) {
+            v
+        } else {
+            facade_ext_props_by_pkg.entry(pkg.into()).or_default()
+        };
+        for p in &pkg_meta.properties {
+            if p.receiver_parameter_type.is_some() {
+                entry.push(p.name.as_str().into());
+            }
+        }
+    }
+    for names in facade_ext_props_by_pkg.values_mut() {
+        names.sort_unstable();
+        names.dedup();
+    }
+    index.facade_ext_props_by_pkg = facade_ext_props_by_pkg;
+
     index
 }
 

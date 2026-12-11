@@ -13,14 +13,12 @@ use std::fmt;
 use dexrs_ast::{ClassAst, FieldAst, MemberAst, MethodAst, UnitAst};
 use dexrs_model::{FieldId, MethodId, TypeId};
 
-/// The classes and members of one unit by id. It borrows the unit, so it always describes
-/// the unit as it is.
+/// Borrow-free sorted lookup tables for one unit's classes, methods and fields.
 ///
-/// Lookups answer as `UnitAst::class` (by type), `UnitAst::method` and `UnitAst::field` do,
-/// the first class and member in unit order when an id repeats.
-#[derive(Clone)]
-pub struct UnitIndex<'u> {
-    unit: &'u UnitAst,
+/// Built once per pass run so that a pass can temporarily move a method's body out of the
+/// unit without rebuilding the index.
+#[derive(Clone, Debug)]
+pub(crate) struct UnitIndexTable {
     /// Each class type with the position of its first class, by type.
     classes: Vec<(TypeId, u32)>,
     /// Each method with the positions of its class and member, by id.
@@ -29,30 +27,26 @@ pub struct UnitIndex<'u> {
     fields: Vec<(FieldId, u32, u32)>,
 }
 
-impl fmt::Debug for UnitIndex<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UnitIndex")
-            .field("top", &self.unit.top)
-            .field("classes", &self.classes.len())
-            .field("methods", &self.methods.len())
-            .field("fields", &self.fields.len())
-            .finish()
-    }
-}
-
 /// Sorts `v` by key, keeping the entry that comes first in unit order for a repeated key.
 fn sort_first<K: Ord + Copy, P: Ord + Copy>(v: &mut Vec<(K, P)>) {
     v.sort_unstable();
     v.dedup_by_key(|e| e.0);
 }
 
-impl<'u> UnitIndex<'u> {
+/// Sorts `v` by `(key, class_idx, member_idx)`, keeping the first entry in unit order.
+fn sort_first_members<K: Ord + Copy>(v: &mut Vec<(K, u32, u32)>) {
+    v.sort_unstable();
+    v.dedup_by_key(|e| e.0);
+}
+
+impl UnitIndexTable {
     /// Indexes the classes, fields and methods of `unit`, in time linear in its size.
     #[must_use]
-    pub fn new(unit: &'u UnitAst) -> Self {
+    pub(crate) fn new(unit: &UnitAst) -> Self {
         let mut classes = Vec::with_capacity(unit.classes.len());
-        let mut methods = Vec::new();
-        let mut fields = Vec::new();
+        let total_members: usize = unit.classes.iter().map(|c| c.members.len()).sum();
+        let mut methods = Vec::with_capacity(total_members);
+        let mut fields = Vec::with_capacity(total_members / 4);
         for (ci, c) in unit.classes.iter().enumerate() {
             let Ok(ci) = u32::try_from(ci) else {
                 break;
@@ -63,20 +57,78 @@ impl<'u> UnitIndex<'u> {
                     break;
                 };
                 match m {
-                    MemberAst::Method(x) => methods.push((x.id, (ci, mi))),
-                    MemberAst::Field(x) => fields.push((x.id, (ci, mi))),
+                    MemberAst::Method(x) => methods.push((x.id, ci, mi)),
+                    MemberAst::Field(x) => fields.push((x.id, ci, mi)),
                     MemberAst::Synth(_) | MemberAst::Class(_) => {}
                 }
             }
         }
         sort_first(&mut classes);
-        sort_first(&mut methods);
-        sort_first(&mut fields);
+        sort_first_members(&mut methods);
+        sort_first_members(&mut fields);
+        Self {
+            classes,
+            methods,
+            fields,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum IndexTable<'u> {
+    Owned(UnitIndexTable),
+    Borrowed(&'u UnitIndexTable),
+}
+
+impl IndexTable<'_> {
+    #[inline]
+    const fn as_table(&self) -> &UnitIndexTable {
+        match self {
+            Self::Owned(t) => t,
+            Self::Borrowed(t) => t,
+        }
+    }
+}
+
+/// The classes and members of one unit by id. It borrows the unit, so it always describes
+/// the unit as it is.
+///
+/// Lookups answer as `UnitAst::class` (by type), `UnitAst::method` and `UnitAst::field` do,
+/// the first class and member in unit order when an id repeats.
+#[derive(Clone)]
+pub struct UnitIndex<'u> {
+    unit: &'u UnitAst,
+    table: IndexTable<'u>,
+}
+
+impl fmt::Debug for UnitIndex<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let table = self.table.as_table();
+        f.debug_struct("UnitIndex")
+            .field("top", &self.unit.top)
+            .field("classes", &table.classes.len())
+            .field("methods", &table.methods.len())
+            .field("fields", &table.fields.len())
+            .finish()
+    }
+}
+
+impl<'u> UnitIndex<'u> {
+    /// Indexes the classes, fields and methods of `unit`, in time linear in its size.
+    #[must_use]
+    pub fn new(unit: &'u UnitAst) -> Self {
         Self {
             unit,
-            classes,
-            methods: methods.into_iter().map(|(m, (c, i))| (m, c, i)).collect(),
-            fields: fields.into_iter().map(|(f, (c, i))| (f, c, i)).collect(),
+            table: IndexTable::Owned(UnitIndexTable::new(unit)),
+        }
+    }
+
+    /// Pairs a pre-built [`UnitIndexTable`] with `unit` in O(1) without allocating.
+    #[must_use]
+    pub(crate) const fn from_table(unit: &'u UnitAst, table: &'u UnitIndexTable) -> Self {
+        Self {
+            unit,
+            table: IndexTable::Borrowed(table),
         }
     }
 
@@ -90,8 +142,9 @@ impl<'u> UnitIndex<'u> {
     #[must_use]
     pub fn class(&self, ty: TypeId) -> Option<&'u ClassAst> {
         let unit: &'u UnitAst = self.unit;
-        let i = self.classes.binary_search_by_key(&ty, |e| e.0).ok()?;
-        let (_, ci) = self.classes.get(i)?;
+        let table = self.table.as_table();
+        let i = table.classes.binary_search_by_key(&ty, |e| e.0).ok()?;
+        let (_, ci) = table.classes.get(i)?;
         unit.classes.get(usize::try_from(*ci).ok()?)
     }
 
@@ -99,8 +152,9 @@ impl<'u> UnitIndex<'u> {
     #[must_use]
     pub fn method(&self, m: MethodId) -> Option<(&'u ClassAst, &'u MethodAst)> {
         let unit: &'u UnitAst = self.unit;
-        let i = self.methods.binary_search_by_key(&m, |e| e.0).ok()?;
-        let (_, ci, mi) = self.methods.get(i)?;
+        let table = self.table.as_table();
+        let i = table.methods.binary_search_by_key(&m, |e| e.0).ok()?;
+        let (_, ci, mi) = table.methods.get(i)?;
         let c = unit.classes.get(usize::try_from(*ci).ok()?)?;
         match c.members.get(usize::try_from(*mi).ok()?)? {
             MemberAst::Method(x) => Some((c, x)),
@@ -112,8 +166,9 @@ impl<'u> UnitIndex<'u> {
     #[must_use]
     pub fn field(&self, f: FieldId) -> Option<(&'u ClassAst, &'u FieldAst)> {
         let unit: &'u UnitAst = self.unit;
-        let i = self.fields.binary_search_by_key(&f, |e| e.0).ok()?;
-        let (_, ci, mi) = self.fields.get(i)?;
+        let table = self.table.as_table();
+        let i = table.fields.binary_search_by_key(&f, |e| e.0).ok()?;
+        let (_, ci, mi) = table.fields.get(i)?;
         let c = unit.classes.get(usize::try_from(*ci).ok()?)?;
         match c.members.get(usize::try_from(*mi).ok()?)? {
             MemberAst::Field(x) => Some((c, x)),
@@ -252,5 +307,26 @@ mod tests {
         let other = unit();
         let l = Lookup::new(Some(&other), Some(&idx));
         assert!(l.shared.is_none());
+        // A borrowed table pairs with the unit with identical answers.
+        let table = UnitIndexTable::new(&u);
+        let borrowed = UnitIndex::from_table(&u, &table);
+        for ty in [TypeId(10), TypeId(11), TypeId(12)] {
+            assert_eq!(
+                borrowed.class(ty).map(|c| c.id),
+                idx.class(ty).map(|c| c.id)
+            );
+        }
+        for m in 0..5 {
+            assert_eq!(
+                borrowed.method(MethodId(m)).map(|(c, x)| (c.id, x.id)),
+                idx.method(MethodId(m)).map(|(c, x)| (c.id, x.id))
+            );
+        }
+        for f in 0..7 {
+            assert_eq!(
+                borrowed.field(FieldId(f)).map(|(c, x)| (c.id, x.id)),
+                idx.field(FieldId(f)).map(|(c, x)| (c.id, x.id))
+            );
+        }
     }
 }

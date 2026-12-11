@@ -615,12 +615,10 @@ fn inline_operands(
 
 /// Whether `stmts` holds a call or call site a chain could end in.
 fn has_candidate(stmts: &[Stmt]) -> bool {
-    !walk::find_exprs(stmts, |e| {
+    walk::any_expr(stmts, |e| {
         matches!(&e.kind, ExprKind::Call { recv: Some(_), args, .. } if args.is_empty())
             || matches!(e.kind, ExprKind::CallSite { .. })
     })
-    .items
-    .is_empty()
 }
 
 impl Pass for StringConcat {

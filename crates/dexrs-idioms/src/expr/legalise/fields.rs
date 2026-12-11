@@ -167,11 +167,9 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
         facts,
         fuel,
         |m| {
-            !walk::find_exprs(&m.body.stmts, |e| {
+            walk::any_expr(&m.body.stmts, |e| {
                 matches!(e.kind, ExprKind::Field { obj: Some(_), .. })
             })
-            .items
-            .is_empty()
         },
         super::rewrites_synth,
         |cx, stmts| {

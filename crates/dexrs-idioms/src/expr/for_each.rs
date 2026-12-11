@@ -19,7 +19,7 @@
 //! (Object o : c) { Map.Entry e = (Map.Entry) o; .. }` (a downcast, which the bytecode's
 //! `check-cast` performed); a cast that is no downcast leaves the loop alone.
 
-use dexrs_ast::{Body, Expr, ExprKind, JType, LocalDecl, LocalId, Stmt, UnitAst};
+use dexrs_ast::{Expr, ExprKind, JType, LocalDecl, LocalId, Stmt, UnitAst};
 use dexrs_ir::Fuel;
 use dexrs_model::Subtype;
 use dexrs_types::{TypeArg, Variance};
@@ -36,14 +36,8 @@ pub(crate) struct ForEach;
 
 /// The uses of every local of the method whose statements are `stmts`, and whether the walk
 /// saw everything.
-pub(crate) fn uses_of(cx: &mut Cx<'_>, stmts: &mut Vec<Stmt>) -> (Vec<LocalUses>, bool) {
-    let body = Body {
-        stmts: std::mem::take(stmts),
-        locals: std::mem::take(&mut cx.locals),
-    };
-    let (uses, w) = walk::local_uses(&body);
-    *stmts = body.stmts;
-    cx.locals = body.locals;
+pub(crate) fn uses_of(cx: &Cx<'_>, stmts: &[Stmt]) -> (Vec<LocalUses>, bool) {
+    let (uses, w) = walk::local_uses_in(stmts, cx.locals.len());
     (uses, !w.truncated)
 }
 
@@ -560,11 +554,9 @@ impl Pass for ForEach {
             facts,
             fuel,
             |m| {
-                !walk::find_stmts(&m.body.stmts, |s| {
+                walk::any_stmt(&m.body.stmts, |s| {
                     matches!(s, Stmt::While { .. } | Stmt::For { .. })
                 })
-                .items
-                .is_empty()
             },
             |cx, stmts| {
                 let (uses, complete) = uses_of(cx, stmts);

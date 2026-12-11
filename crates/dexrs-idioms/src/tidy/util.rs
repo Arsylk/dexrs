@@ -183,10 +183,8 @@ fn expr(
 /// Whether some statement of `stmts` (nested ones and those of block lambdas included)
 /// satisfies `pred`; a walk cut short answers yes. The passes ask it before copying a body,
 /// so that a body holding nothing they rewrite costs one read-only walk.
-pub(crate) fn any_stmt(stmts: &[Stmt], mut pred: impl FnMut(&Stmt) -> bool) -> bool {
-    let mut hit = false;
-    let w = walk::for_each_stmt(stmts, &mut |s| hit = hit || pred(s));
-    hit || w.truncated
+pub(crate) fn any_stmt(stmts: &[Stmt], pred: impl FnMut(&Stmt) -> bool) -> bool {
+    walk::any_stmt(stmts, pred)
 }
 
 /// Whether `stmts` hold a jump to `label`, `break` or `continue` (a walk cut short answers

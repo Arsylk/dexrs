@@ -35,6 +35,8 @@ struct BuiltinRow {
     owner: &'static str,
     name: &'static str,
     desc: &'static str,
+    params: &'static [&'static str],
+    ret: &'static str,
     kotlin: &'static str,
     form: BuiltinForm,
 }
@@ -43,6 +45,8 @@ const fn row(
     owner: &'static str,
     name: &'static str,
     desc: &'static str,
+    params: &'static [&'static str],
+    ret: &'static str,
     kotlin: &'static str,
     form: BuiltinForm,
 ) -> BuiltinRow {
@@ -50,6 +54,8 @@ const fn row(
         owner,
         name,
         desc,
+        params,
+        ret,
         kotlin,
         form,
     }
@@ -63,23 +69,45 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/util/List;",
         "remove",
         "(I)Ljava/lang/Object;",
+        &["I"],
+        "Ljava/lang/Object;",
         "removeAt",
         Call,
     ),
-    row("Ljava/lang/String;", "length", "()I", "length", Property),
+    row(
+        "Ljava/lang/String;",
+        "length",
+        "()I",
+        &[],
+        "I",
+        "length",
+        Property,
+    ),
     row(
         "Ljava/lang/CharSequence;",
         "length",
         "()I",
+        &[],
+        "I",
         "length",
         Property,
     ),
-    row("Ljava/util/Collection;", "size", "()I", "size", Property),
-    row("Ljava/util/Map;", "size", "()I", "size", Property),
+    row(
+        "Ljava/util/Collection;",
+        "size",
+        "()I",
+        &[],
+        "I",
+        "size",
+        Property,
+    ),
+    row("Ljava/util/Map;", "size", "()I", &[], "I", "size", Property),
     row(
         "Ljava/util/Map;",
         "keySet",
         "()Ljava/util/Set;",
+        &[],
+        "Ljava/util/Set;",
         "keys",
         Property,
     ),
@@ -87,6 +115,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/util/Map;",
         "values",
         "()Ljava/util/Collection;",
+        &[],
+        "Ljava/util/Collection;",
         "values",
         Property,
     ),
@@ -94,22 +124,98 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/util/Map;",
         "entrySet",
         "()Ljava/util/Set;",
+        &[],
+        "Ljava/util/Set;",
         "entries",
         Property,
     ),
-    row("Ljava/lang/String;", "charAt", "(I)C", "get", Call),
-    row("Ljava/lang/CharSequence;", "charAt", "(I)C", "get", Call),
-    row("Ljava/lang/Number;", "intValue", "()I", "toInt", Call),
-    row("Ljava/lang/Number;", "longValue", "()J", "toLong", Call),
-    row("Ljava/lang/Number;", "shortValue", "()S", "toShort", Call),
-    row("Ljava/lang/Number;", "byteValue", "()B", "toByte", Call),
-    row("Ljava/lang/Number;", "floatValue", "()F", "toFloat", Call),
-    row("Ljava/lang/Number;", "doubleValue", "()D", "toDouble", Call),
-    row("Ljava/lang/Enum;", "ordinal", "()I", "ordinal", Property),
+    row(
+        "Ljava/lang/String;",
+        "charAt",
+        "(I)C",
+        &["I"],
+        "C",
+        "get",
+        Call,
+    ),
+    row(
+        "Ljava/lang/CharSequence;",
+        "charAt",
+        "(I)C",
+        &["I"],
+        "C",
+        "get",
+        Call,
+    ),
+    row(
+        "Ljava/lang/Number;",
+        "intValue",
+        "()I",
+        &[],
+        "I",
+        "toInt",
+        Call,
+    ),
+    row(
+        "Ljava/lang/Number;",
+        "longValue",
+        "()J",
+        &[],
+        "J",
+        "toLong",
+        Call,
+    ),
+    row(
+        "Ljava/lang/Number;",
+        "shortValue",
+        "()S",
+        &[],
+        "S",
+        "toShort",
+        Call,
+    ),
+    row(
+        "Ljava/lang/Number;",
+        "byteValue",
+        "()B",
+        &[],
+        "B",
+        "toByte",
+        Call,
+    ),
+    row(
+        "Ljava/lang/Number;",
+        "floatValue",
+        "()F",
+        &[],
+        "F",
+        "toFloat",
+        Call,
+    ),
+    row(
+        "Ljava/lang/Number;",
+        "doubleValue",
+        "()D",
+        &[],
+        "D",
+        "toDouble",
+        Call,
+    ),
+    row(
+        "Ljava/lang/Enum;",
+        "ordinal",
+        "()I",
+        &[],
+        "I",
+        "ordinal",
+        Property,
+    ),
     row(
         "Ljava/lang/Enum;",
         "name",
         "()Ljava/lang/String;",
+        &[],
+        "Ljava/lang/String;",
         "name",
         Property,
     ),
@@ -117,6 +223,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Throwable;",
         "getMessage",
         "()Ljava/lang/String;",
+        &[],
+        "Ljava/lang/String;",
         "message",
         Property,
     ),
@@ -124,6 +232,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Throwable;",
         "getCause",
         "()Ljava/lang/Throwable;",
+        &[],
+        "Ljava/lang/Throwable;",
         "cause",
         Property,
     ),
@@ -131,6 +241,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Object;",
         "getClass",
         "()Ljava/lang/Class;",
+        &[],
+        "Ljava/lang/Class;",
         "javaClass",
         Property,
     ),
@@ -138,6 +250,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/util/Map$Entry;",
         "getKey",
         "()Ljava/lang/Object;",
+        &[],
+        "Ljava/lang/Object;",
         "key",
         Property,
     ),
@@ -145,6 +259,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/util/Map$Entry;",
         "getValue",
         "()Ljava/lang/Object;",
+        &[],
+        "Ljava/lang/Object;",
         "value",
         Property,
     ),
@@ -152,6 +268,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Object;",
         "wait",
         "()V",
+        &[],
+        "V",
         "wait",
         JavaReceiver("java.lang.Object"),
     ),
@@ -159,6 +277,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Object;",
         "wait",
         "(J)V",
+        &["J"],
+        "V",
         "wait",
         JavaReceiver("java.lang.Object"),
     ),
@@ -166,6 +286,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Object;",
         "wait",
         "(JI)V",
+        &["J", "I"],
+        "V",
         "wait",
         JavaReceiver("java.lang.Object"),
     ),
@@ -173,6 +295,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Object;",
         "notify",
         "()V",
+        &[],
+        "V",
         "notify",
         JavaReceiver("java.lang.Object"),
     ),
@@ -180,6 +304,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Object;",
         "notifyAll",
         "()V",
+        &[],
+        "V",
         "notifyAll",
         JavaReceiver("java.lang.Object"),
     ),
@@ -187,6 +313,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Character;",
         "charValue",
         "()C",
+        &[],
+        "C",
         "charValue",
         JavaReceiver("java.lang.Character"),
     ),
@@ -194,6 +322,8 @@ const BUILTINS: &[BuiltinRow] = &[
         "Ljava/lang/Boolean;",
         "booleanValue",
         "()Z",
+        &[],
+        "Z",
         "booleanValue",
         JavaReceiver("java.lang.Boolean"),
     ),
@@ -219,21 +349,38 @@ pub fn kotlin_member_name(program: &Program<'_>, method: MethodId) -> Option<&'s
 }
 
 /// The mapped-builtin entry of `method`, if it is one of §5.6's JDK builtins.
+/// Zero-allocation: compares `proto.params` and `proto.ret` directly against [`BUILTINS`].
 pub(crate) fn kotlin_builtin(program: &Program<'_>, method: MethodId) -> Option<BuiltinEntry> {
     let s = program.symbols();
     let sym = s.get_method(method)?;
     let name = s.get_string(sym.name)?;
-    if !BUILTINS.iter().any(|r| r.name == name) {
-        return None;
+    let proto = s.get_proto(sym.proto)?;
+    let owner_desc = s.type_desc(sym.class);
+    let ret_desc = s.type_desc(proto.ret);
+    for r in BUILTINS {
+        if r.name != name
+            || r.ret != ret_desc
+            || r.params.len() != proto.params.len()
+            || !r
+                .params
+                .iter()
+                .zip(proto.params.iter())
+                .all(|(&want, &got)| s.type_desc(got) == want)
+        {
+            continue;
+        }
+        let hit = owner_desc == r.owner
+            || (r.owner == "Ljava/lang/Number;" && NUMBER_BOXES.contains(&owner_desc))
+            || s.lookup_type(r.owner)
+                .is_some_and(|rt| program.is_subtype(sym.class, rt) == Subtype::Yes);
+        if hit {
+            return Some(BuiltinEntry {
+                name: r.kotlin,
+                form: r.form,
+            });
+        }
     }
-    let desc = proto_descriptor(s, sym.proto)?;
-    kotlin_builtin_by_desc(
-        program,
-        s.type_desc(sym.class),
-        Some(sym.class),
-        name,
-        &desc,
-    )
+    None
 }
 
 /// The mapped-builtin entry of `(owner_desc, owner_ty, name, desc)`.
@@ -446,6 +593,19 @@ pub(crate) fn has_accessible_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtins_params_and_ret_match_desc() {
+        for r in BUILTINS {
+            let mut built = String::from("(");
+            for p in r.params {
+                built.push_str(p);
+            }
+            built.push(')');
+            built.push_str(r.ret);
+            assert_eq!(built, r.desc, "mismatch for {}.{}", r.owner, r.name);
+        }
+    }
 
     #[test]
     fn java_property_names_match_kotlinc() {

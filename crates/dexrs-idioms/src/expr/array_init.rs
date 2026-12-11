@@ -810,11 +810,7 @@ impl Pass for WidenedArrayInit {
             unit,
             facts,
             fuel,
-            |m| {
-                !walk::find_exprs(&m.body.stmts, |e| sized_creation(e).is_some())
-                    .items
-                    .is_empty()
-            },
+            |m| walk::any_expr(&m.body.stmts, |e| sized_creation(e).is_some()),
             |cx, stmts| {
                 let (uses, complete) = uses_of(cx, stmts);
                 if !complete {
@@ -856,11 +852,9 @@ impl Pass for ArrayInit {
             facts,
             fuel,
             |m| {
-                !walk::find_exprs(&m.body.stmts, |e| {
+                walk::any_expr(&m.body.stmts, |e| {
                     matches!(e.kind, ExprKind::NewArray { init: None, .. })
                 })
-                .items
-                .is_empty()
             },
             |cx, stmts| {
                 let (uses, complete) = uses_of(cx, stmts);

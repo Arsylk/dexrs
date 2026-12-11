@@ -12,7 +12,8 @@ use dexrs_ir::Fuel;
 
 use crate::Rejection;
 use crate::canon::{
-    CanonBlockId, CanonConst, CanonIr, CanonOp, CanonOperand, CanonPred, CanonTerm, CanonValueId,
+    CanonBlockId, CanonConst, CanonIr, CanonOp, CanonOperand, CanonPred, CanonProv, CanonTerm,
+    CanonValueId,
 };
 
 /// Outcome of [`compare`].
@@ -76,7 +77,7 @@ impl HalfDom {
                     }
                 }
             }
-            for t in blk.term.targets() {
+            blk.term.for_each_target(|t| {
                 let tn = t.index() * 2;
                 if tn < n_nodes {
                     if let Some(s) = succs.get_mut(rest_n) {
@@ -86,7 +87,7 @@ impl HalfDom {
                         p.push(rest_n);
                     }
                 }
-            }
+            });
         }
 
         // Iterative DFS to compute RPO from `entry_of(ir.entry)`.
@@ -343,7 +344,7 @@ impl EdgeMap {
         let mut catch_pred_idx = vec![Vec::new(); n];
         let mut next_pred_cursor = vec![0usize; n];
         for (bi, blk) in ir.blocks.iter().enumerate() {
-            for t in blk.term.targets() {
+            blk.term.for_each_target(|t| {
                 let ti = t.index();
                 let pos = next_pred_cursor.get(ti).copied().unwrap_or(0);
                 if let Some(c) = next_pred_cursor.get_mut(ti) {
@@ -352,7 +353,7 @@ impl EdgeMap {
                 if let Some(v) = normal_pred_idx.get_mut(bi) {
                     v.push(pos);
                 }
-            }
+            });
             for catch in &blk.catches {
                 let hi = catch.handler.index();
                 let pos = next_pred_cursor.get(hi).copied().unwrap_or(0);
@@ -452,6 +453,8 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
     let mut covered_r_catch: BTreeSet<(CanonBlockId, usize)> = BTreeSet::new();
     let mut covered_silent_l: BTreeSet<CanonBlockId> = BTreeSet::new();
     let mut covered_silent_r: BTreeSet<CanonBlockId> = BTreeSet::new();
+    let mut eff_l: Vec<&crate::canon::CanonInst> = Vec::new();
+    let mut eff_r: Vec<&crate::canon::CanonInst> = Vec::new();
 
     while let Some((bl, br)) = worklist.pop_front() {
         let Some(entry_rel) = states.get(&(bl, br)).cloned() else {
@@ -677,10 +680,10 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
         // the same basic block are matched by dataflow DAG via saturation, so pure expression
         // scheduling differences from inlining (`dexrs-structure` expression formation) do not
         // cause spurious rejections while preserving 100% exactness.
-        let eff_l: Vec<&crate::canon::CanonInst> =
-            blk_l.insts.iter().filter(|i| !i.op.is_pure()).collect();
-        let eff_r: Vec<&crate::canon::CanonInst> =
-            blk_r.insts.iter().filter(|i| !i.op.is_pure()).collect();
+        eff_l.clear();
+        eff_l.extend(blk_l.insts.iter().filter(|i| !i.op.is_pure()));
+        eff_r.clear();
+        eff_r.extend(blk_r.insts.iter().filter(|i| !i.op.is_pure()));
         // Collect pure ops dominating `(bl, br)` (from `bl`/`br` and any strict dominators) so
         // pure-expression hoisting/sinking across dominating blocks (e.g. `IntToByte` computed
         // before vs after a diamond) is matched accurately without allowing any reordering of
@@ -696,11 +699,11 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
             let orig_prov = eff_r
                 .get(eff_l.len())
                 .or_else(|| eff_r.first())
-                .map_or(&*blk_r.term_prov, |i| &*i.prov);
+                .map_or(blk_r.term_prov, |i| i.prov);
             let print_prov = eff_l
                 .get(eff_r.len())
                 .or_else(|| eff_l.first())
-                .map_or(&*blk_l.term_prov, |i| &*i.prov);
+                .map_or(blk_l.term_prov, |i| i.prov);
             return SimResult::Rejected(Rejection {
                 kind: "instruction".into(),
                 original: format!("b{}:{orig_prov} len={}", br.0, eff_r.len()).into(),
@@ -1008,7 +1011,10 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
 
     for &b in &reach_r {
         if !covered_r_blocks.contains(&b) {
-            let prov = r.blocks.get(b.index()).map_or("", |blk| &*blk.term_prov);
+            let prov = r
+                .blocks
+                .get(b.index())
+                .map_or(CanonProv::Empty, |blk| blk.term_prov);
             return SimResult::Rejected(Rejection {
                 kind: "coverage".into(),
                 original: format!("b{}:{prov}", b.0).into(),
@@ -1017,7 +1023,7 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
             });
         }
         if let Some(blk) = r.blocks.get(b.index()) {
-            for idx in 0..blk.term.targets().len() {
+            for idx in 0..blk.term.target_count() {
                 if !covered_r_normal.contains(&(b, idx)) {
                     return SimResult::Rejected(Rejection {
                         kind: "coverage".into(),
@@ -1041,7 +1047,10 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
     }
     for &b in &reach_l {
         if !covered_l_blocks.contains(&b) {
-            let prov = l.blocks.get(b.index()).map_or("", |blk| &*blk.term_prov);
+            let prov = l
+                .blocks
+                .get(b.index())
+                .map_or(CanonProv::Empty, |blk| blk.term_prov);
             return SimResult::Rejected(Rejection {
                 kind: "coverage".into(),
                 original: "extra".into(),
@@ -1050,7 +1059,7 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
             });
         }
         if let Some(blk) = l.blocks.get(b.index()) {
-            for idx in 0..blk.term.targets().len() {
+            for idx in 0..blk.term.target_count() {
                 if !covered_l_normal.contains(&(b, idx)) {
                     return SimResult::Rejected(Rejection {
                         kind: "coverage".into(),
@@ -1401,11 +1410,11 @@ fn reachable_blocks(ir: &CanonIr, fuel: &mut Fuel) -> Option<BTreeSet<CanonBlock
         let Some(blk) = ir.blocks.get(b.index()) else {
             continue;
         };
-        for t in blk.term.targets() {
+        blk.term.for_each_target(|t| {
             if seen.insert(t) {
                 q.push_back(t);
             }
-        }
+        });
         for c in &blk.catches {
             if seen.insert(c.handler) {
                 q.push_back(c.handler);
@@ -2016,7 +2025,7 @@ mod tests {
                 lhs: l,
                 rhs: r,
             },
-            prov: format!("i{dst}").into(),
+            prov: CanonProv::Static("i"),
         }
     }
 
@@ -2478,7 +2487,7 @@ mod tests {
                         obj: CanonOperand::Val(prev_v),
                         ty: dexrs_model::TypeId(1),
                     },
-                    prov: format!("c{i}").into(),
+                    prov: CanonProv::Static("c"),
                 }],
                 CanonTerm::Goto(CanonBlockId((i + 1) as u32)),
             );

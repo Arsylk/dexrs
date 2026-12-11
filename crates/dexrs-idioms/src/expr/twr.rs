@@ -591,11 +591,7 @@ impl Pass for TryWithResources {
             unit,
             facts,
             fuel,
-            |m| {
-                !walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::Try { .. }))
-                    .items
-                    .is_empty()
-            },
+            |m| walk::any_stmt(&m.body.stmts, |s| matches!(s, Stmt::Try { .. })),
             |cx, stmts| {
                 let (uses, complete) = uses_of(cx, stmts);
                 if !complete {

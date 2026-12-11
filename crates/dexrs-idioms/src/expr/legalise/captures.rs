@@ -242,17 +242,12 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
         facts,
         fuel,
         |m| {
-            !walk::find_exprs(&m.body.stmts, |e| {
+            walk::any_expr(&m.body.stmts, |e| {
                 matches!(
                     e.kind,
                     ExprKind::Lambda { .. } | ExprKind::New { body: Some(_), .. }
                 )
-            })
-            .items
-            .is_empty()
-                || !walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::LocalClass(_)))
-                    .items
-                    .is_empty()
+            }) || walk::any_stmt(&m.body.stmts, |s| matches!(s, Stmt::LocalClass(_)))
         },
         super::rewrites_synth,
         |cx, stmts| {

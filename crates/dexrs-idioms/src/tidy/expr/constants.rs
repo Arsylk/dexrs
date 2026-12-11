@@ -460,14 +460,8 @@ fn declared_classes(stmts: &[Stmt]) -> (BTreeSet<ClassId>, bool) {
 
 /// The uses of every local of the code whose statements are `stmts` and whose table is the
 /// context's, and whether the walk saw everything.
-fn uses_of(cx: &mut Cx<'_>, stmts: &mut Vec<Stmt>) -> (Vec<LocalUses>, bool) {
-    let body = dexrs_ast::Body {
-        stmts: std::mem::take(stmts),
-        locals: std::mem::take(&mut cx.locals),
-    };
-    let (uses, w) = walk::local_uses(&body);
-    *stmts = body.stmts;
-    cx.locals = body.locals;
+fn uses_of(cx: &Cx<'_>, stmts: &[Stmt]) -> (Vec<LocalUses>, bool) {
+    let (uses, w) = walk::local_uses_in(stmts, cx.locals.len());
     (uses, !w.truncated)
 }
 
@@ -663,9 +657,7 @@ fn drop_declarations(stmts: &mut Vec<Stmt>, locals: &BTreeSet<LocalId>) -> bool 
 
 /// Whether `stmts` holds a statement writing a literal into a local.
 fn has_candidate(stmts: &[Stmt]) -> bool {
-    !walk::find_stmts(stmts, |s| literal_write(s).is_some())
-        .items
-        .is_empty()
+    walk::any_stmt(stmts, |s| literal_write(s).is_some())
 }
 
 impl Pass for ConstantLocals {

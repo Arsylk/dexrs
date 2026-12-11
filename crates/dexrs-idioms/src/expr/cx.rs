@@ -10,6 +10,7 @@
 //! spent answers "not sure", which every pass treats as "cannot prove", and the drivers stop
 //! visiting further bodies.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 use dexrs_ast::{
@@ -21,10 +22,16 @@ use dexrs_model::{Prim, Program, Subtype, Symbols, TypeId};
 
 use crate::expr::overload::OverloadCache;
 use crate::facts::UnitFacts;
-use crate::index::UnitIndex;
+use crate::index::{UnitIndex, UnitIndexTable};
 use crate::scope::Scope;
 use crate::typing::{Ctx, TypeMemo, Typed, Typer};
 use crate::walk;
+
+/// Nesting threshold above which [`rewrite_code`] keeps a backup clone of `stmts` so a
+/// rewrite that exceeds [`dexrs_ast::MAX_DEPTH`] can be rolled back cleanly. Below this
+/// threshold, even tripling every expression's depth (e.g. `slots::fit` wrapping a `boolean`
+/// in `Cast(byte, Cond(old, 1, 0))`) stays within `MAX_DEPTH`.
+const DEPTH_BACKUP_THRESHOLD: usize = dexrs_ast::MAX_DEPTH / 3 - 4;
 
 /// The work units one typing query may spend at most, so that one query cannot take the
 /// whole budget of a pass.
@@ -57,8 +64,8 @@ pub(crate) struct Cx<'a> {
     pub(crate) class: &'a ClassAst,
     /// The member whose code this is.
     pub(crate) owner: Owner<'a>,
-    /// The local table, with the locals the rewrite added appended.
-    pub(crate) locals: Vec<LocalDecl>,
+    /// The local table, borrowed from the body until a rewrite adds or updates a local.
+    pub(crate) locals: Cow<'a, [LocalDecl]>,
     /// How deep the code nested when the pass found it ([`walk::nesting`], up to
     /// [`walk::WALK_DEPTH`] + 1): a rewrite that adds `k` levels anywhere keeps the code
     /// within [`dexrs_ast::MAX_DEPTH`] when `body_depth + k` does.
@@ -256,7 +263,7 @@ impl<'a> Cx<'a> {
     /// Appends a fresh variable of type `ty` to the working table.
     pub(crate) fn add_local(&mut self, decl: LocalDecl) -> Option<LocalId> {
         let id = LocalId::from_index(self.locals.len())?;
-        self.locals.push(decl);
+        self.locals.to_mut().push(decl);
         Some(id)
     }
 }
@@ -276,12 +283,14 @@ pub(crate) const fn fits_depth(before: usize, after: usize) -> bool {
     after <= dexrs_ast::MAX_DEPTH || after <= before
 }
 
-/// A changed body: class and member positions, the new statements and local table.
-type Change = (usize, usize, Vec<Stmt>, Vec<LocalDecl>);
-
-/// Runs `f` over a copy of the body of every rewritable method of `unit` that `pick`
-/// accepts, and writes back the bodies `f` reports changed. Stops visiting when the fuel
-/// runs out (the bodies already rewritten are kept). Returns whether something changed.
+/// Runs `f` over every rewritable method of `unit` that `pick` accepts, keeping the bodies
+/// `f` reports changed (within the nesting bound). Stops visiting when the fuel runs out
+/// (the bodies already rewritten are kept). Returns whether something changed.
+///
+/// # Invariant on `f`
+///
+/// When `f` returns `false`, it must not leave observable mutations behind in `stmts` (see
+/// [`rewrite_code`]).
 pub(crate) fn rewrite_methods(
     unit: &mut UnitAst,
     facts: &UnitFacts<'_>,
@@ -295,6 +304,13 @@ pub(crate) fn rewrite_methods(
 /// [`rewrite_methods`], visiting as well, in member order, the non-empty body of every
 /// synthesised method that `synths` accepts (with [`Owner::Synth`]: its own local table, and
 /// `return` typed by its result).
+///
+/// # Invariant on `f`
+///
+/// `f` mutates `stmts` in place and returns whether it changed them. When `f` returns `false`,
+/// it must not leave observable mutations behind in `stmts`: when `body_depth >=
+/// DEPTH_BACKUP_THRESHOLD`, `stmts` is restored from its backup clone regardless, whereas
+/// shallower bodies write `stmts` back without a backup clone.
 pub(crate) fn rewrite_code(
     unit: &mut UnitAst,
     facts: &UnitFacts<'_>,
@@ -306,59 +322,121 @@ pub(crate) fn rewrite_code(
     let fuel_cell = Cell::new(*fuel);
     let out = Cell::new(false);
     let overloads = RefCell::new(OverloadCache::default());
-    let mut changes: Vec<Change> = Vec::new();
-    {
-        let shared: &UnitAst = unit;
-        let index = UnitIndex::new(shared);
-        'classes: for (ci, class) in shared.classes.iter().enumerate() {
-            for (mi, member) in class.members.iter().enumerate() {
-                let (owner, body) = match member {
-                    MemberAst::Method(m) if rewritable(m) && pick(m) => (Owner::Method(m), &m.body),
-                    MemberAst::Synth(s) if !s.body.stmts.is_empty() && synths(s) => {
-                        (Owner::Synth(s), &s.body)
-                    }
-                    _ => continue,
-                };
-                let mut cx = Cx {
-                    facts,
-                    unit: shared,
-                    index: &index,
-                    class,
-                    owner,
-                    locals: body.locals.clone(),
-                    body_depth: walk::nesting(&body.stmts, walk::WALK_DEPTH),
-                    overloads: &overloads,
-                    fuel: &fuel_cell,
-                    out: &out,
-                    shared_types: RefCell::new(None),
-                };
-                // Copying the body and measuring its nesting before and after is work
-                // beyond the driver's one visit.
-                let size = walk::node_count(&body.stmts) as u64;
-                if !cx.charge(size.saturating_mul(3).saturating_add(1)) {
-                    break 'classes;
-                }
-                let mut stmts = body.stmts.clone();
-                if f(&mut cx, &mut stmts)
-                    && fits_depth(cx.body_depth, walk::nesting(&stmts, walk::WALK_DEPTH))
+    let mut table: Option<UnitIndexTable> = None;
+    let mut changed = false;
+    let class_count = unit.classes.len();
+    'classes: for ci in 0..class_count {
+        let member_count = unit.classes.get(ci).map_or(0, |c| c.members.len());
+        for mi in 0..member_count {
+            let Some((size, body_depth)) = unit
+                .classes
+                .get(ci)
+                .and_then(|c| c.members.get(mi))
+                .and_then(|member| {
+                    let body = match member {
+                        MemberAst::Method(m) if rewritable(m) && pick(m) => &m.body,
+                        MemberAst::Synth(s) if !s.body.stmts.is_empty() && synths(s) => &s.body,
+                        _ => return None,
+                    };
+                    Some(walk::count_and_nesting(&body.stmts, walk::WALK_DEPTH))
+                })
+            else {
+                continue;
+            };
+            // Measuring and rewriting the body is work beyond the driver's one visit.
+            let units = (size as u64).saturating_mul(3).saturating_add(1);
+            let mut cur_fuel = fuel_cell.get();
+            let charged = cur_fuel.consume(units).is_ok();
+            fuel_cell.set(cur_fuel);
+            if !charged {
+                out.set(true);
+                break 'classes;
+            }
+            let table_ref = table.get_or_insert_with(|| UnitIndexTable::new(unit));
+            let mut stmts = match unit.classes.get_mut(ci).and_then(|c| c.members.get_mut(mi)) {
+                Some(MemberAst::Method(m)) => std::mem::take(&mut m.body.stmts),
+                Some(MemberAst::Synth(s)) => std::mem::take(&mut s.body.stmts),
+                _ => continue,
+            };
+            let backup = (body_depth >= DEPTH_BACKUP_THRESHOLD).then(|| stmts.clone());
+            let (did_change, new_locals) = {
+                let shared: &UnitAst = unit;
+                if let Some((class, owner, orig_locals)) =
+                    shared.classes.get(ci).and_then(|class| {
+                        let (owner, orig_locals) = match class.members.get(mi) {
+                            Some(MemberAst::Method(m)) => {
+                                (Owner::Method(m), m.body.locals.as_slice())
+                            }
+                            Some(MemberAst::Synth(s)) => {
+                                (Owner::Synth(s), s.body.locals.as_slice())
+                            }
+                            _ => return None,
+                        };
+                        Some((class, owner, orig_locals))
+                    })
                 {
-                    changes.push((ci, mi, stmts, cx.locals));
+                    let index = UnitIndex::from_table(shared, table_ref);
+                    let mut cx = Cx {
+                        facts,
+                        unit: shared,
+                        index: &index,
+                        class,
+                        owner,
+                        locals: Cow::Borrowed(orig_locals),
+                        body_depth,
+                        overloads: &overloads,
+                        fuel: &fuel_cell,
+                        out: &out,
+                        shared_types: RefCell::new(None),
+                    };
+                    let did_change = f(&mut cx, &mut stmts);
+                    let new_locals = match cx.locals {
+                        Cow::Owned(v) => Some(v),
+                        Cow::Borrowed(_) => None,
+                    };
+                    (did_change, new_locals)
+                } else {
+                    (false, None)
                 }
-                if out.get() {
-                    break 'classes;
+            };
+            let keep = if did_change {
+                let fits = fits_depth(body_depth, walk::nesting(&stmts, walk::WALK_DEPTH));
+                if fits {
+                    true
+                } else if let Some(orig) = backup {
+                    stmts = orig;
+                    false
+                } else {
+                    debug_assert!(
+                        fits,
+                        "rewrite exceeded MAX_DEPTH ({}) from shallow body_depth ({body_depth} < {DEPTH_BACKUP_THRESHOLD})",
+                        dexrs_ast::MAX_DEPTH
+                    );
+                    true
+                }
+            } else {
+                if let Some(orig) = backup {
+                    stmts = orig;
+                }
+                false
+            };
+            if let Some(body) = match unit.classes.get_mut(ci).and_then(|c| c.members.get_mut(mi)) {
+                Some(MemberAst::Method(m)) => Some(&mut m.body),
+                Some(MemberAst::Synth(s)) => Some(&mut s.body),
+                _ => None,
+            } {
+                body.stmts = stmts;
+                if keep {
+                    if let Some(locals) = new_locals {
+                        body.locals = locals;
+                    }
+                    changed = true;
                 }
             }
+            if out.get() {
+                break 'classes;
+            }
         }
-    }
-    let changed = !changes.is_empty();
-    for (ci, mi, stmts, locals) in changes {
-        let body = match unit.classes.get_mut(ci).and_then(|c| c.members.get_mut(mi)) {
-            Some(MemberAst::Method(m)) => &mut m.body,
-            Some(MemberAst::Synth(s)) => &mut s.body,
-            _ => continue,
-        };
-        body.stmts = stmts;
-        body.locals = locals;
     }
     *fuel = fuel_cell.get();
     if out.get() {
@@ -389,10 +467,10 @@ pub(crate) fn rewrite_inits(
     let fuel_cell = Cell::new(*fuel);
     let out = Cell::new(false);
     let overloads = RefCell::new(OverloadCache::default());
-    let mut changes: Vec<(usize, InitSlot, Expr, Vec<LocalDecl>)> = Vec::new();
+    let mut changes: Vec<(usize, InitSlot, Expr, Option<Vec<LocalDecl>>)> = Vec::new();
     {
         let shared: &UnitAst = unit;
-        let index = UnitIndex::new(shared);
+        let mut index: Option<UnitIndex<'_>> = None;
         'classes: for (ci, class) in shared.classes.iter().enumerate() {
             for (mi, member) in class.members.iter().enumerate() {
                 let MemberAst::Field(fd) = member else {
@@ -401,13 +479,14 @@ pub(crate) fn rewrite_inits(
                 let Some(init) = &fd.init else {
                     continue;
                 };
+                let index_ref = index.get_or_insert_with(|| UnitIndex::new(shared));
                 let mut cx = Cx {
                     facts,
                     unit: shared,
-                    index: &index,
+                    index: index_ref,
                     class,
                     owner: Owner::Field(fd),
-                    locals: fd.locals.clone(),
+                    locals: Cow::Borrowed(&fd.locals),
                     body_depth: walk::expr_nesting_of(init, walk::WALK_DEPTH),
                     overloads: &overloads,
                     fuel: &fuel_cell,
@@ -418,13 +497,20 @@ pub(crate) fn rewrite_inits(
                 if f(&mut cx, &mut e, Some(&fd.ty))
                     && fits_depth(cx.body_depth, walk::expr_nesting_of(&e, walk::WALK_DEPTH))
                 {
-                    changes.push((ci, InitSlot::Field(mi), e, cx.locals));
+                    let new_locals = match cx.locals {
+                        Cow::Owned(v) => Some(v),
+                        Cow::Borrowed(_) => None,
+                    };
+                    changes.push((ci, InitSlot::Field(mi), e, new_locals));
                 }
                 if out.get() {
                     break 'classes;
                 }
             }
             for (ki, k) in class.enum_constants.iter().enumerate() {
+                if k.args.is_empty() {
+                    continue;
+                }
                 // The constructor the constant calls, when the arity names one: its
                 // parameters' types are the slots of the arguments.
                 let mut same_arity = class.methods().filter(|m| {
@@ -436,6 +522,7 @@ pub(crate) fn rewrite_inits(
                     (Some(m), None) => Some(m),
                     _ => None,
                 };
+                let index_ref = index.get_or_insert_with(|| UnitIndex::new(shared));
                 for (ai, a) in k.args.iter().enumerate() {
                     let target: Option<JType> = ctor.and_then(|m| {
                         let p = m.params.get(ai)?;
@@ -444,10 +531,10 @@ pub(crate) fn rewrite_inits(
                     let mut cx = Cx {
                         facts,
                         unit: shared,
-                        index: &index,
+                        index: index_ref,
                         class,
                         owner: Owner::EnumConstant,
-                        locals: k.locals.clone(),
+                        locals: Cow::Borrowed(&k.locals),
                         body_depth: walk::expr_nesting_of(a, walk::WALK_DEPTH),
                         overloads: &overloads,
                         fuel: &fuel_cell,
@@ -458,6 +545,10 @@ pub(crate) fn rewrite_inits(
                     if f(&mut cx, &mut e, target.as_ref())
                         && fits_depth(cx.body_depth, walk::expr_nesting_of(&e, walk::WALK_DEPTH))
                     {
+                        let new_locals = match cx.locals {
+                            Cow::Owned(v) => Some(v),
+                            Cow::Borrowed(_) => None,
+                        };
                         changes.push((
                             ci,
                             InitSlot::EnumArg {
@@ -465,7 +556,7 @@ pub(crate) fn rewrite_inits(
                                 arg: ai,
                             },
                             e,
-                            cx.locals,
+                            new_locals,
                         ));
                     }
                     if out.get() {
@@ -484,7 +575,9 @@ pub(crate) fn rewrite_inits(
             InitSlot::Field(mi) => {
                 if let Some(MemberAst::Field(fd)) = class.members.get_mut(mi) {
                     fd.init = Some(e);
-                    fd.locals = locals;
+                    if let Some(locals) = locals {
+                        fd.locals = locals;
+                    }
                 }
             }
             InitSlot::EnumArg { constant, arg } => {
@@ -492,7 +585,9 @@ pub(crate) fn rewrite_inits(
                     if let Some(a) = k.args.get_mut(arg) {
                         *a = e;
                     }
-                    k.locals = locals;
+                    if let Some(locals) = locals {
+                        k.locals = locals;
+                    }
                 }
             }
         }

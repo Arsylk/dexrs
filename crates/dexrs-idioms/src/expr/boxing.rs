@@ -446,11 +446,10 @@ fn rewrite_stmts(cx: &Cx<'_>, stmts: &mut Vec<Stmt>, widened: bool) -> bool {
 
 /// Whether `stmts` holds a call that could be a box or unbox call.
 fn has_candidate(stmts: &[Stmt]) -> bool {
-    !walk::find_exprs(stmts, |e| {
-        matches!(&e.kind, ExprKind::Call { args, recv, .. } if args.len() + usize::from(recv.is_some()) == 1)
-    })
-    .items
-    .is_empty()
+    walk::any_expr(
+        stmts,
+        |e| matches!(&e.kind, ExprKind::Call { args, recv, .. } if args.len() + usize::from(recv.is_some()) == 1),
+    )
 }
 
 /// Runs the boxing rewrites over every body and initialiser of `unit`; `widened` for the

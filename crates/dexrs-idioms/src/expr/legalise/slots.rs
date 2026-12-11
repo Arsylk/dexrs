@@ -366,6 +366,13 @@ fn enclosing_owns(cx: &Cx<'_>, owner: dexrs_ast::JTypeVarOwner) -> bool {
                 cur = outer;
             }
             Enclosing::Method(m) => {
+                // Reject a self-referential / cyclic `EnclosingMethod` pointing to the method
+                // currently being rewritten: `rewrite_code` has temporarily taken its `stmts`
+                // out of `cx.index.method(m)`, and a method cannot lexically enclose its own
+                // declaring class in valid Java.
+                if cx.method().is_some_and(|x| x.id == m) {
+                    return false;
+                }
                 // Only where the class is declared in that method's body.
                 let Some((mc, body)) = cx.index.method(m) else {
                     return false;
@@ -373,18 +380,13 @@ fn enclosing_owns(cx: &Cx<'_>, owner: dexrs_ast::JTypeVarOwner) -> bool {
                 let Some(cid) = program.class_id(cur) else {
                     return false;
                 };
-                let declared = !walk::find_stmts(
+                let declared = walk::has_stmt(
                     &body.body.stmts,
                     |s| matches!(s, Stmt::LocalClass(id) if *id == cid),
-                )
-                .items
-                .is_empty()
-                    || !walk::find_exprs(
-                        &body.body.stmts,
-                        |e| matches!(&e.kind, ExprKind::New { body: Some(id), .. } if *id == cid),
-                    )
-                    .items
-                    .is_empty();
+                ) || walk::has_expr(
+                    &body.body.stmts,
+                    |e| matches!(&e.kind, ExprKind::New { body: Some(id), .. } if *id == cid),
+                );
                 if !declared {
                     return false;
                 }

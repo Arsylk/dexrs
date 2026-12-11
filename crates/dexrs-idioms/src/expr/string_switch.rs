@@ -427,11 +427,10 @@ fn convert(cx: &Cx<'_>, stmts: &mut Vec<Stmt>, k: usize, uses: &[LocalUses]) -> 
             .collect();
         let nested_decl = region.iter().any(|s| {
             !matches!(s, Stmt::Declare { .. })
-                && !walk::find_stmts(
+                && walk::any_stmt(
                     std::slice::from_ref(s),
                     |x| matches!(x, Stmt::Declare { local, .. } if *local != index),
                 )
-                .surely_none()
         });
         if nested_decl {
             continue;
@@ -535,10 +534,15 @@ impl Pass for StringSwitch {
             facts,
             fuel,
             |m| {
-                walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::Switch { .. }))
-                    .items
-                    .len()
-                    >= 2
+                let mut switches = 0usize;
+                walk::any_stmt(&m.body.stmts, |s| {
+                    if matches!(s, Stmt::Switch { .. }) {
+                        switches += 1;
+                        switches >= 2
+                    } else {
+                        false
+                    }
+                })
             },
             |cx, stmts| {
                 let (uses, complete) = uses_of(cx, stmts);

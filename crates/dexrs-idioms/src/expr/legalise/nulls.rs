@@ -103,11 +103,7 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
         unit,
         facts,
         fuel,
-        |m| {
-            !walk::find_exprs(&m.body.stmts, has_null_receiver)
-                .items
-                .is_empty()
-        },
+        |m| walk::any_expr(&m.body.stmts, has_null_receiver),
         super::rewrites_synth,
         |cx, stmts| {
             let cx: &Cx<'_> = cx;

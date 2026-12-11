@@ -381,7 +381,7 @@ fn rewrite_body(cx: &mut Cx<'_>, stmts: &mut Vec<Stmt>) -> bool {
 
     if changed {
         for (param, ty, v_hint) in param_updates {
-            if let Some(decl) = cx.locals.get_mut(param.index()) {
+            if let Some(decl) = cx.locals.to_mut().get_mut(param.index()) {
                 decl.ty = ty;
                 if decl.name_hint.is_none() {
                     decl.name_hint = v_hint;

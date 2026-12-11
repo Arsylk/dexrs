@@ -3764,26 +3764,9 @@ fn collect_in_scope_kotlin_extension_names(
             }
         }
     }
-    // Check same-package Kotlin facades for extension properties.
-    for cd in program.classes() {
-        let d = s.type_desc(cd.ty);
-        let pkg = d.rsplit_once('/').map_or("", |(p, _)| p);
-        if pkg != unit_pkg {
-            continue;
-        }
-        if let Some(
-            KotlinMetadata::FileFacade(pkg_meta)
-            | KotlinMetadata::MultiFileClassPart {
-                package: pkg_meta, ..
-            },
-        ) = kp.metadata(cd.id).map(|m| &m.metadata)
-        {
-            for p in &pkg_meta.properties {
-                if p.receiver_parameter_type.is_some() {
-                    names.insert(p.name.clone());
-                }
-            }
-        }
+    // Check same-package Kotlin facades for extension properties via the precomputed index.
+    for name in kp.index().facade_ext_props_in_package(unit_pkg) {
+        names.insert(name.as_ref().to_owned());
     }
     names
 }

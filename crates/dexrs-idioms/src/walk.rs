@@ -787,18 +787,177 @@ impl<T> Found<T> {
     }
 }
 
-/// Whether some expression of `stmts` satisfies `pred`; a truncated walk answers `true`
-/// (it might have).
-pub fn any_expr(stmts: &[Stmt], mut pred: impl FnMut(&Expr) -> bool) -> bool {
+fn any_stmt_list(
+    stmts: &[Stmt],
+    pred: &mut impl FnMut(&Stmt) -> bool,
+    depth: usize,
+    on_truncated: bool,
+) -> bool {
+    if depth > WALK_DEPTH {
+        return on_truncated;
+    }
+    for s in stmts {
+        if pred(s) {
+            return true;
+        }
+        let mut hit = false;
+        stmt_parts(s, &mut |p| {
+            if !hit {
+                hit = match p {
+                    Part::Stmts(list) => any_stmt_list(list, pred, depth + 1, on_truncated),
+                    Part::Expr(e) => any_stmt_in_expr(e, pred, depth + 1, on_truncated),
+                };
+            }
+        });
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+fn any_stmt_in_expr(
+    e: &Expr,
+    pred: &mut impl FnMut(&Stmt) -> bool,
+    depth: usize,
+    on_truncated: bool,
+) -> bool {
+    if depth > WALK_DEPTH {
+        return on_truncated;
+    }
     let mut hit = false;
-    let w = for_each_expr(stmts, &mut |e| hit = hit || pred(e));
-    hit || w.truncated
+    expr_parts(e, &mut |p| {
+        if !hit {
+            hit = match p {
+                Part::Expr(x) => any_stmt_in_expr(x, pred, depth + 1, on_truncated),
+                Part::Stmts(list) => any_stmt_list(list, pred, depth + 1, on_truncated),
+            };
+        }
+    });
+    hit
+}
+
+fn any_expr_stmts(
+    stmts: &[Stmt],
+    pred: &mut impl FnMut(&Expr) -> bool,
+    depth: usize,
+    on_truncated: bool,
+) -> bool {
+    if depth > WALK_DEPTH {
+        return on_truncated;
+    }
+    for s in stmts {
+        let mut hit = false;
+        stmt_parts(s, &mut |p| {
+            if !hit {
+                hit = match p {
+                    Part::Stmts(list) => any_expr_stmts(list, pred, depth + 1, on_truncated),
+                    Part::Expr(e) => any_expr_in(e, pred, depth + 1, on_truncated),
+                };
+            }
+        });
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+fn any_expr_in(
+    e: &Expr,
+    pred: &mut impl FnMut(&Expr) -> bool,
+    depth: usize,
+    on_truncated: bool,
+) -> bool {
+    if depth > WALK_DEPTH {
+        return on_truncated;
+    }
+    if pred(e) {
+        return true;
+    }
+    let mut hit = false;
+    expr_parts(e, &mut |p| {
+        if !hit {
+            hit = match p {
+                Part::Expr(x) => any_expr_in(x, pred, depth + 1, on_truncated),
+                Part::Stmts(list) => any_expr_stmts(list, pred, depth + 1, on_truncated),
+            };
+        }
+    });
+    hit
+}
+
+/// Whether some expression of `stmts` satisfies `pred`; short-circuits on the first match,
+/// and a truncated walk answers `true` (it might have).
+pub fn any_expr(stmts: &[Stmt], mut pred: impl FnMut(&Expr) -> bool) -> bool {
+    any_expr_stmts(stmts, &mut pred, 0, true)
+}
+
+/// Whether some statement of `stmts` (nested ones and those of block lambdas included)
+/// satisfies `pred`; short-circuits on the first match, and a truncated walk answers `true`
+/// (it might have).
+pub fn any_stmt(stmts: &[Stmt], mut pred: impl FnMut(&Stmt) -> bool) -> bool {
+    any_stmt_list(stmts, &mut pred, 0, true)
+}
+
+/// Like [`any_expr`], but returns `false` on truncation (matching
+/// `!find_exprs(stmts, pred).items.is_empty()` without allocating).
+pub(crate) fn has_expr(stmts: &[Stmt], mut pred: impl FnMut(&Expr) -> bool) -> bool {
+    any_expr_stmts(stmts, &mut pred, 0, false)
+}
+
+/// Like [`any_stmt`], but returns `false` on truncation (matching
+/// `!find_stmts(stmts, pred).items.is_empty()` without allocating).
+pub(crate) fn has_stmt(stmts: &[Stmt], mut pred: impl FnMut(&Stmt) -> bool) -> bool {
+    any_stmt_list(stmts, &mut pred, 0, false)
 }
 
 /// The number of statements and expressions in `stmts`, as far as the walk reaches.
 #[must_use]
 pub fn node_count(stmts: &[Stmt]) -> usize {
     for_each_node(stmts, &mut |_| {}, &mut |_| {}).nodes
+}
+
+fn count_and_nesting_stmts(stmts: &[Stmt], depth: usize, nodes: &mut usize, max_level: &mut usize) {
+    if depth > WALK_DEPTH {
+        return;
+    }
+    let level = depth + 1;
+    for s in stmts {
+        *nodes = nodes.saturating_add(1);
+        if level > *max_level {
+            *max_level = level;
+        }
+        stmt_parts(s, &mut |p| match p {
+            Part::Stmts(list) => count_and_nesting_stmts(list, depth + 1, nodes, max_level),
+            Part::Expr(e) => count_and_nesting_expr(e, depth + 1, nodes, max_level),
+        });
+    }
+}
+
+fn count_and_nesting_expr(e: &Expr, depth: usize, nodes: &mut usize, max_level: &mut usize) {
+    if depth > WALK_DEPTH {
+        return;
+    }
+    *nodes = nodes.saturating_add(1);
+    let level = depth + 1;
+    if level > *max_level {
+        *max_level = level;
+    }
+    expr_parts(e, &mut |p| match p {
+        Part::Expr(x) => count_and_nesting_expr(x, depth + 1, nodes, max_level),
+        Part::Stmts(list) => count_and_nesting_stmts(list, depth + 1, nodes, max_level),
+    });
+}
+
+/// Computes `(`[`node_count`]`, `[`nesting`]`)` for `stmts` in a single walk.
+#[must_use]
+pub fn count_and_nesting(stmts: &[Stmt], limit: usize) -> (usize, usize) {
+    let mut nodes = 0;
+    let mut max_level = 0;
+    count_and_nesting_stmts(stmts, 0, &mut nodes, &mut max_level);
+    let cap = limit.min(WALK_DEPTH);
+    (nodes, max_level.min(cap + 1))
 }
 
 fn stmts_nesting(stmts: &[Stmt], limit: usize) -> usize {
@@ -1675,5 +1834,137 @@ mod tests {
         assert_eq!(expr_nesting_of(e, WALK_DEPTH), 51);
         assert_eq!(level_of(e, |x| as_local(x).is_some()), Some(50));
         assert_eq!(level_of(e, |x| matches!(x.kind, ExprKind::Lit(_))), None);
+    }
+
+    #[test]
+    fn any_expr_and_any_stmt_short_circuit_and_respect_walk_depth() {
+        let stmts = vec![
+            assign(int_local(0), add(int_local(1), int_local(2))),
+            Stmt::Return(Some(int_local(3))),
+            Stmt::Return(Some(int_local(4))),
+        ];
+        // Short-circuits on the first matching expression without visiting later ones.
+        let mut expr_calls = 0usize;
+        assert!(any_expr(&stmts, |e| {
+            expr_calls += 1;
+            as_local(e) == Some(LocalId(0))
+        }));
+        assert_eq!(expr_calls, 2, "only the assign and its target local(0)");
+
+        let mut stmt_calls = 0usize;
+        assert!(any_stmt(&stmts, |s| {
+            stmt_calls += 1;
+            matches!(s, Stmt::Return(_))
+        }));
+        assert_eq!(stmt_calls, 2, "stops at the first Return");
+
+        assert!(!any_stmt(&stmts, |s| matches!(s, Stmt::While { .. })));
+        assert!(!any_expr(&stmts, |e| matches!(e.kind, ExprKind::This)));
+
+        // Reaches statements and expressions inside block lambdas.
+        let lambda = Expr::synth(
+            ExprKind::Lambda {
+                params: vec![LocalId(2)],
+                typed_params: false,
+                body: LambdaBody::Block(vec![Stmt::Return(Some(int_local(9)))]),
+                origin: dexrs_ast::LambdaOrigin::Impl(dexrs_model::MethodId(0)),
+            },
+            JType::Null,
+        );
+        let with_lambda = vec![Stmt::Expr(lambda)];
+        assert!(any_stmt(&with_lambda, |s| matches!(s, Stmt::Return(_))));
+        assert!(any_expr(&with_lambda, |e| as_local(e) == Some(LocalId(9))));
+
+        // Truncated deep trees answer `true` for `any_*` and `false` for `has_*`.
+        let mut e = int_local(0);
+        for _ in 0..(WALK_DEPTH + 20) {
+            e = Expr::synth(
+                ExprKind::Unary {
+                    op: JUnOp::Neg,
+                    e: Box::new(e),
+                },
+                JType::INT,
+            );
+        }
+        let mut deep = vec![Stmt::Expr(e)];
+        assert!(any_stmt(&deep, |_| false));
+        assert!(any_expr(&deep, |_| false));
+        assert!(!has_stmt(&deep, |s| matches!(s, Stmt::Return(_))));
+        assert!(!has_expr(&deep, |x| as_local(x).is_some()));
+        // Tear down iteratively to avoid recursive Drop stack usage.
+        let Some(Stmt::Expr(mut cur)) = deep.pop() else {
+            panic!("shape");
+        };
+        while let ExprKind::Unary { e, .. } = cur.kind {
+            cur = *e;
+        }
+    }
+
+    #[test]
+    fn count_and_nesting_matches_separate_walks() {
+        let cases: Vec<Vec<Stmt>> = vec![
+            vec![],
+            vec![Stmt::Return(None)],
+            vec![Stmt::Nested(vec![])],
+            vec![Stmt::Nested(vec![Stmt::Return(None)])],
+            nested_body(0).stmts,
+            nested_body(5).stmts,
+            nested_body(50).stmts,
+            nested_body(dexrs_ast::MAX_DEPTH - 3).stmts,
+        ];
+        let limits = [
+            0,
+            1,
+            2,
+            3,
+            10,
+            53,
+            dexrs_ast::MAX_DEPTH,
+            WALK_DEPTH,
+            usize::MAX,
+        ];
+        for stmts in &cases {
+            let expected_count = node_count(stmts);
+            for &limit in &limits {
+                assert_eq!(
+                    count_and_nesting(stmts, limit),
+                    (expected_count, nesting(stmts, limit)),
+                    "mismatch for limit={limit}"
+                );
+            }
+        }
+        // Deep trees around WALK_DEPTH: exact match on both count and nesting.
+        for extra in [
+            WALK_DEPTH - 2,
+            WALK_DEPTH - 1,
+            WALK_DEPTH,
+            WALK_DEPTH + 1,
+            WALK_DEPTH + 30,
+        ] {
+            let mut e = int_local(0);
+            for _ in 0..extra {
+                e = Expr::synth(
+                    ExprKind::Unary {
+                        op: JUnOp::Neg,
+                        e: Box::new(e),
+                    },
+                    JType::INT,
+                );
+            }
+            let mut stmts = vec![Stmt::Expr(e)];
+            for &limit in &[0, 1, 50, WALK_DEPTH - 1, WALK_DEPTH, WALK_DEPTH + 10] {
+                assert_eq!(
+                    count_and_nesting(&stmts, limit),
+                    (node_count(&stmts), nesting(&stmts, limit)),
+                    "deep mismatch for extra={extra}, limit={limit}"
+                );
+            }
+            let Some(Stmt::Expr(mut cur)) = stmts.pop() else {
+                panic!("shape");
+            };
+            while let ExprKind::Unary { e, .. } = cur.kind {
+                cur = *e;
+            }
+        }
     }
 }

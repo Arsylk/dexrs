@@ -269,11 +269,7 @@ impl Pass for GenericCasts {
             unit,
             facts,
             fuel,
-            |m| {
-                !walk::find_exprs(&m.body.stmts, |e| matches!(e.kind, ExprKind::Cast { .. }))
-                    .items
-                    .is_empty()
-            },
+            |m| walk::any_expr(&m.body.stmts, |e| matches!(e.kind, ExprKind::Cast { .. })),
             |cx, stmts| {
                 let cx: &Cx<'_> = cx;
                 crate::expr::util::rewrite_lists_in_context(stmts, &mut |list, in_lambda| {

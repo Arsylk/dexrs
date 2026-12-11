@@ -369,6 +369,11 @@ pub fn decompile_unit(
     decompile_checked(program, plan, unit, opts, hooks)
 }
 
+/// Minimum method count in a unit before batch export allows nested Rayon parallelism
+/// inside [`unit_output`]; smaller units run sequentially on their outer worker thread to
+/// avoid nested fork-join barriers and work-stealing stack growth.
+const BATCH_INNER_PAR_THRESHOLD: usize = 64;
+
 /// [`decompile_unit`] once the hooks were checked against the plan.
 pub(crate) fn decompile_checked(
     program: &Program<'_>,
@@ -377,11 +382,24 @@ pub(crate) fn decompile_checked(
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
 ) -> Result<UnitOutput, DecompileError> {
-    decompile_checked_with(program, plan, unit, opts, hooks, true)
+    decompile_checked_with(program, plan, unit, opts, hooks, true, false)
+}
+
+/// [`decompile_checked`] for parallel batch callers (`decompile_units`), gating nested
+/// per-method parallelism to giant units while keeping standalone file nav enabled.
+pub(crate) fn decompile_for_batch(
+    program: &Program<'_>,
+    plan: &Plan,
+    unit: UnitId,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+) -> Result<UnitOutput, DecompileError> {
+    decompile_checked_with(program, plan, unit, opts, hooks, true, true)
 }
 
 /// [`decompile_checked`] for `export`, skipping eager `KotlinOutput::file_nav()` computation
-/// because `export_units_kotlin` builds file-level nav spans in `assemble_group`.
+/// because `export_units_kotlin` builds file-level nav spans in `assemble_group`, and gating
+/// nested per-method parallelism to giant units.
 pub(crate) fn decompile_for_export(
     program: &Program<'_>,
     plan: &Plan,
@@ -389,7 +407,7 @@ pub(crate) fn decompile_for_export(
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
 ) -> Result<UnitOutput, DecompileError> {
-    decompile_checked_with(program, plan, unit, opts, hooks, false)
+    decompile_checked_with(program, plan, unit, opts, hooks, false, true)
 }
 
 fn decompile_checked_with(
@@ -399,6 +417,7 @@ fn decompile_checked_with(
     opts: &DecompileOptions,
     hooks: &Hooks<'_>,
     build_kotlin_file_nav: bool,
+    in_batch: bool,
 ) -> Result<UnitOutput, DecompileError> {
     let irs = StageIrs::new(StageRun::of(plan), opts, hooks);
     let out = unit_output(
@@ -409,6 +428,7 @@ fn decompile_checked_with(
         hooks,
         &irs,
         build_kotlin_file_nav,
+        in_batch,
     );
     match irs.failure() {
         Some(f) => Err(DecompileError::Stage(f.to_string().into())),
@@ -417,6 +437,7 @@ fn decompile_checked_with(
 }
 
 /// The pipeline of one unit, reading the IRs the stage cleaned from `irs`.
+#[allow(clippy::too_many_arguments)]
 fn unit_output(
     program: &Program<'_>,
     plan: &Plan,
@@ -425,6 +446,7 @@ fn unit_output(
     hooks: &Hooks<'_>,
     irs: &StageIrs<'_>,
     build_kotlin_file_nav: bool,
+    in_batch: bool,
 ) -> UnitOutput {
     let Some(up) = plan.unit(unit) else {
         return empty_output(unit);
@@ -485,52 +507,55 @@ fn unit_output(
         }
     }
     states.sort_by_key(|s| s.id);
+    let par_methods = !in_batch || states.len() >= BATCH_INNER_PAR_THRESHOLD;
     // Lift.
-    let lifted: Vec<LiftOutcome> = states
-        .par_iter()
-        .map(|st| {
-            if !st.has_code || st.forced {
-                return LiftOutcome {
-                    ir: None,
-                    failure: None,
-                    time: Duration::ZERO,
-                    stage_ir: false,
-                };
-            }
-            let start = Instant::now();
-            // A method the IR stage cleaned is its cleaned IR (`docs/DEOBF.md` §1.2).
-            if let crate::stage::StageIr::Cleaned(ir) = irs.cleaned(program, st.id) {
-                return LiftOutcome {
-                    ir: Some(ir.into_owned()),
-                    failure: None,
-                    time: start.elapsed(),
-                    stage_ir: true,
-                };
-            }
-            let r = guarded(program, st.id, || lift_one(program, &classes, st, opts));
-            let time = start.elapsed();
-            match r {
-                Ok(Ok(ir)) => LiftOutcome {
-                    ir: Some(ir),
-                    failure: None,
-                    time,
-                    stage_ir: false,
-                },
-                Ok(Err(err)) => LiftOutcome {
-                    ir: None,
-                    failure: Some(err),
-                    time,
-                    stage_ir: false,
-                },
-                Err(reason) => LiftOutcome {
-                    ir: None,
-                    failure: Some((reason, false)),
-                    time,
-                    stage_ir: false,
-                },
-            }
-        })
-        .collect();
+    let lift_state = |st: &MethodState| -> LiftOutcome {
+        if !st.has_code || st.forced {
+            return LiftOutcome {
+                ir: None,
+                failure: None,
+                time: Duration::ZERO,
+                stage_ir: false,
+            };
+        }
+        let start = Instant::now();
+        // A method the IR stage cleaned is its cleaned IR (`docs/DEOBF.md` §1.2).
+        if let crate::stage::StageIr::Cleaned(ir) = irs.cleaned(program, st.id) {
+            return LiftOutcome {
+                ir: Some(ir.into_owned()),
+                failure: None,
+                time: start.elapsed(),
+                stage_ir: true,
+            };
+        }
+        let r = guarded(program, st.id, || lift_one(program, &classes, st, opts));
+        let time = start.elapsed();
+        match r {
+            Ok(Ok(ir)) => LiftOutcome {
+                ir: Some(ir),
+                failure: None,
+                time,
+                stage_ir: false,
+            },
+            Ok(Err(err)) => LiftOutcome {
+                ir: None,
+                failure: Some(err),
+                time,
+                stage_ir: false,
+            },
+            Err(reason) => LiftOutcome {
+                ir: None,
+                failure: Some((reason, false)),
+                time,
+                stage_ir: false,
+            },
+        }
+    };
+    let lifted: Vec<LiftOutcome> = if par_methods {
+        states.par_iter().map(lift_state).collect()
+    } else {
+        states.iter().map(lift_state).collect()
+    };
     let mut method_irs: Vec<Option<MethodIr>> = Vec::with_capacity(states.len());
     for (
         st,
@@ -644,37 +669,46 @@ fn unit_output(
         IdiomTarget::Kotlin => OutputTarget::Kotlin,
         _ => OutputTarget::Java,
     };
-    let analysed: Vec<Option<Analysed>> = states
-        .par_iter()
-        .zip(method_irs.par_iter())
-        .map(|(st, ir)| {
-            let ir = ir.as_ref()?;
-            let kdecl = if target == IdiomTarget::Kotlin {
-                let d = planned_kotlin
-                    .and_then(|pk| pk.program.kotlin_decl(program, st.id))
-                    .unwrap_or_default();
-                Some(d)
-            } else {
-                None
-            };
-            let start = Instant::now();
-            let r = guarded(program, st.id, || {
-                analyse(program, &sigs, ir, opts, out_target, kdecl)
-            });
-            let time = start.elapsed();
-            Some(match r {
-                Ok(a) => Analysed { time, ..a },
-                Err(reason) => Analysed {
-                    table: None,
-                    structured: None,
-                    tier: Tier::Bytecode,
-                    reasons: vec![reason],
-                    bottom: false,
-                    time,
-                },
-            })
+    let analyse_one = |(st, ir): (&MethodState, &Option<MethodIr>)| -> Option<Analysed> {
+        let ir = ir.as_ref()?;
+        let kdecl = if target == IdiomTarget::Kotlin {
+            let d = planned_kotlin
+                .and_then(|pk| pk.program.kotlin_decl(program, st.id))
+                .unwrap_or_default();
+            Some(d)
+        } else {
+            None
+        };
+        let start = Instant::now();
+        let r = guarded(program, st.id, || {
+            analyse(program, &sigs, ir, opts, out_target, kdecl)
+        });
+        let time = start.elapsed();
+        Some(match r {
+            Ok(a) => Analysed { time, ..a },
+            Err(reason) => Analysed {
+                table: None,
+                structured: None,
+                tier: Tier::Bytecode,
+                reasons: vec![reason],
+                bottom: false,
+                time,
+            },
         })
-        .collect();
+    };
+    let analysed: Vec<Option<Analysed>> = if par_methods {
+        states
+            .par_iter()
+            .zip(method_irs.par_iter())
+            .map(analyse_one)
+            .collect()
+    } else {
+        states
+            .iter()
+            .zip(method_irs.iter())
+            .map(analyse_one)
+            .collect()
+    };
     let mut facts = Vec::new();
     for ((st, ir), a) in states.iter_mut().zip(method_irs).zip(analysed) {
         let Some(a) = a else {

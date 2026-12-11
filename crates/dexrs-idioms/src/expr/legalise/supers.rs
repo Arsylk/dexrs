@@ -625,7 +625,7 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr, helpers: &mut Helpers) -> bool {
 
 /// Whether `m`'s body holds an `invoke-super` on something other than `this`.
 fn has_raw_super(m: &dexrs_ast::MethodAst) -> bool {
-    !walk::find_exprs(&m.body.stmts, |e| {
+    walk::any_expr(&m.body.stmts, |e| {
         matches!(
             &e.kind,
             ExprKind::Call {
@@ -635,8 +635,6 @@ fn has_raw_super(m: &dexrs_ast::MethodAst) -> bool {
             } if walk::as_local(r).is_some()
         )
     })
-    .items
-    .is_empty()
 }
 
 /// Runs the clause over every static method of `unit`.

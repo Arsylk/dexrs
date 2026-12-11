@@ -13,7 +13,7 @@
 //! directory) the later units in unit order go to `<stem>$unit<N>.java`, so no unit's files
 //! replace another's.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,9 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    ClassAst, GroupId, LocalNavSpan, NavKind, NavSpan, NavSpans, NavTarget, PrintContext,
-    SourceMap, Tier, UnitAst, kotlin_import_ident_range, kotlin_name, normalize_local_nav,
-    print_java,
+    GroupId, LocalNavSpan, NavKind, NavSpan, NavSpans, NavTarget, SourceMap, Tier,
+    kotlin_import_ident_range, kotlin_name, normalize_local_nav,
 };
 use dexrs_idioms::{FrameworkInfo, Plan, UnitId};
 use dexrs_model::{ClassId, Program};
@@ -31,7 +30,7 @@ use dexrs_plugin::{Hooks, StageReport};
 use dexrs_verify::{UnitVerdicts, VerifyReport};
 use rayon::prelude::*;
 
-use crate::driver::{KotlinUnitOutput, UnitOutput, decompile_checked, decompile_for_export};
+use crate::driver::{KotlinUnitOutput, UnitOutput, decompile_for_batch, decompile_for_export};
 use crate::error::{DecompileError, Error};
 use crate::finish::FinishRounds;
 use crate::json::Writer;
@@ -138,14 +137,14 @@ pub fn kotlin_file_stem(path: &str) -> &str {
 pub fn plan_file_paths(
     program: &Program<'_>,
     plan: &Plan,
-    opts: &DecompileOptions,
+    _opts: &DecompileOptions,
     case_fold: bool,
 ) -> Vec<PlannedFile> {
     let ids: Vec<UnitId> = plan.unit_ids().collect();
     let Some(kplan) = plan.kotlin() else {
         let planned: Vec<String> = ids
             .par_iter()
-            .map(|&id| unit_path(program, plan, id, opts))
+            .map(|&id| unit_path(program, plan, id))
             .collect();
         let paths = assign_paths(&ids, &planned, case_fold);
         return ids
@@ -174,7 +173,7 @@ pub fn plan_file_paths(
     if !java_ids.is_empty() {
         let planned: Vec<String> = java_ids
             .par_iter()
-            .map(|&id| unit_path(program, plan, id, opts))
+            .map(|&id| unit_path(program, plan, id))
             .collect();
         let paths = assign_paths(&java_ids, &planned, case_fold);
         for (id, path) in java_ids.into_iter().zip(paths) {
@@ -750,7 +749,7 @@ pub fn decompile_units<E: From<DecompileError>>(
     for chunk in units.chunks(UNITS_IN_FLIGHT) {
         let outs: Vec<Result<crate::UnitOutput, DecompileError>> = chunk
             .par_iter()
-            .map(|&id| decompile_checked(program, plan, id, opts, hooks))
+            .map(|&id| decompile_for_batch(program, plan, id, opts, hooks))
             .collect();
         for out in outs {
             each(out?)?;
@@ -968,6 +967,196 @@ type Exported = (
 /// One unit decompiled and written: its summary and its write errors, or why it stopped.
 type UnitResult = Result<(UnitSummary, Vec<(PathBuf, String)>), DecompileError>;
 
+/// Estimates the decompilation cost of unit `id` as the sum of Dalvik code-unit lengths
+/// across its classes' methods, used for Longest-Processing-Time-First (LPT) scheduling.
+fn unit_weight(program: &Program<'_>, plan: &Plan, id: UnitId) -> usize {
+    let Some(up) = plan.unit(id) else {
+        return 0;
+    };
+    let mut weight = 0usize;
+    for &cid in up.classes() {
+        let Some(def) = program.get_class_by_id(cid) else {
+            continue;
+        };
+        let dex = program.get_dex(def.dex);
+        for m in &def.methods {
+            let insns = m
+                .code
+                .and_then(|off| dex?.code(off).ok())
+                .map_or(1, |c| c.insns_size() as usize);
+            weight = weight.saturating_add(insns.max(1));
+        }
+    }
+    weight
+}
+
+/// Computes per-unit bytecode weights for `ids`.
+fn unit_weights(program: &Program<'_>, plan: &Plan, ids: &[UnitId]) -> Vec<usize> {
+    if ids.len() >= 256 {
+        ids.par_iter()
+            .map(|&id| unit_weight(program, plan, id))
+            .collect()
+    } else {
+        ids.iter()
+            .map(|&id| unit_weight(program, plan, id))
+            .collect()
+    }
+}
+
+/// Executes `f(idx)` for every `idx` in `0..len` in Longest-Processing-Time-First order
+/// using a dynamic work-stealing cursor so the heaviest units start immediately at `t = 0`,
+/// then re-assembles results in exact `0..len` deterministic index order.
+fn par_map_lpt<T: Send>(len: usize, weights: &[usize], f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    if len == 0 {
+        return Vec::new();
+    }
+    if len == 1 {
+        return vec![f(0)];
+    }
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_unstable_by(|&a, &b| {
+        let wa = weights.get(a).copied().unwrap_or(0);
+        let wb = weights.get(b).copied().unwrap_or(0);
+        wb.cmp(&wa).then_with(|| a.cmp(&b))
+    });
+    let workers = rayon::current_num_threads().clamp(1, len);
+    let cursor = AtomicUsize::new(0);
+    let chunks: Vec<Vec<(usize, T)>> = (0..workers)
+        .into_par_iter()
+        .map(|_| {
+            let mut local = Vec::new();
+            loop {
+                let pos = cursor.fetch_add(1, Ordering::Relaxed);
+                let Some(&idx) = order.get(pos) else {
+                    break;
+                };
+                local.push((idx, f(idx)));
+            }
+            local
+        })
+        .collect();
+    let mut slots: Vec<Option<T>> = (0..len).map(|_| None).collect();
+    for chunk in chunks {
+        for (idx, val) in chunk {
+            if let Some(slot) = slots.get_mut(idx) {
+                *slot = Some(val);
+            }
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// Pre-creates every unique parent directory of `paths` under `out_dir` once, skipping
+/// directories already seen in `created`. Errors are intentionally deferred to [`write_unit`]
+/// so per-unit error reporting remains deterministic and identical.
+fn precreate_parent_dirs<'a>(
+    out_dir: &Path,
+    paths: impl Iterator<Item = &'a str>,
+    created: &mut HashSet<String>,
+) {
+    for path in paths {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if !parent.is_empty() && !created.contains(parent) {
+                created.insert(parent.to_owned());
+                let _ = std::fs::create_dir_all(out_dir.join(parent));
+            }
+        }
+    }
+}
+
+/// Decompiles and writes Java `ids` in LPT order, returning results in `ids` order.
+#[allow(clippy::too_many_arguments)]
+fn export_java_units(
+    program: &Program<'_>,
+    plan: &Plan,
+    ids: &[UnitId],
+    out_dir: &Path,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+    tracker: Option<&ProgressTracker<'_>>,
+    nav_spool: Option<&Mutex<NavSpool>>,
+    fold: bool,
+    created_dirs: &mut HashSet<String>,
+) -> Vec<UnitResult> {
+    let planned: Vec<String> = ids
+        .par_iter()
+        .map(|&id| unit_path(program, plan, id))
+        .collect();
+    let paths = assign_paths(ids, &planned, fold);
+    precreate_parent_dirs(out_dir, paths.iter().map(String::as_str), created_dirs);
+    let weights = unit_weights(program, plan, ids);
+    par_map_lpt(ids.len(), &weights, |idx| {
+        let Some(&id) = ids.get(idx) else {
+            return Ok((
+                UnitSummary {
+                    unit: UnitId(0),
+                    top: ClassId(u32::MAX),
+                    path: String::new(),
+                    methods: Vec::new(),
+                    classes: Vec::new(),
+                    budgets_hit: Vec::new(),
+                    rounds: FinishRounds::default(),
+                    obscured: Vec::new(),
+                    verify: None,
+                    kotlin_unit: None,
+                    java25: false,
+                    time: Duration::ZERO,
+                },
+                Vec::new(),
+            ));
+        };
+        let path = paths.get(idx).map_or("", String::as_str);
+        let start = Instant::now();
+        let out = decompile_for_export(program, plan, id, opts, hooks)?;
+        let mut errs = Vec::new();
+        write_unit(
+            out_dir,
+            path,
+            &out.text,
+            &out.source_map.to_text(),
+            &mut errs,
+        );
+        if let Some(spool) = nav_spool {
+            if !path.is_empty() {
+                let class_refs: Vec<&ClassReport> = out.classes.iter().collect();
+                let method_refs: Vec<&MethodReport> = out.methods.iter().collect();
+                let empty_nav = NavSpans::new();
+                let nav_refs = out.nav.as_ref().unwrap_or(&empty_nav);
+                spool_nav_unit(
+                    spool,
+                    program,
+                    plan,
+                    path.to_owned(),
+                    "java",
+                    &[id],
+                    &class_refs,
+                    &method_refs,
+                    &out.source_map,
+                    nav_refs,
+                );
+            }
+        }
+        let summary = UnitSummary {
+            unit: id,
+            top: out.top,
+            path: path.to_owned(),
+            methods: out.methods,
+            classes: out.classes,
+            budgets_hit: out.budgets_hit.into_iter().collect(),
+            rounds: out.rounds,
+            obscured: out.obscured,
+            verify: out.verify,
+            kotlin_unit: out.kotlin_unit,
+            java25: out.ast.kotlin.is_none() && dexrs_ast::unit_uses_flexible_ctor(&out.ast),
+            time: start.elapsed(),
+        };
+        if let Some(t) = tracker {
+            t.unit_done();
+        }
+        Ok((summary, errs))
+    })
+}
+
 /// Decompiles and writes every unit; the summaries in unit order, the write errors, and the
 /// first failure of a unit (a JVM helper failure of the IR stage's rerun), whose unit is not
 /// written.
@@ -986,65 +1175,19 @@ fn export_units(
     let ids: Vec<UnitId> = plan.unit_ids().collect();
     let mut errors = Vec::new();
     let fold = !case_sensitive(out_dir);
-    let planned: Vec<String> = ids
-        .par_iter()
-        .map(|&id| unit_path(program, plan, id, opts))
-        .collect();
-    let paths = assign_paths(&ids, &planned, fold);
-    let results: Vec<UnitResult> = ids
-        .par_iter()
-        .zip(&paths)
-        .map(|(&id, path)| {
-            let start = Instant::now();
-            let out = decompile_for_export(program, plan, id, opts, hooks)?;
-            let mut errors = Vec::new();
-            write_unit(
-                out_dir,
-                path,
-                &out.text,
-                &out.source_map.to_text(),
-                &mut errors,
-            );
-            if let Some(spool) = nav_spool {
-                if !path.is_empty() {
-                    let class_refs: Vec<&ClassReport> = out.classes.iter().collect();
-                    let method_refs: Vec<&MethodReport> = out.methods.iter().collect();
-                    let empty_nav = NavSpans::new();
-                    let nav_refs = out.nav.as_ref().unwrap_or(&empty_nav);
-                    spool_nav_unit(
-                        spool,
-                        program,
-                        plan,
-                        path.clone(),
-                        "java",
-                        &[id],
-                        &class_refs,
-                        &method_refs,
-                        &out.source_map,
-                        nav_refs,
-                    );
-                }
-            }
-            let summary = UnitSummary {
-                unit: id,
-                top: out.top,
-                path: path.clone(),
-                methods: out.methods,
-                classes: out.classes,
-                budgets_hit: out.budgets_hit.into_iter().collect(),
-                rounds: out.rounds,
-                obscured: out.obscured,
-                verify: out.verify,
-                kotlin_unit: out.kotlin_unit,
-                java25: out.ast.kotlin.is_none() && dexrs_ast::unit_uses_flexible_ctor(&out.ast),
-                time: start.elapsed(),
-            };
-            if let Some(t) = tracker {
-                t.unit_done();
-            }
-            Ok((summary, errors))
-        })
-        .collect();
+    let mut created_dirs = HashSet::new();
+    let results = export_java_units(
+        program,
+        plan,
+        &ids,
+        out_dir,
+        opts,
+        hooks,
+        tracker,
+        nav_spool,
+        fold,
+        &mut created_dirs,
+    );
     let mut units = Vec::with_capacity(results.len());
     let mut stopped = None;
     for r in results {
@@ -1137,6 +1280,29 @@ impl ExportedKotlinUnit {
     }
 }
 
+/// One Kotlin file ready to assemble and write after its deterministic path was claimed.
+enum KotlinWriteTask {
+    Merged {
+        path: String,
+        outs: Vec<ExportedKotlinUnit>,
+    },
+    Single {
+        path: String,
+        out: Box<ExportedKotlinUnit>,
+    },
+}
+
+/// Summaries and write errors produced by executing one [`KotlinWriteTask`].
+type KotlinWriteOutcome = (Vec<UnitSummary>, Vec<(PathBuf, String)>);
+
+impl KotlinWriteTask {
+    fn path(&self) -> &str {
+        match self {
+            Self::Merged { path, .. } | Self::Single { path, .. } => path,
+        }
+    }
+}
+
 /// Export under `--target kotlin` (`docs/KOTLIN.md` §1.3): Java units write `.java` and
 /// `.java.map` immediately in parallel; Kotlin units are grouped by [`KotlinPlan::file_group`],
 /// decompiled in parallel chunks, assembled (or split when imports or `qualified` conflict)
@@ -1167,70 +1333,23 @@ fn export_units_kotlin(
         }
     }
 
-    // 1. Java units: pre-assigned `.java` paths, written immediately in parallel.
+    // 1. Java units: pre-assigned `.java` paths, written immediately in parallel (LPT order).
     let mut by_unit: BTreeMap<UnitId, UnitSummary> = BTreeMap::new();
     let mut stopped: Option<DecompileError> = None;
+    let mut created_dirs = HashSet::new();
     if !java_ids.is_empty() {
-        let planned: Vec<String> = java_ids
-            .par_iter()
-            .map(|&id| unit_path(program, plan, id, opts))
-            .collect();
-        let paths = assign_paths(&java_ids, &planned, fold);
-        let results: Vec<UnitResult> = java_ids
-            .par_iter()
-            .zip(&paths)
-            .map(|(&id, path)| {
-                let start = Instant::now();
-                let out = decompile_for_export(program, plan, id, opts, hooks)?;
-                let mut errs = Vec::new();
-                write_unit(
-                    out_dir,
-                    path,
-                    &out.text,
-                    &out.source_map.to_text(),
-                    &mut errs,
-                );
-                if let Some(spool) = nav_spool {
-                    if !path.is_empty() {
-                        let class_refs: Vec<&ClassReport> = out.classes.iter().collect();
-                        let method_refs: Vec<&MethodReport> = out.methods.iter().collect();
-                        let empty_nav = NavSpans::new();
-                        let nav_refs = out.nav.as_ref().unwrap_or(&empty_nav);
-                        spool_nav_unit(
-                            spool,
-                            program,
-                            plan,
-                            path.clone(),
-                            "java",
-                            &[id],
-                            &class_refs,
-                            &method_refs,
-                            &out.source_map,
-                            nav_refs,
-                        );
-                    }
-                }
-                let summary = UnitSummary {
-                    unit: id,
-                    top: out.top,
-                    path: path.clone(),
-                    methods: out.methods,
-                    classes: out.classes,
-                    budgets_hit: out.budgets_hit.into_iter().collect(),
-                    rounds: out.rounds,
-                    obscured: out.obscured,
-                    verify: out.verify,
-                    kotlin_unit: out.kotlin_unit,
-                    java25: out.ast.kotlin.is_none()
-                        && dexrs_ast::unit_uses_flexible_ctor(&out.ast),
-                    time: start.elapsed(),
-                };
-                if let Some(t) = tracker {
-                    t.unit_done();
-                }
-                Ok((summary, errs))
-            })
-            .collect();
+        let results = export_java_units(
+            program,
+            plan,
+            &java_ids,
+            out_dir,
+            opts,
+            hooks,
+            tracker,
+            nav_spool,
+            fold,
+            &mut created_dirs,
+        );
         for r in results {
             match r {
                 Ok((u, e)) => {
@@ -1245,7 +1364,7 @@ fn export_units_kotlin(
     }
 
     // 2. Kotlin file groups, in deterministic `GroupId` (least `UnitId`) order, chunked so
-    //    peak memory stays small while decompilation runs across all threads.
+    //    peak memory stays small while decompilation, assembly and writes run across threads.
     let group_list: Vec<(GroupId, Vec<UnitId>)> = groups.into_iter().collect();
     let mut taken_kt: BTreeSet<String> = BTreeSet::new();
     let key = |p: &str| if fold { p.to_lowercase() } else { p.to_owned() };
@@ -1292,9 +1411,12 @@ fn export_units_kotlin(
             .collect();
         let mut chunk_outputs: BTreeMap<UnitId, ExportedKotlinUnit> = BTreeMap::new();
         for sub in flat.chunks(KOTLIN_UNIT_BATCH) {
-            let compiled: Vec<Result<ExportedKotlinUnit, DecompileError>> = sub
-                .par_iter()
-                .map(|&id| {
+            let weights = unit_weights(program, plan, sub);
+            let compiled: Vec<Result<ExportedKotlinUnit, DecompileError>> =
+                par_map_lpt(sub.len(), &weights, |idx| {
+                    let Some(&id) = sub.get(idx) else {
+                        return Err(DecompileError::Stage("missing unit".into()));
+                    };
                     let start = Instant::now();
                     let out = decompile_for_export(program, plan, id, opts, hooks)?;
                     if let Some(t) = tracker {
@@ -1306,8 +1428,7 @@ fn export_units_kotlin(
                         out,
                         start.elapsed(),
                     ))
-                })
-                .collect();
+                });
             for r in compiled {
                 match r {
                     Ok(u) => {
@@ -1319,6 +1440,10 @@ fn export_units_kotlin(
                 }
             }
         }
+
+        // Phase 1 (sequential, deterministic `GroupId` / `UnitId` order): claim paths and
+        // prepare assembly/write tasks.
+        let mut write_tasks: Vec<KotlinWriteTask> = Vec::with_capacity(chunk.len());
         for (_, members) in chunk {
             let mut outs: Vec<ExportedKotlinUnit> = Vec::with_capacity(members.len());
             for &id in members {
@@ -1335,43 +1460,16 @@ fn export_units_kotlin(
                         .as_ref()
                         .is_some_and(|k| !k.body.trim().is_empty())
                 });
-                let final_path = if has_non_empty {
+                if has_non_empty {
                     let first_id = outs.first().map_or(UnitId(0), |o| o.unit);
                     let planned_path = group_file_path(program, plan, &outs);
-                    let p = claim_kt(&planned_path, first_id);
-                    let stem = crate::kotlin_plan::kt_file_stem(&p);
-                    let (text, map, nav) = assemble_group(&outs, stem, opts.nav);
-                    write_unit(out_dir, &p, &text, &map.to_text(), &mut errors);
-                    if let Some(spool) = nav_spool {
-                        if !p.is_empty() {
-                            let unit_ids: Vec<UnitId> = outs.iter().map(|o| o.unit).collect();
-                            let class_refs: Vec<&ClassReport> =
-                                outs.iter().flat_map(|o| o.classes.iter()).collect();
-                            let method_refs: Vec<&MethodReport> =
-                                outs.iter().flat_map(|o| o.methods.iter()).collect();
-                            let empty_nav = NavSpans::new();
-                            let nav_refs = nav.as_ref().unwrap_or(&empty_nav);
-                            spool_nav_unit(
-                                spool,
-                                program,
-                                plan,
-                                p.clone(),
-                                "kotlin",
-                                &unit_ids,
-                                &class_refs,
-                                &method_refs,
-                                &map,
-                                nav_refs,
-                            );
-                        }
-                    }
-                    p
+                    let path = claim_kt(&planned_path, first_id);
+                    write_tasks.push(KotlinWriteTask::Merged { path, outs });
                 } else {
-                    String::new()
-                };
-                for out in outs {
-                    let unit_id = out.unit;
-                    by_unit.insert(unit_id, out.into_summary(final_path.clone()));
+                    for out in outs {
+                        let unit_id = out.unit;
+                        by_unit.insert(unit_id, out.into_summary(String::new()));
+                    }
                 }
             } else {
                 for out in outs {
@@ -1380,17 +1478,75 @@ fn export_units_kotlin(
                         .kotlin_output
                         .as_ref()
                         .is_some_and(|k| k.body.trim().is_empty());
-                    let final_path = if empty {
-                        String::new()
+                    if empty {
+                        by_unit.insert(unit_id, out.into_summary(String::new()));
                     } else {
-                        let p = claim_kt(&out.path, unit_id);
+                        let path = claim_kt(&out.path, unit_id);
+                        write_tasks.push(KotlinWriteTask::Single {
+                            path,
+                            out: Box::new(out),
+                        });
+                    }
+                }
+            }
+        }
+
+        precreate_parent_dirs(
+            out_dir,
+            write_tasks.iter().map(KotlinWriteTask::path),
+            &mut created_dirs,
+        );
+
+        // Phase 2 (parallel): assemble Kotlin files, format `.kt.map`, write to disk, and
+        // spool nav units.
+        let written: Vec<KotlinWriteOutcome> = write_tasks
+            .into_par_iter()
+            .map(|task| {
+                let mut task_errs = Vec::new();
+                match task {
+                    KotlinWriteTask::Merged { path, outs } => {
+                        let stem = crate::kotlin_plan::kt_file_stem(&path);
+                        let (text, map, nav) = assemble_group(&outs, stem, opts.nav);
+                        write_unit(out_dir, &path, &text, &map.to_text(), &mut task_errs);
+                        if let Some(spool) = nav_spool {
+                            if !path.is_empty() {
+                                let unit_ids: Vec<UnitId> = outs.iter().map(|o| o.unit).collect();
+                                let class_refs: Vec<&ClassReport> =
+                                    outs.iter().flat_map(|o| o.classes.iter()).collect();
+                                let method_refs: Vec<&MethodReport> =
+                                    outs.iter().flat_map(|o| o.methods.iter()).collect();
+                                let empty_nav = NavSpans::new();
+                                let nav_refs = nav.as_ref().unwrap_or(&empty_nav);
+                                spool_nav_unit(
+                                    spool,
+                                    program,
+                                    plan,
+                                    path.clone(),
+                                    "kotlin",
+                                    &unit_ids,
+                                    &class_refs,
+                                    &method_refs,
+                                    &map,
+                                    nav_refs,
+                                );
+                            }
+                        }
+                        let summaries = outs
+                            .into_iter()
+                            .map(|out| out.into_summary(path.clone()))
+                            .collect();
+                        (summaries, task_errs)
+                    }
+                    KotlinWriteTask::Single { path, out } => {
+                        let out = *out;
+                        let unit_id = out.unit;
                         if out.kotlin_output.is_some() {
-                            let stem = crate::kotlin_plan::kt_file_stem(&p);
+                            let stem = crate::kotlin_plan::kt_file_stem(&path);
                             let (text, map, nav) =
                                 assemble_group(std::slice::from_ref(&out), stem, opts.nav);
-                            write_unit(out_dir, &p, &text, &map.to_text(), &mut errors);
+                            write_unit(out_dir, &path, &text, &map.to_text(), &mut task_errs);
                             if let Some(spool) = nav_spool {
-                                if !p.is_empty() {
+                                if !path.is_empty() {
                                     let class_refs: Vec<&ClassReport> =
                                         out.classes.iter().collect();
                                     let method_refs: Vec<&MethodReport> =
@@ -1401,7 +1557,7 @@ fn export_units_kotlin(
                                         spool,
                                         program,
                                         plan,
-                                        p.clone(),
+                                        path.clone(),
                                         "kotlin",
                                         &[unit_id],
                                         &class_refs,
@@ -1412,9 +1568,9 @@ fn export_units_kotlin(
                                 }
                             }
                         } else if let Some((ref text, ref map, ref nav)) = out.fallback_text {
-                            write_unit(out_dir, &p, text, &map.to_text(), &mut errors);
+                            write_unit(out_dir, &path, text, &map.to_text(), &mut task_errs);
                             if let Some(spool) = nav_spool {
-                                if !p.is_empty() {
+                                if !path.is_empty() {
                                     let class_refs: Vec<&ClassReport> =
                                         out.classes.iter().collect();
                                     let method_refs: Vec<&MethodReport> =
@@ -1425,7 +1581,7 @@ fn export_units_kotlin(
                                         spool,
                                         program,
                                         plan,
-                                        p.clone(),
+                                        path.clone(),
                                         "kotlin",
                                         &[unit_id],
                                         &class_refs,
@@ -1436,10 +1592,17 @@ fn export_units_kotlin(
                                 }
                             }
                         }
-                        p
-                    };
-                    by_unit.insert(unit_id, out.into_summary(final_path));
+                        (vec![out.into_summary(path)], task_errs)
+                    }
                 }
+            })
+            .collect();
+
+        // Phase 3 (sequential in deterministic task order): record summaries and write errors.
+        for (summaries, task_errs) in written {
+            errors.extend(task_errs);
+            for summary in summaries {
+                by_unit.insert(summary.unit, summary);
             }
         }
     }
@@ -1794,8 +1957,8 @@ fn kt_unit_path(program: &Program<'_>, plan: &Plan, id: UnitId) -> String {
         return String::new();
     };
     let cn = plan.aliases().class_name(program.symbols(), def.ty);
-    let simple = cn.simple.into_owned();
-    let pkg = cn.package.into_owned();
+    let simple = cn.simple.as_ref();
+    let pkg = cn.package.as_ref();
     let is_facade = crate::kotlin_plan::of(plan).is_some_and(|kp| {
         matches!(
             kp.program.metadata(def.id).map(|m| &m.metadata),
@@ -1809,18 +1972,11 @@ fn kt_unit_path(program: &Program<'_>, plan: &Plan, id: UnitId) -> String {
         simple
             .strip_suffix("Kt")
             .filter(|s| !s.is_empty())
-            .unwrap_or(&simple)
-            .to_owned()
+            .unwrap_or(simple)
     } else {
         simple
     };
-    let stem = sanitize_path_ident(&stem);
-    if pkg.is_empty() {
-        format!("{stem}.kt")
-    } else {
-        let dirs: Vec<String> = pkg.split('.').map(sanitize_path_ident).collect();
-        format!("{}/{stem}.kt", dirs.join("/"))
-    }
+    format_sanitized_path(pkg, stem, ".kt")
 }
 
 /// Computes the planned `.kt` path for a multi-unit Kotlin file group from `plan`, matching
@@ -1853,35 +2009,49 @@ fn planned_kotlin_group_path(program: &Program<'_>, plan: &Plan, first: UnitId) 
     }
 }
 
-/// Matches `dexrs_ast::print::sanitize_ident`.
-fn sanitize_path_ident(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| {
-            if dexrs_ast::is_printable(c) && !matches!(c, '\\' | '/' | ' ') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if s.is_empty() { "_".into() } else { s }
+/// Appends `name` sanitized to match `dexrs_ast::print::sanitize_ident`.
+fn push_sanitized_path_ident(out: &mut String, name: &str) {
+    if name.is_empty() {
+        out.push('_');
+        return;
+    }
+    for c in name.chars() {
+        if dexrs_ast::is_printable(c) && !matches!(c, '\\' | '/' | ' ') {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
 }
 
-/// The file the printer gives unit `id`: the package path and name of its top-level class
-/// (an empty unit holding only that class prints it).
-fn unit_path(program: &Program<'_>, plan: &Plan, id: UnitId, opts: &DecompileOptions) -> String {
+/// Formats `<pkg>/<stem><ext>` with every path segment sanitized identically to
+/// `dexrs_ast::print::sanitize_ident`, in a single allocation.
+fn format_sanitized_path(pkg: &str, stem: &str, ext: &str) -> String {
+    let mut out = String::with_capacity(
+        pkg.len()
+            .saturating_add(stem.len())
+            .saturating_add(ext.len())
+            .saturating_add(2),
+    );
+    if !pkg.is_empty() {
+        for seg in pkg.split('.') {
+            push_sanitized_path_ident(&mut out, seg);
+            out.push('/');
+        }
+    }
+    push_sanitized_path_ident(&mut out, stem);
+    out.push_str(ext);
+    out
+}
+
+/// The file the printer gives unit `id`: the package path and name of its top-level class,
+/// computed directly from `plan.aliases()` to match `dexrs_ast::print_java(&unit, &ctx).path`.
+fn unit_path(program: &Program<'_>, plan: &Plan, id: UnitId) -> String {
     let Some(def) = plan.unit(id).and_then(|u| program.get_class_by_id(u.top())) else {
         return String::new();
     };
-    let unit = UnitAst::new(def.id, vec![ClassAst::new(def.id, def.ty, def.access)]);
-    let ctx = PrintContext {
-        symbols: program.symbols(),
-        aliases: plan.aliases(),
-        env: plan.env(),
-        options: &opts.print,
-    };
-    print_java(&unit, &ctx).path
+    let cn = plan.aliases().class_name(program.symbols(), def.ty);
+    format_sanitized_path(&cn.package, &cn.simple, ".java")
 }
 
 /// The final path of every unit: its planned path, unless an earlier unit (in unit order)
@@ -1937,17 +2107,21 @@ fn write_unit(
         return;
     }
     let file = out_dir.join(path);
-    if let Some(dir) = file.parent() {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            errors.push((dir.to_path_buf(), e.to_string()));
+    if std::fs::write(&file, text).is_err() {
+        if let Some(dir) = file.parent() {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                errors.push((dir.to_path_buf(), e.to_string()));
+                return;
+            }
+        }
+        if let Err(e) = std::fs::write(&file, text) {
+            errors.push((file.clone(), e.to_string()));
             return;
         }
     }
-    if let Err(e) = std::fs::write(&file, text) {
-        errors.push((file.clone(), e.to_string()));
-        return;
-    }
-    let map_file = out_dir.join(format!("{path}.map"));
+    let mut map_os = file.into_os_string();
+    map_os.push(".map");
+    let map_file = PathBuf::from(map_os);
     if let Err(e) = std::fs::write(&map_file, map) {
         errors.push((map_file, e.to_string()));
     }
@@ -2231,5 +2405,68 @@ mod tests {
             v.get("total").and_then(dexrs_json::JsonValue::as_i64),
             Some(10)
         );
+    }
+
+    #[test]
+    fn direct_unit_path_matches_print_java_across_fixtures() {
+        use dexrs_ast::{ClassAst, PrintContext, UnitAst, print_java};
+        use dexrs_container::Artifact;
+        use dexrs_model::Role;
+
+        let framework = crate::embedded_framework().unwrap();
+        let opts = DecompileOptions::default();
+        let hooks = Hooks::none();
+        let mut units_checked = 0usize;
+
+        for fx in dexrs_testkit::fixtures() {
+            let name = fx.path.file_name().unwrap().to_string_lossy().into_owned();
+            let path = dexrs_testkit::fixtures_dir().join(&name);
+            let artifact = Artifact::open(&path).unwrap();
+            let entries = artifact.dex_entries().unwrap();
+            let mut program = Program::new();
+            program.set_framework(&framework).unwrap();
+            for e in &entries {
+                let dex = e.open().unwrap();
+                program
+                    .add_dex_with(&e.to_string(), dex, Role::Primary, e.is_art_loadable())
+                    .unwrap();
+            }
+            program.finish().unwrap();
+            let plan = crate::plan(&program, &opts, &hooks);
+            for id in plan.unit_ids() {
+                let fast = unit_path(&program, &plan, id);
+                let slow = match plan.unit(id).and_then(|u| program.get_class_by_id(u.top())) {
+                    Some(def) => {
+                        let unit =
+                            UnitAst::new(def.id, vec![ClassAst::new(def.id, def.ty, def.access)]);
+                        let ctx = PrintContext {
+                            symbols: program.symbols(),
+                            aliases: plan.aliases(),
+                            env: plan.env(),
+                            options: &opts.print,
+                        };
+                        print_java(&unit, &ctx).path
+                    }
+                    None => String::new(),
+                };
+                assert_eq!(fast, slow, "unit_path mismatch on {name} unit {id:?}");
+                units_checked += 1;
+            }
+        }
+        assert!(units_checked > 0, "expected units across fixtures");
+    }
+
+    #[test]
+    fn par_map_lpt_preserves_index_order() {
+        let weights = [5, 100, 1, 50, 100, 0, 42, 7, 999, 12];
+        let out = par_map_lpt(weights.len(), &weights, |i| (i, weights[i] * 2));
+        let expected: Vec<(usize, usize)> = weights
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| (i, w * 2))
+            .collect();
+        assert_eq!(out, expected);
+        assert!(par_map_lpt::<usize>(0, &[], |i| i).is_empty());
+        assert_eq!(par_map_lpt(1, &[42], |i| i + 10), vec![10]);
     }
 }

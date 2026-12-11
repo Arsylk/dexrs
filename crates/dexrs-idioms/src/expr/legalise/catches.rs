@@ -334,12 +334,10 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
         facts,
         fuel,
         |m| {
-            !walk::find_stmts(
+            walk::any_stmt(
                 &m.body.stmts,
                 |s| matches!(s, Stmt::Try { catches, .. } if !catches.is_empty()),
             )
-            .items
-            .is_empty()
         },
         super::rewrites_synth,
         |cx, stmts| {

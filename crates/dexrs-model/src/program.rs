@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dexrs_format::{
     AccessFlags, CallSiteIdx, ClassDefIdx, ClassDefItem, Dex, EncodedMethod, FieldIdx, MethodIdx,
@@ -500,6 +501,9 @@ impl Classes {
     }
 }
 
+/// Monotonic counter assigning every [`Program`] a process-unique [`Program::instance_id`].
+static NEXT_PROGRAM_ID: AtomicU64 = AtomicU64::new(1);
+
 /// One program across one or more DEX files: interned symbols, class
 /// definitions, the class hierarchy, reference resolution and the
 /// reverse-reference index.
@@ -517,6 +521,7 @@ impl Classes {
 /// [`dex`](Self::dex) and [`class_by_id`](Self::class_by_id), which panic
 /// as slice indexing does (their `get_` forms return `None`).
 pub struct Program<'a> {
+    pub(crate) instance_id: u64,
     pub(crate) symbols: Symbols,
     pub(crate) files: Vec<Dex<'a>>,
     pub(crate) infos: Vec<DexInfo>,
@@ -978,6 +983,7 @@ impl<'a> Program<'a> {
                 .expect("an empty interner has room for two types"),
         );
         Self {
+            instance_id: NEXT_PROGRAM_ID.fetch_add(1, Ordering::Relaxed),
             symbols,
             files: Vec::new(),
             infos: Vec::new(),
@@ -1238,6 +1244,12 @@ impl<'a> Program<'a> {
         self.anomalies.extend(anomalies);
         self.finished = true;
         Ok(())
+    }
+
+    /// Monotonic, process-unique identifier for this [`Program`] instance.
+    #[must_use]
+    pub const fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     /// Whether [`finish`](Self::finish) has run.
@@ -1629,6 +1641,14 @@ mod tests {
         assert_eq!((s.type_count(), s.string_count()), (2, 2));
         // Neither is defined: they are named, not loaded.
         assert!(!p.is_defined(p.throwable_type()));
+    }
+
+    #[test]
+    fn program_instance_ids_are_monotonic_and_unique() {
+        let p1 = Program::new();
+        let p2 = Program::new();
+        assert!(p1.instance_id() > 0);
+        assert!(p2.instance_id() > p1.instance_id());
     }
 
     #[test]

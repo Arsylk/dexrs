@@ -4,7 +4,9 @@
 //! Both the re-lowered IR and the reference IR pass through [`canonicalise`] before the
 //! simulation of [`crate::sim`] compares them.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::rc::Rc;
 
 use dexrs_ast::Provenance;
 use dexrs_ir::{
@@ -13,6 +15,54 @@ use dexrs_ir::{
     ValueId,
 };
 use dexrs_model::{FieldId, MethodId, Program, ProtoId, Subtype, TypeId};
+
+/// Compact, `Copy` provenance tag carried on [`CanonInst`] and [`CanonBlock`] so canonicalisation
+/// never allocates formatted provenance strings unless a [`crate::Rejection`] is actually emitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CanonProv {
+    /// Source-AST provenance (`m<method>@<at:04x>`).
+    Prov(Provenance),
+    /// Fallback block + bytecode offset (`b<block>@<at:04x>`).
+    BlockAt(BlockId, dexrs_model::CodeUnit),
+    /// Empty fallback (used when a block index is missing during rejection formatting).
+    Empty,
+    /// Static label used only by unit tests in `canon.rs` and `sim.rs`.
+    #[cfg(test)]
+    Static(&'static str),
+}
+
+impl CanonProv {
+    #[inline]
+    pub(crate) const fn from_opt(
+        prov: Option<Provenance>,
+        fallback_block: BlockId,
+        fallback_at: dexrs_model::CodeUnit,
+    ) -> Self {
+        match prov {
+            Some(p) => Self::Prov(p),
+            None => Self::BlockAt(fallback_block, fallback_at),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<&'static str> for CanonProv {
+    fn from(s: &'static str) -> Self {
+        Self::Static(s)
+    }
+}
+
+impl std::fmt::Display for CanonProv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Prov(p) => write!(f, "m{}@{:04x}", p.method.0, p.at.0),
+            Self::BlockAt(b, at) => write!(f, "b{}@{:04x}", b.0, at.0),
+            Self::Empty => Ok(()),
+            #[cfg(test)]
+            Self::Static(s) => f.write_str(s),
+        }
+    }
+}
 
 /// A block id inside [`CanonIr`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -85,8 +135,8 @@ pub(crate) enum CanonMethod {
     /// Resolved to an external (framework or library) declaration.
     External {
         class: TypeId,
-        name: Box<str>,
-        desc: Box<str>,
+        name: Rc<str>,
+        desc: Rc<str>,
         /// True only when `(class, name, desc)` is one of the six JLS §5.1.7 cached primitive
         /// boxing `java.lang.{Boolean,Byte,Short,Integer,Character,Long}.valueOf` methods.
         is_std_box_value_of: bool,
@@ -131,8 +181,8 @@ pub(crate) enum CanonField {
     /// Resolved to an external declaration.
     External {
         class: TypeId,
-        name: Box<str>,
-        desc: Box<str>,
+        name: Rc<str>,
+        desc: Rc<str>,
     },
     /// Unresolved field reference.
     Raw(FieldId),
@@ -671,7 +721,7 @@ impl CanonOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CanonInst {
     pub(crate) op: CanonOp,
-    pub(crate) prov: Box<str>,
+    pub(crate) prov: CanonProv,
 }
 
 /// One phi node in a [`CanonBlock`], operands aligned with `block.preds`.
@@ -758,6 +808,34 @@ impl CanonTerm {
         }
     }
 
+    #[inline]
+    pub(crate) fn for_each_target(&self, mut f: impl FnMut(CanonBlockId)) {
+        match self {
+            Self::Goto(t) => f(*t),
+            Self::If { then_, else_, .. } => {
+                f(*then_);
+                f(*else_);
+            }
+            Self::Switch { cases, default, .. } => {
+                for &t in cases.values() {
+                    f(t);
+                }
+                f(*default);
+            }
+            Self::Return(_) | Self::Throw(_) => {}
+        }
+    }
+
+    #[inline]
+    pub(crate) fn target_count(&self) -> usize {
+        match self {
+            Self::Goto(_) => 1,
+            Self::If { .. } => 2,
+            Self::Switch { cases, .. } => cases.len() + 1,
+            Self::Return(_) | Self::Throw(_) => 0,
+        }
+    }
+
     pub(crate) fn targets(&self) -> Vec<CanonBlockId> {
         match self {
             Self::Goto(t) => vec![*t],
@@ -779,7 +857,7 @@ pub(crate) struct CanonBlock {
     pub(crate) exception: Option<CanonValueId>,
     pub(crate) insts: Vec<CanonInst>,
     pub(crate) term: CanonTerm,
-    pub(crate) term_prov: Box<str>,
+    pub(crate) term_prov: CanonProv,
     pub(crate) catches: Vec<CanonCatch>,
     pub(crate) preds: Vec<CanonPredEdge>,
 }
@@ -843,30 +921,73 @@ impl CanonIr {
             b.preds.clear();
         }
         let n = self.blocks.len();
+        let mut targets: Vec<CanonBlockId> = Vec::new();
+        let mut catch_handlers: Vec<CanonBlockId> = Vec::new();
         for i in 0..n {
             let src = CanonBlockId(i as u32);
-            let targets = self
-                .blocks
-                .get(i)
-                .map_or_else(Vec::new, |b| b.term.targets());
-            for t in targets {
-                if let Some(tb) = self.blocks.get_mut(t.index()) {
-                    tb.preds.push(CanonPredEdge {
-                        block: src,
-                        is_catch: false,
-                    });
+            if let Some(b) = self.blocks.get(i) {
+                match &b.term {
+                    CanonTerm::Goto(t) => {
+                        let t = *t;
+                        if let Some(tb) = self.blocks.get_mut(t.index()) {
+                            tb.preds.push(CanonPredEdge {
+                                block: src,
+                                is_catch: false,
+                            });
+                        }
+                    }
+                    CanonTerm::If { then_, else_, .. } => {
+                        let (t1, t2) = (*then_, *else_);
+                        if let Some(tb) = self.blocks.get_mut(t1.index()) {
+                            tb.preds.push(CanonPredEdge {
+                                block: src,
+                                is_catch: false,
+                            });
+                        }
+                        if let Some(tb) = self.blocks.get_mut(t2.index()) {
+                            tb.preds.push(CanonPredEdge {
+                                block: src,
+                                is_catch: false,
+                            });
+                        }
+                    }
+                    CanonTerm::Switch { .. } => {
+                        targets.clear();
+                        b.term.for_each_target(|t| targets.push(t));
+                        for &t in &targets {
+                            if let Some(tb) = self.blocks.get_mut(t.index()) {
+                                tb.preds.push(CanonPredEdge {
+                                    block: src,
+                                    is_catch: false,
+                                });
+                            }
+                        }
+                    }
+                    CanonTerm::Return(_) | CanonTerm::Throw(_) => {}
                 }
             }
-            let catches = self
-                .blocks
-                .get(i)
-                .map_or_else(Vec::new, |b| b.catches.clone());
-            for c in catches {
-                if let Some(hb) = self.blocks.get_mut(c.handler.index()) {
-                    hb.preds.push(CanonPredEdge {
-                        block: src,
-                        is_catch: true,
-                    });
+            if let Some(b) = self.blocks.get(i) {
+                if b.catches.len() == 1 {
+                    if let Some(c) = b.catches.first() {
+                        let h = c.handler;
+                        if let Some(hb) = self.blocks.get_mut(h.index()) {
+                            hb.preds.push(CanonPredEdge {
+                                block: src,
+                                is_catch: true,
+                            });
+                        }
+                    }
+                } else if b.catches.len() > 1 {
+                    catch_handlers.clear();
+                    catch_handlers.extend(b.catches.iter().map(|c| c.handler));
+                    for &h in &catch_handlers {
+                        if let Some(hb) = self.blocks.get_mut(h.index()) {
+                            hb.preds.push(CanonPredEdge {
+                                block: src,
+                                is_catch: true,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -951,91 +1072,548 @@ pub(crate) enum CanonError {
     InvalidIr(&'static str),
 }
 
+/// Fast non-cryptographic hasher (`FxHash`) for per-program canonicalisation caches.
+#[derive(Default)]
+struct FxHasher(u64);
+
+const FX_K: u64 = 0x517c_c1b7_2722_0a95;
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(FX_K);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(FX_K);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(FX_K);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(FX_K);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FxBuildHasher;
+
+impl std::hash::BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher(0)
+    }
+}
+
+/// Hard cap on combined per-thread resolution cache entries (`methods + fields + class_init_free`)
+/// so memory stays strictly bounded on huge APKs.
+const MAX_CACHE_ENTRIES: usize = 262_144;
+
+/// Fingerprint identifying a [`Program`] state for thread-local cache reuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProgramKey {
+    instance_id: u64,
+    is_finished: bool,
+    dex_count: usize,
+    framework_ptr: usize,
+}
+
+impl ProgramKey {
+    fn of(program: &Program<'_>) -> Self {
+        Self {
+            instance_id: program.instance_id(),
+            is_finished: program.is_finished(),
+            dex_count: program.dex_count(),
+            framework_ptr: program
+                .framework()
+                .map(std::ptr::from_ref)
+                .map_or(0, |p| p as usize),
+        }
+    }
+}
+
+#[inline]
+const fn invoke_kind_key(kind: InvokeKind) -> u8 {
+    match kind {
+        InvokeKind::Virtual => 0,
+        InvokeKind::Super => 1,
+        InvokeKind::Direct => 2,
+        InvokeKind::Static => 3,
+        InvokeKind::Interface => 4,
+        InvokeKind::Polymorphic => 5,
+        InvokeKind::Custom => 6,
+    }
+}
+
+type MethodCacheMap = HashMap<(MethodId, u8), (CanonMethod, CanonInvokeKind), FxBuildHasher>;
+
+/// Per-program (thread-local) cache of well-known `TypeId`s, `StringBuilder`/`String` targets,
+/// and resolved method/field ids used during canonicalisation.
+struct CanonCache {
+    sb_ty: Option<TypeId>,
+    sbuf_ty: Option<TypeId>,
+    str_ty: Option<TypeId>,
+    obj_ty: TypeId,
+    enum_ty: Option<TypeId>,
+    class_ty: Option<TypeId>,
+    coll_ty: Option<TypeId>,
+    serializable_ty: Option<TypeId>,
+    z_ty: Option<TypeId>,
+    objects_ty: Option<TypeId>,
+    intrinsics_ty: Option<TypeId>,
+    arrays_ty: Option<TypeId>,
+    collections_kt_ty: Option<TypeId>,
+    boxing_ty: Option<TypeId>,
+    pair_ty: Option<TypeId>,
+    triple_ty: Option<TypeId>,
+    unit_ty: Option<TypeId>,
+    result_ty: Option<TypeId>,
+    record_ty: Option<TypeId>,
+    kt_lambda_ty: Option<TypeId>,
+    lambda_metafactory_ty: Option<TypeId>,
+    // Lazy StringBuilder / String method targets.
+    sb_init_def: OnceCell<Option<MethodId>>,
+    sb_resolved_init_str: OnceCell<CanonMethod>,
+    sb_resolved_init_empty: OnceCell<CanonMethod>,
+    sb_resolved_app_str: OnceCell<CanonMethod>,
+    sb_ext_init_empty: OnceCell<CanonMethod>,
+    sb_ext_app_str: OnceCell<CanonMethod>,
+    sb_ext_app_char: OnceCell<CanonMethod>,
+    sb_ext_app_obj: OnceCell<CanonMethod>,
+    sb_ext_to_str: OnceCell<CanonMethod>,
+    str_resolved_value_of_obj: OnceCell<Option<CanonMethod>>,
+    // Resolution caches.
+    methods: RefCell<MethodCacheMap>,
+    fields: RefCell<HashMap<FieldId, CanonField, FxBuildHasher>>,
+    class_init_free: RefCell<HashMap<TypeId, bool, FxBuildHasher>>,
+}
+
+impl CanonCache {
+    fn new(program: &Program<'_>) -> Self {
+        let s = program.symbols();
+        Self {
+            sb_ty: s.lookup_type("Ljava/lang/StringBuilder;"),
+            sbuf_ty: s.lookup_type("Ljava/lang/StringBuffer;"),
+            str_ty: s.lookup_type("Ljava/lang/String;"),
+            obj_ty: program.object_type(),
+            enum_ty: s.lookup_type("Ljava/lang/Enum;"),
+            class_ty: s.lookup_type("Ljava/lang/Class;"),
+            coll_ty: s.lookup_type("Ljava/util/Collection;"),
+            serializable_ty: s.lookup_type("Ljava/io/Serializable;"),
+            z_ty: s.lookup_type("Z"),
+            objects_ty: s.lookup_type("Ljava/util/Objects;"),
+            intrinsics_ty: s.lookup_type("Lkotlin/jvm/internal/Intrinsics;"),
+            arrays_ty: s.lookup_type("Ljava/util/Arrays;"),
+            collections_kt_ty: s.lookup_type("Lkotlin/collections/CollectionsKt;"),
+            boxing_ty: s.lookup_type("Lkotlin/coroutines/jvm/internal/Boxing;"),
+            pair_ty: s.lookup_type("Lkotlin/Pair;"),
+            triple_ty: s.lookup_type("Lkotlin/Triple;"),
+            unit_ty: s.lookup_type("Lkotlin/Unit;"),
+            result_ty: s.lookup_type("Lkotlin/Result;"),
+            record_ty: s.lookup_type("Ljava/lang/Record;"),
+            kt_lambda_ty: s.lookup_type("Lkotlin/jvm/internal/Lambda;"),
+            lambda_metafactory_ty: s.lookup_type("Ljava/lang/invoke/LambdaMetafactory;"),
+            sb_init_def: OnceCell::new(),
+            sb_resolved_init_str: OnceCell::new(),
+            sb_resolved_init_empty: OnceCell::new(),
+            sb_resolved_app_str: OnceCell::new(),
+            sb_ext_init_empty: OnceCell::new(),
+            sb_ext_app_str: OnceCell::new(),
+            sb_ext_app_char: OnceCell::new(),
+            sb_ext_app_obj: OnceCell::new(),
+            sb_ext_to_str: OnceCell::new(),
+            str_resolved_value_of_obj: OnceCell::new(),
+            methods: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
+            fields: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
+            class_init_free: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
+        }
+    }
+
+    fn resolve_method_id(
+        &self,
+        program: &Program<'_>,
+        m: MethodId,
+        kind: InvokeKind,
+    ) -> (CanonMethod, CanonInvokeKind) {
+        let key = (m, invoke_kind_key(kind));
+        if let Some(hit) = self.methods.borrow().get(&key) {
+            return hit.clone();
+        }
+        let mut c_kind = match kind {
+            InvokeKind::Virtual => CanonInvokeKind::Virtual,
+            InvokeKind::Super => CanonInvokeKind::Super,
+            InvokeKind::Direct => CanonInvokeKind::Direct,
+            InvokeKind::Static => CanonInvokeKind::Static,
+            InvokeKind::Interface => CanonInvokeKind::Interface,
+            InvokeKind::Polymorphic => CanonInvokeKind::Polymorphic,
+            InvokeKind::Custom => CanonInvokeKind::Custom,
+        };
+        let c_method = resolve_method_id_uncached(program, m, kind, &mut c_kind);
+        let res = (c_method, c_kind);
+        let mut map = self.methods.borrow_mut();
+        let total = map
+            .len()
+            .saturating_add(self.fields.borrow().len())
+            .saturating_add(self.class_init_free.borrow().len());
+        if total < MAX_CACHE_ENTRIES {
+            map.insert(key, res.clone());
+        }
+        res
+    }
+
+    fn resolve_field_id(&self, program: &Program<'_>, f: FieldId) -> CanonField {
+        if let Some(hit) = self.fields.borrow().get(&f) {
+            return hit.clone();
+        }
+        let res = resolve_field_id_uncached(program, f);
+        let mut map = self.fields.borrow_mut();
+        let total = self
+            .methods
+            .borrow()
+            .len()
+            .saturating_add(map.len())
+            .saturating_add(self.class_init_free.borrow().len());
+        if total < MAX_CACHE_ENTRIES {
+            map.insert(f, res.clone());
+        }
+        res
+    }
+
+    fn class_is_init_free(&self, program: &Program<'_>, ty: TypeId) -> bool {
+        if Some(ty) == self.pair_ty || Some(ty) == self.triple_ty || Some(ty) == self.sb_ty {
+            return true;
+        }
+        if let Some(&hit) = self.class_init_free.borrow().get(&ty) {
+            return hit;
+        }
+        let symbols = program.symbols();
+        let res = program.class(ty).is_some_and(|cd| {
+            !cd.methods.iter().any(|m| {
+                symbols
+                    .get_method(m.id)
+                    .and_then(|s| symbols.get_string(s.name))
+                    == Some("<clinit>")
+            })
+        });
+        let mut map = self.class_init_free.borrow_mut();
+        let total = self
+            .methods
+            .borrow()
+            .len()
+            .saturating_add(self.fields.borrow().len())
+            .saturating_add(map.len());
+        if total < MAX_CACHE_ENTRIES {
+            map.insert(ty, res);
+        }
+        res
+    }
+
+    fn sb_init_def(&self, program: &Program<'_>) -> Option<MethodId> {
+        *self.sb_init_def.get_or_init(|| {
+            let symbols = program.symbols();
+            self.sb_ty.and_then(|ty| {
+                program
+                    .class(ty)
+                    .and_then(|d| {
+                        d.methods.iter().find(|m| {
+                            symbols.get_method(m.id).is_some_and(|ms| {
+                                symbols.get_string(ms.name) == Some("<init>")
+                                    && symbols
+                                        .get_proto(ms.proto)
+                                        .is_some_and(|p| p.params.is_empty())
+                            })
+                        })
+                    })
+                    .map(|m| m.id)
+            })
+        })
+    }
+
+    fn sb_ext_init_empty(&self, sb_t: TypeId) -> CanonMethod {
+        self.sb_ext_init_empty
+            .get_or_init(|| CanonMethod::External {
+                class: sb_t,
+                name: Rc::from("<init>"),
+                desc: Rc::from("()V"),
+                is_std_box_value_of: false,
+            })
+            .clone()
+    }
+
+    fn sb_ext_app_str(&self, sb_t: TypeId) -> CanonMethod {
+        self.sb_ext_app_str
+            .get_or_init(|| CanonMethod::External {
+                class: sb_t,
+                name: Rc::from("append"),
+                desc: Rc::from("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
+                is_std_box_value_of: false,
+            })
+            .clone()
+    }
+
+    fn sb_ext_app_char(&self, sb_t: TypeId) -> CanonMethod {
+        self.sb_ext_app_char
+            .get_or_init(|| CanonMethod::External {
+                class: sb_t,
+                name: Rc::from("append"),
+                desc: Rc::from("(C)Ljava/lang/StringBuilder;"),
+                is_std_box_value_of: false,
+            })
+            .clone()
+    }
+
+    fn sb_ext_app_obj(&self, sb_t: TypeId) -> CanonMethod {
+        self.sb_ext_app_obj
+            .get_or_init(|| CanonMethod::External {
+                class: sb_t,
+                name: Rc::from("append"),
+                desc: Rc::from("(Ljava/lang/Object;)Ljava/lang/StringBuilder;"),
+                is_std_box_value_of: false,
+            })
+            .clone()
+    }
+
+    fn sb_ext_to_str(&self, sb_t: TypeId) -> CanonMethod {
+        self.sb_ext_to_str
+            .get_or_init(|| CanonMethod::External {
+                class: sb_t,
+                name: Rc::from("toString"),
+                desc: Rc::from("()Ljava/lang/String;"),
+                is_std_box_value_of: false,
+            })
+            .clone()
+    }
+
+    fn sb_resolved_init_str(&self, program: &Program<'_>, sb_ty: TypeId) -> CanonMethod {
+        self.sb_resolved_init_str
+            .get_or_init(|| {
+                program
+                    .symbols()
+                    .lookup_proto_desc("(Ljava/lang/String;)V")
+                    .and_then(|p| program.symbols().lookup_method(sb_ty, "<init>", p))
+                    .map_or_else(
+                        || CanonMethod::External {
+                            class: sb_ty,
+                            name: Rc::from("<init>"),
+                            desc: Rc::from("(Ljava/lang/String;)V"),
+                            is_std_box_value_of: false,
+                        },
+                        |mid| self.resolve_method_id(program, mid, InvokeKind::Direct).0,
+                    )
+            })
+            .clone()
+    }
+
+    fn sb_resolved_init_empty(&self, program: &Program<'_>, sb_ty: TypeId) -> CanonMethod {
+        self.sb_resolved_init_empty
+            .get_or_init(|| {
+                program
+                    .symbols()
+                    .lookup_proto_desc("()V")
+                    .and_then(|p| program.symbols().lookup_method(sb_ty, "<init>", p))
+                    .map_or_else(
+                        || self.sb_ext_init_empty(sb_ty),
+                        |mid| self.resolve_method_id(program, mid, InvokeKind::Direct).0,
+                    )
+            })
+            .clone()
+    }
+
+    fn sb_resolved_app_str(&self, program: &Program<'_>, sb_ty: TypeId) -> CanonMethod {
+        self.sb_resolved_app_str
+            .get_or_init(|| {
+                program
+                    .symbols()
+                    .lookup_proto_desc("(Ljava/lang/String;)Ljava/lang/StringBuilder;")
+                    .and_then(|p| program.symbols().lookup_method(sb_ty, "append", p))
+                    .map_or_else(
+                        || self.sb_ext_app_str(sb_ty),
+                        |mid| self.resolve_method_id(program, mid, InvokeKind::Virtual).0,
+                    )
+            })
+            .clone()
+    }
+
+    fn str_resolved_value_of_obj(&self, program: &Program<'_>) -> Option<CanonMethod> {
+        self.str_resolved_value_of_obj
+            .get_or_init(|| {
+                self.str_ty.map(|st| {
+                    program
+                        .symbols()
+                        .lookup_proto_desc("(Ljava/lang/Object;)Ljava/lang/String;")
+                        .and_then(|p| program.symbols().lookup_method(st, "valueOf", p))
+                        .map_or_else(
+                            || CanonMethod::External {
+                                class: st,
+                                name: Rc::from("valueOf"),
+                                desc: Rc::from("(Ljava/lang/Object;)Ljava/lang/String;"),
+                                is_std_box_value_of: false,
+                            },
+                            |mid| self.resolve_method_id(program, mid, InvokeKind::Static).0,
+                        )
+                })
+            })
+            .clone()
+    }
+}
+
+thread_local! {
+    static CANON_CACHE: RefCell<Option<(ProgramKey, CanonCache)>> = const { RefCell::new(None) };
+}
+
+/// Clears the current thread's canonicalisation resolution cache.
+#[allow(
+    dead_code,
+    reason = "exposed for clean teardown of the thread-local canonicalisation cache"
+)]
+pub fn clear_canon_cache() {
+    CANON_CACHE.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+}
+
+fn with_canon_cache<R>(program: &Program<'_>, f: impl FnOnce(&CanonCache) -> R) -> R {
+    let key = ProgramKey::of(program);
+    CANON_CACHE.with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else {
+            let local = CanonCache::new(program);
+            return f(&local);
+        };
+        let need_reset = slot.as_ref().is_none_or(|(k, _)| *k != key);
+        if need_reset {
+            *slot = Some((key, CanonCache::new(program)));
+        }
+        if let Some((_, cache)) = slot.as_ref() {
+            f(cache)
+        } else {
+            let local = CanonCache::new(program);
+            f(&local)
+        }
+    })
+}
+
 /// Canonicalises `ir` under all exact rules of `docs/VERIFY.md` §3.
 pub(crate) fn canonicalise(
     ir: &MethodIr,
     ctx: &CanonCtx<'_>,
     fuel: &mut Fuel,
 ) -> Result<CanonIr, CanonError> {
-    let mut c = lower_to_canon(ir, ctx, fuel)?;
-    // Accessor / forwarder inlining up to depth 4 (§3.9).
-    inline_accessors(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
+    with_canon_cache(ctx.program, |cache| {
+        let mut c = lower_to_canon(ir, ctx, cache, fuel)?;
+        // Accessor / forwarder inlining up to depth 4 (§3.9).
+        inline_accessors(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
 
-    let is_ctor = ctx
-        .program
-        .symbols()
-        .get_method(ir.method)
-        .and_then(|ms| ctx.program.symbols().get_string(ms.name))
-        == Some("<init>");
-    for _round in 0..64 {
-        fuel.consume(1).map_err(|_| CanonError::Budget)?;
-        let mut changed = false;
-        changed |= expand_array_ops(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |= sink_pure_new_instances(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |= canonicalise_string_builders(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |= canonicalise_kotlin_roles(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |= canonicalise_null_checks(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |= eliminate_safe_casts(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |= canonicalise_arithmetic(&mut c, fuel).ok_or(CanonError::Budget)?;
-        changed |= canonicalise_conditions(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |= canonicalise_switches(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |=
-            canonicalise_field_accesses(&mut c, ctx, is_ctor, fuel).ok_or(CanonError::Budget)?;
-        changed |=
-            canonicalise_catches_and_monitors(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-        changed |= eliminate_dead_code(&mut c, fuel).ok_or(CanonError::Budget)?;
-        changed |= simplify_cfg(&mut c, fuel).ok_or(CanonError::Budget)?;
-        if !changed {
-            break;
+        let is_ctor = ctx
+            .program
+            .symbols()
+            .get_method(ir.method)
+            .and_then(|ms| ctx.program.symbols().get_string(ms.name))
+            == Some("<init>");
+        for _round in 0..64 {
+            fuel.consume(1).map_err(|_| CanonError::Budget)?;
+            let mut changed = false;
+            changed |= expand_array_ops(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
+            changed |=
+                sink_pure_new_instances(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
+            changed |=
+                canonicalise_string_builders(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
+            changed |=
+                canonicalise_kotlin_roles(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
+            changed |=
+                canonicalise_null_checks(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
+            changed |= eliminate_safe_casts(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
+            changed |= canonicalise_arithmetic(&mut c, fuel).ok_or(CanonError::Budget)?;
+            changed |=
+                canonicalise_conditions(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
+            changed |= canonicalise_switches(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
+            changed |= canonicalise_field_accesses(&mut c, ctx, cache, is_ctor, fuel)
+                .ok_or(CanonError::Budget)?;
+            changed |=
+                canonicalise_catches_and_monitors(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
+            changed |= eliminate_dead_code(&mut c, fuel).ok_or(CanonError::Budget)?;
+            changed |= simplify_cfg(&mut c, fuel).ok_or(CanonError::Budget)?;
+            if !changed {
+                break;
+            }
         }
-    }
-    c.rebuild_indices_fueled(fuel).ok_or(CanonError::Budget)?;
-    Ok(c)
+        c.rebuild_indices_fueled(fuel).ok_or(CanonError::Budget)?;
+        Ok(c)
+    })
 }
 
-/// Resolves a method target under §3.8.
-pub(crate) fn resolve_method_target(
+/// Resolves a method target under §3.8 using `cache`.
+fn resolve_method_target_cached(
     program: &Program<'_>,
-    calling_class: Option<TypeId>,
+    cache: &CanonCache,
     target: InvokeTarget,
     kind: InvokeKind,
     ir: &MethodIr,
 ) -> (CanonMethod, CanonInvokeKind) {
-    let mut c_kind = match kind {
-        InvokeKind::Virtual => CanonInvokeKind::Virtual,
-        InvokeKind::Super => CanonInvokeKind::Super,
-        InvokeKind::Direct => CanonInvokeKind::Direct,
-        InvokeKind::Static => CanonInvokeKind::Static,
-        InvokeKind::Interface => CanonInvokeKind::Interface,
-        InvokeKind::Polymorphic => CanonInvokeKind::Polymorphic,
-        InvokeKind::Custom => CanonInvokeKind::Custom,
-    };
-    let c_method = match target {
-        InvokeTarget::Method(m) => resolve_method_id(program, calling_class, m, kind, &mut c_kind),
+    match target {
+        InvokeTarget::Method(m) => cache.resolve_method_id(program, m, kind),
         InvokeTarget::Polymorphic { method, proto } => {
-            let inner = resolve_method_id(program, calling_class, method, kind, &mut c_kind);
-            CanonMethod::Polymorphic {
-                method: Box::new(inner),
-                proto,
-            }
+            let (inner, c_kind) = cache.resolve_method_id(program, method, kind);
+            (
+                CanonMethod::Polymorphic {
+                    method: Box::new(inner),
+                    proto,
+                },
+                c_kind,
+            )
         }
-        InvokeTarget::CallSite(cs) => CanonMethod::CallSite(cs),
+        InvokeTarget::CallSite(cs) => (
+            CanonMethod::CallSite(cs),
+            match kind {
+                InvokeKind::Virtual => CanonInvokeKind::Virtual,
+                InvokeKind::Super => CanonInvokeKind::Super,
+                InvokeKind::Direct => CanonInvokeKind::Direct,
+                InvokeKind::Static => CanonInvokeKind::Static,
+                InvokeKind::Interface => CanonInvokeKind::Interface,
+                InvokeKind::Polymorphic => CanonInvokeKind::Polymorphic,
+                InvokeKind::Custom => CanonInvokeKind::Custom,
+            },
+        ),
         InvokeTarget::Extern(eid) => {
-            if let Some(em) = ir.extern_method(eid) {
+            let c_kind = match kind {
+                InvokeKind::Virtual => CanonInvokeKind::Virtual,
+                InvokeKind::Super => CanonInvokeKind::Super,
+                InvokeKind::Direct => CanonInvokeKind::Direct,
+                InvokeKind::Static => CanonInvokeKind::Static,
+                InvokeKind::Interface => CanonInvokeKind::Interface,
+                InvokeKind::Polymorphic => CanonInvokeKind::Polymorphic,
+                InvokeKind::Custom => CanonInvokeKind::Custom,
+            };
+            let c_method = if let Some(em) = ir.extern_method(eid) {
                 let is_box =
                     is_std_box_value_of(program.symbols(), em.class, &em.name, &em.descriptor);
                 CanonMethod::External {
                     class: em.class,
-                    name: em.name.clone(),
-                    desc: em.descriptor.clone(),
+                    name: Rc::from(&*em.name),
+                    desc: Rc::from(&*em.descriptor),
                     is_std_box_value_of: is_box,
                 }
             } else {
                 CanonMethod::Raw(MethodId(u32::MAX))
-            }
+            };
+            (c_method, c_kind)
         }
-    };
-    (c_method, c_kind)
+    }
 }
 
 /// §3.8: For an `invoke-interface` targeting an interface `decl_ty`, walk its super-interfaces
@@ -1102,9 +1680,8 @@ fn root_super_interface_decl(
     }
 }
 
-fn resolve_method_id(
+fn resolve_method_id_uncached(
     program: &Program<'_>,
-    _calling_class: Option<TypeId>,
     m: MethodId,
     kind: InvokeKind,
     c_kind: &mut CanonInvokeKind,
@@ -1140,8 +1717,8 @@ fn resolve_method_id(
             let is_box = is_std_box_value_of(symbols, canon_ty, name, &desc);
             return CanonMethod::External {
                 class: canon_ty,
-                name: name.into(),
-                desc: desc.into_boxed_str(),
+                name: Rc::from(name),
+                desc: Rc::from(desc),
                 is_std_box_value_of: is_box,
             };
         }
@@ -1152,28 +1729,29 @@ fn resolve_method_id(
         let is_box = is_std_box_value_of(symbols, msym.class, name, &desc);
         return CanonMethod::External {
             class: msym.class,
-            name: name.into(),
-            desc: desc.into_boxed_str(),
+            name: Rc::from(name),
+            desc: Rc::from(desc),
             is_std_box_value_of: is_box,
         };
     }
     CanonMethod::Raw(m)
 }
 
-/// Resolves a field target under §3.8.
-pub(crate) fn resolve_field_target(
+/// Resolves a field target under §3.8 using `cache`.
+fn resolve_field_target_cached(
     program: &Program<'_>,
+    cache: &CanonCache,
     target: FieldTarget,
     ir: &MethodIr,
 ) -> CanonField {
     match target {
-        FieldTarget::Field(f) => resolve_field_id(program, f),
+        FieldTarget::Field(f) => cache.resolve_field_id(program, f),
         FieldTarget::Extern(efid) => {
             if let Some(ef) = ir.extern_field(efid) {
                 CanonField::External {
                     class: ef.class,
-                    name: ef.name.clone(),
-                    desc: ef.descriptor.clone(),
+                    name: Rc::from(&*ef.name),
+                    desc: Rc::from(&*ef.descriptor),
                 }
             } else {
                 CanonField::Raw(FieldId(u32::MAX))
@@ -1182,7 +1760,7 @@ pub(crate) fn resolve_field_target(
     }
 }
 
-pub(crate) fn resolve_field_id(program: &Program<'_>, f: FieldId) -> CanonField {
+fn resolve_field_id_uncached(program: &Program<'_>, f: FieldId) -> CanonField {
     let symbols = program.symbols();
     if let Some((cid, def_idx)) = program.resolve_field_def(f) {
         if let Some(fd) = program.class_by_id(cid).fields.get(def_idx) {
@@ -1194,8 +1772,8 @@ pub(crate) fn resolve_field_id(program: &Program<'_>, f: FieldId) -> CanonField 
             let name = symbols.get_string(fsym.name).unwrap_or("");
             return CanonField::External {
                 class: decl_ty,
-                name: name.into(),
-                desc: symbols.type_desc(fsym.ty).into(),
+                name: Rc::from(name),
+                desc: Rc::from(symbols.type_desc(fsym.ty)),
             };
         }
     }
@@ -1203,22 +1781,11 @@ pub(crate) fn resolve_field_id(program: &Program<'_>, f: FieldId) -> CanonField 
         let name = symbols.get_string(fsym.name).unwrap_or("");
         return CanonField::External {
             class: fsym.class,
-            name: name.into(),
-            desc: symbols.type_desc(fsym.ty).into(),
+            name: Rc::from(name),
+            desc: Rc::from(symbols.type_desc(fsym.ty)),
         };
     }
     CanonField::Raw(f)
-}
-
-fn fmt_prov(
-    prov: Option<Provenance>,
-    fallback_block: BlockId,
-    fallback_at: dexrs_model::CodeUnit,
-) -> Box<str> {
-    match prov {
-        Some(p) => format!("m{}@{:04x}", p.method.0, p.at.0).into_boxed_str(),
-        None => format!("b{}@{:04x}", fallback_block.0, fallback_at.0).into_boxed_str(),
-    }
 }
 
 /// Translates a [`MethodIr`] into an initial [`CanonIr`], inlining constants (§3.4) and
@@ -1226,6 +1793,7 @@ fn fmt_prov(
 fn lower_to_canon(
     ir: &MethodIr,
     ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
     fuel: &mut Fuel,
 ) -> Result<CanonIr, CanonError> {
     if ir.blocks.is_empty() {
@@ -1360,7 +1928,7 @@ fn lower_to_canon(
             let prov_opt = ctx
                 .inst_provs
                 .and_then(|p| p.get(iid.index()).copied().flatten());
-            let prov = fmt_prov(prov_opt, bid, inst.at);
+            let prov = CanonProv::from_opt(prov_opt, bid, inst.at);
             match inst.op {
                 Op::Const { .. } => {}
                 Op::Phi { dst, args } => {
@@ -1525,7 +2093,7 @@ fn lower_to_canon(
                             dst: CanonValueId(dst.0),
                             kind,
                             obj: op_of(obj),
-                            field: resolve_field_id(ctx.program, field),
+                            field: cache.resolve_field_id(ctx.program, field),
                         },
                         prov,
                     });
@@ -1540,7 +2108,7 @@ fn lower_to_canon(
                         op: CanonOp::InstancePut {
                             kind,
                             obj: op_of(obj),
-                            field: resolve_field_id(ctx.program, field),
+                            field: cache.resolve_field_id(ctx.program, field),
                             value: op_of(value),
                         },
                         prov,
@@ -1551,7 +2119,7 @@ fn lower_to_canon(
                         op: CanonOp::StaticGet {
                             dst: CanonValueId(dst.0),
                             kind,
-                            field: resolve_field_target(ctx.program, field, ir),
+                            field: resolve_field_target_cached(ctx.program, cache, field, ir),
                         },
                         prov,
                     });
@@ -1560,7 +2128,7 @@ fn lower_to_canon(
                     insts.push(CanonInst {
                         op: CanonOp::StaticPut {
                             kind,
-                            field: resolve_field_id(ctx.program, field),
+                            field: cache.resolve_field_id(ctx.program, field),
                             value: op_of(value),
                         },
                         prov,
@@ -1637,7 +2205,7 @@ fn lower_to_canon(
                         }
                     }
                     let (c_target, c_kind) =
-                        resolve_method_target(ctx.program, ctx.calling_class, target, kind, ir);
+                        resolve_method_target_cached(ctx.program, cache, target, kind, ir);
                     insts.push(CanonInst {
                         op: CanonOp::Invoke {
                             dst: dst.map(|d| CanonValueId(d.0)),
@@ -1718,7 +2286,7 @@ fn lower_to_canon(
             })
             .collect();
         let term_prov_opt = ctx.term_provs.and_then(|p| p.get(bi).copied().flatten());
-        let term_prov = fmt_prov(term_prov_opt, bid, blk.term_at.unwrap_or(blk.start));
+        let term_prov = CanonProv::from_opt(term_prov_opt, bid, blk.term_at.unwrap_or(blk.start));
         blocks.push(CanonBlock {
             phis,
             exception,
@@ -1883,6 +2451,7 @@ enum AccessorBody {
 fn accessor_body(
     m: MethodId,
     ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
     fuel: &mut Fuel,
 ) -> Result<Option<AccessorBody>, ()> {
     let Some((cls, def_idx)) = ctx.program.method_def(m) else {
@@ -1910,7 +2479,7 @@ fn accessor_body(
         term_provs: None,
         kotlin: ctx.kotlin,
     };
-    let mut sub = match lower_to_canon(&ref_ir, &sub_ctx, fuel) {
+    let mut sub = match lower_to_canon(&ref_ir, &sub_ctx, cache, fuel) {
         Ok(s) => s,
         Err(CanonError::Budget) => return Err(()),
         Err(CanonError::InvalidIr(_)) => return Ok(None),
@@ -1998,11 +2567,18 @@ pub(crate) fn is_accessor_shape(
     ctx: &CanonCtx<'_>,
     fuel: &mut Fuel,
 ) -> Result<bool, ()> {
-    Ok(accessor_body(m, ctx, fuel)?.is_some())
+    with_canon_cache(ctx.program, |cache| {
+        Ok(accessor_body(m, ctx, cache, fuel)?.is_some())
+    })
 }
 
 /// §3.9: Inline calls to synthetic accessors and forwarders up to depth 4.
-fn inline_accessors(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<()> {
+fn inline_accessors(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    canon_cache: &CanonCache,
+    fuel: &mut Fuel,
+) -> Option<()> {
     let mut cache: BTreeMap<MethodId, Option<AccessorBody>> = BTreeMap::new();
     for _depth in 0..4 {
         let mut any_inlined = false;
@@ -2011,7 +2587,7 @@ fn inline_accessors(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Opt
             let n_insts = c.blocks.get(bi).map_or(0, |b| b.insts.len());
             for ii in 0..n_insts {
                 fuel.consume(1).ok()?;
-                let (call_dst, target_mid, call_args) = match c
+                let (call_dst, target_mid) = match c
                     .blocks
                     .get(bi)
                     .and_then(|b| b.insts.get(ii))
@@ -2020,17 +2596,25 @@ fn inline_accessors(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Opt
                     Some(CanonOp::Invoke {
                         dst,
                         target: CanonMethod::Defined(m),
-                        args,
                         ..
-                    }) => (*dst, *m, args.clone()),
+                    }) => (*dst, *m),
                     _ => continue,
                 };
                 if let std::collections::btree_map::Entry::Vacant(e) = cache.entry(target_mid) {
-                    let body = accessor_body(target_mid, ctx, fuel).ok()?;
+                    let body = accessor_body(target_mid, ctx, canon_cache, fuel).ok()?;
                     e.insert(body);
                 }
                 let Some(Some(AccessorBody::Single { op, ret })) = cache.get(&target_mid) else {
                     continue;
+                };
+                let call_args = match c
+                    .blocks
+                    .get(bi)
+                    .and_then(|b| b.insts.get(ii))
+                    .map(|x| &x.op)
+                {
+                    Some(CanonOp::Invoke { args, .. }) => args.clone(),
+                    _ => continue,
                 };
                 // Allocate fresh dst if template op produces a value.
                 let new_dst = op.dst().map(|_| c.alloc_val(None));
@@ -2108,7 +2692,12 @@ fn set_op_dst(op: &mut CanonOp, new_dst: Option<CanonValueId>) {
 
 /// Expands `FillArrayData` into `ArrayPut`s (matching Java array initialiser lowering) and
 /// `FilledNewArray` into `NewArray` + `ArrayPut`s when small.
-fn expand_array_ops(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+fn expand_array_ops(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
+    fuel: &mut Fuel,
+) -> Option<bool> {
     let symbols = ctx.program.symbols();
     let mut changed = false;
     for bi in 0..c.blocks.len() {
@@ -2123,7 +2712,7 @@ fn expand_array_ops(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Opt
                     let array = array.clone();
                     let data = data.clone();
                     let count = data.data.len() / usize::from(data.element_width);
-                    let prov = cur_inst.prov.clone();
+                    let prov = cur_inst.prov;
                     let kind = match data.element_width {
                         1 => ElemKind::Byte,
                         2 => ElemKind::Short,
@@ -2157,7 +2746,7 @@ fn expand_array_ops(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Opt
                                 index: CanonOperand::Const(CanonConst::I32(idx as i32)),
                                 value: CanonOperand::Const(val_const),
                             },
-                            prov: prov.clone(),
+                            prov,
                         });
                     }
                     if let Some(blk) = c.blocks.get_mut(bi) {
@@ -2170,7 +2759,7 @@ fn expand_array_ops(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Opt
                     let dst = *dst;
                     let ty = *ty;
                     let elems = elems.clone();
-                    let prov = cur_inst.prov.clone();
+                    let prov = cur_inst.prov;
                     let arr_val = dst.unwrap_or_else(|| c.alloc_val(Some(ty)));
                     let kind = symbols
                         .component_type(ty)
@@ -2183,7 +2772,7 @@ fn expand_array_ops(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Opt
                             ty,
                             len: CanonOperand::Const(CanonConst::I32(elems.len() as i32)),
                         },
-                        prov: prov.clone(),
+                        prov,
                     });
                     for (idx, val) in elems.into_iter().enumerate() {
                         fuel.consume(1).ok()?;
@@ -2194,7 +2783,7 @@ fn expand_array_ops(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Opt
                                 index: CanonOperand::Const(CanonConst::I32(idx as i32)),
                                 value: val,
                             },
-                            prov: prov.clone(),
+                            prov,
                         });
                     }
                     let added = expanded.len();
@@ -2307,7 +2896,7 @@ fn expand_array_ops(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Opt
                         && *idx >= 0
                         && *idx < arr_len
                         && !matches!(value, CanonOperand::Val(vv) if *vv == arr_val)
-                        && array_put_cannot_throw_store_exc(*kind, value, comp_ty, c, ctx)
+                        && array_put_cannot_throw_store_exc(*kind, value, comp_ty, c, ctx, cache)
                         && seen_idx.insert(*idx)
                     {
                         put_positions.push((*idx, j));
@@ -2388,6 +2977,7 @@ fn array_put_cannot_throw_store_exc(
     comp_ty: Option<TypeId>,
     c: &CanonIr,
     ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
 ) -> bool {
     if kind != ElemKind::Object {
         return true;
@@ -2395,20 +2985,16 @@ fn array_put_cannot_throw_store_exc(
     let Some(ct) = comp_ty else {
         return false;
     };
-    if ct == ctx.program.object_type() {
+    if ct == cache.obj_ty {
         return true;
     }
     match value {
         CanonOperand::Const(CanonConst::I32(0)) => true, // null
-        CanonOperand::Const(CanonConst::Str(_)) => ctx
-            .program
-            .symbols()
-            .lookup_type("Ljava/lang/String;")
+        CanonOperand::Const(CanonConst::Str(_)) => cache
+            .str_ty
             .is_some_and(|st| st == ct || ctx.program.is_subtype(st, ct) == Subtype::Yes),
-        CanonOperand::Const(CanonConst::Class(_)) => ctx
-            .program
-            .symbols()
-            .lookup_type("Ljava/lang/Class;")
+        CanonOperand::Const(CanonConst::Class(_)) => cache
+            .class_ty
             .is_some_and(|cl| cl == ct || ctx.program.is_subtype(cl, ct) == Subtype::Yes),
         CanonOperand::Val(v) => {
             c.value_types
@@ -2425,25 +3011,44 @@ fn array_put_cannot_throw_store_exc(
 
 /// Checks whether `target` is an allowlisted immutable/primitive `StringBuilder.append` overload
 /// that reads no mutable reference contents and cannot escape its receiver.
-fn is_pure_sb_append(program: &Program<'_>, target: &CanonMethod) -> bool {
-    const ALLOWED: &[&str] = &[
-        "(Z)Ljava/lang/StringBuilder;",
-        "(C)Ljava/lang/StringBuilder;",
-        "(I)Ljava/lang/StringBuilder;",
-        "(J)Ljava/lang/StringBuilder;",
-        "(F)Ljava/lang/StringBuilder;",
-        "(D)Ljava/lang/StringBuilder;",
-        "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
-    ];
-    ALLOWED.iter().any(|&desc| {
-        method_matches(
-            program,
-            target,
-            "Ljava/lang/StringBuilder;",
-            "append",
-            Some(desc),
-        )
-    })
+fn is_pure_sb_append(symbols: &dexrs_model::Symbols, sb_ty: TypeId, target: &CanonMethod) -> bool {
+    match target {
+        CanonMethod::External {
+            class, name, desc, ..
+        } => {
+            *class == sb_ty
+                && &**name == "append"
+                && matches!(
+                    &**desc,
+                    "(Z)Ljava/lang/StringBuilder;"
+                        | "(C)Ljava/lang/StringBuilder;"
+                        | "(I)Ljava/lang/StringBuilder;"
+                        | "(J)Ljava/lang/StringBuilder;"
+                        | "(F)Ljava/lang/StringBuilder;"
+                        | "(D)Ljava/lang/StringBuilder;"
+                        | "(Ljava/lang/String;)Ljava/lang/StringBuilder;"
+                )
+        }
+        CanonMethod::Defined(mid) | CanonMethod::Raw(mid) => {
+            let Some(ms) = symbols.get_method(*mid) else {
+                return false;
+            };
+            if ms.class != sb_ty || symbols.get_string(ms.name) != Some("append") {
+                return false;
+            }
+            matches!(
+                symbols.proto_descriptor(ms.proto).as_str(),
+                "(Z)Ljava/lang/StringBuilder;"
+                    | "(C)Ljava/lang/StringBuilder;"
+                    | "(I)Ljava/lang/StringBuilder;"
+                    | "(J)Ljava/lang/StringBuilder;"
+                    | "(F)Ljava/lang/StringBuilder;"
+                    | "(D)Ljava/lang/StringBuilder;"
+                    | "(Ljava/lang/String;)Ljava/lang/StringBuilder;"
+            )
+        }
+        _ => false,
+    }
 }
 
 fn elem_kind_of_prim(p: dexrs_model::Prim) -> ElemKind {
@@ -2505,33 +3110,21 @@ fn read_array_data_elem(data: &ArrayData, idx: usize, kind: ElemKind) -> CanonCo
 /// Returns whether `NewInstance(ty)` cannot trigger any `<clinit>` side effect: either `ty` is
 /// defined in the program with no `<clinit>`, or `ty` is the calling class itself, or `ty` is a
 /// well-known side-effect-free value holder (`kotlin.Pair`, `kotlin.Triple`).
-fn new_instance_is_init_free(ctx: &CanonCtx<'_>, ty: TypeId) -> bool {
-    if ctx.calling_class == Some(ty) {
-        return true;
-    }
-    let symbols = ctx.program.symbols();
-    if matches!(
-        symbols.type_desc(ty),
-        "Lkotlin/Pair;" | "Lkotlin/Triple;" | "Ljava/lang/StringBuilder;"
-    ) {
-        return true;
-    }
-    let Some(cd) = ctx.program.class(ty) else {
-        return false;
-    };
-    !cd.methods.iter().any(|m| {
-        symbols
-            .get_method(m.id)
-            .and_then(|s| symbols.get_string(s.name))
-            == Some("<clinit>")
-    })
+#[inline]
+fn new_instance_is_init_free(ctx: &CanonCtx<'_>, cache: &CanonCache, ty: TypeId) -> bool {
+    ctx.calling_class == Some(ty) || cache.class_is_init_free(ctx.program, ty)
 }
 
 /// Sinks `<clinit>`-free `NewInstance(ty)` instructions right before their `<init>` call inside
 /// a non-try block (when nothing between uses the uninitialised reference), and splits a
 /// `<clinit>`-free `NewInstance` before an `If` into its two arms when both arms call `<init>`
 /// on it (unifying javac's `new C(cond ? a : b)` with `dexrs-structure`'s constructor fusion).
-fn sink_pure_new_instances(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+fn sink_pure_new_instances(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
+    fuel: &mut Fuel,
+) -> Option<bool> {
     let symbols = ctx.program.symbols();
     let mut changed = false;
 
@@ -2544,7 +3137,9 @@ fn sink_pure_new_instances(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel)
         while let Some(cur_op) = blk.insts.get(pos).map(|x| &x.op) {
             fuel.consume(1).ok()?;
             let (obj_v, ty) = match *cur_op {
-                CanonOp::NewInstance { dst, ty } if new_instance_is_init_free(ctx, ty) => (dst, ty),
+                CanonOp::NewInstance { dst, ty } if new_instance_is_init_free(ctx, cache, ty) => {
+                    (dst, ty)
+                }
                 _ => {
                     pos += 1;
                     continue;
@@ -2619,7 +3214,9 @@ fn sink_pure_new_instances(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel)
         }
         let last_idx = blk_bi.insts.len() - 1;
         let (obj_v, ty) = match blk_bi.insts.get(last_idx).map(|x| &x.op) {
-            Some(CanonOp::NewInstance { dst, ty }) if new_instance_is_init_free(ctx, *ty) => {
+            Some(CanonOp::NewInstance { dst, ty })
+                if new_instance_is_init_free(ctx, cache, *ty) =>
+            {
                 (*dst, *ty)
             }
             _ => continue,
@@ -2700,7 +3297,7 @@ fn sink_pure_new_instances(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel)
                 0,
                 CanonInst {
                     op: CanonOp::NewInstance { dst: v1, ty },
-                    prov: orig_inst.prov.clone(),
+                    prov: orig_inst.prov,
                 },
             );
         }
@@ -2739,6 +3336,38 @@ fn sink_pure_new_instances(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel)
     Some(changed)
 }
 
+/// Fast `TypeId`-based check if `target` is `class_ty->name(desc)`.
+#[inline]
+fn method_matches_ty(
+    symbols: &dexrs_model::Symbols,
+    target: &CanonMethod,
+    class_ty: TypeId,
+    name: &str,
+    desc_opt: Option<&str>,
+) -> bool {
+    match target {
+        CanonMethod::Defined(mid) | CanonMethod::Raw(mid) => {
+            let Some(ms) = symbols.get_method(*mid) else {
+                return false;
+            };
+            if ms.class != class_ty {
+                return false;
+            }
+            if symbols.get_string(ms.name) != Some(name) {
+                return false;
+            }
+            desc_opt.is_none_or(|d| symbols.proto_descriptor(ms.proto) == d)
+        }
+        CanonMethod::External {
+            class,
+            name: n,
+            desc,
+            ..
+        } => *class == class_ty && &**n == name && desc_opt.is_none_or(|d| &**desc == d),
+        _ => false,
+    }
+}
+
 /// Checks if `m` is `class_desc->name(desc)`.
 fn method_matches(
     program: &Program<'_>,
@@ -2775,6 +3404,24 @@ fn method_matches(
     }
 }
 
+enum KotlinRoleAction {
+    None,
+    Remove,
+    CoroutineSuspended(CanonValueId),
+    StringPlus {
+        dst: CanonValueId,
+        sb_t: TypeId,
+        a: CanonOperand,
+        b: CanonOperand,
+        prov: CanonProv,
+    },
+    AreEqualEnum(CanonTerm),
+    SbAppendChar {
+        sb_t: TypeId,
+        ch: i32,
+    },
+}
+
 /// §3.14 & §6.1(4): Kotlin runtime canonicalisations (`COROUTINE_SUSPENDED` unification,
 /// `Intrinsics.stringPlus` -> `StringBuilder` chain, `Intrinsics.areEqual` on identical enum
 /// types -> reference comparison).
@@ -2783,346 +3430,355 @@ fn method_matches(
     clippy::type_complexity,
     reason = "bounds-checked block/operand slices inside canonicalise_kotlin_roles"
 )]
-fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+fn canonicalise_kotlin_roles(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
+    fuel: &mut Fuel,
+) -> Option<bool> {
     let Some(kp) = ctx.kotlin else {
         return Some(false);
     };
     let runtime = kp.runtime();
     let suspended_field = runtime.coroutine_suspended_field();
     let symbols = ctx.program.symbols();
-    let sb_ty = symbols.lookup_type("Ljava/lang/StringBuilder;");
-    let sb_init = sb_ty.and_then(|ty| {
-        ctx.program
-            .class(ty)
-            .and_then(|d| {
-                d.methods.iter().find(|m| {
-                    symbols.get_method(m.id).is_some_and(|ms| {
-                        symbols.get_string(ms.name) == Some("<init>")
-                            && symbols
-                                .get_proto(ms.proto)
-                                .is_some_and(|p| p.params.is_empty())
-                    })
-                })
-            })
-            .map(|m| m.id)
-    });
-    let enum_ty = symbols.lookup_type("Ljava/lang/Enum;");
+    let sb_ty = cache.sb_ty;
+    let enum_ty = cache.enum_ty;
+    let intrinsics_ty = cache.intrinsics_ty;
 
     let mut changed = false;
-    let uses = count_uses(c, fuel)?;
+    let mut uses_opt: Option<Vec<u32>> = None;
 
     for bi in 0..c.blocks.len() {
         let mut i = 0;
         while i < c.blocks.get(bi).map_or(0, |b| b.insts.len()) {
             fuel.consume(1).ok()?;
-            let cur = c.blocks.get(bi).and_then(|b| b.insts.get(i)).cloned();
-            let Some(inst) = cur else {
-                break;
+            let action = {
+                let Some(blk) = c.blocks.get(bi) else {
+                    break;
+                };
+                let Some(inst) = blk.insts.get(i) else {
+                    break;
+                };
+                match &inst.op {
+                    // Drop `Intrinsics.reifiedOperationMarker(I, String)` compile-time markers inside
+                    // `inline fun <reified T>` bodies (no runtime semantics; always inlined).
+                    CanonOp::Invoke {
+                        dst: None,
+                        kind: CanonInvokeKind::Static,
+                        target,
+                        ..
+                    } if match target {
+                        CanonMethod::Defined(mid) => {
+                            runtime.is(*mid, dexrs_kotlin::RuntimeRole::ReifiedOperationMarker)
+                        }
+                        CanonMethod::External { class, name, .. } => {
+                            intrinsics_ty == Some(*class) && &**name == "reifiedOperationMarker"
+                        }
+                        _ => false,
+                    } =>
+                    {
+                        KotlinRoleAction::Remove
+                    }
+                    // §6.1(4): `sget CoroutineSingletons.COROUTINE_SUSPENDED` -> `CoroutineSuspended`.
+                    CanonOp::StaticGet { dst, field, .. }
+                        if match field {
+                            CanonField::Defined(fid) => {
+                                suspended_field == Some(*fid)
+                                    || suspended_field.is_some_and(|want| {
+                                        match ctx.program.resolve_field(*fid) {
+                                            dexrs_model::Resolution::Defined { class, def }
+                                            | dexrs_model::Resolution::DefinedInSuper {
+                                                found: class,
+                                                def,
+                                                ..
+                                            } => ctx
+                                                .program
+                                                .get_class_by_id(class)
+                                                .and_then(|cl| cl.fields.get(def))
+                                                .is_some_and(|fd| fd.id == want),
+                                            _ => false,
+                                        }
+                                    })
+                            }
+                            CanonField::External { name, .. } => &**name == "COROUTINE_SUSPENDED",
+                            CanonField::Raw(_) => false,
+                        } =>
+                    {
+                        KotlinRoleAction::CoroutineSuspended(*dst)
+                    }
+                    // §6.1(4): `IntrinsicsKt.getCOROUTINE_SUSPENDED()` -> `CoroutineSuspended`.
+                    CanonOp::Invoke {
+                        dst: Some(dst),
+                        target,
+                        args,
+                        ..
+                    } if args.is_empty()
+                        && match target {
+                            CanonMethod::Defined(mid) => {
+                                runtime.is(*mid, dexrs_kotlin::RuntimeRole::GetCoroutineSuspended)
+                            }
+                            CanonMethod::External { name, .. } => {
+                                &**name == "getCOROUTINE_SUSPENDED"
+                            }
+                            _ => false,
+                        } =>
+                    {
+                        KotlinRoleAction::CoroutineSuspended(*dst)
+                    }
+                    // §3.14: `Intrinsics.stringPlus(a, b)` -> `new StringBuilder().append(a).append(b).toString()`.
+                    CanonOp::Invoke {
+                        dst: Some(dst),
+                        kind: CanonInvokeKind::Static,
+                        target,
+                        args,
+                    } if args.len() == 2 && sb_ty.is_some() && {
+                        match target {
+                            CanonMethod::Defined(mid) => {
+                                runtime.is(*mid, dexrs_kotlin::RuntimeRole::StringPlus)
+                            }
+                            CanonMethod::External { class, name, .. } => {
+                                intrinsics_ty == Some(*class) && &**name == "stringPlus"
+                            }
+                            _ => false,
+                        }
+                    } =>
+                    {
+                        if let (Some(sb_t), [a, b]) = (sb_ty, args.as_slice()) {
+                            KotlinRoleAction::StringPlus {
+                                dst: *dst,
+                                sb_t,
+                                a: a.clone(),
+                                b: b.clone(),
+                                prov: inst.prov,
+                            }
+                        } else {
+                            KotlinRoleAction::None
+                        }
+                    }
+                    // §3.14: `Intrinsics.areEqual(a, b)` when both `a` and `b` have the same enum type
+                    // and `dst` feeds only the block's `If(Eq/Ne, dst, 0)` terminator -> `If(Ne/Eq, a, b)`.
+                    CanonOp::Invoke {
+                        dst: Some(dst),
+                        kind: CanonInvokeKind::Static,
+                        target,
+                        args,
+                    } if args.len() == 2
+                        && enum_ty.is_some()
+                        && i + 1 == blk.insts.len()
+                        && match target {
+                            CanonMethod::Defined(mid) => {
+                                runtime.is(*mid, dexrs_kotlin::RuntimeRole::AreEqual)
+                            }
+                            CanonMethod::External { class, name, .. } => {
+                                intrinsics_ty == Some(*class) && &**name == "areEqual"
+                            }
+                            _ => false,
+                        } =>
+                    {
+                        let mut act = KotlinRoleAction::None;
+                        if let (
+                            Some(et),
+                            [a, b],
+                            CanonTerm::If {
+                                pred: CanonPred::Int(cond),
+                                lhs: CanonOperand::Val(lv),
+                                rhs: CanonOperand::Const(CanonConst::I32(0)),
+                                then_,
+                                else_,
+                            },
+                        ) = (enum_ty, args.as_slice(), &blk.term)
+                        {
+                            if *lv == *dst && matches!(cond, Cond::Eq | Cond::Ne) {
+                                let ty_of = |op: &CanonOperand| match op {
+                                    CanonOperand::Val(v) => {
+                                        c.value_types.get(v.index()).copied().flatten()
+                                    }
+                                    CanonOperand::Const(_) => None,
+                                };
+                                let same_enum = match (ty_of(a), ty_of(b)) {
+                                    (Some(ta), Some(tb)) => {
+                                        ta == tb && ctx.program.is_subtype(ta, et) == Subtype::Yes
+                                    }
+                                    _ => false,
+                                };
+                                if same_enum {
+                                    let dst_val = *dst;
+                                    let new_cond = if *cond == Cond::Eq {
+                                        Cond::Ne
+                                    } else {
+                                        Cond::Eq
+                                    };
+                                    let then_b = *then_;
+                                    let else_b = *else_;
+                                    let a_cl = a.clone();
+                                    let b_cl = b.clone();
+                                    let uses = if let Some(u) = &uses_opt {
+                                        u
+                                    } else {
+                                        uses_opt = Some(count_uses(c, fuel)?);
+                                        uses_opt.as_ref()?
+                                    };
+                                    if uses.get(dst_val.index()).copied().unwrap_or(0) == 1 {
+                                        act = KotlinRoleAction::AreEqualEnum(CanonTerm::If {
+                                            pred: CanonPred::Int(new_cond),
+                                            lhs: a_cl,
+                                            rhs: b_cl,
+                                            then_: then_b,
+                                            else_: else_b,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        act
+                    }
+                    // Reconcile 1-char `StringBuilder.append("c")` vs `StringBuilder.append('c')`.
+                    CanonOp::Invoke {
+                        dst: None,
+                        kind: CanonInvokeKind::Virtual,
+                        target,
+                        args,
+                    } if args.len() == 2
+                        && sb_ty.is_some_and(|sb_t| {
+                            method_matches_ty(
+                                symbols,
+                                target,
+                                sb_t,
+                                "append",
+                                Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
+                            )
+                        }) =>
+                    {
+                        if let (Some(sb_t), Some(CanonOperand::Const(CanonConst::Str(units)))) =
+                            (sb_ty, args.get(1))
+                        {
+                            if units.len() == 1 {
+                                KotlinRoleAction::SbAppendChar {
+                                    sb_t,
+                                    ch: i32::from(units[0]),
+                                }
+                            } else {
+                                KotlinRoleAction::None
+                            }
+                        } else {
+                            KotlinRoleAction::None
+                        }
+                    }
+                    _ => KotlinRoleAction::None,
+                }
             };
-            match &inst.op {
-                // Drop `Intrinsics.reifiedOperationMarker(I, String)` compile-time markers inside
-                // `inline fun <reified T>` bodies (no runtime semantics; always inlined).
-                CanonOp::Invoke {
-                    dst: None,
-                    kind: CanonInvokeKind::Static,
-                    target,
-                    ..
-                } if match target {
-                    CanonMethod::Defined(mid) => {
-                        runtime.is(*mid, dexrs_kotlin::RuntimeRole::ReifiedOperationMarker)
-                    }
-                    CanonMethod::External { class, name, .. } => {
-                        symbols.type_desc(*class) == "Lkotlin/jvm/internal/Intrinsics;"
-                            && &**name == "reifiedOperationMarker"
-                    }
-                    _ => false,
-                } =>
-                {
+            match action {
+                KotlinRoleAction::None => {
+                    i += 1;
+                }
+                KotlinRoleAction::Remove => {
                     if let Some(blk) = c.blocks.get_mut(bi) {
                         blk.insts.remove(i);
                     }
                     changed = true;
-                    continue;
                 }
-                // §6.1(4): `sget CoroutineSingletons.COROUTINE_SUSPENDED` -> `CoroutineSuspended`.
-                CanonOp::StaticGet { dst, field, .. }
-                    if match field {
-                        CanonField::Defined(fid) => {
-                            suspended_field == Some(*fid)
-                                || suspended_field.is_some_and(|want| {
-                                    match ctx.program.resolve_field(*fid) {
-                                        dexrs_model::Resolution::Defined { class, def }
-                                        | dexrs_model::Resolution::DefinedInSuper {
-                                            found: class,
-                                            def,
-                                            ..
-                                        } => ctx
-                                            .program
-                                            .get_class_by_id(class)
-                                            .and_then(|cl| cl.fields.get(def))
-                                            .is_some_and(|fd| fd.id == want),
-                                        _ => false,
-                                    }
-                                })
-                        }
-                        CanonField::External { name, .. } => &**name == "COROUTINE_SUSPENDED",
-                        CanonField::Raw(_) => false,
-                    } =>
-                {
+                KotlinRoleAction::CoroutineSuspended(dst) => {
                     if let Some(slot) = c.blocks.get_mut(bi).and_then(|b| b.insts.get_mut(i)) {
-                        slot.op = CanonOp::CoroutineSuspended { dst: *dst };
+                        slot.op = CanonOp::CoroutineSuspended { dst };
                         changed = true;
                     }
                     i += 1;
-                    continue;
                 }
-                // §6.1(4): `IntrinsicsKt.getCOROUTINE_SUSPENDED()` -> `CoroutineSuspended`.
-                CanonOp::Invoke {
-                    dst: Some(dst),
-                    target,
-                    args,
-                    ..
-                } if args.is_empty()
-                    && match target {
-                        CanonMethod::Defined(mid) => {
-                            runtime.is(*mid, dexrs_kotlin::RuntimeRole::GetCoroutineSuspended)
-                        }
-                        CanonMethod::External { name, .. } => &**name == "getCOROUTINE_SUSPENDED",
-                        _ => false,
-                    } =>
-                {
-                    if let Some(slot) = c.blocks.get_mut(bi).and_then(|b| b.insts.get_mut(i)) {
-                        slot.op = CanonOp::CoroutineSuspended { dst: *dst };
-                        changed = true;
+                KotlinRoleAction::StringPlus {
+                    dst,
+                    sb_t,
+                    a,
+                    b,
+                    prov,
+                } => {
+                    let sb_v = c.alloc_val(Some(sb_t));
+                    let sb_op = CanonOperand::Val(sb_v);
+                    let init_target = cache
+                        .sb_init_def(ctx.program)
+                        .map_or_else(|| cache.sb_ext_init_empty(sb_t), CanonMethod::Defined);
+                    let app_str = cache.sb_ext_app_str(sb_t);
+                    let app_obj = cache.sb_ext_app_obj(sb_t);
+                    let to_str = cache.sb_ext_to_str(sb_t);
+                    let seq = vec![
+                        CanonInst {
+                            op: CanonOp::NewInstance {
+                                dst: sb_v,
+                                ty: sb_t,
+                            },
+                            prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Direct,
+                                target: init_target,
+                                args: vec![sb_op.clone()],
+                            },
+                            prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Virtual,
+                                target: app_str,
+                                args: vec![sb_op.clone(), a],
+                            },
+                            prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Virtual,
+                                target: app_obj,
+                                args: vec![sb_op.clone(), b],
+                            },
+                            prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: Some(dst),
+                                kind: CanonInvokeKind::Virtual,
+                                target: to_str,
+                                args: vec![sb_op],
+                            },
+                            prov,
+                        },
+                    ];
+                    let n_new = seq.len();
+                    if let Some(blk) = c.blocks.get_mut(bi) {
+                        blk.insts.splice(i..=i, seq);
                     }
-                    i += 1;
-                    continue;
+                    changed = true;
+                    uses_opt = None;
+                    i += n_new;
                 }
-                // §3.14: `Intrinsics.stringPlus(a, b)` -> `new StringBuilder().append(a).append(b).toString()`.
-                CanonOp::Invoke {
-                    dst: Some(dst),
-                    kind: CanonInvokeKind::Static,
-                    target,
-                    args,
-                } if args.len() == 2 && {
-                    let is_sp = match target {
-                        CanonMethod::Defined(mid) => {
-                            runtime.is(*mid, dexrs_kotlin::RuntimeRole::StringPlus)
-                        }
-                        CanonMethod::External { class, name, .. } => {
-                            symbols.type_desc(*class) == "Lkotlin/jvm/internal/Intrinsics;"
-                                && &**name == "stringPlus"
-                        }
-                        _ => false,
-                    };
-                    is_sp && sb_ty.is_some()
-                } =>
-                {
-                    if let (Some(sb_t), [a, b]) = (sb_ty, args.as_slice()) {
-                        let sb_v = c.alloc_val(Some(sb_t));
-                        let sb_op = CanonOperand::Val(sb_v);
-                        let init_target = sb_init.map_or_else(
-                            || CanonMethod::External {
-                                class: sb_t,
-                                name: "<init>".into(),
-                                desc: "()V".into(),
-                                is_std_box_value_of: false,
-                            },
-                            CanonMethod::Defined,
-                        );
-                        let app_str = CanonMethod::External {
-                            class: sb_t,
-                            name: "append".into(),
-                            desc: "(Ljava/lang/String;)Ljava/lang/StringBuilder;".into(),
-                            is_std_box_value_of: false,
-                        };
-                        let app_obj = CanonMethod::External {
-                            class: sb_t,
-                            name: "append".into(),
-                            desc: "(Ljava/lang/Object;)Ljava/lang/StringBuilder;".into(),
-                            is_std_box_value_of: false,
-                        };
-                        let to_str = CanonMethod::External {
-                            class: sb_t,
-                            name: "toString".into(),
-                            desc: "()Ljava/lang/String;".into(),
-                            is_std_box_value_of: false,
-                        };
-                        let prov = inst.prov.clone();
-                        let seq = vec![
-                            CanonInst {
-                                op: CanonOp::NewInstance {
-                                    dst: sb_v,
-                                    ty: sb_t,
-                                },
-                                prov: prov.clone(),
-                            },
-                            CanonInst {
-                                op: CanonOp::Invoke {
-                                    dst: None,
-                                    kind: CanonInvokeKind::Direct,
-                                    target: init_target,
-                                    args: vec![sb_op.clone()],
-                                },
-                                prov: prov.clone(),
-                            },
-                            CanonInst {
-                                op: CanonOp::Invoke {
-                                    dst: None,
-                                    kind: CanonInvokeKind::Virtual,
-                                    target: app_str,
-                                    args: vec![sb_op.clone(), a.clone()],
-                                },
-                                prov: prov.clone(),
-                            },
-                            CanonInst {
-                                op: CanonOp::Invoke {
-                                    dst: None,
-                                    kind: CanonInvokeKind::Virtual,
-                                    target: app_obj,
-                                    args: vec![sb_op.clone(), b.clone()],
-                                },
-                                prov: prov.clone(),
-                            },
-                            CanonInst {
-                                op: CanonOp::Invoke {
-                                    dst: Some(*dst),
-                                    kind: CanonInvokeKind::Virtual,
-                                    target: to_str,
-                                    args: vec![sb_op],
-                                },
-                                prov,
-                            },
-                        ];
-                        let n_new = seq.len();
-                        if let Some(blk) = c.blocks.get_mut(bi) {
-                            blk.insts.splice(i..=i, seq);
-                        }
-                        changed = true;
-                        i += n_new;
-                        continue;
+                KotlinRoleAction::AreEqualEnum(new_term) => {
+                    if let Some(blk) = c.blocks.get_mut(bi) {
+                        blk.insts.remove(i);
+                        blk.term = new_term;
                     }
+                    changed = true;
+                    uses_opt = None;
                 }
-                // §3.14: `Intrinsics.areEqual(a, b)` when both `a` and `b` have the same enum type
-                // and `dst` feeds only the block's `If(Eq/Ne, dst, 0)` terminator -> `If(Ne/Eq, a, b)`.
-                CanonOp::Invoke {
-                    dst: Some(dst),
-                    kind: CanonInvokeKind::Static,
-                    target,
-                    args,
-                } if args.len() == 2 && uses.get(dst.index()).copied().unwrap_or(0) == 1 && {
-                    match target {
-                        CanonMethod::Defined(mid) => {
-                            runtime.is(*mid, dexrs_kotlin::RuntimeRole::AreEqual)
-                        }
-                        CanonMethod::External { class, name, .. } => {
-                            symbols.type_desc(*class) == "Lkotlin/jvm/internal/Intrinsics;"
-                                && &**name == "areEqual"
-                        }
-                        _ => false,
-                    }
-                } =>
-                {
-                    if let (Some(et), [a, b]) = (enum_ty, args.as_slice()) {
-                        let ty_of = |op: &CanonOperand| match op {
-                            CanonOperand::Val(v) => c.value_types.get(v.index()).copied().flatten(),
-                            CanonOperand::Const(_) => None,
-                        };
-                        let same_enum = match (ty_of(a), ty_of(b)) {
-                            (Some(ta), Some(tb)) => {
-                                ta == tb && ctx.program.is_subtype(ta, et) == Subtype::Yes
-                            }
-                            _ => false,
-                        };
-                        if same_enum {
-                            let is_last =
-                                i + 1 == c.blocks.get(bi).map_or(0, |blk| blk.insts.len());
-                            if is_last {
-                                let rewrite_term = c.blocks.get(bi).and_then(|blk| {
-                                    if let CanonTerm::If {
-                                        pred: CanonPred::Int(cond),
-                                        lhs: CanonOperand::Val(lv),
-                                        rhs: CanonOperand::Const(CanonConst::I32(0)),
-                                        then_,
-                                        else_,
-                                    } = &blk.term
-                                    {
-                                        if *lv == *dst && matches!(cond, Cond::Eq | Cond::Ne) {
-                                            // `areEqual == 0` means `a != b`; `areEqual != 0` means `a == b`.
-                                            let new_cond = if *cond == Cond::Eq {
-                                                Cond::Ne
-                                            } else {
-                                                Cond::Eq
-                                            };
-                                            return Some(CanonTerm::If {
-                                                pred: CanonPred::Int(new_cond),
-                                                lhs: a.clone(),
-                                                rhs: b.clone(),
-                                                then_: *then_,
-                                                else_: *else_,
-                                            });
-                                        }
-                                    }
-                                    None
-                                });
-                                if let Some(new_term) = rewrite_term {
-                                    if let Some(blk) = c.blocks.get_mut(bi) {
-                                        blk.insts.remove(i);
-                                        blk.term = new_term;
-                                    }
-                                    changed = true;
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-                // Reconcile 1-char `StringBuilder.append("c")` vs `StringBuilder.append('c')`.
-                CanonOp::Invoke {
-                    dst: None,
-                    kind: CanonInvokeKind::Virtual,
-                    target,
-                    args,
-                } if args.len() == 2
-                    && sb_ty.is_some()
-                    && method_matches(
-                        ctx.program,
-                        target,
-                        "Ljava/lang/StringBuilder;",
-                        "append",
-                        Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
-                    ) =>
-                {
-                    if let (Some(sb_t), Some(CanonOperand::Const(CanonConst::Str(units)))) =
-                        (sb_ty, args.get(1))
+                KotlinRoleAction::SbAppendChar { sb_t, ch } => {
+                    if let Some(CanonOp::Invoke {
+                        target: t_mut,
+                        args: a_mut,
+                        ..
+                    }) = c
+                        .blocks
+                        .get_mut(bi)
+                        .and_then(|b| b.insts.get_mut(i))
+                        .map(|x| &mut x.op)
                     {
-                        if units.len() == 1 {
-                            let ch = i32::from(units[0]);
-                            if let Some(CanonOp::Invoke {
-                                target: t_mut,
-                                args: a_mut,
-                                ..
-                            }) = c
-                                .blocks
-                                .get_mut(bi)
-                                .and_then(|b| b.insts.get_mut(i))
-                                .map(|x| &mut x.op)
-                            {
-                                a_mut[1] = CanonOperand::Const(CanonConst::I32(ch));
-                                *t_mut = CanonMethod::External {
-                                    class: sb_t,
-                                    name: "append".into(),
-                                    desc: "(C)Ljava/lang/StringBuilder;".into(),
-                                    is_std_box_value_of: false,
-                                };
-                                changed = true;
-                            }
-                        }
+                        a_mut[1] = CanonOperand::Const(CanonConst::I32(ch));
+                        *t_mut = cache.sb_ext_app_char(sb_t);
+                        changed = true;
                     }
+                    i += 1;
                 }
-                _ => {}
             }
-            i += 1;
         }
     }
 
@@ -3132,254 +3788,300 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
     // (b) Fold identity `b = Arrays.copyOf(a, N)` where `a = NewArray(ty, Const(N))` (`N >= 0`)
     //     and `a` is used ONLY by `ArrayPut`s before `copyOf` and by `copyOf` itself (kotlinc's
     //     spread/varargs `String.format(fmt, *arrayOf(...))`).
-    let uses = count_uses(c, fuel)?;
     let mut copy_of_aliases: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
-    for bi in 0..c.blocks.len() {
-        let mut init_classes: BTreeSet<TypeId> = BTreeSet::new();
-        let mut new_arrays: BTreeMap<CanonValueId, i32> = BTreeMap::new();
-        let mut array_put_counts: BTreeMap<CanonValueId, u32> = BTreeMap::new();
-        let mut i = 0;
-        while let Some(inst) = c.blocks.get(bi).and_then(|b| b.insts.get(i)) {
-            fuel.consume(1).ok()?;
-            match &inst.op {
-                CanonOp::NewArray {
-                    dst,
-                    len: CanonOperand::Const(CanonConst::I32(n)),
-                    ..
-                } if *n >= 0 => {
-                    new_arrays.insert(*dst, *n);
-                }
-                CanonOp::ArrayPut {
-                    array: CanonOperand::Val(arr),
-                    ..
-                } => {
-                    *array_put_counts.entry(*arr).or_insert(0) += 1;
-                }
-                CanonOp::StaticGet { dst, field, .. } => {
-                    let cls = match field {
-                        CanonField::Defined(fid) | CanonField::Raw(fid) => {
-                            symbols.get_field(*fid).map(|fs| fs.class)
-                        }
-                        CanonField::External { class, .. } => Some(*class),
-                    };
-                    if let Some(cty) = cls {
-                        let cdesc = symbols.type_desc(cty);
-                        let is_pure_stdlib_singleton = cdesc == "Lkotlin/Unit;"
-                            || cdesc == "Lkotlin/Result;"
-                            || ctx
-                                .program
-                                .class(cty)
-                                .is_some_and(|cl| kp.facts().is_singleton_holder(cl.id));
-                        if (init_classes.contains(&cty) || is_pure_stdlib_singleton)
-                            && uses.get(dst.index()).copied().unwrap_or(0) == 0
-                        {
-                            if let Some(blk) = c.blocks.get_mut(bi) {
-                                blk.insts.remove(i);
+    let has_ab_candidate = c.blocks.iter().any(|blk| {
+        blk.insts.iter().any(|inst| {
+            matches!(
+                inst.op,
+                CanonOp::StaticGet { .. } | CanonOp::NewArray { .. }
+            )
+        })
+    });
+    if has_ab_candidate {
+        let uses = count_uses(c, fuel)?;
+        let unit_ty = cache.unit_ty;
+        let result_ty = cache.result_ty;
+        let arrays_ty = cache.arrays_ty;
+        for bi in 0..c.blocks.len() {
+            let mut init_classes: BTreeSet<TypeId> = BTreeSet::new();
+            let mut new_arrays: BTreeMap<CanonValueId, i32> = BTreeMap::new();
+            let mut array_put_counts: BTreeMap<CanonValueId, u32> = BTreeMap::new();
+            let mut i = 0;
+            while let Some(inst) = c.blocks.get(bi).and_then(|b| b.insts.get(i)) {
+                fuel.consume(1).ok()?;
+                match &inst.op {
+                    CanonOp::NewArray {
+                        dst,
+                        len: CanonOperand::Const(CanonConst::I32(n)),
+                        ..
+                    } if *n >= 0 => {
+                        new_arrays.insert(*dst, *n);
+                    }
+                    CanonOp::ArrayPut {
+                        array: CanonOperand::Val(arr),
+                        ..
+                    } => {
+                        *array_put_counts.entry(*arr).or_insert(0) += 1;
+                    }
+                    CanonOp::StaticGet { dst, field, .. } => {
+                        let cls = match field {
+                            CanonField::Defined(fid) | CanonField::Raw(fid) => {
+                                symbols.get_field(*fid).map(|fs| fs.class)
                             }
-                            changed = true;
-                            continue;
-                        }
-                        init_classes.insert(cty);
-                    }
-                }
-                CanonOp::StaticPut { field, .. } => {
-                    let cls = match field {
-                        CanonField::Defined(fid) | CanonField::Raw(fid) => {
-                            symbols.get_field(*fid).map(|fs| fs.class)
-                        }
-                        CanonField::External { class, .. } => Some(*class),
-                    };
-                    if let Some(cty) = cls {
-                        init_classes.insert(cty);
-                    }
-                }
-                CanonOp::Invoke {
-                    dst: Some(dst),
-                    kind: CanonInvokeKind::Static,
-                    target,
-                    args,
-                } if args.len() == 2
-                    && method_matches(
-                        ctx.program,
-                        target,
-                        "Ljava/util/Arrays;",
-                        "copyOf",
-                        Some("([Ljava/lang/Object;I)[Ljava/lang/Object;"),
-                    ) =>
-                {
-                    if let (
-                        CanonOperand::Val(arr_v),
-                        CanonOperand::Const(CanonConst::I32(copy_n)),
-                    ) = (&args[0], &args[1])
-                    {
-                        if new_arrays.get(arr_v) == Some(copy_n) {
-                            let puts = array_put_counts.get(arr_v).copied().unwrap_or(0);
-                            let total_uses = uses.get(arr_v.index()).copied().unwrap_or(0);
-                            if total_uses == puts + 1 {
-                                copy_of_aliases.insert(*dst, CanonOperand::Val(*arr_v));
+                            CanonField::External { class, .. } => Some(*class),
+                        };
+                        if let Some(cty) = cls {
+                            let is_pure_stdlib_singleton = unit_ty == Some(cty)
+                                || result_ty == Some(cty)
+                                || ctx
+                                    .program
+                                    .class(cty)
+                                    .is_some_and(|cl| kp.facts().is_singleton_holder(cl.id));
+                            if (init_classes.contains(&cty) || is_pure_stdlib_singleton)
+                                && uses.get(dst.index()).copied().unwrap_or(0) == 0
+                            {
                                 if let Some(blk) = c.blocks.get_mut(bi) {
                                     blk.insts.remove(i);
                                 }
                                 changed = true;
                                 continue;
                             }
+                            init_classes.insert(cty);
                         }
                     }
-                }
-                CanonOp::Invoke {
-                    kind: CanonInvokeKind::Static,
-                    target,
-                    ..
-                } => {
-                    let cls = match target {
-                        CanonMethod::Defined(mid) | CanonMethod::Raw(mid) => {
-                            symbols.get_method(*mid).map(|ms| ms.class)
+                    CanonOp::StaticPut { field, .. } => {
+                        let cls = match field {
+                            CanonField::Defined(fid) | CanonField::Raw(fid) => {
+                                symbols.get_field(*fid).map(|fs| fs.class)
+                            }
+                            CanonField::External { class, .. } => Some(*class),
+                        };
+                        if let Some(cty) = cls {
+                            init_classes.insert(cty);
                         }
-                        CanonMethod::External { class, .. } => Some(*class),
-                        _ => None,
-                    };
-                    if let Some(cty) = cls {
-                        init_classes.insert(cty);
                     }
+                    CanonOp::Invoke {
+                        dst: Some(dst),
+                        kind: CanonInvokeKind::Static,
+                        target,
+                        args,
+                    } if args.len() == 2
+                        && !new_arrays.is_empty()
+                        && arrays_ty.is_some_and(|aty| {
+                            method_matches_ty(
+                                symbols,
+                                target,
+                                aty,
+                                "copyOf",
+                                Some("([Ljava/lang/Object;I)[Ljava/lang/Object;"),
+                            )
+                        }) =>
+                    {
+                        if let (
+                            CanonOperand::Val(arr_v),
+                            CanonOperand::Const(CanonConst::I32(copy_n)),
+                        ) = (&args[0], &args[1])
+                        {
+                            if new_arrays.get(arr_v) == Some(copy_n) {
+                                let puts = array_put_counts.get(arr_v).copied().unwrap_or(0);
+                                let total_uses = uses.get(arr_v.index()).copied().unwrap_or(0);
+                                if total_uses == puts + 1 {
+                                    copy_of_aliases.insert(*dst, CanonOperand::Val(*arr_v));
+                                    if let Some(blk) = c.blocks.get_mut(bi) {
+                                        blk.insts.remove(i);
+                                    }
+                                    changed = true;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    CanonOp::Invoke {
+                        kind: CanonInvokeKind::Static,
+                        target,
+                        ..
+                    } => {
+                        let cls = match target {
+                            CanonMethod::Defined(mid) | CanonMethod::Raw(mid) => {
+                                symbols.get_method(*mid).map(|ms| ms.class)
+                            }
+                            CanonMethod::External { class, .. } => Some(*class),
+                            _ => None,
+                        };
+                        if let Some(cty) = cls {
+                            init_classes.insert(cty);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+                i += 1;
             }
-            i += 1;
         }
     }
     // (c) If block `bi` has a single non-catch predecessor `p` that ended with a branch testing
     //     `t = InstanceOf(x, T)` and `bi` is the true-edge of `x instanceof T`, then `CheckCast(x, T)`
     //     in `bi` cannot throw and is an identity (`dst -> x`).
-    c.rebuild_indices_fueled(fuel)?;
-    for bi in 0..c.blocks.len() {
-        let Some(blk) = c.blocks.get(bi) else {
-            continue;
-        };
-        if blk.preds.len() != 1 || blk.preds[0].is_catch {
-            continue;
-        }
-        let pred_idx = blk.preds[0].block.index();
-        let Some(pblk) = c.blocks.get(pred_idx) else {
-            continue;
-        };
-        let tested_val = match &pblk.term {
-            CanonTerm::If {
-                pred: CanonPred::Int(Cond::Eq),
-                lhs: CanonOperand::Val(v),
-                rhs: CanonOperand::Const(CanonConst::I32(0)),
-                else_,
-                ..
-            } if else_.index() == bi => Some(*v),
-            CanonTerm::If {
-                pred: CanonPred::Int(Cond::Ne),
-                lhs: CanonOperand::Val(v),
-                rhs: CanonOperand::Const(CanonConst::I32(0)),
-                then_,
-                ..
-            } if then_.index() == bi => Some(*v),
-            _ => None,
-        };
-        let Some(tv) = tested_val else {
-            continue;
-        };
-        let proven = pblk.insts.iter().find_map(|inst| match &inst.op {
-            CanonOp::InstanceOf { dst, obj, ty } if *dst == tv => Some((obj.clone(), *ty)),
-            _ => None,
-        });
-        let Some((proven_obj, proven_ty)) = proven else {
-            continue;
-        };
-        let mut i = 0;
-        while let Some(inst) = c.blocks.get(bi).and_then(|b| b.insts.get(i)) {
-            fuel.consume(1).ok()?;
-            if let CanonOp::CheckCast { dst, obj, ty } = &inst.op {
-                if *obj == proven_obj && *ty == proven_ty {
-                    copy_of_aliases.insert(*dst, proven_obj.clone());
-                    if let Some(blk_mut) = c.blocks.get_mut(bi) {
-                        blk_mut.insts.remove(i);
-                    }
-                    changed = true;
-                    continue;
-                }
+    if c.blocks.len() > 1 {
+        c.rebuild_indices_fueled(fuel)?;
+        for bi in 0..c.blocks.len() {
+            let Some(blk) = c.blocks.get(bi) else {
+                continue;
+            };
+            if blk.preds.len() != 1 || blk.preds[0].is_catch {
+                continue;
             }
-            i += 1;
+            let pred_idx = blk.preds[0].block.index();
+            let Some(pblk) = c.blocks.get(pred_idx) else {
+                continue;
+            };
+            let tested_val = match &pblk.term {
+                CanonTerm::If {
+                    pred: CanonPred::Int(Cond::Eq),
+                    lhs: CanonOperand::Val(v),
+                    rhs: CanonOperand::Const(CanonConst::I32(0)),
+                    else_,
+                    ..
+                } if else_.index() == bi => Some(*v),
+                CanonTerm::If {
+                    pred: CanonPred::Int(Cond::Ne),
+                    lhs: CanonOperand::Val(v),
+                    rhs: CanonOperand::Const(CanonConst::I32(0)),
+                    then_,
+                    ..
+                } if then_.index() == bi => Some(*v),
+                _ => None,
+            };
+            let Some(tv) = tested_val else {
+                continue;
+            };
+            let proven = pblk.insts.iter().find_map(|inst| match &inst.op {
+                CanonOp::InstanceOf { dst, obj, ty } if *dst == tv => Some((obj.clone(), *ty)),
+                _ => None,
+            });
+            let Some((proven_obj, proven_ty)) = proven else {
+                continue;
+            };
+            let mut i = 0;
+            while let Some(inst) = c.blocks.get(bi).and_then(|b| b.insts.get(i)) {
+                fuel.consume(1).ok()?;
+                if let CanonOp::CheckCast { dst, obj, ty } = &inst.op {
+                    if *obj == proven_obj && *ty == proven_ty {
+                        copy_of_aliases.insert(*dst, proven_obj.clone());
+                        if let Some(blk_mut) = c.blocks.get_mut(bi) {
+                            blk_mut.insts.remove(i);
+                        }
+                        changed = true;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
         }
     }
 
     // (d) Fold `CollectionsKt.collectionSizeOrDefault(coll, Const(_))` -> `Collection.size(coll)`
     //     when `coll` has known static type `<= Ljava/util/Collection;` (reversing `legalise.rs`
     //     §0c, where `collectionSizeOrDefault` is defined in stdlib as `if (this is Collection) size else default`).
-    if let Some(coll_ty) = symbols.lookup_type("Ljava/util/Collection;") {
-        let mut known_coll: BTreeSet<CanonValueId> = BTreeSet::new();
-        for (vi, vt) in c.value_types.iter().enumerate() {
-            if let Some(t) = vt {
-                if *t == coll_ty || ctx.program.is_subtype(*t, coll_ty) == Subtype::Yes {
-                    known_coll.insert(CanonValueId(vi as u32));
-                }
-            }
-        }
-        // Also collect return values of `Invoke` whose declared return type is `<= Collection`.
+    if let (Some(coll_ty), Some(ck_ty)) = (cache.coll_ty, cache.collections_kt_ty) {
+        let mut has_csd = false;
         for blk in &c.blocks {
             for inst in &blk.insts {
-                if let CanonOp::Invoke {
-                    dst: Some(dst),
-                    target,
-                    ..
-                } = &inst.op
-                {
-                    let ret_ty = match target {
-                        CanonMethod::Defined(mid) | CanonMethod::Raw(mid) => symbols
-                            .get_method(*mid)
-                            .and_then(|ms| symbols.get_proto(ms.proto))
-                            .map(|pr| pr.ret),
-                        CanonMethod::External { desc, .. } => desc
-                            .rsplit_once(')')
-                            .and_then(|(_, r)| symbols.lookup_type(r)),
-                        _ => None,
-                    };
-                    if let Some(rt) = ret_ty {
-                        if rt == coll_ty || ctx.program.is_subtype(rt, coll_ty) == Subtype::Yes {
-                            known_coll.insert(*dst);
-                        }
-                    }
-                }
-            }
-        }
-        for blk in &mut c.blocks {
-            for inst in &mut blk.insts {
                 fuel.consume(1).ok()?;
                 if let CanonOp::Invoke {
-                    dst: Some(dst),
+                    dst: Some(_),
                     kind: CanonInvokeKind::Static,
                     target,
                     args,
                 } = &inst.op
                 {
                     if args.len() == 2
-                        && method_matches(
-                            ctx.program,
+                        && method_matches_ty(
+                            symbols,
                             target,
-                            "Lkotlin/collections/CollectionsKt;",
+                            ck_ty,
                             "collectionSizeOrDefault",
                             Some("(Ljava/lang/Iterable;I)I"),
                         )
                     {
-                        if let (CanonOperand::Val(cv), CanonOperand::Const(CanonConst::I32(_))) =
-                            (&args[0], &args[1])
+                        has_csd = true;
+                    }
+                }
+            }
+        }
+        if has_csd {
+            let mut known_coll: BTreeSet<CanonValueId> = BTreeSet::new();
+            for (vi, vt) in c.value_types.iter().enumerate() {
+                if let Some(t) = vt {
+                    if *t == coll_ty || ctx.program.is_subtype(*t, coll_ty) == Subtype::Yes {
+                        known_coll.insert(CanonValueId(vi as u32));
+                    }
+                }
+            }
+            // Also collect return values of `Invoke` whose declared return type is `<= Collection`.
+            for blk in &c.blocks {
+                for inst in &blk.insts {
+                    if let CanonOp::Invoke {
+                        dst: Some(dst),
+                        target,
+                        ..
+                    } = &inst.op
+                    {
+                        let ret_ty = match target {
+                            CanonMethod::Defined(mid) | CanonMethod::Raw(mid) => symbols
+                                .get_method(*mid)
+                                .and_then(|ms| symbols.get_proto(ms.proto))
+                                .map(|pr| pr.ret),
+                            CanonMethod::External { desc, .. } => desc
+                                .rsplit_once(')')
+                                .and_then(|(_, r)| symbols.lookup_type(r)),
+                            _ => None,
+                        };
+                        if let Some(rt) = ret_ty {
+                            if rt == coll_ty || ctx.program.is_subtype(rt, coll_ty) == Subtype::Yes
+                            {
+                                known_coll.insert(*dst);
+                            }
+                        }
+                    }
+                }
+            }
+            for blk in &mut c.blocks {
+                for inst in &mut blk.insts {
+                    if let CanonOp::Invoke {
+                        dst: Some(dst),
+                        kind: CanonInvokeKind::Static,
+                        target,
+                        args,
+                    } = &inst.op
+                    {
+                        if args.len() == 2
+                            && method_matches_ty(
+                                symbols,
+                                target,
+                                ck_ty,
+                                "collectionSizeOrDefault",
+                                Some("(Ljava/lang/Iterable;I)I"),
+                            )
                         {
-                            if known_coll.contains(cv) {
-                                inst.op = CanonOp::Invoke {
-                                    dst: Some(*dst),
-                                    kind: CanonInvokeKind::Interface,
-                                    target: CanonMethod::External {
-                                        class: coll_ty,
-                                        name: "size".into(),
-                                        desc: "()I".into(),
-                                        is_std_box_value_of: false,
-                                    },
-                                    args: vec![CanonOperand::Val(*cv)],
-                                };
-                                changed = true;
+                            if let (
+                                CanonOperand::Val(cv),
+                                CanonOperand::Const(CanonConst::I32(_)),
+                            ) = (&args[0], &args[1])
+                            {
+                                if known_coll.contains(cv) {
+                                    inst.op = CanonOp::Invoke {
+                                        dst: Some(*dst),
+                                        kind: CanonInvokeKind::Interface,
+                                        target: CanonMethod::External {
+                                            class: coll_ty,
+                                            name: Rc::from("size"),
+                                            desc: Rc::from("()I"),
+                                            is_std_box_value_of: false,
+                                        },
+                                        args: vec![CanonOperand::Val(*cv)],
+                                    };
+                                    changed = true;
+                                }
                             }
                         }
                     }
@@ -3392,68 +4094,71 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
     //     `b0: if (v == 0) goto b1 else b2; b1 (sole pred b0): ...; goto b2; b2: p = phi [b0: v, b1: 0]`
     //     On every path entering `b2`, `p == v` (because on `b0 -> b1 -> b2`, `v == 0`!), so
     //     replace `p` with `v` and remove the trivial phi!
-    for bi in 0..c.blocks.len() {
-        let Some(blk) = c.blocks.get(bi) else {
-            continue;
-        };
-        if blk.preds.len() != 2 || blk.preds.iter().any(|p| p.is_catch) || blk.phis.is_empty() {
-            continue;
-        }
-        let p0 = blk.preds[0].block.index();
-        let p1 = blk.preds[1].block.index();
-        let mut to_remove = Vec::new();
-        for (pi, phi) in blk.phis.iter().enumerate() {
-            if phi.args.len() != 2 {
-                continue;
-            }
-            // Check both orientations: (val_pred, zero_pred).
-            let pair = match (&phi.args[0], &phi.args[1]) {
-                (CanonOperand::Val(v), CanonOperand::Const(CanonConst::I32(0))) => {
-                    Some((*v, p0, p1))
-                }
-                (CanonOperand::Const(CanonConst::I32(0)), CanonOperand::Val(v)) => {
-                    Some((*v, p1, p0))
-                }
-                _ => None,
-            };
-            let Some((v, val_pred, zero_pred)) = pair else {
+    let has_phis = c.blocks.iter().any(|b| !b.phis.is_empty());
+    if has_phis {
+        for bi in 0..c.blocks.len() {
+            let Some(blk) = c.blocks.get(bi) else {
                 continue;
             };
-            let z_ok = c.blocks.get(zero_pred).is_some_and(|zb| {
-                zb.preds.len() == 1
-                    && !zb.preds[0].is_catch
-                    && zb.preds[0].block.index() == val_pred
-            });
-            if !z_ok {
+            if blk.preds.len() != 2 || blk.preds.iter().any(|p| p.is_catch) || blk.phis.is_empty() {
                 continue;
             }
-            let cond_proves_zero = c.blocks.get(val_pred).is_some_and(|vb| match &vb.term {
-                CanonTerm::If {
-                    pred: CanonPred::Int(Cond::Eq),
-                    lhs: CanonOperand::Val(lv),
-                    rhs: CanonOperand::Const(CanonConst::I32(0)),
-                    then_,
-                    else_,
-                } => *lv == v && then_.index() == zero_pred && else_.index() == bi,
-                CanonTerm::If {
-                    pred: CanonPred::Int(Cond::Ne),
-                    lhs: CanonOperand::Val(lv),
-                    rhs: CanonOperand::Const(CanonConst::I32(0)),
-                    then_,
-                    else_,
-                } => *lv == v && then_.index() == bi && else_.index() == zero_pred,
-                _ => false,
-            });
-            if cond_proves_zero {
-                copy_of_aliases.insert(phi.dst, CanonOperand::Val(v));
-                to_remove.push(pi);
-                changed = true;
+            let p0 = blk.preds[0].block.index();
+            let p1 = blk.preds[1].block.index();
+            let mut to_remove = Vec::new();
+            for (pi, phi) in blk.phis.iter().enumerate() {
+                if phi.args.len() != 2 {
+                    continue;
+                }
+                // Check both orientations: (val_pred, zero_pred).
+                let pair = match (&phi.args[0], &phi.args[1]) {
+                    (CanonOperand::Val(v), CanonOperand::Const(CanonConst::I32(0))) => {
+                        Some((*v, p0, p1))
+                    }
+                    (CanonOperand::Const(CanonConst::I32(0)), CanonOperand::Val(v)) => {
+                        Some((*v, p1, p0))
+                    }
+                    _ => None,
+                };
+                let Some((v, val_pred, zero_pred)) = pair else {
+                    continue;
+                };
+                let z_ok = c.blocks.get(zero_pred).is_some_and(|zb| {
+                    zb.preds.len() == 1
+                        && !zb.preds[0].is_catch
+                        && zb.preds[0].block.index() == val_pred
+                });
+                if !z_ok {
+                    continue;
+                }
+                let cond_proves_zero = c.blocks.get(val_pred).is_some_and(|vb| match &vb.term {
+                    CanonTerm::If {
+                        pred: CanonPred::Int(Cond::Eq),
+                        lhs: CanonOperand::Val(lv),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_,
+                        else_,
+                    } => *lv == v && then_.index() == zero_pred && else_.index() == bi,
+                    CanonTerm::If {
+                        pred: CanonPred::Int(Cond::Ne),
+                        lhs: CanonOperand::Val(lv),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_,
+                        else_,
+                    } => *lv == v && then_.index() == bi && else_.index() == zero_pred,
+                    _ => false,
+                });
+                if cond_proves_zero {
+                    copy_of_aliases.insert(phi.dst, CanonOperand::Val(v));
+                    to_remove.push(pi);
+                    changed = true;
+                }
             }
-        }
-        if !to_remove.is_empty() {
-            if let Some(blk_mut) = c.blocks.get_mut(bi) {
-                for pi in to_remove.into_iter().rev() {
-                    blk_mut.phis.remove(pi);
+            if !to_remove.is_empty() {
+                if let Some(blk_mut) = c.blocks.get_mut(bi) {
+                    for pi in to_remove.into_iter().rev() {
+                        blk_mut.phis.remove(pi);
+                    }
                 }
             }
         }
@@ -3462,6 +4167,7 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
     // (f) Fold `b = Boxing.box*(x)` followed by `u = Box/Number.xxxValue(b)` -> `u = x` (and drop
     //     `b` if dead). `Boxing.box*` returns a non-null standard box with identical primitive value.
     {
+        let boxing_ty = cache.boxing_ty;
         let mut boxed_prims: BTreeMap<CanonValueId, (CanonOperand, &'static str)> = BTreeMap::new();
         for blk in &c.blocks {
             for inst in &blk.insts {
@@ -3491,8 +4197,7 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
                                 _ => None,
                             },
                             CanonMethod::External { class, name, .. }
-                                if symbols.type_desc(*class)
-                                    == "Lkotlin/coroutines/jvm/internal/Boxing;" =>
+                                if boxing_ty == Some(*class) =>
                             {
                                 match &**name {
                                     "boxBoolean" => Some("booleanValue"),
@@ -3611,178 +4316,162 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
     //     effects), `sb_in` never escapes, and `s` is used ONLY by `sb_out.append(s)` in the same
     //     block: splice `sb_in`'s appends in place of `sb_out.append(s)` and remove `sb_in`.
     if let Some(sb_t) = sb_ty {
-        let mut sb_flat_changed = true;
-        while sb_flat_changed {
-            sb_flat_changed = false;
-            let uses_cur = count_uses(c, fuel)?;
-            for bi in 0..c.blocks.len() {
-                fuel.consume(1).ok()?;
-                let Some(blk) = c.blocks.get(bi) else {
-                    continue;
-                };
-                // Find a candidate `(new_idx, sb_in, to_str_idx, str_val, append_ops, outer_idx)`.
-                let mut found: Option<(
-                    Vec<usize>,
-                    Vec<(CanonMethod, CanonOperand, Box<str>)>,
-                    usize,
-                    CanonValueId,
-                )> = None;
-                for (ni, inst) in blk.insts.iter().enumerate() {
-                    let CanonOp::NewInstance { dst: sb_in, ty } = inst.op else {
+        let has_sb_new = c.blocks.iter().any(|blk| {
+            blk.insts
+                .iter()
+                .any(|inst| matches!(inst.op, CanonOp::NewInstance { ty, .. } if ty == sb_t))
+        });
+        if has_sb_new {
+            let mut sb_flat_changed = true;
+            while sb_flat_changed {
+                sb_flat_changed = false;
+                let uses_cur = count_uses(c, fuel)?;
+                for bi in 0..c.blocks.len() {
+                    fuel.consume(1).ok()?;
+                    let Some(blk) = c.blocks.get(bi) else {
                         continue;
                     };
-                    if ty != sb_t {
-                        continue;
-                    }
-                    let mut remove_indices = vec![ni];
-                    let mut parts: Vec<(CanonMethod, CanonOperand, Box<str>)> = Vec::new();
-                    let mut str_val: Option<(usize, CanonValueId)> = None;
-                    let mut ok = true;
-                    let mut saw_init = false;
-                    let mut sb_uses_in_block = 0u32;
-                    for (j, jinst) in blk.insts.iter().enumerate().skip(ni + 1) {
-                        let mut uses_sb = false;
-                        jinst.op.for_each_operand(|op| {
-                            if *op == CanonOperand::Val(sb_in) {
-                                uses_sb = true;
-                            }
-                        });
-                        if !uses_sb {
+                    // Find a candidate `(new_idx, sb_in, to_str_idx, str_val, append_ops, outer_idx)`.
+                    let mut found: Option<(
+                        Vec<usize>,
+                        Vec<(CanonMethod, CanonOperand, CanonProv)>,
+                        usize,
+                        CanonValueId,
+                    )> = None;
+                    for (ni, inst) in blk.insts.iter().enumerate() {
+                        let CanonOp::NewInstance { dst: sb_in, ty } = inst.op else {
+                            continue;
+                        };
+                        if ty != sb_t {
                             continue;
                         }
-                        if str_val.is_some() {
-                            // `sb_in` used again after `toString()`.
-                            ok = false;
-                            break;
-                        }
-                        match &jinst.op {
-                            CanonOp::Invoke {
-                                dst: None,
-                                kind: CanonInvokeKind::Direct,
-                                target,
-                                args,
-                            } if !saw_init
-                                && args.first() == Some(&CanonOperand::Val(sb_in))
-                                && method_matches(
-                                    ctx.program,
-                                    target,
-                                    "Ljava/lang/StringBuilder;",
-                                    "<init>",
-                                    None,
-                                ) =>
-                            {
-                                saw_init = true;
-                                sb_uses_in_block += 1;
-                                remove_indices.push(j);
-                                if args.len() == 2 {
-                                    // `new StringBuilder(String)` initial segment.
-                                    if matches!(
-                                        target,
-                                        CanonMethod::External { desc, .. }
-                                            if &**desc == "(Ljava/lang/String;)V"
-                                    ) {
-                                        let app_str = CanonMethod::External {
-                                            class: sb_t,
-                                            name: "append".into(),
-                                            desc: "(Ljava/lang/String;)Ljava/lang/StringBuilder;"
-                                                .into(),
-                                            is_std_box_value_of: false,
-                                        };
-                                        parts.push((app_str, args[1].clone(), jinst.prov.clone()));
-                                    } else {
-                                        ok = false;
-                                        break;
-                                    }
-                                } else if args.len() != 1 {
-                                    ok = false;
-                                    break;
+                        let mut remove_indices = vec![ni];
+                        let mut parts: Vec<(CanonMethod, CanonOperand, CanonProv)> = Vec::new();
+                        let mut str_val: Option<(usize, CanonValueId)> = None;
+                        let mut ok = true;
+                        let mut saw_init = false;
+                        let mut sb_uses_in_block = 0u32;
+                        for (j, jinst) in blk.insts.iter().enumerate().skip(ni + 1) {
+                            let mut uses_sb = false;
+                            jinst.op.for_each_operand(|op| {
+                                if *op == CanonOperand::Val(sb_in) {
+                                    uses_sb = true;
                                 }
+                            });
+                            if !uses_sb {
+                                continue;
                             }
-                            CanonOp::Invoke {
-                                dst: None,
-                                kind: CanonInvokeKind::Virtual,
-                                target,
-                                args,
-                            } if saw_init
-                                && args.len() == 2
-                                && args[0] == CanonOperand::Val(sb_in)
-                                && args[1] != CanonOperand::Val(sb_in)
-                                && method_matches(
-                                    ctx.program,
-                                    target,
-                                    "Ljava/lang/StringBuilder;",
-                                    "append",
-                                    None,
-                                ) =>
-                            {
-                                // Only immutable `String` / primitive appends (no `Object.toString()`
-                                // or `CharSequence` side effects).
-                                let pure_append = match target {
-                                    CanonMethod::External { desc, .. } => matches!(
-                                        &**desc,
-                                        "(Ljava/lang/String;)Ljava/lang/StringBuilder;"
-                                            | "(Z)Ljava/lang/StringBuilder;"
-                                            | "(C)Ljava/lang/StringBuilder;"
-                                            | "(I)Ljava/lang/StringBuilder;"
-                                            | "(J)Ljava/lang/StringBuilder;"
-                                            | "(F)Ljava/lang/StringBuilder;"
-                                            | "(D)Ljava/lang/StringBuilder;"
-                                    ),
-                                    _ => false,
-                                };
-                                if !pure_append {
-                                    ok = false;
-                                    break;
-                                }
-                                sb_uses_in_block += 1;
-                                remove_indices.push(j);
-                                parts.push((target.clone(), args[1].clone(), jinst.prov.clone()));
-                            }
-                            CanonOp::Invoke {
-                                dst: Some(sv),
-                                kind: CanonInvokeKind::Virtual,
-                                target,
-                                args,
-                            } if saw_init
-                                && args.len() == 1
-                                && args[0] == CanonOperand::Val(sb_in)
-                                && method_matches(
-                                    ctx.program,
-                                    target,
-                                    "Ljava/lang/StringBuilder;",
-                                    "toString",
-                                    Some("()Ljava/lang/String;"),
-                                ) =>
-                            {
-                                sb_uses_in_block += 1;
-                                remove_indices.push(j);
-                                str_val = Some((j, *sv));
-                            }
-                            _ => {
+                            if str_val.is_some() {
+                                // `sb_in` used again after `toString()`.
                                 ok = false;
                                 break;
                             }
+                            match &jinst.op {
+                                CanonOp::Invoke {
+                                    dst: None,
+                                    kind: CanonInvokeKind::Direct,
+                                    target,
+                                    args,
+                                } if !saw_init
+                                    && args.first() == Some(&CanonOperand::Val(sb_in))
+                                    && method_matches_ty(symbols, target, sb_t, "<init>", None) =>
+                                {
+                                    saw_init = true;
+                                    sb_uses_in_block += 1;
+                                    remove_indices.push(j);
+                                    if args.len() == 2 {
+                                        // `new StringBuilder(String)` initial segment.
+                                        if matches!(
+                                            target,
+                                            CanonMethod::External { desc, .. }
+                                                if &**desc == "(Ljava/lang/String;)V"
+                                        ) {
+                                            let app_str = cache.sb_ext_app_str(sb_t);
+                                            parts.push((app_str, args[1].clone(), jinst.prov));
+                                        } else {
+                                            ok = false;
+                                            break;
+                                        }
+                                    } else if args.len() != 1 {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                CanonOp::Invoke {
+                                    dst: None,
+                                    kind: CanonInvokeKind::Virtual,
+                                    target,
+                                    args,
+                                } if saw_init
+                                    && args.len() == 2
+                                    && args[0] == CanonOperand::Val(sb_in)
+                                    && args[1] != CanonOperand::Val(sb_in)
+                                    && method_matches_ty(symbols, target, sb_t, "append", None) =>
+                                {
+                                    // Only immutable `String` / primitive appends (no `Object.toString()`
+                                    // or `CharSequence` side effects).
+                                    let pure_append = match target {
+                                        CanonMethod::External { desc, .. } => matches!(
+                                            &**desc,
+                                            "(Ljava/lang/String;)Ljava/lang/StringBuilder;"
+                                                | "(Z)Ljava/lang/StringBuilder;"
+                                                | "(C)Ljava/lang/StringBuilder;"
+                                                | "(I)Ljava/lang/StringBuilder;"
+                                                | "(J)Ljava/lang/StringBuilder;"
+                                                | "(F)Ljava/lang/StringBuilder;"
+                                                | "(D)Ljava/lang/StringBuilder;"
+                                        ),
+                                        _ => false,
+                                    };
+                                    if !pure_append {
+                                        ok = false;
+                                        break;
+                                    }
+                                    sb_uses_in_block += 1;
+                                    remove_indices.push(j);
+                                    parts.push((target.clone(), args[1].clone(), jinst.prov));
+                                }
+                                CanonOp::Invoke {
+                                    dst: Some(sv),
+                                    kind: CanonInvokeKind::Virtual,
+                                    target,
+                                    args,
+                                } if saw_init
+                                    && args.len() == 1
+                                    && args[0] == CanonOperand::Val(sb_in)
+                                    && method_matches_ty(
+                                        symbols,
+                                        target,
+                                        sb_t,
+                                        "toString",
+                                        Some("()Ljava/lang/String;"),
+                                    ) =>
+                                {
+                                    sb_uses_in_block += 1;
+                                    remove_indices.push(j);
+                                    str_val = Some((j, *sv));
+                                }
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
                         }
-                    }
-                    if !ok || !saw_init {
-                        continue;
-                    }
-                    let Some((to_str_idx, sv)) = str_val else {
-                        continue;
-                    };
-                    if uses_cur.get(sb_in.index()).copied().unwrap_or(0) != sb_uses_in_block {
-                        continue;
-                    }
-                    if uses_cur.get(sv.index()).copied().unwrap_or(0) != 1 {
-                        continue;
-                    }
-                    // Find the single consumer `sb_out.append(sv)` later in the same block.
-                    let outer_hit =
-                        blk.insts
-                            .iter()
-                            .enumerate()
-                            .skip(to_str_idx + 1)
-                            .find_map(|(k, kinst)| match &kinst.op {
+                        if !ok || !saw_init {
+                            continue;
+                        }
+                        let Some((to_str_idx, sv)) = str_val else {
+                            continue;
+                        };
+                        if uses_cur.get(sb_in.index()).copied().unwrap_or(0) != sb_uses_in_block {
+                            continue;
+                        }
+                        if uses_cur.get(sv.index()).copied().unwrap_or(0) != 1 {
+                            continue;
+                        }
+                        // Find the single consumer `sb_out.append(sv)` later in the same block.
+                        let outer_hit = blk.insts.iter().enumerate().skip(to_str_idx + 1).find_map(
+                            |(k, kinst)| match &kinst.op {
                                 CanonOp::Invoke {
                                     dst: None,
                                     kind: CanonInvokeKind::Virtual,
@@ -3790,10 +4479,10 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
                                     args,
                                 } if args.len() == 2
                                     && args[1] == CanonOperand::Val(sv)
-                                    && method_matches(
-                                        ctx.program,
+                                    && method_matches_ty(
+                                        symbols,
                                         target,
-                                        "Ljava/lang/StringBuilder;",
+                                        sb_t,
                                         "append",
                                         Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
                                     ) =>
@@ -3805,40 +4494,43 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
                                     }
                                 }
                                 _ => None,
-                            });
-                    if let Some((outer_idx, sb_out)) = outer_hit {
-                        found = Some((remove_indices, parts, outer_idx, sb_out));
-                        break;
-                    }
-                }
-                if let Some((remove_indices, parts, outer_idx, sb_out)) = found {
-                    if let Some(blk_mut) = c.blocks.get_mut(bi) {
-                        let rem_set: BTreeSet<usize> = remove_indices.into_iter().collect();
-                        let mut new_insts = Vec::with_capacity(blk_mut.insts.len() + parts.len());
-                        for (idx, inst) in blk_mut.insts.drain(..).enumerate() {
-                            if rem_set.contains(&idx) {
-                                continue;
-                            }
-                            if idx == outer_idx {
-                                for (target, arg, prov) in &parts {
-                                    new_insts.push(CanonInst {
-                                        op: CanonOp::Invoke {
-                                            dst: None,
-                                            kind: CanonInvokeKind::Virtual,
-                                            target: target.clone(),
-                                            args: vec![CanonOperand::Val(sb_out), arg.clone()],
-                                        },
-                                        prov: prov.clone(),
-                                    });
-                                }
-                                continue;
-                            }
-                            new_insts.push(inst);
+                            },
+                        );
+                        if let Some((outer_idx, sb_out)) = outer_hit {
+                            found = Some((remove_indices, parts, outer_idx, sb_out));
+                            break;
                         }
-                        blk_mut.insts = new_insts;
                     }
-                    changed = true;
-                    sb_flat_changed = true;
+                    if let Some((remove_indices, parts, outer_idx, sb_out)) = found {
+                        if let Some(blk_mut) = c.blocks.get_mut(bi) {
+                            let rem_set: BTreeSet<usize> = remove_indices.into_iter().collect();
+                            let mut new_insts =
+                                Vec::with_capacity(blk_mut.insts.len() + parts.len());
+                            for (idx, inst) in blk_mut.insts.drain(..).enumerate() {
+                                if rem_set.contains(&idx) {
+                                    continue;
+                                }
+                                if idx == outer_idx {
+                                    for (target, arg, prov) in &parts {
+                                        new_insts.push(CanonInst {
+                                            op: CanonOp::Invoke {
+                                                dst: None,
+                                                kind: CanonInvokeKind::Virtual,
+                                                target: target.clone(),
+                                                args: vec![CanonOperand::Val(sb_out), arg.clone()],
+                                            },
+                                            prov: *prov,
+                                        });
+                                    }
+                                    continue;
+                                }
+                                new_insts.push(inst);
+                            }
+                            blk_mut.insts = new_insts;
+                        }
+                        changed = true;
+                        sb_flat_changed = true;
+                    }
                 }
             }
         }
@@ -3887,12 +4579,7 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
                         blk.insts[i].op = CanonOp::Invoke {
                             dst: None,
                             kind: CanonInvokeKind::Virtual,
-                            target: CanonMethod::External {
-                                class: sb_t,
-                                name: "append".into(),
-                                desc: "(Ljava/lang/String;)Ljava/lang/StringBuilder;".into(),
-                                is_std_box_value_of: false,
-                            },
+                            target: cache.sb_ext_app_str(sb_t),
                             args: vec![
                                 CanonOperand::Val(sb1),
                                 CanonOperand::Const(CanonConst::Str(u1.into_boxed_slice())),
@@ -3911,148 +4598,151 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
     // (h) Hoist identical pure `Binary(op, kind, x_i, Const(C))` out of all predecessors of a phi
     //     into the merge block (R8 sinks `+ 100` into every catch/branch pred of a phi).
     //     Skip pure forwarding blocks ending in `Goto(_)` so we never ping-pong with goto-threading!
-    c.rebuild_indices_fueled(fuel)?;
-    let uses_hoist = count_uses(c, fuel)?;
-    for bi in 0..c.blocks.len() {
-        let Some(blk) = c.blocks.get(bi) else {
-            continue;
-        };
-        if blk.preds.len() < 2
-            || blk.preds.iter().any(|p| p.is_catch)
-            || blk.phis.is_empty()
-            || matches!(blk.term, CanonTerm::Goto(_))
-        {
-            continue;
-        }
-        let pred_ids: Vec<usize> = blk.preds.iter().map(|p| p.block.index()).collect();
-        // Distinct predecessors with no catches and ending with `Goto(bi)`.
-        let unique_preds: BTreeSet<usize> = pred_ids.iter().copied().collect();
-        if unique_preds.len() != pred_ids.len() || unique_preds.contains(&bi) {
-            continue;
-        }
-        let preds_ok = pred_ids.iter().all(|&pi| {
-            c.blocks
-                .get(pi)
-                .is_some_and(|pb| pb.term == CanonTerm::Goto(CanonBlockId(bi as u32)))
-        });
-        if !preds_ok {
-            continue;
-        }
-        let mut hoisted: Option<(
-            usize,
-            CanonValueId,
-            BinOp,
-            NumKind,
-            CanonOperand,
-            Box<str>,
-            Vec<(usize, usize, CanonOperand)>,
-        )> = None;
-        for (phi_idx, phi) in blk.phis.iter().enumerate() {
-            if phi.args.len() != pred_ids.len() {
+    let has_phis_hi = c.blocks.iter().any(|b| !b.phis.is_empty());
+    let mut hoisted_any = false;
+    let mut uses_hoist_opt: Option<Vec<u32>> = None;
+    if has_phis_hi {
+        c.rebuild_indices_fueled(fuel)?;
+        let uses_hoist = count_uses(c, fuel)?;
+        for bi in 0..c.blocks.len() {
+            let Some(blk) = c.blocks.get(bi) else {
+                continue;
+            };
+            if blk.preds.len() < 2
+                || blk.preds.iter().any(|p| p.is_catch)
+                || blk.phis.is_empty()
+                || matches!(blk.term, CanonTerm::Goto(_))
+            {
                 continue;
             }
-            let mut spec: Option<(BinOp, NumKind, CanonOperand, Box<str>)> = None;
-            let mut sources: Vec<(usize, usize, CanonOperand)> = Vec::with_capacity(pred_ids.len());
-            let mut all_match = true;
-            for (&pi, arg) in pred_ids.iter().zip(&phi.args) {
-                let CanonOperand::Val(av) = arg else {
-                    all_match = false;
-                    break;
-                };
-                if uses_hoist.get(av.index()).copied().unwrap_or(0) != 1 {
-                    all_match = false;
-                    break;
+            let pred_ids: Vec<usize> = blk.preds.iter().map(|p| p.block.index()).collect();
+            // Distinct predecessors with no catches and ending with `Goto(bi)`.
+            let unique_preds: BTreeSet<usize> = pred_ids.iter().copied().collect();
+            if unique_preds.len() != pred_ids.len() || unique_preds.contains(&bi) {
+                continue;
+            }
+            let preds_ok = pred_ids.iter().all(|&pi| {
+                c.blocks
+                    .get(pi)
+                    .is_some_and(|pb| pb.term == CanonTerm::Goto(CanonBlockId(bi as u32)))
+            });
+            if !preds_ok {
+                continue;
+            }
+            let mut hoisted: Option<(
+                usize,
+                CanonValueId,
+                BinOp,
+                NumKind,
+                CanonOperand,
+                CanonProv,
+                Vec<(usize, usize, CanonOperand)>,
+            )> = None;
+            for (phi_idx, phi) in blk.phis.iter().enumerate() {
+                if phi.args.len() != pred_ids.len() {
+                    continue;
                 }
-                let Some(pb) = c.blocks.get(pi) else {
-                    all_match = false;
-                    break;
-                };
-                let hit = pb.insts.last().and_then(|inst| {
-                    let ii = pb.insts.len() - 1;
-                    if let CanonOp::Binary {
-                        dst,
-                        op,
-                        kind,
-                        lhs,
-                        rhs,
-                    } = &inst.op
-                    {
-                        if dst == av
-                            && matches!(
-                                op,
-                                BinOp::Add
-                                    | BinOp::Sub
-                                    | BinOp::Mul
-                                    | BinOp::And
-                                    | BinOp::Or
-                                    | BinOp::Xor
-                                    | BinOp::Shl
-                                    | BinOp::Shr
-                                    | BinOp::Ushr
-                            )
-                            && matches!(rhs, CanonOperand::Const(_))
-                        {
-                            return Some((
-                                ii,
-                                *op,
-                                *kind,
-                                lhs.clone(),
-                                rhs.clone(),
-                                inst.prov.clone(),
-                            ));
-                        }
-                    }
-                    None
-                });
-                let Some((ii, op, kind, lhs, rhs, prov)) = hit else {
-                    all_match = false;
-                    break;
-                };
-                match &spec {
-                    None => spec = Some((op, kind, rhs, prov)),
-                    Some((sop, skind, srhs, _)) if *sop == op && *skind == kind && *srhs == rhs => {
-                    }
-                    _ => {
+                let mut spec: Option<(BinOp, NumKind, CanonOperand, CanonProv)> = None;
+                let mut sources: Vec<(usize, usize, CanonOperand)> =
+                    Vec::with_capacity(pred_ids.len());
+                let mut all_match = true;
+                for (&pi, arg) in pred_ids.iter().zip(&phi.args) {
+                    let CanonOperand::Val(av) = arg else {
+                        all_match = false;
+                        break;
+                    };
+                    if uses_hoist.get(av.index()).copied().unwrap_or(0) != 1 {
                         all_match = false;
                         break;
                     }
-                }
-                sources.push((pi, ii, lhs));
-            }
-            if all_match {
-                if let Some((op, kind, rhs, prov)) = spec {
-                    hoisted = Some((phi_idx, phi.dst, op, kind, rhs, prov, sources));
-                    break;
-                }
-            }
-        }
-        if let Some((phi_idx, old_dst, op, kind, rhs, prov, sources)) = hoisted {
-            let new_phi_dst = c.alloc_val(None);
-            let mut new_args = Vec::with_capacity(sources.len());
-            for (pi, ii, lhs) in sources {
-                if let Some(pb) = c.blocks.get_mut(pi) {
-                    pb.insts.remove(ii);
-                }
-                new_args.push(lhs);
-            }
-            if let Some(blk_mut) = c.blocks.get_mut(bi) {
-                blk_mut.phis[phi_idx].dst = new_phi_dst;
-                blk_mut.phis[phi_idx].args = new_args;
-                blk_mut.insts.insert(
-                    0,
-                    CanonInst {
-                        op: CanonOp::Binary {
-                            dst: old_dst,
+                    let Some(pb) = c.blocks.get(pi) else {
+                        all_match = false;
+                        break;
+                    };
+                    let hit = pb.insts.last().and_then(|inst| {
+                        let ii = pb.insts.len() - 1;
+                        if let CanonOp::Binary {
+                            dst,
                             op,
                             kind,
-                            lhs: CanonOperand::Val(new_phi_dst),
+                            lhs,
                             rhs,
-                        },
-                        prov,
-                    },
-                );
+                        } = &inst.op
+                        {
+                            if dst == av
+                                && matches!(
+                                    op,
+                                    BinOp::Add
+                                        | BinOp::Sub
+                                        | BinOp::Mul
+                                        | BinOp::And
+                                        | BinOp::Or
+                                        | BinOp::Xor
+                                        | BinOp::Shl
+                                        | BinOp::Shr
+                                        | BinOp::Ushr
+                                )
+                                && matches!(rhs, CanonOperand::Const(_))
+                            {
+                                return Some((ii, *op, *kind, lhs.clone(), rhs.clone(), inst.prov));
+                            }
+                        }
+                        None
+                    });
+                    let Some((ii, op, kind, lhs, rhs, prov)) = hit else {
+                        all_match = false;
+                        break;
+                    };
+                    match &spec {
+                        None => spec = Some((op, kind, rhs, prov)),
+                        Some((sop, skind, srhs, _))
+                            if *sop == op && *skind == kind && *srhs == rhs => {}
+                        _ => {
+                            all_match = false;
+                            break;
+                        }
+                    }
+                    sources.push((pi, ii, lhs));
+                }
+                if all_match {
+                    if let Some((op, kind, rhs, prov)) = spec {
+                        hoisted = Some((phi_idx, phi.dst, op, kind, rhs, prov, sources));
+                        break;
+                    }
+                }
             }
-            changed = true;
+            if let Some((phi_idx, old_dst, op, kind, rhs, prov, sources)) = hoisted {
+                let new_phi_dst = c.alloc_val(None);
+                let mut new_args = Vec::with_capacity(sources.len());
+                for (pi, ii, lhs) in sources {
+                    if let Some(pb) = c.blocks.get_mut(pi) {
+                        pb.insts.remove(ii);
+                    }
+                    new_args.push(lhs);
+                }
+                if let Some(blk_mut) = c.blocks.get_mut(bi) {
+                    blk_mut.phis[phi_idx].dst = new_phi_dst;
+                    blk_mut.phis[phi_idx].args = new_args;
+                    blk_mut.insts.insert(
+                        0,
+                        CanonInst {
+                            op: CanonOp::Binary {
+                                dst: old_dst,
+                                op,
+                                kind,
+                                lhs: CanonOperand::Val(new_phi_dst),
+                                rhs,
+                            },
+                            prov,
+                        },
+                    );
+                }
+                changed = true;
+                hoisted_any = true;
+            }
+        }
+        if !hoisted_any {
+            uses_hoist_opt = Some(uses_hoist);
         }
     }
 
@@ -4061,136 +4751,142 @@ fn canonicalise_kotlin_roles(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fue
     //     instruction where `p` is a phi in `H` (with `H.exception` unused), and some pred `P_k`
     //     passes `Const(c)` while remaining preds pass non-constants, split `P_k` off `H` onto a
     //     fresh empty block `H_k -> J` supplying `Const(c.wrapping_neg())` directly to `J`'s phis!
-    c.rebuild_indices_fueled(fuel)?;
-    let uses_split = count_uses(c, fuel)?;
-    for hi in 0..c.blocks.len() {
-        let Some(hblk) = c.blocks.get(hi) else {
-            continue;
+    if has_phis_hi {
+        let uses_split = if let Some(u) = uses_hoist_opt {
+            u
+        } else {
+            c.rebuild_indices_fueled(fuel)?;
+            count_uses(c, fuel)?
         };
-        if !hblk.catches.is_empty()
-            || hblk.insts.len() != 1
-            || hblk.phis.len() != 1
-            || hblk.preds.len() < 2
-        {
-            continue;
-        }
-        let CanonTerm::Goto(j_bid) = hblk.term else {
-            continue;
-        };
-        if j_bid.index() == hi {
-            continue;
-        }
-        if let Some(exc_v) = hblk.exception {
-            if uses_split.get(exc_v.index()).copied().unwrap_or(0) != 0 {
+        for hi in 0..c.blocks.len() {
+            let Some(hblk) = c.blocks.get(hi) else {
+                continue;
+            };
+            if !hblk.catches.is_empty()
+                || hblk.insts.len() != 1
+                || hblk.phis.len() != 1
+                || hblk.preds.len() < 2
+            {
                 continue;
             }
-        }
-        let phi = &hblk.phis[0];
-        let CanonOp::Unary {
-            dst: r_dst,
-            op: UnOp::NegInt,
-            src: CanonOperand::Val(src_v),
-        } = &hblk.insts[0].op
-        else {
-            continue;
-        };
-        if *src_v != phi.dst || uses_split.get(phi.dst.index()).copied().unwrap_or(0) != 1 {
-            continue;
-        }
-        if phi.args.len() != hblk.preds.len() {
-            continue;
-        }
-        // Only split when at least one pred passes `Const(I32(c))` and at least one passes non-const.
-        let const_arm = phi.args.iter().enumerate().find_map(|(k, a)| {
-            if let CanonOperand::Const(CanonConst::I32(cv)) = a {
-                Some((k, *cv))
-            } else {
-                None
+            let CanonTerm::Goto(j_bid) = hblk.term else {
+                continue;
+            };
+            if j_bid.index() == hi {
+                continue;
             }
-        });
-        let Some((arm_idx, cv)) = const_arm else {
-            continue;
-        };
-        if phi
-            .args
-            .iter()
-            .all(|a| matches!(a, CanonOperand::Const(CanonConst::I32(_))))
-        {
-            continue;
-        }
-        // Check `J`'s phis only use `r_dst` from `hi` (and `r_dst` has no other uses outside `J`'s phis).
-        let Some(jblk) = c.blocks.get(j_bid.index()) else {
-            continue;
-        };
-        let Some(hi_pos_in_j) = jblk
-            .preds
-            .iter()
-            .position(|p| !p.is_catch && p.block.index() == hi)
-        else {
-            continue;
-        };
-        let r_dst = *r_dst;
-        let j_uses_r = jblk
-            .phis
-            .iter()
-            .filter(|jp| jp.args.get(hi_pos_in_j) == Some(&CanonOperand::Val(r_dst)))
-            .count() as u32;
-        if j_uses_r == 0 || uses_split.get(r_dst.index()).copied().unwrap_or(0) != j_uses_r {
-            continue;
-        }
-        let pred = hblk.preds[arm_idx];
-        let h_bid = CanonBlockId(hi as u32);
-        let new_bid = CanonBlockId(c.blocks.len() as u32);
-        let h_prov = hblk.term_prov.clone();
-        let new_exc = pred.is_catch.then(|| c.alloc_val(None));
-        c.blocks.push(CanonBlock {
-            preds: Vec::new(),
-            phis: Vec::new(),
-            exception: new_exc,
-            insts: Vec::new(),
-            term: CanonTerm::Goto(j_bid),
-            term_prov: h_prov,
-            catches: Vec::new(),
-        });
-        // Redirect edge from `pred.block` -> `h_bid` to `new_bid`.
-        if let Some(pblk) = c.blocks.get_mut(pred.block.index()) {
-            if pred.is_catch {
-                for ca in &mut pblk.catches {
-                    if ca.handler == h_bid {
-                        ca.handler = new_bid;
-                    }
+            if let Some(exc_v) = hblk.exception {
+                if uses_split.get(exc_v.index()).copied().unwrap_or(0) != 0 {
+                    continue;
                 }
-            } else {
-                pblk.term.for_each_target_mut(|t| {
-                    if *t == h_bid {
-                        *t = new_bid;
-                    }
-                });
             }
-        }
-        // Remove `arm_idx` from `H`'s phi and preds.
-        if let Some(hblk_mut) = c.blocks.get_mut(hi) {
-            hblk_mut.phis[0].args.remove(arm_idx);
-            hblk_mut.preds.remove(arm_idx);
-        }
-        // Append new incoming edge `(new_bid, Const(-cv))` to `J`'s preds & phis.
-        let neg_cv = CanonOperand::Const(CanonConst::I32(cv.wrapping_neg()));
-        if let Some(jblk_mut) = c.blocks.get_mut(j_bid.index()) {
-            jblk_mut.preds.push(CanonPredEdge {
-                block: new_bid,
-                is_catch: false,
-            });
-            for jp in &mut jblk_mut.phis {
-                let incoming = if jp.args.get(hi_pos_in_j) == Some(&CanonOperand::Val(r_dst)) {
-                    neg_cv.clone()
+            let phi = &hblk.phis[0];
+            let CanonOp::Unary {
+                dst: r_dst,
+                op: UnOp::NegInt,
+                src: CanonOperand::Val(src_v),
+            } = &hblk.insts[0].op
+            else {
+                continue;
+            };
+            if *src_v != phi.dst || uses_split.get(phi.dst.index()).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            if phi.args.len() != hblk.preds.len() {
+                continue;
+            }
+            // Only split when at least one pred passes `Const(I32(c))` and at least one passes non-const.
+            let const_arm = phi.args.iter().enumerate().find_map(|(k, a)| {
+                if let CanonOperand::Const(CanonConst::I32(cv)) = a {
+                    Some((k, *cv))
                 } else {
-                    jp.args[hi_pos_in_j].clone()
-                };
-                jp.args.push(incoming);
+                    None
+                }
+            });
+            let Some((arm_idx, cv)) = const_arm else {
+                continue;
+            };
+            if phi
+                .args
+                .iter()
+                .all(|a| matches!(a, CanonOperand::Const(CanonConst::I32(_))))
+            {
+                continue;
             }
+            // Check `J`'s phis only use `r_dst` from `hi` (and `r_dst` has no other uses outside `J`'s phis).
+            let Some(jblk) = c.blocks.get(j_bid.index()) else {
+                continue;
+            };
+            let Some(hi_pos_in_j) = jblk
+                .preds
+                .iter()
+                .position(|p| !p.is_catch && p.block.index() == hi)
+            else {
+                continue;
+            };
+            let r_dst = *r_dst;
+            let j_uses_r = jblk
+                .phis
+                .iter()
+                .filter(|jp| jp.args.get(hi_pos_in_j) == Some(&CanonOperand::Val(r_dst)))
+                .count() as u32;
+            if j_uses_r == 0 || uses_split.get(r_dst.index()).copied().unwrap_or(0) != j_uses_r {
+                continue;
+            }
+            let pred = hblk.preds[arm_idx];
+            let h_bid = CanonBlockId(hi as u32);
+            let new_bid = CanonBlockId(c.blocks.len() as u32);
+            let h_prov = hblk.term_prov;
+            let new_exc = pred.is_catch.then(|| c.alloc_val(None));
+            c.blocks.push(CanonBlock {
+                preds: Vec::new(),
+                phis: Vec::new(),
+                exception: new_exc,
+                insts: Vec::new(),
+                term: CanonTerm::Goto(j_bid),
+                term_prov: h_prov,
+                catches: Vec::new(),
+            });
+            // Redirect edge from `pred.block` -> `h_bid` to `new_bid`.
+            if let Some(pblk) = c.blocks.get_mut(pred.block.index()) {
+                if pred.is_catch {
+                    for ca in &mut pblk.catches {
+                        if ca.handler == h_bid {
+                            ca.handler = new_bid;
+                        }
+                    }
+                } else {
+                    pblk.term.for_each_target_mut(|t| {
+                        if *t == h_bid {
+                            *t = new_bid;
+                        }
+                    });
+                }
+            }
+            // Remove `arm_idx` from `H`'s phi and preds.
+            if let Some(hblk_mut) = c.blocks.get_mut(hi) {
+                hblk_mut.phis[0].args.remove(arm_idx);
+                hblk_mut.preds.remove(arm_idx);
+            }
+            // Append new incoming edge `(new_bid, Const(-cv))` to `J`'s preds & phis.
+            let neg_cv = CanonOperand::Const(CanonConst::I32(cv.wrapping_neg()));
+            if let Some(jblk_mut) = c.blocks.get_mut(j_bid.index()) {
+                jblk_mut.preds.push(CanonPredEdge {
+                    block: new_bid,
+                    is_catch: false,
+                });
+                for jp in &mut jblk_mut.phis {
+                    let incoming = if jp.args.get(hi_pos_in_j) == Some(&CanonOperand::Val(r_dst)) {
+                        neg_cv.clone()
+                    } else {
+                        jp.args[hi_pos_in_j].clone()
+                    };
+                    jp.args.push(incoming);
+                }
+            }
+            changed = true;
+            break;
         }
-        changed = true;
-        break;
     }
 
     // (j) Coalesce adjacent `RememberKeys` ops in the same block (Compose `remember(a, b)` emits
@@ -4286,9 +4982,18 @@ pub(crate) fn strip_added_param_checks(canon_l: &mut CanonIr, canon_r: &CanonIr)
 fn canonicalise_string_builders(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
     fuel: &mut Fuel,
 ) -> Option<bool> {
+    let symbols = ctx.program.symbols();
+    let sb_ty = cache.sb_ty;
+    let sbuf_ty = cache.sbuf_ty;
+    let str_ty = cache.str_ty;
     let mut changed = false;
+    let mut has_sb_init = false;
+    let mut has_sb_new = false;
+    let mut has_str_value_of = false;
+
     // 1. StringBuilder/StringBuffer `append`, `insert`, `reverse`, `delete`, `deleteCharAt`,
     //    `replace` always return their receiver (`this`). Chase chains so `sb3 -> sb2 -> sb1 -> sb0`
     //    all resolve cleanly to `sb0`!
@@ -4296,61 +5001,108 @@ fn canonicalise_string_builders(
     for blk in &mut c.blocks {
         for inst in &mut blk.insts {
             fuel.consume(1).ok()?;
-            if let CanonOp::Invoke {
-                dst,
-                kind: CanonInvokeKind::Virtual,
-                target,
-                args,
-            } = &mut inst.op
-            {
-                let is_sb_fluent = [
-                    "append",
-                    "insert",
-                    "reverse",
-                    "delete",
-                    "deleteCharAt",
-                    "replace",
-                ]
-                .iter()
-                .any(|&name| {
-                    method_matches(ctx.program, target, "Ljava/lang/StringBuilder;", name, None)
-                        || method_matches(
-                            ctx.program,
-                            target,
-                            "Ljava/lang/StringBuffer;",
-                            name,
-                            None,
-                        )
-                }) && !args.is_empty();
-                if is_sb_fluent {
-                    if let Some(d) = dst.take() {
-                        if let Some(recv) = args.first().cloned() {
-                            alias_map.insert(d, recv);
-                            changed = true;
+            match &mut inst.op {
+                CanonOp::NewInstance { ty, .. } if sb_ty == Some(*ty) => {
+                    has_sb_new = true;
+                }
+                CanonOp::Invoke {
+                    dst,
+                    kind: CanonInvokeKind::Virtual,
+                    target,
+                    args,
+                } if !args.is_empty() => {
+                    let is_sb_fluent = match target {
+                        CanonMethod::External { class, name, .. } => {
+                            (sb_ty == Some(*class) || sbuf_ty == Some(*class))
+                                && matches!(
+                                    &**name,
+                                    "append"
+                                        | "insert"
+                                        | "reverse"
+                                        | "delete"
+                                        | "deleteCharAt"
+                                        | "replace"
+                                )
+                        }
+                        CanonMethod::Defined(mid) | CanonMethod::Raw(mid) => {
+                            symbols.get_method(*mid).is_some_and(|ms| {
+                                (sb_ty == Some(ms.class) || sbuf_ty == Some(ms.class))
+                                    && matches!(
+                                        symbols.get_string(ms.name),
+                                        Some(
+                                            "append"
+                                                | "insert"
+                                                | "reverse"
+                                                | "delete"
+                                                | "deleteCharAt"
+                                                | "replace"
+                                        )
+                                    )
+                            })
+                        }
+                        _ => false,
+                    };
+                    if is_sb_fluent {
+                        if let Some(d) = dst.take() {
+                            if let Some(recv) = args.first().cloned() {
+                                alias_map.insert(d, recv);
+                                changed = true;
+                            }
                         }
                     }
                 }
+                CanonOp::Invoke {
+                    kind: CanonInvokeKind::Direct,
+                    target,
+                    ..
+                } if sb_ty
+                    .is_some_and(|t| method_matches_ty(symbols, target, t, "<init>", None)) =>
+                {
+                    has_sb_init = true;
+                }
+                CanonOp::Invoke {
+                    dst: Some(_),
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    ..
+                } if str_ty
+                    .is_some_and(|t| method_matches_ty(symbols, target, t, "valueOf", None)) =>
+                {
+                    has_str_value_of = true;
+                }
+                _ => {}
             }
         }
     }
     replace_uses_map(c, &alias_map, fuel)?;
+
+    let Some(sb_ty) = sb_ty else {
+        return Some(changed);
+    };
+    if !has_sb_init && !has_sb_new {
+        return Some(changed);
+    }
 
     // 2. `new StringBuilder()` + `<init>()V` + `append(Const(Str(c)))` -> `<init>(String)V(c)`
     //    (§3.11: string constant only, so `String.valueOf(x)` is folded by Step 3 below into
     //    `append(Object)(x)` instead, unifying R8's `new SB(String.valueOf(x))`, Java 17's
     //    `String.valueOf(x); new SB().append(s)`, and kotlinc's `new SB().append(Object)(x)`!).
     let mut non_null_strings: BTreeSet<CanonValueId> = BTreeSet::new();
-    for blk in &c.blocks {
-        for inst in &blk.insts {
-            if let CanonOp::Invoke {
-                dst: Some(d),
-                kind: CanonInvokeKind::Static,
-                target,
-                ..
-            } = &inst.op
-            {
-                if method_matches(ctx.program, target, "Ljava/lang/String;", "valueOf", None) {
-                    non_null_strings.insert(*d);
+    if has_str_value_of {
+        if let Some(st) = str_ty {
+            for blk in &c.blocks {
+                for inst in &blk.insts {
+                    if let CanonOp::Invoke {
+                        dst: Some(d),
+                        kind: CanonInvokeKind::Static,
+                        target,
+                        ..
+                    } = &inst.op
+                    {
+                        if method_matches_ty(symbols, target, st, "valueOf", None) {
+                            non_null_strings.insert(*d);
+                        }
+                    }
                 }
             }
         }
@@ -4363,33 +5115,8 @@ fn canonicalise_string_builders(
         }
     };
     let is_const_str = |op: &CanonOperand| matches!(op, CanonOperand::Const(CanonConst::Str(_)));
-    let sb_ty = ctx
-        .program
-        .symbols()
-        .lookup_type("Ljava/lang/StringBuilder;");
-    if let Some(sb_ty) = sb_ty {
-        let init_str_target = CanonMethod::External {
-            class: sb_ty,
-            name: "<init>".into(),
-            desc: "(Ljava/lang/String;)V".into(),
-            is_std_box_value_of: false,
-        };
-        // Resolve init_str_target if program defines/interns it.
-        let init_str_target = ctx
-            .program
-            .symbols()
-            .lookup_proto_desc("(Ljava/lang/String;)V")
-            .and_then(|p| ctx.program.symbols().lookup_method(sb_ty, "<init>", p))
-            .map_or(init_str_target, |mid| {
-                let mut k = CanonInvokeKind::Direct;
-                resolve_method_id(
-                    ctx.program,
-                    ctx.calling_class,
-                    mid,
-                    InvokeKind::Direct,
-                    &mut k,
-                )
-            });
+    if has_sb_init {
+        let init_str_target = cache.sb_resolved_init_str(ctx.program, sb_ty);
 
         // Within same block: `<init>()V(sb)` followed immediately by `append(String)(sb, Const(Str))`.
         for blk in &mut c.blocks {
@@ -4402,14 +5129,7 @@ fn canonicalise_string_builders(
                         target,
                         args,
                         ..
-                    }) if method_matches(
-                        ctx.program,
-                        target,
-                        "Ljava/lang/StringBuilder;",
-                        "<init>",
-                        Some("()V"),
-                    ) =>
-                    {
+                    }) if method_matches_ty(symbols, target, sb_ty, "<init>", Some("()V")) => {
                         if let [arg0] = args.as_slice() {
                             Some(arg0.clone())
                         } else {
@@ -4425,10 +5145,10 @@ fn canonicalise_string_builders(
                             kind: CanonInvokeKind::Virtual,
                             target,
                             args,
-                        }) if method_matches(
-                            ctx.program,
+                        }) if method_matches_ty(
+                            symbols,
                             target,
-                            "Ljava/lang/StringBuilder;",
+                            sb_ty,
                             "append",
                             Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
                         ) =>
@@ -4444,10 +5164,10 @@ fn canonicalise_string_builders(
                             kind: CanonInvokeKind::Virtual,
                             target,
                             args,
-                        }) if method_matches(
-                            ctx.program,
+                        }) if method_matches_ty(
+                            symbols,
                             target,
-                            "Ljava/lang/StringBuilder;",
+                            sb_ty,
                             "append",
                             Some("(C)Ljava/lang/StringBuilder;"),
                         ) =>
@@ -4485,93 +5205,89 @@ fn canonicalise_string_builders(
 
         // Also across a single-pred Goto with matching catches (try blocks split before every
         // throwing invoke!).
-        c.rebuild_indices_fueled(fuel)?;
-        for bi in 0..c.blocks.len() {
-            fuel.consume(1).ok()?;
-            let Some(blk_bi) = c.blocks.get(bi) else {
-                continue;
-            };
-            let CanonTerm::Goto(next_b) = blk_bi.term else {
-                continue;
-            };
-            if next_b.index() == bi || blk_bi.insts.is_empty() {
-                continue;
-            }
-            let Some(nblk) = c.blocks.get(next_b.index()) else {
-                continue;
-            };
-            let next_ok = nblk.preds.len() == 1
-                && nblk.preds.first().is_some_and(|p| !p.is_catch)
-                && nblk.phis.is_empty()
-                && nblk.exception.is_none()
-                && nblk.catches == blk_bi.catches
-                && !nblk.insts.is_empty();
-            if !next_ok {
-                continue;
-            }
-            let last_idx = blk_bi.insts.len() - 1;
-            let sb_op = match blk_bi.insts.get(last_idx).map(|x| &x.op) {
-                Some(CanonOp::Invoke {
-                    kind: CanonInvokeKind::Direct,
-                    target,
-                    args,
-                    ..
-                }) if method_matches(
-                    ctx.program,
-                    target,
-                    "Ljava/lang/StringBuilder;",
-                    "<init>",
-                    Some("()V"),
-                ) =>
-                {
-                    if let [arg0] = args.as_slice() {
-                        arg0.clone()
-                    } else {
-                        continue;
-                    }
+        if c.blocks.len() > 1 {
+            c.rebuild_indices_fueled(fuel)?;
+            for bi in 0..c.blocks.len() {
+                fuel.consume(1).ok()?;
+                let Some(blk_bi) = c.blocks.get(bi) else {
+                    continue;
+                };
+                let CanonTerm::Goto(next_b) = blk_bi.term else {
+                    continue;
+                };
+                if next_b.index() == bi || blk_bi.insts.is_empty() {
+                    continue;
                 }
-                _ => continue,
-            };
-            let str_const = match nblk.insts.first().map(|x| &x.op) {
-                Some(CanonOp::Invoke {
-                    dst: None,
-                    kind: CanonInvokeKind::Virtual,
-                    target,
-                    args,
-                }) if method_matches(
-                    ctx.program,
-                    target,
-                    "Ljava/lang/StringBuilder;",
-                    "append",
-                    Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
-                ) =>
-                {
-                    if let [a0, a1] = args.as_slice() {
-                        if *a0 == sb_op && matches!(a1, CanonOperand::Const(CanonConst::Str(_))) {
-                            a1.clone()
+                let Some(nblk) = c.blocks.get(next_b.index()) else {
+                    continue;
+                };
+                let next_ok = nblk.preds.len() == 1
+                    && nblk.preds.first().is_some_and(|p| !p.is_catch)
+                    && nblk.phis.is_empty()
+                    && nblk.exception.is_none()
+                    && nblk.catches == blk_bi.catches
+                    && !nblk.insts.is_empty();
+                if !next_ok {
+                    continue;
+                }
+                let last_idx = blk_bi.insts.len() - 1;
+                let sb_op = match blk_bi.insts.get(last_idx).map(|x| &x.op) {
+                    Some(CanonOp::Invoke {
+                        kind: CanonInvokeKind::Direct,
+                        target,
+                        args,
+                        ..
+                    }) if method_matches_ty(symbols, target, sb_ty, "<init>", Some("()V")) => {
+                        if let [arg0] = args.as_slice() {
+                            arg0.clone()
                         } else {
                             continue;
                         }
-                    } else {
-                        continue;
+                    }
+                    _ => continue,
+                };
+                let str_const = match nblk.insts.first().map(|x| &x.op) {
+                    Some(CanonOp::Invoke {
+                        dst: None,
+                        kind: CanonInvokeKind::Virtual,
+                        target,
+                        args,
+                    }) if method_matches_ty(
+                        symbols,
+                        target,
+                        sb_ty,
+                        "append",
+                        Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
+                    ) =>
+                    {
+                        if let [a0, a1] = args.as_slice() {
+                            if *a0 == sb_op && matches!(a1, CanonOperand::Const(CanonConst::Str(_)))
+                            {
+                                a1.clone()
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                };
+                if let Some(inst) = c.blocks.get_mut(bi).and_then(|b| b.insts.get_mut(last_idx)) {
+                    inst.op = CanonOp::Invoke {
+                        dst: None,
+                        kind: CanonInvokeKind::Direct,
+                        target: init_str_target.clone(),
+                        args: vec![sb_op, str_const],
+                    };
+                }
+                if let Some(nb_m) = c.blocks.get_mut(next_b.index()) {
+                    if !nb_m.insts.is_empty() {
+                        nb_m.insts.remove(0);
                     }
                 }
-                _ => continue,
-            };
-            if let Some(inst) = c.blocks.get_mut(bi).and_then(|b| b.insts.get_mut(last_idx)) {
-                inst.op = CanonOp::Invoke {
-                    dst: None,
-                    kind: CanonInvokeKind::Direct,
-                    target: init_str_target.clone(),
-                    args: vec![sb_op, str_const],
-                };
+                changed = true;
             }
-            if let Some(nb_m) = c.blocks.get_mut(next_b.index()) {
-                if !nb_m.insts.is_empty() {
-                    nb_m.insts.remove(0);
-                }
-            }
-            changed = true;
         }
 
         // 2b. Unconditionally expand `sb.<init>(String)(s)` when `s` is `String.valueOf(...)`
@@ -4579,112 +5295,76 @@ fn canonicalise_string_builders(
         //     fold `String.valueOf(x)` into `sb.append(Object)(x)` both sides fold it, and if an
         //     intervening call prevents folding (e.g. R8 `localRecord`/`pairSwap`), both sides
         //     still match on `sb.<init>(); sb.append(String)(s)`.
-        let init_empty_target = ctx
-            .program
-            .symbols()
-            .lookup_proto_desc("()V")
-            .and_then(|p| ctx.program.symbols().lookup_method(sb_ty, "<init>", p))
-            .map_or_else(
-                || CanonMethod::External {
-                    class: sb_ty,
-                    name: "<init>".into(),
-                    desc: "()V".into(),
-                    is_std_box_value_of: false,
-                },
-                |mid| {
-                    let mut k = CanonInvokeKind::Direct;
-                    resolve_method_id(
-                        ctx.program,
-                        ctx.calling_class,
-                        mid,
-                        InvokeKind::Direct,
-                        &mut k,
-                    )
-                },
-            );
-        let app_str_target = ctx
-            .program
-            .symbols()
-            .lookup_proto_desc("(Ljava/lang/String;)Ljava/lang/StringBuilder;")
-            .and_then(|p| ctx.program.symbols().lookup_method(sb_ty, "append", p))
-            .map_or_else(
-                || CanonMethod::External {
-                    class: sb_ty,
-                    name: "append".into(),
-                    desc: "(Ljava/lang/String;)Ljava/lang/StringBuilder;".into(),
-                    is_std_box_value_of: false,
-                },
-                |mid| {
-                    let mut k = CanonInvokeKind::Virtual;
-                    resolve_method_id(
-                        ctx.program,
-                        ctx.calling_class,
-                        mid,
-                        InvokeKind::Virtual,
-                        &mut k,
-                    )
-                },
-            );
-        for blk in &mut c.blocks {
-            if !blk.catches.is_empty() {
-                continue;
-            }
-            let mut i = 0usize;
-            while let Some(cur_inst) = blk.insts.get(i) {
-                fuel.consume(1).ok()?;
-                let expand = match &cur_inst.op {
-                    CanonOp::Invoke {
-                        dst: None,
-                        kind: CanonInvokeKind::Direct,
-                        target,
-                        args,
-                    } if method_matches(
-                        ctx.program,
-                        target,
-                        "Ljava/lang/StringBuilder;",
-                        "<init>",
-                        Some("(Ljava/lang/String;)V"),
-                    ) =>
-                    {
-                        if let [a0, a1] = args.as_slice() {
-                            matches!(a1, CanonOperand::Val(v) if non_null_strings.contains(v))
-                                .then(|| (a0.clone(), a1.clone()))
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some((sb_recv, s_op)) = expand {
-                    let prov = cur_inst.prov.clone();
-                    if let Some(inst_i) = blk.insts.get_mut(i) {
-                        inst_i.op = CanonOp::Invoke {
-                            dst: None,
-                            kind: CanonInvokeKind::Direct,
-                            target: init_empty_target.clone(),
-                            args: vec![sb_recv.clone()],
-                        };
-                    }
-                    blk.insts.insert(
-                        i + 1,
-                        CanonInst {
-                            op: CanonOp::Invoke {
-                                dst: None,
-                                kind: CanonInvokeKind::Virtual,
-                                target: app_str_target.clone(),
-                                args: vec![sb_recv, s_op],
-                            },
-                            prov,
-                        },
-                    );
-                    changed = true;
-                    i += 2;
+        if !non_null_strings.is_empty() {
+            let init_empty_target = cache.sb_resolved_init_empty(ctx.program, sb_ty);
+            let app_str_target = cache.sb_resolved_app_str(ctx.program, sb_ty);
+            for blk in &mut c.blocks {
+                if !blk.catches.is_empty() {
                     continue;
                 }
-                i += 1;
+                let mut i = 0usize;
+                while let Some(cur_inst) = blk.insts.get(i) {
+                    fuel.consume(1).ok()?;
+                    let expand = match &cur_inst.op {
+                        CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Direct,
+                            target,
+                            args,
+                        } if method_matches_ty(
+                            symbols,
+                            target,
+                            sb_ty,
+                            "<init>",
+                            Some("(Ljava/lang/String;)V"),
+                        ) =>
+                        {
+                            if let [a0, a1] = args.as_slice() {
+                                matches!(a1, CanonOperand::Val(v) if non_null_strings.contains(v))
+                                    .then(|| (a0.clone(), a1.clone()))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((sb_recv, s_op)) = expand {
+                        let prov = cur_inst.prov;
+                        if let Some(inst_i) = blk.insts.get_mut(i) {
+                            inst_i.op = CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Direct,
+                                target: init_empty_target.clone(),
+                                args: vec![sb_recv.clone()],
+                            };
+                        }
+                        blk.insts.insert(
+                            i + 1,
+                            CanonInst {
+                                op: CanonOp::Invoke {
+                                    dst: None,
+                                    kind: CanonInvokeKind::Virtual,
+                                    target: app_str_target.clone(),
+                                    args: vec![sb_recv, s_op],
+                                },
+                                prov,
+                            },
+                        );
+                        changed = true;
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                }
             }
         }
+    }
 
+    if !has_sb_new {
+        return Some(changed);
+    }
+
+    {
         // 3. Expand `sb.append(Object)(x)` on a fresh non-null `StringBuilder` into:
         //    - `sb.append(String)(x)` when `x` is already a `String` (`String.valueOf(s)` is exact
         //      identity / `"null"`, identical to `append(String)(s)`),
@@ -4703,31 +5383,8 @@ fn canonicalise_string_builders(
                 }
             }
         }
-        let str_ty = ctx.program.symbols().lookup_type("Ljava/lang/String;");
-        let value_of_obj_target = str_ty.map(|st| {
-            ctx.program
-                .symbols()
-                .lookup_proto_desc("(Ljava/lang/Object;)Ljava/lang/String;")
-                .and_then(|p| ctx.program.symbols().lookup_method(st, "valueOf", p))
-                .map_or_else(
-                    || CanonMethod::External {
-                        class: st,
-                        name: "valueOf".into(),
-                        desc: "(Ljava/lang/Object;)Ljava/lang/String;".into(),
-                        is_std_box_value_of: false,
-                    },
-                    |mid| {
-                        let mut k = CanonInvokeKind::Static;
-                        resolve_method_id(
-                            ctx.program,
-                            ctx.calling_class,
-                            mid,
-                            InvokeKind::Static,
-                            &mut k,
-                        )
-                    },
-                )
-        });
+        let app_str_target = cache.sb_resolved_app_str(ctx.program, sb_ty);
+        let value_of_obj_target = cache.str_resolved_value_of_obj(ctx.program);
         if let (Some(st), Some(vo_target)) = (str_ty, value_of_obj_target) {
             for bi in 0..c.blocks.len() {
                 let mut i = 0usize;
@@ -4739,10 +5396,10 @@ fn canonicalise_string_builders(
                             kind: CanonInvokeKind::Virtual,
                             target,
                             args,
-                        } if method_matches(
-                            ctx.program,
+                        } if method_matches_ty(
+                            symbols,
                             target,
-                            "Ljava/lang/StringBuilder;",
+                            sb_ty,
                             "append",
                             Some("(Ljava/lang/Object;)Ljava/lang/StringBuilder;"),
                         ) =>
@@ -4767,7 +5424,7 @@ fn canonicalise_string_builders(
                         }
                         CanonOperand::Const(_) => false,
                     };
-                    let prov = cur_inst.prov.clone();
+                    let prov = cur_inst.prov;
                     if is_str {
                         if let Some(inst_i) = c.blocks.get_mut(bi).and_then(|b| b.insts.get_mut(i))
                         {
@@ -4850,16 +5507,16 @@ fn canonicalise_string_builders(
                             args,
                         } if args.first() == Some(&CanonOperand::Val(sb_v))
                             && !args.iter().skip(1).any(|a| *a == CanonOperand::Val(sb_v))
-                            && (method_matches(
-                                ctx.program,
+                            && (method_matches_ty(
+                                symbols,
                                 target,
-                                "Ljava/lang/StringBuilder;",
+                                sb_ty,
                                 "<init>",
                                 Some("()V"),
-                            ) || method_matches(
-                                ctx.program,
+                            ) || method_matches_ty(
+                                symbols,
                                 target,
-                                "Ljava/lang/StringBuilder;",
+                                sb_ty,
                                 "<init>",
                                 Some("(Ljava/lang/String;)V"),
                             )) =>
@@ -4877,7 +5534,7 @@ fn canonicalise_string_builders(
                             args,
                         } if args.first() == Some(&CanonOperand::Val(sb_v))
                             && !args.iter().skip(1).any(|a| *a == CanonOperand::Val(sb_v))
-                            && is_pure_sb_append(ctx.program, target) =>
+                            && is_pure_sb_append(symbols, sb_ty, target) =>
                         {
                             sb_ops.push(j);
                         }
@@ -4887,10 +5544,10 @@ fn canonicalise_string_builders(
                             args,
                             ..
                         } if args.first() == Some(&CanonOperand::Val(sb_v))
-                            && method_matches(
-                                ctx.program,
+                            && method_matches_ty(
+                                symbols,
                                 target,
-                                "Ljava/lang/StringBuilder;",
+                                sb_ty,
                                 "toString",
                                 Some("()Ljava/lang/String;"),
                             ) =>
@@ -5022,16 +5679,16 @@ fn canonicalise_string_builders(
                                 args,
                             } if args.first() == Some(&CanonOperand::Val(sb_v))
                                 && !args.iter().skip(1).any(|a| *a == CanonOperand::Val(sb_v))
-                                && (method_matches(
-                                    ctx.program,
+                                && (method_matches_ty(
+                                    symbols,
                                     target,
-                                    "Ljava/lang/StringBuilder;",
+                                    sb_ty,
                                     "<init>",
                                     Some("()V"),
-                                ) || (method_matches(
-                                    ctx.program,
+                                ) || (method_matches_ty(
+                                    symbols,
                                     target,
-                                    "Ljava/lang/StringBuilder;",
+                                    sb_ty,
                                     "<init>",
                                     Some("(Ljava/lang/String;)V"),
                                 ) && args.get(1).is_some_and(&is_non_null_str))) =>
@@ -5045,7 +5702,7 @@ fn canonicalise_string_builders(
                                 args,
                             } if args.first() == Some(&CanonOperand::Val(sb_v))
                                 && !args.iter().skip(1).any(|a| *a == CanonOperand::Val(sb_v))
-                                && is_pure_sb_append(ctx.program, target) =>
+                                && is_pure_sb_append(symbols, sb_ty, target) =>
                             {
                                 true
                             }
@@ -5068,7 +5725,7 @@ fn canonicalise_string_builders(
                                 args,
                                 ..
                             } if args.first() == Some(&CanonOperand::Val(sb_v))
-                                && method_matches(ctx.program, target, "Ljava/lang/StringBuilder;", "toString", Some("()Ljava/lang/String;"))
+                                && method_matches_ty(symbols, target, sb_ty, "toString", Some("()Ljava/lang/String;"))
                         ) {
                             to_str_in_other = true;
                         }
@@ -5157,10 +5814,10 @@ fn canonicalise_string_builders(
                             args,
                         }) if args.len() == 1
                             && uses_fuse.get(d.index()).copied().unwrap_or(0) == 1
-                            && method_matches(
-                                ctx.program,
+                            && method_matches_ty(
+                                symbols,
                                 target,
-                                "Ljava/lang/StringBuilder;",
+                                sb_ty,
                                 "toString",
                                 Some("()Ljava/lang/String;"),
                             ) =>
@@ -5218,16 +5875,16 @@ fn canonicalise_string_builders(
                             args,
                         } if args.first() == Some(&CanonOperand::Val(sb1_v))
                             && !args.iter().skip(1).any(|a| *a == CanonOperand::Val(sb1_v))
-                            && (method_matches(
-                                ctx.program,
+                            && (method_matches_ty(
+                                symbols,
                                 target,
-                                "Ljava/lang/StringBuilder;",
+                                sb_ty,
                                 "<init>",
                                 Some("()V"),
-                            ) || method_matches(
-                                ctx.program,
+                            ) || method_matches_ty(
+                                symbols,
                                 target,
-                                "Ljava/lang/StringBuilder;",
+                                sb_ty,
                                 "<init>",
                                 Some("(Ljava/lang/String;)V"),
                             )) =>
@@ -5241,7 +5898,7 @@ fn canonicalise_string_builders(
                             args,
                         } if args.first() == Some(&CanonOperand::Val(sb1_v))
                             && !args.iter().skip(1).any(|a| *a == CanonOperand::Val(sb1_v))
-                            && is_pure_sb_append(ctx.program, target) =>
+                            && is_pure_sb_append(symbols, sb_ty, target) =>
                         {
                             true
                         }
@@ -5318,17 +5975,11 @@ fn canonicalise_string_builders(
                                 && a_init.as_slice() == [CanonOperand::Val(*sb2)]
                                 && a_app.as_slice()
                                     == [CanonOperand::Val(*sb2), CanonOperand::Val(s1_val)]
-                                && method_matches(
-                                    ctx.program,
-                                    t_init,
-                                    "Ljava/lang/StringBuilder;",
-                                    "<init>",
-                                    Some("()V"),
-                                )
-                                && method_matches(
-                                    ctx.program,
+                                && method_matches_ty(symbols, t_init, sb_ty, "<init>", Some("()V"))
+                                && method_matches_ty(
+                                    symbols,
                                     t_app,
-                                    "Ljava/lang/StringBuilder;",
+                                    sb_ty,
                                     "append",
                                     Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
                                 )
@@ -5352,10 +6003,10 @@ fn canonicalise_string_builders(
                             if *ty == sb_ty
                                 && a_init.as_slice()
                                     == [CanonOperand::Val(*sb2), CanonOperand::Val(s1_val)]
-                                && method_matches(
-                                    ctx.program,
+                                && method_matches_ty(
+                                    symbols,
                                     t_init,
-                                    "Ljava/lang/StringBuilder;",
+                                    sb_ty,
                                     "<init>",
                                     Some("(Ljava/lang/String;)V"),
                                 )
@@ -5384,7 +6035,17 @@ fn canonicalise_string_builders(
 
 /// §3.10: `Objects.requireNonNull(x)` and unused `x.getClass()` become `NullCheck(x)`, and a
 /// `NullCheck(x)` directly followed by an instruction dereferencing `x` is removed.
-fn canonicalise_null_checks(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+fn canonicalise_null_checks(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
+    fuel: &mut Fuel,
+) -> Option<bool> {
+    let symbols = ctx.program.symbols();
+    let objects_ty = cache.objects_ty;
+    let obj_ty = cache.obj_ty;
+    let str_ty = cache.str_ty;
+    let intrinsics_ty = cache.intrinsics_ty;
     let mut changed = false;
     let uses = count_uses(c, fuel)?;
     let mut aliases: Vec<(CanonValueId, CanonOperand)> = Vec::new();
@@ -5403,13 +6064,15 @@ fn canonicalise_null_checks(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel
             };
             // `Objects.requireNonNull(x)` -> `NullCheck(x)` (if dst used, replace dst with x!).
             if *kind == CanonInvokeKind::Static
-                && method_matches(
-                    ctx.program,
-                    target,
-                    "Ljava/util/Objects;",
-                    "requireNonNull",
-                    Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
-                )
+                && objects_ty.is_some_and(|ot| {
+                    method_matches_ty(
+                        symbols,
+                        target,
+                        ot,
+                        "requireNonNull",
+                        Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
+                    )
+                })
             {
                 if let [arg0] = args.as_slice() {
                     let obj = arg0.clone();
@@ -5440,9 +6103,7 @@ fn canonicalise_null_checks(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel
                         )
                     }
                     CanonMethod::External { class, name, .. }
-                        if (ctx.program.symbols().type_desc(*class)
-                            == "Lkotlin/jvm/internal/Intrinsics;"
-                            || *class == ctx.program.object_type())
+                        if (intrinsics_ty == Some(*class) || *class == obj_ty)
                             && matches!(
                                 &**name,
                                 "checkNotNull"
@@ -5469,19 +6130,15 @@ fn canonicalise_null_checks(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel
             // Unused `x.getClass()` or unused `String.hashCode()` -> `NullCheck(x)` (§3.10).
             if matches!(kind, CanonInvokeKind::Virtual)
                 && dst.is_none_or(|d| uses.get(d.index()).copied().unwrap_or(0) == 0)
-                && (method_matches(
-                    ctx.program,
+                && (method_matches_ty(
+                    symbols,
                     target,
-                    "Ljava/lang/Object;",
+                    obj_ty,
                     "getClass",
                     Some("()Ljava/lang/Class;"),
-                ) || method_matches(
-                    ctx.program,
-                    target,
-                    "Ljava/lang/String;",
-                    "hashCode",
-                    Some("()I"),
-                ))
+                ) || str_ty.is_some_and(|st| {
+                    method_matches_ty(symbols, target, st, "hashCode", Some("()I"))
+                }))
             {
                 if let [arg0] = args.as_slice() {
                     let obj = arg0.clone();
@@ -5752,7 +6409,12 @@ fn dereferenced_val(op: &CanonOp) -> Option<CanonValueId> {
 /// §3.7: Remove `CheckCast` when operand is `null` or proven a subtype of target (`Subtype::Yes`),
 /// or guaranteed by `LambdaMetafactory.altMetafactory` (its primary interface, `Serializable`
 /// when `FLAG_SERIALIZABLE` is set, and its listed marker interfaces).
-fn eliminate_safe_casts(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+fn eliminate_safe_casts(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
+    fuel: &mut Fuel,
+) -> Option<bool> {
     let mut changed = false;
     let mut replacements: Vec<(CanonValueId, CanonOperand)> = Vec::new();
     // Map `Invoke(Custom, CallSite(cs))` results to the extra interfaces `altMetafactory` guarantees.
@@ -5778,8 +6440,7 @@ fn eliminate_safe_casts(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) ->
                         .is_some_and(|mh| {
                             if let dexrs_model::HandleTarget::Method(bm) = mh.target {
                                 ctx.program.symbols().get_method(bm).is_some_and(|ms| {
-                                    ctx.program.symbols().type_desc(ms.class)
-                                        == "Ljava/lang/invoke/LambdaMetafactory;"
+                                    cache.lambda_metafactory_ty == Some(ms.class)
                                         && ctx.program.symbols().get_string(ms.name)
                                             == Some("altMetafactory")
                                 })
@@ -5790,9 +6451,7 @@ fn eliminate_safe_casts(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) ->
                     if is_alt_metafactory {
                         if let Some(dexrs_model::ProgramValue::Int(flags)) = cs.args.get(3) {
                             if (*flags & 1) != 0 {
-                                if let Some(ser) =
-                                    ctx.program.symbols().lookup_type("Ljava/io/Serializable;")
-                                {
+                                if let Some(ser) = cache.serializable_ty {
                                     guaranteed.push(ser);
                                 }
                             }
@@ -5826,23 +6485,15 @@ fn eliminate_safe_casts(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) ->
                 i += 1;
                 continue;
             };
-            let is_safe = *ty == ctx.program.object_type()
+            let is_safe = *ty == cache.obj_ty
                 || match obj {
                     CanonOperand::Const(CanonConst::I32(0)) => true, // null
-                    CanonOperand::Const(CanonConst::Str(_)) => ctx
-                        .program
-                        .symbols()
-                        .lookup_type("Ljava/lang/String;")
-                        .is_some_and(|st| {
-                            st == *ty || ctx.program.is_subtype(st, *ty) == Subtype::Yes
-                        }),
-                    CanonOperand::Const(CanonConst::Class(_)) => ctx
-                        .program
-                        .symbols()
-                        .lookup_type("Ljava/lang/Class;")
-                        .is_some_and(|ct| {
-                            ct == *ty || ctx.program.is_subtype(ct, *ty) == Subtype::Yes
-                        }),
+                    CanonOperand::Const(CanonConst::Str(_)) => cache.str_ty.is_some_and(|st| {
+                        st == *ty || ctx.program.is_subtype(st, *ty) == Subtype::Yes
+                    }),
+                    CanonOperand::Const(CanonConst::Class(_)) => cache.class_ty.is_some_and(|ct| {
+                        ct == *ty || ctx.program.is_subtype(ct, *ty) == Subtype::Yes
+                    }),
                     CanonOperand::Val(v) => {
                         let is_sub = |mut src_ty: TypeId| -> bool {
                             if src_ty == *ty || ctx.program.is_subtype(src_ty, *ty) == Subtype::Yes
@@ -6137,7 +6788,12 @@ fn canonicalise_arithmetic(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
 
 /// §3.2: Fuse `Compare` into `If`, fold constant `If`s, put constants on the right, and choose
 /// canonical polarity (never negating float predicates into complementary relations).
-fn canonicalise_conditions(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+fn canonicalise_conditions(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
+    fuel: &mut Fuel,
+) -> Option<bool> {
     let mut changed = false;
     // Map `Compare` definitions: `dst -> (CmpOp, lhs, rhs)`.
     let mut compares: BTreeMap<CanonValueId, (CmpOp, CanonOperand, CanonOperand)> = BTreeMap::new();
@@ -7148,7 +7804,7 @@ fn canonicalise_conditions(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel)
         let Some(cmp_op) = cmp_op else { continue };
         let dst = phi.dst;
         if let Some(bi_m) = c.blocks.get_mut(bi) {
-            let prov = bi_m.term_prov.clone();
+            let prov = bi_m.term_prov;
             bi_m.insts.push(CanonInst {
                 op: CanonOp::Compare {
                     dst,
@@ -7239,7 +7895,7 @@ fn canonicalise_conditions(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel)
 
     // 8. Fold `if (b != 0) return 1; else return 0;` into `return b;`.
     let mut bool_vals: BTreeSet<CanonValueId> = BTreeSet::new();
-    let z_ty = ctx.program.symbols().lookup_type("Z");
+    let z_ty = cache.z_ty;
     for (idx, ty_opt) in c.value_types.iter().enumerate() {
         if z_ty.is_some() && *ty_opt == z_ty {
             bool_vals.insert(CanonValueId(idx as u32));
@@ -7948,6 +8604,7 @@ fn extract_str_equals_branch(
 fn canonicalise_field_accesses(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
     is_ctor: bool,
     fuel: &mut Fuel,
 ) -> Option<bool> {
@@ -8184,7 +8841,7 @@ fn canonicalise_field_accesses(
                         } = &inst.op
                         {
                             if args.first() == Some(&CanonOperand::Val(tv))
-                                && is_pure_super_ctor(ctx, target, 4, fuel)
+                                && is_pure_super_ctor(ctx, cache, target, 4, fuel)
                             {
                                 let before_ok = eblk.insts.get(..i).is_some_and(|pre| {
                                     pre.iter().all(|x| is_hoistable_prologue(&x.op))
@@ -8308,6 +8965,7 @@ fn is_param_null_check(ctx: &CanonCtx<'_>, op: &CanonOp, this_v: CanonValueId) -
 
 fn is_pure_super_ctor(
     ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
     target: &CanonMethod,
     depth: u8,
     fuel: &mut Fuel,
@@ -8315,37 +8973,23 @@ fn is_pure_super_ctor(
     if depth == 0 || fuel.consume(1).is_err() {
         return false;
     }
-    if method_matches(
-        ctx.program,
-        target,
-        "Ljava/lang/Object;",
-        "<init>",
-        Some("()V"),
-    ) || method_matches(
-        ctx.program,
-        target,
-        "Ljava/lang/Enum;",
-        "<init>",
-        Some("(Ljava/lang/String;I)V"),
-    ) || method_matches(
-        ctx.program,
-        target,
-        "Ljava/lang/Record;",
-        "<init>",
-        Some("()V"),
-    ) || method_matches(
-        ctx.program,
-        target,
-        "Lkotlin/jvm/internal/Lambda;",
-        "<init>",
-        Some("(I)V"),
-    ) {
+    let symbols = ctx.program.symbols();
+    if method_matches_ty(symbols, target, cache.obj_ty, "<init>", Some("()V"))
+        || cache.enum_ty.is_some_and(|t| {
+            method_matches_ty(symbols, target, t, "<init>", Some("(Ljava/lang/String;I)V"))
+        })
+        || cache
+            .record_ty
+            .is_some_and(|t| method_matches_ty(symbols, target, t, "<init>", Some("()V")))
+        || cache
+            .kt_lambda_ty
+            .is_some_and(|t| method_matches_ty(symbols, target, t, "<init>", Some("(I)V")))
+    {
         return true;
     }
     let CanonMethod::Defined(mid) = target else {
         return false;
     };
-    let symbols = ctx.program.symbols();
     let Some(ms) = symbols.get_method(*mid) else {
         return false;
     };
@@ -8380,9 +9024,14 @@ fn is_pure_super_ctor(
                 target: sub_t,
                 args,
             } if ir.operands_of(args).first() == Some(&this_p) => {
-                let (ct, _) =
-                    resolve_method_target(ctx.program, None, sub_t, InvokeKind::Direct, &ir);
-                if !is_pure_super_ctor(ctx, &ct, depth - 1, fuel) {
+                let (ct, _) = resolve_method_target_cached(
+                    ctx.program,
+                    cache,
+                    sub_t,
+                    InvokeKind::Direct,
+                    &ir,
+                );
+                if !is_pure_super_ctor(ctx, cache, &ct, depth - 1, fuel) {
                     return false;
                 }
             }
@@ -8457,8 +9106,32 @@ fn canonicalise_catches_and_monitors(
     ctx: &CanonCtx<'_>,
     fuel: &mut Fuel,
 ) -> Option<bool> {
-    c.rebuild_indices_fueled(fuel)?;
     let mut changed = false;
+    let has_any_catches = c.blocks.iter().any(|b| !b.catches.is_empty());
+    if !has_any_catches {
+        if ctx.kotlin.is_some() {
+            let mut triv_repl: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
+            for blk in &mut c.blocks {
+                blk.phis.retain(|phi| {
+                    if let Some(first) = phi.args.first() {
+                        if phi.args.iter().all(|a| a == first)
+                            && *first != CanonOperand::Val(phi.dst)
+                        {
+                            triv_repl.insert(phi.dst, first.clone());
+                            changed = true;
+                            return false;
+                        }
+                    }
+                    true
+                });
+            }
+            if !triv_repl.is_empty() {
+                replace_uses_map(c, &triv_repl, fuel)?;
+            }
+        }
+        return Some(changed);
+    }
+    c.rebuild_indices_fueled(fuel)?;
     let throwable = ctx.program.throwable_type();
     let this_val = (ctx.is_instance_method)
         .then(|| c.params.first().copied())
@@ -9488,7 +10161,7 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
                 };
                 let insts = std::mem::take(&mut b2_mut.insts);
                 let term = std::mem::replace(&mut b2_mut.term, CanonTerm::Return(None));
-                let prov = b2_mut.term_prov.clone();
+                let prov = b2_mut.term_prov;
                 let catches = if b1_empty_adopts_b2_catches {
                     std::mem::take(&mut b2_mut.catches)
                 } else {
@@ -10046,7 +10719,8 @@ mod tests {
             kotlin: None,
         };
         let mut fuel = Fuel::new(10_000);
-        canonicalise_null_checks(&mut c, &ctx, &mut fuel).unwrap();
+        let cache = CanonCache::new(ctx.program);
+        canonicalise_null_checks(&mut c, &ctx, &cache, &mut fuel).unwrap();
         assert_eq!(c.blocks[0].insts.len(), 3);
         assert!(matches!(c.blocks[0].insts[0].op, CanonOp::NullCheck { .. }));
     }
@@ -10126,6 +10800,35 @@ mod tests {
             }
         ));
         let _ = prog;
+    }
+
+    #[test]
+    fn program_key_distinguishes_instances_and_clear_canon_cache_resets_tls() {
+        let mut p1 = Program::new();
+        let k1_pre = ProgramKey::of(&p1);
+        p1.finish().unwrap();
+        let k1_post = ProgramKey::of(&p1);
+        assert_ne!(k1_pre, k1_post);
+
+        let mut p2 = Program::new();
+        p2.finish().unwrap();
+        assert_ne!(k1_post, ProgramKey::of(&p2));
+
+        let fw = dexrs_decompile::embedded_framework().expect("embedded framework");
+        let mut p3 = Program::new();
+        let k3_no_fw = ProgramKey::of(&p3);
+        p3.set_framework(&fw).unwrap();
+        let k3_fw = ProgramKey::of(&p3);
+        assert_ne!(k3_no_fw, k3_fw);
+
+        with_canon_cache(&p1, |cache| {
+            let _ = cache.resolve_field_id(&p1, FieldId(0));
+            assert_eq!(cache.fields.borrow().len(), 1);
+        });
+        clear_canon_cache();
+        with_canon_cache(&p1, |cache| {
+            assert_eq!(cache.fields.borrow().len(), 0);
+        });
     }
 
     #[test]
@@ -10276,14 +10979,14 @@ mod tests {
                     op: CanonOp::NullCheck {
                         obj: CanonOperand::Val(CanonValueId(0)),
                     },
-                    prov: format!("b{i}").into(),
+                    prov: CanonProv::BlockAt(BlockId(i), CodeUnit(0)),
                 }],
                 term: if i + 1 < 100 {
                     CanonTerm::Goto(CanonBlockId(i + 1))
                 } else {
                     CanonTerm::Return(None)
                 },
-                term_prov: format!("t{i}").into(),
+                term_prov: CanonProv::BlockAt(BlockId(i), CodeUnit(1)),
                 catches: vec![],
                 preds: vec![],
             });
@@ -10363,10 +11066,10 @@ mod tests {
                         dst: CanonValueId(i + 1),
                         ty: TypeId(1),
                     },
-                    prov: format!("b{i}").into(),
+                    prov: CanonProv::BlockAt(BlockId(i), CodeUnit(0)),
                 }],
                 term: CanonTerm::Goto(CanonBlockId(i + 1)),
-                term_prov: format!("t{i}").into(),
+                term_prov: CanonProv::BlockAt(BlockId(i), CodeUnit(1)),
                 catches: vec![],
                 preds: vec![],
             });
@@ -10391,11 +11094,12 @@ mod tests {
         };
         c.rebuild_indices();
         // Tight fuel trips cleanly.
+        let cache = CanonCache::new(ctx.program);
         let mut tight = Fuel::new(50);
-        assert!(canonicalise_conditions(&mut c, &ctx, &mut tight).is_none());
+        assert!(canonicalise_conditions(&mut c, &ctx, &cache, &mut tight).is_none());
         // Ample fuel finishes cleanly without O(B^2) allocation.
         let mut ample = Fuel::new(100_000);
-        assert!(canonicalise_conditions(&mut c, &ctx, &mut ample).is_some());
+        assert!(canonicalise_conditions(&mut c, &ctx, &cache, &mut ample).is_some());
     }
 
     #[test]
@@ -10467,7 +11171,8 @@ mod tests {
         };
         c.rebuild_indices();
         let mut fuel = Fuel::new(10_000);
-        let changed = expand_array_ops(&mut c, &ctx, &mut fuel).unwrap();
+        let cache = CanonCache::new(ctx.program);
+        let changed = expand_array_ops(&mut c, &ctx, &cache, &mut fuel).unwrap();
         assert!(!changed);
         // `put0` must remain BEFORE `call` (ArrayStoreException exactness)!
         assert!(matches!(c.blocks[0].insts[1].op, CanonOp::ArrayPut { .. }));
@@ -10739,17 +11444,18 @@ mod tests {
         };
         c1.rebuild_indices();
         let mut fuel = Fuel::new(100_000);
-        canonicalise_string_builders(&mut c1, &ctx, &mut fuel).unwrap();
+        let cache = CanonCache::new(ctx.program);
+        canonicalise_string_builders(&mut c1, &ctx, &cache, &mut fuel).unwrap();
         // `app_buf` must remain BEFORE `mutate_buf`!
         let pos_app = c1.blocks[0]
             .insts
             .iter()
-            .position(|i| &*i.prov == "app_buf")
+            .position(|i| i.prov == CanonProv::Static("app_buf"))
             .unwrap();
         let pos_mut = c1.blocks[0]
             .insts
             .iter()
-            .position(|i| &*i.prov == "mutate_buf")
+            .position(|i| i.prov == CanonProv::Static("mutate_buf"))
             .unwrap();
         assert!(
             pos_app < pos_mut,
@@ -10859,9 +11565,19 @@ mod tests {
             value_types: vec![Some(sb_ty), None, None, Some(sb_ty), None],
         };
         c2.rebuild_indices();
-        canonicalise_string_builders(&mut c2, &ctx, &mut fuel).unwrap();
+        canonicalise_string_builders(&mut c2, &ctx, &cache, &mut fuel).unwrap();
         // `sb1_tostr` and `new_sb2` must still exist (parameter `sb1` must NOT be mutated!).
-        assert!(c2.blocks[0].insts.iter().any(|i| &*i.prov == "sb1_tostr"));
-        assert!(c2.blocks[0].insts.iter().any(|i| &*i.prov == "new_sb2"));
+        assert!(
+            c2.blocks[0]
+                .insts
+                .iter()
+                .any(|i| i.prov == CanonProv::Static("sb1_tostr"))
+        );
+        assert!(
+            c2.blocks[0]
+                .insts
+                .iter()
+                .any(|i| i.prov == CanonProv::Static("new_sb2"))
+        );
     }
 }

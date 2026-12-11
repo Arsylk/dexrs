@@ -210,11 +210,7 @@ impl Pass for ForLoops {
             unit,
             facts,
             fuel,
-            |m| {
-                !walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::While { .. }))
-                    .items
-                    .is_empty()
-            },
+            |m| walk::any_stmt(&m.body.stmts, |s| matches!(s, Stmt::While { .. })),
             |_, stmts| {
                 walk::rewrite_stmt_lists(stmts, |list| {
                     let mut changed = false;

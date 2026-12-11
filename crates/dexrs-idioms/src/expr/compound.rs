@@ -254,11 +254,7 @@ impl Pass for Compound {
             unit,
             facts,
             fuel,
-            |m| {
-                !walk::find_exprs(&m.body.stmts, |e| matches!(e.kind, ExprKind::Assign { .. }))
-                    .items
-                    .is_empty()
-            },
+            |m| walk::any_expr(&m.body.stmts, |e| matches!(e.kind, ExprKind::Assign { .. })),
             |cx, stmts| {
                 let a = walk::rewrite_exprs(stmts, |e| match compound_of(cx, e) {
                     Some(c) => {

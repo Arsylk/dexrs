@@ -62,11 +62,9 @@ impl Pass for ClassLiterals {
             facts,
             fuel,
             |m| {
-                !walk::find_exprs(&m.body.stmts, |e| {
+                walk::any_expr(&m.body.stmts, |e| {
                     matches!(e.kind, ExprKind::Field { obj: None, .. })
                 })
-                .items
-                .is_empty()
             },
             |cx, stmts| walk::rewrite_exprs(stmts, |e| rewrite(cx, e)).changed,
         );

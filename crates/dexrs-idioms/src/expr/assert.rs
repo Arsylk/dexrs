@@ -91,12 +91,10 @@ impl Pass for Assert {
             facts,
             fuel,
             |m| {
-                !walk::find_exprs(
+                walk::any_expr(
                     &m.body.stmts,
                     |e| matches!(walk::as_field(e), Some((None, f)) if fields.contains_key(&f)),
                 )
-                .items
-                .is_empty()
             },
             |cx, stmts| {
                 let own: BTreeSet<FieldId> = fields
