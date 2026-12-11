@@ -96,6 +96,11 @@ pub use dexrs_plugin::Hooks;
 /// that a caller needs no dependency on `dexrs-structure`.
 pub use dexrs_structure::OutputTarget;
 
+/// How `--target kotlin` handles classes with stripped `@kotlin.Metadata`
+/// ([`DecompileOptions::kotlin_stripped`]), re-exported so that a caller needs no dependency on
+/// `dexrs-kotlin`.
+pub use dexrs_kotlin::StrippedKotlinMode;
+
 /// The verifier's mode of [`DecompileOptions::verify`] (`docs/VERIFY.md` §7), re-exported so
 /// that a caller needs no dependency on `dexrs-verify`.
 pub use dexrs_verify::VerifyMode;

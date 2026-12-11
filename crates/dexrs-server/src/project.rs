@@ -9358,6 +9358,9 @@ fn compute_options_fingerprint(
 
     // Hash default canonical budgets & overrides so changes also isolate cache keys.
     let defaults = DecompileOptions::default();
+    hasher.update(b"kotlin_stripped:");
+    hasher.update(defaults.kotlin_stripped.as_str().as_bytes());
+    hasher.update(b"\0");
     let b = defaults.budgets;
     for val in [
         b.lift,

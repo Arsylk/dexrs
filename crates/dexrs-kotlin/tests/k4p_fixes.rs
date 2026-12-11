@@ -42,6 +42,7 @@ fn with_plan(set: &str, f: impl FnOnce(&Program<'_>, Plan)) {
         compose_plain: false,
         libraries: libs,
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(Path::new(&dex), |program| {
         let mut fuel = Fuel::new(opts.budgets.plan);

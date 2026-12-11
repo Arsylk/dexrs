@@ -997,7 +997,22 @@ impl Checker<'_, '_, '_> {
             ExprKind::SafeCast { e: x, .. }
             | ExprKind::InstanceOf { e: x, .. }
             | ExprKind::NotNullCast { e: x, .. }
-            | ExprKind::LocalDelegate(x) => self.expr(x, env, p, depth + 1),
+            | ExprKind::LocalDelegate(x)
+            | ExprKind::ComposeConsume { local: x, .. } => self.expr(x, env, p, depth + 1),
+            ExprKind::Spread(x) => {
+                self.expr(x, env, p, depth + 1)?;
+                self.check_deref(x, env, p)?;
+                let xt = self.cx.ty(x, env);
+                if xt.sure && !matches!(xt.ty, JType::Array(_)) {
+                    return Err(self.err(
+                        KotlinTypeErrorKind::Operand,
+                        x.prov.or(p),
+                        None,
+                        Some(&xt),
+                    ));
+                }
+                Ok(())
+            }
             ExprKind::NotNull(x) => {
                 self.expr(x, env, p, depth + 1)?;
                 if let ExprKind::Local(l) = x.kind {
@@ -1119,9 +1134,24 @@ impl Checker<'_, '_, '_> {
                     self.expr(&a.value, env, p, depth + 1)?;
                 }
                 if let Some(vi) = self.cx.kotlin_vararg_param(n.ctor) {
+                    if n.args
+                        .iter()
+                        .any(|a| a.param as usize > vi && a.name.is_none())
+                    {
+                        return Err(self.err(
+                            KotlinTypeErrorKind::NoKotlinForm(
+                                "no Kotlin form: unnamed argument after vararg",
+                            ),
+                            p,
+                            None,
+                            None,
+                        ));
+                    }
                     let mut at_vararg = n.args.iter().filter(|a| a.param as usize == vi);
                     if let (Some(only), None) = (at_vararg.next(), at_vararg.next()) {
-                        if is_array_or_null(&only.value) {
+                        if !matches!(only.value.kind, ExprKind::Spread(_))
+                            && is_array_or_null(&only.value)
+                        {
                             return Err(self.err(
                                 KotlinTypeErrorKind::NoKotlinForm(
                                     "no Kotlin form: array passed to a vararg",
@@ -1201,13 +1231,17 @@ impl Checker<'_, '_, '_> {
         p: Option<Provenance>,
         depth: usize,
     ) -> Result<(), KotlinTypeError> {
-        let nullable_ext_recv = self
-            .cx
-            .scope
-            .sigs()
-            .kotlin_method(kc.target)
-            .and_then(|d| d.receiver.as_ref())
-            .is_some_and(|s| s.nullability == dexrs_types::Nullability::Nullable);
+        let dispatch_recv_member_ext = self.cx.is_instance_method(kc.target, kc.kind)
+            && self.cx.has_extension_receiver(kc.target)
+            && kc.args.iter().any(|a| a.param == 0);
+        let nullable_ext_recv = !dispatch_recv_member_ext
+            && self
+                .cx
+                .scope
+                .sigs()
+                .kotlin_method(kc.target)
+                .and_then(|d| d.receiver.as_ref())
+                .is_some_and(|s| s.nullability == dexrs_types::Nullability::Nullable);
         let recv_ty = if let Some(r) = &kc.recv {
             self.expr(r, env, p, depth)?;
             if !nullable_ext_recv && !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_)) {
@@ -1223,10 +1257,26 @@ impl Checker<'_, '_, '_> {
             }
             self.expr(&a.value, env, p, depth)?;
         }
-        if let Some(vi) = self.cx.kotlin_vararg_param(kc.target) {
+        let vararg_param = self.cx.kcall_vararg_param(kc);
+        if let Some(vi) = vararg_param {
+            if kc
+                .args
+                .iter()
+                .any(|a| a.param as usize > vi && a.name.is_none())
+            {
+                return Err(self.err(
+                    KotlinTypeErrorKind::NoKotlinForm(
+                        "no Kotlin form: unnamed argument after vararg",
+                    ),
+                    p,
+                    None,
+                    None,
+                ));
+            }
             let mut at_vararg = kc.args.iter().filter(|a| a.param as usize == vi);
             if let (Some(only), None) = (at_vararg.next(), at_vararg.next()) {
-                if is_array_or_null(&only.value) {
+                if !matches!(only.value.kind, ExprKind::Spread(_)) && is_array_or_null(&only.value)
+                {
                     return Err(self.err(
                         KotlinTypeErrorKind::NoKotlinForm(
                             "no Kotlin form: array passed to a vararg",
@@ -1238,12 +1288,28 @@ impl Checker<'_, '_, '_> {
                 }
             }
         }
-        if let Some(params) = self.cx.kcall_params_of(kc.target, kc.kind) {
+        if let Some(params) = self.cx.kcall_params_of(kc) {
             for (idx, a) in kc.args.iter().enumerate() {
                 if self.cx.exhausted() {
                     break;
                 }
                 if let Some(slot) = params.get(a.param as usize) {
+                    let elem_slot;
+                    let spread_slot;
+                    let slot = match &slot.ty {
+                        JType::Array(elem) if vararg_param == Some(a.param as usize) => {
+                            if matches!(a.value.kind, ExprKind::Spread(_)) {
+                                spread_slot = slot.clone().with_null(Null::Platform);
+                                &spread_slot
+                            } else if !is_array_or_null(&a.value) {
+                                elem_slot = of_jtype(&self.cx.known, elem, Null::Platform);
+                                &elem_slot
+                            } else {
+                                slot
+                            }
+                        }
+                        _ => slot,
+                    };
                     let arg_idx = u32::try_from(idx).unwrap_or(u32::MAX);
                     self.check_fit(
                         &a.value,
@@ -1695,12 +1761,60 @@ impl Checker<'_, '_, '_> {
                     }
                     self.expr(&a.value, env, p, depth)?;
                 }
-                if let Some(params) = self.cx.kcall_params_of(kc.target, kc.kind) {
+                let vararg_param = self.cx.kcall_vararg_param(kc);
+                if let Some(vi) = vararg_param {
+                    if kc
+                        .args
+                        .iter()
+                        .any(|a| a.param as usize > vi && a.name.is_none())
+                    {
+                        return Err(self.err(
+                            KotlinTypeErrorKind::NoKotlinForm(
+                                "no Kotlin form: unnamed argument after vararg",
+                            ),
+                            p,
+                            None,
+                            None,
+                        ));
+                    }
+                    let mut at_vararg = kc.args.iter().filter(|a| a.param as usize == vi);
+                    if let (Some(only), None) = (at_vararg.next(), at_vararg.next()) {
+                        if !matches!(only.value.kind, ExprKind::Spread(_))
+                            && is_array_or_null(&only.value)
+                        {
+                            return Err(self.err(
+                                KotlinTypeErrorKind::NoKotlinForm(
+                                    "no Kotlin form: array passed to a vararg",
+                                ),
+                                p,
+                                None,
+                                None,
+                            ));
+                        }
+                    }
+                }
+                if let Some(params) = self.cx.kcall_params_of(kc) {
                     for (idx, a) in kc.args.iter().enumerate() {
                         if self.cx.exhausted() {
                             break;
                         }
                         if let Some(slot) = params.get(a.param as usize) {
+                            let elem_slot;
+                            let spread_slot;
+                            let slot = match &slot.ty {
+                                JType::Array(elem) if vararg_param == Some(a.param as usize) => {
+                                    if matches!(a.value.kind, ExprKind::Spread(_)) {
+                                        spread_slot = slot.clone().with_null(Null::Platform);
+                                        &spread_slot
+                                    } else if !is_array_or_null(&a.value) {
+                                        elem_slot = of_jtype(&self.cx.known, elem, Null::Platform);
+                                        &elem_slot
+                                    } else {
+                                        slot
+                                    }
+                                }
+                                _ => slot,
+                            };
                             let arg_idx = u32::try_from(idx).unwrap_or(u32::MAX);
                             self.check_fit(
                                 &a.value,
@@ -1932,13 +2046,8 @@ impl Checker<'_, '_, '_> {
         if self.cx.exhausted() || !self.cx.step() {
             return Ok(());
         }
-        if self.vararg_gets_array(m, args.len(), args.last()) {
-            return Err(self.err(
-                KotlinTypeErrorKind::NoKotlinForm("no Kotlin form: array passed to a vararg"),
-                prov,
-                None,
-                None,
-            ));
+        if let Some(msg) = self.vararg_call_error(m, args) {
+            return Err(self.err(KotlinTypeErrorKind::NoKotlinForm(msg), prov, None, None));
         }
         let is_ctor = self
             .cx
@@ -1950,19 +2059,30 @@ impl Checker<'_, '_, '_> {
         let params = self.cx.params_of(m, kind);
         if let Some(params) = &params {
             if params.len() == args.len() {
-                let n = args.len();
-                let vararg = n > 0 && self.cx.last_param_is_vararg(m);
+                let vararg_idx = self
+                    .cx
+                    .call_vararg_param(m)
+                    .filter(|&vi| vi + 1 == args.len());
                 for (i, (a, slot)) in args.iter().zip(params).enumerate() {
                     if !self.cx.step() {
                         return Ok(());
                     }
                     let index = u32::try_from(i).unwrap_or(u32::MAX);
-                    // A single element passed to the `vararg` slot fits its element type.
+                    // A single element passed to the trailing `vararg` slot fits its element type;
+                    // a spread (`*arr`) fits the full array slot covariantly (`Array<out T>`).
                     let elem_slot;
+                    let spread_slot;
                     let slot = match &slot.ty {
-                        JType::Array(elem) if vararg && i + 1 == n && !is_array_or_null(a) => {
-                            elem_slot = of_jtype(&self.cx.known, elem, Null::Platform);
-                            &elem_slot
+                        JType::Array(elem) if vararg_idx == Some(i) => {
+                            if matches!(a.kind, ExprKind::Spread(_)) {
+                                spread_slot = slot.clone().with_null(Null::Platform);
+                                &spread_slot
+                            } else if !is_array_or_null(a) {
+                                elem_slot = of_jtype(&self.cx.known, elem, Null::Platform);
+                                &elem_slot
+                            } else {
+                                slot
+                            }
                         }
                         _ => slot,
                     };
@@ -1992,20 +2112,25 @@ impl Checker<'_, '_, '_> {
         }
     }
 
-    /// Whether a JVM-shaped call to `m` with `argc` arguments passes an array (or `null`) as its
-    /// last, `vararg`, argument. Java passes such an array as the vararg array itself; Kotlin
-    /// wraps it as one element unless it is spread with `*`, which has no AST form, so the
-    /// method drops a tier (`docs/KOTLIN.md` §3.3).
-    fn vararg_gets_array(&self, m: MethodId, argc: usize, last: Option<&Expr>) -> bool {
-        let Some(last) = last else {
-            return false;
-        };
+    /// Checks whether a plain positional `Call`/`New` to `m` violates Kotlin `vararg` rules:
+    /// 1. A non-trailing `vararg` (`vi + 1 < proto.params.len()`) cannot be called via plain
+    ///    `Call`/`New` because trailing parameters must be named (`KCall`/`KNew`).
+    /// 2. A trailing `vararg` passed an un-spread array (or `null`) drops a tier (`docs/KOTLIN.md`
+    ///    §3.3) because Kotlin wraps bare arrays as one element unless spread with `*`.
+    fn vararg_call_error(&self, m: MethodId, args: &[Expr]) -> Option<&'static str> {
         let program = self.cx.program();
         let s = program.symbols();
-        let Some(proto) = s.get_method(m).and_then(|sym| s.get_proto(sym.proto)) else {
-            return false;
-        };
-        proto.params.len() == argc && is_array_or_null(last) && self.cx.last_param_is_vararg(m)
+        let proto = s.get_method(m).and_then(|sym| s.get_proto(sym.proto))?;
+        let vi = self.cx.call_vararg_param(m)?;
+        if vi + 1 < proto.params.len() {
+            return Some("no Kotlin form: non-trailing vararg requires named arguments");
+        }
+        if proto.params.len() != args.len() {
+            return None;
+        }
+        let arg = args.get(vi)?;
+        (!matches!(arg.kind, ExprKind::Spread(_)) && is_array_or_null(arg))
+            .then_some("no Kotlin form: array passed to a vararg")
     }
 
     fn check_java_property(

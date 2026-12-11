@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use dexrs_ast::{PrintOptions, UserComments};
 use dexrs_idioms::IdiomTarget;
+use dexrs_kotlin::StrippedKotlinMode;
 use dexrs_model::{ClassId, MethodId};
 use dexrs_plugin::PluginOptions;
 use dexrs_structure::OutputTarget;
@@ -154,6 +155,9 @@ pub struct DecompileOptions {
     /// composables (`--compose-plain`, `docs/KOTLIN.md` §4.4, §11 D5). Read only under
     /// `--target kotlin`.
     pub compose_plain: bool,
+    /// How `--target kotlin` handles classes whose `@kotlin.Metadata` was stripped by R8/ProGuard
+    /// (`--kotlin-stripped[=off|auto|all]`). Default [`StrippedKotlinMode::Off`].
+    pub kotlin_stripped: StrippedKotlinMode,
     /// The verifier's mode (`--verify off|report|enforce`, `docs/VERIFY.md` §7); `None` is
     /// the target's default ([`verify_mode`](Self::verify_mode)).
     pub verify: Option<VerifyMode>,
@@ -209,6 +213,7 @@ impl Default for DecompileOptions {
             target: OutputTarget::Java,
             kotlin_libraries: Vec::new(),
             compose_plain: false,
+            kotlin_stripped: StrippedKotlinMode::Off,
             verify: None,
             nav: false,
             input_sha256: None,

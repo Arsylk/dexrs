@@ -987,7 +987,8 @@ impl<'s, 'a> Cx<'s, 'a> {
             ExprKind::Field { field, .. } => self.field_type(*field, &expr.ty),
             ExprKind::ExternField { .. }
             | ExprKind::ExternCall { .. }
-            | ExprKind::SynthCall { .. } => of_jtype(known, &expr.ty, Null::Platform),
+            | ExprKind::SynthCall { .. }
+            | ExprKind::ComposeConsume { .. } => of_jtype(known, &expr.ty, Null::Platform),
             ExprKind::ArrayIndex { arr, .. } => {
                 let arr_ty = self.ty_at(arr, env, next);
                 match &arr_ty.ty {
@@ -1195,6 +1196,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                 KTy::new(val_ty, Null::NotNull)
             }
             ExprKind::NotNullCast { ty, .. } => of_jtype(known, ty, Null::NotNull),
+            ExprKind::Spread(inner) => self.ty_at(inner, env, next),
         }
     }
 
@@ -1344,23 +1346,149 @@ impl<'s, 'a> Cx<'s, 'a> {
         if let Some(kf) = find_method(self.scope, m).and_then(|a| a.kotlin.as_deref()) {
             return kf.params.last().is_some_and(|p| p.vararg);
         }
-        self.km_function(m).is_some_and(|f| {
-            f.value_parameters
+        if !self.is_kotlin_emitted_method(m) {
+            return false;
+        }
+        if let Some(f) = self.km_function(m) {
+            return f
+                .value_parameters
+                .last()
+                .is_some_and(|vp| vp.vararg_element_type.is_some());
+        }
+        self.km_constructor(m).is_some_and(|c| {
+            c.value_parameters
                 .last()
                 .is_some_and(|vp| vp.vararg_element_type.is_some())
         })
     }
 
     /// The index of `m`'s Kotlin `vararg` value parameter (the index a [`dexrs_ast::KArg`]
-    /// names), if it has one.
+    /// names for non-extension or dropped-receiver calls), if it has one.
     pub(crate) fn kotlin_vararg_param(&self, m: MethodId) -> Option<usize> {
         if let Some(kf) = find_method(self.scope, m).and_then(|a| a.kotlin.as_deref()) {
             return kf.params.iter().position(|p| p.vararg);
         }
-        self.km_function(m)?
+        if !self.is_kotlin_emitted_method(m) {
+            return None;
+        }
+        if let Some(f) = self.km_function(m) {
+            return f
+                .value_parameters
+                .iter()
+                .position(|vp| vp.vararg_element_type.is_some());
+        }
+        self.km_constructor(m)?
             .value_parameters
             .iter()
             .position(|vp| vp.vararg_element_type.is_some())
+    }
+
+    /// The JVM parameter index (0-based into `proto.params`) of `m`'s `vararg` parameter, if any:
+    /// handles both Java trailing `ACC_VARARGS` and Kotlin `vararg` at any parameter position
+    /// (including non-trailing `fun sum(vararg xs: Int, scale: Int = 1)`), accounting for leading
+    /// synthetic JVM parameters (context parameters, extension receivers, `inner class` outer
+    /// `this`, and `enum` `(String, int)`).
+    pub(crate) fn call_vararg_param(&self, m: MethodId) -> Option<usize> {
+        let s = self.program().symbols();
+        let proto = s.get_method(m).and_then(|sym| s.get_proto(sym.proto))?;
+        let idx = if let Some(vi) = self.kotlin_vararg_param(m) {
+            if let Some(kc) = self.km_constructor(m) {
+                let shift = proto.params.len().checked_sub(kc.value_parameters.len())?;
+                vi + shift
+            } else if let Some(f) = self.km_function(m) {
+                let ctx_shift = f.context_parameters.len();
+                let ext_shift = usize::from(self.has_extension_receiver(m));
+                vi + ctx_shift + ext_shift
+            } else if let Some(ma) = find_method(self.scope, m) {
+                if ma.kind == dexrs_ast::MethodKind::Constructor {
+                    let kf = ma.kotlin.as_deref()?;
+                    let shift = proto.params.len().checked_sub(kf.params.len())?;
+                    vi + shift
+                } else {
+                    let ext_shift = usize::from(self.has_extension_receiver(m));
+                    vi + ext_shift
+                }
+            } else {
+                let ext_shift = usize::from(self.has_extension_receiver(m));
+                vi + ext_shift
+            }
+        } else if self.last_param_is_vararg(m) {
+            proto.params.len().checked_sub(1)?
+        } else {
+            return None;
+        };
+        let tid = *proto.params.get(idx)?;
+        s.type_desc(tid).starts_with('[').then_some(idx)
+    }
+
+    /// Whether `m` is emitted as Kotlin (either an external library method or a program method
+    /// whose declaring unit is a Kotlin unit rather than a Java fallback unit).
+    fn is_kotlin_emitted_method(&self, m: MethodId) -> bool {
+        let Some(planned) = self
+            .scope
+            .facts()
+            .plan
+            .kotlin()
+            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+        else {
+            return true;
+        };
+        if let Some(d) = planned.program.decl_of_method(m) {
+            return self
+                .scope
+                .facts()
+                .plan
+                .unit_of(d.class)
+                .is_some_and(|u| planned.units.is_kotlin_unit(u));
+        }
+        true
+    }
+
+    /// The `KArg::param` index of `kc`'s Kotlin `vararg` parameter (accounting for the leading
+    /// extension-receiver slot when `kc` indexes `KArg::param` by JVM parameter position).
+    pub(crate) fn kcall_vararg_param(&self, kc: &dexrs_ast::KCall) -> Option<usize> {
+        let vi = self.kotlin_vararg_param(kc.target)?;
+        let ext_shift =
+            usize::from(self.has_extension_receiver(kc.target) && !self.kcall_ext_recv_dropped(kc));
+        Some(vi + ext_shift)
+    }
+
+    /// Whether `m` is an instance JVM method (has an implicit `this` receiver slot in
+    /// `KotlinDecl::params` and IR `Invoke` operands).
+    pub(crate) fn is_instance_method(&self, m: MethodId, kind: InvokeKind) -> bool {
+        is_instance_method_of(self.scope, m, kind, self.has_extension_receiver(m))
+    }
+
+    /// Whether `m` is a Kotlin extension function (top-level or member extension).
+    pub(crate) fn has_extension_receiver(&self, m: MethodId) -> bool {
+        self.scope
+            .sigs()
+            .kotlin_method(m)
+            .is_some_and(|d| d.receiver.is_some())
+            || find_method(self.scope, m)
+                .and_then(|a| a.kotlin.as_deref())
+                .is_some_and(|kf| kf.receiver.is_some())
+            || self
+                .km_function(m)
+                .is_some_and(|f| f.receiver_parameter_type.is_some())
+    }
+
+    /// Whether `kc`'s `KArg::param` indices exclude `kc.target`'s Kotlin extension receiver (so
+    /// `param == 0` is the first value parameter rather than the extension receiver).
+    ///
+    /// True only for static / top-level extension `KCall`s whose producers shift value parameters
+    /// to `0..` (non-suspend/non-composable extension calls and static `$default` stubs). Member
+    /// extension `KCall`s (where `kc.recv` may hold the dispatch receiver and `param == 0` holds
+    /// the extension receiver) and non-`$default` suspend / composable extension `KCall`s index
+    /// `KArg::param` by JVM parameter position (`0` = extension receiver, `1` = first value param).
+    pub(crate) fn kcall_ext_recv_dropped(&self, kc: &dexrs_ast::KCall) -> bool {
+        if !self.has_extension_receiver(kc.target)
+            || self.is_instance_method(kc.target, kc.kind)
+            || kc.composable
+        {
+            return false;
+        }
+        !kc.suspend || kc.default.is_some()
     }
 
     fn km_function(&self, m: MethodId) -> Option<&crate::km::KmFunction> {
@@ -1380,6 +1508,38 @@ impl<'s, 'a> Cx<'s, 'a> {
             })
     }
 
+    fn km_constructor(&self, m: MethodId) -> Option<&crate::km::KmConstructor> {
+        let planned = self
+            .scope
+            .facts()
+            .plan
+            .kotlin()
+            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())?;
+        let kp = &planned.program;
+        kp.decl_of_method(m)
+            .and_then(|d| {
+                let crate::plan::MemberDeclKind::Constructor(i) = d.kind else {
+                    return None;
+                };
+                match &kp.metadata(d.class)?.metadata {
+                    crate::metadata::KotlinMetadata::Class(c) => c.constructors.get(i as usize),
+                    _ => None,
+                }
+            })
+            .or_else(|| {
+                let decl = kp.library().method(m)?;
+                let crate::plan::MemberDeclKind::Constructor(idx) = decl.kind else {
+                    return None;
+                };
+                match &kp.library().metadata(decl.class)?.metadata {
+                    crate::metadata::KotlinMetadata::Class(cls) => {
+                        cls.constructors.get(idx as usize)
+                    }
+                    _ => None,
+                }
+            })
+    }
+
     /// The parameter types of `m` as Kotlin sees them: metadata slots for a Kotlin callee,
     /// platform types for a Java one, the descriptor's erasures.
     pub(crate) fn params_of(&self, m: MethodId, kind: InvokeKind) -> Option<Vec<KTy>> {
@@ -1391,50 +1551,9 @@ impl<'s, 'a> Cx<'s, 'a> {
             Some(d) => d.params.len() == proto.params.len() + 1,
             None => kind != InvokeKind::Static,
         };
-        let planned_opt = self
-            .scope
-            .facts()
-            .plan
-            .kotlin()
-            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>());
-        let km_fn = planned_opt.and_then(|planned| {
-            let kp = &planned.program;
-            kp.decl_of_method(m)
-                .and_then(|d| kp.index().function(d))
-                .or_else(|| {
-                    kp.library()
-                        .method(m)
-                        .and_then(|d| kp.library().function(d))
-                })
-        });
+        let km_fn = self.km_function(m);
         let km_ctor = if km_fn.is_none() {
-            planned_opt.and_then(|planned| {
-                let kp = &planned.program;
-                kp.decl_of_method(m)
-                    .and_then(|d| {
-                        let crate::plan::MemberDeclKind::Constructor(i) = d.kind else {
-                            return None;
-                        };
-                        match &kp.metadata(d.class)?.metadata {
-                            crate::metadata::KotlinMetadata::Class(c) => {
-                                c.constructors.get(i as usize)
-                            }
-                            _ => None,
-                        }
-                    })
-                    .or_else(|| {
-                        let decl = kp.library().method(m)?;
-                        let crate::plan::MemberDeclKind::Constructor(idx) = decl.kind else {
-                            return None;
-                        };
-                        match &kp.library().metadata(decl.class)?.metadata {
-                            crate::metadata::KotlinMetadata::Class(cls) => {
-                                cls.constructors.get(idx as usize)
-                            }
-                            _ => None,
-                        }
-                    })
-            })
+            self.km_constructor(m)
         } else {
             None
         };
@@ -1492,28 +1611,40 @@ impl<'s, 'a> Cx<'s, 'a> {
         Some(out)
     }
 
-    /// The parameter types of a `KCall` target `m`: uses `MethodAst::kotlin` when `m` is in
-    /// the current unit, otherwise falls back to [`params_of`](Self::params_of), dropping the
-    /// extension receiver slot when `m` is a cross-unit Kotlin extension function.
-    pub(crate) fn kcall_params_of(&self, m: MethodId, kind: InvokeKind) -> Option<Vec<KTy>> {
-        if let Some(ast) = find_method(self.scope, m) {
+    /// The parameter types of a `KCall` target `kc.target` aligned with `KArg::param`: uses
+    /// `MethodAst::kotlin` when `kc.target` is in the current unit, otherwise falls back to
+    /// [`params_of`](Self::params_of), dropping the extension receiver slot only when `kc`
+    /// actually moved it out of `KArg::param` (static / top-level extension calls, never member
+    /// extensions where `kc.recv` holds the dispatch receiver and `param == 0` is the extension
+    /// receiver).
+    pub(crate) fn kcall_params_of(&self, kc: &dexrs_ast::KCall) -> Option<Vec<KTy>> {
+        let ext_dropped = self.kcall_ext_recv_dropped(kc);
+        if let Some(ast) = find_method(self.scope, kc.target) {
             if let Some(kf) = ast.kotlin.as_deref() {
-                return Some(
-                    kf.params
-                        .iter()
-                        .map(|p| of_ktype(&self.known, &p.ty))
-                        .collect(),
+                let mut out = Vec::with_capacity(
+                    kf.params.len() + usize::from(kf.receiver.is_some() && !ext_dropped),
                 );
+                if let Some(recv) = kf.receiver.as_ref().filter(|_| !ext_dropped) {
+                    out.push(of_ktype(&self.known, recv));
+                }
+                for p in &kf.params {
+                    if p.vararg {
+                        let arr_ty = ast
+                            .body
+                            .local(p.local)
+                            .map_or_else(|| p.ty.ty.clone().array_of(), |d| d.ty.clone());
+                        let mut k = of_jtype(&self.known, &arr_ty, Null::NotNull);
+                        k.sure = false;
+                        out.push(k);
+                    } else {
+                        out.push(of_ktype(&self.known, &p.ty));
+                    }
+                }
+                return Some(out);
             }
         }
-        let mut params = self.params_of(m, kind)?;
-        if self
-            .scope
-            .sigs()
-            .kotlin_method(m)
-            .is_some_and(|d| d.receiver.is_some())
-            && !params.is_empty()
-        {
+        let mut params = self.params_of(kc.target, kc.kind)?;
+        if ext_dropped && !params.is_empty() {
             params.remove(0);
         }
         Some(params)
@@ -1641,6 +1772,29 @@ fn is_unfolded_kotlin_getter(scope: &Scope<'_>, mid: MethodId) -> bool {
         .plan
         .unit_of(decl.class)
         .is_some_and(|u| planned.units.is_kotlin_unit(u))
+}
+
+/// Whether `m` is an instance JVM method (has an implicit `this` receiver slot in
+/// `KotlinDecl::params` and IR `Invoke` operands).
+pub(crate) fn is_instance_method_of(
+    scope: &Scope<'_>,
+    m: MethodId,
+    kind: InvokeKind,
+    has_ext: bool,
+) -> bool {
+    let program = scope.program();
+    if let Some(d) = program.method_def(m).and_then(|(c, i)| c.methods.get(i)) {
+        return !d.access.is_static();
+    }
+    let s = program.symbols();
+    let proto_len = s
+        .get_method(m)
+        .and_then(|ms| s.get_proto(ms.proto))
+        .map(|p| p.params.len());
+    if let (Some(d), Some(n)) = (scope.sigs().kotlin_method(m), proto_len) {
+        return d.params.len() == n + 1;
+    }
+    kind != InvokeKind::Static && !has_ext
 }
 
 /// The `JType` of type `t` by its descriptor.

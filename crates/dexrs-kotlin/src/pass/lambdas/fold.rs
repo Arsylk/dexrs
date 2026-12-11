@@ -1402,7 +1402,9 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(ChildMut<'
         | ExprKind::NotNull(e)
         | ExprKind::SafeCast { e, .. }
         | ExprKind::NotNullCast { e, .. }
-        | ExprKind::LocalDelegate(e) => f(ChildMut::Expr(e)),
+        | ExprKind::LocalDelegate(e)
+        | ExprKind::Spread(e)
+        | ExprKind::ComposeConsume { local: e, .. } => f(ChildMut::Expr(e)),
         ExprKind::Binary { l, r, .. } | ExprKind::StructEq { l, r, .. } => {
             f(ChildMut::Expr(l));
             f(ChildMut::Expr(r));

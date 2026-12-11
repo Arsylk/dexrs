@@ -17,7 +17,7 @@ use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
-use dexrs_decompile::{OutputTarget, VerifyMode};
+use dexrs_decompile::{OutputTarget, StrippedKotlinMode, VerifyMode};
 
 /// The top-level usage text.
 pub const USAGE: &str = "\
@@ -189,6 +189,10 @@ options:
                        library classes the program calls; may be repeated
   --compose-plain      under --target kotlin, print every unit that declares or
                        calls a composable as Java instead of eliding Compose
+  --kotlin-stripped[=off|auto|all]
+                       under --target kotlin, recover Kotlin classes whose
+                       @kotlin.Metadata was stripped (bare flag = auto;
+                       default: off)
   --verify <mode>      off, report or enforce: run the re-lowering verifier
                        (default: off for java, enforce for kotlin)
   -h, --help           this text";
@@ -242,6 +246,10 @@ options:
   --compose-plain          under --target kotlin, print every unit that
                            declares or calls a composable as Java instead of
                            eliding Compose
+  --kotlin-stripped[=off|auto|all]
+                           under --target kotlin, recover Kotlin classes whose
+                           @kotlin.Metadata was stripped (bare flag = auto;
+                           default: off)
   --verify <mode>          off, report or enforce: run the re-lowering verifier
                            (default: off for java, enforce for kotlin)
   --nav                    write nav.jsonl beside report.json with exact
@@ -716,6 +724,7 @@ fn parse_decompile(args: &[String]) -> Result<Command> {
     options.target = plugins.target.unwrap_or_default();
     options.kotlin_libraries = plugins.kotlin_libraries;
     options.compose_plain = plugins.compose_plain;
+    options.kotlin_stripped = plugins.kotlin_stripped.unwrap_or_default();
     options.verify = plugins.verify;
     Ok(Command::Decompile(options))
 }
@@ -742,6 +751,8 @@ struct PluginFlags {
     kotlin_libraries: Vec<PathBuf>,
     /// `--compose-plain`.
     compose_plain: bool,
+    /// `--kotlin-stripped[=off|auto|all]`, `None` before the flag.
+    kotlin_stripped: Option<StrippedKotlinMode>,
     /// `--verify`, `None` before the flag.
     verify: Option<VerifyMode>,
 }
@@ -806,6 +817,19 @@ impl PluginFlags {
             "--compose-plain" => {
                 no_value(name, inline)?;
                 self.compose_plain = true;
+            }
+            "--kotlin-stripped" if allow_keep_stage_irs => {
+                let mode = match inline {
+                    None => StrippedKotlinMode::Auto,
+                    Some(v) => StrippedKotlinMode::parse(v).ok_or_else(|| {
+                        usage(format!(
+                            "--kotlin-stripped needs `off`, `auto` or `all`, not `{v}`"
+                        ))
+                    })?,
+                };
+                if self.kotlin_stripped.replace(mode).is_some() {
+                    return Err(usage("give --kotlin-stripped once"));
+                }
             }
             "--verify" => {
                 let v = take_value(name, inline, rest)?;
@@ -873,6 +897,8 @@ impl PluginFlags {
             Some("--rename-short")
         } else if self.compose_plain {
             Some("--compose-plain")
+        } else if self.kotlin_stripped.is_some() {
+            Some("--kotlin-stripped")
         } else if !self.kotlin_libraries.is_empty() {
             Some("--kotlin-lib")
         } else {
@@ -984,6 +1010,7 @@ fn parse_export(args: &[String]) -> Result<Command> {
     options.target = plugins.target.unwrap_or_default();
     options.kotlin_libraries = plugins.kotlin_libraries;
     options.compose_plain = plugins.compose_plain;
+    options.kotlin_stripped = plugins.kotlin_stripped.unwrap_or_default();
     options.verify = plugins.verify;
     Ok(Command::Export(options))
 }
@@ -1956,6 +1983,62 @@ mod tests {
         assert!(EXPORT_USAGE.contains("--progress"));
         assert!(EXPORT_USAGE.contains("--no-progress"));
         assert!(DISASM_USAGE.contains("--offsets"));
+    }
+
+    #[test]
+    fn kotlin_stripped_flag_of_decompile_and_export() {
+        let Command::Decompile(d) = parse_ok(&["decompile", "a.dex"]) else {
+            panic!("decompile")
+        };
+        assert_eq!(d.kotlin_stripped, StrippedKotlinMode::Off);
+
+        let Command::Decompile(d) = parse_ok(&["decompile", "--kotlin-stripped", "a.dex"]) else {
+            panic!("decompile")
+        };
+        assert_eq!(d.kotlin_stripped, StrippedKotlinMode::Auto);
+
+        for (raw, want) in [
+            ("off", StrippedKotlinMode::Off),
+            ("auto", StrippedKotlinMode::Auto),
+            ("all", StrippedKotlinMode::All),
+        ] {
+            let flag = format!("--kotlin-stripped={raw}");
+            let Command::Decompile(d) = parse_ok(&["decompile", &flag, "a.dex"]) else {
+                panic!("decompile")
+            };
+            assert_eq!(d.kotlin_stripped, want);
+            let Command::Export(e) = parse_ok(&["export", &flag, "-o", "out", "a.dex"]) else {
+                panic!("export")
+            };
+            assert_eq!(e.kotlin_stripped, want);
+        }
+
+        let Command::Export(e) = parse_ok(&["export", "--kotlin-stripped", "-o", "out", "a.dex"])
+        else {
+            panic!("export")
+        };
+        assert_eq!(e.kotlin_stripped, StrippedKotlinMode::Auto);
+
+        assert_eq!(
+            parse_err(&["decompile", "--kotlin-stripped=yes", "a.dex"]),
+            "--kotlin-stripped needs `off`, `auto` or `all`, not `yes`"
+        );
+        assert_eq!(
+            parse_err(&[
+                "decompile",
+                "--kotlin-stripped",
+                "--kotlin-stripped=all",
+                "a.dex"
+            ]),
+            "give --kotlin-stripped once"
+        );
+        assert!(DECOMPILE_USAGE.contains("--kotlin-stripped"));
+        assert!(EXPORT_USAGE.contains("--kotlin-stripped"));
+
+        let mut flags = PluginFlags::default();
+        assert_eq!(flags.first_set_flag(), None);
+        flags.kotlin_stripped = Some(StrippedKotlinMode::Auto);
+        assert_eq!(flags.first_set_flag(), Some("--kotlin-stripped"));
     }
 
     #[test]

@@ -35,7 +35,7 @@ use crate::cx::{KotlinRefusal, PlanCx};
 use crate::km::{KmClassKind, KmModality, KmVisibility};
 use crate::metadata::KotlinMetadata;
 use crate::plan::runtime::RuntimeRole;
-use crate::plan::{KotlinPlanned, KotlinProgram, shape};
+use crate::plan::{KotlinPlanned, KotlinProgram, StrippedKotlinMode, shape};
 
 static OBJECT: ObjectPass = ObjectPass;
 static COMPANION: CompanionPass = CompanionPass;
@@ -85,6 +85,8 @@ pub(crate) fn clinit_plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<Kotli
     let is_object = kp.facts().objects().contains(&class)
         || kp.index().class_kind(class) == Some(KmClassKind::Object);
     let is_companion_self = kp.facts().companions().contains_key(&class)
+        || (kp.options().stripped != StrippedKotlinMode::Off
+            && kp.facts().structural_companions().contains_key(&class))
         || kp.index().class_kind(class) == Some(KmClassKind::CompanionObject);
     let companion_in_unit = companion_of_class_in_unit(cx, class);
 
@@ -182,14 +184,17 @@ fn companion_of_class_in_unit(cx: &PlanCx<'_>, outer: ClassId) -> Option<ClassId
         }
     }
 
-    // 2. Static fields on `outer` (handles R8-renamed companions with no metadata name).
+    // 2. Static fields on `outer` (handles R8-renamed and structural companions with no metadata name).
+    let stripped = kp.options().stripped != StrippedKotlinMode::Off;
+    let struct_companions = kp.facts().structural_companions();
     for f in &def.fields {
         if !f.is_static {
             continue;
         }
         if let Some(comp_cid) = program.class_id(s.field(f.id).ty) {
-            if companions.get(&comp_cid) == Some(&outer) && cx.unit_of(comp_cid) == Some(outer_unit)
-            {
+            let is_comp = companions.get(&comp_cid) == Some(&outer)
+                || (stripped && struct_companions.get(&comp_cid) == Some(&outer));
+            if is_comp && cx.unit_of(comp_cid) == Some(outer_unit) {
                 return Some(comp_cid);
             }
         }
@@ -1355,7 +1360,7 @@ fn collect_placeable_static_fields(
         .types(RuntimeRole::FunctionReferenceImpl)
         .into_iter()
         .collect();
-    let mut stability_memo: BTreeMap<ValueId, bool> = BTreeMap::new();
+    let mut stability_memo: BTreeMap<(ValueId, bool), bool> = BTreeMap::new();
 
     for f in &def.fields {
         if !f.is_static {
@@ -1408,24 +1413,42 @@ fn collect_placeable_static_fields(
         // 4. Compose `$stable` field (`public static final int`, written once by a constant — or
         //    under elision, bitwise OR of other classes' `$stable` int fields). Under
         //    `--compose-plain` (§4.4), only a single constant store is accepted.
+        //    On metadata-less stripped classes when `fname != "$stable"`, also require a valid
+        //    Compose stability mask (`0`/`8` or bitwise OR of `$stable`-like fields) and that no
+        //    arbitrary non-`<clinit>` user method reads the field.
         if f.access.is_public()
             && f.access.is_final()
             && Some(fsym.ty) == int_ty
             && kp.decl_of_field(f.id).is_none()
-            && (fname == "$stable" || (has_composer && kp.is_kotlin_class(def.id)))
-            && is_single_stability_store(
-                cx,
-                program,
-                &idx,
-                ir,
-                f.id,
-                int_ty,
-                compose_plain,
-                &mut stability_memo,
-            )?
+            && (fname == "$stable"
+                || (has_composer
+                    && (kp.is_kotlin_class(def.id)
+                        || kp.options().stripped != StrippedKotlinMode::Off)))
         {
-            placeable.insert(f.id);
-            continue;
+            let strict_stripped = fname != "$stable" && !kp.is_kotlin_class(def.id);
+            let reads_ok = !strict_stripped
+                || program.field_reads(f.id).all(|site| {
+                    shape::name(program, site.method) == "<clinit>"
+                        || kp.facts().is_composable(site.method)
+                        || kp.facts().composable_callers().contains(&site.method)
+                });
+            if reads_ok
+                && is_single_stability_store(
+                    cx,
+                    kp,
+                    program,
+                    &idx,
+                    ir,
+                    f.id,
+                    int_ty,
+                    compose_plain,
+                    strict_stripped,
+                    &mut stability_memo,
+                )?
+            {
+                placeable.insert(f.id);
+                continue;
+            }
         }
 
         // 5. `@Parcelize` / `Parcelable` `CREATOR` field (`public static final Parcelable.Creator`
@@ -1600,13 +1623,15 @@ fn is_prop_ref_type(program: &Program<'_>, ty: TypeId, ref_bases: &BTreeSet<Type
 )]
 fn is_single_stability_store(
     cx: &PlanCx<'_>,
+    kp: &KotlinProgram,
     program: &Program<'_>,
     idx: &ClinitIndex,
     ir: &MethodIr,
     field: FieldId,
     int_ty: Option<TypeId>,
     const_only: bool,
-    memo: &mut BTreeMap<ValueId, bool>,
+    strict_mask: bool,
+    memo: &mut BTreeMap<(ValueId, bool), bool>,
 ) -> Option<bool> {
     let Some(puts) = idx.static_puts.get(&field) else {
         return Some(false);
@@ -1615,21 +1640,34 @@ fn is_single_stability_store(
         return Some(false);
     };
     if const_only {
-        return Some(matches!(shape::def_op(ir, value), Some(Op::Const { .. })));
+        return Some(match shape::def_op(ir, value) {
+            Some(Op::Const {
+                value: dexrs_ir::ConstValue::I32(0 | 8),
+                ..
+            }) => true,
+            Some(Op::Const { .. }) => !strict_mask,
+            _ => false,
+        });
     }
-    is_stability_value(cx, program, ir, value, int_ty, 0, memo)
+    is_stability_value(cx, kp, program, ir, value, int_ty, strict_mask, 0, memo)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "memoized Compose $stable expression validator"
+)]
 fn is_stability_value(
     cx: &PlanCx<'_>,
+    kp: &KotlinProgram,
     program: &Program<'_>,
     ir: &MethodIr,
     v: ValueId,
     int_ty: Option<TypeId>,
+    strict_mask: bool,
     depth: usize,
-    memo: &mut BTreeMap<ValueId, bool>,
+    memo: &mut BTreeMap<(ValueId, bool), bool>,
 ) -> Option<bool> {
-    if let Some(&cached) = memo.get(&v) {
+    if let Some(&cached) = memo.get(&(v, strict_mask)) {
         return Some(cached);
     }
     if !cx.charge(1) {
@@ -1639,23 +1677,63 @@ fn is_stability_value(
         return Some(false);
     }
     let res = match shape::def_op(ir, v) {
-        Some(Op::Const { .. }) => true,
+        Some(Op::Const {
+            value: dexrs_ir::ConstValue::I32(0 | 8),
+            ..
+        }) => true,
+        Some(Op::Const { .. }) => !strict_mask,
         Some(Op::StaticGet {
             field: FieldTarget::Field(f),
             ..
-        }) => Some(program.symbols().field(*f).ty) == int_ty,
+        }) => {
+            let fsym = program.symbols().field(*f);
+            if Some(fsym.ty) != int_ty {
+                false
+            } else if !strict_mask {
+                true
+            } else {
+                kp.decl_of_field(*f).is_none()
+                    && program.class(fsym.class).is_none_or(|c| {
+                        c.fields.iter().any(|fd| {
+                            fd.id == *f
+                                && fd.is_static
+                                && fd.access.is_public()
+                                && fd.access.is_final()
+                        })
+                    })
+            }
+        }
         Some(Op::Binary {
             op: dexrs_ir::BinOp::Or,
             lhs,
             rhs,
             ..
         }) => {
-            is_stability_value(cx, program, ir, *lhs, int_ty, depth + 1, memo)?
-                && is_stability_value(cx, program, ir, *rhs, int_ty, depth + 1, memo)?
+            is_stability_value(
+                cx,
+                kp,
+                program,
+                ir,
+                *lhs,
+                int_ty,
+                strict_mask,
+                depth + 1,
+                memo,
+            )? && is_stability_value(
+                cx,
+                kp,
+                program,
+                ir,
+                *rhs,
+                int_ty,
+                strict_mask,
+                depth + 1,
+                memo,
+            )?
         }
         _ => false,
     };
-    memo.insert(v, res);
+    memo.insert((v, strict_mask), res);
     Some(res)
 }
 
@@ -2445,12 +2523,19 @@ impl Pass for CompanionPass {
 
         // Iterate only `unit.classes` and query `kp.facts().companions()` in O(|unit.classes| log K)
         // rather than linearly scanning the entire program-wide companions map.
+        let stripped = kp.options().stripped != StrippedKotlinMode::Off;
         let companions_map = kp.facts().companions();
+        let struct_companions = kp.facts().structural_companions();
         let pairs: Vec<(ClassId, ClassId)> = unit
             .classes
             .iter()
             .filter_map(|c| {
-                let &outer = companions_map.get(&c.id)?;
+                let &outer = companions_map
+                    .get(&c.id)
+                    .or_else(|| stripped.then(|| struct_companions.get(&c.id)).flatten())?;
+                if kp.facts().objects().contains(&outer) {
+                    return None;
+                }
                 facts.in_unit(outer).then_some((c.id, outer))
             })
             .collect();
@@ -2552,7 +2637,8 @@ impl Pass for CompanionPass {
                 .class_name(s, comp_def.ty)
                 .simple
                 .into_owned();
-            let is_r8_comp = kp.facts().r8_companions().contains_key(&comp_id);
+            let is_r8_comp = kp.facts().r8_companions().contains_key(&comp_id)
+                || (stripped && kp.facts().structural_companions().contains_key(&comp_id));
             let opt_name: Option<Box<str>> = match meta_comp_name.as_deref() {
                 Some("Companion") => None,
                 Some(_) if is_r8_comp => Some(printed_simple.into_boxed_str()),
@@ -3025,7 +3111,12 @@ fn rewrite_companion_field_reads(
         let Some(comp_cid) = program.class_id(fsym.ty) else {
             return false;
         };
-        let Some(&outer_cid) = kp.facts().companions().get(&comp_cid) else {
+        let stripped = kp.options().stripped != StrippedKotlinMode::Off;
+        let Some(&outer_cid) = kp.facts().companions().get(&comp_cid).or_else(|| {
+            stripped
+                .then(|| kp.facts().structural_companions().get(&comp_cid))
+                .flatten()
+        }) else {
             return false;
         };
         let Some(outer_def) = program.get_class_by_id(outer_cid) else {
@@ -3066,7 +3157,11 @@ fn rewrite_companion_field_reads(
                 .companion_object
                 .as_deref()
                 .is_some_and(|n| n != "Companion"),
-            _ => false,
+            _ => {
+                stripped
+                    && kp.facts().structural_companions().contains_key(&comp_cid)
+                    && facts.plan.aliases().class_name(s, fsym.ty).simple != "Companion"
+            }
         };
         let ref_ty = if is_named { fsym.ty } else { outer_def.ty };
         e.kind = ExprKind::ObjectRef(ref_ty);

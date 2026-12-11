@@ -73,6 +73,44 @@ impl Default for KotlinBudgets {
     }
 }
 
+/// How `--target kotlin` handles classes whose `@kotlin.Metadata` was stripped by R8/ProGuard
+/// (`--kotlin-stripped[=off|auto|all]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StrippedKotlinMode {
+    /// Default: only classes with `@kotlin.Metadata` are Kotlin candidates.
+    #[default]
+    Off,
+    /// Automatically detect and recover Kotlin classes whose metadata was stripped.
+    Auto,
+    /// Like `Auto`, and when the program resolves a strong Kotlin runtime role
+    /// (`program_has_strong_runtime`), also promotes metadata-less units calling Kotlin
+    /// `Intrinsics` helpers or matching structural `object` singletons.
+    All,
+}
+
+impl StrippedKotlinMode {
+    /// Parses `off`, `auto`, or `all`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "auto" => Some(Self::Auto),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    /// The CLI name of this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::All => "all",
+        }
+    }
+}
+
 /// What the Kotlin plan reads from `DecompileOptions` (`docs/KOTLIN.md` §2.1), as a
 /// `dexrs-kotlin` value that `dexrs-decompile` builds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,6 +118,9 @@ pub struct KotlinOptions {
     /// `--compose-plain`: every composable and composable call makes its unit Java
     /// (reason `compose`, §6.2).
     pub compose_plain: bool,
+    /// `--kotlin-stripped[=off|auto|all]`: how classes with stripped `@kotlin.Metadata` are
+    /// handled.
+    pub stripped: StrippedKotlinMode,
     /// The `--kotlin-lib` jars, in command-line order.
     pub libraries: Vec<PathBuf>,
     /// The budgets.

@@ -51,6 +51,7 @@ fn with_plan(set: &str, f: impl FnOnce(&Program<'_>, Plan, Arc<KotlinPlanned>, U
         compose_plain: false,
         libraries: libs,
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(Path::new(&dex), |program| {
         let mut fuel = Fuel::new(opts.budgets.plan);
@@ -1635,6 +1636,7 @@ fn suspend_result_and_nullable_value_class_returns_are_not_not_null() {
         compose_plain: false,
         libraries: Vec::new(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     let mut fuel = Fuel::new(opts.budgets.plan);
     let lift = |m| plan_util::lift_method(&program, m);
@@ -1821,6 +1823,7 @@ fn suspend_flexible_type_param_returns_platform_and_raw_call_stays_object() {
         compose_plain: false,
         libraries: Vec::new(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     let mut fuel = Fuel::new(opts.budgets.plan);
     let lift = |m| plan_util::lift_method(&program, m);

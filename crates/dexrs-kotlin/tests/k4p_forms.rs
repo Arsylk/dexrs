@@ -47,6 +47,7 @@ fn plan_fixture(
         compose_plain: false,
         libraries: libs,
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(dex_path, |program| {
         let mut fuel = Fuel::new(opts.budgets.plan);

@@ -133,6 +133,8 @@ pub enum RuntimeRole {
     EndMovableGroup,
     /// `Composer.joinKey(Object, Object)`.
     JoinKey,
+    /// `Composer.consume(Landroidx/compose/runtime/CompositionLocal;)Ljava/lang/Object;`.
+    Consume,
     /// `RecomposeScopeImplKt.updateChangedFlags(I)`.
     UpdateChangedFlags,
     /// `ComposableLambdaKt.rememberComposableLambda`.
@@ -201,6 +203,7 @@ impl RuntimeRole {
         R::StartMovableGroup,
         R::EndMovableGroup,
         R::JoinKey,
+        R::Consume,
         R::UpdateChangedFlags,
         R::RememberComposableLambda,
         R::ComposableLambda,
@@ -264,6 +267,7 @@ impl RuntimeRole {
             R::StartMovableGroup => "startMovableGroup",
             R::EndMovableGroup => "endMovableGroup",
             R::JoinKey => "joinKey",
+            R::Consume => "consume",
             R::UpdateChangedFlags => "updateChangedFlags",
             R::RememberComposableLambda => "rememberComposableLambda",
             R::ComposableLambda => "composableLambda",
@@ -854,6 +858,11 @@ fn names(role: RuntimeRole) -> Vec<NameSpec> {
             "joinKey",
             "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
         )],
+        R::Consume => vec![M(
+            COMPOSER,
+            "consume",
+            "(Landroidx/compose/runtime/CompositionLocal;)Ljava/lang/Object;",
+        )],
         R::UpdateChangedFlags => vec![M(
             "Landroidx/compose/runtime/RecomposeScopeImplKt;",
             "updateChangedFlags",
@@ -1256,6 +1265,33 @@ fn null_checks(cx: &mut Cx<'_, '_, '_>) -> BTreeMap<RuntimeRole, Vec<RoleMember>
         };
         if let Some(role) = role {
             out.entry(role).or_default().push(RoleMember::Method(m));
+        }
+    }
+    // R8-reordered `checkNotNull(String, Object)V` (e.g. Proton Mail).
+    for m in cx.statics("(Ljava/lang/String;Ljava/lang/Object;)V", SMALL) {
+        let Some(ir) = cx.lift(m) else { continue };
+        let (Some(p0), Some(p1)) = (shape::param(&ir, 0), shape::param(&ir, 1)) else {
+            continue;
+        };
+        if !shape::null_tests(&ir, p1) || shape::null_tests(&ir, p0) {
+            continue;
+        }
+        let passes_message = shape::calls(&ir).any(|(_, _, args, _)| args.contains(&p0));
+        if !passes_message {
+            continue;
+        }
+        let r = cx.reach(m, 2);
+        if !r.throws || !r.creates(npe) {
+            continue;
+        }
+        let param = r.has_string(cx.program, |s| {
+            s.starts_with("Parameter specified as non-null is null")
+        });
+        let expr = r.has_string(cx.program, |s| s.contains(" must not be null"));
+        if !param && !expr {
+            out.entry(R::CheckNotNullMessage)
+                .or_default()
+                .push(RoleMember::Method(m));
         }
     }
     // checkNotNull(Object): an NPE built without a message, directly or one call deep.
@@ -2175,6 +2211,46 @@ fn check_singletons_clinit(
     (ok, susp_field)
 }
 
+/// Recovers a renamed `COROUTINE_SUSPENDED` field on a `CoroutineSingletons` class whose type
+/// resolved by name, by inspecting its `<clinit>` via [`check_singletons_clinit`].
+fn recover_singletons_field(cx: &mut Cx<'_, '_, '_>, cs_ty: TypeId) -> Option<FieldId> {
+    let p = cx.program;
+    let s = p.symbols();
+    let class = p.class(cs_ty)?;
+    let suspended_name = s.lookup_string("COROUTINE_SUSPENDED")?;
+    let mut allowed_names: BTreeSet<StringId> = BTreeSet::new();
+    allowed_names.insert(suspended_name);
+    for n in ["UNDECIDED", "RESUMED"] {
+        if let Some(id) = s.lookup_string(n) {
+            allowed_names.insert(id);
+        }
+    }
+    let enum_consts = class
+        .fields
+        .iter()
+        .filter(|f| f.is_static && f.access.is_enum())
+        .count();
+    let consts = if enum_consts > 0 {
+        enum_consts
+    } else {
+        class
+            .fields
+            .iter()
+            .filter(|f| f.is_static && f.access.is_final() && s.field(f.id).ty == cs_ty)
+            .count()
+    };
+    if !(1..=3).contains(&consts) {
+        return None;
+    }
+    let clinit = class
+        .methods
+        .iter()
+        .find(|d| d.access.is_static() && shape::name(p, d.id) == "<clinit>")?;
+    let ir = cx.lift(clinit.id)?;
+    let (ok, susp_f) = check_singletons_clinit(&ir, suspended_name, &allowed_names, cs_ty, consts);
+    ok.then_some(susp_f).flatten()
+}
+
 fn get_suspended(cx: &mut Cx<'_, '_, '_>, field: Option<FieldId>) -> RoleResolution {
     let Some(field) = field else {
         return RoleResolution::Unresolved;
@@ -2635,6 +2711,8 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
     let mut changed_inst: BTreeSet<MethodId> = BTreeSet::new();
     let mut changed_prims: BTreeMap<&str, BTreeSet<MethodId>> = BTreeMap::new();
     let mut remembered_vals: BTreeSet<MethodId> = BTreeSet::new();
+    let mut empty_fields: BTreeSet<FieldId> = BTreeSet::new();
+    let mut empty_getters: BTreeSet<MethodId> = BTreeSet::new();
     let mut called_by_desc: BTreeMap<String, BTreeSet<MethodId>> = BTreeMap::new();
 
     for &m in &composables {
@@ -2830,22 +2908,43 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
             if !is_composer_method(c) || shape::proto_desc(p, c) != "()Ljava/lang/Object;" {
                 continue;
             }
-            let compared_to_empty = ir.blocks.iter().any(|b| match b.term {
-                Terminator::If {
+            let mut matched_empty = false;
+            for b in &ir.blocks {
+                if let Terminator::If {
                     cond: Cond::Eq | Cond::Ne,
                     lhs,
                     rhs: Some(rhs),
                     ..
-                } if lhs == res || rhs == res => {
-                    let other = if lhs == res { rhs } else { lhs };
-                    matches!(
-                        shape::def_op(&ir, other),
-                        Some(Op::StaticGet { .. } | Op::Invoke { .. })
-                    )
+                } = b.term
+                {
+                    if lhs == res || rhs == res {
+                        let other = if lhs == res { rhs } else { lhs };
+                        match shape::def_op(&ir, other) {
+                            Some(Op::StaticGet {
+                                field: dexrs_ir::FieldTarget::Field(f),
+                                ..
+                            }) => {
+                                matched_empty = true;
+                                empty_fields.insert(*f);
+                            }
+                            Some(Op::Invoke {
+                                target: InvokeTarget::Method(gm),
+                                ..
+                            }) => {
+                                matched_empty = true;
+                                if shape::proto_desc(p, *gm) == "()Ljava/lang/Object;" {
+                                    empty_getters.insert(*gm);
+                                }
+                            }
+                            Some(Op::StaticGet { .. } | Op::Invoke { .. }) => {
+                                matched_empty = true;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
-                _ => false,
-            });
-            if compared_to_empty {
+            }
+            if matched_empty {
                 remembered_vals.insert(c);
             }
         }
@@ -2915,7 +3014,8 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
             on_x("()Ljava/lang/Object;")
         } else {
             remembered_vals
-                .into_iter()
+                .iter()
+                .copied()
                 .map(RoleMember::Method)
                 .collect()
         },
@@ -2950,6 +3050,7 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
         R::JoinKey,
         called_or_x("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
     );
+    set(R::Consume, resolve_consume(p, x));
 
     // Roles whose `Composer` interface method R8 may inline into a differently-named
     // `ComposerImpl` internal method (`updateRememberedValue -> updateValue`, `endReplaceGroup ->
@@ -3077,7 +3178,7 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
         .class(x)
         .and_then(|c| c.fields.iter().find(|f| f.is_static))
         .map(|f| s.field(f.id).ty);
-    let empties: Vec<RoleMember> = companion
+    let mut empties: Vec<RoleMember> = companion
         .and_then(|t| p.class(t))
         .map(|c| {
             c.methods
@@ -3087,6 +3188,23 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
                 .collect()
         })
         .unwrap_or_default();
+    if empties.is_empty() && !empty_getters.is_empty() {
+        for &gm in &empty_getters {
+            if let Some((cls, def)) = shape::method_def(p, gm) {
+                if shape::code_units(p, def, cls).is_some_and(|n| n <= 8) {
+                    if let Some(ir) = cx.lift(gm) {
+                        if shape::returns(&ir)
+                            && shape::returned(&ir).all(|v| {
+                                matches!(shape::def_op(&ir, v), Some(Op::StaticGet { .. }))
+                            })
+                        {
+                            empties.push(RoleMember::Method(gm));
+                        }
+                    }
+                }
+            }
+        }
+    }
     set(R::GetEmpty, empties);
     // The composable-lambda factories, by their parameter lists.
     let factories = |params: &[&str]| -> Vec<RoleMember> {
@@ -3122,6 +3240,371 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
     );
     set(R::ComposableLambda, factories(&["X", "I", "Z", OBJ]));
     set(R::ComposableLambdaInstance, factories(&["I", "Z", OBJ]));
+
+    if !out.get(R::RememberComposableLambda).is_resolved()
+        || !out.get(R::ComposableLambda).is_resolved()
+    {
+        resolve_composable_lambdas_by_shape(
+            cx,
+            x,
+            &recv_types,
+            &remembered_vals,
+            &empty_fields,
+            &empty_getters,
+            out,
+        );
+    }
+}
+
+/// Resolves `Composer.consume(CompositionLocal)Object` strictly on the `Composer` interface `x`
+/// (never concrete `ComposerImpl`, so `ComposerImpl.getNode(SlotReader)Object` is never matched):
+/// the unique abstract interface method `(L<T>;)Ljava/lang/Object;` where `T != Object` and
+/// `T != String`.
+fn resolve_consume(p: &Program<'_>, x: TypeId) -> Vec<RoleMember> {
+    let s = p.symbols();
+    let obj_ty = p.object_type();
+    let str_ty = s.lookup_type(STR);
+    p.class(x)
+        .filter(|c| c.access.is_interface())
+        .map(|c| {
+            c.methods
+                .iter()
+                .filter(|d| {
+                    d.access.is_abstract()
+                        && shape::signature(p, d.id).is_some_and(|(ps, ret)| {
+                            matches!(
+                                ps,
+                                &[arg] if ret == obj_ty
+                                    && s.is_class(arg)
+                                    && arg != obj_ty
+                                    && Some(arg) != str_ty
+                            )
+                        })
+                })
+                .map(|d| RoleMember::Method(d.id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Matches R8-shrunk `rememberComposableLambda` and `composableLambda` by IR body shape
+/// (`Composer.rememberedValue()`, compare against `Empty` field/getter, `new ComposableLambdaImpl`,
+/// `Composer.updateRememberedValue`), supporting R8-dropped `boolean tracked` / `int $changed`
+/// and narrowed `Function` / `Lambda` / `FunctionN` parameters.
+fn resolve_composable_lambdas_by_shape(
+    cx: &mut Cx<'_, '_, '_>,
+    x: TypeId,
+    base_recv_types: &BTreeSet<TypeId>,
+    seen_rem_vals: &BTreeSet<MethodId>,
+    empty_fields: &BTreeSet<FieldId>,
+    empty_getters: &BTreeSet<MethodId>,
+    out: &mut RuntimeMap,
+) {
+    let p = cx.program;
+    let s = p.symbols();
+    let obj_ty = p.object_type();
+    let str_ty = s.lookup_type(STR);
+    let Some(int_ty) = s.lookup_type("I") else {
+        return;
+    };
+    let bool_ty = s.lookup_type("Z");
+    let void_ty = s.lookup_type("V");
+
+    let mut recv_types = base_recv_types.clone();
+    recv_types.insert(x);
+    for &cid in p.implementers(x) {
+        if let Some(def) = p.get_class_by_id(cid) {
+            recv_types.insert(def.ty);
+        }
+    }
+
+    let family: BTreeSet<TypeId> = out.types(R::FunctionFamily).into_iter().collect();
+    let lambda_ty = out.types(R::Lambda).first().copied();
+
+    // Collect every `rememberedValue()Object` method across `Composer` and its implementers.
+    let mut rem_methods: BTreeSet<MethodId> = seen_rem_vals.clone();
+    rem_methods.extend(out.methods(R::RememberedValue));
+    let mut rem_names: BTreeSet<(String, ProtoId)> = BTreeSet::new();
+    for &rm in &rem_methods {
+        rem_names.insert((shape::name(p, rm).to_owned(), s.method(rm).proto));
+    }
+    for &rt in &recv_types {
+        for (nm, proto) in &rem_names {
+            if let Some(m) = s.lookup_method(rt, nm, *proto) {
+                rem_methods.insert(m);
+            }
+        }
+    }
+    if rem_methods.is_empty() {
+        if let Some(c) = p.class(x) {
+            for d in &c.methods {
+                if shape::proto_desc(p, d.id) == "()Ljava/lang/Object;" {
+                    rem_methods.insert(d.id);
+                    let nm = shape::name(p, d.id);
+                    let proto = s.method(d.id).proto;
+                    for &rt in &recv_types {
+                        if let Some(m) = s.lookup_method(rt, nm, proto) {
+                            rem_methods.insert(m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if rem_methods.is_empty() {
+        return;
+    }
+
+    let mut get_empty_methods: BTreeSet<MethodId> = empty_getters.clone();
+    get_empty_methods.extend(out.methods(R::GetEmpty));
+
+    let is_block_param = |t: TypeId| -> bool {
+        t == obj_ty
+            || family.contains(&t)
+            || lambda_ty == Some(t)
+            || p.class(t)
+                .is_some_and(|c| c.interfaces.iter().any(|itf| family.contains(itf)))
+    };
+
+    // Pre-filter via xrefs to `rememberedValue()` so unrelated methods are never lifted.
+    let mut candidates: BTreeSet<MethodId> = BTreeSet::new();
+    for &rm in &rem_methods {
+        for site in p.xrefs_to_method(rm) {
+            candidates.insert(site.method);
+        }
+    }
+
+    let mut rem_comp_lam: Vec<RoleMember> = Vec::new();
+    let mut comp_lam: Vec<RoleMember> = Vec::new();
+    let mut upd_rem_cands: BTreeSet<MethodId> = BTreeSet::new();
+
+    for m in candidates {
+        let Some((cls, def)) = shape::method_def(p, m) else {
+            continue;
+        };
+        if !def.access.is_static() || shape::code_units(p, def, cls).is_none_or(|n| n > SMALL) {
+            continue;
+        }
+        let Some((ps, ret)) = shape::signature(p, m) else {
+            continue;
+        };
+        if !s.is_class(ret) || ret == obj_ty || Some(ret) == str_ty || recv_types.contains(&ret) {
+            continue;
+        }
+        if !(3..=5).contains(&ps.len()) {
+            continue;
+        }
+        let mut comp_idx: Option<usize> = None;
+        let mut n_comp = 0usize;
+        let mut n_int = 0usize;
+        let mut n_bool = 0usize;
+        let mut n_block = 0usize;
+        let mut other = false;
+        for (idx, &pt) in ps.iter().enumerate() {
+            if recv_types.contains(&pt) {
+                n_comp += 1;
+                comp_idx = Some(idx);
+            } else if pt == int_ty {
+                n_int += 1;
+            } else if bool_ty == Some(pt) {
+                n_bool += 1;
+            } else if is_block_param(pt) {
+                n_block += 1;
+            } else {
+                other = true;
+                break;
+            }
+        }
+        let Some(comp_idx) = comp_idx else { continue };
+        if other || n_comp != 1 || !(1..=2).contains(&n_int) || n_bool > 1 || n_block != 1 {
+            continue;
+        }
+        let Some(ir) = cx.lift(m) else { continue };
+        let Some(comp_p) = shape::param(&ir, comp_idx) else {
+            continue;
+        };
+        let mut comp_vals: BTreeSet<ValueId> = BTreeSet::new();
+        comp_vals.insert(comp_p);
+        for inst in &ir.insts {
+            if let Op::CheckCast { dst, obj, ty } = inst.op {
+                if comp_vals.contains(&obj) && recv_types.contains(&ty) {
+                    comp_vals.insert(dst);
+                }
+            }
+        }
+
+        // 1. Calls `composer.rememberedValue()` and compares its result against `Empty`.
+        let mut slot_vals: Vec<ValueId> = Vec::new();
+        for (_, callee, args, dst) in shape::calls(&ir) {
+            let Some(d) = dst else { continue };
+            let on_comp = args.first().is_some_and(|a| comp_vals.contains(a));
+            if on_comp
+                && (rem_methods.contains(&callee)
+                    || (recv_types.contains(&s.method(callee).class)
+                        && shape::proto_desc(p, callee) == "()Ljava/lang/Object;"))
+            {
+                slot_vals.push(d);
+            }
+        }
+        if slot_vals.is_empty() {
+            continue;
+        }
+        let compared_empty = ir.blocks.iter().any(|b| {
+            let Terminator::If {
+                cond: Cond::Eq | Cond::Ne,
+                lhs,
+                rhs: Some(rhs),
+                ..
+            } = b.term
+            else {
+                return false;
+            };
+            let other_v = if slot_vals.contains(&lhs) {
+                rhs
+            } else if slot_vals.contains(&rhs) {
+                lhs
+            } else {
+                return false;
+            };
+            match shape::def_op(&ir, other_v) {
+                Some(Op::StaticGet {
+                    field: dexrs_ir::FieldTarget::Field(f),
+                    ..
+                }) => {
+                    if empty_fields.is_empty() {
+                        p.field_def(*f).is_some_and(|(cls, fi)| {
+                            cls.fields
+                                .get(fi)
+                                .is_some_and(|fd| fd.is_static && fd.access.is_final())
+                        })
+                    } else {
+                        empty_fields.contains(f)
+                    }
+                }
+                Some(Op::Invoke {
+                    target: InvokeTarget::Method(gm),
+                    ..
+                }) => {
+                    get_empty_methods.contains(gm)
+                        || shape::proto_desc(p, *gm) == "()Ljava/lang/Object;"
+                }
+                _ => false,
+            }
+        });
+        if !compared_empty {
+            continue;
+        }
+
+        // 2. Allocates `new ComposableLambdaImpl(...)` implementing `ret` and a `FunctionFamily`
+        //    interface.
+        let mut new_impls: BTreeSet<ValueId> = BTreeSet::new();
+        for inst in &ir.insts {
+            if let Op::NewInstance { dst, ty } = inst.op {
+                let fits_ret = ty == ret || p.is_subtype(ty, ret) == dexrs_model::Subtype::Yes;
+                let fits_fn = family.is_empty()
+                    || family
+                        .iter()
+                        .any(|&ft| p.is_subtype(ty, ft) == dexrs_model::Subtype::Yes);
+                if fits_ret && fits_fn {
+                    new_impls.insert(dst);
+                }
+            }
+        }
+        if new_impls.is_empty() {
+            continue;
+        }
+
+        // 3. Calls `composer.updateRememberedValue(new_impl)` on `composer`.
+        let mut upd_call: Option<MethodId> = None;
+        let mut has_start_group = false;
+        for (_, callee, args, _) in shape::calls(&ir) {
+            if !args.first().is_some_and(|a| comp_vals.contains(a))
+                || !recv_types.contains(&s.method(callee).class)
+            {
+                continue;
+            }
+            if let Some((&[arg_ty], cret)) = shape::signature(p, callee) {
+                if Some(cret) == void_ty {
+                    if arg_ty == int_ty {
+                        has_start_group = true;
+                    } else if s.is_reference(arg_ty)
+                        && args
+                            .get(1)
+                            .is_some_and(|&v| new_impls.contains(&unwrap_casts(&ir, v)))
+                    {
+                        upd_call = Some(callee);
+                    }
+                }
+            }
+        }
+        let Some(upd_m) = upd_call else { continue };
+
+        if has_start_group {
+            comp_lam.push(RoleMember::Method(m));
+        } else {
+            rem_comp_lam.push(RoleMember::Method(m));
+        }
+        // Only record `UpdateRememberedValue` when on the `Composer` interface itself (or a tiny
+        // forwarding stub on `ComposerImpl`), never `ComposerImpl.updateValue`.
+        if s.method(upd_m).class == x || is_update_remembered_stub(cx, upd_m) {
+            upd_rem_cands.insert(upd_m);
+        }
+    }
+
+    if !out.get(R::RememberComposableLambda).is_resolved() && !rem_comp_lam.is_empty() {
+        out.set(R::RememberComposableLambda, one(rem_comp_lam));
+    }
+    if !out.get(R::ComposableLambda).is_resolved() && !comp_lam.is_empty() {
+        out.set(R::ComposableLambda, one(comp_lam));
+    }
+    if !out.get(R::UpdateRememberedValue).is_resolved() && !upd_rem_cands.is_empty() {
+        out.set(
+            R::UpdateRememberedValue,
+            one(upd_rem_cands.into_iter().map(RoleMember::Method).collect()),
+        );
+    }
+}
+
+/// Whether `m` on `ComposerImpl` is a tiny forwarding stub (`updateRememberedValue(Object)` ->
+/// `updateCachedValue(Object)`), distinguishing it from an R8-inlined `updateValue(Object)` or
+/// `updateCachedValue(Object)` body.
+fn is_update_remembered_stub(cx: &mut Cx<'_, '_, '_>, m: MethodId) -> bool {
+    let p = cx.program;
+    let s = p.symbols();
+    let Some((cls, def)) = shape::method_def(p, m) else {
+        return false;
+    };
+    if shape::code_units(p, def, cls).is_none_or(|n| n > 8) {
+        return false;
+    }
+    let Some(ir) = cx.lift(m) else {
+        return false;
+    };
+    if ir.blocks.len() != 1 {
+        return false;
+    }
+    let has_other_ops = ir.insts.iter().any(|i| {
+        matches!(
+            i.op,
+            Op::InstanceOf { .. }
+                | Op::InstanceGet { .. }
+                | Op::InstancePut { .. }
+                | Op::StaticGet { .. }
+                | Op::StaticPut { .. }
+                | Op::NewInstance { .. }
+        )
+    });
+    if has_other_ops {
+        return false;
+    }
+    let calls: Vec<MethodId> = shape::calls(&ir).map(|(_, c, _, _)| c).collect();
+    matches!(
+        calls.as_slice(),
+        [only]
+            if *only != m
+                && s.method(*only).class == cls.ty
+                && shape::proto_desc(p, *only) == "(Ljava/lang/Object;)V"
+    )
 }
 
 /// Whether `m`'s first call on its parameter of type `x` (including through an `Op::CheckCast`
@@ -3225,11 +3708,12 @@ pub(crate) fn resolve(
     let need_null = RuntimeRole::NULL_CHECKS
         .iter()
         .any(|&r| unresolved(&map, r));
+    let mut null_found = BTreeMap::new();
     if need_null {
-        let found = null_checks(&mut cx);
+        null_found = null_checks(&mut cx);
         for &r in RuntimeRole::NULL_CHECKS {
-            if unresolved(&map, r) {
-                map.set(r, one(found.get(&r).cloned().unwrap_or_default()));
+            if r != R::CheckNotNullMessage && unresolved(&map, r) {
+                map.set(r, one(null_found.get(&r).cloned().unwrap_or_default()));
             }
         }
     }
@@ -3253,7 +3737,8 @@ pub(crate) fn resolve(
     shape_slots!(R::AreEqualIeee, are_equal_ieee(&mut cx));
     // Collect classes holding any already-uniquely-resolved Intrinsics member, used ONLY as a
     // tie-breaker when multiple byte-for-byte identical helpers (e.g. Glide/Play Services
-    // copies of `a == null ? b == null : a.equals(b)`) match a tiny Intrinsics shape.
+    // copies of `a == null ? b == null : a.equals(b)`, or third-party `checkNotNull(Object, String)`)
+    // match a tiny Intrinsics shape.
     let intrinsics_classes: BTreeSet<TypeId> = [
         R::CheckNotNullParameter,
         R::CheckParameterIsNotNull,
@@ -3288,6 +3773,12 @@ pub(crate) fn resolve(
             found
         }
     };
+    if unresolved(&map, R::CheckNotNullMessage) {
+        let cands = null_found
+            .remove(&R::CheckNotNullMessage)
+            .unwrap_or_default();
+        map.set(R::CheckNotNullMessage, one(tie_break(cands)));
+    }
     shape_one!(R::AreEqual, tie_break(are_equal(&mut cx)));
     shape_one!(R::StringPlus, tie_break(string_plus(&mut cx)));
     shape_slots!(
@@ -3312,24 +3803,65 @@ pub(crate) fn resolve(
                 _ => RoleResolution::Ambiguous(found),
             },
         );
-    }
-    let mut marker = map.types(R::FunctionFamily).first().copied();
-    if unresolved(&map, R::FunctionFamily) {
-        if let Some((m, members)) = function_family(&mut cx) {
-            marker = Some(m);
-            let mut all = vec![RoleMember::Type(m)];
-            all.extend(members.iter().map(|(_, t)| RoleMember::Type(*t)));
-            all.sort_unstable();
-            map.set(
-                R::FunctionFamily,
-                RoleResolution::Resolved {
-                    members: all,
-                    by: ResolvedBy::Shape,
-                },
-            );
+    } else if map.fields(R::Unit).is_empty() {
+        // `by_name` resolved `Type(Lkotlin/Unit;)` while R8 renamed `INSTANCE`.
+        if let Some(unit_ty) = map.types(R::Unit).first().copied() {
+            if let Some(class) = program.class(unit_ty) {
+                let s = program.symbols();
+                let self_fields: Vec<FieldId> = class
+                    .fields
+                    .iter()
+                    .filter(|f| f.is_static && f.access.is_final() && s.field(f.id).ty == unit_ty)
+                    .map(|f| f.id)
+                    .collect();
+                if let [only] = self_fields.as_slice() {
+                    let mut members = map.get(R::Unit).members().to_vec();
+                    members.push(RoleMember::Field(*only));
+                    members.sort_unstable();
+                    members.dedup();
+                    map.set(
+                        R::Unit,
+                        RoleResolution::Resolved {
+                            members,
+                            by: ResolvedBy::Shape,
+                        },
+                    );
+                }
+            }
         }
-    } else if let Some(t) = program.symbols().lookup_type("Lkotlin/Function;") {
-        marker = Some(t);
+    }
+    let named_marker = program.symbols().lookup_type("Lkotlin/Function;");
+    let mut marker = named_marker.or_else(|| map.types(R::FunctionFamily).first().copied());
+    let named_fn_count = map
+        .types(R::FunctionFamily)
+        .iter()
+        .filter(|&&t| Some(t) != named_marker)
+        .count();
+    if unresolved(&map, R::FunctionFamily) || named_marker.is_none() || named_fn_count < 3 {
+        if let Some((m, members)) = function_family(&mut cx) {
+            let allow_merge =
+                !named_marker.is_some_and(|nm| program.is_defined(nm)) || Some(m) == named_marker;
+            if allow_merge {
+                if named_marker.is_none() || unresolved(&map, R::FunctionFamily) {
+                    marker = Some(m);
+                }
+                let existing = map.get(R::FunctionFamily).members();
+                let mut all = existing.to_vec();
+                all.push(RoleMember::Type(m));
+                all.extend(members.iter().map(|(_, t)| RoleMember::Type(*t)));
+                all.sort_unstable();
+                all.dedup();
+                if all.len() > existing.len() {
+                    map.set(
+                        R::FunctionFamily,
+                        RoleResolution::Resolved {
+                            members: all,
+                            by: ResolvedBy::Shape,
+                        },
+                    );
+                }
+            }
+        }
     }
     shape_one!(R::Lambda, lambda(&mut cx, marker));
     shape_slots!(R::RefBoxes, ref_boxes(&mut cx));
@@ -3418,6 +3950,24 @@ pub(crate) fn resolve(
         } else {
             map.set(R::CoroutineSingletons, r);
         }
+    } else if suspended.is_none() {
+        // `by_name` resolved `Type(CoroutineSingletons)` while R8 renamed `COROUTINE_SUSPENDED`.
+        if let Some(cs_ty) = map.types(R::CoroutineSingletons).first().copied() {
+            if let Some(f) = recover_singletons_field(&mut cx, cs_ty) {
+                suspended = Some(f);
+                let mut members = map.get(R::CoroutineSingletons).members().to_vec();
+                members.push(RoleMember::Field(f));
+                members.sort_unstable();
+                members.dedup();
+                map.set(
+                    R::CoroutineSingletons,
+                    RoleResolution::Resolved {
+                        members,
+                        by: ResolvedBy::Shape,
+                    },
+                );
+            }
+        }
     }
     map.suspended_field = suspended;
     if unresolved(&map, R::GetCoroutineSuspended) {
@@ -3457,6 +4007,28 @@ pub(crate) fn resolve(
             .lookup_type("Lkotlin/jvm/functions/Function2;")
             .or_else(|| family_member(program, &map, 2));
         compose(&mut cx, function2, &mut map);
+    } else if let Some(x) = map.types(R::Composer).first().copied() {
+        if program.is_defined(x) {
+            if unresolved(&map, R::Consume) {
+                map.set(R::Consume, one(resolve_consume(program, x)));
+            }
+            if unresolved(&map, R::RememberComposableLambda)
+                || unresolved(&map, R::ComposableLambda)
+            {
+                let empty_types = BTreeSet::new();
+                let empty_methods = BTreeSet::new();
+                let empty_fields = BTreeSet::new();
+                resolve_composable_lambdas_by_shape(
+                    &mut cx,
+                    x,
+                    &empty_types,
+                    &empty_methods,
+                    &empty_fields,
+                    &empty_methods,
+                    &mut map,
+                );
+            }
+        }
     }
     finish(program, &mut map);
     map

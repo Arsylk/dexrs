@@ -630,7 +630,9 @@ pub(crate) fn visit_expr_children_and_blocks<'a>(e: &'a Expr, f: &mut impl FnMut
         | ExprKind::NotNull(x)
         | ExprKind::SafeCast { e: x, .. }
         | ExprKind::NotNullCast { e: x, .. }
-        | ExprKind::LocalDelegate(x) => f(Child::Expr(x)),
+        | ExprKind::LocalDelegate(x)
+        | ExprKind::Spread(x)
+        | ExprKind::ComposeConsume { local: x, .. } => f(Child::Expr(x)),
         ExprKind::Call { recv, args, .. }
         | ExprKind::SynthCall { recv, args, .. }
         | ExprKind::ExternCall { recv, args, .. } => {

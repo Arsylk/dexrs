@@ -136,7 +136,9 @@ pub(super) fn kt_prec(e: &Expr) -> u8 {
         | ExprKind::NotNull(_)
         | ExprKind::PropertyRead { .. }
         | ExprKind::KNew(_)
-        | ExprKind::IsInitialized { .. } => P_POSTFIX,
+        | ExprKind::IsInitialized { .. }
+        | ExprKind::ComposeConsume { .. } => P_POSTFIX,
+        ExprKind::Spread(_) => P_PREFIX,
         ExprKind::StructEq { .. } => P_EQ,
         ExprKind::Unary { op, e: inner } => match op {
             JUnOp::Not if matches!(inner.kind, ExprKind::InstanceOf { .. }) => P_NAMED,
@@ -688,6 +690,14 @@ impl<'a> Printer<'a> {
             ExprKind::BackingField => self.out.w("field"),
             ExprKind::IsInitialized { recv, prop } => self.kt_is_initialized(recv.as_deref(), prop),
             ExprKind::LocalDelegate(inner) => self.kt_expr(inner, P_NONE),
+            ExprKind::Spread(inner) => {
+                self.out.w("*");
+                self.kt_expr(inner, P_PREFIX);
+            }
+            ExprKind::ComposeConsume { local, .. } => {
+                self.kt_expr(local, P_POSTFIX);
+                self.out.w(".current");
+            }
         }
     }
 

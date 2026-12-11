@@ -16,8 +16,8 @@ use dexrs_model::{
 };
 
 use super::analysis::{
-    AnalyzedCompose, ComposableCallSite, MovableGroupSite, ParamSlotKind, RememberKeySpec,
-    RememberSite, analyze_method,
+    AnalyzedCompose, ComposableCallSite, ConsumeSite, MovableGroupSite, ParamSlotKind,
+    RememberKeySpec, RememberSite, analyze_method,
 };
 use super::holders::{find_block_impl_method, translate_block_method_to_klambda};
 use super::roles::ComposeRoles;
@@ -232,14 +232,119 @@ fn apply_composable_fun_decl(
         return;
     }
 
-    let Some(decl) = kp.program.decl_of_method(m.id) else {
-        return;
+    let kdecl = if let Some(km_fn) = kp
+        .program
+        .decl_of_method(m.id)
+        .and_then(|decl| kp.program.index().function(decl))
+    {
+        build_fun_decl_from_km(m, class_id, class_ty, km_fn, real_count, facts, kp)
+    } else {
+        build_fun_decl_from_jvm(m, class_id, class_ty, real_count, is_ovr, facts, kp)
     };
-    let Some(km_fn) = kp.program.index().function(decl) else {
-        return;
-    };
-    let kdecl = build_fun_decl_from_km(m, class_id, class_ty, km_fn, real_count, facts, kp);
     m.kotlin = Some(Box::new(kdecl));
+}
+
+/// Synthesizes a [`KotlinFunDecl`] for a metadata-stripped `@Composable` function from its JVM
+/// signature, truncating trailing `Composer` + `$changed` + `$default` parameters.
+fn build_fun_decl_from_jvm(
+    m: &MethodAst,
+    class_id: ClassId,
+    class_ty: TypeId,
+    real_ast_params: usize,
+    is_override: bool,
+    facts: &UnitFacts<'_>,
+    kp: &KotlinPlanned,
+) -> KotlinFunDecl {
+    let visibility = if m.access.is_private() {
+        KVisibility::Private
+    } else if m.access.is_protected() {
+        KVisibility::Protected
+    } else {
+        KVisibility::Public
+    };
+    let class_is_final = facts
+        .program
+        .class(class_ty)
+        .is_some_and(|c| c.access.is_final() && !c.access.is_interface());
+    let modality = if m.access.is_abstract() {
+        Modality::Abstract
+    } else if !m.access.is_final()
+        && !m.access.is_static()
+        && !m.access.is_private()
+        && !class_is_final
+    {
+        Modality::Open
+    } else {
+        Modality::Final
+    };
+    let mut flags = KFlags::COMPOSABLE;
+    if is_override {
+        flags = flags.with(KFlags::OVERRIDE);
+    }
+    let mut jvm = Vec::new();
+    let is_companion = kp.program.facts().companions().contains_key(&class_id)
+        || (kp.program.options().stripped != crate::plan::StrippedKotlinMode::Off
+            && kp
+                .program
+                .facts()
+                .structural_companions()
+                .contains_key(&class_id));
+    if m.access.is_static() && (kp.program.facts().objects().contains(&class_id) || is_companion) {
+        jvm.push(dexrs_ast::JvmAnnotation::Static);
+    }
+    if m.access.is_declared_synchronized() || (m.access.is_synchronized() && m.access.is_native()) {
+        jvm.push(dexrs_ast::JvmAnnotation::Synchronized);
+    }
+    if m.access.is_strict() {
+        jvm.push(dexrs_ast::JvmAnnotation::Strictfp);
+    }
+    let modifiers = KModifiers {
+        visibility,
+        modality,
+        flags,
+        jvm,
+    };
+
+    let mut params = Vec::with_capacity(real_ast_params.min(m.params.len()));
+    for (vi, jp) in m.params.iter().take(real_ast_params).enumerate() {
+        let jty = m.body.local(jp.local).map_or_else(
+            || JType::class(facts.program.object_type()),
+            |d| d.ty.clone(),
+        );
+        let kty = if jty.is_primitive() {
+            KType::not_null(jty)
+        } else {
+            KType::platform(jty)
+        };
+        params.push(KParam {
+            local: jp.local,
+            name: format!("p{vi}").into_boxed_str(),
+            ty: kty,
+            default: None,
+            vararg: false,
+        });
+    }
+
+    let ret = if m.ret.is_void() || m.ret.is_primitive() {
+        KType::not_null(m.ret.clone())
+    } else {
+        KType::platform(m.ret.clone())
+    };
+    let name = facts
+        .symbols()
+        .get_string(facts.symbols().method(m.id).name)
+        .unwrap_or("m")
+        .into();
+
+    KotlinFunDecl {
+        name,
+        modifiers,
+        type_params: Vec::new(),
+        receiver: None,
+        receiver_local: None,
+        params,
+        ret,
+    }
 }
 
 /// Checks whether non-static, non-private method `m` overrides a method of the same name and JVM
@@ -3611,12 +3716,23 @@ impl ComposableLambdaReplacer<'_, '_> {
                 0,
             );
         }
-        if !analyzed.calls.is_empty() {
+        if !analyzed.calls.is_empty() || !analyzed.consume_sites.is_empty() {
             let call_map: BTreeMap<CodeUnit, &ComposableCallSite> =
                 analyzed.calls.iter().map(|cs| (cs.at, cs)).collect();
+            let consume_map: BTreeMap<CodeUnit, &ConsumeSite> = analyzed
+                .consume_sites
+                .iter()
+                .map(|cs| (cs.at, cs))
+                .collect();
             let mut dummy = false;
             rewrite_composable_calls_stmts(
-                &mut stmts, &call_map, self.facts, self.kp, &mut dummy, 0,
+                &mut stmts,
+                &call_map,
+                &consume_map,
+                self.facts,
+                self.kp,
+                &mut dummy,
+                0,
             );
         }
 
@@ -3878,15 +3994,21 @@ fn run_composable_call(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fue
                     continue;
                 }
             };
-            if analyzed.calls.is_empty() {
+            if analyzed.calls.is_empty() && analyzed.consume_sites.is_empty() {
                 continue;
             }
             let call_map: BTreeMap<CodeUnit, &ComposableCallSite> =
                 analyzed.calls.iter().map(|cs| (cs.at, cs)).collect();
+            let consume_map: BTreeMap<CodeUnit, &ConsumeSite> = analyzed
+                .consume_sites
+                .iter()
+                .map(|cs| (cs.at, cs))
+                .collect();
             let mut local_changed = false;
             rewrite_composable_calls_stmts(
                 &mut m.body.stmts,
                 &call_map,
+                &consume_map,
                 facts,
                 kp,
                 &mut local_changed,
@@ -3904,6 +4026,7 @@ fn run_composable_call(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fue
 fn rewrite_composable_calls_stmts(
     stmts: &mut [Stmt],
     call_map: &BTreeMap<CodeUnit, &ComposableCallSite>,
+    consume_map: &BTreeMap<CodeUnit, &ConsumeSite>,
     facts: &UnitFacts<'_>,
     kp: &KotlinPlanned,
     changed: &mut bool,
@@ -3914,10 +4037,18 @@ fn rewrite_composable_calls_stmts(
     }
     for s in stmts {
         visit_stmt_exprs_mut(s, &mut |e| {
-            rewrite_composable_calls_expr(e, call_map, facts, kp, changed, depth + 1);
+            rewrite_composable_calls_expr(e, call_map, consume_map, facts, kp, changed, depth + 1);
         });
         visit_stmt_children_mut(s, &mut |list| {
-            rewrite_composable_calls_stmts(list, call_map, facts, kp, changed, depth + 1);
+            rewrite_composable_calls_stmts(
+                list,
+                call_map,
+                consume_map,
+                facts,
+                kp,
+                changed,
+                depth + 1,
+            );
         });
     }
 }
@@ -3925,6 +4056,7 @@ fn rewrite_composable_calls_stmts(
 fn rewrite_composable_calls_expr(
     e: &mut Expr,
     call_map: &BTreeMap<CodeUnit, &ComposableCallSite>,
+    consume_map: &BTreeMap<CodeUnit, &ConsumeSite>,
     facts: &UnitFacts<'_>,
     kp: &KotlinPlanned,
     changed: &mut bool,
@@ -3935,22 +4067,76 @@ fn rewrite_composable_calls_expr(
     }
     for_each_expr_child_mut(e, &mut |child| match child {
         ChildMut::Expr(c) => {
-            rewrite_composable_calls_expr(c, call_map, facts, kp, changed, depth + 1);
+            rewrite_composable_calls_expr(c, call_map, consume_map, facts, kp, changed, depth + 1);
         }
         ChildMut::Block(b) => {
-            rewrite_composable_calls_stmts(&mut b.stmts, call_map, facts, kp, changed, depth + 1);
+            rewrite_composable_calls_stmts(
+                &mut b.stmts,
+                call_map,
+                consume_map,
+                facts,
+                kp,
+                changed,
+                depth + 1,
+            );
             if let Some(v) = &mut b.value {
-                rewrite_composable_calls_expr(v, call_map, facts, kp, changed, depth + 1);
+                rewrite_composable_calls_expr(
+                    v,
+                    call_map,
+                    consume_map,
+                    facts,
+                    kp,
+                    changed,
+                    depth + 1,
+                );
             }
         }
         ChildMut::Stmts(list) => {
-            rewrite_composable_calls_stmts(list, call_map, facts, kp, changed, depth + 1);
+            rewrite_composable_calls_stmts(
+                list,
+                call_map,
+                consume_map,
+                facts,
+                kp,
+                changed,
+                depth + 1,
+            );
         }
     });
 
     let Some(prov) = e.prov else {
         return;
     };
+    if let Some(&cs) = consume_map.get(&prov.at) {
+        if matches!(
+            &e.kind,
+            ExprKind::Call {
+                recv: Some(_),
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } if *m == cs.target && args.len() == 1
+        ) {
+            let ExprKind::Call {
+                target: InvokeTarget::Method(m),
+                kind,
+                mut args,
+                ..
+            } = std::mem::replace(&mut e.kind, ExprKind::This)
+            else {
+                return;
+            };
+            if let Some(local) = args.pop() {
+                e.kind = ExprKind::ComposeConsume {
+                    local: Box::new(local),
+                    consume: m,
+                    kind,
+                };
+                *changed = true;
+            }
+            return;
+        }
+    }
     let Some(&cs) = call_map.get(&prov.at) else {
         return;
     };
@@ -4011,8 +4197,12 @@ fn rewrite_composable_calls_expr(
         let name = if saw_omitted {
             jvm_pi
                 .checked_sub(cs.ext_offset)
-                .and_then(|val_pi| param_names.get(val_pi))
-                .cloned()
+                .and_then(|val_pi| {
+                    param_names.get(val_pi).cloned().or_else(|| {
+                        (param_names.is_empty() && kp.program.decl_of_method(target).is_none())
+                            .then(|| format!("p{val_pi}"))
+                    })
+                })
                 .map(String::into_boxed_str)
         } else {
             None
@@ -4419,6 +4609,7 @@ mod tests {
             remember_scaffolding_ats: BTreeSet::new(),
             remembers: Vec::new(),
             calls: Vec::new(),
+            consume_sites: Vec::new(),
             movable_groups: Vec::new(),
         };
         // Depth 50 bitwise chain: would take 2^50 calls without computing l/r once!
@@ -4572,6 +4763,7 @@ mod tests {
             remember_scaffolding_ats: BTreeSet::new(),
             remembers: Vec::new(),
             calls: Vec::new(),
+            consume_sites: Vec::new(),
             movable_groups: Vec::new(),
         };
         let key_ats: BTreeSet<CodeUnit> = BTreeSet::from([role_at]);

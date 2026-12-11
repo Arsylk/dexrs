@@ -20,7 +20,7 @@ use dexrs_types::Nullability;
 
 use crate::pass::exprs::{stmt_for_each_child_list_mut, stmt_for_each_expr_mut, type_desc};
 use crate::pass::{KotlinRow, RowScope};
-use crate::plan::{KotlinPlanned, RuntimeRole};
+use crate::plan::{KotlinPlanned, RuntimeRole, StrippedKotlinMode};
 
 struct ParameterCheckPass;
 struct R8ParameterCheckPass;
@@ -131,6 +131,13 @@ fn is_kotlinc_checked_method(
         && m.kind != MethodKind::Constructor
         && !planned.program.facts().objects().contains(&class.id)
         && !planned.program.facts().companions().contains_key(&class.id)
+        && !(planned.program.options().stripped != StrippedKotlinMode::Off
+            && (planned.program.facts().is_structural_facade(class.id)
+                || planned
+                    .program
+                    .facts()
+                    .structural_companions()
+                    .contains_key(&class.id)))
         && planned.program.decl_of_method(m.id).is_none()
     {
         return Err("no metadata declaration");
@@ -531,6 +538,13 @@ fn is_kotlinc_checked_method_parts(
         && m.kind != MethodKind::Constructor
         && !planned.program.facts().objects().contains(&class_id)
         && !planned.program.facts().companions().contains_key(&class_id)
+        && !(planned.program.options().stripped != StrippedKotlinMode::Off
+            && (planned.program.facts().is_structural_facade(class_id)
+                || planned
+                    .program
+                    .facts()
+                    .structural_companions()
+                    .contains_key(&class_id)))
         && planned.program.decl_of_method(m.id).is_none()
     {
         return Err("no metadata declaration");
@@ -2878,8 +2892,16 @@ fn rewrite_non_null_cast_stmts(
                 && planned.program.runtime().role_of_method(*m)
                     == Some(RuntimeRole::CheckNotNullMessage) =>
             {
-                let local = args.first().and_then(walk::as_local);
-                let msg = args.get(1).and_then(|a| match &a.kind {
+                let reversed = symbols.get_method(*m).is_some_and(|ms| {
+                    symbols.proto_descriptor(ms.proto) == "(Ljava/lang/String;Ljava/lang/Object;)V"
+                });
+                let (val_arg, msg_arg) = if reversed {
+                    (args.get(1), args.first())
+                } else {
+                    (args.first(), args.get(1))
+                };
+                let local = val_arg.and_then(walk::as_local);
+                let msg = msg_arg.and_then(|a| match &a.kind {
                     ExprKind::Lit(Literal::Str(s)) => Some(s.to_string()),
                     _ => None,
                 });

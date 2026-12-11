@@ -15,9 +15,10 @@ use super::builders::{BuilderRow, check_machineless_builder};
 use super::canon::{
     DispatchSwitch, WorkScope, charge_work, compute_sentinel_vals, compute_value_aliases,
     const_i32, def_op_any, edge_key, extract_dispatch_switch, find_invoke_suspend,
-    follow_empty_gotos, ir_pass_cost, is_label_or_id_field_type, is_library_suspend_function,
-    is_rbi_default_block, is_sentinel_op, is_sentinel_val, is_suspend_function, is_val_alias,
-    null_out_spill_call, throw_on_failure_arg, unwrap_cast,
+    follow_empty_gotos, has_suspend_jvm_signature, ir_pass_cost, is_kotlin_library_runtime_class,
+    is_label_or_id_field_type, is_library_suspend_function, is_rbi_default_block, is_sentinel_op,
+    is_sentinel_val, is_suspend_function_with, is_val_alias, null_out_spill_call,
+    throw_on_failure_arg, unwrap_cast,
 };
 use super::merged::{MergedMachineKind, extract_continuation_callback_owner, merged_machine_info};
 use crate::cx::{KotlinRefusal, PlanCx};
@@ -172,7 +173,8 @@ pub(crate) fn suspend_fns_plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<
         if md.code.is_none() {
             continue;
         }
-        let is_named_suspend = is_suspend_function(program, kp, md.id)
+        let lift = |id| cx.lift(id);
+        let is_named_suspend = is_suspend_function_with(program, kp, Some(&lift), md.id)
             || (md.access.is_static() && is_renamed_suspend_impl(cx, class, md.id));
         if !is_named_suspend {
             continue;
@@ -494,7 +496,7 @@ fn unwrap_one_forwarder_with(
     let calls: Vec<_> = shape::calls(&ir)
         .filter(|(_, c, _, _)| crate::pass::lambdas::fold::is_unbox_method(program, *c).is_none())
         .collect();
-    let [(kind, callee, _, Some(dst))] = calls.as_slice() else {
+    let [(kind, callee, call_args, Some(dst))] = calls.as_slice() else {
         return m;
     };
     if *callee == m {
@@ -534,15 +536,44 @@ fn unwrap_one_forwarder_with(
         return m;
     }
     let target_ty = program.symbols().method(*callee).class;
+    let cls_desc = program.symbols().type_desc(c_def.ty);
+    let target_desc = program.symbols().type_desc(target_ty);
+    let is_default_impls_cls = cls_desc.ends_with("$DefaultImpls;") || cls_desc.ends_with("$-CC;");
+    let is_default_impls_target =
+        target_desc.ends_with("$DefaultImpls;") || target_desc.ends_with("$-CC;");
+    let is_default_impls_of_target = cls_desc
+        .strip_suffix("$DefaultImpls;")
+        .or_else(|| cls_desc.strip_suffix("$-CC;"))
+        .is_some_and(|stem| target_desc.strip_suffix(';') == Some(stem));
+    let forwards_exact_params = call_args.len() == ir.params.len()
+        && call_args
+            .iter()
+            .zip(&ir.params)
+            .all(|(&arg, &param)| unwrap_cast(&ir, arg) == param);
     let is_companion_static_forward = *kind == InvokeKind::Static
         && m_def.access.is_synthetic()
         && m_def.access.is_static()
-        && shape::signature(program, m).is_some_and(|(ps, _)| ps.first() == Some(&target_ty));
+        && forwards_exact_params
+        && (shape::signature(program, m).is_some_and(|(ps, _)| ps.first() == Some(&target_ty))
+            || is_default_impls_cls
+            || is_default_impls_target);
+    // Subclass `access$` virtual/interface forwarders (e.g. `RoktViewModel.access$call` ->
+    // `BaseViewModel.call`) AND `$DefaultImpls` / `$-CC` static synthetic accessors forwarding to
+    // the interface method (`Iface$DefaultImpls.access$executeWithinCallContext` ->
+    // `Iface.executeWithinCallContext`).
+    let is_subclass_or_iface_access_forward =
+        matches!(*kind, InvokeKind::Virtual | InvokeKind::Interface)
+            && m_def.access.is_synthetic()
+            && m_def.access.is_static()
+            && forwards_exact_params
+            && (program.is_subtype(c_def.ty, target_ty) == dexrs_model::Subtype::Yes
+                || is_default_impls_of_target);
     let allowed_target = target_ty == c_def.ty
         || (*kind == InvokeKind::Super
             && (m_def.access.is_bridge() || m_def.access.is_synthetic()))
         || (*kind == InvokeKind::Static && is_mf_facade)
-        || is_companion_static_forward;
+        || is_companion_static_forward
+        || is_subclass_or_iface_access_forward;
     if !allowed_target {
         return m;
     }
@@ -607,7 +638,8 @@ fn invert_metered(
 
     // 2. Is `ir.method` a named `suspend` function (metadata, override, `$suspendImpl`, or
     //    R8-renamed `$suspendImpl`)?
-    let is_named_suspend = is_suspend_function(program, kp, ir.method)
+    let lift = |id| cx.lift(id);
+    let is_named_suspend = is_suspend_function_with(program, kp, Some(&lift), ir.method)
         || shape::method_def(program, ir.method).is_some_and(|(cd, md)| {
             md.access.is_static() && is_renamed_suspend_impl(cx, cd.id, ir.method)
         });
@@ -3226,45 +3258,70 @@ fn check_suspend_callee_e6_inner(
     }
 
     if let Some((c_def, m_def)) = shape::method_def(program, callee) {
+        let lift = |id| cx.lift(id);
         // `k = 4` MultiFileClassFacade (e.g. `BuildersKt`, `FlowKt`): check its `k = 5` part!
         if let Some((part_cid, kf)) =
-            super::canon::find_multifile_part_function(program, kp, callee)
+            super::canon::find_multifile_part_function(program, kp, Some(&lift), callee)
         {
             if !kf.flags.is_suspend() {
                 return Err(KotlinRefusal::new("coroutine: non-suspend callee"));
             }
-            if let Some(u) = cx.unit_of(part_cid) {
-                if !cx.is_kotlin(u) {
-                    return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+            if !is_kotlin_library_runtime_class(program, kp, part_cid)
+                && !is_kotlin_library_runtime_class(program, kp, c_def.id)
+            {
+                if let Some(u) = cx.unit_of(part_cid) {
+                    if !cx.is_kotlin(u) {
+                        return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+                    }
                 }
             }
             return Ok(());
         }
-        // Unwrap synthetic `access$f` forwarders and bridge methods on the same class.
+        // R8-renamed bridge override (e.g. `Ljv1/w1;->G(Object, Cont)` casting `p1` and calling
+        // R8-renamed `X9(Ljv1/b0;, Cont)`): check `callee`'s own bridge name against supertypes
+        // BEFORE unwrapping same-class bridges!
         let unwrapped = unwrap_synthetic_suspend_forwarder(cx, callee);
         if unwrapped != callee {
-            return check_suspend_callee_e6_inner(cx, unwrapped, visited, depth + 1);
+            let same_class_bridge_suspend = m_def.access.is_bridge()
+                && program.symbols().method(unwrapped).class == c_def.ty
+                && is_suspend_function_with(program, kp, Some(&lift), callee);
+            if !same_class_bridge_suspend {
+                check_suspend_callee_e6_inner(cx, unwrapped, visited, depth + 1)?;
+                if !is_kotlin_library_runtime_class(program, kp, c_def.id) {
+                    if let Some(u) = cx.unit_of(c_def.id) {
+                        if !cx.is_kotlin(u) {
+                            return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+                        }
+                    }
+                }
+                return Ok(());
+            }
         }
         // Interface `$-CC` / `$DefaultImpls` default suspend helpers (e.g.
         // `NestedScrollConnection$-CC.$default$onPostFling-RZ2iAVY`): validate against the
         // interface method and the interface's own unit.
         if m_def.access.is_static() {
-            if let Some(iface_method) =
-                super::canon::find_interface_default_suspend_target(program, kp, callee)
-            {
+            if let Some(iface_method) = super::canon::find_interface_default_suspend_target(
+                program,
+                kp,
+                Some(&lift),
+                callee,
+            ) {
                 return check_suspend_callee_e6_inner(cx, iface_method, visited, depth + 1);
             }
         }
-        if !is_suspend_function(program, kp, callee) {
+        if !is_suspend_function_with(program, kp, Some(&lift), callee) {
             // Also check renamed `$suspendImpl` (static method taking `(ThisClass, ..., Continuation)`
             // called by a forwarding `suspend` instance method of `c_def` or a subclass) AND
             // `$default` stubs (on `$DefaultImpls` / `$-CC`, `k = 5` parts, or same class, even when
             // R8 stripped `ACC_SYNTHETIC`).
             if m_def.access.is_static() {
                 if is_renamed_suspend_impl(cx, c_def.id, callee) {
-                    if let Some(u) = cx.unit_of(c_def.id) {
-                        if !cx.is_kotlin(u) {
-                            return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+                    if !is_kotlin_library_runtime_class(program, kp, c_def.id) {
+                        if let Some(u) = cx.unit_of(c_def.id) {
+                            if !cx.is_kotlin(u) {
+                                return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+                            }
                         }
                     }
                     return Ok(());
@@ -3275,9 +3332,11 @@ fn check_suspend_callee_e6_inner(
             }
             return Err(KotlinRefusal::new("coroutine: non-suspend callee"));
         }
-        if let Some(u) = cx.unit_of(c_def.id) {
-            if !cx.is_kotlin(u) {
-                return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+        if !is_kotlin_library_runtime_class(program, kp, c_def.id) {
+            if let Some(u) = cx.unit_of(c_def.id) {
+                if !cx.is_kotlin(u) {
+                    return Err(KotlinRefusal::new("coroutine: callee in Java unit"));
+                }
             }
         }
         Ok(())
@@ -3327,15 +3386,20 @@ pub(crate) fn resolve_inherited_method(program: &Program<'_>, m: MethodId) -> Op
 /// Checks whether a static method `impl_m` on `class_id` is an R8-renamed `f$suspendImpl` (i.e.
 /// an instance `suspend` method on `class_id` or a direct subclass/implementer calls `impl_m`).
 fn is_renamed_suspend_impl(cx: &PlanCx<'_>, class_id: ClassId, impl_m: MethodId) -> bool {
-    is_renamed_suspend_impl_with(cx.program(), cx.kotlin(), class_id, impl_m)
+    let lift = |id| cx.lift(id);
+    is_renamed_suspend_impl_with(cx.program(), cx.kotlin(), Some(&lift), class_id, impl_m)
 }
 
 pub(crate) fn is_renamed_suspend_impl_with(
     program: &Program<'_>,
     kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
     class_id: ClassId,
     impl_m: MethodId,
 ) -> bool {
+    if !has_suspend_jvm_signature(program, kp, impl_m) {
+        return false;
+    }
     let Some(def) = program.get_class_by_id(class_id) else {
         return false;
     };
@@ -3349,10 +3413,10 @@ pub(crate) fn is_renamed_suspend_impl_with(
     let matches_on = |c: &dexrs_model::ClassDef| {
         c.methods.iter().any(|other| {
             !other.access.is_static()
-                && is_suspend_function(program, kp, other.id)
                 && shape::signature(program, other.id)
                     .is_some_and(|(ops, oret)| oret == impl_ret && ops == tail)
                 && program.callees(other.id).any(|(_, cm, _)| cm == impl_m)
+                && is_suspend_function_with(program, kp, lift, other.id)
         })
     };
     if matches_on(def) {
@@ -3361,9 +3425,9 @@ pub(crate) fn is_renamed_suspend_impl_with(
     for site in program.xrefs_to_method(impl_m) {
         if let Some((caller_c, caller_m)) = shape::method_def(program, site.method) {
             if !caller_m.access.is_static()
-                && is_suspend_function(program, kp, site.method)
                 && shape::signature(program, site.method)
                     .is_some_and(|(ops, oret)| oret == impl_ret && ops == tail)
+                && is_suspend_function_with(program, kp, lift, site.method)
             {
                 let _ = caller_c;
                 return true;

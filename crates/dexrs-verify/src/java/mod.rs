@@ -376,7 +376,9 @@ pub(crate) fn push_expr_children<'a>(
         | ExprKind::NotNull(e)
         | ExprKind::SafeCast { e, .. }
         | ExprKind::NotNullCast { e, .. }
-        | ExprKind::LocalDelegate(e) => out.push(e),
+        | ExprKind::LocalDelegate(e)
+        | ExprKind::Spread(e)
+        | ExprKind::ComposeConsume { local: e, .. } => out.push(e),
         ExprKind::Binary { l, r, .. } | ExprKind::StructEq { l, r, .. } => {
             out.push(l);
             out.push(r);

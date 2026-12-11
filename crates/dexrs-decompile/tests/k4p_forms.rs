@@ -419,10 +419,10 @@ fn fix_vararg_literal_spliced_into_java_varargs_call() {
     );
 }
 
-/// Critical #3 negative: an array that is not a fresh literal reaches a `vararg` slot only
-/// through `*`, which has no AST form, so the method drops a tier.
+/// Wave 6 (`ExprKind::Spread`): an array that is not a fresh literal reaches a `vararg` slot
+/// through the spread operator `*`, staying at tier 1 instead of dropping a tier.
 #[test]
-fn fix_array_into_vararg_drops_a_tier() {
+fn fix_array_into_vararg_uses_spread() {
     let kt = printed_kotlin(
         &fixture("kotlin-functions.dex"),
         "functions",
@@ -432,8 +432,12 @@ fn fix_array_into_vararg_drops_a_tier() {
     let body = &kt[at..];
     let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
     assert!(
-        body.contains("dex-rs: no Kotlin form: array passed to a vararg"),
-        "useVararg passes an IntArray to a vararg without `*`; it must drop a tier:\n{body}"
+        !body.contains("dex-rs: no Kotlin form: array passed to a vararg"),
+        "useVararg should recover via `*` spread instead of dropping a tier:\n{body}"
+    );
+    assert!(
+        body.contains('*'),
+        "useVararg must spread the IntArray argument with `*`:\n{body}"
     );
 }
 

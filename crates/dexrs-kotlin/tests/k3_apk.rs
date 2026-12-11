@@ -56,6 +56,7 @@ fn apk_mobywatel_k3_plan_and_compose_refusals() {
         compose_plain: false,
         libraries: Vec::new(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(&path, |program| {
         let mut fuel = Fuel::new(opts.budgets.plan);

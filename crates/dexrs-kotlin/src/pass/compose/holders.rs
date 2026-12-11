@@ -194,9 +194,9 @@ fn same_kt_file_group(
 
 /// Matches a Compose singleton holder against its caller unit:
 /// - Always accepts exact Kotlin file-group matches (`same_kt_file_group`).
-/// - For Kotlin 2.1+ / R8 `k = 3` (`SyntheticClass`) singleton holders where R8 stripped
-///   `SourceFile` to `"SourceFile"` (or omitted it) on either class, accepts same-package
-///   matches (never when both classes carry distinct real `.kt` source file names!).
+/// - For Kotlin 2.1+ / R8 `k = 3` (`SyntheticClass`) or metadata-stripped singleton holders where
+///   R8 stripped `SourceFile` to `"SourceFile"` (or omitted it) on either class, accepts
+///   same-package matches (never when both classes carry distinct real `.kt` source file names!).
 fn holder_matches_caller_file_group(
     program: &Program<'_>,
     kp: &crate::plan::KotlinProgram,
@@ -206,11 +206,11 @@ fn holder_matches_caller_file_group(
     if same_kt_file_group(program, holder_def, caller_def) {
         return true;
     }
-    let is_k3 = matches!(
+    let is_k3_or_stripped = matches!(
         kp.metadata(holder_def.id).map(|m| &m.metadata),
-        Some(crate::metadata::KotlinMetadata::SyntheticClass(_))
+        None | Some(crate::metadata::KotlinMetadata::SyntheticClass(_))
     );
-    if !is_k3 {
+    if !is_k3_or_stripped {
         return false;
     }
     let s = program.symbols();
@@ -410,12 +410,25 @@ fn is_unit_instance_field(
     kp: &crate::plan::KotlinProgram,
     f: FieldId,
 ) -> bool {
-    if kp.runtime().fields(RuntimeRole::Unit).contains(&f) {
+    let unit_fields = kp.runtime().fields(RuntimeRole::Unit);
+    if unit_fields.contains(&f) {
         return true;
     }
     let s = program.symbols();
     let fsym = s.field(f);
-    s.type_desc(fsym.class) == "Lkotlin/Unit;" && s.get_string(fsym.name) == Some("INSTANCE")
+    if s.type_desc(fsym.class) == "Lkotlin/Unit;" && s.get_string(fsym.name) == Some("INSTANCE") {
+        return true;
+    }
+    // R8 horizontally-merged `Unit.INSTANCE` singleton (e.g. `Ld1;.k:Ld1;`):
+    // only when `Unit.INSTANCE` itself could not be resolved, and never for enum constants.
+    unit_fields.is_empty()
+        && fsym.class == fsym.ty
+        && program.class(fsym.class).is_some_and(|c| {
+            !c.access.is_enum()
+                && c.fields
+                    .iter()
+                    .any(|fd| fd.id == f && fd.is_static && fd.access.is_final())
+        })
 }
 
 fn is_primitive_unbox_method(program: &Program<'_>, m: MethodId) -> bool {
@@ -832,9 +845,12 @@ pub(crate) fn translate_block_method_to_klambda(
         });
     }
 
-    // Index composable calls by code unit so we emit `KCall { composable: true }` directly.
+    // Index composable calls and `Composer.consume` sites by code unit so we emit
+    // `KCall { composable: true }` and `ComposeConsume` directly.
     let call_by_at: BTreeMap<dexrs_model::CodeUnit, &super::analysis::ComposableCallSite> =
         analyzed.calls.iter().map(|c| (c.at, c)).collect();
+    let consume_by_at: BTreeMap<dexrs_model::CodeUnit, &super::analysis::ConsumeSite> =
+        analyzed.consume_sites.iter().map(|c| (c.at, c)).collect();
 
     // Track `NewInstance` values pending `<init>` so `new T; T.<init>(args)` folds to `ExprKind::New`.
     let mut pending_new: BTreeMap<ValueId, (TypeId, dexrs_model::CodeUnit)> = BTreeMap::new();
@@ -1219,8 +1235,13 @@ pub(crate) fn translate_block_method_to_klambda(
                             let name = if saw_omitted {
                                 jvm_pi
                                     .checked_sub(cs.ext_offset)
-                                    .and_then(|val_pi| param_names.get(val_pi))
-                                    .cloned()
+                                    .and_then(|val_pi| {
+                                        param_names.get(val_pi).cloned().or_else(|| {
+                                            (param_names.is_empty()
+                                                && kp.program.decl_of_method(callee).is_none())
+                                            .then(|| format!("p{val_pi}"))
+                                        })
+                                    })
                                     .map(String::into_boxed_str)
                             } else {
                                 None
@@ -1261,6 +1282,40 @@ pub(crate) fn translate_block_method_to_klambda(
                             stmts.push(Stmt::Expr(call_e));
                         }
                         continue;
+                    }
+
+                    // `Composer.consume(CompositionLocal)` -> `local.current`.
+                    if let Some(cs) = consume_by_at.get(&inst.at) {
+                        if cs.target == callee && ops.len() == 2 {
+                            let local_e = resolve_val(*ops.get(1)?, &val_exprs, &pending_arr)?.0;
+                            let ret_ty = s.get_proto(csym.proto).map_or_else(
+                                || JType::class(program.object_type()),
+                                |p| type_id_to_jtype(program, p.ret),
+                            );
+                            let consume_e = Expr {
+                                kind: ExprKind::ComposeConsume {
+                                    local: Box::new(local_e),
+                                    consume: callee,
+                                    kind,
+                                },
+                                ty: ret_ty,
+                                prov,
+                            };
+                            if let Some(d) = dst {
+                                bind_value(
+                                    enclosing_body,
+                                    &mut stmts,
+                                    &mut val_exprs,
+                                    d,
+                                    consume_e,
+                                    1,
+                                    true,
+                                )?;
+                            } else {
+                                stmts.push(Stmt::Expr(consume_e));
+                            }
+                            continue;
+                        }
                     }
 
                     // Normal call.

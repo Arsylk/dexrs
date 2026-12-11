@@ -389,7 +389,9 @@ impl Hoister<'_> {
             | ExprKind::SafeCast { e: x, .. }
             | ExprKind::ArrayLength(x)
             | ExprKind::NotNullCast { e: x, .. }
-            | ExprKind::LocalDelegate(x) => {
+            | ExprKind::LocalDelegate(x)
+            | ExprKind::Spread(x)
+            | ExprKind::ComposeConsume { local: x, .. } => {
                 self.hoist_expr_uncond(x, pre, depth + 1);
             }
             ExprKind::IsInitialized { recv, .. } => {

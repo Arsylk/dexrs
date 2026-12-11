@@ -681,6 +681,50 @@ impl Checker<'_> {
                 self.check_kty(ty)?;
                 self.expr(x)
             })(),
+            ExprKind::Call {
+                target: dexrs_ir::InvokeTarget::Extern(_),
+                ..
+            } => Err(self.fail(BodyErrorKind::ExternTarget)),
+            ExprKind::Call {
+                recv,
+                args,
+                kind,
+                type_args,
+                ..
+            } => (|| {
+                let through_super = recv.as_deref().is_some_and(super::is_super);
+                let matches = match kind {
+                    dexrs_ir::InvokeKind::Super => through_super,
+                    dexrs_ir::InvokeKind::Direct => true,
+                    _ => !through_super,
+                };
+                if !matches {
+                    return Err(self.fail(BodyErrorKind::InvokeSuperMismatch));
+                }
+                for t in type_args {
+                    self.check_ty(t)?;
+                }
+                if let Some(r) = recv {
+                    self.receiver(r)?;
+                }
+                args.iter().try_for_each(|a| self.call_arg(a))
+            })(),
+            ExprKind::New {
+                outer,
+                ty,
+                args,
+                body,
+                ..
+            } => (|| {
+                if body.is_some() && self.early_ctor.is_some() {
+                    return Err(self.fail(BodyErrorKind::EarlyConstruction));
+                }
+                self.check_ty(ty)?;
+                if let Some(o) = outer {
+                    self.expr(o)?;
+                }
+                args.iter().try_for_each(|a| self.call_arg(a))
+            })(),
             ExprKind::KCall(k) => (|| {
                 if k.suspend && !self.kt_suspend() {
                     return Err(self.fail(BodyErrorKind::SuspendOutsideSuspend));
@@ -708,7 +752,7 @@ impl Checker<'_> {
                 if let Some(r) = &k.recv {
                     self.receiver(r)?;
                 }
-                k.args.iter().try_for_each(|a| self.expr(&a.value))
+                k.args.iter().try_for_each(|a| self.call_arg(&a.value))
             })(),
             ExprKind::KLambda(l) => (|| {
                 if let Some(r) = &l.receiver {
@@ -775,7 +819,7 @@ impl Checker<'_> {
                 if let Some(o) = &n.outer {
                     self.expr(o)?;
                 }
-                n.args.iter().try_for_each(|a| self.expr(&a.value))
+                n.args.iter().try_for_each(|a| self.call_arg(&a.value))
             })(),
             ExprKind::BackingField => {
                 if self.kt.as_ref().is_some_and(|k| k.backing_field) && self.lambda_depth == 0 {
@@ -791,6 +835,15 @@ impl Checker<'_> {
             ExprKind::LocalDelegate(_) => {
                 Err(self.fail(BodyErrorKind::LocalDelegateOutsideDeclaration))
             }
+            ExprKind::Spread(_) => {
+                Err(self.fail(BodyErrorKind::NoKotlinForm("kotlin: spread outside call")))
+            }
+            ExprKind::ComposeConsume { local, .. } => (|| {
+                if !self.kt_composable() {
+                    return Err(self.fail(BodyErrorKind::ComposableOutsideComposable));
+                }
+                self.expr(local)
+            })(),
             ExprKind::CoroutineContext => {
                 if self.kt_suspend() {
                     Ok(())
@@ -817,6 +870,25 @@ impl Checker<'_> {
             })(),
             _ => return None,
         })
+    }
+
+    /// Checks a call or constructor argument expression, allowing a top-level
+    /// [`ExprKind::Spread`] (whose inner expression is checked normally, rejecting nested spread).
+    fn call_arg(&mut self, e: &Expr) -> Check {
+        if let ExprKind::Spread(inner) = &e.kind {
+            let outer = self.prov;
+            if e.prov.is_some() {
+                self.prov = e.prov;
+            }
+            self.enter()?;
+            self.check_ty(&e.ty)?;
+            let r = self.expr(inner);
+            self.leave();
+            self.prov = outer;
+            r
+        } else {
+            self.expr(e)
+        }
     }
 
     /// Checks a block with a value, in its own scope.
@@ -876,7 +948,7 @@ mod tests {
     use super::*;
     use crate::expr::{JUnOp, LocalId};
     use crate::kotlin::{
-        KArg, KCall, KCatch, KClassKind, KLambda, KModifiers, KParam, KType, KotlinFunDecl,
+        KArg, KCall, KCatch, KClassKind, KLambda, KModifiers, KNew, KParam, KType, KotlinFunDecl,
         LambdaOrigin, LambdaParam, PrimaryCtor, PropRef, PropertyAst, PropertyId, RangeKind,
         WhenArm, WhenExpr, WhenOrigin, WhenSubject,
     };
@@ -1006,6 +1078,21 @@ mod tests {
                 ),
                 "kotlin: range",
             ),
+            (
+                Expr::synth(ExprKind::Spread(Box::new(int_e(1))), JType::INT.array_of()),
+                "kotlin: spread",
+            ),
+            (
+                Expr::synth(
+                    ExprKind::ComposeConsume {
+                        local: Box::new(int_e(1)),
+                        consume: MethodId(0),
+                        kind: InvokeKind::Interface,
+                    },
+                    JType::class(TypeId(0)),
+                ),
+                "kotlin: compose consume",
+            ),
         ] {
             let err = verify(
                 &Body {
@@ -1115,6 +1202,120 @@ mod tests {
             },
             JType::INT,
         );
+        let consume = Expr::synth(
+            ExprKind::ComposeConsume {
+                local: Box::new(int_e(1)),
+                consume: MethodId(0),
+                kind: InvokeKind::Interface,
+            },
+            JType::class(TypeId(0)),
+        );
+        let spread = Expr::synth(ExprKind::Spread(Box::new(int_e(1))), JType::INT.array_of());
+        // Bare `Spread` outside a call/constructor argument is rejected.
+        assert_eq!(
+            verify_kotlin(
+                &Body {
+                    locals: vec![],
+                    stmts: vec![Stmt::Expr(spread.clone())],
+                },
+                MethodKind::Static,
+                &plain
+            )
+            .unwrap_err()
+            .kind,
+            BodyErrorKind::NoKotlinForm("kotlin: spread outside call")
+        );
+        // Nested `Spread(Spread(_))` even inside a call argument is rejected.
+        let nested_spread = Expr::synth(
+            ExprKind::Spread(Box::new(spread.clone())),
+            JType::INT.array_of(),
+        );
+        let nested_call = kcall(
+            MethodId(0),
+            false,
+            false,
+            vec![KArg {
+                param: 0,
+                name: None,
+                value: nested_spread,
+            }],
+        );
+        assert_eq!(
+            verify_kotlin(
+                &Body {
+                    locals: vec![],
+                    stmts: vec![Stmt::Expr(nested_call)],
+                },
+                MethodKind::Static,
+                &plain
+            )
+            .unwrap_err()
+            .kind,
+            BodyErrorKind::NoKotlinForm("kotlin: spread outside call")
+        );
+        // `Spread` in `Call`, `New`, `KCall`, and `KNew` argument positions is accepted.
+        let spread_in_call = Expr::synth(
+            ExprKind::Call {
+                recv: None,
+                target: InvokeTarget::Method(MethodId(0)),
+                kind: InvokeKind::Static,
+                type_args: vec![],
+                args: vec![spread.clone()],
+            },
+            JType::VOID,
+        );
+        let spread_in_new = Expr::synth(
+            ExprKind::New {
+                outer: None,
+                ty: JType::class(TypeId(0)),
+                ctor: Some(MethodId(0)),
+                args: vec![spread.clone()],
+                body: None,
+            },
+            JType::class(TypeId(0)),
+        );
+        let spread_in_kcall = kcall(
+            MethodId(0),
+            false,
+            false,
+            vec![KArg {
+                param: 0,
+                name: None,
+                value: spread.clone(),
+            }],
+        );
+        let spread_in_knew = Expr::synth(
+            ExprKind::KNew(Box::new(KNew {
+                outer: None,
+                ty: JType::class(TypeId(0)),
+                ctor: MethodId(0),
+                args: vec![KArg {
+                    param: 0,
+                    name: None,
+                    value: spread,
+                }],
+                default: None,
+            })),
+            JType::class(TypeId(0)),
+        );
+        for valid in [
+            spread_in_call,
+            spread_in_new,
+            spread_in_kcall,
+            spread_in_knew,
+        ] {
+            assert!(
+                verify_kotlin(
+                    &Body {
+                        locals: vec![],
+                        stmts: vec![Stmt::Expr(valid)],
+                    },
+                    MethodKind::Static,
+                    &plain
+                )
+                .is_ok()
+            );
+        }
 
         // Suspend call + coroutineContext outside suspend -> error, inside suspend -> ok.
         for e in [&sc, &ctx_e] {
@@ -1165,8 +1366,8 @@ mod tests {
             .is_ok()
         );
 
-        // Composable call + remember outside composable -> error, inside -> ok.
-        for e in [&cc, &rem] {
+        // Composable call + remember + compose consume outside composable -> error, inside -> ok.
+        for e in [&cc, &rem, &consume] {
             let b = Body {
                 locals: vec![],
                 stmts: vec![Stmt::Expr(e.clone())],

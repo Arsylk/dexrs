@@ -536,6 +536,18 @@ pub enum ExprKind {
     /// Kotlin: the delegate of a local delegated property. Only the initialiser of a
     /// [`Stmt::Declare`] holds it, which then prints `val x: T by e`. No Java form.
     LocalDelegate(Box<Expr>),
+    /// Kotlin: spread argument `*e` in a vararg call (`docs/KOTLIN.md` §3.3). No Java form.
+    Spread(Box<Expr>),
+    /// Kotlin Compose: `local.current`, folding `composer.consume(local)` inside a
+    /// `@Composable` context (`docs/KOTLIN.md` §4.4). No Java form.
+    ComposeConsume {
+        /// The `CompositionLocal` expression.
+        local: Box<Expr>,
+        /// The `Composer.consume(CompositionLocal)Object` method.
+        consume: MethodId,
+        /// How `consume` is invoked (`Interface` on `Composer`, `Virtual` on `ComposerImpl`).
+        kind: InvokeKind,
+    },
 }
 
 impl ExprKind {
@@ -614,6 +626,8 @@ impl ExprKind {
             Self::BackingField => "kotlin: backing field",
             Self::IsInitialized { .. } => "kotlin: isInitialized",
             Self::LocalDelegate(_) => "kotlin: local delegate",
+            Self::Spread(_) => "kotlin: spread",
+            Self::ComposeConsume { .. } => "kotlin: compose consume",
             _ => return None,
         })
     }
@@ -685,7 +699,9 @@ impl ExprKind {
             | Self::NotNull(e)
             | Self::SafeCast { e, .. }
             | Self::NotNullCast { e, .. }
-            | Self::LocalDelegate(e) => f(e),
+            | Self::LocalDelegate(e)
+            | Self::Spread(e)
+            | Self::ComposeConsume { local: e, .. } => f(e),
             Self::Binary { l, r, .. } | Self::StructEq { l, r, .. } => {
                 f(l);
                 f(r);
@@ -842,7 +858,9 @@ impl ExprKind {
             | Self::NotNull(e)
             | Self::SafeCast { e, .. }
             | Self::NotNullCast { e, .. }
-            | Self::LocalDelegate(e) => f(e),
+            | Self::LocalDelegate(e)
+            | Self::Spread(e)
+            | Self::ComposeConsume { local: e, .. } => f(e),
             Self::Binary { l, r, .. } | Self::StructEq { l, r, .. } => {
                 f(l);
                 f(r);

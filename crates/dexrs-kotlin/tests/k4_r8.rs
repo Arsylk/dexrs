@@ -64,6 +64,7 @@ fn with_planned_dex(path: &Path, f: impl FnOnce(&Program<'_>, &Plan, &KotlinPlan
         compose_plain: false,
         libraries: Vec::new(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(path, |program| {
         let mut fuel = Fuel::new(opts.budgets.plan);
@@ -244,6 +245,7 @@ fn merged_continuation_hides_when_all_sharing_functions_inverted_and_refuses_oth
         compose_plain: false,
         libraries: Vec::new(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(&dex, |program| {
         let (host_cid, host_ty) = lookup_class(program, "Lfx/r8test/MergedHost;");
@@ -433,6 +435,7 @@ fn merged_continuation_recognises_real_r8o_merged_suspend_lambda() {
         compose_plain: false,
         libraries: Vec::new(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(&dex, |program| {
         let (o_cid, o_ty) = lookup_class(program, "Lo;");

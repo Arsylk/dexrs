@@ -14,7 +14,7 @@ use dexrs_ast::{
     Modality, Stmt, UnitAst,
 };
 use dexrs_idioms::{IdiomTarget, Pass, UnitFacts, walk};
-use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, Op};
+use dexrs_ir::{BinOp, ConstValue, Fuel, InvokeKind, InvokeTarget, Op, ValueId};
 use dexrs_model::{ClassId, MethodId, Prim, Program, Symbols, TypeId};
 use dexrs_types::Nullability;
 
@@ -290,7 +290,11 @@ pub(crate) fn extract_interface_default_stub(
         .program
         .decl_of_method(target.id)
         .and_then(|d| planned.program.index().function(d))
-        .is_some_and(|f| f.receiver_parameter_type.is_some());
+        .is_some_and(|f| f.receiver_parameter_type.is_some())
+        || target
+            .kotlin
+            .as_deref()
+            .is_some_and(|kf| kf.receiver_local.is_some());
     let ext_off = usize::from(target_has_ext);
     let parsed = parse_default_stub(symbols, stub, ds, false, ext_off).ok()?;
     let mask_start = stub.params.len().checked_sub(1 + mask_count)?;
@@ -783,13 +787,26 @@ fn ensure_method_kotlin_decl(
         } else {
             Modality::Final
         };
+        let mut jvm = Vec::new();
+        let is_companion = planned.program.facts().companions().contains_key(&class.id)
+            || (planned.program.options().stripped != crate::plan::StrippedKotlinMode::Off
+                && planned
+                    .program
+                    .facts()
+                    .structural_companions()
+                    .contains_key(&class.id));
+        if target.access.is_static()
+            && (planned.program.facts().objects().contains(&class.id) || is_companion)
+        {
+            jvm.push(dexrs_ast::JvmAnnotation::Static);
+        }
         (
             jvm_name.into(),
             KModifiers {
                 visibility: vis,
                 modality,
                 flags: KFlags::NONE,
-                jvm: Vec::new(),
+                jvm,
             },
             false,
             Vec::new(),
@@ -1267,12 +1284,40 @@ fn bit_is_set(masks: &[i32], bit_idx: usize) -> bool {
 }
 
 /// Builds a `StubScanSpec` for a same-unit `$default` function stub.
+/// Number of JVM value parameters of `target` eligible for `$default` mask indexing (excluding
+/// any trailing `Continuation` for suspend functions) when `KmFunction` metadata is absent.
+fn jvm_default_val_param_count(
+    program: &Program<'_>,
+    planned: &KotlinPlanned,
+    target: MethodId,
+) -> usize {
+    let symbols = program.symbols();
+    let Some(proto) = symbols
+        .get_method(target)
+        .and_then(|ms| symbols.get_proto(ms.proto))
+    else {
+        return 0;
+    };
+    let n = proto.params.len();
+    let rt = planned.program.runtime();
+    let cont_types = rt.types(RuntimeRole::Continuation);
+    let is_suspend = proto.params.last().is_some_and(|&t| {
+        cont_types.contains(&t)
+            || rt.machine_bases().contains(&t)
+            || cont_types
+                .iter()
+                .any(|&ct| program.is_subtype(t, ct) == dexrs_model::Subtype::Yes)
+    });
+    n.saturating_sub(usize::from(is_suspend))
+}
+
 fn fun_stub_scan_spec(
     program: &Program<'_>,
     planned: &KotlinPlanned,
     caller_pkg: &str,
     ds: DefaultStub,
     target_is_static: bool,
+    in_unit_target: Option<&MethodAst>,
 ) -> StubScanSpec {
     let km_fn = planned
         .program
@@ -1286,8 +1331,18 @@ fn fun_stub_scan_spec(
                 .is_some_and(|rt| rt.flags.is_nullable()),
             f.value_parameters.len(),
         )
+    } else if let Some(kf) = in_unit_target.and_then(|t| t.kotlin.as_deref()) {
+        (
+            kf.receiver_local.is_some(),
+            kf.receiver.as_ref().is_some_and(|r| r.nullable),
+            kf.params.len(),
+        )
     } else {
-        (false, false, 0)
+        (
+            false,
+            false,
+            jvm_default_val_param_count(program, planned, ds.target),
+        )
     };
     let symbols = program.symbols();
     let cross_pkg_ext = target_is_extension
@@ -1339,10 +1394,8 @@ impl Pass for DefaultFunctionPass {
                 }
                 if let Some(ds) = planned.program.facts().default_stub(m.id) {
                     if ds.kind == DefaultStubKind::Function {
-                        let target_is_static = class
-                            .methods()
-                            .find(|t| t.id == ds.target)
-                            .is_some_and(|t| t.kind.is_static());
+                        let target_m = class.methods().find(|t| t.id == ds.target);
+                        let target_is_static = target_m.is_some_and(|t| t.kind.is_static());
                         scan_specs.insert(
                             ds.stub,
                             fun_stub_scan_spec(
@@ -1351,6 +1404,7 @@ impl Pass for DefaultFunctionPass {
                                 &caller_pkg,
                                 ds,
                                 target_is_static,
+                                target_m,
                             ),
                         );
                         stubs_to_check.push((ci, ds));
@@ -1444,7 +1498,12 @@ impl Pass for DefaultFunctionPass {
                 .program
                 .decl_of_method(ds.target)
                 .and_then(|d| planned.program.index().function(d))
-                .is_some_and(|f| f.receiver_parameter_type.is_some());
+                .is_some_and(|f| f.receiver_parameter_type.is_some())
+                || matches!(
+                    class.members.get(target_pos),
+                    Some(MemberAst::Method(t))
+                        if t.kotlin.as_deref().is_some_and(|kf| kf.receiver_local.is_some())
+                );
             let ext_off = usize::from(target_has_ext) + usize::from(target_is_value_static);
 
             let (parsed, stub_recv_local, stub_val_params) = {
@@ -1616,13 +1675,17 @@ fn ir_default_stub_is_foldable(
     let Some(t_def) = target_cls.methods.get(target_m) else {
         return false;
     };
-    if !planned.program.is_kotlin_class(target_cls.id) {
+    let target_is_kotlin = match facts.plan.unit_of(target_cls.id) {
+        Some(u) => planned.units.is_kotlin_unit(u),
+        None => planned.program.is_kotlin_class(target_cls.id),
+    };
+    if !target_is_kotlin {
         return false;
     }
     if ds.kind == DefaultStubKind::Constructor {
-        // DefaultConstructorPass only exposes defaults on the class's primary constructor
+        // DefaultConstructorPass exposes defaults on the class's primary constructor
         // (`dexrs-ast` `kt_constructor` does not print `KParam.default` on secondary ctors).
-        let is_primary = planned.program.metadata(target_cls.id).is_some_and(|meta| {
+        let is_primary = if let Some(meta) = planned.program.metadata(target_cls.id) {
             let crate::metadata::KotlinMetadata::Class(kc) = &meta.metadata else {
                 return false;
             };
@@ -1643,7 +1706,21 @@ fn ir_default_stub_is_foldable(
                 !c.flags.is_secondary()
                     && c.signature.as_ref().is_some_and(|s| s.descriptor == desc)
             })
-        });
+        } else {
+            // Metadata-less class: treat `ds.target` as primary iff it is the sole non-synthetic
+            // constructor of `target_cls`.
+            let symbols = program.symbols();
+            target_cls
+                .methods
+                .iter()
+                .filter(|m| {
+                    !m.access.is_static()
+                        && !m.access.is_synthetic()
+                        && symbols.get_string(symbols.method(m.id).name) == Some("<init>")
+                })
+                .count()
+                == 1
+        };
         if !is_primary {
             return false;
         }
@@ -1703,13 +1780,16 @@ fn ir_default_stub_is_foldable(
     let uoe_ty = symbols.lookup_type("Ljava/lang/UnsupportedOperationException;");
 
     let mut target_calls = 0usize;
+    let mut target_call_args: Option<Vec<ValueId>> = None;
     for inst in &ir.insts {
         match inst.op {
             Op::Invoke {
                 target: InvokeTarget::Method(m),
+                args,
                 ..
             } if m == ds.target => {
                 target_calls += 1;
+                target_call_args = Some(ir.operands_of(args).to_vec());
             }
             Op::NewInstance { ty, .. }
                 if ds.kind == DefaultStubKind::Function
@@ -1722,7 +1802,67 @@ fn ir_default_stub_is_foldable(
             _ => {}
         }
     }
-    target_calls == 1
+    if target_calls != 1 {
+        return false;
+    }
+    // For metadata-less `$default` functions, verify mask bit indices match `ext_off = 0` so we
+    // never misalign calls to metadata-stripped extension functions or value-class `-impl` statics.
+    if ds.kind == DefaultStubKind::Function && planned.program.decl_of_method(ds.target).is_none() {
+        let Some(call_args) = target_call_args else {
+            return false;
+        };
+        let mask_count = ds.mask_count as usize;
+        let Some(mask_start) = ir.params.len().checked_sub(1 + mask_count) else {
+            return false;
+        };
+        let recv_off = usize::from(!target_is_static);
+        let mask_params: &[ValueId] = ir
+            .params
+            .get(mask_start..mask_start + mask_count)
+            .unwrap_or(&[]);
+        let const_i32 = |v: ValueId| -> Option<i32> {
+            let di = ir.value(v)?.def.inst()?;
+            match ir.inst(di)?.op {
+                Op::Const {
+                    value: ConstValue::I32(n),
+                    ..
+                } => Some(n),
+                _ => None,
+            }
+        };
+        for inst in &ir.insts {
+            if let Op::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } = inst.op
+            {
+                for (w, &mp) in mask_params.iter().enumerate() {
+                    let bit = if lhs == mp {
+                        const_i32(rhs)
+                    } else if rhs == mp {
+                        const_i32(lhs)
+                    } else {
+                        None
+                    };
+                    if let Some(bval) = bit.and_then(single_bit_index) {
+                        let pidx = w * 32 + bval as usize;
+                        let Some(&orig_param) = ir.params.get(recv_off + pidx) else {
+                            return false;
+                        };
+                        let Some(&passed_arg) = call_args.get(recv_off + pidx) else {
+                            return false;
+                        };
+                        if passed_arg == orig_param {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 fn resolve_fun_stub_for_call(
@@ -1785,8 +1925,30 @@ fn resolve_fun_stub_for_call(
                     .map(|p| p.name.clone().into_boxed_str())
                     .collect(),
             )
+        } else if let Some(kf) = target_in_unit
+            .then(|| {
+                unit.classes
+                    .iter()
+                    .flat_map(ClassAst::methods)
+                    .find(|m| m.id == ds.target)
+                    .and_then(|m| m.kotlin.as_deref())
+            })
+            .flatten()
+        {
+            (
+                kf.receiver_local.is_some(),
+                kf.receiver.as_ref().is_some_and(|r| r.nullable),
+                kf.params.iter().map(|p| p.name.clone()).collect(),
+            )
         } else {
-            (false, false, Vec::new())
+            let val_count = jvm_default_val_param_count(program, planned, ds.target);
+            (
+                false,
+                false,
+                (0..val_count)
+                    .map(|vi| format!("p{vi}").into_boxed_str())
+                    .collect(),
+            )
         };
         let _ = (
             caller_pkg,
@@ -2383,33 +2545,71 @@ impl DefaultCallCx<'_> {
 }
 
 /// The Kotlin value-parameter names of constructor `ctor` by its metadata (`None` for a
-/// `vararg` parameter); empty when it has none.
-fn ctor_param_names(planned: &KotlinPlanned, ctor: MethodId) -> Vec<Option<Box<str>>> {
-    let Some(decl) = planned.program.decl_of_method(ctor) else {
-        return Vec::new();
-    };
-    let crate::plan::MemberDeclKind::Constructor(i) = decl.kind else {
-        return Vec::new();
-    };
-    let Some(meta) = planned.program.metadata(decl.class) else {
-        return Vec::new();
-    };
-    let crate::metadata::KotlinMetadata::Class(c) = &meta.metadata else {
-        return Vec::new();
-    };
-    c.constructors
-        .get(i as usize)
-        .map(|k| {
-            k.value_parameters
+/// `vararg` parameter), falling back to in-unit `PrimaryCtor`/`KotlinFunDecl` or synthesized
+/// JVM `p0..pN` names when metadata was stripped.
+fn ctor_param_names(
+    program: &Program<'_>,
+    planned: &KotlinPlanned,
+    unit: &UnitAst,
+    ctor: MethodId,
+) -> Vec<Option<Box<str>>> {
+    if let Some(decl) = planned.program.decl_of_method(ctor) {
+        if let crate::plan::MemberDeclKind::Constructor(i) = decl.kind {
+            if let Some(meta) = planned.program.metadata(decl.class) {
+                if let crate::metadata::KotlinMetadata::Class(c) = &meta.metadata {
+                    if let Some(k) = c.constructors.get(i as usize) {
+                        return k
+                            .value_parameters
+                            .iter()
+                            .map(|p| {
+                                p.vararg_element_type
+                                    .is_none()
+                                    .then(|| p.name.clone().into_boxed_str())
+                            })
+                            .collect();
+                    }
+                }
+            }
+        }
+    }
+    for c in &unit.classes {
+        if let Some(primary) = c
+            .kotlin
+            .as_deref()
+            .and_then(|kd| kd.primary.as_ref())
+            .filter(|p| p.ctor == ctor)
+        {
+            return primary
+                .params
                 .iter()
-                .map(|p| {
-                    p.vararg_element_type
-                        .is_none()
-                        .then(|| p.name.clone().into_boxed_str())
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+                .map(|p| (!p.vararg).then(|| p.name.clone()))
+                .collect();
+        }
+        if let Some(m) = c.methods().find(|m| m.id == ctor) {
+            if let Some(kf) = m.kotlin.as_deref() {
+                return kf
+                    .params
+                    .iter()
+                    .map(|p| (!p.vararg).then(|| p.name.clone()))
+                    .collect();
+            }
+        }
+    }
+    let symbols = program.symbols();
+    let Some(proto) = symbols
+        .get_method(ctor)
+        .and_then(|ms| symbols.get_proto(ms.proto))
+    else {
+        return Vec::new();
+    };
+    let is_varargs = program
+        .method_def(ctor)
+        .and_then(|(c, i)| c.methods.get(i))
+        .is_some_and(|d| d.access.is_varargs());
+    let n = proto.params.len();
+    (0..n)
+        .map(|vi| (!(is_varargs && vi + 1 == n)).then(|| format!("p{vi}").into_boxed_str()))
+        .collect()
 }
 
 /// The refusal of [`try_positional_ctor_args_checked`] for a call whose omitted parameters
@@ -2683,12 +2883,19 @@ impl Pass for DefaultCallPass {
                                     p.ctor == ds.target
                                         && p.params.iter().any(|kp| kp.default.is_some())
                                 })
+                                || (planned.program.metadata(c.id).is_none()
+                                    && c.methods().any(|m| {
+                                        m.id == ds.target
+                                            && m.kotlin.as_ref().is_some_and(|kf| {
+                                                kf.params.iter().any(|kp| kp.default.is_some())
+                                            })
+                                    }))
                         })
                     } else {
                         ir_default_stub_is_foldable(facts.program, planned, facts, ds, fuel)
                     };
                     if can_rewrite {
-                        let param_names = ctor_param_names(planned, ds.target);
+                        let param_names = ctor_param_names(facts.program, planned, unit, ds.target);
                         ctor_stubs.insert(
                             stub,
                             CtorStubInfo {
@@ -2841,18 +3048,22 @@ impl Pass for DefaultConstructorPass {
 
         let mut ctors_to_check: Vec<(usize, DefaultStub)> = Vec::new();
         let mut scan_specs: BTreeMap<MethodId, StubScanSpec> = BTreeMap::new();
-        for (ci, class) in unit.classes.iter_mut().enumerate() {
+        for class in &mut unit.classes {
+            if class.hidden.is_none() {
+                clear_refusals(&mut class.kotlin_log, "$default constructor");
+            }
+        }
+        for (ci, class) in unit.classes.iter().enumerate() {
             if class.hidden.is_some() {
                 continue;
             }
-            clear_refusals(&mut class.kotlin_log, "$default constructor");
             for m in class.methods() {
                 if m.hidden.is_some() {
                     continue;
                 }
                 if let Some(ds) = planned.program.facts().default_stub(m.id) {
                     if ds.kind == DefaultStubKind::Constructor {
-                        let names = ctor_param_names(planned, ds.target);
+                        let names = ctor_param_names(facts.program, planned, unit, ds.target);
                         let param_name_count = if names
                             .iter()
                             .all(|n| n.as_deref().is_some_and(is_plain_kotlin_name))

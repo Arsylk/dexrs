@@ -127,6 +127,7 @@ enum LambdaArg {
 struct ArgInfo {
     ty: KTy,
     is_null: bool,
+    is_spread: bool,
     lambda: LambdaArg,
 }
 
@@ -134,7 +135,7 @@ struct ArgInfo {
 struct Candidate {
     params: Vec<Option<KTy>>,
     raw_params: Vec<Option<JType>>,
-    varargs: bool,
+    vararg_param: Option<usize>,
     key: Box<str>,
 }
 
@@ -305,6 +306,7 @@ fn arg_info(cx: &Cx<'_, '_>, a: &Expr, env: &Env) -> ArgInfo {
     ArgInfo {
         ty: cx.ty(a, env),
         is_null: matches!(a.kind, ExprKind::Lit(Literal::Null)),
+        is_spread: matches!(a.kind, ExprKind::Spread(_)),
         lambda,
     }
 }
@@ -474,10 +476,16 @@ fn collect_candidates(
                     continue;
                 }
                 let (raw_params, params) = dex_method_params(cx, md.id, is_static);
+                let vararg_param = cx.call_vararg_param(md.id).or_else(|| {
+                    md.access
+                        .is_varargs()
+                        .then(|| params.len().checked_sub(1))
+                        .flatten()
+                });
                 out.push(Candidate {
                     params,
                     raw_params,
-                    varargs: md.access.is_varargs(),
+                    vararg_param,
                     key,
                 });
             }
@@ -523,10 +531,14 @@ fn collect_candidates(
                         .iter()
                         .map(|opt| opt.as_ref().map(|t| of_jtype(&cx.known, t, Null::Platform)))
                         .collect();
+                    let vararg_param = access
+                        .is_varargs()
+                        .then(|| params.len().checked_sub(1))
+                        .flatten();
                     out.push(Candidate {
                         params,
                         raw_params,
-                        varargs: access.is_varargs(),
+                        vararg_param,
                         key,
                     });
                 }
@@ -625,7 +637,19 @@ fn candidate_applicable(
                 continue;
             };
             let raw = cand.raw_params.get(i).and_then(|x| x.as_ref());
-            if cand.varargs && i + 1 == n {
+            if cand.vararg_param == Some(i) {
+                if arg.is_spread {
+                    // `*arr` spreads a non-null array directly (covariantly as `Array<out T>`)
+                    // into the `vararg` parameter `p`.
+                    if arg.is_null || arg.ty.null == Null::Nullable {
+                        return false;
+                    }
+                    let cov_p = p.clone().with_null(Null::Platform);
+                    if !arg_fits_param(cx, arg, &cov_p, raw, for_rival) {
+                        return false;
+                    }
+                    continue;
+                }
                 // For a varargs parameter `vararg xs: T`, passing a bare `T` fits (single
                 // element); passing an `Array<T>` without `*` does NOT fit in Kotlin!
                 if let JType::Array(elem) = &p.ty {
@@ -635,6 +659,9 @@ fn candidate_applicable(
                     }
                     return false;
                 }
+            } else if arg.is_spread {
+                // `*arr` is only applicable to a `vararg` parameter position.
+                return false;
             }
             if !arg_fits_param(cx, arg, p, raw, for_rival) {
                 return false;
@@ -642,9 +669,13 @@ fn candidate_applicable(
         }
         return true;
     }
-    if cand.varargs && n > 0 && args.len() >= n - 1 {
+    let trailing_varargs = n > 0 && cand.vararg_param == Some(n - 1);
+    if trailing_varargs && args.len() >= n - 1 {
         let fixed = n - 1;
         for (i, arg) in args.iter().take(fixed).enumerate() {
+            if arg.is_spread {
+                return false;
+            }
             let Some(p) = cand.params.get(i).and_then(|x| x.as_ref()) else {
                 if for_rival {
                     return false;
@@ -657,10 +688,19 @@ fn candidate_applicable(
             }
         }
         if let Some(Some(p)) = cand.params.last() {
+            let raw = cand.raw_params.last().and_then(|x| x.as_ref());
             if let JType::Array(elem) = &p.ty {
                 let elem_k = of_jtype(&cx.known, elem, Null::Platform);
+                let cov_p = p.clone().with_null(Null::Platform);
                 for arg in args.iter().skip(fixed) {
-                    if !arg_fits_param(cx, arg, &elem_k, Some(elem), for_rival) {
+                    if arg.is_spread {
+                        if arg.is_null || arg.ty.null == Null::Nullable {
+                            return false;
+                        }
+                        if !arg_fits_param(cx, arg, &cov_p, raw, for_rival) {
+                            return false;
+                        }
+                    } else if !arg_fits_param(cx, arg, &elem_k, Some(elem), for_rival) {
                         return false;
                     }
                 }
@@ -719,11 +759,13 @@ fn strictly_more_specific(
     rival: &Candidate,
     args: &[ArgInfo],
 ) -> bool {
+    let own_varargs = own.vararg_param.is_some();
+    let rival_varargs = rival.vararg_param.is_some();
     if own.params.len() != rival.params.len() {
         // Non-varargs beats varargs of different arity.
-        return !own.varargs && rival.varargs;
+        return !own_varargs && rival_varargs;
     }
-    let mut strictly_better = !own.varargs && rival.varargs;
+    let mut strictly_better = !own_varargs && rival_varargs;
     for i in 0..own.params.len() {
         let (Some(a), Some(b)) = (
             own.params.get(i).and_then(|x| x.as_ref()),

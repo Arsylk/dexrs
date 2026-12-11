@@ -22,7 +22,7 @@ use crate::Unverified;
 use crate::canon::{PSEUDO_COMPOSABLE_LAMBDA, PSEUDO_REMEMBER_KEYS};
 use crate::java::expr::{
     box_desc, box_prim, convert_value, lower_cond, lower_expr, lower_expr_to_type,
-    lower_expr_to_type_id, unbox_prim,
+    lower_expr_to_type_id, maybe_erasure_cast, unbox_prim,
 };
 use crate::java::lower::MethodLowerer;
 use crate::java::{
@@ -134,11 +134,237 @@ pub(crate) fn lower_kotlin_expr<'a>(
             lower_is_initialized(low, recv.as_deref(), prop, expr.prov, fuel)
         }
         ExprKind::LocalDelegate(inner) => lower_expr(low, inner, true, fuel),
+        ExprKind::Spread(_) => Err(Unverified::NoLowering("spread outside vararg call".into())),
+        ExprKind::ComposeConsume {
+            local,
+            consume,
+            kind,
+        } => {
+            if !is_valid_compose_consume(low, kp, *consume) {
+                return Err(Unverified::NoLowering(
+                    "invalid compose consume target".into(),
+                ));
+            }
+            let comp = low
+                .compose_val
+                .ok_or_else(|| Unverified::NoLowering("consume outside composable".into()))?;
+            let lv = lower_expr(low, local, true, fuel)?;
+            let raw = emit_invoke_result(
+                low,
+                *kind,
+                InvokeTarget::Method(*consume),
+                vec![comp, lv],
+                &expr.ty,
+                expr.prov,
+                need_value,
+                fuel,
+            )?;
+            if need_value {
+                let ret_tid = low
+                    .cx
+                    .symbols()
+                    .get_method(*consume)
+                    .and_then(|ms| low.cx.symbols().get_proto(ms.proto))
+                    .map(|p| p.ret);
+                maybe_erasure_cast(low, raw, ret_tid, &expr.ty, expr.prov, fuel)
+            } else {
+                Ok(raw)
+            }
+        }
         other => {
             let name = other.kotlin_name().unwrap_or("unknown expr");
             Err(Unverified::NoLowering(name.into()))
         }
     }
+}
+
+/// Whether `consume` is a valid Compose `Composer.consume(CompositionLocal)` target: either
+/// directly in `kp.runtime().methods(RuntimeRole::Consume)` or an override of one of those
+/// methods (same name and `(L<X>;)Ljava/lang/Object;` proto) on a `RuntimeRole::Composer`
+/// implementer.
+fn is_valid_compose_consume(
+    low: &MethodLowerer<'_, '_>,
+    kp: &KotlinProgram,
+    consume: MethodId,
+) -> bool {
+    let consume_methods = kp.runtime().methods(RuntimeRole::Consume);
+    if consume_methods.contains(&consume) {
+        return true;
+    }
+    let symbols = low.cx.symbols();
+    let Some(sym) = symbols.get_method(consume) else {
+        return false;
+    };
+    let Some(proto) = symbols.get_proto(sym.proto) else {
+        return false;
+    };
+    if proto.params.len() != 1
+        || !symbols.type_desc(proto.params[0]).starts_with('L')
+        || symbols.type_desc(proto.ret) != "Ljava/lang/Object;"
+    {
+        return false;
+    }
+    let matches_consume_sig = consume_methods.iter().any(|&cm| {
+        symbols
+            .get_method(cm)
+            .is_some_and(|cs| cs.name == sym.name && cs.proto == sym.proto)
+    });
+    if !matches_consume_sig {
+        return false;
+    }
+    let mut composer_types = kp.runtime().types(RuntimeRole::Composer);
+    for &cm in &consume_methods {
+        if let Some(cs) = symbols.get_method(cm)
+            && !composer_types.contains(&cs.class)
+        {
+            composer_types.push(cs.class);
+        }
+    }
+    composer_types
+        .iter()
+        .any(|&ct| sym.class == ct || low.cx.program.is_subtype(sym.class, ct) == Subtype::Yes)
+}
+
+/// Whether `(method, jvm_param_idx, param_tid)` is a valid `vararg` array parameter for an
+/// [`ExprKind::Spread`] argument.
+pub(crate) fn is_vararg_param(
+    low: &MethodLowerer<'_, '_>,
+    method: Option<MethodId>,
+    invoke_kind: InvokeKind,
+    jvm_param_idx: usize,
+    param_tid: TypeId,
+) -> bool {
+    let symbols = low.cx.symbols();
+    if !symbols.type_desc(param_tid).starts_with('[') {
+        return false;
+    }
+    let Some(mid) = method else {
+        return true;
+    };
+    let orig_proto_len = symbols
+        .get_method(mid)
+        .and_then(|ms| symbols.get_proto(ms.proto))
+        .map(|pr| pr.params.len());
+
+    let mut has_decl_info = false;
+
+    if let Some(kp) = low.cx.kotlin {
+        let resolved_mid = low
+            .cx
+            .program
+            .resolve_method_def(mid, invoke_kind)
+            .and_then(|(cid, di)| low.cx.program.get_class_by_id(cid)?.methods.get(di))
+            .map_or(mid, |md| md.id);
+        let km_vps: Option<(bool, &[dexrs_kotlin::KmValueParameter])> = if let Some(decl) = kp
+            .decl_of_method(mid)
+            .or_else(|| kp.decl_of_method(resolved_mid))
+        {
+            match decl.kind {
+                dexrs_kotlin::MemberDeclKind::Function(_) => kp.index().function(decl).map(|f| {
+                    (
+                        f.receiver_parameter_type.is_some(),
+                        f.value_parameters.as_slice(),
+                    )
+                }),
+                dexrs_kotlin::MemberDeclKind::Constructor(i) => {
+                    match kp.metadata(decl.class).map(|m| &m.metadata) {
+                        Some(dexrs_kotlin::KotlinMetadata::Class(c)) => c
+                            .constructors
+                            .get(i as usize)
+                            .map(|ct| (false, ct.value_parameters.as_slice())),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        } else if let Some(decl) = kp
+            .library()
+            .method(mid)
+            .or_else(|| kp.library().method(resolved_mid))
+        {
+            match decl.kind {
+                dexrs_kotlin::MemberDeclKind::Function(_) => kp.library().function(decl).map(|f| {
+                    (
+                        f.receiver_parameter_type.is_some(),
+                        f.value_parameters.as_slice(),
+                    )
+                }),
+                dexrs_kotlin::MemberDeclKind::Constructor(i) => {
+                    match kp.library().metadata(decl.class).map(|m| &m.metadata) {
+                        Some(dexrs_kotlin::KotlinMetadata::Class(c)) => c
+                            .constructors
+                            .get(i as usize)
+                            .map(|ct| (false, ct.value_parameters.as_slice())),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((has_ext, vps)) = km_vps {
+            has_decl_info = true;
+            let shift = if has_ext {
+                1usize
+            } else {
+                let is_ctor = symbols
+                    .get_method(mid)
+                    .and_then(|ms| symbols.get_string(ms.name))
+                    == Some("<init>");
+                if is_ctor {
+                    orig_proto_len.map_or(0, |n| n.saturating_sub(vps.len()))
+                } else {
+                    0
+                }
+            };
+            if let Some(vp_idx) = jvm_param_idx.checked_sub(shift)
+                && vps
+                    .get(vp_idx)
+                    .is_some_and(|vp| vp.vararg_element_type.is_some())
+            {
+                return true;
+            }
+        }
+    }
+
+    if let Some((_, decl)) = low.cx.program.resolve_method_decl(mid, invoke_kind) {
+        has_decl_info = true;
+        if decl.access.is_varargs() && orig_proto_len.is_some_and(|n| jvm_param_idx + 1 == n) {
+            return true;
+        }
+    } else if let Some(decl) = low.cx.program.method_decl(mid) {
+        has_decl_info = true;
+        if decl.access.is_varargs() && orig_proto_len.is_some_and(|n| jvm_param_idx + 1 == n) {
+            return true;
+        }
+    }
+
+    !has_decl_info
+}
+
+/// Lowers a call/constructor argument `arg` to erased JVM `target`, accepting
+/// [`ExprKind::Spread`] only when `inner.ty` is an array and `(method, jvm_param_idx, target)`
+/// is a valid `vararg` array parameter.
+pub(crate) fn lower_call_arg_to_type_id<'a>(
+    low: &mut MethodLowerer<'a, '_>,
+    method: Option<MethodId>,
+    invoke_kind: InvokeKind,
+    jvm_param_idx: usize,
+    arg: &'a Expr,
+    target: TypeId,
+    fuel: &mut Fuel,
+) -> Result<DraftVal, Unverified> {
+    if let ExprKind::Spread(inner) = &arg.kind {
+        if low.cx.kotlin.is_none()
+            || !matches!(inner.ty, JType::Array(_))
+            || !is_vararg_param(low, method, invoke_kind, jvm_param_idx, target)
+        {
+            return Err(Unverified::NoLowering("spread outside vararg call".into()));
+        }
+        return lower_expr_to_type_id(low, inner, target, fuel);
+    }
+    lower_expr_to_type_id(low, arg, target, fuel)
 }
 
 /// Emits a `Boxing.box*` call in suspend mode (§2.2), falling back to `Box.valueOf` otherwise.
@@ -420,9 +646,13 @@ fn lower_with_safe_recv<'a>(
                     .map(|p| p.params.to_vec()),
                 _ => None,
             };
+            let target_mid = match target {
+                InvokeTarget::Method(m) => Some(*m),
+                _ => None,
+            };
             for (i, a) in args.iter().enumerate() {
                 let av = if let Some(pt) = param_tys.as_ref().and_then(|ps| ps.get(i)) {
-                    lower_expr_to_type_id(low, a, *pt, fuel)?
+                    lower_call_arg_to_type_id(low, target_mid, *kind, i, a, *pt, fuel)?
                 } else {
                     lower_expr(low, a, true, fuel)?
                 };
@@ -2719,8 +2949,21 @@ fn lower_kcall_with_recv<'a>(
         for k_idx in 0..n_kparams {
             let p_tid = proto_params.get(param_cursor + k_idx).copied();
             if let Some(ka) = kc.args.iter().find(|a| a.param as usize == k_idx) {
+                let orig_jvm_idx = if target_is_defined_instance {
+                    k_idx
+                } else {
+                    param_cursor + k_idx
+                };
                 let v = if let Some(tid) = p_tid {
-                    lower_expr_to_type_id(low, &ka.value, tid, fuel)?
+                    lower_call_arg_to_type_id(
+                        low,
+                        Some(kc.target),
+                        kc.kind,
+                        orig_jvm_idx,
+                        &ka.value,
+                        tid,
+                        fuel,
+                    )?
                 } else {
                     lower_expr(low, &ka.value, true, fuel)?
                 };
@@ -2785,7 +3028,15 @@ fn lower_kcall_with_recv<'a>(
                 .find(|a| a.param as usize == k_idx || a.param as usize + start_k == k_idx);
             if let Some(ka) = arg_match {
                 let v = if let Some(tid) = p_tid {
-                    lower_expr_to_type_id(low, &ka.value, tid, fuel)?
+                    lower_call_arg_to_type_id(
+                        low,
+                        Some(kc.target),
+                        invoke_kind,
+                        k_idx,
+                        &ka.value,
+                        tid,
+                        fuel,
+                    )?
                 } else {
                     lower_expr(low, &ka.value, true, fuel)?
                 };
@@ -2844,7 +3095,15 @@ fn lower_kcall_with_recv<'a>(
             usize::from((recv_val.is_some() && invoke_kind == InvokeKind::Static) || is_member_ext);
         for (i, ka) in kc.args.iter().enumerate() {
             let v = if let Some(&tid) = proto_params.get(arg_offset + i) {
-                lower_expr_to_type_id(low, &ka.value, tid, fuel)?
+                lower_call_arg_to_type_id(
+                    low,
+                    Some(kc.target),
+                    invoke_kind,
+                    arg_offset + i,
+                    &ka.value,
+                    tid,
+                    fuel,
+                )?
             } else {
                 lower_expr(low, &ka.value, true, fuel)?
             };
@@ -2970,7 +3229,15 @@ fn lower_knew<'a>(
             let p_tid = proto_params.get(cursor + k_idx).copied();
             if let Some(ka) = kn.args.iter().find(|a| a.param as usize == k_idx) {
                 let v = if let Some(pt) = p_tid {
-                    lower_expr_to_type_id(low, &ka.value, pt, fuel)?
+                    lower_call_arg_to_type_id(
+                        low,
+                        Some(kn.ctor),
+                        InvokeKind::Direct,
+                        cursor + k_idx,
+                        &ka.value,
+                        pt,
+                        fuel,
+                    )?
                 } else {
                     lower_expr(low, &ka.value, true, fuel)?
                 };
@@ -3027,7 +3294,15 @@ fn lower_knew<'a>(
             for k_idx in 0..n_kparams {
                 let p_tid = proto_params[cursor + k_idx];
                 if let Some(ka) = kn.args.iter().find(|a| a.param as usize == k_idx) {
-                    argv.push(lower_expr_to_type_id(low, &ka.value, p_tid, fuel)?);
+                    argv.push(lower_call_arg_to_type_id(
+                        low,
+                        Some(kn.ctor),
+                        InvokeKind::Direct,
+                        cursor + k_idx,
+                        &ka.value,
+                        p_tid,
+                        fuel,
+                    )?);
                 } else {
                     if let Some(slot) = masks.get_mut(k_idx / 32) {
                         *slot |= 1i32.wrapping_shl((k_idx % 32) as u32);
@@ -3056,7 +3331,15 @@ fn lower_knew<'a>(
         } else {
             for (i, ka) in kn.args.iter().enumerate() {
                 let v = if let Some(&pt) = proto_params.get(cursor + i) {
-                    lower_expr_to_type_id(low, &ka.value, pt, fuel)?
+                    lower_call_arg_to_type_id(
+                        low,
+                        Some(kn.ctor),
+                        InvokeKind::Direct,
+                        cursor + i,
+                        &ka.value,
+                        pt,
+                        fuel,
+                    )?
                 } else {
                     lower_expr(low, &ka.value, true, fuel)?
                 };
@@ -3067,7 +3350,15 @@ fn lower_knew<'a>(
     } else {
         for (i, ka) in kn.args.iter().enumerate() {
             let v = if let Some(&pt) = proto_params.get(cursor + i) {
-                lower_expr_to_type_id(low, &ka.value, pt, fuel)?
+                lower_call_arg_to_type_id(
+                    low,
+                    Some(kn.ctor),
+                    InvokeKind::Direct,
+                    cursor + i,
+                    &ka.value,
+                    pt,
+                    fuel,
+                )?
             } else {
                 lower_expr(low, &ka.value, true, fuel)?
             };
@@ -4935,8 +5226,10 @@ fn collect_expr_captures(
         | ExprKind::NotNull(x)
         | ExprKind::InstanceOf { e: x, .. }
         | ExprKind::ArrayLength(x)
-        | ExprKind::LocalDelegate(x) => collect_expr_captures(x, bound, out, depth + 1),
-        ExprKind::Field { obj: Some(x), .. }
+        | ExprKind::LocalDelegate(x)
+        | ExprKind::Spread(x)
+        | ExprKind::ComposeConsume { local: x, .. }
+        | ExprKind::Field { obj: Some(x), .. }
         | ExprKind::PropertyRead { recv: Some(x), .. }
         | ExprKind::CallableRef { recv: Some(x), .. }
         | ExprKind::IsInitialized { recv: Some(x), .. } => {

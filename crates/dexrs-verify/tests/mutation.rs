@@ -1148,6 +1148,7 @@ fn mutation_sensitivity_kotlin_d8_fixtures() {
             compose_plain: false,
             libraries: libs,
             budgets: dexrs_kotlin::KotlinBudgets::DEFAULT,
+            ..dexrs_kotlin::KotlinOptions::default()
         };
         let mut plan_fuel = Fuel::new(k_opts.budgets.plan);
         let kp = dexrs_kotlin::plan(&program, &k_opts, &reference, &mut plan_fuel);

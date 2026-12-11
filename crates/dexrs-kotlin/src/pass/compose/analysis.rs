@@ -108,6 +108,15 @@ pub(crate) struct MovableGroupSite {
     pub join_key_ats: Vec<CodeUnit>,
 }
 
+/// One recognised `composer.consume(local)` → `local.current` site in `ir`.
+#[derive(Clone, Debug)]
+pub(crate) struct ConsumeSite {
+    /// Code unit of the `consume` invoke instruction.
+    pub at: CodeUnit,
+    /// Target `Composer.consume` method.
+    pub target: MethodId,
+}
+
 /// Full result of analysing one method `m` over `ir_of(m)`.
 #[derive(Clone, Debug)]
 pub(crate) struct AnalyzedCompose {
@@ -134,6 +143,8 @@ pub(crate) struct AnalyzedCompose {
     pub remembers: Vec<RememberSite>,
     /// Recognised composable call sites.
     pub calls: Vec<ComposableCallSite>,
+    /// Recognised `Composer.consume(CompositionLocal)` sites.
+    pub consume_sites: Vec<ConsumeSite>,
     /// Recognised `key(...) { }` movable groups.
     pub movable_groups: Vec<MovableGroupSite>,
 }
@@ -203,6 +214,7 @@ pub(crate) fn analyze_method(
             remember_scaffolding_ats: BTreeSet::new(),
             remembers: Vec::new(),
             calls: Vec::new(),
+            consume_sites: Vec::new(),
             movable_groups: Vec::new(),
         });
     }
@@ -356,6 +368,7 @@ fn analyze_non_composable_caller(
         remember_scaffolding_ats: BTreeSet::new(),
         remembers: Vec::new(),
         calls: Vec::new(),
+        consume_sites: Vec::new(),
         movable_groups: Vec::new(),
     })
 }
@@ -516,22 +529,101 @@ fn build_param_slots(
         }
     }
 
-    // Composable lambda block method (no `KmFunction`, e.g., `Capturing$lambda$0`).
+    // Metadata-less composable: distinguish named composables (contain `startRestartGroup` or
+    // are non-lambda methods) from composable lambda block methods (`FunctionN.invoke`, `Lambda`
+    // subclasses, or static synthetic `$lambda$` helpers without `startRestartGroup`).
+    let has_start_restart = ir_has_start_restart_group(cx, ir);
+    let is_lambda_method = cx.program().method_def(m).is_some_and(|(cls, midx)| {
+        let family: BTreeSet<TypeId> = kp
+            .runtime()
+            .types(RuntimeRole::FunctionFamily)
+            .into_iter()
+            .collect();
+        let lambda_base: BTreeSet<TypeId> = kp
+            .runtime()
+            .types(RuntimeRole::Lambda)
+            .into_iter()
+            .collect();
+        let in_lambda_cls = kp.facts().is_lambda_class(cls.id)
+            || cls.interfaces.iter().any(|i| family.contains(i))
+            || cls.superclass.is_some_and(|sup| lambda_base.contains(&sup));
+        if in_lambda_cls {
+            return true;
+        }
+        let mdef = cls.methods.get(midx);
+        let s = cx.program().symbols();
+        let mname = s.get_string(s.method(m).name).unwrap_or("");
+        is_static && (mname.contains("$lambda") || mdef.is_some_and(|d| d.access.is_synthetic()))
+    });
+    let is_lambda_block = !has_start_restart && is_lambda_method;
+
     let total_slots = composer_pos + this_offset;
     let changed_count = trailing_ints.min(total_slots.div_ceil(10).max(1));
     let default_count = trailing_ints.saturating_sub(changed_count);
+    let max_defaults = if composer_pos == 0 {
+        0
+    } else {
+        composer_pos.div_ceil(31)
+    };
+    if default_count > max_defaults {
+        return Err(KotlinRefusal::new("compose: unexpected $default count"));
+    }
+
+    // For metadata-less named composables with `$default` parameters, detect which parameter
+    // slots are tested against `$default` masks so intrinsic `remember` refuses defaulted params.
+    let mut defaulted_indices: BTreeSet<usize> = BTreeSet::new();
+    if !is_lambda_block && default_count > 0 {
+        let default_vals: Vec<(usize, ValueId)> = (0..default_count)
+            .filter_map(|d| {
+                ir.params
+                    .get(this_offset + composer_pos + 1 + changed_count + d)
+                    .copied()
+                    .map(|v| (d, v))
+            })
+            .collect();
+        for inst in &ir.insts {
+            if let Op::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } = inst.op
+            {
+                for &(d_idx, dv) in &default_vals {
+                    let mask = if lhs == dv {
+                        ir_const_i32(ir, rhs)
+                    } else if rhs == dv {
+                        ir_const_i32(ir, lhs)
+                    } else {
+                        None
+                    };
+                    if let Some(mval) = mask {
+                        if mval > 0 && (mval & (mval - 1)) == 0 {
+                            defaulted_indices.insert(d_idx * 31 + mval.trailing_zeros() as usize);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut slots = Vec::with_capacity(total_slots);
     for i in 0..composer_pos {
         let v = *ir
             .params
             .get(this_offset + i)
             .ok_or_else(|| KotlinRefusal::new("compose: lambda param out of bounds"))?;
+        let kind = if is_lambda_block {
+            ParamSlotKind::LambdaParam(i)
+        } else {
+            ParamSlotKind::ValueParam(i)
+        };
         slots.push(ParamSlot {
             slot: u32::try_from(i).unwrap_or(u32::MAX),
             value: v,
             ast_param_index: Some(i),
-            kind: ParamSlotKind::LambdaParam(i),
-            has_default: false,
+            kind,
+            has_default: defaulted_indices.contains(&i),
         });
     }
     if !is_static {
@@ -545,7 +637,52 @@ fn build_param_slots(
             });
         }
     }
-    Ok((slots, changed_count, default_count, true))
+    Ok((slots, changed_count, default_count, is_lambda_block))
+}
+
+/// Checks whether `ir` calls `Composer.startRestartGroup(int)Composer` (either resolved in
+/// `RuntimeMap` or matching `(I)L<composer>;` on `Composer` or a concrete implementer).
+fn ir_has_start_restart_group(cx: &PlanCx<'_>, ir: &MethodIr) -> bool {
+    let kp = cx.kotlin();
+    let program = cx.program();
+    let s = program.symbols();
+    let srg: BTreeSet<MethodId> = kp
+        .runtime()
+        .methods(RuntimeRole::StartRestartGroup)
+        .into_iter()
+        .collect();
+    let mut comp_tys: BTreeSet<TypeId> = kp
+        .runtime()
+        .types(RuntimeRole::Composer)
+        .into_iter()
+        .collect();
+    for t in kp.runtime().types(RuntimeRole::Composer) {
+        for &icid in program.implementers(t) {
+            if let Some(def) = program.get_class_by_id(icid) {
+                comp_tys.insert(def.ty);
+            }
+        }
+    }
+    ir.insts.iter().any(|inst| {
+        if let Op::Invoke {
+            target: InvokeTarget::Method(cm),
+            ..
+        } = inst.op
+        {
+            if srg.contains(&cm) {
+                return true;
+            }
+            let sym = s.method(cm);
+            if comp_tys.contains(&sym.class) {
+                if let Some(p) = s.get_proto(sym.proto) {
+                    return p.params.len() == 1
+                        && p.params.first().is_some_and(|&pt| s.type_desc(pt) == "I")
+                        && comp_tys.contains(&p.ret);
+                }
+            }
+        }
+        false
+    })
 }
 
 /// Validates a `rememberComposableLambda` / `composableLambda` / `composableLambdaInstance`
@@ -815,6 +952,10 @@ struct AnalysisState<'a, 'p> {
     composable_call_insts: BTreeSet<InstId>,
     /// Composable lambda factory call insts (allowed to use `composer_vals` and `mask_vals`).
     composable_lambda_insts: BTreeSet<InstId>,
+    /// `Composer.consume(CompositionLocal)` call insts (allowed to use `composer_vals`).
+    consume_insts: BTreeSet<InstId>,
+    /// `Composer.consume(CompositionLocal)` sites.
+    consume_sites: Vec<ConsumeSite>,
     /// Movable group sites.
     movable_groups: Vec<MovableGroupSite>,
     /// Map from `InstId` to its containing `BlockId`.
@@ -883,6 +1024,8 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             calls: Vec::new(),
             composable_call_insts: BTreeSet::new(),
             composable_lambda_insts: BTreeSet::new(),
+            consume_insts: BTreeSet::new(),
+            consume_sites: Vec::new(),
             movable_groups: Vec::new(),
             inst_block,
             value_uses,
@@ -1508,17 +1651,28 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                         | Op::Compare { .. } => {}
                         Op::StaticGet {
                             field: FieldTarget::Field(f),
+                            dst,
                             ..
                         } => {
-                            // Allow `Unit.INSTANCE` static read (for returning `Unit`).
-                            let fty = s.field(f).ty;
+                            // Allow `Unit.INSTANCE` static read (for returning `Unit`), including
+                            // R8 horizontally-merged singletons (e.g. `Ld1;.k:Ld1;`) when `f` is a
+                            // `static final` self-typed singleton field used solely as the return
+                            // value of `cur_ir`.
+                            let fsym = s.field(f);
+                            let fty = fsym.ty;
+                            let runtime = self.cx.kotlin().runtime();
                             let is_unit = s.type_desc(fty) == "Lkotlin/Unit;"
-                                || self
-                                    .cx
-                                    .kotlin()
-                                    .runtime()
-                                    .types(RuntimeRole::Unit)
-                                    .contains(&fty);
+                                || runtime.types(RuntimeRole::Unit).contains(&fty)
+                                || runtime.fields(RuntimeRole::Unit).contains(&f)
+                                || (runtime.fields(RuntimeRole::Unit).is_empty()
+                                    && fsym.class == fty
+                                    && program.class(fsym.class).is_some_and(|c| {
+                                        !c.access.is_enum()
+                                            && c.fields.iter().any(|fd| {
+                                                fd.id == f && fd.is_static && fd.access.is_final()
+                                            })
+                                    })
+                                    && is_value_only_returned(&cur_ir, dst));
                             if !is_unit {
                                 return Err(KotlinRefusal::new(
                                     "compose: restart lambda has unexpected static read",
@@ -4786,10 +4940,29 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             }
             self.charge(1)?;
 
-            // Only the Composer members listed in `docs/VERIFY.md` §6.3 check 2 are permitted
+            // Only the Composer members listed in `docs/VERIFY.md` §6.3 check 2 (plus verified
+            // `Composer.consume(CompositionLocal)` -> `local.current`) are permitted
             // (`docs/KOTLIN.md` §6.2(e)). Any unknown Composer call (such as inlined `Layout`
-            // `getInserting`/`createNode`/`consume`) MUST be refused so the unit falls back to Java.
+            // `getInserting`/`createNode`) MUST be refused so the unit falls back to Java.
             if self.roles.is_on_composer(program, callee) {
+                if self.roles.consume.contains(&callee) {
+                    if ops.len() != 2
+                        || !ops.first().is_some_and(|v| self.composer_vals.contains(v))
+                        || ops.get(1).is_none_or(|v| {
+                            self.composer_vals.contains(v) || self.mask_vals.contains(v)
+                        })
+                    {
+                        return Err(KotlinRefusal::new(
+                            "compose: malformed Composer.consume call",
+                        ));
+                    }
+                    self.consume_insts.insert(ii);
+                    self.consume_sites.push(ConsumeSite {
+                        at: inst.at,
+                        target: callee,
+                    });
+                    continue;
+                }
                 if !self.roles.is_known_composer_method(callee) {
                     return Err(KotlinRefusal::new("compose: unknown composer member"));
                 }
@@ -5628,6 +5801,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                 if self.deleted_insts.contains_key(&ii)
                     || self.composable_call_insts.contains(&ii)
                     || self.composable_lambda_insts.contains(&ii)
+                    || self.consume_insts.contains(&ii)
                     || self.allowed_default_and_insts.contains(&ii)
                 {
                     continue;
@@ -5715,6 +5889,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             remember_scaffolding_ats: self.remember_scaffolding_ats,
             remembers: self.remembers,
             calls: self.calls,
+            consume_sites: self.consume_sites,
             movable_groups: self.movable_groups,
         })
     }
@@ -5944,6 +6119,44 @@ fn block_edges(ir: &MethodIr, bid: BlockId) -> Vec<(EdgeKind, BlockId)> {
         }
         Terminator::Return(_) | Terminator::Throw(_) | Terminator::Unreachable => Vec::new(),
     }
+}
+
+/// Checks whether `root` in `ir` is used solely to feed `Terminator::Return(Some(_))`
+/// (optionally through `Op::Phi` nodes), never passed to a call, store, or branch condition.
+fn is_value_only_returned(ir: &MethodIr, root: ValueId) -> bool {
+    let mut work: Vec<ValueId> = vec![root];
+    let mut seen: BTreeSet<ValueId> = BTreeSet::new();
+    let mut saw_return = false;
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        if seen.len() > 8 {
+            return false;
+        }
+        for inst in &ir.insts {
+            if !ir.uses_of(inst).any(|u| u == v) {
+                continue;
+            }
+            if let Op::Phi { dst, .. } = inst.op {
+                work.push(dst);
+            } else {
+                return false;
+            }
+        }
+        for blk in &ir.blocks {
+            match blk.term {
+                Terminator::Return(Some(rv)) if rv == v => {
+                    saw_return = true;
+                }
+                other if other.uses().into_iter().flatten().any(|u| u == v) => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+    }
+    saw_return
 }
 
 #[cfg(test)]

@@ -84,6 +84,7 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
     let kotlin_program = (opts.target == OutputTarget::Kotlin).then(|| {
         let kopts = KotlinOptions {
             compose_plain: opts.compose_plain,
+            stripped: opts.kotlin_stripped,
             libraries: opts.kotlin_libraries.clone(),
             budgets: KotlinBudgets {
                 plan: opts.budgets.kotlin_plan,

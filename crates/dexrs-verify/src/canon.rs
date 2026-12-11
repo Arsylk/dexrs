@@ -6085,9 +6085,10 @@ fn canonicalise_null_checks(
                 }
             }
             // Kotlin runtime null-check roles (`checkNotNull*`, `checkParameterIsNotNull`,
-            // `checkExpressionValueIsNotNull`, §3.10) -> `NullCheck(arg0)`.
+            // `checkExpressionValueIsNotNull`, §3.10) -> `NullCheck(args[idx])` (handling R8's
+            // reversed `(String, Object)V` overload where the checked object is at index 1).
             if let Some(kp) = ctx.kotlin {
-                let is_kotlin_nc = match target {
+                let kotlin_nc_idx = match target {
                     CanonMethod::Defined(mid) => {
                         let role = kp.runtime().role_of_method(*mid);
                         matches!(
@@ -6101,27 +6102,31 @@ fn canonicalise_null_checks(
                                     | dexrs_kotlin::RuntimeRole::CheckExpressionValueIsNotNull
                             )
                         )
+                        .then(|| checked_arg_index(symbols, *mid))
                     }
-                    CanonMethod::External { class, name, .. }
-                        if (intrinsics_ty == Some(*class) || *class == obj_ty)
-                            && matches!(
-                                &**name,
-                                "checkNotNull"
-                                    | "checkNotNullParameter"
-                                    | "checkParameterIsNotNull"
-                                    | "checkNotNullExpressionValue"
-                                    | "checkExpressionValueIsNotNull"
-                            ) =>
+                    CanonMethod::External {
+                        class, name, desc, ..
+                    } if (intrinsics_ty == Some(*class) || *class == obj_ty)
+                        && matches!(
+                            &**name,
+                            "checkNotNull"
+                                | "checkNotNullParameter"
+                                | "checkParameterIsNotNull"
+                                | "checkNotNullExpressionValue"
+                                | "checkExpressionValueIsNotNull"
+                        ) =>
                     {
-                        true
+                        Some(usize::from(
+                            &**desc == "(Ljava/lang/String;Ljava/lang/Object;)V",
+                        ))
                     }
-                    _ => false,
+                    _ => None,
                 };
-                if is_kotlin_nc
+                if let Some(idx) = kotlin_nc_idx
                     && dst.is_none_or(|d| uses.get(d.index()).copied().unwrap_or(0) == 0)
                 {
-                    if let Some(arg0) = args.first() {
-                        inst.op = CanonOp::NullCheck { obj: arg0.clone() };
+                    if let Some(arg) = args.get(idx) {
+                        inst.op = CanonOp::NullCheck { obj: arg.clone() };
                         changed = true;
                         continue;
                     }
@@ -6305,6 +6310,28 @@ fn canonicalise_null_checks(
     Some(changed)
 }
 
+/// Returns the parameter index checked for null by a Kotlin runtime null-check helper:
+/// `1` when R8 reordered `checkNotNull(Object, String)` to `(Ljava/lang/String;Ljava/lang/Object;)V`,
+/// and `0` otherwise.
+fn checked_arg_index(symbols: &dexrs_model::Symbols, method: MethodId) -> usize {
+    let is_reversed = symbols
+        .get_method(method)
+        .and_then(|ms| symbols.get_proto(ms.proto))
+        .is_some_and(|pr| {
+            pr.params.len() == 2
+                && symbols.type_desc(pr.ret) == "V"
+                && pr
+                    .params
+                    .first()
+                    .is_some_and(|&t| symbols.type_desc(t) == "Ljava/lang/String;")
+                && pr
+                    .params
+                    .get(1)
+                    .is_some_and(|&t| symbols.type_desc(t) == "Ljava/lang/Object;")
+        });
+    usize::from(is_reversed)
+}
+
 /// Whether defined static method `mid`'s entry block unconditionally null-checks parameter
 /// `param_idx` as its first effectful instruction (no catch handlers on the entry block).
 fn callee_entry_null_checks_param(
@@ -6348,7 +6375,11 @@ fn callee_entry_null_checks_param(
                 target: InvokeTarget::Method(cm),
                 args,
                 ..
-            } if ir.operands_of(args).first() == Some(&param_v) => {
+            } => {
+                let idx = checked_arg_index(symbols, cm);
+                if ir.operands_of(args).get(idx) != Some(&param_v) {
+                    return false;
+                }
                 let role = kp.runtime().role_of_method(cm);
                 return matches!(
                     role,
@@ -11579,5 +11610,30 @@ mod tests {
                 .iter()
                 .any(|i| i.prov == CanonProv::Static("new_sb2"))
         );
+    }
+
+    #[test]
+    fn checked_arg_index_handles_reversed_r8_check_not_null() {
+        let mut syms = dexrs_model::Symbols::new();
+        let intr = syms
+            .intern_type("Lkotlin/jvm/internal/Intrinsics;")
+            .unwrap();
+        let obj = syms.intern_type("Ljava/lang/Object;").unwrap();
+        let str_ty = syms.intern_type("Ljava/lang/String;").unwrap();
+        let void_ty = syms.intern_type("V").unwrap();
+        let name = syms.intern_string("checkNotNull").unwrap();
+        let p_normal = syms.intern_proto(void_ty, &[obj, str_ty]).unwrap();
+        let p_reversed = syms.intern_proto(void_ty, &[str_ty, obj]).unwrap();
+        let p_single = syms.intern_proto(void_ty, &[obj]).unwrap();
+        let p_non_void = syms.intern_proto(obj, &[str_ty, obj]).unwrap();
+        let m_normal = syms.intern_method(intr, name, p_normal).unwrap();
+        let m_reversed = syms.intern_method(intr, name, p_reversed).unwrap();
+        let m_single = syms.intern_method(intr, name, p_single).unwrap();
+        let m_non_void = syms.intern_method(intr, name, p_non_void).unwrap();
+
+        assert_eq!(checked_arg_index(&syms, m_normal), 0);
+        assert_eq!(checked_arg_index(&syms, m_reversed), 1);
+        assert_eq!(checked_arg_index(&syms, m_single), 0);
+        assert_eq!(checked_arg_index(&syms, m_non_void), 0);
     }
 }

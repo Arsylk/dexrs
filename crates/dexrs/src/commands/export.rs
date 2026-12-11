@@ -20,7 +20,8 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 use dexrs_decompile::{
-    DecompileOptions, ExportProgress, ExportReport, OutputTarget, REPORT_FILE, VerifyMode,
+    DecompileOptions, ExportProgress, ExportReport, OutputTarget, REPORT_FILE, StrippedKotlinMode,
+    VerifyMode,
 };
 use dexrs_plugin::PluginOptions;
 
@@ -68,6 +69,8 @@ pub struct ExportArgs {
     pub kotlin_libraries: Vec<PathBuf>,
     /// `--compose-plain` ([`DecompileOptions::compose_plain`]).
     pub compose_plain: bool,
+    /// `--kotlin-stripped[=off|auto|all]` ([`DecompileOptions::kotlin_stripped`]).
+    pub kotlin_stripped: StrippedKotlinMode,
     /// `--verify off|report|enforce`, `None` for the target's default
     /// ([`DecompileOptions::verify`]).
     pub verify: Option<VerifyMode>,
@@ -100,6 +103,7 @@ impl ExportArgs {
             target: OutputTarget::Java,
             kotlin_libraries: Vec::new(),
             compose_plain: false,
+            kotlin_stripped: StrippedKotlinMode::Off,
             verify: None,
             nav: false,
             progress_json: false,
@@ -206,6 +210,7 @@ fn run(
         target: args.target,
         kotlin_libraries: args.kotlin_libraries.clone(),
         compose_plain: args.compose_plain,
+        kotlin_stripped: args.kotlin_stripped,
         verify: args.verify,
         nav: args.nav,
         input_sha256,

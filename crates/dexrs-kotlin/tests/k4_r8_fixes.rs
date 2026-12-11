@@ -65,6 +65,7 @@ fn opts() -> KotlinOptions {
         compose_plain: false,
         libraries: Vec::new(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     }
 }
 

@@ -506,7 +506,9 @@ impl<'a> Printer<'a> {
             | ExprKind::KNew(_)
             | ExprKind::BackingField
             | ExprKind::IsInitialized { .. }
-            | ExprKind::LocalDelegate(_) => {
+            | ExprKind::LocalDelegate(_)
+            | ExprKind::Spread(_)
+            | ExprKind::ComposeConsume { .. } => {
                 // A Kotlin expression has no Java form: a marker javac rejects.
                 self.comment_inline(&format!(
                     "no Java form: {}",

@@ -18,7 +18,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dexrs_container::Artifact;
-use dexrs_decompile::{DecompileOptions, OutputTarget, TierCounts, VerifyMode};
+use dexrs_decompile::{DecompileOptions, OutputTarget, StrippedKotlinMode, TierCounts, VerifyMode};
 use dexrs_model::{ClassId, ClassSet, MethodId, Program, Role};
 use dexrs_plugin::{Hooks, JdkOracle, PluginOptions};
 
@@ -68,6 +68,8 @@ pub struct DecompileArgs {
     pub kotlin_libraries: Vec<PathBuf>,
     /// `--compose-plain` ([`DecompileOptions::compose_plain`]).
     pub compose_plain: bool,
+    /// `--kotlin-stripped[=off|auto|all]` ([`DecompileOptions::kotlin_stripped`]).
+    pub kotlin_stripped: StrippedKotlinMode,
     /// `--verify off|report|enforce`, `None` for the target's default
     /// ([`DecompileOptions::verify`]).
     pub verify: Option<VerifyMode>,
@@ -88,6 +90,7 @@ impl DecompileArgs {
             target: OutputTarget::Java,
             kotlin_libraries: Vec::new(),
             compose_plain: false,
+            kotlin_stripped: StrippedKotlinMode::Off,
             verify: None,
         }
     }
@@ -118,6 +121,7 @@ pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileS
             target: args.target,
             kotlin_libraries: args.kotlin_libraries.clone(),
             compose_plain: args.compose_plain,
+            kotlin_stripped: args.kotlin_stripped,
             verify: args.verify,
             ..DecompileOptions::default()
         };

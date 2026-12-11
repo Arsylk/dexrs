@@ -1522,12 +1522,18 @@ fn lower_call<'a>(
         }
         call_args.push(arr_v);
     } else {
+        let target_mid = match target {
+            InvokeTarget::Method(mid) => Some(mid),
+            _ => None,
+        };
         for (i, a) in args.iter().enumerate() {
             let v = if let Some(&pt) = param_types.get(i) {
                 if is_obj_sink_call && pt == low.cx.program.object_type() && a.ty.is_reference() {
                     lower_expr_no_erasure(low, a, fuel)?
                 } else {
-                    lower_expr_to_type_id(low, a, pt, fuel)?
+                    crate::kotlin::expr::lower_call_arg_to_type_id(
+                        low, target_mid, kind, i, a, pt, fuel,
+                    )?
                 }
             } else {
                 lower_expr(low, a, true, fuel)?
@@ -1899,7 +1905,15 @@ fn lower_new<'a>(
                         call_args.push(cap_val);
                     }
                 } else if let Some(a) = exp_iter.next() {
-                    let v = lower_expr_to_type_id(low, a, pty, fuel)?;
+                    let v = crate::kotlin::expr::lower_call_arg_to_type_id(
+                        low,
+                        Some(target_mid),
+                        InvokeKind::Direct,
+                        jvm_i,
+                        a,
+                        pty,
+                        fuel,
+                    )?;
                     call_args.push(v);
                 }
             }
@@ -1938,7 +1952,15 @@ fn lower_new<'a>(
                 let mut masks = vec![0i32; n_masks];
                 for (i, &pt) in param_types.iter().skip(base).enumerate() {
                     if let Some(a) = args.get(i) {
-                        call_args.push(lower_expr_to_type_id(low, a, pt, fuel)?);
+                        call_args.push(crate::kotlin::expr::lower_call_arg_to_type_id(
+                            low,
+                            Some(target_mid),
+                            InvokeKind::Direct,
+                            base + i,
+                            a,
+                            pt,
+                            fuel,
+                        )?);
                     } else {
                         if let Some(slot) = masks.get_mut(i / 32) {
                             *slot |= 1i32.wrapping_shl((i % 32) as u32);
@@ -1971,7 +1993,15 @@ fn lower_new<'a>(
                 for (i, a) in args.iter().enumerate() {
                     let p_idx = usize::from(outer_v.is_some()) + i;
                     let v = if let Some(&pt) = param_types.get(p_idx) {
-                        lower_expr_to_type_id(low, a, pt, fuel)?
+                        crate::kotlin::expr::lower_call_arg_to_type_id(
+                            low,
+                            Some(target_mid),
+                            InvokeKind::Direct,
+                            p_idx,
+                            a,
+                            pt,
+                            fuel,
+                        )?
                     } else {
                         lower_expr(low, a, true, fuel)?
                     };
@@ -1985,7 +2015,15 @@ fn lower_new<'a>(
             for (i, a) in args.iter().enumerate() {
                 let p_idx = usize::from(outer_v.is_some()) + i;
                 let v = if let Some(&pt) = param_types.get(p_idx) {
-                    lower_expr_to_type_id(low, a, pt, fuel)?
+                    crate::kotlin::expr::lower_call_arg_to_type_id(
+                        low,
+                        Some(target_mid),
+                        InvokeKind::Direct,
+                        p_idx,
+                        a,
+                        pt,
+                        fuel,
+                    )?
                 } else {
                     lower_expr(low, a, true, fuel)?
                 };

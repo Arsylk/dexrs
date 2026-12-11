@@ -23,6 +23,9 @@ use super::{KotlinRow, RowScope};
 use crate::km::KmClassKind;
 use crate::metadata::KotlinMetadata;
 use crate::plan::index::MemberDeclKind;
+use crate::plan::languages::{
+    default_impls_interface_type, is_default_impls_of_interface, is_default_impls_type,
+};
 use crate::plan::runtime::RuntimeRole;
 use crate::plan::{KotlinProgram, shape};
 
@@ -1215,6 +1218,7 @@ impl Pass for InterfaceDefaultsEnablePass {
 
         // 1. On each interface `I`, hide `access$<m>$jd` synthetic static accessors and
         //    `I$DefaultImpls` classes when exactness holds.
+        let kp_enable = planned_of(facts).map(|p| &p.program);
         let iface_ids: Vec<ClassId> = unit
             .classes
             .iter()
@@ -1230,7 +1234,7 @@ impl Pass for InterfaceDefaultsEnablePass {
                 continue;
             };
             let iface_ty = iface.ty;
-            let default_impls_id = find_default_impls(unit, program, iface_ty);
+            let default_impls_id = find_default_impls(unit, program, kp_enable, iface_id, iface_ty);
 
             // Collect `access$<m>$jd` static synthetic accessors on `I` with their target method.
             let mut jd_accessors: BTreeMap<MethodId, MethodId> = BTreeMap::new();
@@ -1256,11 +1260,16 @@ impl Pass for InterfaceDefaultsEnablePass {
                         let all_forwarders = di.methods().all(|m| {
                             m.kind == MethodKind::Constructor
                                 || (m.access.is_static()
-                                    && is_enable_default_impls_forwarder(program, m, &jd_accessors))
+                                    && is_enable_default_impls_forwarder(
+                                        program,
+                                        kp_enable,
+                                        m,
+                                        &jd_accessors,
+                                    ))
                         });
                         let callers_ok = di.methods().all(|m| {
                             m.kind == MethodKind::Constructor
-                                || all_callers_are_default_impls(facts, m.id)
+                                || all_callers_are_default_impls(facts, kp_enable, m.id)
                         });
                         if all_forwarders && callers_ok {
                             hide_di = true;
@@ -1398,6 +1407,7 @@ impl Pass for InterfaceDefaultsDisablePass {
 
         // Track every `DefaultImpls` type folded in this unit (including ones already hidden in an
         // earlier fixpoint round).
+        let kp = &planned.program;
         let mut hidden_dis: BTreeSet<TypeId> = unit
             .classes
             .iter()
@@ -1405,7 +1415,7 @@ impl Pass for InterfaceDefaultsDisablePass {
                 c.hidden
                     .as_ref()
                     .is_some_and(|h| h.why == HideKind::Kotlin(KotlinHide::InterfaceDefault))
-                    && s.type_desc(c.ty).ends_with("$DefaultImpls;")
+                    && is_default_impls_type(kp, program, c.ty)
             })
             .map(|c| c.ty)
             .collect();
@@ -1417,7 +1427,8 @@ impl Pass for InterfaceDefaultsDisablePass {
             let Some(iface_ty) = unit.class(iface_id).map(|c| c.ty) else {
                 continue;
             };
-            let Some(di_id) = find_default_impls(unit, program, iface_ty) else {
+            let Some(di_id) = find_default_impls(unit, program, Some(kp), iface_id, iface_ty)
+            else {
                 continue;
             };
             let Some(di) = unit.class(di_id) else {
@@ -1557,7 +1568,7 @@ impl Pass for InterfaceDefaultsDisablePass {
                 let target_desc = format!("({rest_params}){}", s.type_desc(proto.ret));
                 if let Some(&im_id) = iface_abstracts.get(&(name.to_owned(), target_desc)) {
                     moves.push((dm.id, im_id));
-                } else if is_super_default_impls_forwarder(program, dm) {
+                } else if is_super_default_impls_forwarder(program, kp, dm) {
                     // Inherited default forwarder (e.g. `Loud$DefaultImpls.shout -> Named$DefaultImpls.shout`).
                 } else {
                     all_ok = false;
@@ -1622,7 +1633,7 @@ impl Pass for InterfaceDefaultsDisablePass {
                         rewrite_priv_default_impls_calls(&mut stmts, iface_ty, &priv_map);
                     }
                     // Rewrite `SuperIface$DefaultImpls.foo(this, args)` -> `super<SuperIface>.foo(args)`.
-                    rewrite_super_default_impls_calls(program, &mut stmts, None);
+                    rewrite_super_default_impls_calls(program, kp, &mut stmts, None);
                     im.body.stmts = stmts;
                     im.access = im.access.without(AccessFlags::ABSTRACT);
                     if let Some(kf) = im.kotlin.as_deref_mut() {
@@ -1675,7 +1686,7 @@ impl Pass for InterfaceDefaultsDisablePass {
                 };
                 substitute_local_in_stmts(&mut body.stmts, this_param, &this_expr);
                 rewrite_priv_default_impls_calls(&mut body.stmts, iface_ty, &priv_map);
-                rewrite_super_default_impls_calls(program, &mut body.stmts, None);
+                rewrite_super_default_impls_calls(program, kp, &mut body.stmts, None);
                 let mut sm = SynthMethodAst::new(
                     pm_name,
                     MemberKey::Method(pm_id),
@@ -1695,7 +1706,7 @@ impl Pass for InterfaceDefaultsDisablePass {
             // overrides in this unit before hiding `I$DefaultImpls`.
             for caller_mid in super_callers {
                 if let Some(cm) = unit.method_mut(caller_mid) {
-                    rewrite_super_default_impls_calls(program, &mut cm.body.stmts, Some(di_ty));
+                    rewrite_super_default_impls_calls(program, kp, &mut cm.body.stmts, Some(di_ty));
                 }
             }
 
@@ -1753,7 +1764,8 @@ impl Pass for InterfaceDefaultsDisablePass {
                             m.hidden.is_none()
                                 && !m.access.is_static()
                                 && !m.has_no_body()
-                                && is_disable_impl_forwarder(program, m).is_some_and(&di_is_folded)
+                                && is_disable_impl_forwarder(program, kp, m)
+                                    .is_some_and(&di_is_folded)
                         })
                         .map(|m| m.id)
                         .collect()
@@ -1781,6 +1793,7 @@ impl Pass for InterfaceDefaultsDisablePass {
                         {
                             changed |= rewrite_super_default_impls_calls_filtered(
                                 program,
+                                kp,
                                 c_ty,
                                 &mut m.body.stmts,
                                 &di_is_folded,
@@ -1851,15 +1864,34 @@ impl Pass for NoJvmDefaultInterfacesPass {
     }
 }
 
-fn find_default_impls(unit: &UnitAst, program: &Program<'_>, iface_ty: TypeId) -> Option<ClassId> {
+fn find_default_impls(
+    unit: &UnitAst,
+    program: &Program<'_>,
+    kp: Option<&KotlinProgram>,
+    iface_id: ClassId,
+    iface_ty: TypeId,
+) -> Option<ClassId> {
     let s = program.symbols();
     let desc = s.type_desc(iface_ty);
-    let stem = desc.strip_suffix(';')?;
-    let di_desc = format!("{stem}$DefaultImpls;");
-    let di_ty = s.lookup_type(&di_desc)?;
+    if let Some(stem) = desc.strip_suffix(';') {
+        let di_desc = format!("{stem}$DefaultImpls;");
+        if let Some(di_ty) = s.lookup_type(&di_desc) {
+            if let Some(c) = unit
+                .classes
+                .iter()
+                .find(|c| c.ty == di_ty && c.fields().next().is_none())
+            {
+                return Some(c.id);
+            }
+        }
+    }
+    let kp = kp?;
     unit.classes
         .iter()
-        .find(|c| c.ty == di_ty && c.fields().next().is_none())
+        .find(|c| {
+            c.fields().next().is_none()
+                && is_default_impls_of_interface(program, kp, c.id, iface_id)
+        })
         .map(|c| c.id)
 }
 
@@ -1907,6 +1939,7 @@ fn jd_super_accessor_target(
 
 fn is_enable_default_impls_forwarder(
     program: &Program<'_>,
+    kp: Option<&KotlinProgram>,
     m: &MethodAst,
     jd_accessors: &BTreeMap<MethodId, MethodId>,
 ) -> bool {
@@ -1949,7 +1982,11 @@ fn is_enable_default_impls_forwarder(
             && s.method(*target).proto == s.method(m.id).proto;
     }
     let tsym = s.method(*target);
-    if !s.type_desc(tsym.class).ends_with("$DefaultImpls;") {
+    let target_is_di = kp.map_or_else(
+        || s.type_desc(tsym.class).ends_with("$DefaultImpls;"),
+        |kp| is_default_impls_type(kp, program, tsym.class),
+    );
+    if !target_is_di {
         return false;
     }
     if shape::name(program, *target) != m_name {
@@ -1965,9 +2002,13 @@ fn is_enable_default_impls_forwarder(
         && m_proto.params.get(1..) == t_proto.params.get(1..)
 }
 
-fn is_super_default_impls_forwarder(program: &Program<'_>, m: &MethodAst) -> bool {
+fn is_super_default_impls_forwarder(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    m: &MethodAst,
+) -> bool {
     let empty = BTreeMap::new();
-    is_enable_default_impls_forwarder(program, m, &empty)
+    is_enable_default_impls_forwarder(program, Some(kp), m, &empty)
 }
 
 /// Whether instance method `m` is a pure single-statement forwarder to an external-library
@@ -2028,13 +2069,23 @@ fn is_external_default_impls_forwarder(program: &Program<'_>, m: &MethodAst) -> 
     shape::name(program, *target) == shape::name(program, m.id)
 }
 
-fn all_callers_are_default_impls(facts: &UnitFacts<'_>, m: MethodId) -> bool {
+fn all_callers_are_default_impls(
+    facts: &UnitFacts<'_>,
+    kp: Option<&KotlinProgram>,
+    m: MethodId,
+) -> bool {
     let program = facts.program;
     let s = program.symbols();
+    let is_di = |ty: TypeId| {
+        kp.map_or_else(
+            || s.type_desc(ty).ends_with("$DefaultImpls;"),
+            |kp| is_default_impls_type(kp, program, ty),
+        )
+    };
     let xrefs_ok = program.xrefs_to_method(m).iter().all(|site| {
         program
             .method_def(site.method)
-            .is_some_and(|(cd, _)| s.type_desc(cd.ty).ends_with("$DefaultImpls;"))
+            .is_some_and(|(cd, _)| is_di(cd.ty))
     });
     let decl_refs_ok = facts
         .plan
@@ -2044,7 +2095,7 @@ fn all_callers_are_default_impls(facts: &UnitFacts<'_>, m: MethodId) -> bool {
         .all(|&cid_ref| {
             program
                 .get_class_by_id(cid_ref)
-                .is_some_and(|cd| s.type_desc(cd.ty).ends_with("$DefaultImpls;"))
+                .is_some_and(|cd| is_di(cd.ty))
         });
     xrefs_ok && decl_refs_ok
 }
@@ -2059,7 +2110,7 @@ fn check_disable_di_callers(
     super_callers: &mut BTreeSet<MethodId>,
 ) -> bool {
     let program = facts.program;
-    let s = program.symbols();
+    let kp = &planned.program;
     let dm_name = shape::name(program, dm);
     if !facts
         .plan
@@ -2074,7 +2125,7 @@ fn check_disable_di_callers(
         let Some((cd, idx)) = program.method_def(site.method) else {
             return false;
         };
-        if s.type_desc(cd.ty).ends_with("$DefaultImpls;") {
+        if is_default_impls_type(kp, program, cd.ty) {
             if !facts.in_unit(cd.id) {
                 let ok = facts.plan.unit_of(cd.id).is_some_and(|u| {
                     planned.units.is_kotlin_unit(u)
@@ -2095,7 +2146,7 @@ fn check_disable_di_callers(
             let Some((_, cm)) = unit.method(site.method) else {
                 return false;
             };
-            if is_disable_impl_forwarder(program, cm).is_some() {
+            if is_disable_impl_forwarder(program, kp, cm).is_some() {
                 continue;
             }
             // Non-forwarder override calling `I$DefaultImpls.m(this, args)` (`super.m()`):
@@ -2187,8 +2238,12 @@ fn is_super_iface_bridge(
 }
 
 /// Returns `Some(default_impls_ty)` if `m` is a pure `-jvm-default=disable` forwarder
-/// calling `I$DefaultImpls.m(this, params in order)`.
-fn is_disable_impl_forwarder(program: &Program<'_>, m: &MethodAst) -> Option<TypeId> {
+/// calling `I$DefaultImpls.m(this, params in order)` (including R8-renamed `$DefaultImpls`).
+fn is_disable_impl_forwarder(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    m: &MethodAst,
+) -> Option<TypeId> {
     let s = program.symbols();
     let stmts: Vec<&Stmt> = m
         .body
@@ -2212,7 +2267,7 @@ fn is_disable_impl_forwarder(program: &Program<'_>, m: &MethodAst) -> Option<Typ
         return None;
     };
     let tsym = s.method(*target);
-    if !s.type_desc(tsym.class).ends_with("$DefaultImpls;") {
+    if !is_default_impls_type(kp, program, tsym.class) {
         return None;
     }
     if shape::name(program, *target) != shape::name(program, m.id) {
@@ -2273,27 +2328,30 @@ fn rewrite_priv_default_impls_calls(
 
 fn rewrite_super_default_impls_calls(
     program: &Program<'_>,
+    kp: &KotlinProgram,
     stmts: &mut Vec<Stmt>,
     only_di: Option<TypeId>,
 ) {
-    let _ = rewrite_super_default_impls_calls_inner(program, stmts, |di_ty, _iface_ty| {
+    let _ = rewrite_super_default_impls_calls_inner(program, kp, stmts, |di_ty, _iface_ty| {
         only_di.is_none_or(|d| d == di_ty)
     });
 }
 
 fn rewrite_super_default_impls_calls_filtered(
     program: &Program<'_>,
+    kp: &KotlinProgram,
     class_ty: TypeId,
     stmts: &mut Vec<Stmt>,
     di_is_folded: &dyn Fn(TypeId) -> bool,
 ) -> bool {
-    rewrite_super_default_impls_calls_inner(program, stmts, |di_ty, iface_ty| {
+    rewrite_super_default_impls_calls_inner(program, kp, stmts, |di_ty, iface_ty| {
         di_is_folded(di_ty) && program.is_subtype(class_ty, iface_ty) == dexrs_model::Subtype::Yes
     })
 }
 
 fn rewrite_super_default_impls_calls_inner(
     program: &Program<'_>,
+    kp: &KotlinProgram,
     stmts: &mut Vec<Stmt>,
     allow: impl Fn(TypeId, TypeId) -> bool,
 ) -> bool {
@@ -2310,12 +2368,7 @@ fn rewrite_super_default_impls_calls_inner(
             return false;
         };
         let tsym = s.method(*target);
-        let desc = s.type_desc(tsym.class);
-        let Some(stem) = desc.strip_suffix("$DefaultImpls;") else {
-            return false;
-        };
-        let iface_desc = format!("{stem};");
-        let Some(iface_ty) = s.lookup_type(&iface_desc) else {
+        let Some(iface_ty) = default_impls_interface_type(kp, program, tsym.class) else {
             return false;
         };
         if !allow(tsym.class, iface_ty) {

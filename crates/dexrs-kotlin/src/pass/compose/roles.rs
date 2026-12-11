@@ -15,7 +15,7 @@ use dexrs_ir::{
     Cond, ConstValue, FieldTarget, InstId, InvokeKind, InvokeTarget, MethodIr, Op, Terminator,
     ValueId,
 };
-use dexrs_model::{FieldId, MethodId, Program, TypeId};
+use dexrs_model::{FieldId, MethodId, Program, ProtoId, TypeId};
 
 use crate::cx::{KotlinRefusal, PlanCx};
 use crate::plan::{RuntimeMap, RuntimeRole};
@@ -51,6 +51,7 @@ pub(crate) struct ComposeRoles {
     pub start_movable_group: BTreeSet<MethodId>,
     pub end_movable_group: BTreeSet<MethodId>,
     pub join_key: BTreeSet<MethodId>,
+    pub consume: BTreeSet<MethodId>,
     pub update_changed_flags: BTreeSet<MethodId>,
     pub remember_composable_lambda: BTreeSet<MethodId>,
     pub composable_lambda: BTreeSet<MethodId>,
@@ -136,6 +137,40 @@ impl ComposeRoles {
         r.end_movable_group
             .extend(runtime.methods(RuntimeRole::EndMovableGroup));
         r.join_key.extend(runtime.methods(RuntimeRole::JoinKey));
+        r.consume.extend(runtime.methods(RuntimeRole::Consume));
+        for &m in &r.consume {
+            r.composer_types.insert(s.method(m).class);
+        }
+        if !r.consume.is_empty() {
+            let consume_sigs: Vec<(&str, ProtoId)> = r
+                .consume
+                .iter()
+                .filter_map(|&m| {
+                    let sym = s.method(m);
+                    Some((s.get_string(sym.name)?, sym.proto))
+                })
+                .collect();
+            for &ct in &r.composer_types {
+                if let Some(cdef) = program.class(ct) {
+                    for dm in &cdef.methods {
+                        let dsym = s.method(dm.id);
+                        if let Some(dname) = s.get_string(dsym.name) {
+                            if consume_sigs
+                                .iter()
+                                .any(|&(cname, cproto)| cname == dname && cproto == dsym.proto)
+                            {
+                                r.consume.insert(dm.id);
+                            }
+                        }
+                    }
+                }
+                for &(cname, cproto) in &consume_sigs {
+                    if let Some(mid) = s.lookup_method(ct, cname, cproto) {
+                        r.consume.insert(mid);
+                    }
+                }
+            }
+        }
         r.update_changed_flags
             .extend(runtime.methods(RuntimeRole::UpdateChangedFlags));
         r.remember_composable_lambda
@@ -208,6 +243,7 @@ impl ComposeRoles {
             || self.start_movable_group.contains(&m)
             || self.end_movable_group.contains(&m)
             || self.join_key.contains(&m)
+            || self.consume.contains(&m)
     }
 
     /// Disambiguates unresolved/ambiguous identical-descriptor Compose sub-roles from `ir`.

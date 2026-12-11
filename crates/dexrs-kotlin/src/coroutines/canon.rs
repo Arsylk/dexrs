@@ -1,7 +1,7 @@
 //! Working-copy CFG canonicalisation and shared IR/annotation helpers for coroutine inversion
 //! (`docs/KOTLIN.md` §4.2).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dexrs_format::EncodedValue;
 use dexrs_ir::{
@@ -1162,15 +1162,124 @@ pub(crate) fn find_invoke_suspend(program: &Program<'_>, class: ClassId) -> Opti
     cands.first().copied()
 }
 
+/// Whether a Kotlin `@Metadata` `module_name` belongs to the Kotlin stdlib or `kotlinx.coroutines`
+/// runtime library.
+fn is_kotlin_runtime_module_name(name: &str) -> bool {
+    matches!(
+        name,
+        "kotlin-stdlib"
+            | "kotlin-stdlib-common"
+            | "kotlin-stdlib-jdk7"
+            | "kotlin-stdlib-jdk8"
+            | "kotlinx-coroutines-core"
+            | "kotlinx-coroutines-core-jvm"
+            | "kotlinx-coroutines-android"
+            | "kotlinx-coroutines-common"
+            | "kotlinx-coroutines-jdk7"
+            | "kotlinx-coroutines-jdk8"
+    )
+}
+
+/// Whether `class_id` belongs to the Kotlin stdlib or `kotlinx.coroutines` runtime library (by
+/// package prefix `Lkotlinx/coroutines/` / `Lkotlin/coroutines/` or by its `@kotlin.Metadata`
+/// `KmClass`/`KmPackage` `module_name` matching a known Kotlin stdlib / `kotlinx-coroutines`
+/// artifact — which works even under R8 package obfuscation).
+#[must_use]
+pub(crate) fn is_kotlin_library_runtime_class(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    class_id: ClassId,
+) -> bool {
+    if let Some(def) = program.get_class_by_id(class_id) {
+        let desc = program.symbols().type_desc(def.ty);
+        if desc.starts_with("Lkotlinx/coroutines/") || desc.starts_with("Lkotlin/coroutines/") {
+            return true;
+        }
+    }
+    let Some(meta) = kp.metadata(class_id) else {
+        return false;
+    };
+    match &meta.metadata {
+        crate::metadata::KotlinMetadata::Class(kc) => {
+            is_kotlin_runtime_module_name(&kc.module_name)
+        }
+        crate::metadata::KotlinMetadata::FileFacade(pkg)
+        | crate::metadata::KotlinMetadata::MultiFileClassPart { package: pkg, .. } => {
+            is_kotlin_runtime_module_name(&pkg.module_name)
+        }
+        crate::metadata::KotlinMetadata::MultiFileClassFacade(parts) => parts.iter().any(|p| {
+            let desc = crate::class_descriptor(p);
+            if desc.starts_with("Lkotlinx/coroutines/") || desc.starts_with("Lkotlin/coroutines/") {
+                return true;
+            }
+            program
+                .symbols()
+                .lookup_type(&desc)
+                .and_then(|t| program.class_id(t))
+                .and_then(|cid| kp.metadata(cid))
+                .is_some_and(|pm| match &pm.metadata {
+                    crate::metadata::KotlinMetadata::MultiFileClassPart { package, .. } => {
+                        is_kotlin_runtime_module_name(&package.module_name)
+                    }
+                    _ => false,
+                })
+        }),
+        _ => false,
+    }
+}
+
+/// Checks whether `ir` is a 1-block pure static forwarder calling a single static method with
+/// exact matching parameters in order and returning its result directly.
+fn extract_pure_static_forward_target(ir: &MethodIr, m: MethodId) -> Option<MethodId> {
+    if ir.blocks.len() != 1 {
+        return None;
+    }
+    let blk = ir.blocks.first()?;
+    if !blk.catches.is_empty() {
+        return None;
+    }
+    let mut forwarded: Option<(MethodId, dexrs_ir::Operands, ValueId)> = None;
+    for &ii in &blk.insts {
+        let inst = ir.inst(ii)?;
+        match inst.op {
+            Op::Const { .. } | Op::Phi { .. } | Op::CheckCast { .. } => {}
+            Op::Invoke {
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(cm),
+                args,
+                dst: Some(dst),
+            } if forwarded.is_none() && cm != m => {
+                forwarded = Some((cm, args, dst));
+            }
+            _ => return None,
+        }
+    }
+    let (target, args, dst) = forwarded?;
+    let ops = ir.operands_of(args);
+    if ops.len() != ir.params.len() {
+        return None;
+    }
+    for (&arg, &param) in ops.iter().zip(&ir.params) {
+        if unwrap_cast(ir, arg) != param {
+            return None;
+        }
+    }
+    match blk.term {
+        Terminator::Return(Some(v)) if unwrap_cast(ir, v) == dst => Some(target),
+        _ => None,
+    }
+}
+
 /// If `m` is declared on a `k = 4` `MultiFileClassFacade`, finds the matching `KmFunction` in
 /// one of its `k = 5` `MultiFileClassPart` classes in `program` (returning `(part_class_id, km_fn)`).
 #[must_use]
 pub(crate) fn find_multifile_part_function<'a>(
     program: &Program<'_>,
     kp: &'a crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
     m: MethodId,
 ) -> Option<(ClassId, &'a crate::km::KmFunction)> {
-    let (c_def, _) = shape::method_def(program, m)?;
+    let (c_def, m_def) = shape::method_def(program, m)?;
     let meta = kp.metadata(c_def.id)?;
     let crate::metadata::KotlinMetadata::MultiFileClassFacade(parts) = &meta.metadata else {
         return None;
@@ -1178,6 +1287,7 @@ pub(crate) fn find_multifile_part_function<'a>(
     let mname = shape::name(program, m);
     let mdesc = shape::proto_desc(program, m);
     let s = program.symbols();
+    let mut part_cids: Vec<ClassId> = Vec::new();
     for part_name in parts {
         let desc = crate::class_descriptor(part_name);
         let Some(pt) = s.lookup_type(&desc) else {
@@ -1191,6 +1301,7 @@ pub(crate) fn find_multifile_part_function<'a>(
         };
         if let crate::metadata::KotlinMetadata::MultiFileClassPart { package, .. } = &pmeta.metadata
         {
+            part_cids.push(pcid);
             if let Some(kf) = package.functions.iter().find(|f| {
                 f.signature
                     .as_ref()
@@ -1219,6 +1330,32 @@ pub(crate) fn find_multifile_part_function<'a>(
                                     && km_expected_jvm_params(f) == ps.len()
                             }) {
                                 return Some((pcid, kf));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // R8-renamed `k = 4` MultiFileClassFacade forwarder (e.g. `BuildersKt.withContext` ->
+    // `Ll70/i;->j` forwarding to `Ll70/k;->e`): inspect `m`'s lifted IR for a 1-block pure static
+    // forwarder calling a single static method `part_m` on one of the facade's resolved `k = 5`
+    // parts with exact matching params, and resolve `kp.decl_of_method(part_m)`.
+    if m_def.access.is_static()
+        && shape::code_units(program, m_def, c_def).is_some_and(|cu| cu <= 64)
+        && !part_cids.is_empty()
+    {
+        if let Some(lift_fn) = lift {
+            if let Some(ir) = lift_fn(m) {
+                if let Some(part_m) = extract_pure_static_forward_target(&ir, m) {
+                    let part_ty = s.method(part_m).class;
+                    if let Some(part_cid) = program.class_id(part_ty) {
+                        if part_cids.contains(&part_cid) {
+                            if let Some(kf) = kp
+                                .decl_of_method(part_m)
+                                .and_then(|d| kp.index().function(d))
+                            {
+                                return Some((part_cid, kf));
                             }
                         }
                     }
@@ -1355,6 +1492,7 @@ fn matches_unbound_suspend_km(
 fn is_suspend_function_direct(
     program: &Program<'_>,
     kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
     m: MethodId,
 ) -> bool {
     if kp
@@ -1364,7 +1502,8 @@ fn is_suspend_function_direct(
     {
         return true;
     }
-    if find_multifile_part_function(program, kp, m).is_some_and(|(_, f)| f.flags.is_suspend()) {
+    if find_multifile_part_function(program, kp, lift, m).is_some_and(|(_, f)| f.flags.is_suspend())
+    {
         return true;
     }
     if let Some((def, mdef)) = shape::method_def(program, m) {
@@ -1375,6 +1514,178 @@ fn is_suspend_function_direct(
     false
 }
 
+/// Whether `m` has JVM signature `(..., Continuation)Object` (excluding `<init>` / `<clinit>`),
+/// allowing R8-narrowed continuation parameter types (e.g. `ContinuationImpl` or a concrete
+/// subtype of `Continuation`).
+#[must_use]
+pub(crate) fn has_suspend_jvm_signature(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    m: MethodId,
+) -> bool {
+    let mname = shape::name(program, m);
+    if mname == "<init>" || mname == "<clinit>" {
+        return false;
+    }
+    let Some((ps, ret)) = shape::signature(program, m) else {
+        return false;
+    };
+    if ret != program.object_type() {
+        return false;
+    }
+    ps.last().is_some_and(|&t| {
+        let rt = kp.runtime();
+        rt.role_of_type(t) == Some(RuntimeRole::Continuation)
+            || rt.machine_bases().contains(&t)
+            || program.symbols().type_desc(t) == "Lkotlin/coroutines/Continuation;"
+            || rt
+                .types(RuntimeRole::Continuation)
+                .iter()
+                .any(|&ct| program.is_subtype(t, ct) == dexrs_model::Subtype::Yes)
+    })
+}
+
+/// Checks whether `invokeSuspend` calls `target` with `this` (param 0) as its final
+/// (`Continuation`) argument.
+fn invoke_suspend_calls_with_this(ir: &MethodIr, target: MethodId) -> bool {
+    let Some(this_val) = shape::param(ir, 0) else {
+        return false;
+    };
+    ir.insts.iter().any(|inst| match inst.op {
+        Op::Invoke {
+            target: InvokeTarget::Method(cm),
+            args,
+            ..
+        } if cm == target => ir
+            .operands_of(args)
+            .last()
+            .is_some_and(|&a| unwrap_cast(ir, a) == this_val),
+        _ => false,
+    })
+}
+
+/// Whether `m` is the owner function of a `ContinuationImpl` machine in `kp.facts().machines()`
+/// (single-owner or R8-merged), checked in O(callers) via `xrefs`.
+#[must_use]
+pub(crate) fn is_continuation_owner(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
+    m: MethodId,
+) -> bool {
+    if !has_suspend_jvm_signature(program, kp, m) {
+        return false;
+    }
+    let check_caller = |caller_mid: MethodId, target_mid: MethodId| -> bool {
+        let caller_ty = program.symbols().method(caller_mid).class;
+        let Some(caller_cid) = program.class_id(caller_ty) else {
+            return false;
+        };
+        let Some(mc) = kp.facts().machine(caller_cid) else {
+            return false;
+        };
+        if !mc.kind.is_continuation() {
+            return false;
+        }
+        if let Some(owner) = mc.owner_function {
+            return owner == target_mid || owner == m;
+        }
+        // R8-merged machine (`owner_function == None`): verify `caller_mid` is `invokeSuspend`
+        // and calls `target_mid` with `this` (param 0) as its continuation argument.
+        if find_invoke_suspend(program, caller_cid) != Some(caller_mid) {
+            return false;
+        }
+        let Some(lift_fn) = lift else {
+            return false;
+        };
+        let Some(ir) = lift_fn(caller_mid) else {
+            return false;
+        };
+        invoke_suspend_calls_with_this(&ir, target_mid)
+    };
+    let mut seen_callers: BTreeSet<MethodId> = BTreeSet::new();
+    let mut outer_steps = 0usize;
+    for site in program.xrefs_to_method(m) {
+        if !seen_callers.insert(site.method) {
+            continue;
+        }
+        if check_caller(site.method, m) {
+            return true;
+        }
+        if outer_steps >= 64 {
+            continue;
+        }
+        if let Some((caller_cdef, caller_mdef)) = shape::method_def(program, site.method) {
+            if caller_mdef.access.is_synthetic() {
+                // Only traverse through a synthetic forwarder that unwraps to `m` (e.g.
+                // `access$f` -> `f`), not an arbitrary synthetic suspend function calling `m`.
+                let is_forwarder = lift.map_or_else(
+                    || {
+                        shape::code_units(program, caller_mdef, caller_cdef)
+                            .is_some_and(|cu| cu <= 32)
+                            && program.callees(site.method).all(|(_, c, _)| c == m)
+                    },
+                    |lift_fn| {
+                        super::invert::unwrap_synthetic_suspend_forwarder_with(
+                            program,
+                            kp,
+                            lift_fn,
+                            site.method,
+                        ) == m
+                    },
+                );
+                if !is_forwarder {
+                    continue;
+                }
+                let mut seen_outer: BTreeSet<MethodId> = BTreeSet::new();
+                for outer in program.xrefs_to_method(site.method) {
+                    if !seen_outer.insert(outer.method) {
+                        continue;
+                    }
+                    outer_steps += 1;
+                    if outer_steps > 64 {
+                        break;
+                    }
+                    if check_caller(outer.method, site.method) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether `def` is a coroutine runtime infrastructure class (whose own methods taking
+/// `Continuation` — such as `IntrinsicsKt.startCoroutineUninterceptedOrReturn` — must never be
+/// treated as user `suspend` functions by the metadata-free structural fallback).
+fn is_coroutine_runtime_infra_class(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    def: &dexrs_model::ClassDef,
+) -> bool {
+    let rt = kp.runtime();
+    if matches!(
+        rt.role_of_type(def.ty),
+        Some(
+            RuntimeRole::Continuation
+                | RuntimeRole::BaseContinuationImpl
+                | RuntimeRole::ContinuationImpl
+                | RuntimeRole::RestrictedContinuationImpl
+                | RuntimeRole::SuspendLambda
+                | RuntimeRole::RestrictedSuspendLambda
+                | RuntimeRole::FunctionFamily
+        )
+    ) || rt.safe_continuation() == Some(def.ty)
+        || super::builders::names_cci_role(program, rt, def.ty)
+    {
+        return true;
+    }
+    let desc = program.symbols().type_desc(def.ty);
+    desc.starts_with("Lkotlin/coroutines/intrinsics/")
+        || desc.starts_with("Lkotlin/coroutines/jvm/internal/")
+}
+
 /// If `m` is a static interface-default suspend helper on a companion class (`Iface$-CC` or
 /// `Iface$DefaultImpls`, e.g. `NestedScrollConnection$-CC.$default$onPostFling-RZ2iAVY` or
 /// `onPostFling-RZ2iAVY$suspendImpl`), returns the corresponding instance `suspend` method on
@@ -1383,7 +1694,22 @@ fn is_suspend_function_direct(
 pub(crate) fn find_interface_default_suspend_target(
     program: &Program<'_>,
     kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
     m: MethodId,
+) -> Option<MethodId> {
+    let mut visited = BTreeSet::new();
+    let mut visits = 0usize;
+    find_interface_default_suspend_target_inner(program, kp, lift, m, &mut visited, &mut visits, 0)
+}
+
+fn find_interface_default_suspend_target_inner(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
+    m: MethodId,
+    visited: &mut BTreeSet<MethodId>,
+    visits: &mut usize,
+    depth: usize,
 ) -> Option<MethodId> {
     let (def, mdef) = shape::method_def(program, m)?;
     if !mdef.access.is_static() {
@@ -1420,29 +1746,334 @@ pub(crate) fn find_interface_default_suspend_target(
             && shape::name(program, om.id) == base_name
             && shape::signature(program, om.id)
                 .is_some_and(|(ops, oret)| oret == obj && ops == tail)
-            && is_suspend_function(program, kp, om.id))
+            && is_suspend_function_inner(program, kp, lift, om.id, visited, visits, depth + 1))
         .then_some(om.id)
     })
 }
 
-/// Checks whether `m` is a `suspend` function in `program` (by own `KmFunction`, by `k = 4`
-/// `MultiFileClassFacade` part metadata, by overriding a `suspend` function in a superclass or
-/// interface in program or `--kotlin-lib`, by stale-`d2`/value-class-mangled metadata, by being a
-/// `$suspendImpl` static companion, or by being a `$-CC`/`$DefaultImpls` default suspend helper).
-#[must_use]
-pub(crate) fn is_suspend_function(
+/// Checks whether non-static method `m` on `def` overrides a `suspend` method in any superclass
+/// or superinterface (in `program` or `--kotlin-lib`).
+#[allow(clippy::too_many_arguments)]
+fn overrides_suspend_in_supertypes(
     program: &Program<'_>,
     kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
+    def: &dexrs_model::ClassDef,
+    m: MethodId,
+    visited_methods: &mut BTreeSet<MethodId>,
+    visits: &mut usize,
+    depth: usize,
+) -> bool {
+    let mname = shape::name(program, m);
+    let mproto = program.symbols().method(m).proto;
+    let mdesc = shape::proto_desc(program, m);
+    let mut visited: BTreeSet<TypeId> = BTreeSet::new();
+    let mut stack: Vec<TypeId> = def
+        .superclass
+        .into_iter()
+        .chain(def.interfaces.iter().copied())
+        .collect();
+    let mut steps = 0usize;
+    while let Some(sup_ty) = stack.pop() {
+        steps += 1;
+        if steps > 64 {
+            break;
+        }
+        if !visited.insert(sup_ty) {
+            continue;
+        }
+        if let Some(sup_def) = program.class(sup_ty) {
+            for sm in &sup_def.methods {
+                if !sm.access.is_static()
+                    && shape::name(program, sm.id) == mname
+                    && program.symbols().method(sm.id).proto == mproto
+                    && is_suspend_function_inner(
+                        program,
+                        kp,
+                        lift,
+                        sm.id,
+                        visited_methods,
+                        visits,
+                        depth + 1,
+                    )
+                {
+                    return true;
+                }
+            }
+            if let Some(s) = sup_def.superclass {
+                stack.push(s);
+            }
+            stack.extend(sup_def.interfaces.iter().copied());
+        } else if let Some(lib_meta) = kp.library().metadata(sup_ty) {
+            if let crate::metadata::KotlinMetadata::Class(kc) = &lib_meta.metadata {
+                if kc.functions.iter().any(|f| {
+                    f.flags.is_suspend()
+                        && f.signature
+                            .as_ref()
+                            .is_some_and(|sig| sig.name == mname && sig.descriptor == mdesc)
+                }) {
+                    return true;
+                }
+                // Also follow library supertypes if listed in `kc.supertypes`.
+                for st in &kc.supertypes {
+                    if let crate::km::KmClassifier::Class(cname) = &st.classifier {
+                        let desc = crate::class_descriptor(cname);
+                        if let Some(t) = program.symbols().lookup_type(&desc) {
+                            stack.push(t);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Checks whether a metadata-free method `m` (with signature `(..., Continuation)Object`) shows
+/// structural coroutine evidence in its body (referencing `COROUTINE_SUSPENDED` /
+/// `getCOROUTINE_SUSPENDED` / `SafeContinuation` / `CancellableContinuationImpl` /
+/// `throwOnFailure`, or calling another known/structural `suspend` method).
+#[allow(clippy::too_many_arguments)]
+fn has_structural_suspend_body(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
+    def: &dexrs_model::ClassDef,
+    mdef: &dexrs_model::MethodDef,
+    m: MethodId,
+    visited: &mut BTreeSet<MethodId>,
+    visits: &mut usize,
+    depth: usize,
+) -> bool {
+    let runtime = kp.runtime();
+    let sc_ty = runtime.safe_continuation();
+
+    // 1. Fast zero-lift scan over `program.callees(m)`.
+    for (_, callee, _) in program.callees(m) {
+        if is_role_method(program, runtime, callee, RuntimeRole::GetCoroutineSuspended)
+            || is_role_method(program, runtime, callee, RuntimeRole::ThrowOnFailure)
+            || runtime.is_probe_coroutine_suspended(callee)
+            || runtime.is_intercepted(callee)
+            || runtime.safe_continuation_get_or_throw() == Some(callee)
+        {
+            return true;
+        }
+        let c_cls = program.symbols().method(callee).class;
+        if sc_ty == Some(c_cls) || super::builders::names_cci_role(program, runtime, c_cls) {
+            return true;
+        }
+        if callee == m {
+            continue;
+        }
+        if let Some(stub) = kp.facts().default_stub(callee) {
+            if is_suspend_function_inner(program, kp, lift, stub.target, visited, visits, depth + 1)
+            {
+                return true;
+            }
+            continue;
+        }
+        if shape::method_def(program, callee).is_some() {
+            if has_suspend_jvm_signature(program, kp, callee)
+                && is_suspend_function_inner(program, kp, lift, callee, visited, visits, depth + 1)
+            {
+                return true;
+            }
+        } else if let Some(resolved) = super::invert::resolve_inherited_method(program, callee) {
+            if has_suspend_jvm_signature(program, kp, resolved)
+                && is_suspend_function_inner(
+                    program,
+                    kp,
+                    lift,
+                    resolved,
+                    visited,
+                    visits,
+                    depth + 1,
+                )
+            {
+                return true;
+            }
+        } else if is_library_suspend_function(program, kp, callee)
+            || super::invert::is_library_suspend_default_stub(program, kp, callee)
+        {
+            return true;
+        }
+    }
+
+    // 2. Bounded IR scan for inlined `COROUTINE_SUSPENDED` static field reads, `SafeContinuation`
+    //    / `CancellableContinuationImpl` allocations, or tail-calls to a `suspend` function type
+    //    (`FunctionN.invoke(..., $completion)`).
+    if let Some(lift_fn) = lift {
+        if shape::code_units(program, mdef, def).is_some_and(|cu| cu <= 512) {
+            if let Some(ir) = lift_fn(m) {
+                let comp_param = ir.params.last().copied();
+                for inst in &ir.insts {
+                    if is_sentinel_op(&inst.op, program, runtime) {
+                        return true;
+                    }
+                    match inst.op {
+                        Op::NewInstance { ty, .. }
+                            if sc_ty == Some(ty)
+                                || super::builders::names_cci_role(program, runtime, ty) =>
+                        {
+                            return true;
+                        }
+                        Op::Invoke {
+                            target: InvokeTarget::Method(cm),
+                            args,
+                            ..
+                        } => {
+                            let c_cls = program.symbols().method(cm).class;
+                            let is_fn_family = runtime.role_of_type(c_cls)
+                                == Some(RuntimeRole::FunctionFamily)
+                                || program
+                                    .symbols()
+                                    .type_desc(c_cls)
+                                    .starts_with("Lkotlin/jvm/functions/Function");
+                            if is_fn_family
+                                && comp_param.is_some_and(|cp| {
+                                    ir.operands_of(args)
+                                        .last()
+                                        .is_some_and(|&a| unwrap_cast(&ir, a) == cp)
+                                })
+                            {
+                                return true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    false
+}
+
+/// Checks whether a metadata-free abstract/interface/overridable method `m` on `def` is
+/// implemented or overridden by a known or structural `suspend` method in `program`.
+#[allow(clippy::too_many_arguments)]
+fn implemented_by_suspend_in_subtypes(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
+    def: &dexrs_model::ClassDef,
+    m: MethodId,
+    visited_methods: &mut BTreeSet<MethodId>,
+    visits: &mut usize,
+    depth: usize,
+) -> bool {
+    let mname = shape::name(program, m);
+    let mproto = program.symbols().method(m).proto;
+    let mut visited_classes: BTreeSet<ClassId> = BTreeSet::new();
+    let mut queue: VecDeque<TypeId> = VecDeque::from([def.ty]);
+    let mut steps = 0usize;
+    while let Some(cur_ty) = queue.pop_front() {
+        let children = program
+            .subclasses(cur_ty)
+            .iter()
+            .chain(program.implementers(cur_ty).iter());
+        for &sub_cid in children {
+            steps += 1;
+            if steps > 64 {
+                return false;
+            }
+            if !visited_classes.insert(sub_cid) {
+                continue;
+            }
+            if kp.facts().machine(sub_cid).is_some() {
+                continue;
+            }
+            let Some(sub_def) = program.get_class_by_id(sub_cid) else {
+                continue;
+            };
+            queue.push_back(sub_def.ty);
+            for sm in &sub_def.methods {
+                if sm.access.is_static()
+                    || shape::name(program, sm.id) != mname
+                    || program.symbols().method(sm.id).proto != mproto
+                {
+                    continue;
+                }
+                if sm.access.is_bridge() {
+                    let bridge_n = shape::signature(program, sm.id).map(|(ps, _)| ps.len());
+                    for (_, target, _) in program.callees(sm.id) {
+                        if target != sm.id
+                            && program.symbols().method(target).class == sub_def.ty
+                            && bridge_n.is_some()
+                            && shape::signature(program, target).map(|(ps, _)| ps.len()) == bridge_n
+                            && is_suspend_function_inner(
+                                program,
+                                kp,
+                                lift,
+                                target,
+                                visited_methods,
+                                visits,
+                                depth + 1,
+                            )
+                        {
+                            return true;
+                        }
+                    }
+                } else if is_suspend_function_inner(
+                    program,
+                    kp,
+                    lift,
+                    sm.id,
+                    visited_methods,
+                    visits,
+                    depth + 1,
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Checks whether `m` is a `suspend` function in `program` (by own `KmFunction`, by `k = 4`
+/// `MultiFileClassFacade` part metadata, by overriding a `suspend` function in a superclass or
+/// interface in program or `--kotlin-lib`, by a same-class bridge overriding a `suspend` function,
+/// by stale-`d2`/value-class-mangled metadata, by being a `$suspendImpl` static companion, by
+/// being a `$-CC`/`$DefaultImpls` default suspend helper, by being a `private static` local
+/// `suspend fun` owned by a `ContinuationImpl`, or — when `m`'s class has no `@kotlin.Metadata` —
+/// by structural coroutine evidence).
+#[must_use]
+pub(crate) fn is_suspend_function_with(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
     m: MethodId,
 ) -> bool {
-    if is_suspend_function_direct(program, kp, m) {
+    let mut visited = BTreeSet::new();
+    let mut visits = 0usize;
+    is_suspend_function_inner(program, kp, lift, m, &mut visited, &mut visits, 0)
+}
+
+fn is_suspend_function_inner(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    lift: Option<&dyn Fn(MethodId) -> Option<MethodIr>>,
+    m: MethodId,
+    visited: &mut BTreeSet<MethodId>,
+    visits: &mut usize,
+    depth: usize,
+) -> bool {
+    if depth > 4 || *visits >= 32 || !visited.insert(m) {
+        return false;
+    }
+    *visits += 1;
+
+    if is_suspend_function_direct(program, kp, lift, m) {
         return true;
     }
     let Some((def, mdef)) = shape::method_def(program, m) else {
         return false;
     };
     let mname = shape::name(program, m);
-    // Open/interface suspend function `$suspendImpl` static helper on the same class.
+    let mut checked_continuation_owner = false;
+    // Open/interface suspend function `$suspendImpl` static helper on the same class, interface
+    // default suspend helper, or `private static` local `suspend fun` owning a `ContinuationImpl`.
     if mdef.access.is_static() {
         if let Some(base_name) = mname.strip_suffix("$suspendImpl") {
             let sig_ok = shape::signature(program, m).is_some_and(|(ps, ret)| {
@@ -1452,68 +2083,73 @@ pub(crate) fn is_suspend_function(
                 let matches_base = def.methods.iter().any(|other| {
                     !other.access.is_static()
                         && shape::name(program, other.id) == base_name
-                        && is_suspend_function_direct(program, kp, other.id)
+                        && is_suspend_function_direct(program, kp, lift, other.id)
                 });
                 if matches_base {
                     return true;
                 }
             }
         }
-        if find_interface_default_suspend_target(program, kp, m).is_some() {
+        if find_interface_default_suspend_target_inner(program, kp, lift, m, visited, visits, depth)
+            .is_some()
+        {
             return true;
         }
+        if kp.decl_of_method(m).is_none()
+            && kp.facts().machine(def.id).is_none()
+            && (kp.metadata(def.id).is_none() || mdef.access.is_private())
+        {
+            checked_continuation_owner = true;
+            if is_continuation_owner(program, kp, lift, m) {
+                return true;
+            }
+        }
     }
-    // Overriding a suspend function in a superclass or interface (e.g. anonymous `FlowCollector.emit`).
+    // Overriding a suspend function in a superclass or interface (e.g. anonymous
+    // `FlowCollector.emit`), OR being the concrete target of a same-class `ACC_BRIDGE` method
+    // whose bridge name overrides a `suspend` function in a supertype (R8-renamed overrides).
     if !mdef.access.is_static() {
-        let mproto = program.symbols().method(m).proto;
-        let mdesc = shape::proto_desc(program, m);
-        let mut visited: BTreeSet<TypeId> = BTreeSet::new();
-        let mut stack: Vec<TypeId> = def
-            .superclass
-            .into_iter()
-            .chain(def.interfaces.iter().copied())
-            .collect();
-        let mut steps = 0usize;
-        while let Some(sup_ty) = stack.pop() {
-            steps += 1;
-            if steps > 64 || !visited.insert(sup_ty) {
-                continue;
-            }
-            if let Some(sup_def) = program.class(sup_ty) {
-                for sm in &sup_def.methods {
-                    if !sm.access.is_static()
-                        && shape::name(program, sm.id) == mname
-                        && program.symbols().method(sm.id).proto == mproto
-                        && is_suspend_function_direct(program, kp, sm.id)
-                    {
-                        return true;
-                    }
-                }
-                if let Some(s) = sup_def.superclass {
-                    stack.push(s);
-                }
-                stack.extend(sup_def.interfaces.iter().copied());
-            } else if let Some(lib_meta) = kp.library().metadata(sup_ty) {
-                if let crate::metadata::KotlinMetadata::Class(kc) = &lib_meta.metadata {
-                    if kc.functions.iter().any(|f| {
-                        f.flags.is_suspend()
-                            && f.signature
-                                .as_ref()
-                                .is_some_and(|sig| sig.name == mname && sig.descriptor == mdesc)
-                    }) {
-                        return true;
-                    }
-                    // Also follow library supertypes if listed in `kc.supertypes`.
-                    for st in &kc.supertypes {
-                        if let crate::km::KmClassifier::Class(cname) = &st.classifier {
-                            let desc = crate::class_descriptor(cname);
-                            if let Some(t) = program.symbols().lookup_type(&desc) {
-                                stack.push(t);
-                            }
-                        }
-                    }
+        if overrides_suspend_in_supertypes(program, kp, lift, def, m, visited, visits, depth) {
+            return true;
+        }
+        if !mdef.access.is_bridge() && has_suspend_jvm_signature(program, kp, m) {
+            let my_arity = shape::signature(program, m).map(|(ps, _)| ps.len());
+            for bm in &def.methods {
+                if bm.access.is_bridge()
+                    && !bm.access.is_static()
+                    && bm.id != m
+                    && my_arity.is_some()
+                    && shape::signature(program, bm.id).map(|(ps, _)| ps.len()) == my_arity
+                    && program.callees(bm.id).any(|(_, c, _)| c == m)
+                    && overrides_suspend_in_supertypes(
+                        program, kp, lift, def, bm.id, visited, visits, depth,
+                    )
+                {
+                    return true;
                 }
             }
+        }
+    }
+    // Structural fallback for metadata-stripped classes (`.r8o`, `--kotlin-stripped=auto`).
+    if kp.metadata(def.id).is_none()
+        && kp.facts().machine(def.id).is_none()
+        && has_suspend_jvm_signature(program, kp, m)
+        && !is_coroutine_runtime_infra_class(program, kp, def)
+    {
+        if !checked_continuation_owner && is_continuation_owner(program, kp, lift, m) {
+            return true;
+        }
+        if mdef.code.is_some()
+            && has_structural_suspend_body(program, kp, lift, def, mdef, m, visited, visits, depth)
+        {
+            return true;
+        }
+        if !mdef.access.is_static()
+            && !mdef.access.is_private()
+            && !mdef.access.is_final()
+            && implemented_by_suspend_in_subtypes(program, kp, lift, def, m, visited, visits, depth)
+        {
+            return true;
         }
     }
     false

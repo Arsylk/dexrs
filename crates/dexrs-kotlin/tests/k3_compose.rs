@@ -45,6 +45,7 @@ fn run_plan_and_languages(
         compose_plain,
         libraries: compose_libs(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(dex_path, |program| {
         let mut fuel = Fuel::new(opts.budgets.plan);

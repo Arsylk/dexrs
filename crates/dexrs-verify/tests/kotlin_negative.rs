@@ -93,6 +93,7 @@ fn decompile_unit_for(
         compose_plain: false,
         libraries: libs.to_vec(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     let mut fuel = Fuel::new(k_opts.budgets.plan);
     let lift = |m: MethodId| lift_ref(program, m);

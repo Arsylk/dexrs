@@ -44,33 +44,7 @@ pub(crate) fn kotlin_unit_meta(
     let group = GroupId(ku.group_of(unit));
     let module: Box<str> = ku.module_name(unit).into();
     let facade = match kp.metadata(top).map(|m| &m.metadata) {
-        Some(KotlinMetadata::FileFacade(_)) => {
-            let simple = program
-                .get_class_by_id(top)
-                .map(|d| {
-                    aliases
-                        .class_name(program.symbols(), d.ty)
-                        .simple
-                        .into_owned()
-                })
-                .unwrap_or_default();
-            // `@file:JvmName` is needed whenever kotlinc's default facade class name for the
-            // lone `.kt` file stem (`PackagePartClassUtils`: uppercase first char + `Kt`)
-            // differs from `simple` (e.g. lowercase `fooKt` compiles from `foo.kt` to `FooKt`).
-            // `export.rs` re-checks against the final written filename for merged groups and
-            // `$unitN.kt` collision renames.
-            let lone_stem = simple
-                .strip_suffix("Kt")
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&simple);
-            let needs_jvm_name = default_facade_class_name(lone_stem) != simple;
-            let jvm_name = needs_jvm_name.then(|| simple.into_boxed_str());
-            Some(FacadeDecl {
-                class: top,
-                kind: FacadeKind::File,
-                jvm_name,
-            })
-        }
+        Some(KotlinMetadata::FileFacade(_)) => Some(file_facade_decl(program, aliases, top)),
         Some(KotlinMetadata::MultiFileClassPart {
             facade_class_name, ..
         }) => {
@@ -86,6 +60,11 @@ pub(crate) fn kotlin_unit_meta(
                 jvm_name: Some(facade_simple.into()),
             })
         }
+        None if kp.options().stripped != dexrs_kotlin::StrippedKotlinMode::Off
+            && kp.facts().is_structural_facade(top) =>
+        {
+            Some(file_facade_decl(program, aliases, top))
+        }
         _ => None,
     };
     KotlinUnit {
@@ -94,6 +73,38 @@ pub(crate) fn kotlin_unit_meta(
         module,
         jvm_default: ku.jvm_default_mode(unit),
         concat: ku.concat_mode(unit),
+    }
+}
+
+fn file_facade_decl(
+    program: &Program<'_>,
+    aliases: &dexrs_ast::AliasTable,
+    top: ClassId,
+) -> FacadeDecl {
+    let simple = program
+        .get_class_by_id(top)
+        .map(|d| {
+            aliases
+                .class_name(program.symbols(), d.ty)
+                .simple
+                .into_owned()
+        })
+        .unwrap_or_default();
+    // `@file:JvmName` is needed whenever kotlinc's default facade class name for the lone `.kt`
+    // file stem (`PackagePartClassUtils`: uppercase first char + `Kt`) differs from `simple`
+    // (e.g. lowercase `fooKt` compiles from `foo.kt` to `FooKt`, or R8-obfuscated `a`).
+    // `export.rs` re-checks against the final written filename for merged groups and `$unitN.kt`
+    // collision renames.
+    let lone_stem = simple
+        .strip_suffix("Kt")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&simple);
+    let needs_jvm_name = !simple.is_empty() && default_facade_class_name(lone_stem) != simple;
+    let jvm_name = needs_jvm_name.then(|| simple.into_boxed_str());
+    FacadeDecl {
+        class: top,
+        kind: FacadeKind::File,
+        jvm_name,
     }
 }
 

@@ -11,8 +11,10 @@ use dexrs_ir::{BlockId, Fuel, InvokeKind, InvokeTarget, Op, Terminator, ValueId}
 use dexrs_model::{ClassDef, ClassId, Enclosing, MethodId, Program, TypeId};
 
 use super::census::{self, Census, CensusEntry};
+use super::facts::RESUME_BEFORE_INVOKE;
 use super::index::MemberDeclKind;
-use super::{KotlinProgram, LiftOther, shape};
+use super::runtime::{ResolvedBy, RoleResolution, RuntimeRole};
+use super::{KotlinProgram, LiftOther, StrippedKotlinMode, shape};
 use crate::cx::{KotlinRefusal, OwnerSet, PlanCx};
 use crate::km::{KmModality, KmVisibility};
 use crate::metadata::KotlinMetadata;
@@ -241,7 +243,20 @@ pub fn languages(
     }
 
     // 1. Identify candidate units and module names.
-    let is_candidate: Vec<bool> = units.iter().map(|u| kp.is_kotlin_class(u.top())).collect();
+    let is_candidate: Vec<bool> = match kp.options().stripped {
+        StrippedKotlinMode::Off => units.iter().map(|u| kp.is_kotlin_class(u.top())).collect(),
+        StrippedKotlinMode::Auto | StrippedKotlinMode::All => {
+            let strong_class = collect_structural_kotlin_classes(kp, program);
+            units
+                .iter()
+                .map(|u| {
+                    kp.is_kotlin_class(u.top())
+                        || (kp.metadata_error(u.top()).is_none()
+                            && is_structural_kotlin_unit(u, &strong_class))
+                })
+                .collect()
+        }
+    };
     let modules: Vec<Box<str>> = units.iter().map(|u| unit_module_name(kp, u)).collect();
     let mut is_kotlin: Vec<bool> = is_candidate.clone();
     let mut reasons: Vec<Vec<KotlinRefusal>> = vec![Vec::new(); n];
@@ -541,7 +556,7 @@ pub fn languages(
     let (groups, group_members) = build_file_groups(kp, program, units, &is_kotlin);
 
     // 8. Per-unit Kotlin modes (propagated across file groups for JVM-default and concat modes).
-    let jvm_default = compute_jvm_default_modes(program, units, &group_members);
+    let jvm_default = compute_jvm_default_modes(kp, program, units, &group_members);
     let concat = compute_concat_modes(program, units, &is_kotlin, &group_members, lift_other, fuel);
 
     // 9. Census (§6.3).
@@ -978,7 +993,7 @@ fn check_kotlin_form(
     {
         return None;
     }
-    if is_default_impls_class(program, def) {
+    if is_default_impls_class(kp, program, def, |c| class_to_unit.get(&c) == Some(&uid)) {
         return None;
     }
     let has_meta = kp.is_kotlin_class(cid);
@@ -1054,12 +1069,50 @@ fn check_kotlin_form(
         }
     }
 
+    let stripped_mode = kp.options().stripped != StrippedKotlinMode::Off;
+    if stripped_mode
+        && facts.objects().contains(&cid)
+        && crate::pass::objects::object_has_non_empty_super_ctor(program, kp, def)
+    {
+        return Some(KotlinRefusal::new(format!(
+            "no Kotlin form: {desc}: object superclass delegation"
+        )));
+    }
+
+    let is_structural_comp = stripped_mode && facts.structural_companions().contains_key(&cid);
+    let is_structural_fac = stripped_mode && cid == unit_top && facts.is_structural_facade(cid);
     let is_object_or_facade = facts.objects().contains(&cid)
         || facts.companions().contains_key(&cid)
+        || is_structural_comp
+        || is_structural_fac
         || matches!(
             kp.metadata(cid).map(|m| &m.metadata),
             Some(KotlinMetadata::FileFacade(_) | KotlinMetadata::MultiFileClassPart { .. })
         );
+    // When a metadata-less outer class owns a structural companion in the same unit,
+    // `CompanionPass` hides its companion singleton field.
+    let outer_comp_field = if stripped_mode && !is_object_or_facade {
+        let s = program.symbols();
+        def.fields.iter().find_map(|f| {
+            if !f.is_static || !f.access.is_final() {
+                return None;
+            }
+            let comp_ty = s.field(f.id).ty;
+            let comp_cid = program.class_id(comp_ty)?;
+            if facts.structural_companions().get(&comp_cid) == Some(&cid)
+                && class_to_unit.get(&comp_cid) == Some(&uid)
+            {
+                crate::pass::objects::find_singleton_field(program, def, comp_ty)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let is_stripped_enum = stripped_mode
+        && def.access.is_enum()
+        && def.superclass == program.symbols().lookup_type("Ljava/lang/Enum;");
     let is_single_site_anon =
         is_single_site_anonymous_in_unit(program, def, unit_top, uid, class_to_unit, fuel);
 
@@ -1082,6 +1135,9 @@ fn check_kotlin_form(
             )));
         }
         if f.is_static && !is_object_or_facade {
+            if Some(f.id) == outer_comp_field || (is_stripped_enum && f.access.is_enum()) {
+                continue;
+            }
             return Some(KotlinRefusal::new(format!(
                 "no Kotlin form: {desc}: static field {fname}"
             )));
@@ -1098,11 +1154,13 @@ fn check_kotlin_form(
         }
         if !m.access.is_public() && !m.access.is_protected() && !m.access.is_private() {
             // Single-site anonymous class `<init>` is folded by `anonymous classes`, and an R8
-            // access-widened `object` `()V` constructor is hidden by `ObjectPass`.
+            // access-widened `object` / structural companion constructor is hidden by `ObjectPass` /
+            // `CompanionPass`.
             if mname == "<init>"
                 && (is_single_site_anon
                     || (facts.objects().contains(&cid)
-                        && shape::proto_desc(program, m.id) == "()V"))
+                        && shape::proto_desc(program, m.id) == "()V")
+                    || is_structural_comp)
             {
                 continue;
             }
@@ -1111,6 +1169,9 @@ fn check_kotlin_form(
             )));
         }
         if mname != "<init>" && m.access.is_static() && !is_object_or_facade {
+            if is_stripped_enum && matches!(mname, "values" | "valueOf") {
+                continue;
+            }
             return Some(KotlinRefusal::new(format!(
                 "no Kotlin form: {desc}: static method {mname}"
             )));
@@ -1472,15 +1533,167 @@ fn overrides_super_method(program: &Program<'_>, def: &ClassDef, m: MethodId) ->
     false
 }
 
-fn is_default_impls_class(program: &Program<'_>, def: &ClassDef) -> bool {
-    let desc = program.symbols().type_desc(def.ty);
-    desc.ends_with("$DefaultImpls;") && def.access.is_final() && def.fields.is_empty()
+/// If `def` is an R8-renamed `$DefaultImpls` class (e.g. `Job$DefaultImpls` -> `Ll70/d2$a;`,
+/// `MonotonicFrameClock$DefaultImpls` -> `Lz3/y1$a;`), returns the enclosing interface's `ClassId`.
+///
+/// Under `StrippedKotlinMode::Off`, metadata-less nested utility classes are not matched unless
+/// `def` carries `k = 3` (`SyntheticClass`) metadata, preserving exact Wave 5 `Off` behavior.
+fn r8_default_impls_owner_interface(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    def: &ClassDef,
+) -> Option<ClassId> {
+    let s = program.symbols();
+    let desc = s.type_desc(def.ty);
+    let meta_ok = match kp.metadata(def.id).map(|m| &m.metadata) {
+        None => {
+            kp.options().stripped != StrippedKotlinMode::Off && kp.metadata_error(def.id).is_none()
+        }
+        Some(KotlinMetadata::SyntheticClass(_)) => true,
+        _ => false,
+    };
+    if !meta_ok
+        || !def.access.is_public()
+        || !def.access.is_final()
+        || def.access.is_interface()
+        || def.access.is_enum()
+        || def.access.is_annotation()
+        || def.superclass != Some(program.object_type())
+        || !def.fields.is_empty()
+        || !def.interfaces.is_empty()
+    {
+        return None;
+    }
+    let encl_cid = program
+        .class_decl(def.ty)
+        .and_then(|d| match d.enclosing {
+            Enclosing::Class(ty) => program.class_id(ty),
+            _ => None,
+        })
+        .or_else(|| {
+            let stem = desc.strip_suffix(';')?;
+            let idx = stem.rfind('$')?;
+            let outer = format!("{};", &stem[..idx]);
+            let ty = s.lookup_type(&outer)?;
+            program.class_id(ty)
+        })?;
+    if encl_cid == def.id {
+        return None;
+    }
+    let encl_def = program.get_class_by_id(encl_cid)?;
+    if !encl_def.access.is_interface() || encl_def.access.is_annotation() {
+        return None;
+    }
+    if kp.options().stripped == StrippedKotlinMode::Off && !kp.is_kotlin_class(encl_cid) {
+        return None;
+    }
+    let mut static_methods = 0usize;
+    for m in &def.methods {
+        let name = shape::name(program, m.id);
+        if name == "<clinit>" {
+            continue;
+        }
+        if name == "<init>" {
+            if m.access.is_static()
+                || !m.access.is_private()
+                || shape::proto_desc(program, m.id) != "()V"
+                || !program.xrefs_to_method(m.id).is_empty()
+            {
+                return None;
+            }
+            continue;
+        }
+        if !m.access.is_static() {
+            return None;
+        }
+        if shape::signature(program, m.id)
+            .is_none_or(|(params, _)| params.first() != Some(&encl_def.ty))
+        {
+            return None;
+        }
+        static_methods += 1;
+    }
+    (static_methods > 0).then_some(encl_cid)
+}
+
+/// Returns whether `cid` is the `$DefaultImpls` class (literal or R8-renamed) of interface
+/// `iface_id`. Shared with `pass::metadata` so interface default folding matches the exact same
+/// classes admitted during planning.
+pub(crate) fn is_default_impls_of_interface(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    cid: ClassId,
+    iface_id: ClassId,
+) -> bool {
+    if cid == iface_id {
+        return false;
+    }
+    let (Some(def), Some(iface_def)) = (
+        program.get_class_by_id(cid),
+        program.get_class_by_id(iface_id),
+    ) else {
+        return false;
+    };
+    let s = program.symbols();
+    let desc = s.type_desc(def.ty);
+    if let Some(stem) = desc.strip_suffix("$DefaultImpls;") {
+        let iface_desc = s.type_desc(iface_def.ty);
+        return def.fields.is_empty() && iface_desc.strip_suffix(';') == Some(stem);
+    }
+    r8_default_impls_owner_interface(kp, program, def) == Some(iface_id)
+}
+
+/// If `di_ty` is a `$DefaultImpls` class (literal or R8-renamed), returns its owning interface
+/// `TypeId`.
+pub(crate) fn default_impls_interface_type(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    di_ty: TypeId,
+) -> Option<TypeId> {
+    let s = program.symbols();
+    let desc = s.type_desc(di_ty);
+    if let Some(stem) = desc.strip_suffix("$DefaultImpls;") {
+        let iface_desc = format!("{stem};");
+        return s.lookup_type(&iface_desc);
+    }
+    let def = program.class(di_ty)?;
+    let encl_cid = r8_default_impls_owner_interface(kp, program, def)?;
+    program.get_class_by_id(encl_cid).map(|d| d.ty)
+}
+
+/// Whether `di_ty` is a `$DefaultImpls` class (literal or R8-renamed).
+pub(crate) fn is_default_impls_type(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    di_ty: TypeId,
+) -> bool {
+    let s = program.symbols();
+    if s.type_desc(di_ty).ends_with("$DefaultImpls;") {
+        return true;
+    }
+    program
+        .class(di_ty)
+        .is_some_and(|def| r8_default_impls_owner_interface(kp, program, def).is_some())
+}
+
+fn is_default_impls_class(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    def: &ClassDef,
+    same_unit: impl Fn(ClassId) -> bool,
+) -> bool {
+    let s = program.symbols();
+    let desc = s.type_desc(def.ty);
+    if desc.ends_with("$DefaultImpls;") && def.access.is_final() && def.fields.is_empty() {
+        return true;
+    }
+    r8_default_impls_owner_interface(kp, program, def).is_some_and(same_unit)
 }
 
 /// Outcome of checking whether one method of a `k = 4` multi-file facade is a pure forwarder.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ForwarderCheck {
-    Yes,
+    Yes(MethodId),
     No,
     Budget,
 }
@@ -1635,13 +1848,19 @@ fn check_multifile_facades(
             .collect();
         if let Some(def) = program.get_class_by_id(cid) {
             let mut non_forwarder = false;
+            let mut seen_targets: BTreeSet<MethodId> = BTreeSet::new();
             for m in &def.methods {
                 let n = shape::name(program, m.id);
                 if n == "<init>" || n == "<clinit>" {
                     continue;
                 }
-                match is_multifile_forwarder(program, m.id, &part_types, lift_other, fuel) {
-                    ForwarderCheck::Yes => {}
+                match is_multifile_forwarder(kp, program, m.id, &part_types, lift_other, fuel) {
+                    ForwarderCheck::Yes(target) => {
+                        if !seen_targets.insert(target) {
+                            non_forwarder = true;
+                            break;
+                        }
+                    }
                     ForwarderCheck::No => {
                         non_forwarder = true;
                         break;
@@ -1664,7 +1883,16 @@ fn check_multifile_facades(
     (refusals, budget_exhausted)
 }
 
+fn is_r8_short_method_name(name: &str) -> bool {
+    let base = name.strip_suffix("$default").unwrap_or(name);
+    if base.is_empty() || !base.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    base.len() <= 2 || (base.len() <= 3 && base.bytes().any(|b| b.is_ascii_digit()))
+}
+
 fn is_multifile_forwarder(
+    kp: &KotlinProgram,
     program: &Program<'_>,
     m: MethodId,
     part_types: &BTreeSet<TypeId>,
@@ -1704,7 +1932,7 @@ fn is_multifile_forwarder(
     // same-descriptor static call to a resolved part method.
     let mut visited: BTreeSet<BlockId> = BTreeSet::new();
     let mut cur = ir.entry;
-    let mut main_call: Option<(&[ValueId], Option<ValueId>)> = None;
+    let mut main_call: Option<(MethodId, &[ValueId], Option<ValueId>)> = None;
     let ret_value: Option<ValueId>;
 
     loop {
@@ -1730,14 +1958,42 @@ fn is_multifile_forwarder(
                 } => {
                     let c_sym = program.symbols().method(callee);
                     let valid_part_target = part_types.contains(&c_sym.class)
-                        && shape::name(program, callee) == m_name
                         && c_sym.proto == m_proto
-                        && shape::method_def(program, callee)
-                            .is_some_and(|(cd, md)| cd.ty == c_sym.class && md.access.is_static());
+                        && shape::method_def(program, callee).is_some_and(|(cd, md)| {
+                            if cd.ty != c_sym.class || !md.access.is_static() {
+                                return false;
+                            }
+                            let callee_name = shape::name(program, callee);
+                            if callee_name == m_name {
+                                return true;
+                            }
+                            // R8 renames `k = 4` facade forwarders and `k = 5` part targets
+                            // independently (e.g. `BuildersKt.withContext` -> `Ll70/i;->j`
+                            // forwarding 1:1 to `Ll70/k;->e`). Only allow mismatched names when
+                            // R8 actually renamed at least one side.
+                            let m_short = is_r8_short_method_name(m_name);
+                            let c_short = is_r8_short_method_name(callee_name);
+                            if m_short && c_short {
+                                return true;
+                            }
+                            let callee_km_name_differs = kp
+                                .decl_of_method(callee)
+                                .and_then(|d| kp.index().function(d))
+                                .and_then(|f| f.signature.as_ref())
+                                .is_some_and(|sig| sig.name != callee_name);
+                            let part_has_same_name_overload = cd.methods.iter().any(|pm| {
+                                pm.id != callee
+                                    && pm.access.is_static()
+                                    && shape::name(program, pm.id) == m_name
+                                    && program.symbols().method(pm.id).proto == m_proto
+                            });
+                            !part_has_same_name_overload
+                                && (m_short || c_short || callee_km_name_differs)
+                        });
                     if main_call.is_some() || !valid_part_target {
                         return ForwarderCheck::No;
                     }
-                    main_call = Some((ir.operands_of(args), dst));
+                    main_call = Some((callee, ir.operands_of(args), dst));
                 }
                 _ => return ForwarderCheck::No,
             }
@@ -1759,7 +2015,7 @@ fn is_multifile_forwarder(
         return ForwarderCheck::No;
     }
 
-    let Some((args, dst)) = main_call else {
+    let Some((callee, args, dst)) = main_call else {
         return ForwarderCheck::No;
     };
 
@@ -1774,7 +2030,7 @@ fn is_multifile_forwarder(
         ret_value.is_some() && ret_value == dst
     };
     if ret_ok {
-        ForwarderCheck::Yes
+        ForwarderCheck::Yes(callee)
     } else {
         ForwarderCheck::No
     }
@@ -1820,7 +2076,8 @@ fn build_file_groups(
             let is_facade = matches!(
                 kp.metadata(top).map(|m| &m.metadata),
                 Some(KotlinMetadata::FileFacade(_) | KotlinMetadata::MultiFileClassPart { .. })
-            );
+            ) || (kp.options().stripped != StrippedKotlinMode::Off
+                && kp.facts().is_structural_facade(top));
             if is_facade {
                 if seen_facade {
                     if let Some(slot) = groups.get_mut(uid.index()) {
@@ -1937,13 +2194,17 @@ impl JvmDefaultSignals {
     }
 }
 
-fn unit_jvm_default_signals(program: &Program<'_>, unit: &UnitPlan) -> JvmDefaultSignals {
+fn unit_jvm_default_signals(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    unit: &UnitPlan,
+) -> JvmDefaultSignals {
     let mut sig = JvmDefaultSignals::default();
     for &cid in unit.classes() {
         let Some(def) = program.get_class_by_id(cid) else {
             continue;
         };
-        if is_default_impls_class(program, def) {
+        if is_default_impls_class(kp, program, def, |c| unit.classes().contains(&c)) {
             sig.has_default_impls = true;
         }
         if def.access.is_interface() {
@@ -1966,11 +2227,7 @@ fn unit_jvm_default_signals(program: &Program<'_>, unit: &UnitPlan) -> JvmDefaul
             for (_, callee, kind) in program.callees(m.id) {
                 if kind == InvokeKind::Static {
                     let target_ty = program.symbols().method(callee).class;
-                    if program
-                        .symbols()
-                        .type_desc(target_ty)
-                        .ends_with("$DefaultImpls;")
-                    {
+                    if is_default_impls_type(kp, program, target_ty) {
                         sig.has_default_impls = true;
                     }
                 }
@@ -1981,13 +2238,14 @@ fn unit_jvm_default_signals(program: &Program<'_>, unit: &UnitPlan) -> JvmDefaul
 }
 
 fn compute_jvm_default_modes(
+    kp: &KotlinProgram,
     program: &Program<'_>,
     units: &[UnitPlan],
     group_members: &BTreeMap<u32, Vec<UnitId>>,
 ) -> Vec<JvmDefaultMode> {
     let per_unit: Vec<JvmDefaultSignals> = units
         .iter()
-        .map(|u| unit_jvm_default_signals(program, u))
+        .map(|u| unit_jvm_default_signals(kp, program, u))
         .collect();
     let mut modes = vec![JvmDefaultMode::Enable; units.len()];
     for members in group_members.values() {
@@ -2438,6 +2696,312 @@ fn unit_module_name(kp: &KotlinProgram, unit: &UnitPlan) -> Box<str> {
         }
     }
     crate::DEFAULT_MODULE_NAME.into()
+}
+
+/// Computes, in one O(M + C + X) pass, which classes carry a strong structural Kotlin signal
+/// under `StrippedKotlinMode::Auto` or `StrippedKotlinMode::All`.
+fn collect_structural_kotlin_classes(kp: &KotlinProgram, program: &Program<'_>) -> Vec<bool> {
+    let s = program.symbols();
+    let rt = kp.runtime();
+    let facts = kp.facts();
+
+    let num_classes = program
+        .classes()
+        .map(|c| c.id.index().saturating_add(1))
+        .max()
+        .unwrap_or(0);
+    let mut strong_class = vec![false; num_classes];
+    if num_classes == 0 {
+        return strong_class;
+    }
+
+    let mark_class = |cid: ClassId, flags: &mut [bool]| {
+        if let Some(slot) = flags.get_mut(cid.index()) {
+            *slot = true;
+        }
+    };
+    let mark_method_owner = |m: MethodId, flags: &mut [bool]| {
+        if let Some((cd, _)) = program.method_def(m) {
+            if let Some(slot) = flags.get_mut(cd.id.index()) {
+                *slot = true;
+            }
+        }
+    };
+
+    let program_has_strong_runtime = rt.get(RuntimeRole::Unit).is_resolved()
+        || rt.get(RuntimeRole::FunctionFamily).is_resolved()
+        || rt.get(RuntimeRole::Continuation).is_resolved()
+        || rt.get(RuntimeRole::Composer).is_resolved();
+
+    // 1. Collect strong Kotlin runtime types into a dense bitset indexed by `TypeId`.
+    let mut is_strong_type = vec![false; s.type_count()];
+    let mut mark_ty = |ty: TypeId| {
+        if let Some(slot) = is_strong_type.get_mut(ty.index()) {
+            *slot = true;
+        }
+    };
+
+    for role in [
+        RuntimeRole::Continuation,
+        RuntimeRole::BaseContinuationImpl,
+        RuntimeRole::ContinuationImpl,
+        RuntimeRole::SuspendLambda,
+        RuntimeRole::RestrictedContinuationImpl,
+        RuntimeRole::RestrictedSuspendLambda,
+        RuntimeRole::CoroutineSingletons,
+        RuntimeRole::Composer,
+        RuntimeRole::FunctionFamily,
+        RuntimeRole::Lambda,
+        RuntimeRole::FunctionReferenceImpl,
+        RuntimeRole::Unit,
+        RuntimeRole::DefaultConstructorMarker,
+        RuntimeRole::DebugMetadata,
+    ] {
+        for ty in rt.types(role) {
+            mark_ty(ty);
+        }
+    }
+    // `RefBoxes` shape resolution can match a plain Java 1-field `Serializable` class when no
+    // strong Kotlin runtime is present (e.g. `hink`); require either a strong Kotlin runtime or
+    // canonical `Name`/`Reference` resolution.
+    let ref_boxes_trusted = program_has_strong_runtime
+        || matches!(
+            rt.get(RuntimeRole::RefBoxes),
+            RoleResolution::Resolved {
+                by: ResolvedBy::Name | ResolvedBy::Reference,
+                ..
+            }
+        );
+    if ref_boxes_trusted {
+        for ty in rt.types(RuntimeRole::RefBoxes) {
+            mark_ty(ty);
+        }
+    }
+    for desc in [
+        "Lkotlin/NoWhenBranchMatchedException;",
+        "Lkotlin/KotlinNothingValueException;",
+    ] {
+        if let Some(ty) = s.lookup_type(desc) {
+            mark_ty(ty);
+        }
+    }
+    if program_has_strong_runtime
+        || matches!(
+            rt.get(RuntimeRole::ThrowUninitializedProperty),
+            RoleResolution::Resolved {
+                by: ResolvedBy::Name | ResolvedBy::Reference,
+                ..
+            }
+        )
+    {
+        if let Some(ty) = s.lookup_type("Lkotlin/UninitializedPropertyAccessException;") {
+            mark_ty(ty);
+        }
+    }
+
+    // 2. Mark prototypes referencing any strong Kotlin type in O(|protos|).
+    let mut is_strong_proto = vec![false; s.proto_count()];
+    for pid in s.proto_ids() {
+        let p = s.proto(pid);
+        let hit = is_strong_type.get(p.ret.index()).copied().unwrap_or(false)
+            || p.params
+                .iter()
+                .any(|t| is_strong_type.get(t.index()).copied().unwrap_or(false));
+        if hit {
+            if let Some(slot) = is_strong_proto.get_mut(pid.index()) {
+                *slot = true;
+            }
+        }
+    }
+
+    // 3. Direct xref sweep over strong types, fields, methods, runtime roles, and coroutine string.
+    for tid in s.type_ids() {
+        if is_strong_type.get(tid.index()).copied().unwrap_or(false) {
+            for site in program.xrefs_to_type(tid) {
+                mark_method_owner(site.method, &mut strong_class);
+            }
+        }
+    }
+    for fid in s.field_ids() {
+        let fs = s.field(fid);
+        if is_strong_type
+            .get(fs.class.index())
+            .copied()
+            .unwrap_or(false)
+            || is_strong_type.get(fs.ty.index()).copied().unwrap_or(false)
+        {
+            for site in program.xrefs_to_field(fid) {
+                mark_method_owner(site.method, &mut strong_class);
+            }
+        }
+    }
+    for mid in s.method_ids() {
+        let ms = s.method(mid);
+        if is_strong_type
+            .get(ms.class.index())
+            .copied()
+            .unwrap_or(false)
+            || is_strong_proto
+                .get(ms.proto.index())
+                .copied()
+                .unwrap_or(false)
+        {
+            for site in program.xrefs_to_method(mid) {
+                mark_method_owner(site.method, &mut strong_class);
+            }
+        }
+    }
+    for role in [RuntimeRole::Unit, RuntimeRole::CoroutineSingletons] {
+        for fid in rt.fields(role) {
+            for site in program.xrefs_to_field(fid) {
+                mark_method_owner(site.method, &mut strong_class);
+            }
+        }
+    }
+    for role in [
+        RuntimeRole::ThrowOnFailure,
+        RuntimeRole::GetCoroutineSuspended,
+        RuntimeRole::NullOutSpilledVariable,
+        RuntimeRole::StartRestartGroup,
+        RuntimeRole::EndRestartGroup,
+        RuntimeRole::UpdateScope,
+        RuntimeRole::RememberComposableLambda,
+        RuntimeRole::ComposableLambda,
+        RuntimeRole::ComposableLambdaInstance,
+    ] {
+        for mid in rt.methods(role) {
+            for site in program.xrefs_to_method(mid) {
+                mark_method_owner(site.method, &mut strong_class);
+            }
+        }
+    }
+    if let Some(rbi_str) = s.lookup_string(RESUME_BEFORE_INVOKE) {
+        for site in program.xrefs_to_string(rbi_str) {
+            mark_method_owner(site.method, &mut strong_class);
+        }
+    }
+    for &outline in facts.resume_before_invoke_outlines() {
+        mark_method_owner(outline, &mut strong_class);
+        for site in program.xrefs_to_method(outline) {
+            mark_method_owner(site.method, &mut strong_class);
+        }
+    }
+
+    // 4. Fact-backed strong class signals: machines, Compose, Kotlin lambdas/refs, `$default`,
+    //    `$WhenMappings`.
+    for &cid in facts.machines().keys() {
+        mark_class(cid, &mut strong_class);
+    }
+    for &m in facts.composables() {
+        mark_method_owner(m, &mut strong_class);
+    }
+    for &m in facts.composable_callers() {
+        mark_method_owner(m, &mut strong_class);
+    }
+    for &cid in facts.singleton_holders().keys() {
+        mark_class(cid, &mut strong_class);
+    }
+    for &cid in facts.kotlin_class_lambdas() {
+        mark_class(cid, &mut strong_class);
+    }
+    for &cid in facts.function_references() {
+        mark_class(cid, &mut strong_class);
+    }
+    let func_family: BTreeSet<TypeId> = rt.types(RuntimeRole::FunctionFamily).into_iter().collect();
+    if !func_family.is_empty() {
+        for &cid in facts.object_class_lambdas() {
+            if program
+                .get_class_by_id(cid)
+                .is_some_and(|d| d.interfaces.iter().any(|i| func_family.contains(i)))
+            {
+                mark_class(cid, &mut strong_class);
+            }
+        }
+    }
+    for &stub_m in facts.default_stubs().keys() {
+        mark_method_owner(stub_m, &mut strong_class);
+    }
+    for (&cid, mc) in facts.mapping_classes() {
+        // Java `javac` emits `$SwitchMap` classes with the same shape as Kotlin `$WhenMappings`;
+        // only treat as a Kotlin signal when a strong Kotlin runtime is present or canonical
+        // Kotlin `$WhenMappings`/`$EnumSwitchMapping$` names remain.
+        let kotlin_named = program.get_class_by_id(cid).is_some_and(|d| {
+            s.type_desc(d.ty).ends_with("$WhenMappings;")
+                || mc.fields.iter().any(|&f| {
+                    s.get_string(s.field(f).name)
+                        .is_some_and(|n| n.starts_with("$EnumSwitchMapping$"))
+                })
+        });
+        if program_has_strong_runtime || kotlin_named {
+            mark_class(cid, &mut strong_class);
+        }
+    }
+
+    // 5. Class declaration pass: supertypes, field types, method signatures, and composable class.
+    for def in program.classes() {
+        let cid = def.id;
+        if strong_class.get(cid.index()).copied().unwrap_or(false) {
+            continue;
+        }
+        let hit = facts.is_composable_class(cid)
+            || def
+                .superclass
+                .is_some_and(|t| is_strong_type.get(t.index()).copied().unwrap_or(false))
+            || def
+                .interfaces
+                .iter()
+                .any(|t| is_strong_type.get(t.index()).copied().unwrap_or(false))
+            || def.fields.iter().any(|f| {
+                is_strong_type
+                    .get(s.field(f.id).ty.index())
+                    .copied()
+                    .unwrap_or(false)
+            })
+            || def.methods.iter().any(|m| {
+                is_strong_proto
+                    .get(s.method(m.id).proto.index())
+                    .copied()
+                    .unwrap_or(false)
+            });
+        if hit {
+            mark_class(cid, &mut strong_class);
+        }
+    }
+
+    // 6. `StrippedKotlinMode::All`: when the program has resolved a strong Kotlin runtime role,
+    //    also promote units calling Intrinsics (`areEqual`, `checkNotNull*`,
+    //    `throwUninitializedProperty`) or matching `facts.objects()`.
+    if kp.options().stripped == StrippedKotlinMode::All && program_has_strong_runtime {
+        for &cid in facts.objects() {
+            mark_class(cid, &mut strong_class);
+        }
+        for role in [
+            RuntimeRole::AreEqual,
+            RuntimeRole::AreEqualIeee,
+            RuntimeRole::CheckNotNullParameter,
+            RuntimeRole::CheckParameterIsNotNull,
+            RuntimeRole::CheckNotNullExpressionValue,
+            RuntimeRole::CheckExpressionValueIsNotNull,
+            RuntimeRole::CheckNotNull,
+            RuntimeRole::CheckNotNullMessage,
+            RuntimeRole::ThrowUninitializedProperty,
+        ] {
+            for mid in rt.methods(role) {
+                for site in program.xrefs_to_method(mid) {
+                    mark_method_owner(site.method, &mut strong_class);
+                }
+            }
+        }
+    }
+
+    strong_class
+}
+
+/// Whether metadata-less unit `unit` has a strong structural Kotlin signal in `strong_class`.
+fn is_structural_kotlin_unit(unit: &UnitPlan, strong_class: &[bool]) -> bool {
+    unit.classes()
+        .iter()
+        .any(|cid| strong_class.get(cid.index()).copied().unwrap_or(false))
 }
 
 #[cfg(test)]

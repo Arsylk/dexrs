@@ -149,10 +149,13 @@ pub struct ProgramFacts {
     objects: BTreeSet<ClassId>,
     companions: BTreeMap<ClassId, ClassId>,
     r8_companions: BTreeMap<ClassId, ClassId>,
+    structural_companions: BTreeMap<ClassId, ClassId>,
+    structural_facades: BTreeSet<ClassId>,
     property_groups: BTreeMap<ClassId, Vec<PropertyGroup>>,
     singleton_holders: BTreeMap<ClassId, SingletonHolder>,
     singleton_getters: BTreeMap<MethodId, ClassId>,
     composables: BTreeSet<MethodId>,
+    composable_classes: BTreeSet<ClassId>,
     composable_callers: BTreeSet<MethodId>,
     resume_before_invoke_outlines: BTreeSet<MethodId>,
 }
@@ -267,6 +270,26 @@ impl ProgramFacts {
             .copied()
     }
 
+    /// Metadata-less companion object classes mapped to their enclosing metadata-less outer class
+    /// (kept separate from [`Self::companions`] so K01 census and `StrippedKotlinMode::Off` stay
+    /// unchanged).
+    #[must_use]
+    pub fn structural_companions(&self) -> &BTreeMap<ClassId, ClassId> {
+        &self.structural_companions
+    }
+
+    /// Metadata-less pure-static top-level facade classes (for `--kotlin-stripped`).
+    #[must_use]
+    pub fn structural_facades(&self) -> &BTreeSet<ClassId> {
+        &self.structural_facades
+    }
+
+    /// Whether `class` is a metadata-less pure-static top-level facade class.
+    #[must_use]
+    pub fn is_structural_facade(&self, class: ClassId) -> bool {
+        self.structural_facades.contains(&class)
+    }
+
     /// The property groups declared by `class`'s metadata.
     #[must_use]
     pub fn property_groups(&self, class: ClassId) -> &[PropertyGroup] {
@@ -301,6 +324,12 @@ impl ProgramFacts {
     #[must_use]
     pub fn is_composable(&self, m: MethodId) -> bool {
         self.composables.contains(&m)
+    }
+
+    /// Whether `class` defines any recognised composable method (or composable lambda block).
+    #[must_use]
+    pub fn is_composable_class(&self, class: ClassId) -> bool {
+        self.composable_classes.contains(&class)
     }
 
     /// All program methods that call a composable or a composable-lambda factory.
@@ -500,6 +529,7 @@ pub(crate) fn compute(
         // 7. Composables on this class.
         if !composers.is_empty() {
             if let Some(int_ty) = int_ty {
+                let before = facts.composables.len();
                 collect_composables(
                     program,
                     index,
@@ -508,6 +538,9 @@ pub(crate) fn compute(
                     int_ty,
                     &mut facts.composables,
                 );
+                if facts.composables.len() > before {
+                    facts.composable_classes.insert(cid);
+                }
             }
         }
     }
@@ -571,6 +604,38 @@ pub(crate) fn compute(
 
     // 9. Compose singleton holders.
     collect_singleton_holders(program, runtime, lifter, &mut facts);
+
+    // 9b. Structural companions (metadata-less outer class + nested companion class, kept
+    // separate from `facts.companions` so K01 census and `StrippedKotlinMode::Off` stay
+    // unchanged).
+    for def in &classes {
+        let cid = def.id;
+        if index.metadata(cid).is_some()
+            || index.error(cid).is_some()
+            || def.access.is_annotation()
+            || facts.objects.contains(&cid)
+            || facts.companions.contains_key(&cid)
+            || facts.structural_companions.contains_key(&cid)
+            || facts.machines.contains_key(&cid)
+            || facts.is_lambda_class(cid)
+            || facts.is_mapping_class(cid)
+            || facts.is_singleton_holder(cid)
+        {
+            continue;
+        }
+        if let Some(comp_id) =
+            find_structural_companion(program, index, &facts, def, obj_ty, &marker_types)
+        {
+            facts.structural_companions.insert(comp_id, cid);
+        }
+    }
+
+    // 9c. Structural pure-static top-level facades (metadata-less `FileFacade` shape).
+    for def in &classes {
+        if is_structural_facade_shape(program, index, &facts, def, obj_ty) {
+            facts.structural_facades.insert(def.id);
+        }
+    }
 
     // 10. Composable callers (callers of composables or composable-lambda factories).
     if !composers.is_empty() {
@@ -2051,4 +2116,243 @@ fn getter_returned_static_field(ir: &MethodIr) -> Option<FieldId> {
         }
     }
     found
+}
+
+/// Detects a metadata-less companion object nested in metadata-less outer class `def`:
+/// `def` holds a single `static final` field of type `C` where `C` is a nested final class
+/// extending `Object` with 0 static fields, 0 instance fields, and companion constructor shape
+/// (`private <init>()` + optional `synthetic <init>(DefaultConstructorMarker)`, called at most
+/// once in `def.<clinit>`).
+fn find_structural_companion(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    facts: &ProgramFacts,
+    def: &ClassDef,
+    obj_ty: TypeId,
+    marker_types: &BTreeSet<TypeId>,
+) -> Option<ClassId> {
+    let s = program.symbols();
+    let outer_desc = s.type_desc(def.ty);
+    let outer_prefix = outer_desc.strip_suffix(';').map(|stem| format!("{stem}$"));
+    let parcelable_creator_ty = s.lookup_type("Landroid/os/Parcelable$Creator;");
+    let def_clinit = def
+        .methods
+        .iter()
+        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+        .map(|m| m.id);
+
+    let mut best: Option<((bool, bool), ClassId)> = None;
+    let mut tied_low = false;
+    let mut tested: BTreeSet<ClassId> = BTreeSet::new();
+
+    for f in &def.fields {
+        if !f.is_static || !f.access.is_final() {
+            continue;
+        }
+        let fsym = s.field(f.id);
+        let Some(comp_id) = program.class_id(fsym.ty) else {
+            continue;
+        };
+        if !tested.insert(comp_id) {
+            continue;
+        }
+        if comp_id == def.id
+            || facts.companions.contains_key(&comp_id)
+            || facts.structural_companions.contains_key(&comp_id)
+            || facts.objects.contains(&comp_id)
+            || facts.machines.contains_key(&comp_id)
+            || facts.is_lambda_class(comp_id)
+            || facts.is_mapping_class(comp_id)
+            || facts.is_singleton_holder(comp_id)
+        {
+            continue;
+        }
+        if index.metadata(comp_id).is_some() || index.error(comp_id).is_some() {
+            continue;
+        }
+        let Some(comp_def) = program.get_class_by_id(comp_id) else {
+            continue;
+        };
+        if !comp_def.access.is_final()
+            || comp_def.access.is_interface()
+            || comp_def.access.is_enum()
+            || comp_def.access.is_annotation()
+            || comp_def.superclass != Some(obj_ty)
+            || !comp_def.fields.is_empty()
+        {
+            continue;
+        }
+        let comp_desc = s.type_desc(comp_def.ty);
+        let is_nested = outer_prefix
+            .as_deref()
+            .is_some_and(|p| comp_desc.starts_with(p))
+            || program
+                .class_decl(comp_def.ty)
+                .is_some_and(|d| d.enclosing == dexrs_model::Enclosing::Class(def.ty));
+        if !is_nested {
+            continue;
+        }
+        let fname = s.get_string(fsym.name).unwrap_or("");
+        let name_match = fname == "Companion";
+        if !name_match
+            && parcelable_creator_ty.is_some_and(|pct| {
+                comp_def.interfaces.contains(&pct)
+                    || program.is_subtype(comp_def.ty, pct) == dexrs_model::Subtype::Yes
+            })
+        {
+            continue;
+        }
+        let same_type_static_finals = def
+            .fields
+            .iter()
+            .filter(|df| df.is_static && df.access.is_final() && s.field(df.id).ty == comp_def.ty)
+            .count();
+        if same_type_static_finals != 1 {
+            continue;
+        }
+        let ctors: Vec<&dexrs_model::MethodDef> = comp_def
+            .methods
+            .iter()
+            .filter(|m| !m.access.is_static() && shape::name(program, m.id) == "<init>")
+            .collect();
+        if ctors.is_empty() || ctors.len() > 2 {
+            continue;
+        }
+        let is_zero = |m: &dexrs_model::MethodDef| shape::proto_desc(program, m.id) == "()V";
+        let is_marker = |m: &dexrs_model::MethodDef| {
+            shape::signature(program, m.id).is_some_and(|(ps, _)| {
+                ps.len() == 1
+                    && ps.first().is_some_and(|&t| {
+                        is_default_ctor_marker_type(program, marker_types, obj_ty, t)
+                    })
+            })
+        };
+        if !ctors.iter().all(|m| is_zero(m) || is_marker(m)) {
+            continue;
+        }
+        let has_marker_ctor = ctors.iter().any(|m| is_marker(m));
+        let comp_simple_name = comp_desc.strip_suffix(';').map_or("", |st| {
+            st.rsplit_once('$')
+                .or_else(|| st.rsplit_once('/'))
+                .map_or(st, |(_, tail)| tail)
+        });
+        if !(name_match || has_marker_ctor || fname == comp_simple_name) {
+            continue;
+        }
+        let has_private_zero = ctors.iter().any(|m| is_zero(m) && m.access.is_private());
+        let standard_ctor_shape = has_private_zero
+            && ctors.iter().all(|m| {
+                (is_zero(m) && m.access.is_private()) || (is_marker(m) && m.access.is_synthetic())
+            });
+        let mut clinit_calls = 0usize;
+        let mut external_call = false;
+        for m in &ctors {
+            for site in program.xrefs_to_method(m.id) {
+                if Some(site.method) == def_clinit {
+                    clinit_calls += 1;
+                } else if !ctors.iter().any(|c| c.id == site.method) {
+                    external_call = true;
+                }
+            }
+        }
+        if clinit_calls > 1 || external_call {
+            continue;
+        }
+        let r8_widened_shape =
+            !standard_ctor_shape && (has_marker_ctor || name_match) && clinit_calls == 1;
+        if !standard_ctor_shape && !r8_widened_shape {
+            continue;
+        }
+        if let Some(cl) = def_clinit {
+            if program.field_writes(f.id).any(|w| w.method != cl) {
+                continue;
+            }
+        } else if program.field_writes(f.id).next().is_some() {
+            continue;
+        }
+
+        let score = (name_match, has_marker_ctor);
+        match best {
+            None => best = Some((score, comp_id)),
+            Some((bs, _)) if score > bs => {
+                best = Some((score, comp_id));
+                tied_low = false;
+            }
+            Some((bs, _)) if score == bs && score == (false, false) => {
+                tied_low = true;
+            }
+            Some(_) => {}
+        }
+    }
+    if tied_low {
+        return None;
+    }
+    best.map(|(_, cid)| cid)
+}
+
+/// Detects metadata-less pure-static top-level facade classes (the stripped `FileFacade` shape):
+/// final (or subclass-free abstract), not enum/interface/annotation, extends `Object`, 0
+/// interfaces, top-level, 0 instance fields, 0 non-static methods except optional unused private
+/// `()V` `<init>`, at least one static method (other than `<clinit>`) or static field, and not
+/// already classified as an object, companion, mapping class, singleton holder, lambda, or state
+/// machine.
+fn is_structural_facade_shape(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    facts: &ProgramFacts,
+    def: &ClassDef,
+    obj_ty: TypeId,
+) -> bool {
+    let cid = def.id;
+    if index.metadata(cid).is_some() || index.error(cid).is_some() {
+        return false;
+    }
+    if facts.objects.contains(&cid)
+        || facts.companions.contains_key(&cid)
+        || facts.structural_companions.contains_key(&cid)
+        || facts.is_mapping_class(cid)
+        || facts.is_singleton_holder(cid)
+        || facts.is_lambda_class(cid)
+        || facts.machines.contains_key(&cid)
+    {
+        return false;
+    }
+    if def.access.is_enum() || def.access.is_interface() || def.access.is_annotation() {
+        return false;
+    }
+    let modality_ok = def.access.is_final()
+        || (def.access.is_abstract() && program.subclasses(def.ty).is_empty());
+    if !modality_ok || def.superclass != Some(obj_ty) || !def.interfaces.is_empty() {
+        return false;
+    }
+    // Must be top-level (not nested inside an outer class).
+    if program
+        .class_decl(def.ty)
+        .is_some_and(|d| d.nested || !matches!(d.enclosing, dexrs_model::Enclosing::None))
+        || outer_from_desc(program, def.ty).is_some()
+    {
+        return false;
+    }
+    // 0 instance fields.
+    if def.fields.iter().any(|f| !f.is_static) {
+        return false;
+    }
+    // 0 non-static methods except optional unused private `()V` `<init>`.
+    let mut has_static_method = false;
+    for m in &def.methods {
+        if m.access.is_static() {
+            if shape::name(program, m.id) != "<clinit>" {
+                has_static_method = true;
+            }
+        } else if shape::name(program, m.id) == "<init>"
+            && m.access.is_private()
+            && shape::proto_desc(program, m.id) == "()V"
+            && program.xrefs_to_method(m.id).is_empty()
+        {
+            // Optional unused private `()V` constructor.
+        } else {
+            return false;
+        }
+    }
+    has_static_method || !def.fields.is_empty()
 }

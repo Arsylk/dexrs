@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    Body, CaseLabel, ClassAst, Expr, ExprKind, HiddenReason, HideKind, JType, KArg, KBlock, KCall,
-    KClassKind, KFlags, KLambda, KLocal, KLog, KModifiers, KParam, KVisibility, KotlinFunDecl,
-    KotlinHide, LambdaOrigin, LambdaParam, Literal, LocalDecl, LocalId, LocalRole, MemberAst,
-    MemberKey, MethodAst, Modality, NameHint, Stmt, UnitAst, WhenCond, WhenOrigin,
+    Body, CaseLabel, ClassAst, ElvisDefault, Expr, ExprKind, HiddenReason, HideKind, JType, KArg,
+    KBlock, KCall, KClassKind, KFlags, KLambda, KLocal, KLog, KModifiers, KNull, KParam, KType,
+    KVisibility, KotlinFunDecl, KotlinHide, LambdaOrigin, LambdaParam, Literal, LocalDecl, LocalId,
+    LocalRole, MemberAst, MemberKey, MethodAst, Modality, NameHint, Stmt, UnitAst, WhenCond,
+    WhenOrigin,
 };
 use dexrs_idioms::{IdiomTarget, Pass, RefKey, UnitFacts, hide, printed_refs_without};
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget};
@@ -15,8 +16,8 @@ use dexrs_model::{ClassId, FieldId, MethodId, Prim, Program, TypeId};
 
 use super::builders::INTRINSICS_FACADE;
 use super::canon::{
-    find_invoke_suspend, is_library_suspend_function, is_role_method, is_suspend_function,
-    is_suspended_field, read_debug_metadata,
+    find_invoke_suspend, is_kotlin_library_runtime_class, is_library_suspend_function,
+    is_role_method, is_suspend_function_with, is_suspended_field, read_debug_metadata,
 };
 use super::invert::{
     analyze_suspend_lambda_fields, default_stub_cont_param,
@@ -38,6 +39,57 @@ use crate::pass::metadata::km_ast::{
     km_type_params,
 };
 use crate::plan::{KotlinPlanned, KotlinProgram, MachineKind, RuntimeMap, RuntimeRole, shape};
+
+// ---------------------------------------------------------------------------
+// Per-pass fuel-metered IR memo cache
+// ---------------------------------------------------------------------------
+
+/// Per-pass memoizing and fuel-metered IR cache over `facts.ir(id)`.
+///
+/// Charges `1` fuel unit on every cache miss and returns `None` once `fuel` is exhausted,
+/// preventing unbounded repeated cross-unit DEX lifting inside coroutine AST passes.
+#[derive(Default)]
+struct IrMemo {
+    entries: std::cell::RefCell<BTreeMap<MethodId, Option<dexrs_ir::MethodIr>>>,
+}
+
+impl IrMemo {
+    fn lift_one(
+        &self,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        id: MethodId,
+    ) -> Option<dexrs_ir::MethodIr> {
+        if let Some(cached) = self.entries.borrow().get(&id) {
+            return cached.clone();
+        }
+        if fuel.consume(1).is_err() {
+            return None;
+        }
+        let ir = facts.ir(id).map(std::borrow::Cow::into_owned);
+        self.entries.borrow_mut().insert(id, ir.clone());
+        ir
+    }
+
+    fn lift_with<'a>(
+        &'a self,
+        facts: &'a UnitFacts<'a>,
+        fuel: &'a mut Fuel,
+    ) -> impl Fn(MethodId) -> Option<dexrs_ir::MethodIr> + 'a {
+        let fuel = std::cell::RefCell::new(fuel);
+        move |id: MethodId| {
+            if let Some(cached) = self.entries.borrow().get(&id) {
+                return cached.clone();
+            }
+            if fuel.borrow_mut().consume(1).is_err() {
+                return None;
+            }
+            let ir = facts.ir(id).map(std::borrow::Cow::into_owned);
+            self.entries.borrow_mut().insert(id, ir.clone());
+            ir
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Pass structs & static registrations
@@ -158,6 +210,7 @@ fn run_named_suspend_functions(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: 
     let kp = &planned.program;
     let program = facts.program;
     let mut changed = false;
+    let ir_memo = IrMemo::default();
 
     // Identify all continuation classes in `unit` and map owner function -> continuation class(es).
     // Separate single-owner continuations (hidden here) from R8-merged continuations (hidden by
@@ -193,18 +246,18 @@ fn run_named_suspend_functions(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: 
         } else if let Some(mc) = kp.facts().machine(cid) {
             // The owner as the plan check finds it: through kotlinc's / R8's synthetic
             // `access$f` forwarder (a static accessor the accessors pass hides) to `f`.
-            let lift = |m: MethodId| facts.ir(m).map(std::borrow::Cow::into_owned);
-            let owner = mc
-                .owner_function
-                .or_else(|| {
-                    let def = program.get_class_by_id(cid)?;
-                    let inv = find_invoke_suspend(program, cid)?;
-                    let ir = facts.ir(inv)?;
-                    super::merged::extract_continuation_callback_owner(
-                        program, kp, def.ty, &ir, ir.entry, false, false,
-                    )
-                })
-                .map(|o| unwrap_synthetic_suspend_forwarder_with(program, kp, &lift, o));
+            let raw_owner = mc.owner_function.or_else(|| {
+                let def = program.get_class_by_id(cid)?;
+                let inv = find_invoke_suspend(program, cid)?;
+                let ir = ir_memo.lift_one(facts, fuel, inv)?;
+                super::merged::extract_continuation_callback_owner(
+                    program, kp, def.ty, &ir, ir.entry, false, false,
+                )
+            });
+            let owner = raw_owner.map(|o| {
+                let lift = ir_memo.lift_with(facts, fuel);
+                unwrap_synthetic_suspend_forwarder_with(program, kp, &lift, o)
+            });
             if let Some(owner) = owner {
                 single_cont_by_owner.insert(owner, cid);
                 cont_by_owner_all.insert(owner, cid);
@@ -282,8 +335,15 @@ fn run_named_suspend_functions(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: 
                 // Attach `@DebugMetadata` spill names before rewriting expressions.
                 apply_debug_metadata_names(m, cont_cid, program, kp.runtime());
 
-                let body_changed =
-                    rewrite_suspend_body(&mut m.body, comp_local, class_ty, facts, planned, fuel);
+                let body_changed = rewrite_suspend_body(
+                    &mut m.body,
+                    comp_local,
+                    class_ty,
+                    facts,
+                    planned,
+                    &ir_memo,
+                    fuel,
+                );
                 let _ = body_changed;
 
                 // Build `KotlinFunDecl` with `KFlags::SUSPEND` (dropping `$completion`).
@@ -334,6 +394,7 @@ fn run_named_suspend_functions(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: 
         &mut rewritten_owners,
         &mut fallback_owners,
         &mut overrides_cache,
+        &ir_memo,
         fuel,
     );
 
@@ -351,8 +412,10 @@ fn run_named_suspend_functions(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: 
         if let Some((cd, md)) = shape::method_def(program, owner) {
             if md.access.is_static()
                 && md.access.is_synthetic()
-                && (shape::name(program, owner).ends_with("$suspendImpl")
-                    || is_renamed_suspend_impl_with(program, kp, cd.id, owner))
+                && (shape::name(program, owner).ends_with("$suspendImpl") || {
+                    let lift = ir_memo.lift_with(facts, fuel);
+                    is_renamed_suspend_impl_with(program, kp, Some(&lift), cd.id, owner)
+                })
             {
                 fallback_owners.insert(owner);
             }
@@ -675,6 +738,7 @@ fn inline_suspend_impls(
     rewritten_owners: &mut BTreeSet<MethodId>,
     fallback_owners: &mut BTreeSet<MethodId>,
     overrides_cache: &mut OverrideCache,
+    ir_memo: &IrMemo,
     fuel: &mut Fuel,
 ) -> bool {
     let program = facts.program;
@@ -698,33 +762,36 @@ fn inline_suspend_impls(
         // Find pairs `(virtual_idx, impl_idx)` where `impl` is `<name>$suspendImpl` or an
         // R8-renamed static synthetic `$suspendImpl` helper on the same class.
         let mut pairs: Vec<(usize, usize, MethodId)> = Vec::new();
-        for (mi, mem) in c.members.iter().enumerate() {
-            let MemberAst::Method(m) = mem else { continue };
-            if m.hidden.is_some() || m.access.is_static() || m.has_no_body() {
-                continue;
-            }
-            if m.kotlin
-                .as_deref()
-                .is_some_and(|k| k.modifiers.flags.contains(KFlags::SUSPEND))
-            {
-                continue;
-            }
-            if !is_suspend_function(program, kp, m.id) {
-                continue;
-            }
-            let impl_name = format!("{}$suspendImpl", shape::name(program, m.id));
-            if let Some((imi, im)) = c.members.iter().enumerate().find_map(|(j, mm)| {
-                let MemberAst::Method(im) = mm else {
-                    return None;
-                };
-                if im.hidden.is_some() || !im.access.is_static() || !im.access.is_synthetic() {
-                    return None;
+        {
+            let lift = ir_memo.lift_with(facts, fuel);
+            for (mi, mem) in c.members.iter().enumerate() {
+                let MemberAst::Method(m) = mem else { continue };
+                if m.hidden.is_some() || m.access.is_static() || m.has_no_body() {
+                    continue;
                 }
-                let matches_impl = shape::name(program, im.id) == impl_name
-                    || is_renamed_suspend_impl_with(program, kp, class_id, im.id);
-                (matches_impl && is_single_forward_to(&m.body.stmts, im.id)).then_some((j, im))
-            }) {
-                pairs.push((mi, imi, im.id));
+                if m.kotlin
+                    .as_deref()
+                    .is_some_and(|k| k.modifiers.flags.contains(KFlags::SUSPEND))
+                {
+                    continue;
+                }
+                if !is_suspend_function_with(program, kp, Some(&lift), m.id) {
+                    continue;
+                }
+                let impl_name = format!("{}$suspendImpl", shape::name(program, m.id));
+                if let Some((imi, im)) = c.members.iter().enumerate().find_map(|(j, mm)| {
+                    let MemberAst::Method(im) = mm else {
+                        return None;
+                    };
+                    if im.hidden.is_some() || !im.access.is_static() || !im.access.is_synthetic() {
+                        return None;
+                    }
+                    let matches_impl = shape::name(program, im.id) == impl_name
+                        || is_renamed_suspend_impl_with(program, kp, Some(&lift), class_id, im.id);
+                    (matches_impl && is_single_forward_to(&m.body.stmts, im.id)).then_some((j, im))
+                }) {
+                    pairs.push((mi, imi, im.id));
+                }
             }
         }
 
@@ -819,7 +886,15 @@ fn inline_suspend_impls(
             new_body.stmts = stmts;
 
             if let Some(comp_local) = m.params.last().map(|p| p.local) {
-                rewrite_suspend_body(&mut new_body, comp_local, class_ty, facts, planned, fuel);
+                rewrite_suspend_body(
+                    &mut new_body,
+                    comp_local,
+                    class_ty,
+                    facts,
+                    planned,
+                    ir_memo,
+                    fuel,
+                );
             }
             m.body = new_body;
             if let Some(kf_decl) = build_suspend_fun_decl(
@@ -917,6 +992,7 @@ fn run_tail_call_or_no_point(
     };
 
     let mut overrides_cache = OverrideCache::default();
+    let ir_memo = IrMemo::default();
     let mut changed = false;
 
     // Normalize `suspend (..., Continuation<R>) -> Any?` function-type parameters on ALL methods
@@ -983,7 +1059,11 @@ fn run_tail_call_or_no_point(
             {
                 continue;
             }
-            if !is_suspend_function(program, kp, m.id) {
+            let is_suspend = {
+                let lift = ir_memo.lift_with(facts, fuel);
+                is_suspend_function_with(program, kp, Some(&lift), m.id)
+            };
+            if !is_suspend {
                 continue;
             }
             // Abstract / bodyless suspend function (e.g. interface method): handled by no-point row.
@@ -1016,7 +1096,18 @@ fn run_tail_call_or_no_point(
                 continue;
             }
             // Inspect how `comp_local` is used in `m.body`.
-            let usage = analyze_completion_usage(&m.body.stmts, comp_local, facts, planned, 0);
+            let usage = analyze_completion_usage(
+                &m.body.stmts,
+                comp_local,
+                facts,
+                planned,
+                &ir_memo,
+                fuel,
+                0,
+            );
+            if fuel.is_exhausted() {
+                return changed;
+            }
             if usage.escaped {
                 // `comp_local` is used outside suspend calls / `getContext()` (e.g.,
                 // `suspendCoroutine`, `suspendCancellableCoroutine`, or
@@ -1040,7 +1131,15 @@ fn run_tail_call_or_no_point(
                 continue;
             }
 
-            rewrite_suspend_body(&mut m.body, comp_local, class_ty, facts, planned, fuel);
+            rewrite_suspend_body(
+                &mut m.body,
+                comp_local,
+                class_ty,
+                facts,
+                planned,
+                &ir_memo,
+                fuel,
+            );
             if let Some(kf_decl) = build_suspend_fun_decl(
                 program,
                 kp,
@@ -1091,6 +1190,8 @@ fn analyze_completion_usage(
     comp: LocalId,
     facts: &UnitFacts<'_>,
     planned: &KotlinPlanned,
+    ir_memo: &IrMemo,
+    fuel: &mut Fuel,
     depth: usize,
 ) -> CompletionUsage {
     let mut u = CompletionUsage::default();
@@ -1099,9 +1200,12 @@ fn analyze_completion_usage(
         return u;
     }
     for s in stmts {
-        s.for_each_expr(|e| scan_completion_expr(e, comp, facts, planned, &mut u, depth + 1));
+        s.for_each_expr(|e| {
+            scan_completion_expr(e, comp, facts, planned, ir_memo, fuel, &mut u, depth + 1);
+        });
         for list in s.child_lists() {
-            let sub = analyze_completion_usage(list, comp, facts, planned, depth + 1);
+            let sub =
+                analyze_completion_usage(list, comp, facts, planned, ir_memo, fuel, depth + 1);
             u.has_suspend_call |= sub.has_suspend_call;
             u.has_ctx_get |= sub.has_ctx_get;
             u.escaped |= sub.escaped;
@@ -1119,11 +1223,14 @@ fn is_local_or_cast(e: &Expr, target: LocalId) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_completion_expr(
     e: &Expr,
     comp: LocalId,
     facts: &UnitFacts<'_>,
     planned: &KotlinPlanned,
+    ir_memo: &IrMemo,
+    fuel: &mut Fuel,
     u: &mut CompletionUsage,
     depth: usize,
 ) {
@@ -1156,33 +1263,33 @@ fn scan_completion_expr(
             let stub_pos = default_stub_cont_param(facts.program, &planned.program, *m)
                 .filter(|&pos| args.get(pos).is_some_and(|a| is_local_or_cast(a, comp)));
             if let Some(pos) = stub_pos {
-                if is_valid_ast_suspend_callee(*m, facts, planned) {
+                if is_valid_ast_suspend_callee(*m, facts, planned, ir_memo, fuel) {
                     u.has_suspend_call = true;
                 } else {
                     u.has_bad_callee = true;
                 }
                 if let Some(r) = recv {
-                    scan_completion_expr(r, comp, facts, planned, u, depth + 1);
+                    scan_completion_expr(r, comp, facts, planned, ir_memo, fuel, u, depth + 1);
                 }
                 for (i, a) in args.iter().enumerate() {
                     if i != pos {
-                        scan_completion_expr(a, comp, facts, planned, u, depth + 1);
+                        scan_completion_expr(a, comp, facts, planned, ir_memo, fuel, u, depth + 1);
                     }
                 }
                 return;
             }
             // Suspend call taking `comp` as last argument.
             if args.last().is_some_and(|a| is_local_or_cast(a, comp)) {
-                if is_valid_ast_suspend_callee(*m, facts, planned) {
+                if is_valid_ast_suspend_callee(*m, facts, planned, ir_memo, fuel) {
                     u.has_suspend_call = true;
                 } else {
                     u.has_bad_callee = true;
                 }
                 if let Some(r) = recv {
-                    scan_completion_expr(r, comp, facts, planned, u, depth + 1);
+                    scan_completion_expr(r, comp, facts, planned, ir_memo, fuel, u, depth + 1);
                 }
                 for a in args.iter().take(args.len().saturating_sub(1)) {
-                    scan_completion_expr(a, comp, facts, planned, u, depth + 1);
+                    scan_completion_expr(a, comp, facts, planned, ir_memo, fuel, u, depth + 1);
                 }
                 return;
             }
@@ -1195,15 +1302,18 @@ fn scan_completion_expr(
         }
         _ => {}
     }
-    e.for_each_child(|c| scan_completion_expr(c, comp, facts, planned, u, depth + 1));
+    e.for_each_child(|c| {
+        scan_completion_expr(c, comp, facts, planned, ir_memo, fuel, u, depth + 1);
+    });
     e.for_each_block(|b| {
-        let sub = analyze_completion_usage(&b.stmts, comp, facts, planned, depth + 1);
+        let sub =
+            analyze_completion_usage(&b.stmts, comp, facts, planned, ir_memo, fuel, depth + 1);
         u.has_suspend_call |= sub.has_suspend_call;
         u.has_ctx_get |= sub.has_ctx_get;
         u.escaped |= sub.escaped;
         u.has_bad_callee |= sub.has_bad_callee;
         if let Some(v) = &b.value {
-            scan_completion_expr(v, comp, facts, planned, u, depth + 1);
+            scan_completion_expr(v, comp, facts, planned, ir_memo, fuel, u, depth + 1);
         }
     });
 }
@@ -1212,14 +1322,18 @@ fn is_valid_ast_suspend_callee(
     callee: MethodId,
     facts: &UnitFacts<'_>,
     planned: &KotlinPlanned,
+    ir_memo: &IrMemo,
+    fuel: &mut Fuel,
 ) -> bool {
-    is_valid_ast_suspend_callee_depth(callee, facts, planned, 0)
+    is_valid_ast_suspend_callee_depth(callee, facts, planned, ir_memo, fuel, 0)
 }
 
 fn is_valid_ast_suspend_callee_depth(
     callee: MethodId,
     facts: &UnitFacts<'_>,
     planned: &KotlinPlanned,
+    ir_memo: &IrMemo,
+    fuel: &mut Fuel,
     depth: usize,
 ) -> bool {
     if depth >= 8 {
@@ -1237,52 +1351,121 @@ fn is_valid_ast_suspend_callee_depth(
         return true;
     }
     if let Some(stub) = kp.facts().default_stub(callee) {
-        return is_valid_ast_suspend_callee_depth(stub.target, facts, planned, depth + 1);
+        return is_valid_ast_suspend_callee_depth(
+            stub.target,
+            facts,
+            planned,
+            ir_memo,
+            fuel,
+            depth + 1,
+        );
     }
     if let Some((c_def, m_def)) = shape::method_def(program, callee) {
-        if let Some((part_cid, kf)) =
-            super::canon::find_multifile_part_function(program, kp, callee)
-        {
+        let mf_res = {
+            let lift = ir_memo.lift_with(facts, fuel);
+            super::canon::find_multifile_part_function(program, kp, Some(&lift), callee)
+        };
+        if let Some((part_cid, kf)) = mf_res {
             return kf.flags.is_suspend()
-                && facts
-                    .plan
-                    .unit_of(part_cid)
-                    .is_none_or(|u| planned.units.is_kotlin_unit(u));
+                && (is_kotlin_library_runtime_class(program, kp, part_cid)
+                    || is_kotlin_library_runtime_class(program, kp, c_def.id)
+                    || facts
+                        .plan
+                        .unit_of(part_cid)
+                        .is_none_or(|u| planned.units.is_kotlin_unit(u)));
         }
-        let lift = |m: MethodId| facts.ir(m).map(std::borrow::Cow::into_owned);
-        let unwrapped = unwrap_synthetic_suspend_forwarder_with(program, kp, &lift, callee);
+        let unwrapped = {
+            let lift = ir_memo.lift_with(facts, fuel);
+            unwrap_synthetic_suspend_forwarder_with(program, kp, &lift, callee)
+        };
         if unwrapped != callee {
-            return is_valid_ast_suspend_callee_depth(unwrapped, facts, planned, depth + 1);
-        }
-        if m_def.access.is_static() {
-            if let Some(iface_method) =
-                super::canon::find_interface_default_suspend_target(program, kp, callee)
-            {
-                return is_valid_ast_suspend_callee_depth(iface_method, facts, planned, depth + 1);
-            }
-        }
-        if !is_suspend_function(program, kp, callee) {
-            if m_def.access.is_static() {
-                if is_renamed_suspend_impl_with(program, kp, c_def.id, callee) {
-                    return facts
+            let same_class_bridge_suspend = m_def.access.is_bridge()
+                && program.symbols().method(unwrapped).class == c_def.ty
+                && {
+                    let lift = ir_memo.lift_with(facts, fuel);
+                    is_suspend_function_with(program, kp, Some(&lift), callee)
+                };
+            if !same_class_bridge_suspend {
+                if !is_kotlin_library_runtime_class(program, kp, c_def.id)
+                    && facts
                         .plan
                         .unit_of(c_def.id)
-                        .is_none_or(|u| planned.units.is_kotlin_unit(u));
-                }
-                if let Some(target) =
-                    find_cross_class_default_stub_target_with(program, kp, &lift, callee)
+                        .is_some_and(|u| !planned.units.is_kotlin_unit(u))
                 {
-                    return is_valid_ast_suspend_callee_depth(target, facts, planned, depth + 1);
+                    return false;
+                }
+                return is_valid_ast_suspend_callee_depth(
+                    unwrapped,
+                    facts,
+                    planned,
+                    ir_memo,
+                    fuel,
+                    depth + 1,
+                );
+            }
+        }
+        if m_def.access.is_static() {
+            let iface_method = {
+                let lift = ir_memo.lift_with(facts, fuel);
+                super::canon::find_interface_default_suspend_target(
+                    program,
+                    kp,
+                    Some(&lift),
+                    callee,
+                )
+            };
+            if let Some(iface_method) = iface_method {
+                return is_valid_ast_suspend_callee_depth(
+                    iface_method,
+                    facts,
+                    planned,
+                    ir_memo,
+                    fuel,
+                    depth + 1,
+                );
+            }
+        }
+        let is_suspend = {
+            let lift = ir_memo.lift_with(facts, fuel);
+            is_suspend_function_with(program, kp, Some(&lift), callee)
+        };
+        if !is_suspend {
+            if m_def.access.is_static() {
+                let is_renamed_impl = {
+                    let lift = ir_memo.lift_with(facts, fuel);
+                    is_renamed_suspend_impl_with(program, kp, Some(&lift), c_def.id, callee)
+                };
+                if is_renamed_impl {
+                    return is_kotlin_library_runtime_class(program, kp, c_def.id)
+                        || facts
+                            .plan
+                            .unit_of(c_def.id)
+                            .is_none_or(|u| planned.units.is_kotlin_unit(u));
+                }
+                let cross_target = {
+                    let lift = ir_memo.lift_with(facts, fuel);
+                    find_cross_class_default_stub_target_with(program, kp, &lift, callee)
+                };
+                if let Some(target) = cross_target {
+                    return is_valid_ast_suspend_callee_depth(
+                        target,
+                        facts,
+                        planned,
+                        ir_memo,
+                        fuel,
+                        depth + 1,
+                    );
                 }
             }
             return false;
         }
-        facts
-            .plan
-            .unit_of(c_def.id)
-            .is_none_or(|u| planned.units.is_kotlin_unit(u))
+        is_kotlin_library_runtime_class(program, kp, c_def.id)
+            || facts
+                .plan
+                .unit_of(c_def.id)
+                .is_none_or(|u| planned.units.is_kotlin_unit(u))
     } else if let Some(resolved) = resolve_inherited_method(program, callee) {
-        is_valid_ast_suspend_callee_depth(resolved, facts, planned, depth + 1)
+        is_valid_ast_suspend_callee_depth(resolved, facts, planned, ir_memo, fuel, depth + 1)
     } else {
         is_library_suspend_function(program, kp, callee)
             || is_library_suspend_default_stub(program, kp, callee)
@@ -1303,6 +1486,7 @@ fn rewrite_suspend_body(
     current_class: TypeId,
     facts: &UnitFacts<'_>,
     planned: &KotlinPlanned,
+    ir_memo: &IrMemo,
     fuel: &mut Fuel,
 ) -> bool {
     let aliases = collect_cont_local_aliases(&body.stmts, &body.locals, Some(comp_local), false);
@@ -1315,6 +1499,7 @@ fn rewrite_suspend_body(
         current_class,
         facts,
         planned,
+        ir_memo,
     };
     let mut changed = rewrite_stmts_in(&mut body.stmts, &ctx, fuel, 0);
     changed |= strip_dead_cont_alias_stmts(&mut body.stmts, &aliases, 0);
@@ -1333,6 +1518,7 @@ fn rewrite_suspend_lambda_stmts(
     current_class: TypeId,
     facts: &UnitFacts<'_>,
     planned: &KotlinPlanned,
+    ir_memo: &IrMemo,
     fuel: &mut Fuel,
 ) -> BTreeSet<LocalId> {
     let aliases = collect_cont_local_aliases(stmts, locals, None, true);
@@ -1345,6 +1531,7 @@ fn rewrite_suspend_lambda_stmts(
         current_class,
         facts,
         planned,
+        ir_memo,
     };
     let _ = rewrite_stmts_in(stmts, &ctx, fuel, 0);
     // Replace any remaining `Local(a)` (for `a` in `aliases`, e.g. `c1.$from` capture reads inside
@@ -2610,6 +2797,7 @@ struct SuspendRewriteCtx<'a> {
     current_class: TypeId,
     facts: &'a UnitFacts<'a>,
     planned: &'a KotlinPlanned,
+    ir_memo: &'a IrMemo,
 }
 
 fn rewrite_stmts_in(
@@ -2690,18 +2878,19 @@ fn rewrite_expr_in(
 
     // 2. Suspend call `f(args..., cont)` (or `$default` suspend call `f$default(args..., cont, mask, null)`)
     //    -> `KCall { ..., suspend: true }` (or `SynthCall` for library `$default` extension stubs).
-    if try_rewrite_suspend_default_call(e, ctx) {
+    if try_rewrite_suspend_default_call(e, ctx, fuel) {
         return true;
     }
-    let is_suspend_call = matches!(
-        &e.kind,
+    let is_suspend_call = match &e.kind {
         ExprKind::Call {
             target: InvokeTarget::Method(m),
             args,
             ..
-        } if args.last().is_some_and(|a| ctx.cont_match.matches(a))
-            && is_valid_ast_suspend_callee(*m, ctx.facts, ctx.planned)
-    );
+        } if args.last().is_some_and(|a| ctx.cont_match.matches(a)) => {
+            is_valid_ast_suspend_callee(*m, ctx.facts, ctx.planned, ctx.ir_memo, fuel)
+        }
+        _ => false,
+    };
     if is_suspend_call {
         let old = std::mem::replace(&mut e.kind, ExprKind::This);
         if let ExprKind::Call {
@@ -2808,7 +2997,11 @@ fn rewrite_expr_in(
 
 /// Rewrites a `$default` suspend call such as `FlowKt.toList$default(flow, null, cont, 1, null)`
 /// into Kotlin receiver/call syntax with `$completion` and omitted default arguments dropped.
-fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -> bool {
+fn try_rewrite_suspend_default_call(
+    e: &mut Expr,
+    ctx: &SuspendRewriteCtx<'_>,
+    fuel: &mut Fuel,
+) -> bool {
     let ExprKind::Call {
         recv: None,
         target: InvokeTarget::Method(m),
@@ -2868,23 +3061,30 @@ fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -
     // facade `$default`, and R8-stripped `$default` stubs): rewrite directly to
     // `KCall { target, suspend: true, default: Some(DefaultCall { stub: m, masks }) }` so
     // `$completion` and omitted args are dropped cleanly AND `dexrs-verify` re-lowers back to `m`.
-    let lift = |id: MethodId| ctx.facts.ir(id).map(std::borrow::Cow::into_owned);
-    let stub_m = unwrap_synthetic_suspend_forwarder_with(program, kp, &lift, m);
+    let stub_m = {
+        let lift = ctx.ir_memo.lift_with(ctx.facts, fuel);
+        unwrap_synthetic_suspend_forwarder_with(program, kp, &lift, m)
+    };
     let prog_target = kp
         .facts()
         .default_stub(m)
         .or_else(|| kp.facts().default_stub(stub_m))
         .map(|s| s.target)
-        .or_else(|| find_cross_class_default_stub_target_with(program, kp, &lift, stub_m));
+        .or_else(|| {
+            let lift = ctx.ir_memo.lift_with(ctx.facts, fuel);
+            find_cross_class_default_stub_target_with(program, kp, &lift, stub_m)
+        });
     if let Some(target) = prog_target {
-        if is_valid_ast_suspend_callee(target, ctx.facts, ctx.planned) {
+        if is_valid_ast_suspend_callee(target, ctx.facts, ctx.planned, ctx.ir_memo, fuel) {
             let target_static =
                 shape::method_def(program, target).is_some_and(|(_, md)| md.access.is_static());
             let kf = kp
                 .decl_of_method(target)
                 .and_then(|d| kp.index().function(d))
                 .or_else(|| {
-                    super::canon::find_multifile_part_function(program, kp, target).map(|(_, f)| f)
+                    let lift = ctx.ir_memo.lift_with(ctx.facts, fuel);
+                    super::canon::find_multifile_part_function(program, kp, Some(&lift), target)
+                        .map(|(_, f)| f)
                 });
             let has_ext_recv = kf.is_some_and(|f| f.receiver_parameter_type.is_some());
             let old = std::mem::replace(&mut e.kind, ExprKind::This);
@@ -3091,10 +3291,11 @@ fn build_suspend_kcall_parts(
                     meta.metadata,
                     KotlinMetadata::FileFacade(_) | KotlinMetadata::MultiFileClassPart { .. }
                 )
-            }) && facts
-                .plan
-                .unit_of(cid)
-                .is_some_and(|u| planned.units.is_kotlin_unit(u))
+            }) && (is_kotlin_library_runtime_class(program, kp, cid)
+                || facts
+                    .plan
+                    .unit_of(cid)
+                    .is_some_and(|u| planned.units.is_kotlin_unit(u)))
         } else {
             kp.library().metadata(owner_ty).is_some_and(|meta| {
                 matches!(
@@ -3377,12 +3578,26 @@ fn build_suspend_fun_decl(
     fuel: &mut Fuel,
 ) -> Option<KotlinFunDecl> {
     let s = program.symbols();
-    // Try own `KmFunction` first, then overridden `KmFunction` from superclass/interface.
-    let kf: KmFunction = kp
+    // Try own `KmFunction` first, then overridden `KmFunction` from superclass/interface;
+    // when neither exists (metadata-stripped `suspend fun` or local `suspend fun` absent from
+    // `KmClass.functions`), synthesize a clean JVM-fallback `KotlinFunDecl`.
+    let Some(kf) = kp
         .decl_of_method(m.id)
         .and_then(|d| kp.index().function(d))
         .cloned()
-        .or_else(|| find_overridden_suspend_km(program, kp, class_id, m.id))?;
+        .or_else(|| find_overridden_suspend_km(program, kp, class_id, m.id))
+    else {
+        return build_suspend_fun_decl_jvm_fallback(
+            program,
+            kp,
+            class_id,
+            class_ty,
+            is_iface,
+            m,
+            overrides_cache,
+            fuel,
+        );
+    };
 
     if !kf.context_parameters.is_empty() {
         return None;
@@ -3514,6 +3729,341 @@ fn build_suspend_fun_decl(
         params,
         ret,
     })
+}
+
+/// Synthesizes a clean [`KotlinFunDecl`] for a `suspend` function whose `@kotlin.Metadata` is
+/// stripped (e.g. `.r8o` / `--kotlin-stripped=auto`) or absent (e.g. a `private static` local
+/// `suspend fun` omitted from `KmClass.functions`).
+#[allow(clippy::too_many_arguments)]
+fn build_suspend_fun_decl_jvm_fallback(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    class_id: ClassId,
+    class_ty: TypeId,
+    is_iface: bool,
+    m: &mut MethodAst,
+    overrides_cache: &mut OverrideCache,
+    fuel: &mut Fuel,
+) -> Option<KotlinFunDecl> {
+    if m.params.is_empty() {
+        return None;
+    }
+    let runtime = kp.runtime();
+    let val_param_count = m.params.len() - 1;
+
+    // Collect unconditional entry-block `checkNotNullParameter` / `checkParameterIsNotNull` checks.
+    let mut not_null_locals: BTreeSet<LocalId> = BTreeSet::new();
+    let mut check_param_names: BTreeMap<LocalId, String> = BTreeMap::new();
+    collect_entry_param_null_checks(
+        &m.body.stmts,
+        program,
+        runtime,
+        &mut not_null_locals,
+        &mut check_param_names,
+    );
+
+    let mut params = Vec::with_capacity(val_param_count);
+    for i in 0..val_param_count {
+        let jp = m.params.get(i)?;
+        let jty = m.body.local(jp.local).map_or(JType::Null, |d| d.ty.clone());
+        let existing_not_null = m
+            .body
+            .local(jp.local)
+            .and_then(|d| d.kotlin.as_ref())
+            .is_some_and(|kl| kl.null == KNull::NotNull);
+        let is_not_null =
+            jty.is_primitive() || not_null_locals.contains(&jp.local) || existing_not_null;
+        let mut kty = if is_not_null {
+            KType::not_null(jty)
+        } else {
+            KType::platform(jty)
+        };
+        normalize_suspend_fun_ktype(&mut kty, runtime);
+
+        let checked_name = check_param_names.get(&jp.local).map(String::as_str);
+        if let Some(ld) = m.body.local_mut(jp.local) {
+            if let Some(cname) = checked_name {
+                if ld.name_hint.as_ref().is_none_or(|h| h.source_rank() > 3) {
+                    ld.name_hint = Some(NameHint::Intrinsic(cname.into()));
+                }
+            }
+            if ld.kotlin.is_none() {
+                ld.kotlin = Some(KLocal {
+                    ty: kty.clone(),
+                    null: kty.null(),
+                    explicit_type: false,
+                });
+            }
+        }
+        let pname: Box<str> = m
+            .body
+            .local(jp.local)
+            .and_then(|d| d.name_hint.as_ref())
+            .and_then(|h| {
+                h.text()
+                    .or_else(|| h.dex().and_then(|sid| program.symbols().get_string(sid)))
+            })
+            .map(Into::into)
+            .or_else(|| checked_name.map(Into::into))
+            .unwrap_or_else(|| format!("p{i}").into());
+        params.push(KParam {
+            local: jp.local,
+            name: pname,
+            ty: kty,
+            default: None,
+            vararg: false,
+        });
+    }
+
+    // Infer return type: `Unit` if every return in the inverted body returns `Unit.INSTANCE` or
+    // `Return(None)` (void), otherwise `Any?`.
+    let mut saw_return = false;
+    let is_unit_ret = !m.has_no_body()
+        && all_returns_unit(&m.body.stmts, program, runtime, &mut saw_return, 0)
+        && saw_return;
+    let ret = if is_unit_ret {
+        KType::not_null(JType::Prim(Prim::Void))
+    } else {
+        KType::nullable(JType::class(program.object_type()))
+    };
+
+    let mut flags = KFlags::SUSPEND;
+    let overrides = !m.access.is_static()
+        && overrides_cache.is_override_method(program, kp, class_ty, m.id, fuel);
+    if overrides {
+        flags = flags.with(KFlags::OVERRIDE);
+    }
+
+    let visibility = if m.access.is_private() {
+        KVisibility::Private
+    } else if m.access.is_protected() {
+        KVisibility::Protected
+    } else {
+        KVisibility::Public
+    };
+    let class_is_final = program
+        .get_class_by_id(class_id)
+        .is_some_and(|cd| cd.access.is_final());
+    let modality = if m.has_no_body() {
+        Modality::Abstract
+    } else if (is_iface && visibility != KVisibility::Private)
+        || (!m.access.is_final()
+            && !m.access.is_static()
+            && !m.access.is_private()
+            && !class_is_final)
+    {
+        Modality::Open
+    } else {
+        Modality::Final
+    };
+
+    let mut jvm = Vec::new();
+    if m.access.is_declared_synchronized() || (m.access.is_synchronized() && m.access.is_native()) {
+        jvm.push(dexrs_ast::JvmAnnotation::Synchronized);
+    }
+    if m.access.is_strict() {
+        jvm.push(dexrs_ast::JvmAnnotation::Strictfp);
+    }
+
+    Some(KotlinFunDecl {
+        name: shape::name(program, m.id).into(),
+        modifiers: KModifiers {
+            visibility,
+            modality,
+            flags,
+            jvm,
+        },
+        type_params: Vec::new(),
+        receiver: None,
+        receiver_local: None,
+        params,
+        ret,
+    })
+}
+
+/// Scans leading straight-line statements of a method body for unconditional
+/// `Intrinsics.checkNotNullParameter(p, "name")` / `checkParameterIsNotNull(p, "name")` calls.
+fn collect_entry_param_null_checks(
+    stmts: &[Stmt],
+    _program: &Program<'_>,
+    runtime: &RuntimeMap,
+    out_not_null: &mut BTreeSet<LocalId>,
+    out_names: &mut BTreeMap<LocalId, String>,
+) {
+    for s in stmts {
+        match s {
+            Stmt::Expr(Expr {
+                kind:
+                    ExprKind::Call {
+                        target: InvokeTarget::Method(method),
+                        args,
+                        ..
+                    },
+                ..
+            }) if matches!(
+                runtime.role_of_method(*method),
+                Some(RuntimeRole::CheckNotNullParameter | RuntimeRole::CheckParameterIsNotNull)
+            ) =>
+            {
+                if let Some(Expr {
+                    kind: ExprKind::Local(lid),
+                    ..
+                }) = args.first()
+                {
+                    out_not_null.insert(*lid);
+                    if let Some(Expr {
+                        kind: ExprKind::Lit(Literal::Str(js)),
+                        ..
+                    }) = args.get(1)
+                    {
+                        let name = js.to_string_lossy();
+                        if !name.is_empty() && !name.starts_with('$') {
+                            out_names.entry(*lid).or_insert(name);
+                        }
+                    }
+                }
+            }
+            Stmt::Declare { .. } => {}
+            _ => break,
+        }
+    }
+}
+
+fn is_unit_return_expr(e: &Expr, program: &Program<'_>, runtime: &RuntimeMap) -> bool {
+    let s_sym = program.symbols();
+    let is_unit_field = matches!(
+        &e.kind,
+        ExprKind::Field { obj: None, field }
+            if runtime.fields(RuntimeRole::Unit).contains(field)
+                || (s_sym.type_desc(s_sym.field(*field).class) == "Lkotlin/Unit;"
+                    && s_sym.get_string(s_sym.field(*field).name) == Some("INSTANCE"))
+    );
+    let is_unit_obj = matches!(
+        &e.kind,
+        ExprKind::ObjectRef(ty)
+            if runtime.role_of_type(*ty) == Some(RuntimeRole::Unit)
+                || s_sym.type_desc(*ty) == "Lkotlin/Unit;"
+    );
+    is_unit_field
+        || is_unit_obj
+        || e.ty.is_void()
+        || e.ty
+            .class_id()
+            .is_some_and(|t| runtime.role_of_type(t) == Some(RuntimeRole::Unit))
+}
+
+/// Returns `true` when every return targeting the enclosing function in `stmts` (including
+/// expression-position returns such as `ElvisDefault::Return` and `Stmt::Return` inside `Run` /
+/// `IfExpr` / `When` / `TryExpr` blocks, while stopping at nested `Lambda` / `KLambda` /
+/// anonymous-class `New { body: Some(_), .. }` boundaries) is `Return(None)` or returns
+/// `Unit.INSTANCE` / a `Unit`-typed expression.
+fn all_returns_unit(
+    stmts: &[Stmt],
+    program: &Program<'_>,
+    runtime: &RuntimeMap,
+    saw_return: &mut bool,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    for s in stmts {
+        match s {
+            Stmt::Return(None) => *saw_return = true,
+            Stmt::Return(Some(e)) => {
+                if !all_returns_unit_expr(e, program, runtime, saw_return, depth + 1) {
+                    return false;
+                }
+                *saw_return = true;
+                if !is_unit_return_expr(e, program, runtime) {
+                    return false;
+                }
+            }
+            _ => {
+                let mut ok = true;
+                s.for_each_expr(|e| {
+                    if ok && !all_returns_unit_expr(e, program, runtime, saw_return, depth + 1) {
+                        ok = false;
+                    }
+                });
+                if !ok {
+                    return false;
+                }
+                for child in s.child_lists() {
+                    if !all_returns_unit(child, program, runtime, saw_return, depth + 1) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn all_returns_unit_expr(
+    e: &Expr,
+    program: &Program<'_>,
+    runtime: &RuntimeMap,
+    saw_return: &mut bool,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Lambda { .. } | ExprKind::KLambda(_) => return true,
+        ExprKind::New {
+            outer,
+            args,
+            body: Some(_),
+            ..
+        } => {
+            if let Some(o) = outer {
+                if !all_returns_unit_expr(o, program, runtime, saw_return, depth + 1) {
+                    return false;
+                }
+            }
+            for a in args {
+                if !all_returns_unit_expr(a, program, runtime, saw_return, depth + 1) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        ExprKind::Elvis { default, .. } => match &**default {
+            ElvisDefault::Return(None) => *saw_return = true,
+            ElvisDefault::Return(Some(ret_e)) => {
+                *saw_return = true;
+                if !is_unit_return_expr(ret_e, program, runtime) {
+                    return false;
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    let mut ok = true;
+    e.for_each_child(|c| {
+        if ok && !all_returns_unit_expr(c, program, runtime, saw_return, depth + 1) {
+            ok = false;
+        }
+    });
+    if !ok {
+        return false;
+    }
+    e.for_each_block(|b| {
+        if ok && !all_returns_unit(&b.stmts, program, runtime, saw_return, depth + 1) {
+            ok = false;
+        }
+        if ok {
+            if let Some(v) = &b.value {
+                if !all_returns_unit_expr(v, program, runtime, saw_return, depth + 1) {
+                    ok = false;
+                }
+            }
+        }
+    });
+    ok
 }
 
 /// Looks up the overridden `KmFunction` for an anonymous/synthetic class method (e.g.
@@ -5958,8 +6508,16 @@ fn build_suspend_lambda_expr(
     //    `enclosing_body` (so no dead local of type `class_ty` remains to block `fold_at_site`!).
     let mut inv_locals = inv_method.body.locals.clone();
     let mut stmts = case_stmts.to_vec();
-    let cont_aliases =
-        rewrite_suspend_lambda_stmts(&mut stmts, &mut inv_locals, class_ty, facts, planned, fuel);
+    let ir_memo = IrMemo::default();
+    let cont_aliases = rewrite_suspend_lambda_stmts(
+        &mut stmts,
+        &mut inv_locals,
+        class_ty,
+        facts,
+        planned,
+        &ir_memo,
+        fuel,
+    );
     // Fold any `suspendCancellableCoroutine` builder points inside `invokeSuspend` (where `this`
     // is the continuation `K`) before step 5 rewrites the scope receiver to `this`.
     {
@@ -6513,6 +7071,7 @@ fn run_suspend_coroutine(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
         runtime,
     };
     let mut overrides_cache = OverrideCache::default();
+    let ir_memo = IrMemo::default();
     let mut changed = false;
 
     for ci in 0..unit.classes.len() {
@@ -6540,7 +7099,11 @@ fn run_suspend_coroutine(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
             if m.hidden.is_some() || m.has_no_body() {
                 continue;
             }
-            if !is_suspend_function(program, kp, m.id) {
+            let is_suspend = {
+                let lift = ir_memo.lift_with(facts, fuel);
+                is_suspend_function_with(program, kp, Some(&lift), m.id)
+            };
+            if !is_suspend {
                 continue;
             }
             if matches!(m.tier, dexrs_ast::Tier::Listing | dexrs_ast::Tier::Bytecode) {

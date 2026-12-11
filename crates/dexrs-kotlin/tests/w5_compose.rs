@@ -80,6 +80,7 @@ fn analyze_custom_ir(
         compose_plain: false,
         libraries: compose_libs(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     let mut fuel = Fuel::new(opts.budgets.plan);
     let real_lift = |m| plan_util::lift_method(program, m);

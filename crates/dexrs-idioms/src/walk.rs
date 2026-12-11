@@ -449,7 +449,9 @@ fn kotlin_parts<'a>(k: &'a ExprKind, f: &mut impl FnMut(Part<'a>)) {
         ExprKind::NotNull(e)
         | ExprKind::SafeCast { e, .. }
         | ExprKind::NotNullCast { e, .. }
-        | ExprKind::LocalDelegate(e) => f(Part::Expr(e)),
+        | ExprKind::LocalDelegate(e)
+        | ExprKind::Spread(e)
+        | ExprKind::ComposeConsume { local: e, .. } => f(Part::Expr(e)),
         ExprKind::StringTemplate(parts) => {
             for p in parts {
                 if let TemplatePart::Expr(e) = p {
@@ -568,7 +570,9 @@ fn kotlin_parts_mut(k: &mut ExprKind, f: &mut impl FnMut(PartMut<'_>)) {
         ExprKind::NotNull(e)
         | ExprKind::SafeCast { e, .. }
         | ExprKind::NotNullCast { e, .. }
-        | ExprKind::LocalDelegate(e) => f(PartMut::Expr(e)),
+        | ExprKind::LocalDelegate(e)
+        | ExprKind::Spread(e)
+        | ExprKind::ComposeConsume { local: e, .. } => f(PartMut::Expr(e)),
         ExprKind::StringTemplate(parts) => {
             for p in parts {
                 if let TemplatePart::Expr(e) = p {

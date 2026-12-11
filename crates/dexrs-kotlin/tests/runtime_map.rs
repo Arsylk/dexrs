@@ -332,6 +332,7 @@ fn matches_role_method(role: RuntimeRole, orig_class: &str, orig_name: &str) -> 
         R::StartMovableGroup => is_composer_class(orig_class) && orig_name == "startMovableGroup",
         R::EndMovableGroup => is_composer_class(orig_class) && orig_name == "endMovableGroup",
         R::JoinKey => is_composer_class(orig_class) && orig_name == "joinKey",
+        R::Consume => is_composer_class(orig_class) && orig_name == "consume",
         R::UpdateChangedFlags => {
             orig_class == "androidx.compose.runtime.RecomposeScopeImplKt"
                 && orig_name == "updateChangedFlags"

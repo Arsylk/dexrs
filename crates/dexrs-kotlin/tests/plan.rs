@@ -72,6 +72,7 @@ fn runtime_map_resolves_by_name_on_d8_and_r8_fixtures() {
         compose_plain: false,
         libraries: libs,
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
 
     let mut checked = 0usize;
@@ -170,6 +171,7 @@ fn library_metadata_and_kotlin_decl_work_with_kotlin_lib() {
         compose_plain: false,
         libraries: vec![stdlib.clone()],
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(&path, |program| {
         let mut fuel = Fuel::new(opts.budgets.plan);
@@ -233,6 +235,7 @@ fn census_and_languages_on_kotlin_fixtures() {
         compose_plain: false,
         libraries: libs,
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
 
     let mut totals: BTreeMap<Construct, u64> = BTreeMap::new();
@@ -347,6 +350,7 @@ fn compose_plain_refuses_with_compose_reason() {
         compose_plain: true,
         libraries: Vec::new(),
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
     plan_util::with_program(&path, |program| {
         let unit_plan = plan_util::build_units(program);
@@ -371,6 +375,7 @@ fn exhausted_plan_budget_marks_units_java_with_budget_reason() {
         compose_plain: false,
         libraries: Vec::new(),
         budgets: KotlinBudgets { plan: 0, method: 0 },
+        ..KotlinOptions::default()
     };
     plan_util::with_program(&path, |program| {
         let unit_plan = plan_util::build_units(program);
@@ -647,6 +652,7 @@ fn library_multifile_facades_and_inheritance_resolve() {
         compose_plain: false,
         libraries: libs,
         budgets: KotlinBudgets::DEFAULT,
+        ..KotlinOptions::default()
     };
 
     // (1) IntrinsicsKt inherits getCOROUTINE_SUSPENDED from IntrinsicsKt__IntrinsicsKt.
@@ -1830,6 +1836,7 @@ fn adversarial_overlapping_zip_bomb_and_malformed_classfile_in_kotlin_lib() {
                 plan: 100,
                 method: 100,
             },
+            ..KotlinOptions::default()
         };
         let mut fuel = Fuel::new(100);
         let lift = |m| plan_util::lift_method(program, m);
@@ -1850,6 +1857,7 @@ fn adversarial_overlapping_zip_bomb_and_malformed_classfile_in_kotlin_lib() {
             compose_plain: false,
             libraries: vec![jar_path.clone()],
             budgets: KotlinBudgets::DEFAULT,
+            ..KotlinOptions::default()
         };
         let mut fuel = Fuel::new(opts.budgets.plan);
         let lift = |m| plan_util::lift_method(program, m);
