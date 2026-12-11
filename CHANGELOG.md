@@ -2,6 +2,34 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.3.0] - 2026-12-11
+
+Major Kotlin & coroutine decompilation leap (Waves 4–6), opt-in metadata-stripped R8 Kotlin recovery (`--kotlin-stripped`), lightweight `resources.arsc` resolution across LSP and MCP, and **33–62% faster** batch decompilation with 100% byte-identical Java output.
+
+### Highlights
+
+- **Batch decompilation performance (33–62% faster, zero new dependencies, 100% deterministic)**
+  - `dexrs-idioms`: zero-clone `rewrite_code` + borrow-free `UnitIndexTable`, fused `walk::count_and_nesting`, short-circuiting `walk::any_expr`/`any_stmt`, and 128-bit non-cryptographic `FastHash128` in `driver::fingerprints`.
+  - `dexrs-kotlin`: precomputed per-package facade extension property map (eliminating `O(U × R × C)` full-program scans in `properties.rs`), Kotlin `OverloadCache`, single-`Cx` warm-`memo` reuse with `declared_epoch` and inline `FxHasher`, and zero-allocation `kotlin_builtin`.
+  - `dexrs-verify`: lazy `Copy` `CanonProv`, zero-clone `canonicalise_kotlin_roles`, and `Program::instance_id()`-keyed `CanonCache`.
+  - `dexrs-decompile`: fast throw-free bytecode/CFG summariser in `plan/throws.rs` (`plan` ~40% faster), longest-unit-first (LPT) scheduling, gated nested `par_iter()`, directory pre-creation, parallel Kotlin group assembly/writes, and direct `unit_path`.
+  - Measured wall-clock speedups: 151 MB production APK (`mobywatel`) `kotlin_apk` `plan` `15.7 s → 9.5 s` (`-39.5%`), `export` `352.2 s → 134.1 s` (**`-61.9%`, 2.63× faster**); 6-thread CLI exports `-44.8%` (`mobywatel`), `-41.1%` (`deliveroo`), `-39.8%` (`inpost`), `-38.5%` (`mBank`), `-36.2%` (`app-debug`), `-32.9%` (`pass-base`), `-32.8%` (`KernelSU_Next` Java).
+- **Multi-APK Kotlin, coroutine, & Compose 1.7+/1.8+ recovery (Waves 4–6)**
+  - **Coroutines**: exact suspend return nullability (excluding `kotlin/Result` and nullable `@JvmInline value class` underlying types), `LocalDecl::origin` & cross-method provenance for folded lambdas, exact `KCall`/`KNew` `UseSite` operand slots, member-extension `kcall_params_of` fix, `kotlinx.coroutines` unintercepted `uCont` builder fix + `kotlinx-coroutines*`/`kotlin-stdlib` library-bytecode `(E6)` handling, R8-renamed `SpillingKt.nullOutSpilledVariable` / `DefaultConstructorMarker` / `k = 4` facade forwarders / `$DefaultImpls` / bridge overrides / subclass `access$` forwarders / local `suspend fun`s, value-class `unbox-impl` in `create()`, and strict V2 `canon_orig` / `absorbed_suspend_impl` / `$default` verification (`mobywatel` V2 `coroutine-exit-test` rejections `41 → 0`).
+  - **Kotlin forms, `<clinit>`, & Compose 1.7+/1.8+**: `ExprKind::Spread` (`*arr` for vararg calls/constructors), `ExprKind::ComposeConsume` (`Composer.consume(L) → L.current`), strong-skipping compound `remember` invalidation tests, secondary `startReplaceableGroup`/`endReplaceableGroup`, `k = 3` Compose singleton holders with top-level D8 lambdas, R8-renamed `Companion` detection, `@Parcelize` `CREATOR` folding, enum `$VALUES` / `static final` `StaticGet` CSE / dead `EnumEntriesList` / single-value `<clinit>` diamonds, framework SAM detection (`program.framework()`), single-site anonymous-class K1 exemption, and `widen_uncasted_erased_locals`.
+  - **Measured multi-APK recovery**:
+    - `mobywatel`: Kotlin units `87.7% → 90.5%` (`21,364 / 23,620`), coroutines **`47.3% → 75.8%`** (`8,475 / 11,187`; `suspend_lambda` `82.6%`, `continuation` `57.0%`, `D3 = 0`).
+    - `inpost`: Kotlin units `81.7% → 87.3%`, coroutines **`11.4% → 46.4%`** (`4.1×`).
+    - `deliveroo`: Kotlin units `85.2% → 88.4%`, coroutines **`11.4% → 31.8%`** (`2.8×`).
+    - `pass-base` (`95.3%`), `chatgpt` (`94.3%`), `mBank` (`92.1%`), `app-debug` (`91.3%` units, `2.6×` coroutines).
+    - 20-set `kotlinc 2.4.21` recompilation: d8 **`76.3% → 90.4%`** (`397/439`), `.r8` **`76.1% → 90.0%`** (`395/439`); all 20 sets pass the 40% per-set bar; `100.0%` V2 tier-1 acceptance and `0` execution-equivalence diffs.
+- **Opt-in metadata-stripped R8 Kotlin recovery (`--kotlin-stripped[=off|auto|all]`)**
+  - Structural Kotlin candidate detection, pure-static `FileFacade` & structural `companion` recovery, metadata-free structural `suspend` inference + JVM-fallback `build_suspend_fun_decl`, metadata-free `@Composable` & `$default` folding, and R8 `RuntimeMap` hardening (partial `FunctionFamily` merge, renamed `CoroutineSingletons` / `Unit` fields, R8-shrunk Compose lambda factories, reversed `checkNotNull(String, Object)V`).
+  - Zero candidates on Java APKs (`hink` = `0` under `off`/`auto`/`all`) and zero drift under default `--kotlin-stripped=off`, while recovering `766` Kotlin units on `KernelSU_Next`, `2,484` on `Proton Mail`, `3,707` on `Wise`, and `5,037` on `ChatGPT` (`2.6×`).
+- **Lightweight `resources.arsc` resolution (`dexrs-server`, LSP, MCP tool #28)**
+  - Zero-dependency hostile-safe `RES_TABLE_TYPE` parser (`arsc.rs`) supporting standard, `OFFSET16`, `SPARSE`, Android 13 `FLAG_COMPACT`, and feature-split `typeIdOffset`, lazily parsed on the compute lane without impacting Level-1 cold open (`5,538` entries on `hink`, `17,011` on `mobywatel` resolving `0x7f170007 → @xml/network_security_config`).
+  - Wired into LSP hover & UTF-16 inlay hints for `0x7fXXXXXX` / decimal resource IDs, `dexrs/resolveResource`, `dexrs/searchResources`, `dexrs/manifest`, `dexrs/info`, MCP `get_apk_info`, and MCP tool #28 `resolve_resource`.
+
 ## [0.2.0] - 2026-12-10
 
 Phase 5 (`D0–D6`): multi-project on-demand decompiler engine, persistent content-addressed disk cache, binary AXML decoder, Thompson NFA package filters, extended RE queries, ProGuard/Tiny v2/JOBF mappings, full LSP 3.17 server, MCP `2025-03-26` server, and shared multi-client daemon (`docs/DAEMON.md`).

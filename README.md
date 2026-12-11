@@ -46,6 +46,9 @@ The binary is built at `target/release/dexrs`.
 # Export an APK to Kotlin (falling back to Java where exact recovery is not proven) + nav index
 ./target/release/dexrs export app.apk -o ./out --target kotlin --nav --progress=json
 
+# Export a metadata-stripped R8 Kotlin APK using structural Kotlin recovery (off|auto|all)
+./target/release/dexrs export stripped.apk -o ./out --target kotlin --kotlin-stripped=auto
+
 # List compiled-in plugins and all -P options
 ./target/release/dexrs plugins
 
@@ -200,20 +203,20 @@ Every stage is tested against differential oracles (`dexdump`, `baksmali`, `java
 | Area | Measured result |
 |---|---|
 | Instruction and disassembly parity | 100% agreement with `dexdump -d` across fixtures and 7.0M real-APK instructions; 100% `baksmali`/`smali` round-trip |
-| Java and Kotlin re-lowering verifier (`V1`, `V2`) | 100.0% tier-1 acceptance on Java fixtures (`1,733/1,733`: d8 debug, d8 release, R8) and Kotlin fixtures (`333/333` d8, `360/360` R8, `23/23` Compose with `20` canonical); `1,886/1,886` (100%) AST mutation kills (`1,261` Java, `625` Kotlin); `16/16` negative coroutine and Compose soundness checks |
-| Kotlin coroutine inversion (`K4`, Wave 3) | `88/90` (97.8%) fixture state machines inverted; `5,291/11,187` (47.29%) inverted on a 151 MB R8-obfuscated production Kotlin APK with 0 raw state machines printed in `20,710` `.kt` files |
-| Kotlin recompilation and execution (`K0-K5`) | `76.3%` (`360/472`) d8 and `76.1%` (`359/472`) R8 Kotlin fixture methods recompile under `kotlinc 2.4.21`; 0 behavioral differences across Java and Kotlin execution oracles (`6,483` Kotlin calls) |
+| Java and Kotlin re-lowering verifier (`V1`, `V2`) | 100.0% tier-1 acceptance on Java fixtures (`1,733/1,733`: d8 debug, d8 release, R8) and Kotlin fixtures (`332/332` d8, `360/360` R8, `23/23` Compose with `20` canonical); 100% AST mutation kills (`1,261` Java, `641` Kotlin); `16/16` negative coroutine and Compose soundness checks |
+| Kotlin coroutine inversion (`K4`, Waves 4–6) | `88/90` (97.8%) fixture state machines inverted; `8,475/11,187` (**75.8%**, `suspend_lambda` 82.6%, `continuation` 57.0%) inverted on a 151 MB R8-obfuscated production Kotlin APK (`90.5%` candidate units Kotlin, `0` raw state machines in `.kt` files); `46.4%` on InPost, `31.8%` on Deliveroo |
+| Kotlin recompilation and execution (`K0-K5`, Wave 6) | **`90.4%`** (`397/439`) d8 and **`90.0%`** (`395/439`) R8 Kotlin fixture methods recompile under `kotlinc 2.4.21` (all 20 sets ≥ 40%); 0 behavioral differences across Java and Kotlin execution oracles |
 | Packer and obfuscation corpus (`E1`, 321 APKs) | Plain Java fallback rate `0.079%` (`5,071 / 6,394,438`, max packer group `0.190%`); `--target kotlin` fallback rate `0.409%` (`25,652 / 6,273,678`); `5,343` hollowed/verifier-rejected bodies counted separately; 0 crashes or timeouts |
 | Control-flow readability (`R2`, ~540k methods) | `else-if` chains `+39.4%`, `for` loops `+21.3%`, `for-each` `+10.0%`, nested `if` to `&&` `-98.7%`, multi-catch `-94.4%`, inverted guards `-93.7%`, loop labels `-56.9%`, 0 tier regressions, `--no-tidy` byte-identical |
-| Scale, speed, and determinism (`N1`) | 151 MB / 112,887-class / 10-DEX production APK exported in ~52 s on 16 threads (`--verify off`; `--verify report` adds ~13%, `--verify enforce` ~27%; `--nav` adds <10%); 0 byte diffs between 1 and 16 threads across 192 fixtures and 2 production APKs; 0 byte diffs with plugins compiled in vs out |
-| On-demand server, LSP, and MCP (`D1-D6`) | On the 144.7 MiB / 112,887-class / 539,184-method production APK: Level-1 cold open `1.70 s`, `workspace/symbol` across 650k symbols `5.51 ms`, `list_packages` `2.38 ms`, `get_xrefs` `0.51 ms`, cold single-unit decompile median `2.81 ms`, warm RAM lookup `0.018 ms`, warm `.dxu` disk cache `0.11 ms`, live `rename_symbol` + targeted invalidation `44.74 ms` |
+| Scale, speed, and determinism (`N1`, Wave 5) | 151 MB / 112,887-class / 10-DEX production APK exported to Kotlin (`--verify enforce`) in ~68 s on 6 threads (**-44.8%** vs v0.2.0; 2-thread `--verify report` export `352 s → 134 s`, **2.63× faster**); 0 byte diffs between 1 and 16 threads across 192 fixtures and 2 production APKs; 0 byte diffs with plugins compiled in vs out |
+| On-demand server, LSP, and MCP (`D1-D6`, `arsc`) | On the 144.7 MiB / 112,887-class / 539,184-method production APK: Level-1 cold open `1.70 s`, `workspace/symbol` across 650k symbols `5.51 ms`, `list_packages` `2.38 ms`, `get_xrefs` `0.51 ms`, cold single-unit decompile median `2.81 ms`, warm RAM lookup `0.018 ms`, warm `.dxu` disk cache `0.11 ms`, live `rename_symbol` `44.74 ms`, lazy `resources.arsc` (`17,011` entries) |
 
 ## Limitations
 
 - **CLI, LSP, and MCP only**: no standalone GUI. Connect any LSP 3.17 editor (Neovim, VS Code, Helix, Zed) directly via `dexrs lsp`, or use `export --nav` (`nav.jsonl`).
 - **Static analysis only**: `dexrs` does not dynamically unpack encrypted or method-extracting shells. Pair it with a runtime DEX dumper and pass the recovered DEX files in.
 - **Out of scope**: APK repackaging, smali re-patching, ODEX/VDEX/CDEX formats, and full APK resource XML reconstruction (binary `AndroidManifest.xml`, generic binary XML files, and `resources.arsc` ID → `@type/name`/value resolution are decoded directly with zero dependencies).
-- **Conservative Kotlin fallbacks**: on heavily R8-obfuscated production APKs, ~53% of complex coroutine machines either fall back to Java at the unit level or degrade to a per-method fallback tier rather than emitting unverified Kotlin. Compose elision currently targets Compose 1.7.x group shapes; Compose 1.8+ support is deferred past v0.1.
+- **Conservative Kotlin fallbacks**: on heavily R8-obfuscated production APKs, ~24% of complex coroutine machines (and inlined Compose `Layout` calls) either fall back to Java at the unit level or degrade to a per-method fallback tier rather than emitting unverified Kotlin. Metadata-stripped R8 Kotlin APKs (`-dontkeepkotlinmetadata`) require opt-in `--kotlin-stripped=auto` (default `off`).
 
 ## Architecture
 
@@ -263,7 +266,7 @@ APK / DEX (mmap)
 | Navigation (`N1`) | Opt-in zero-cost `export --nav` (`nav.jsonl` v1), `export --progress=json`, `disasm --offsets` | Complete |
 | Error-rate and readability (`E1`, `R2`) | Packer-hollowed and verifier-rejected placeholders (`tiers.hollowed`), Java/Kotlin fallback reduction across 321 APKs, exact control-flow readability passes | Complete |
 | Phase 4 (`K0-K5`, `V1-V2`) | Kotlin corpus, R8 structural runtime map, declarations, expressions, lambdas and Compose, coroutine inversion and 4 R8 inversions, Java and Kotlin re-lowering verifier, phase gate | Complete |
-| Phase 5 (`D0-D4`, `D5` interactive perf, `D6`) | Multi-project on-demand engine and content-addressed `.dxu`/`.dxs` disk cache (`dexrs-server`), zero-dep binary `AndroidManifest.xml` & generic binary XML (AXML) decoder, Thompson NFA package regex filters/presets and `regex` string search, persistent `.dexrs-project.json` renames/comments/filters with live background watcher, ProGuard/Tiny v2/JOBF mapping import/export, constant/call/call-path queries, full LSP 3.17 server (`dexrs lsp`, 27 `dexrs/*` extensions), MCP `2025-03-26` server (`dexrs mcp`, stdio + loopback Streamable HTTP, 27 tools), shared daemon (`dexrs serve`); remaining: `cargo bench` harness and worst-case 200 ms per-method tail profiling | Landed (`D0-D4`, `D5` perf, `D6`); `cargo bench` / tail profiling next |
+| Phase 5 (`D0-D4`, `D5` interactive perf, `D6`) | Multi-project on-demand engine and content-addressed `.dxu`/`.dxs` disk cache (`dexrs-server`), zero-dep binary `AndroidManifest.xml`, generic binary XML (AXML), and `resources.arsc` decoders, Thompson NFA package regex filters/presets and `regex` string search, persistent `.dexrs-project.json` renames/comments/filters with live background watcher, ProGuard/Tiny v2/JOBF mapping import/export, constant/call/call-path queries, full LSP 3.17 server (`dexrs lsp`, 29 `dexrs/*` extensions), MCP `2025-03-26` server (`dexrs mcp`, stdio + loopback Streamable HTTP, 28 tools), shared daemon (`dexrs serve`); remaining: `cargo bench` harness and worst-case 200 ms per-method tail profiling | Landed (`D0-D4`, `D5` perf, `D6`, `arsc`); `cargo bench` / tail profiling next |
 
 Full stage-by-stage acceptance criteria and gate records live in [`docs/ROADMAP.md`](docs/ROADMAP.md). For how the multi-agent development process, blind review loop, and oracle gates worked in practice (including what succeeded and what failed), see [`docs/PROCESS.md`](docs/PROCESS.md) and [`docs/process/`](docs/process/README.md).
 
