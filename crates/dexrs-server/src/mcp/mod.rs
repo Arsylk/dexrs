@@ -184,7 +184,8 @@ pub fn serve_stream<R: Read + Send, W: Write + Send>(
     writer: W,
 ) -> Result<(), McpError> {
     if let Some(spec) = opts.initial_spec {
-        let _ = manager.open_project(spec)?;
+        let summary = manager.open_project(spec)?;
+        let _ = manager.schedule_plan(&summary.id);
     }
 
     let session = Arc::new(McpSession::new(manager));

@@ -617,6 +617,43 @@ fn level1_rename_immediately_searchable_without_level2() {
     );
 }
 
+#[test]
+fn background_schedule_plan_reaches_planned_and_closes_cleanly() {
+    let tmp = TempDir::new("bg-plan");
+    let cache_dir = tmp.0.join("cache");
+    let mgr = ProjectManager::with_defaults(&cache_dir).unwrap();
+    let mut spec = ProjectSpec::new(fixture("kotlin-coroutines.dex"));
+    spec.target = OutputTarget::Kotlin;
+    spec.project_file = Some(tmp.0.join("bg.dexrs-project.json"));
+
+    let summary = mgr.open_project(spec).unwrap();
+    assert_eq!(summary.readiness, Readiness::Indexed);
+
+    mgr.schedule_plan(&summary.id).unwrap();
+    // Fast-lane queries stay responsive while background planning runs.
+    let syms = mgr
+        .search_symbols(&summary.id, "Coroutines", SymbolKindFilter::All, 20, None)
+        .unwrap();
+    assert!(!syms.items.is_empty());
+
+    // Wait for background plan to finish cleanly.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let st = mgr.status(&summary.id).unwrap();
+        if st.summary.readiness == Readiness::Planned {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "background schedule_plan did not reach Planned (status: {:?})",
+            st.summary.readiness
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    assert!(mgr.close_project(&summary.id).unwrap());
+}
+
 // ---------------------------------------------------------------------------
 // Ignored real-APK benchmark (`docs/DAEMON.md` §7 & `docs/ROADMAP.md` Stage D5)
 // ---------------------------------------------------------------------------

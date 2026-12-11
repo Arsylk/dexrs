@@ -81,7 +81,7 @@ pub use finish::FinishRounds;
 pub use kotlin_report::{CensusRowReport, KotlinReport, KotlinUnitSummary, PassLogSummary};
 pub use nav::NAV_FILE;
 pub use options::{Budgets, DecompileOptions};
-pub use plan::{plan, plan_units, replan_aliases};
+pub use plan::{plan, plan_cancellable, plan_units, replan_aliases};
 pub use renames::{UserRenames, is_valid_user_identifier};
 pub use report::{ClassReport, MethodReport, TierCounts};
 pub use stage::{HooksRecord, LiftFailure, StageRun, ir_of, stage_records};

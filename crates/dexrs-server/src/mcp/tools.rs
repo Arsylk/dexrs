@@ -292,7 +292,10 @@ fn tool_open_project(
         spec.project_file = Some(PathBuf::from(pf));
     }
     match manager.open_project(spec) {
-        Ok(summary) => Ok(tool_ok(&project_summary_json(&summary))),
+        Ok(summary) => {
+            let _ = manager.schedule_plan(&summary.id);
+            Ok(tool_ok(&project_summary_json(&summary)))
+        }
         Err(err) => Ok(domain_error(err)),
     }
 }

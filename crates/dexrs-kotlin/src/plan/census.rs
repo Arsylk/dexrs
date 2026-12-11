@@ -6,13 +6,14 @@
 //! the runtime map and the plan's [`ProgramFacts`] — reading no pass and lifting no extra
 //! code — so the candidate counts are identical at every stage gate on the same input.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use dexrs_idioms::{UnitId, UnitPlan};
 use dexrs_model::{ClassId, CodeUnit, MethodId, Program};
 
 use super::facts::{DefaultStubKind, ProgramFacts, RESUME_BEFORE_INVOKE};
 use super::index::{MetadataIndex, properties};
+use super::languages::ClassUnitMap;
 use super::runtime::{RuntimeMap, RuntimeRole};
 use super::shape;
 use crate::km::KmClassKind;
@@ -216,7 +217,7 @@ pub(crate) fn compute(
     runtime: &RuntimeMap,
     facts: &ProgramFacts,
     units: &[UnitPlan],
-    class_to_unit: &BTreeMap<ClassId, UnitId>,
+    class_to_unit: &ClassUnitMap,
     is_candidate: &[bool],
 ) -> (Census, Vec<Vec<CensusEntry>>) {
     let mut census = Census::default();
@@ -244,31 +245,23 @@ pub(crate) fn compute(
         } else {
             C::MachineContinuation
         };
-        add(
-            class_to_unit.get(&cid).copied(),
-            construct,
-            Instance::Class(cid),
-        );
+        add(class_to_unit.get(cid), construct, Instance::Class(cid));
     }
 
     // 2. Lambda & reference classes.
     for &cid in facts.d8_lambdas() {
-        add(
-            class_to_unit.get(&cid).copied(),
-            C::LambdaD8,
-            Instance::Class(cid),
-        );
+        add(class_to_unit.get(cid), C::LambdaD8, Instance::Class(cid));
     }
     for &cid in facts.kotlin_class_lambdas() {
         add(
-            class_to_unit.get(&cid).copied(),
+            class_to_unit.get(cid),
             C::LambdaKotlinClass,
             Instance::Class(cid),
         );
     }
     for &cid in facts.function_references() {
         add(
-            class_to_unit.get(&cid).copied(),
+            class_to_unit.get(cid),
             C::FunctionReference,
             Instance::Class(cid),
         );
@@ -279,7 +272,7 @@ pub(crate) fn compute(
         let Some(meta) = index.metadata(cid) else {
             continue;
         };
-        let u = class_to_unit.get(&cid).copied();
+        let u = class_to_unit.get(cid);
         if let KotlinMetadata::Class(k) = &meta.metadata {
             match k.flags.kind() {
                 Some(KmClassKind::Class) if k.flags.is_data() => {
@@ -313,8 +306,7 @@ pub(crate) fn compute(
 
     // 4. `$default` stubs and constructors.
     for stub in facts.default_stubs().values() {
-        let u = shape::method_def(program, stub.stub)
-            .and_then(|(c, _)| class_to_unit.get(&c.id).copied());
+        let u = shape::method_def(program, stub.stub).and_then(|(c, _)| class_to_unit.get(c.id));
         let construct = match stub.kind {
             DefaultStubKind::Function => C::DefaultStub,
             DefaultStubKind::Constructor => C::DefaultCtor,
@@ -325,11 +317,7 @@ pub(crate) fn compute(
     // 5. `$WhenMappings` classes with metadata.
     for (&cid, mc) in facts.mapping_classes() {
         if mc.has_metadata {
-            add(
-                class_to_unit.get(&cid).copied(),
-                C::WhenMapping,
-                Instance::Class(cid),
-            );
+            add(class_to_unit.get(cid), C::WhenMapping, Instance::Class(cid));
         }
     }
 
@@ -341,7 +329,7 @@ pub(crate) fn compute(
                 for site in program.xrefs_to_method(m) {
                     if seen.insert((site.method, site.at)) {
                         let u = shape::method_def(program, site.method)
-                            .and_then(|(c, _)| class_to_unit.get(&c.id).copied());
+                            .and_then(|(c, _)| class_to_unit.get(c.id));
                         add(
                             u,
                             construct,
@@ -385,7 +373,7 @@ pub(crate) fn compute(
         for site in program.xrefs_to_string(s) {
             if rbi_sites.insert((site.method, site.at)) {
                 let u = shape::method_def(program, site.method)
-                    .and_then(|(c, _)| class_to_unit.get(&c.id).copied());
+                    .and_then(|(c, _)| class_to_unit.get(c.id));
                 add(
                     u,
                     C::ResumeBeforeInvoke,
@@ -398,11 +386,11 @@ pub(crate) fn compute(
         }
     }
     for &outline in facts.resume_before_invoke_outlines() {
-        let outline_unit = shape::method_def(program, outline)
-            .and_then(|(c, _)| class_to_unit.get(&c.id).copied());
+        let outline_unit =
+            shape::method_def(program, outline).and_then(|(c, _)| class_to_unit.get(c.id));
         for site in program.xrefs_to_method(outline) {
-            let caller_unit = shape::method_def(program, site.method)
-                .and_then(|(c, _)| class_to_unit.get(&c.id).copied());
+            let caller_unit =
+                shape::method_def(program, site.method).and_then(|(c, _)| class_to_unit.get(c.id));
             if caller_unit != outline_unit && rbi_sites.insert((site.method, site.at)) {
                 add(
                     caller_unit,

@@ -16,6 +16,7 @@ pub(crate) mod throws;
 pub(crate) mod units;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dexrs_idioms::{DeclRefs, FrameworkInfo, Plan, PlanParts, StagePlan, UnitParts};
 use dexrs_ir::Fuel;
@@ -54,16 +55,47 @@ use crate::stage::{HooksRecord, StageIrs, StageRun};
 /// the plan then holds only the units, the framework's identity and the run.
 #[must_use]
 pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -> Plan {
+    plan_inner(program, opts, hooks, None).unwrap_or_else(|| empty_plan(program))
+}
+
+/// Cancellable variant of [`plan`]. Returns `None` if `cancel` becomes `true` before planning
+/// finishes; when `cancel` stays `false`, produces a plan identical to [`plan`].
+#[must_use]
+pub fn plan_cancellable(
+    program: &Program<'_>,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+    cancel: &AtomicBool,
+) -> Option<Plan> {
+    plan_inner(program, opts, hooks, Some(cancel))
+}
+
+fn plan_inner(
+    program: &Program<'_>,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Option<Plan> {
+    let is_cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    if is_cancelled() {
+        return None;
+    }
     let mut decl_refs = refs::collect(program);
+    if is_cancelled() {
+        return None;
+    }
     let record = HooksRecord::of(opts, hooks);
     let run: Option<StageRun> = match hooks.stage {
         Some(stage) => Some(StageRun::compute(program, opts, hooks, stage)),
         None => (!record.is_none()).then(|| StageRun::without_stage(record)),
     };
+    if is_cancelled() {
+        return None;
+    }
     // A JVM helper failure the stage met stops the run: every unit and the export refuse
     // the plan, so nothing more is computed for it.
     let run = match run {
-        Some(r) if r.fatal().is_some() => return fatal_plan(program, &decl_refs, r),
+        Some(r) if r.fatal().is_some() => return Some(fatal_plan(program, &decl_refs, r)),
         other => other,
     };
     if let Some(run) = &run {
@@ -78,6 +110,9 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
         }
     }
     let irs = StageIrs::new(run.as_ref(), opts, hooks);
+    if is_cancelled() {
+        return None;
+    }
     // Kotlin plan call 1 (`docs/KOTLIN.md` §2.1): after steps 1–4 of DEOBF §1.3 and before
     // step 5 (units and aliases). Absent under `--target java`, so Java is untouched.
     let mut kotlin_fuel = Fuel::new(opts.budgets.kotlin_plan);
@@ -98,8 +133,14 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
         };
         dexrs_kotlin::plan(program, &kopts, &lift_other, &mut kotlin_fuel)
     });
+    if is_cancelled() {
+        return None;
+    }
     let memberships = units::memberships(program, &decl_refs);
     let bridges = bridges::Bridges::compute(program, &opts.erase_class);
+    if is_cancelled() {
+        return None;
+    }
     let aliases = aliases::compute(
         program,
         &memberships,
@@ -114,8 +155,14 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
         },
         &irs,
     );
+    if is_cancelled() {
+        return None;
+    }
     let env = env::compute(program, &aliases);
-    let throws = throws::compute(program, &opts.budgets, &irs);
+    let throws = throws::compute(program, &opts.budgets, &irs, cancel)?;
+    if is_cancelled() {
+        return None;
+    }
     let framework = framework_info(program);
     let parts = PlanParts {
         units: units::to_parts(&memberships),
@@ -141,15 +188,19 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
             irs.ir(program, m, &mut Fuel::new(lift_budget))
                 .map(std::borrow::Cow::into_owned)
         };
-        let units = dexrs_kotlin::languages(
+        let units = dexrs_kotlin::languages_cancellable(
             &kp,
             program,
             plan.units(),
             added,
             &lift_other,
             &mut kotlin_fuel,
-        );
+            cancel,
+        )?;
         plan = plan.with_kotlin(Arc::new(KotlinPlanned { program: kp, units }));
+    }
+    if is_cancelled() {
+        return None;
     }
     if let Some(f) = irs.failure() {
         if let Some(run) = &run {
@@ -163,6 +214,9 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
     let run = StageRun::of(&plan);
     let irs = StageIrs::new(run, opts, hooks);
     let table = inner::table(program, &plan, opts.budgets.lift, &irs);
+    if is_cancelled() {
+        return None;
+    }
     if let (Some(f), Some(run)) = (irs.failure(), run) {
         run.note_fatal(f);
     }
@@ -170,7 +224,7 @@ pub fn plan(program: &Program<'_>, opts: &DecompileOptions, hooks: &Hooks<'_>) -
     // The constructors `docs/DECOMPILE.md` §9 synthesises read the units and the throws
     // table, so they are decided once the plan holds both.
     let synthesised = crate::stubs::synthesised_table(program, &plan);
-    plan.with_inner(table).with_synthesised_ctors(synthesised)
+    Some(plan.with_inner(table).with_synthesised_ctors(synthesised))
 }
 
 /// Recomputes only the [`AliasTable`](dexrs_ast::AliasTable) and [`NameEnv`](dexrs_ast::NameEnv)

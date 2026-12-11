@@ -39,7 +39,9 @@ pub use facts::{
 };
 pub use index::{ClassMeta, MemberDecl, MemberDeclKind, MetadataIndex};
 pub use judge::{JudgedCensus, JudgedCounts, count_concat, judge_unit};
-pub use languages::{CandidateCounts, KotlinPlanned, KotlinUnits, UnitLanguage, languages};
+pub use languages::{
+    CandidateCounts, KotlinPlanned, KotlinUnits, UnitLanguage, languages, languages_cancellable,
+};
 pub use library::{LibraryDecl, LibraryMetadata, MAX_CLASS_FILE};
 pub use runtime::{
     KotlinxCancellable, ResolvedBy, RoleMember, RoleReport, RoleResolution, RuntimeMap, RuntimeRole,

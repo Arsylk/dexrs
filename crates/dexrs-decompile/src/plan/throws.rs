@@ -37,6 +37,7 @@
 //! out is treated like one whose lift failed: it raises and prints nothing.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dexrs_format::{Code, FieldIdx, MethodIdx, StringIdx, TypeIdx};
 use dexrs_idioms::MethodThrows;
@@ -127,13 +128,15 @@ struct Decl {
 }
 
 /// Computes the throws table of every method of `program`; a method the IR stage cleaned is
-/// summarised from its cleaned IR (`docs/DEOBF.md` §1.2), read from `irs`.
+/// summarised from its cleaned IR (`docs/DEOBF.md` §1.2), read from `irs`. Returns `None` if
+/// `cancel` is triggered mid-pass.
 pub(crate) fn compute(
     program: &Program<'_>,
     budgets: &Budgets,
     irs: &StageIrs<'_>,
-) -> BTreeMap<MethodId, MethodThrows> {
-    compute_with(program, budgets, irs, true)
+    cancel: Option<&AtomicBool>,
+) -> Option<BTreeMap<MethodId, MethodThrows>> {
+    compute_with(program, budgets, irs, true, cancel)
 }
 
 fn compute_with(
@@ -141,26 +144,42 @@ fn compute_with(
     budgets: &Budgets,
     irs: &StageIrs<'_>,
     use_fast: bool,
-) -> BTreeMap<MethodId, MethodThrows> {
+    cancel: Option<&AtomicBool>,
+) -> Option<BTreeMap<MethodId, MethodThrows>> {
+    let is_cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    if is_cancelled() {
+        return None;
+    }
     let mut cx = Checked::new(program);
     let classes: Vec<&ClassDef> = program.classes().collect();
     // Every declared method once, in class then class-data order.
-    let mut methods: Vec<(&ClassDef, usize)> = Vec::new();
-    let mut seen: BTreeSet<MethodId> = BTreeSet::new();
+    let mut max_mid = 0usize;
+    for c in &classes {
+        for m in &c.methods {
+            max_mid = max_mid.max(m.id.index().saturating_add(1));
+        }
+    }
+    let mut methods: Vec<(&ClassDef, usize)> = Vec::with_capacity(max_mid);
+    let mut seen: Vec<bool> = vec![false; max_mid];
     for c in &classes {
         for (i, m) in c.methods.iter().enumerate() {
-            if seen.insert(m.id) {
-                methods.push((c, i));
+            if let Some(slot) = seen.get_mut(m.id.index()) {
+                if !*slot {
+                    *slot = true;
+                    methods.push((c, i));
+                }
             }
         }
     }
+    let total_methods = methods.len();
     let fuel_per_method = budgets.throws;
-    let summaries: Vec<(MethodId, Option<Summary>, Decl)> = methods
+    let summaries: Vec<Option<(MethodId, Option<Summary>, Decl)>> = methods
         .par_iter()
         .map(|&(c, i)| {
-            let Some(m) = c.methods.get(i) else {
-                return (dexrs_model::MethodId(u32::MAX), None, Decl::default());
-            };
+            if is_cancelled() {
+                return None;
+            }
+            let m = c.methods.get(i)?;
             let decl = declaration(program, m.id);
             let summary = m.code.and_then(|off| {
                 // One budget for the lift and the summary: a method whose fuel runs out is
@@ -181,14 +200,20 @@ fn compute_with(
                 let ir = dexrs_lift::lift(program, c.dex, c, m, &code, &mut fuel).ok()?;
                 summarise(program, &ir, &mut fuel).ok()
             });
-            (m.id, summary, decl)
+            // Methods with no throwing/calling sites and no `@Throws` annotation can never raise
+            // or declare anything, nor wake any caller during the fixpoint.
+            if decl.annotation.is_none() && summary.as_ref().is_none_or(|s| s.sites.is_empty()) {
+                return None;
+            }
+            Some((m.id, summary, decl))
         })
         .collect();
+    if is_cancelled() {
+        return None;
+    }
     let mut table: BTreeMap<MethodId, (Option<Summary>, Decl)> = BTreeMap::new();
-    for (m, s, d) in summaries {
-        if m.0 != u32::MAX {
-            table.insert(m, (s, d));
-        }
+    for (m, s, d) in summaries.into_iter().flatten() {
+        table.insert(m, (s, d));
     }
     // Every type the summaries and declarations name is classified once.
     for (s, d) in table.values() {
@@ -205,7 +230,10 @@ fn compute_with(
             cx.is_checked(x);
         }
     }
-    fixpoint(&mut cx, &table, fuel_per_method)
+    if is_cancelled() {
+        return None;
+    }
+    Some(fixpoint(&mut cx, &table, total_methods, fuel_per_method))
 }
 
 /// Fast-path tier taken by [`try_fast_summarise_with_tier`].
@@ -1822,26 +1850,38 @@ fn raised(
 fn fixpoint(
     cx: &mut Checked<'_, '_>,
     table: &BTreeMap<MethodId, (Option<Summary>, Decl)>,
+    total_methods: usize,
     fuel_per_method: u64,
 ) -> BTreeMap<MethodId, MethodThrows> {
-    // Callers of each computed callee.
+    // Callers of each computed callee, plus initial active seeds (methods with a direct
+    // `Raise::Types` or `Raise::Declared` site). A method whose sites are all `Raise::Computed`
+    // raises nothing until one of its callees gains a non-empty `printed` list and wakes it.
     let mut callers: BTreeMap<MethodId, BTreeSet<MethodId>> = BTreeMap::new();
+    let mut queue: VecDeque<MethodId> = VecDeque::new();
+    let mut queued: BTreeSet<MethodId> = BTreeSet::new();
     for (&m, (s, _)) in table {
-        for site in s.iter().flat_map(|s| s.sites.iter()) {
-            if let Raise::Computed(c) = site.raise {
-                callers.entry(c).or_default().insert(m);
+        let Some(s) = s else {
+            continue;
+        };
+        let mut has_direct = false;
+        for site in &s.sites {
+            match &site.raise {
+                Raise::Computed(c) => {
+                    callers.entry(*c).or_default().insert(m);
+                }
+                Raise::Types(_) | Raise::Declared(_) => {
+                    has_direct = true;
+                }
+                Raise::Rethrow(_) => {}
             }
+        }
+        if has_direct && queued.insert(m) {
+            queue.push_back(m);
         }
     }
     let mut printed: BTreeMap<MethodId, Box<[TypeId]>> = BTreeMap::new();
     let mut raised_of: BTreeMap<MethodId, BTreeSet<TypeId>> = BTreeMap::new();
-    let mut queue: VecDeque<MethodId> = table
-        .iter()
-        .filter(|(_, (s, _))| s.is_some())
-        .map(|(&m, _)| m)
-        .collect();
-    let mut queued: BTreeSet<MethodId> = queue.iter().copied().collect();
-    let mut budget = table.len().saturating_mul(ROUNDS_PER_METHOD);
+    let mut budget = total_methods.saturating_mul(ROUNDS_PER_METHOD);
     while let Some(m) = queue.pop_front() {
         queued.remove(&m);
         if budget == 0 {
@@ -1856,8 +1896,13 @@ fn fixpoint(
             let declarable: BTreeSet<TypeId> =
                 r.iter().copied().filter(|&e| allowed(cx, d, e)).collect();
             let p = maximal(cx, &declarable);
-            if printed.get(&m) != Some(&p) {
-                printed.insert(m, p);
+            let prev = printed.get(&m).map_or(&[][..], |b| b.as_ref());
+            if prev != p.as_ref() {
+                if p.is_empty() {
+                    printed.remove(&m);
+                } else {
+                    printed.insert(m, p);
+                }
                 for &c in callers.get(&m).into_iter().flatten() {
                     if queued.insert(c) {
                         queue.push_back(c);
@@ -1865,7 +1910,11 @@ fn fixpoint(
                 }
             }
         }
-        raised_of.insert(m, r);
+        if r.is_empty() {
+            raised_of.remove(&m);
+        } else {
+            raised_of.insert(m, r);
+        }
     }
     let mut out = BTreeMap::new();
     for (&m, (_, d)) in table {
@@ -2012,8 +2061,8 @@ mod tests {
                 }
             }
 
-            let fast = compute_with(&program, &budgets, &irs, true);
-            let slow = compute_with(&program, &budgets, &irs, false);
+            let fast = compute_with(&program, &budgets, &irs, true, None).unwrap();
+            let slow = compute_with(&program, &budgets, &irs, false, None).unwrap();
             assert_eq!(fast, slow, "throws mismatch on fixture {name}");
             fixtures_checked += 1;
         }
@@ -2047,8 +2096,8 @@ mod tests {
             throws: 1,
             ..Budgets::DEFAULT
         };
-        let fast = compute_with(&program, &tiny, &irs, true);
-        let slow = compute_with(&program, &tiny, &irs, false);
+        let fast = compute_with(&program, &tiny, &irs, true, None).unwrap();
+        let slow = compute_with(&program, &tiny, &irs, false, None).unwrap();
         assert_eq!(fast, slow);
     }
 

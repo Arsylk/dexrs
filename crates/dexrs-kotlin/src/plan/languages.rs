@@ -4,11 +4,60 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dexrs_ast::{ConcatMode, GroupId, JvmDefaultMode};
 use dexrs_idioms::{DeclRefs, KotlinPlan, RefKey, UnitId, UnitPlan};
 use dexrs_ir::{BlockId, Fuel, InvokeKind, InvokeTarget, Op, Terminator, ValueId};
 use dexrs_model::{ClassDef, ClassId, Enclosing, MethodId, Program, TypeId};
+use rayon::prelude::*;
+
+/// Dense O(1) mapping from `ClassId` to its owning `UnitId`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ClassUnitMap(Vec<Option<UnitId>>);
+
+impl ClassUnitMap {
+    pub(crate) fn from_units(units: &[UnitPlan]) -> Self {
+        let mut max_idx = 0usize;
+        for u in units {
+            for &cid in u.classes() {
+                max_idx = max_idx.max(cid.index().saturating_add(1));
+            }
+        }
+        let mut table = vec![None; max_idx];
+        for (i, u) in units.iter().enumerate() {
+            let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
+            for &cid in u.classes() {
+                if let Some(slot) = table.get_mut(cid.index()) {
+                    *slot = Some(uid);
+                }
+            }
+        }
+        Self(table)
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, cid: ClassId) -> Option<UnitId> {
+        self.0.get(cid.index()).copied().flatten()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert(&mut self, cid: ClassId, uid: UnitId) {
+        let idx = cid.index();
+        if idx >= self.0.len() {
+            self.0.resize(idx.saturating_add(1), None);
+        }
+        if let Some(slot) = self.0.get_mut(idx) {
+            *slot = Some(uid);
+        }
+    }
+}
+
+#[inline]
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+}
 
 use super::census::{self, Census, CensusEntry};
 use super::facts::RESUME_BEFORE_INVOKE;
@@ -233,14 +282,42 @@ pub fn languages(
     lift_other: LiftOther<'_>,
     fuel: &mut Fuel,
 ) -> KotlinUnits {
-    let n = units.len();
-    let mut class_to_unit: BTreeMap<ClassId, UnitId> = BTreeMap::new();
-    for (i, u) in units.iter().enumerate() {
-        let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
-        for &cid in u.classes() {
-            class_to_unit.insert(cid, uid);
-        }
+    languages_cancellable(kp, program, units, added_refs, lift_other, fuel, None).unwrap_or_else(
+        || KotlinUnits {
+            unit_count: units.len(),
+            is_kotlin: vec![false; units.len()],
+            languages: vec![None; units.len()],
+            owners: vec![OwnerSet::EMPTY; units.len()],
+            groups: (0..units.len())
+                .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+                .collect(),
+            group_members: BTreeMap::new(),
+            jvm_default: vec![JvmDefaultMode::Enable; units.len()],
+            concat: vec![ConcatMode::Indy; units.len()],
+            modules: vec![crate::DEFAULT_MODULE_NAME.into(); units.len()],
+            census: Census::default(),
+            unit_census: vec![Vec::new(); units.len()],
+        },
+    )
+}
+
+/// Cancellable variant of [`languages`]. Returns `None` if `cancel` becomes `true` before
+/// planning finishes; when `cancel` is `None` or never triggered, produces bit-for-bit identical
+/// output to [`languages`] regardless of thread count.
+pub fn languages_cancellable(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    units: &[UnitPlan],
+    added_refs: Option<&DeclRefs>,
+    lift_other: LiftOther<'_>,
+    fuel: &mut Fuel,
+    cancel: Option<&AtomicBool>,
+) -> Option<KotlinUnits> {
+    if is_cancelled(cancel) {
+        return None;
     }
+    let n = units.len();
+    let class_to_unit = ClassUnitMap::from_units(units);
 
     // 1. Identify candidate units and module names.
     let is_candidate: Vec<bool> = match kp.options().stripped {
@@ -265,65 +342,80 @@ pub fn languages(
     // 2. Multi-file facade validation (§1.3).
     let (mf_refusals, mf_budget_exhausted) =
         check_multifile_facades(kp, program, &class_to_unit, lift_other, fuel);
+    if is_cancelled(cancel) {
+        return None;
+    }
 
-    // 3. Precompute cross-unit composable and singleton-holder dependencies.
+    // 3. Precompute cross-unit composable and singleton-holder dependencies in parallel.
     //    (Cross-unit suspend dependencies are recorded directly in Round 0 from the units
     //    actually read by `coroutines::plan_check` and `coroutines::suspend_fns_plan_check`,
     //    `docs/KOTLIN.md` §1.2, §6.2.)
     let mut suspend_deps: Vec<Vec<UnitId>> = vec![Vec::new(); n];
-    let mut composable_deps: Vec<Vec<UnitId>> = vec![Vec::new(); n];
-    // For every singleton holder class, which units (candidate OR plain Java) call its getters.
-    let mut holder_users: BTreeMap<ClassId, BTreeSet<UnitId>> = BTreeMap::new();
-    // Per-unit index of singleton holders whose getters the unit calls (removes O(n * H) scans).
-    let mut unit_called_holders: Vec<Vec<ClassId>> = vec![Vec::new(); n];
-
-    for (i, u) in units.iter().enumerate() {
-        let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
-        let cand = is_candidate.get(i).copied().unwrap_or(false);
-        let mut c_deps = Vec::new();
-        let mut called_holders = Vec::new();
-        for &cid in u.classes() {
-            let Some(def) = program.get_class_by_id(cid) else {
-                continue;
-            };
-            for m in &def.methods {
-                if m.code.is_none() {
+    let per_unit_deps: Vec<(Vec<ClassId>, Vec<UnitId>)> = units
+        .par_iter()
+        .enumerate()
+        .map(|(i, u)| {
+            if is_cancelled(cancel) {
+                return (Vec::new(), Vec::new());
+            }
+            let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
+            let cand = is_candidate.get(i).copied().unwrap_or(false);
+            let mut c_deps = Vec::new();
+            let mut called_holders = Vec::new();
+            for &cid in u.classes() {
+                let Some(def) = program.get_class_by_id(cid) else {
                     continue;
-                }
-                for (_, callee, _) in program.callees(m.id) {
-                    // Singleton holder getter calls (recorded for ALL units, Java included, §4.4).
-                    if let Some(holder) = kp.facts().holder_of_getter(callee) {
-                        holder_users.entry(holder).or_default().insert(uid);
-                        called_holders.push(holder);
-                    }
-                    if !cand {
+                };
+                for m in &def.methods {
+                    if m.code.is_none() {
                         continue;
                     }
-                    // Composable calls.
-                    if kp.facts().is_composable(callee) {
-                        if let Some((c_def, _)) = shape::method_def(program, callee) {
-                            if let Some(&target_u) = class_to_unit.get(&c_def.id) {
-                                if target_u != uid {
-                                    c_deps.push(target_u);
+                    for (_, callee, _) in program.callees(m.id) {
+                        // Singleton holder getter calls (recorded for ALL units, Java included, §4.4).
+                        if let Some(holder) = kp.facts().holder_of_getter(callee) {
+                            called_holders.push(holder);
+                        }
+                        if !cand {
+                            continue;
+                        }
+                        // Composable calls.
+                        if kp.facts().is_composable(callee) {
+                            if let Some((c_def, _)) = shape::method_def(program, callee) {
+                                if let Some(target_u) = class_to_unit.get(c_def.id) {
+                                    if target_u != uid {
+                                        c_deps.push(target_u);
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        called_holders.sort_unstable();
-        called_holders.dedup();
-        if let Some(slot) = unit_called_holders.get_mut(i) {
-            *slot = called_holders;
-        }
-        if cand {
-            c_deps.sort_unstable();
-            c_deps.dedup();
-            if let Some(slot) = composable_deps.get_mut(i) {
-                *slot = c_deps;
+            called_holders.sort_unstable();
+            called_holders.dedup();
+            if cand {
+                c_deps.sort_unstable();
+                c_deps.dedup();
             }
+            (called_holders, c_deps)
+        })
+        .collect();
+    if is_cancelled(cancel) {
+        return None;
+    }
+
+    // For every singleton holder class, which units (candidate OR plain Java) call its getters.
+    let mut holder_users: BTreeMap<ClassId, BTreeSet<UnitId>> = BTreeMap::new();
+    // Per-unit index of singleton holders whose getters the unit calls (removes O(n * H) scans).
+    let mut unit_called_holders: Vec<Vec<ClassId>> = Vec::with_capacity(n);
+    let mut composable_deps: Vec<Vec<UnitId>> = Vec::with_capacity(n);
+    for (i, (called_holders, c_deps)) in per_unit_deps.into_iter().enumerate() {
+        let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
+        for &holder in &called_holders {
+            holder_users.entry(holder).or_default().insert(uid);
         }
+        unit_called_holders.push(called_holders);
+        composable_deps.push(c_deps);
     }
 
     // Also include singleton-holder references from `added_refs` (when an IR stage ran).
@@ -331,7 +423,7 @@ pub fn languages(
         for (&holder_cid, holder) in kp.facts().singleton_holders() {
             for g in &holder.getters {
                 for &from_cid in refs.of(RefKey::Method(g.getter)) {
-                    if let Some(&uid) = class_to_unit.get(&from_cid) {
+                    if let Some(uid) = class_to_unit.get(from_cid) {
                         holder_users.entry(holder_cid).or_default().insert(uid);
                         if let Some(slot) = unit_called_holders.get_mut(uid.index()) {
                             if !slot.contains(&holder_cid) {
@@ -345,184 +437,97 @@ pub fn languages(
         }
     }
 
-    // 4. Round 0: run all §6.2 checks on every candidate unit in UnitId order.
-    let unit_of = |c: ClassId| class_to_unit.get(&c).copied();
+    // 4. Round 0: run all §6.2 checks on every candidate unit in parallel, then fold fuel
+    //    deterministically in UnitId order. `is_kotlin` is read-only throughout Round 0, so any
+    //    unit whose sequential remaining fuel stays `>= spent_total + method_cap` produces output
+    //    mathematically identical to the sequential loop; if fuel ever runs tight, the remaining
+    //    tail is re-evaluated sequentially with the exact remaining budget.
     let mut remaining = *fuel;
-    let queried: std::sync::Mutex<Vec<UnitId>> = std::sync::Mutex::new(Vec::new());
+    let initial_avail = remaining.remaining();
+    let method_cap = kp.options().budgets.method;
 
-    for (i, u) in units.iter().enumerate() {
-        if !is_candidate.get(i).copied().unwrap_or(false) {
-            continue;
-        }
-        let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
-        let unit_mod = modules
-            .get(i)
-            .map_or(crate::DEFAULT_MODULE_NAME, Box::as_ref);
-        // Every unit whose language a coroutine check reads is recorded: the check's answer
-        // is a function of those answers alone (`docs/KOTLIN.md` §6.2), so a unit it read as
-        // Kotlin turning Java later changes the answer, and is a `suspend_deps` edge.
-        let lang_fn = |other: UnitId| {
-            if let Ok(mut q) = queried.lock() {
-                q.push(other);
+    let parallel_round0: Vec<Option<Round0UnitOut>> = units
+        .par_iter()
+        .enumerate()
+        .map(|(i, u)| {
+            if !is_candidate.get(i).copied().unwrap_or(false) || is_cancelled(cancel) {
+                return None;
             }
-            is_kotlin.get(other.index()).copied().unwrap_or(false)
-        };
-
-        // Cap each plan check at `min(remaining, KotlinBudgets::method)` so plan-time checks
-        // run under the same per-method budget as `finish` (`docs/KOTLIN.md` §2.1).
-        let method_cap = kp.options().budgets.method;
-        let mut any_exhausted = remaining.is_exhausted();
-        let mut unit_named_java: Vec<UnitId> = Vec::new();
-        let mut unit_reasons: Vec<KotlinRefusal> = Vec::new();
-
-        // (1) No Kotlin form (§1.2, §5.1, §5.2).
-        for &cid in u.classes() {
-            if let Some(r) = check_kotlin_form(
+            let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
+            let unit_mod = modules
+                .get(i)
+                .map_or(crate::DEFAULT_MODULE_NAME, Box::as_ref);
+            let called = unit_called_holders.get(i).map_or(&[][..], Vec::as_slice);
+            let mfr = mf_refusals.get(&uid).map(Vec::as_slice);
+            Some(eval_round0_unit(
                 kp,
                 program,
-                cid,
-                u.top(),
+                u,
                 uid,
-                &class_to_unit,
                 unit_mod,
-                &mut remaining,
-            ) {
-                push_reason(&mut unit_reasons, r);
-            }
-            if remaining.is_exhausted() {
-                any_exhausted = true;
-            }
-            if let Some(r) = check_value_class_form(kp, program, cid, u.classes()) {
-                push_reason(&mut unit_reasons, r);
-            }
-        }
+                &class_to_unit,
+                &is_kotlin,
+                added_refs,
+                lift_other,
+                called,
+                mfr,
+                mf_budget_exhausted,
+                initial_avail,
+                method_cap,
+            ))
+        })
+        .collect();
+    if is_cancelled(cancel) {
+        return None;
+    }
 
-        let mut run_capped =
-            |f: &mut dyn FnMut(&PlanCx<'_>) -> Option<KotlinRefusal>| -> Option<KotlinRefusal> {
-                let cap = remaining.remaining().min(method_cap);
-                let sub_cx = PlanCx::new(
-                    program,
-                    kp,
-                    &lang_fn,
-                    &unit_of,
-                    added_refs,
-                    lift_other,
-                    Fuel::new(cap),
-                );
-                let res = f(&sub_cx);
-                let spent = cap.saturating_sub(sub_cx.fuel_left());
-                let _ = remaining.consume(spent);
-                if sub_cx.exhausted() {
-                    any_exhausted = true;
-                }
-                unit_named_java.extend(sub_cx.take_named_java());
-                res
-            };
+    let mut fallback_from: Option<usize> = None;
+    for (i, out_opt) in parallel_round0.into_iter().enumerate() {
+        let Some(out) = out_opt else {
+            continue;
+        };
+        if remaining.is_exhausted()
+            || remaining.remaining() < out.spent_total.saturating_add(method_cap)
+        {
+            fallback_from = Some(i);
+            break;
+        }
+        let _ = remaining.consume(out.spent_total);
+        commit_round0_unit(i, out, &mut suspend_deps, &mut owner_deps, &mut reasons);
+    }
 
-        // (2) Coroutines: state-machine classes, suspend functions without a machine (tail-call
-        // and no-point rows) + E6 checks.
-        if let Ok(mut q) = queried.lock() {
-            q.clear();
-        }
-        for &cid in u.classes() {
-            if kp.facts().machine(cid).is_some() {
-                if let Some(r) = run_capped(&mut |cx| crate::coroutines::plan_check(cx, cid)) {
-                    push_reason(&mut unit_reasons, r);
-                }
+    if let Some(start_i) = fallback_from {
+        for (i, u) in units.iter().enumerate().skip(start_i) {
+            if !is_candidate.get(i).copied().unwrap_or(false) {
+                continue;
             }
-            if let Some(r) =
-                run_capped(&mut |cx| crate::coroutines::suspend_fns_plan_check(cx, cid))
-            {
-                push_reason(&mut unit_reasons, r);
+            if is_cancelled(cancel) {
+                return None;
             }
-        }
-        let mut read_units = queried
-            .lock()
-            .map(|mut q| std::mem::take(&mut *q))
-            .unwrap_or_default();
-        read_units.retain(|&o| o != uid);
-        if !read_units.is_empty() {
-            if let Some(slot) = suspend_deps.get_mut(i) {
-                slot.extend(read_units);
-                slot.sort_unstable();
-                slot.dedup();
-            }
-        }
-        if let Some(prev) = reasons.get_mut(i) {
-            for r in std::mem::take(prev) {
-                push_reason(&mut unit_reasons, r);
-            }
-        }
-
-        // (3) `<clinit>` check (§6.2).
-        for &cid in u.classes() {
-            if !kp.facts().is_fold_hidden_class(cid) {
-                if let Some(r) =
-                    run_capped(&mut |cx| crate::pass::objects::clinit_plan_check(cx, cid))
-                {
-                    push_reason(&mut unit_reasons, r);
-                }
-            }
-        }
-
-        // (4) Compose checks (§6.2): composables, composable callers, singleton holders.
-        for &cid in u.classes() {
-            if kp.facts().is_singleton_holder(cid) {
-                if let Some(r) =
-                    run_capped(&mut |cx| crate::pass::compose::holder_plan_check(cx, cid))
-                {
-                    push_reason(&mut unit_reasons, r);
-                }
-            }
-            if let Some(def) = program.get_class_by_id(cid) {
-                for m in &def.methods {
-                    if kp.facts().is_composable(m.id)
-                        || kp.facts().composable_callers().contains(&m.id)
-                    {
-                        let mid = m.id;
-                        if let Some(r) =
-                            run_capped(&mut |cx| crate::pass::compose::plan_check(cx, mid))
-                        {
-                            push_reason(&mut unit_reasons, r);
-                        }
-                    }
-                }
-            }
-        }
-        // Only the singleton holders this unit actually calls (O(called_holders), not O(H)).
-        for &holder in unit_called_holders.get(i).map_or(&[][..], Vec::as_slice) {
-            if let Some(r) = run_capped(&mut |cx| {
-                let res = crate::pass::compose::holder_plan_check(cx, holder);
-                if let Some(&h_unit) = class_to_unit.get(&holder) {
-                    if h_unit != uid {
-                        let _ = cx.is_kotlin(h_unit);
-                    }
-                }
-                res
-            }) {
-                push_reason(&mut unit_reasons, r);
-            }
-        }
-
-        // (5) Multi-file facade refusals (§1.3).
-        if let Some(mfr) = mf_refusals.get(&uid) {
-            for r in mfr {
-                push_reason(&mut unit_reasons, r.clone());
-            }
-        }
-
-        // (6) Plan budget exhaustion (§2.1).
-        if kp.plan_budget_exhausted() || mf_budget_exhausted || any_exhausted {
-            push_reason(&mut unit_reasons, KotlinRefusal::new("budget"));
-        }
-
-        if let Some(deps) = owner_deps.get_mut(i) {
-            for dep in unit_named_java {
-                deps.insert(dep);
-            }
-        }
-        if let Some(slot) = reasons.get_mut(i) {
-            *slot = unit_reasons;
+            let uid = UnitId(u32::try_from(i).unwrap_or(u32::MAX));
+            let unit_mod = modules
+                .get(i)
+                .map_or(crate::DEFAULT_MODULE_NAME, Box::as_ref);
+            let called = unit_called_holders.get(i).map_or(&[][..], Vec::as_slice);
+            let mfr = mf_refusals.get(&uid).map(Vec::as_slice);
+            let out = eval_round0_unit(
+                kp,
+                program,
+                u,
+                uid,
+                unit_mod,
+                &class_to_unit,
+                &is_kotlin,
+                added_refs,
+                lift_other,
+                called,
+                mfr,
+                mf_budget_exhausted,
+                remaining.remaining(),
+                method_cap,
+            );
+            let _ = remaining.consume(out.spent_total);
+            commit_round0_unit(i, out, &mut suspend_deps, &mut owner_deps, &mut reasons);
         }
     }
 
@@ -548,6 +553,9 @@ pub fn languages(
         &mut remaining,
     );
     *fuel = remaining;
+    if is_cancelled(cancel) {
+        return None;
+    }
 
     // 6. Owner sets: exact least fixpoint over all Java candidate units (§6.3) in O(V + E).
     let owners = compute_owner_sets(n, &is_candidate, &is_kotlin, &reasons, &owner_deps);
@@ -556,8 +564,19 @@ pub fn languages(
     let (groups, group_members) = build_file_groups(kp, program, units, &is_kotlin);
 
     // 8. Per-unit Kotlin modes (propagated across file groups for JVM-default and concat modes).
-    let jvm_default = compute_jvm_default_modes(kp, program, units, &group_members);
-    let concat = compute_concat_modes(program, units, &is_kotlin, &group_members, lift_other, fuel);
+    let jvm_default = compute_jvm_default_modes(kp, program, units, &group_members, cancel)?;
+    let concat = compute_concat_modes(
+        program,
+        units,
+        &is_kotlin,
+        &group_members,
+        lift_other,
+        fuel,
+        cancel,
+    )?;
+    if is_cancelled(cancel) {
+        return None;
+    }
 
     // 9. Census (§6.3).
     let (census, unit_census) = census::compute(
@@ -582,7 +601,7 @@ pub fn languages(
         })
         .collect();
 
-    KotlinUnits {
+    Some(KotlinUnits {
         unit_count: n,
         is_kotlin,
         languages,
@@ -594,6 +613,202 @@ pub fn languages(
         modules,
         census,
         unit_census,
+    })
+}
+
+struct Round0UnitOut {
+    read_units: Vec<UnitId>,
+    unit_named_java: Vec<UnitId>,
+    unit_reasons: Vec<KotlinRefusal>,
+    spent_total: u64,
+}
+
+fn commit_round0_unit(
+    i: usize,
+    out: Round0UnitOut,
+    suspend_deps: &mut [Vec<UnitId>],
+    owner_deps: &mut [BTreeSet<UnitId>],
+    reasons: &mut [Vec<KotlinRefusal>],
+) {
+    if !out.read_units.is_empty() {
+        if let Some(slot) = suspend_deps.get_mut(i) {
+            slot.extend(out.read_units);
+            slot.sort_unstable();
+            slot.dedup();
+        }
+    }
+    if let Some(deps) = owner_deps.get_mut(i) {
+        for dep in out.unit_named_java {
+            deps.insert(dep);
+        }
+    }
+    if let Some(slot) = reasons.get_mut(i) {
+        let mut combined = out.unit_reasons;
+        for r in std::mem::take(slot) {
+            push_reason(&mut combined, r);
+        }
+        *slot = combined;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_round0_unit(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    u: &UnitPlan,
+    uid: UnitId,
+    unit_mod: &str,
+    class_to_unit: &ClassUnitMap,
+    is_kotlin: &[bool],
+    added_refs: Option<&DeclRefs>,
+    lift_other: LiftOther<'_>,
+    called_holders: &[ClassId],
+    mf_refusals: Option<&[KotlinRefusal]>,
+    mf_budget_exhausted: bool,
+    fuel_avail: u64,
+    method_cap: u64,
+) -> Round0UnitOut {
+    let unit_of = |c: ClassId| class_to_unit.get(c);
+    let mut local_rem = Fuel::new(fuel_avail);
+    let queried: Mutex<Vec<UnitId>> = Mutex::new(Vec::new());
+    let lang_fn = |other: UnitId| {
+        if let Ok(mut q) = queried.lock() {
+            q.push(other);
+        }
+        is_kotlin.get(other.index()).copied().unwrap_or(false)
+    };
+
+    let mut any_exhausted = local_rem.is_exhausted();
+    let mut unit_named_java: Vec<UnitId> = Vec::new();
+    let mut unit_reasons: Vec<KotlinRefusal> = Vec::new();
+
+    // (1) No Kotlin form (§1.2, §5.1, §5.2).
+    for &cid in u.classes() {
+        if let Some(r) = check_kotlin_form(
+            kp,
+            program,
+            cid,
+            u.top(),
+            uid,
+            class_to_unit,
+            unit_mod,
+            &mut local_rem,
+        ) {
+            push_reason(&mut unit_reasons, r);
+        }
+        if local_rem.is_exhausted() {
+            any_exhausted = true;
+        }
+        if let Some(r) = check_value_class_form(kp, program, cid, u.classes()) {
+            push_reason(&mut unit_reasons, r);
+        }
+    }
+
+    let mut run_capped =
+        |f: &mut dyn FnMut(&PlanCx<'_>) -> Option<KotlinRefusal>| -> Option<KotlinRefusal> {
+            let cap = local_rem.remaining().min(method_cap);
+            let sub_cx = PlanCx::new(
+                program,
+                kp,
+                &lang_fn,
+                &unit_of,
+                added_refs,
+                lift_other,
+                Fuel::new(cap),
+            );
+            let res = f(&sub_cx);
+            let spent = cap.saturating_sub(sub_cx.fuel_left());
+            let _ = local_rem.consume(spent);
+            if sub_cx.exhausted() {
+                any_exhausted = true;
+            }
+            unit_named_java.extend(sub_cx.take_named_java());
+            res
+        };
+
+    // (2) Coroutines: state-machine classes, suspend functions without a machine + E6 checks.
+    if let Ok(mut q) = queried.lock() {
+        q.clear();
+    }
+    for &cid in u.classes() {
+        if kp.facts().machine(cid).is_some() {
+            if let Some(r) = run_capped(&mut |cx| crate::coroutines::plan_check(cx, cid)) {
+                push_reason(&mut unit_reasons, r);
+            }
+        }
+        if let Some(r) = run_capped(&mut |cx| crate::coroutines::suspend_fns_plan_check(cx, cid)) {
+            push_reason(&mut unit_reasons, r);
+        }
+    }
+    let mut read_units = queried
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default();
+    read_units.retain(|&o| o != uid);
+
+    // (3) `<clinit>` check (§6.2).
+    for &cid in u.classes() {
+        if !kp.facts().is_fold_hidden_class(cid) {
+            if let Some(r) = run_capped(&mut |cx| crate::pass::objects::clinit_plan_check(cx, cid))
+            {
+                push_reason(&mut unit_reasons, r);
+            }
+        }
+    }
+
+    // (4) Compose checks (§6.2): composables, composable callers, singleton holders.
+    for &cid in u.classes() {
+        if kp.facts().is_singleton_holder(cid) {
+            if let Some(r) = run_capped(&mut |cx| crate::pass::compose::holder_plan_check(cx, cid))
+            {
+                push_reason(&mut unit_reasons, r);
+            }
+        }
+        if let Some(def) = program.get_class_by_id(cid) {
+            for m in &def.methods {
+                if kp.facts().is_composable(m.id) || kp.facts().composable_callers().contains(&m.id)
+                {
+                    let mid = m.id;
+                    if let Some(r) = run_capped(&mut |cx| crate::pass::compose::plan_check(cx, mid))
+                    {
+                        push_reason(&mut unit_reasons, r);
+                    }
+                }
+            }
+        }
+    }
+    for &holder in called_holders {
+        if let Some(r) = run_capped(&mut |cx| {
+            let res = crate::pass::compose::holder_plan_check(cx, holder);
+            if let Some(h_unit) = class_to_unit.get(holder) {
+                if h_unit != uid {
+                    let _ = cx.is_kotlin(h_unit);
+                }
+            }
+            res
+        }) {
+            push_reason(&mut unit_reasons, r);
+        }
+    }
+
+    // (5) Multi-file facade refusals (§1.3).
+    if let Some(mfr) = mf_refusals {
+        for r in mfr {
+            push_reason(&mut unit_reasons, r.clone());
+        }
+    }
+
+    // (6) Plan budget exhaustion (§2.1).
+    if kp.plan_budget_exhausted() || mf_budget_exhausted || any_exhausted {
+        push_reason(&mut unit_reasons, KotlinRefusal::new("budget"));
+    }
+
+    let spent_total = fuel_avail.saturating_sub(local_rem.remaining());
+    Round0UnitOut {
+        read_units,
+        unit_named_java,
+        unit_reasons,
+        spent_total,
     }
 }
 
@@ -604,7 +819,7 @@ pub fn languages(
 fn propagate_fallbacks(
     kp: &KotlinProgram,
     n: usize,
-    class_to_unit: &BTreeMap<ClassId, UnitId>,
+    class_to_unit: &ClassUnitMap,
     is_candidate: &[bool],
     suspend_deps: &[Vec<UnitId>],
     composable_deps: &[Vec<UnitId>],
@@ -648,7 +863,7 @@ fn propagate_fallbacks(
     let mut unit_holders: Vec<Vec<ClassId>> = vec![Vec::new(); n];
     for (&holder, users) in holder_users {
         let mut peers: Vec<UnitId> = Vec::with_capacity(users.len() + 1);
-        if let Some(&h_unit) = class_to_unit.get(&holder) {
+        if let Some(h_unit) = class_to_unit.get(holder) {
             peers.push(h_unit);
         }
         peers.extend(users.iter().copied());
@@ -873,7 +1088,7 @@ fn is_single_site_anonymous_in_unit(
     def: &ClassDef,
     unit_top: ClassId,
     uid: UnitId,
-    class_to_unit: &BTreeMap<ClassId, UnitId>,
+    class_to_unit: &ClassUnitMap,
     fuel: &mut Fuel,
 ) -> bool {
     if def.id == unit_top
@@ -922,13 +1137,13 @@ fn is_single_site_anonymous_in_unit(
         return false;
     };
     let caller_cid = program.method_def(site.method).map(|(cd, _)| cd.id);
-    if !caller_cid.is_some_and(|c| c != def.id && class_to_unit.get(&c) == Some(&uid)) {
+    if !caller_cid.is_some_and(|c| c != def.id && class_to_unit.get(c) == Some(uid)) {
         return false;
     }
     let site_in_unit = |m: MethodId| -> bool {
         program
             .method_def(m)
-            .is_some_and(|(cd, _)| class_to_unit.get(&cd.id) == Some(&uid))
+            .is_some_and(|(cd, _)| class_to_unit.get(cd.id) == Some(uid))
     };
     let type_xrefs = program.xrefs_to_type(def.ty);
     if fuel.consume((type_xrefs.len() as u64).max(1)).is_err() {
@@ -967,7 +1182,7 @@ fn check_kotlin_form(
     cid: ClassId,
     unit_top: ClassId,
     uid: UnitId,
-    class_to_unit: &BTreeMap<ClassId, UnitId>,
+    class_to_unit: &ClassUnitMap,
     unit_module: &str,
     fuel: &mut Fuel,
 ) -> Option<KotlinRefusal> {
@@ -993,7 +1208,7 @@ fn check_kotlin_form(
     {
         return None;
     }
-    if is_default_impls_class(kp, program, def, |c| class_to_unit.get(&c) == Some(&uid)) {
+    if is_default_impls_class(kp, program, def, |c| class_to_unit.get(c) == Some(uid)) {
         return None;
     }
     let has_meta = kp.is_kotlin_class(cid);
@@ -1100,7 +1315,7 @@ fn check_kotlin_form(
             let comp_ty = s.field(f.id).ty;
             let comp_cid = program.class_id(comp_ty)?;
             if facts.structural_companions().get(&comp_cid) == Some(&cid)
-                && class_to_unit.get(&comp_cid) == Some(&uid)
+                && class_to_unit.get(comp_cid) == Some(uid)
             {
                 crate::pass::objects::find_singleton_field(program, def, comp_ty)
             } else {
@@ -1703,7 +1918,7 @@ enum ForwarderCheck {
 fn check_multifile_facades(
     kp: &KotlinProgram,
     program: &Program<'_>,
-    class_to_unit: &BTreeMap<ClassId, UnitId>,
+    class_to_unit: &ClassUnitMap,
     lift_other: LiftOther<'_>,
     fuel: &mut Fuel,
 ) -> (BTreeMap<UnitId, Vec<KotlinRefusal>>, bool) {
@@ -1799,7 +2014,7 @@ fn check_multifile_facades(
         if pkgs.len() > 1 {
             let r = KotlinRefusal::new("multi-file facade: parts in different packages");
             for &cid in parts {
-                if let Some(&u) = class_to_unit.get(&cid) {
+                if let Some(u) = class_to_unit.get(cid) {
                     push_reason(refusals.entry(u).or_default(), r.clone());
                 }
             }
@@ -1812,7 +2027,7 @@ fn check_multifile_facades(
         if budget_exhausted {
             break;
         }
-        let Some(&u) = class_to_unit.get(&cid) else {
+        let Some(u) = class_to_unit.get(cid) else {
             continue;
         };
         let mut pkgs: BTreeSet<&str> = BTreeSet::new();
@@ -1828,7 +2043,7 @@ fn check_multifile_facades(
             let r = KotlinRefusal::new("multi-file facade: parts in different packages");
             push_reason(refusals.entry(u).or_default(), r.clone());
             for &pcid in &parts {
-                if let Some(&pu) = class_to_unit.get(&pcid) {
+                if let Some(pu) = class_to_unit.get(pcid) {
                     push_reason(refusals.entry(pu).or_default(), r.clone());
                 }
             }
@@ -2242,11 +2457,20 @@ fn compute_jvm_default_modes(
     program: &Program<'_>,
     units: &[UnitPlan],
     group_members: &BTreeMap<u32, Vec<UnitId>>,
-) -> Vec<JvmDefaultMode> {
+    cancel: Option<&AtomicBool>,
+) -> Option<Vec<JvmDefaultMode>> {
     let per_unit: Vec<JvmDefaultSignals> = units
-        .iter()
-        .map(|u| unit_jvm_default_signals(kp, program, u))
+        .par_iter()
+        .map(|u| {
+            if is_cancelled(cancel) {
+                return JvmDefaultSignals::default();
+            }
+            unit_jvm_default_signals(kp, program, u)
+        })
         .collect();
+    if is_cancelled(cancel) {
+        return None;
+    }
     let mut modes = vec![JvmDefaultMode::Enable; units.len()];
     for members in group_members.values() {
         let mut combined = JvmDefaultSignals::default();
@@ -2262,7 +2486,7 @@ fn compute_jvm_default_modes(
             }
         }
     }
-    modes
+    Some(modes)
 }
 
 /// Per-unit string concatenation mode votes (`docs/KOTLIN.md` §4.7).
@@ -2298,21 +2522,62 @@ fn compute_concat_modes(
     group_members: &BTreeMap<u32, Vec<UnitId>>,
     lift_other: LiftOther<'_>,
     fuel: &mut Fuel,
-) -> Vec<ConcatMode> {
+    cancel: Option<&AtomicBool>,
+) -> Option<Vec<ConcatMode>> {
     let mut modes = vec![ConcatMode::Indy; units.len()];
     let sb_ty = program.symbols().lookup_type("Ljava/lang/StringBuilder;");
     let mut per_unit = vec![ConcatVotes::default(); units.len()];
 
-    for (i, u) in units.iter().enumerate() {
-        if !is_kotlin.get(i).copied().unwrap_or(false) {
-            continue;
+    if !fuel.is_exhausted() {
+        let initial_avail = fuel.remaining();
+        let parallel: Vec<Option<(ConcatVotes, u64)>> = units
+            .par_iter()
+            .enumerate()
+            .map(|(i, u)| {
+                if !is_kotlin.get(i).copied().unwrap_or(false) || is_cancelled(cancel) {
+                    return None;
+                }
+                let mut local_fuel = Fuel::new(initial_avail);
+                let votes = unit_concat_votes(program, u, sb_ty, lift_other, &mut local_fuel);
+                let spent = initial_avail.saturating_sub(local_fuel.remaining());
+                Some((votes, spent))
+            })
+            .collect();
+        if is_cancelled(cancel) {
+            return None;
         }
-        if fuel.is_exhausted() {
-            break;
+
+        let mut fallback_from: Option<usize> = None;
+        for (i, item) in parallel.into_iter().enumerate() {
+            let Some((votes, spent)) = item else {
+                continue;
+            };
+            if fuel.is_exhausted() || fuel.remaining() <= spent {
+                fallback_from = Some(i);
+                break;
+            }
+            let _ = fuel.consume(spent);
+            if let Some(slot) = per_unit.get_mut(i) {
+                *slot = votes;
+            }
         }
-        let votes = unit_concat_votes(program, u, sb_ty, lift_other, fuel);
-        if let Some(slot) = per_unit.get_mut(i) {
-            *slot = votes;
+
+        if let Some(start_i) = fallback_from {
+            for (i, u) in units.iter().enumerate().skip(start_i) {
+                if !is_kotlin.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
+                if is_cancelled(cancel) {
+                    return None;
+                }
+                if fuel.is_exhausted() {
+                    break;
+                }
+                let votes = unit_concat_votes(program, u, sb_ty, lift_other, fuel);
+                if let Some(slot) = per_unit.get_mut(i) {
+                    *slot = votes;
+                }
+            }
         }
     }
 
@@ -2330,7 +2595,7 @@ fn compute_concat_modes(
             }
         }
     }
-    modes
+    Some(modes)
 }
 
 /// Cap on deciding chains inspected per unit so plan time stays linear even on huge units.
@@ -3020,7 +3285,7 @@ mod tests {
         let lift = |_: MethodId| None;
         let kp = crate::plan::plan(&program, &opts, &lift, &mut fuel);
 
-        let mut class_to_unit = BTreeMap::new();
+        let mut class_to_unit = ClassUnitMap::default();
         class_to_unit.insert(ClassId(10), UnitId(0));
 
         let is_candidate = vec![true, true, false];
@@ -3094,5 +3359,26 @@ mod tests {
                 assert!(o.contains(KotlinStage::K4));
             }
         }
+    }
+
+    #[test]
+    fn languages_cancellable_honors_cancel_flag() {
+        let program = Program::new();
+        let opts = crate::plan::KotlinOptions::default();
+        let mut fuel = Fuel::new(100_000);
+        let lift = |_: MethodId| None;
+        let kp = crate::plan::plan(&program, &opts, &lift, &mut fuel);
+        let cancel = AtomicBool::new(true);
+        let res = languages_cancellable(&kp, &program, &[], None, &lift, &mut fuel, Some(&cancel));
+        assert!(
+            res.is_none(),
+            "pre-cancelled languages_cancellable must return None"
+        );
+        cancel.store(false, Ordering::Relaxed);
+        let res = languages_cancellable(&kp, &program, &[], None, &lift, &mut fuel, Some(&cancel));
+        assert!(
+            res.is_some(),
+            "uncancelled languages_cancellable must succeed"
+        );
     }
 }

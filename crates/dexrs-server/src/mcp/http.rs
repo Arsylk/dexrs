@@ -200,7 +200,8 @@ pub(crate) fn start_http_server(
         }
     }
     if let Some(spec) = opts.initial_spec {
-        let _ = manager.open_project(spec)?;
+        let summary = manager.open_project(spec)?;
+        let _ = manager.schedule_plan(&summary.id);
     }
 
     let listener = TcpListener::bind(addr)?;

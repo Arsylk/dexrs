@@ -27,8 +27,8 @@ use dexrs_container::{Artifact, ArtifactKind, Bytes, DexEntry, classes_dex_numbe
 use dexrs_decompile::{
     DecompileOptions, FileKey, Hooks, KotlinGroupMember, OutputTarget, StageRun, UnitOutput,
     UserRenames, VerifyMode, assemble_kotlin_group, can_merge_kotlin_group, decompile_unit,
-    is_valid_user_identifier, kotlin_facade_simple, kotlin_file_stem, plan, plan_file_paths,
-    replan_aliases, stage_records,
+    is_valid_user_identifier, kotlin_facade_simple, kotlin_file_stem, plan_cancellable,
+    plan_file_paths, replan_aliases, stage_records,
 };
 use dexrs_idioms::{Plan, RefKey, UnitId, referring_classes};
 use dexrs_ir::Fuel;
@@ -5978,7 +5978,27 @@ impl ProjectContext<'_> {
             }
 
             let hooks = self.hook_session.hooks();
-            let base_plan = plan(self.program, &self.base_opts, &hooks);
+            let Some(base_plan) =
+                plan_cancellable(self.program, &self.base_opts, &hooks, self.shutdown)
+            else {
+                {
+                    let mut state = self
+                        .plan_state
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if matches!(*state, PlanState::Planning) {
+                        *state = PlanState::Unplanned;
+                    }
+                }
+                let mut flight = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *flight = PlanFlight::Idle;
+                drop(flight);
+                cv.notify_all();
+                plan_guard.finished = true;
+                return Err(ProjectError::Cancelled);
+            };
             let fatal_err = base_plan
                 .stage()
                 .and_then(dexrs_idioms::StagePlan::fatal)
@@ -8275,7 +8295,9 @@ impl ProjectContext<'_> {
             alt_opts.target = want_target;
             alt_opts.rename_short = want_rename_short;
             alt_opts.compose_plain = want_compose_plain;
-            let built = plan(self.program, &alt_opts, &hooks);
+            let Some(built) = plan_cancellable(self.program, &alt_opts, &hooks, cancel) else {
+                return Err(ProjectError::Cancelled);
+            };
             if let Some(fatal) = built.stage().and_then(dexrs_idioms::StagePlan::fatal) {
                 return Err(ProjectError::Decompile(fatal.to_owned()));
             }
@@ -11446,7 +11468,7 @@ mod tests {
 
             let level1 = Level1Index::build(&program, &entries, Vec::new());
             let hooks = Hooks::default();
-            let base = plan(&program, &opts, &hooks);
+            let base = dexrs_decompile::plan(&program, &opts, &hooks);
             let shell = base
                 .clone()
                 .with_aliases_and_env(AliasTable::new(), NameEnv::new());
