@@ -7,6 +7,7 @@
 //! Java property-syntax fallback when a field shadows the getter, SAM constructors for
 //! ambiguous lambda arguments, and overload-disambiguating casts.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
@@ -16,20 +17,19 @@ use dexrs_ast::{
 };
 use dexrs_idioms::{IdiomTarget, LEGALISE, Pass, Scope, UnitFacts};
 use dexrs_ir::{BlockId, Fuel, InstId, InvokeTarget, Terminator};
-use dexrs_model::{ClassId, InvokeKind, MethodId, Prim, Subtype};
+use dexrs_model::{ClassId, FieldId, InvokeKind, MethodId, Prim, Subtype};
 use dexrs_types::{Nullability, UseAt, UseSite};
 
 use super::flow::{
-    BodyStability, Child, Env, Fact, collect_assigned_in_expr, collect_assigned_in_stmts,
-    collect_body_stability, expr_diverges, facts_of, stmt_contains_break_to,
-    visit_expr_children_and_blocks,
+    Child, Env, Fact, collect_assigned_in_expr, collect_assigned_in_stmts, collect_body_stability,
+    expr_diverges, facts_of, stmt_contains_break_to, visit_expr_children_and_blocks,
 };
 use super::hoist::{hoist_assignments, hoist_standalone_expr};
 use super::kty::{
     KTy, Known, Null, is_number, jtype_id, literal_fits, of_jtype, of_ktype, promoted,
 };
 use super::names::{has_accessible_field, java_property_name};
-use super::overload::{CallArgs, CallResolution, check_call, check_ctor};
+use super::overload::{CallArgs, CallResolution, OverloadCache, check_call, check_ctor};
 use super::typing::{
     Cx, MethodView, cast_prints_non_null, kotlin_prim_name, parse_desc_jtype, parse_param_descs,
 };
@@ -57,19 +57,23 @@ impl Pass for KotlinLegalise {
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
         let mut changed = false;
+        let known = Known::of(facts.program);
+        let overload_cache = RefCell::new(OverloadCache::default());
         // Legalise holds the unit mutably, so the helpers whose results are surely non-null
         // and the visible static JVM-only methods are found first and read through this
         // thread's slots while the unit is legalised.
         let _helpers = NonNullHelpers::install(
             surely_non_null_helpers(unit, fuel),
             static_jvm_methods(unit),
+            folded_or_kotlin_methods(unit),
+            jvm_nullable_fields(unit),
             class_captured_locals(unit, fuel),
         );
         for class in &mut unit.classes {
             if fuel.remaining() == 0 {
                 break;
             }
-            if legalise_class(class, facts, fuel) {
+            if legalise_class(class, &known, &overload_cache, facts, fuel) {
                 changed = true;
             }
         }
@@ -77,7 +81,13 @@ impl Pass for KotlinLegalise {
     }
 }
 
-fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+fn legalise_class(
+    class: &mut ClassAst,
+    known: &Known,
+    overload_cache: &RefCell<OverloadCache>,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
+) -> bool {
     // An anonymous class printed at its creation site (`object : T { .. }`) is hidden from
     // the class list but its members print, so they are legalised like any other class's.
     let printed_in_place = class
@@ -88,15 +98,36 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
         return false;
     }
     let class_ty = class.ty;
-    let known = Known::of(facts.program);
     let mut changed = false;
 
-    if align_raw_super_override_params(class, facts, &known, fuel) {
+    if align_raw_super_override_params(class, facts, known, fuel) {
         changed = true;
     }
-    if align_generic_super_overrides(class, facts, &known, fuel) {
+    if align_generic_super_overrides(class, facts, known, fuel) {
         changed = true;
     }
+    if refine_private_r8_helpers(class, facts, known, fuel) {
+        changed = true;
+    }
+
+    let prop_fun_tys: BTreeMap<dexrs_ast::PropertyId, KType> = class
+        .kotlin
+        .as_deref()
+        .map(|kcls| {
+            kcls.properties
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, p)| {
+                    p.ty.fun_type.as_ref()?;
+                    let pid = dexrs_ast::PropertyId {
+                        class: class.id,
+                        index: u32::try_from(idx).ok()?,
+                    };
+                    Some((pid, p.ty.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     for member in &mut class.members {
         if fuel.remaining() == 0 {
@@ -107,14 +138,30 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                 if m.hidden.is_some() {
                     continue;
                 }
-                if legalise_method(class_ty, m, &known, facts, fuel) {
+                if legalise_method(
+                    class_ty,
+                    m,
+                    known,
+                    overload_cache,
+                    &prop_fun_tys,
+                    facts,
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
             MemberAst::Synth(sm) => {
                 let ret = sm.ret.clone();
                 let scope = Scope::new(facts, class_ty).with_return(&ret);
-                if legalise_body(&mut sm.body, None, None, &scope, fuel) {
+                if legalise_body(
+                    &mut sm.body,
+                    None,
+                    None,
+                    known,
+                    overload_cache,
+                    &scope,
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
@@ -123,9 +170,17 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     continue;
                 }
                 if let Some(init) = &mut f.init {
-                    let target_ty = of_jtype(&known, &f.ty, Null::Platform);
+                    let target_ty = of_jtype(known, &f.ty, Null::Platform);
                     let scope = Scope::new(facts, class_ty);
-                    if legalise_expr_init(init, &mut f.locals, Some(&target_ty), &scope, fuel) {
+                    if legalise_expr_init(
+                        init,
+                        &mut f.locals,
+                        Some(&target_ty),
+                        known,
+                        overload_cache,
+                        &scope,
+                        fuel,
+                    ) {
                         changed = true;
                     }
                 }
@@ -138,7 +193,7 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
     if (!class.enum_constants.is_empty() || !class.named_enum_constants.is_empty())
         && fuel.remaining() > 0
     {
-        let enum_param_tys = enum_ctor_param_types(class, &known);
+        let enum_param_tys = enum_ctor_param_types(class, known);
         let scope = Scope::new(facts, class_ty);
         for ec in &mut class.enum_constants {
             if fuel.remaining() == 0 {
@@ -152,7 +207,15 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     break;
                 }
                 let target = targets.and_then(|ps| ps.get(i));
-                if legalise_expr_init(arg, &mut ec.locals, target, &scope, fuel) {
+                if legalise_expr_init(
+                    arg,
+                    &mut ec.locals,
+                    target,
+                    known,
+                    overload_cache,
+                    &scope,
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
@@ -169,7 +232,15 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     break;
                 }
                 let target = targets.and_then(|ps| ps.get(i));
-                if legalise_expr_init(arg, &mut ec.locals, target, &scope, fuel) {
+                if legalise_expr_init(
+                    arg,
+                    &mut ec.locals,
+                    target,
+                    known,
+                    overload_cache,
+                    &scope,
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
@@ -188,8 +259,16 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     break;
                 }
                 if let Some(def) = &mut p.default {
-                    let target_ty = of_ktype(&known, &p.ty);
-                    if legalise_expr_init(def, &mut kcls.locals, Some(&target_ty), &pscope, fuel) {
+                    let target_ty = of_ktype(known, &p.ty);
+                    if legalise_expr_init(
+                        def,
+                        &mut kcls.locals,
+                        Some(&target_ty),
+                        known,
+                        overload_cache,
+                        &pscope,
+                        fuel,
+                    ) {
                         changed = true;
                     }
                 }
@@ -199,7 +278,15 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     if fuel.remaining() == 0 {
                         break;
                     }
-                    if legalise_expr_init(arg, &mut kcls.locals, None, &pscope, fuel) {
+                    if legalise_expr_init(
+                        arg,
+                        &mut kcls.locals,
+                        None,
+                        known,
+                        overload_cache,
+                        &pscope,
+                        fuel,
+                    ) {
                         changed = true;
                     }
                 }
@@ -220,7 +307,15 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     stmts: std::mem::take(stmts),
                     locals: std::mem::take(&mut kcls.locals),
                 };
-                if legalise_body(&mut tmp, primary_ctor, None, &init_scope, fuel) {
+                if legalise_body(
+                    &mut tmp,
+                    primary_ctor,
+                    None,
+                    known,
+                    overload_cache,
+                    &init_scope,
+                    fuel,
+                ) {
                     changed = true;
                 }
                 *stmts = tmp.stmts;
@@ -249,8 +344,16 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                         changed = true;
                     }
                 }
-                let target_ty = of_ktype(&known, &prop.ty);
-                if legalise_expr_init(init, &mut kcls.locals, Some(&target_ty), &base_scope, fuel) {
+                let target_ty = of_ktype(known, &prop.ty);
+                if legalise_expr_init(
+                    init,
+                    &mut kcls.locals,
+                    Some(&target_ty),
+                    known,
+                    overload_cache,
+                    &base_scope,
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
@@ -261,7 +364,15 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                 if coerce_lazy_delegate(del, &prop.ty, &base_scope, facts) {
                     changed = true;
                 }
-                if legalise_expr_init(del, &mut kcls.locals, None, &base_scope, fuel) {
+                if legalise_expr_init(
+                    del,
+                    &mut kcls.locals,
+                    None,
+                    known,
+                    overload_cache,
+                    &base_scope,
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
@@ -272,7 +383,7 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     let is_static = method_is_static(facts, class_ty, g);
                     gscope = gscope.with_method(g, is_static);
                 }
-                if legalise_body(gb, prop.getter, None, &gscope, fuel) {
+                if legalise_body(gb, prop.getter, None, known, overload_cache, &gscope, fuel) {
                     changed = true;
                 }
             }
@@ -282,7 +393,7 @@ fn legalise_class(class: &mut ClassAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) 
                     let is_static = method_is_static(facts, class_ty, s);
                     sscope = sscope.with_method(s, is_static);
                 }
-                if legalise_body(sb, prop.setter, None, &sscope, fuel) {
+                if legalise_body(sb, prop.setter, None, known, overload_cache, &sscope, fuel) {
                     changed = true;
                 }
             }
@@ -338,6 +449,8 @@ fn legalise_method(
     class_ty: dexrs_model::TypeId,
     m: &mut MethodAst,
     known: &Known,
+    overload_cache: &RefCell<OverloadCache>,
+    prop_fun_tys: &BTreeMap<dexrs_ast::PropertyId, KType>,
     facts: &UnitFacts<'_>,
     fuel: &mut Fuel,
 ) -> bool {
@@ -349,13 +462,26 @@ fn legalise_method(
     let scope = Scope::new(facts, class_ty)
         .with_method(m.id, m.kind.is_static())
         .with_return(&ret);
+    if !prop_fun_tys.is_empty()
+        && coerce_prop_fun_assigns(&mut m.body.stmts, prop_fun_tys, &scope, facts, fuel)
+    {
+        changed = true;
+    }
     let view = MethodView {
         id: m.id,
         kind: m.kind,
         params: &m.params,
         kotlin: m.kotlin.as_deref(),
     };
-    if legalise_body(&mut m.body, Some(m.id), Some(view), &scope, fuel) {
+    if legalise_body(
+        &mut m.body,
+        Some(m.id),
+        Some(view),
+        known,
+        overload_cache,
+        &scope,
+        fuel,
+    ) {
         changed = true;
     }
     if let Some(kf) = m.kotlin.as_deref() {
@@ -371,7 +497,15 @@ fn legalise_method(
             }
             if let Some(def) = &mut p.default {
                 let target_ty = of_ktype(known, &p.ty);
-                if legalise_expr_init(def, &mut m.body.locals, Some(&target_ty), &pscope, fuel) {
+                if legalise_expr_init(
+                    def,
+                    &mut m.body.locals,
+                    Some(&target_ty),
+                    known,
+                    overload_cache,
+                    &pscope,
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
@@ -462,6 +596,8 @@ fn legalise_body(
     body: &mut Body,
     method: Option<MethodId>,
     view: Option<MethodView<'_>>,
+    known: &Known,
+    overload_cache: &RefCell<OverloadCache>,
     scope: &Scope<'_>,
     fuel: &mut Fuel,
 ) -> bool {
@@ -498,10 +634,28 @@ fn legalise_body(
         let _ = fill_locals(body, method, scope, fuel);
     }
 
-    // 2a. Inline single-use immediately-preceding lambda declarations (`var f = { ... }; call(f)`
-    //     -> `call { ... }`) so trailing-lambda calls and suspend-lambda type inference work.
+    // 2a. Inline immutable local copies of captured `FunctionN` locals (e.g. R8's `var f2 = f`
+    //     on a `crossinline` parameter inside an anonymous `FunctionN` object), and inline
+    //     single-use immediately-preceding lambda declarations (`var f = { ... }; call(f)` ->
+    //     `call { ... }`).
+    if inline_captured_fun_copies(body, scope, fuel) {
+        changed = true;
+    }
     if inline_single_use_lambdas(body, scope, fuel) {
         changed = true;
+    }
+
+    // 2a2. Attach explicit `this` receiver on unqualified Kotlin `inner class` constructions
+    //      inside an instance method of the enclosing class (`Outer.Inner(1)` -> `this.Inner(1)`),
+    //      and fold single-use local arrays built right before a `vararg` call.
+    if view.is_some_and(|v| !v.kind.is_static())
+        && attach_inner_ctor_this_receiver(body, scope, fuel)
+    {
+        changed = true;
+    }
+    if fold_local_vararg_arrays(body, scope, fuel) {
+        changed = true;
+        let _ = fill_locals(body, method, scope, fuel);
     }
 
     if fuel.remaining() == 0 {
@@ -516,32 +670,27 @@ fn legalise_body(
         return changed;
     }
 
-    // 2b. Strip redundant widening/identity reference casts (`String as CharSequence`,
-    //     `ArrayList as List`, `T as T`) that would otherwise print as nullable `as T?` and break
-    //     non-null Kotlin slots (`docs/VERIFY.md` §3.7).
-    if run_pass_on_body(
-        body,
-        scope,
-        &stability,
-        view,
-        fuel,
-        strip_redundant_casts_stmts,
-    ) {
-        changed = true;
-    }
-
-    // 2c. Rewrite Kotlin facade extension calls (`StringsKt.trim(s)` -> `s.trim()`,
-    //     `TuplesKt.to(a, b)` -> `a.to(b)`) and unwrap `vararg` `ArrayLit` calls
-    //     (`listOf(arrayOf(a, b))` -> `listOf(a, b)`).
-    if run_pass_on_body(
-        body,
-        scope,
-        &stability,
-        view,
-        fuel,
-        rewrite_kotlin_calls_stmts,
-    ) {
-        changed = true;
+    // 2b + 2c. Strip redundant casts and rewrite Kotlin facade extension / vararg calls,
+    //          sharing one `Cx` + warm `memo` across both steps.
+    {
+        let body_scope = scope.with_locals(&body.locals);
+        let cx = Cx::with_stability_method_and_cache(
+            &body_scope,
+            &body.locals,
+            &stability,
+            view,
+            *known,
+            overload_cache,
+            fuel.remaining(),
+        );
+        if run_step_on_cx(&cx, &mut body.stmts, strip_redundant_casts_stmts) {
+            changed = true;
+            cx.clear_memo();
+        }
+        if run_step_on_cx(&cx, &mut body.stmts, rewrite_kotlin_calls_stmts) {
+            changed = true;
+        }
+        let _ = cx.charge_to(fuel);
     }
     if rewrite_check_radix_to_string(body, scope, fuel) {
         changed = true;
@@ -550,10 +699,10 @@ fn legalise_body(
     // 2d. Specialise raw generic local constructors (`ArrayList()`, `Channel()`) from their
     //     consistent uses in the body, and split straight-line overwrites of an unannotated local
     //     with an incompatible type (`var x = Channel(2); ...; x = squares.iterator()`).
-    if specialise_local_generics(body, method, scope, fuel) {
+    if specialise_local_generics(body, method, known, scope, fuel) {
         changed = true;
     }
-    if specialise_ctor_generics(body, scope, fuel) {
+    if specialise_ctor_generics(body, known, scope, fuel) {
         changed = true;
     }
     if fix_receiver_lambda_args(body, scope, fuel) {
@@ -562,7 +711,14 @@ fn legalise_body(
     if coerce_local_delegates(body, scope, fuel) {
         changed = true;
     }
-    if split_incompatible_local_overwrites(body, scope, fuel) {
+    if split_incompatible_local_overwrites(body, known, scope, fuel) {
+        changed = true;
+        let _ = fill_locals(body, method, scope, fuel);
+        stability = collect_body_stability(&body.stmts, body.locals.len(), &mut || {
+            fuel.consume(1).is_ok()
+        });
+    }
+    if hoist_nullable_field_derefs(body, scope, fuel) {
         changed = true;
         let _ = fill_locals(body, method, scope, fuel);
         stability = collect_body_stability(&body.stmts, body.locals.len(), &mut || {
@@ -570,95 +726,79 @@ fn legalise_body(
         });
     }
 
-    // 3. Boxing (`Integer.valueOf(x)`, `x.intValue()`).
-    if run_pass_on_body(body, scope, &stability, view, fuel, rewrite_boxing_stmts) {
-        changed = true;
+    if fuel.remaining() == 0 {
+        return changed;
     }
 
-    // 4. Conversions (compound assignment expansion, operator & slot conversions).
-    if run_pass_on_body(
-        body,
-        scope,
+    // Steps 3–9: share a single `Cx` (and warm expression-type `memo`) across all 7 passes,
+    // clearing `memo` only when a pass actually mutates the body.
+    let body_scope = scope.with_locals(&body.locals);
+    let cx = Cx::with_stability_method_and_cache(
+        &body_scope,
+        &body.locals,
         &stability,
         view,
-        fuel,
+        *known,
+        overload_cache,
+        fuel.remaining(),
+    );
+    let steps: [StmtFn; 7] = [
+        // 3. Boxing (`Integer.valueOf(x)`, `x.intValue()`).
+        rewrite_boxing_stmts,
+        // 4. Conversions (compound assignment expansion, operator & slot conversions).
         rewrite_conversions_stmts,
-    ) {
-        changed = true;
-    }
-
-    // 5. Primitive equality `!!` on boxed operand.
-    if run_pass_on_body(body, scope, &stability, view, fuel, rewrite_equality_stmts) {
-        changed = true;
-    }
-
-    // 6. `!!` at dereferences of platform-valued `T?` locals and `as T?` casts.
-    if run_pass_on_body(
-        body,
-        scope,
-        &stability,
-        view,
-        fuel,
+        // 5. Primitive equality `!!` on boxed operand.
+        rewrite_equality_stmts,
+        // 6. `!!` at dereferences of platform-valued `T?` locals and `as T?` casts.
         rewrite_deref_not_null_stmts,
-    ) {
-        changed = true;
-    }
-
-    // 7. Java property syntax (§5.6): fall back to getter/setter call when a field shadows it.
-    if run_pass_on_body(
-        body,
-        scope,
-        &stability,
-        view,
-        fuel,
+        // 7. Java property syntax (§5.6): fall back to getter/setter call when a field shadows it.
         rewrite_java_props_stmts,
-    ) {
-        changed = true;
-    }
-
-    // 8. SAM arguments (§5.6): set `sam_ctor` on ambiguous bare lambdas.
-    if run_pass_on_body(body, scope, &stability, view, fuel, rewrite_sam_args_stmts) {
-        changed = true;
-    }
-
-    // 9. Overload casts (§3.3, §5.6): cast arguments where another overload would win.
-    if run_pass_on_body(
-        body,
-        scope,
-        &stability,
-        view,
-        fuel,
+        // 8. SAM arguments (§5.6): set `sam_ctor` on ambiguous bare lambdas.
+        rewrite_sam_args_stmts,
+        // 9. Overload casts (§3.3, §5.6): cast arguments where another overload would win.
         rewrite_overload_casts_stmts,
-    ) {
-        changed = true;
+    ];
+    for step in steps {
+        if cx.exhausted() {
+            break;
+        }
+        if run_step_on_cx(&cx, &mut body.stmts, step) {
+            changed = true;
+            cx.clear_memo();
+        }
     }
+    let _ = cx.charge_to(fuel);
 
     changed
 }
 
-fn run_expr_step(
-    expr: &mut Expr,
-    locals: &[LocalDecl],
-    scope: &Scope<'_>,
-    fuel: &mut Fuel,
-    ctx: ExprCtx<'_>,
-    f: ExprFn,
-) -> bool {
-    if fuel.remaining() == 0 {
+fn run_step_on_cx(cx: &Cx<'_, '_>, stmts: &mut [Stmt], f: StmtFn) -> bool {
+    if cx.exhausted() {
         return false;
     }
-    let cx = Cx::new(scope, locals, &[], fuel.remaining());
+    cx.clear_declared();
     let mut env = Env::empty();
     let mut mutated = Vec::new();
-    let c = f(&cx, expr, &mut env, ctx, &mut mutated, 0);
-    let _ = cx.charge_to(fuel);
-    c
+    let (changed, _) = f(cx, stmts, &mut env, &mut mutated, 0);
+    changed
+}
+
+fn run_expr_step_on_cx(cx: &Cx<'_, '_>, expr: &mut Expr, ctx: ExprCtx<'_>, f: ExprFn) -> bool {
+    if cx.exhausted() {
+        return false;
+    }
+    cx.clear_declared();
+    let mut env = Env::empty();
+    let mut mutated = Vec::new();
+    f(cx, expr, &mut env, ctx, &mut mutated, 0)
 }
 
 fn legalise_expr_init(
     expr: &mut Expr,
     locals: &mut Vec<LocalDecl>,
     target: Option<&KTy>,
+    known: &Known,
+    overload_cache: &RefCell<OverloadCache>,
     scope: &Scope<'_>,
     fuel: &mut Fuel,
 ) -> bool {
@@ -669,119 +809,52 @@ fn legalise_expr_init(
     if hoist_standalone_expr(expr, locals, fuel) {
         changed = true;
     }
-    if run_expr_step(
-        expr,
-        locals,
-        scope,
-        fuel,
-        ExprCtx::None,
-        strip_redundant_casts_expr,
-    ) {
-        changed = true;
+    if fuel.remaining() == 0 {
+        return changed;
     }
-    if run_expr_step(
-        expr,
-        locals,
-        scope,
-        fuel,
-        ExprCtx::None,
-        rewrite_kotlin_calls_expr,
-    ) {
-        changed = true;
-    }
+    let cx = Cx::with_known_and_cache(scope, locals, *known, overload_cache, fuel.remaining());
     let box_ctx = ExprCtx::Boxing(target.map_or(BoxingSlot::Preserve, boxing_slot_of));
-    if run_expr_step(expr, locals, scope, fuel, box_ctx, rewrite_boxing_expr) {
-        changed = true;
-    }
-    if run_expr_step(
-        expr,
-        locals,
-        scope,
-        fuel,
-        ExprCtx::None,
-        rewrite_conversions_expr,
-    ) {
-        changed = true;
+    let before_slot: [(ExprCtx<'_>, ExprFn); 4] = [
+        (ExprCtx::None, strip_redundant_casts_expr),
+        (ExprCtx::None, rewrite_kotlin_calls_expr),
+        (box_ctx, rewrite_boxing_expr),
+        (ExprCtx::None, rewrite_conversions_expr),
+    ];
+    for (ctx, step) in before_slot {
+        if cx.exhausted() {
+            break;
+        }
+        if run_expr_step_on_cx(&cx, expr, ctx, step) {
+            changed = true;
+            cx.clear_memo();
+        }
     }
     if let Some(slot) = target {
-        if fuel.remaining() > 0 {
-            let cx = Cx::new(scope, locals, &[], fuel.remaining());
+        if !cx.exhausted() {
+            cx.clear_declared();
             let env = Env::empty();
             if convert_for_slot(&cx, expr, slot, &env, true) {
                 changed = true;
+                cx.clear_memo();
             }
-            let _ = cx.charge_to(fuel);
         }
     }
-    if run_expr_step(
-        expr,
-        locals,
-        scope,
-        fuel,
-        ExprCtx::None,
+    let after_slot: [ExprFn; 5] = [
         rewrite_equality_expr,
-    ) {
-        changed = true;
-    }
-    if run_expr_step(
-        expr,
-        locals,
-        scope,
-        fuel,
-        ExprCtx::None,
         rewrite_deref_not_null_expr,
-    ) {
-        changed = true;
-    }
-    if run_expr_step(
-        expr,
-        locals,
-        scope,
-        fuel,
-        ExprCtx::None,
         rewrite_java_props_expr,
-    ) {
-        changed = true;
-    }
-    if run_expr_step(
-        expr,
-        locals,
-        scope,
-        fuel,
-        ExprCtx::None,
         rewrite_sam_args_expr,
-    ) {
-        changed = true;
-    }
-    if run_expr_step(
-        expr,
-        locals,
-        scope,
-        fuel,
-        ExprCtx::None,
         rewrite_overload_casts_expr,
-    ) {
-        changed = true;
+    ];
+    for step in after_slot {
+        if cx.exhausted() {
+            break;
+        }
+        if run_expr_step_on_cx(&cx, expr, ExprCtx::None, step) {
+            changed = true;
+            cx.clear_memo();
+        }
     }
-    changed
-}
-
-fn run_pass_on_body(
-    body: &mut Body,
-    scope: &Scope<'_>,
-    stability: &BodyStability,
-    view: Option<MethodView<'_>>,
-    fuel: &mut Fuel,
-    f: StmtFn,
-) -> bool {
-    if fuel.remaining() == 0 {
-        return false;
-    }
-    let scope = scope.with_locals(&body.locals);
-    let cx = Cx::with_stability_and_method(&scope, &body.locals, stability, view, fuel.remaining());
-    let mut env = Env::empty();
-    let mut mutated = Vec::new();
-    let (changed, _) = f(&cx, &mut body.stmts, &mut env, &mut mutated, 0);
     let _ = cx.charge_to(fuel);
     changed
 }
@@ -1310,6 +1383,9 @@ enum ExprCtx<'a> {
     None,
     Boxing(BoxingSlot),
     SafeRecv(&'a KTy),
+    /// Inside an assignment target (`target = value`) where `value` is NOT pure, so a dereference
+    /// on `target`'s receiver cannot eagerly throw `NPE` via `!!` before `value` is evaluated.
+    ImpureAssignTarget,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -1325,6 +1401,10 @@ impl<'a> ExprCtx<'a> {
             Self::Boxing(s) => s,
             _ => BoxingSlot::Preserve,
         }
+    }
+
+    const fn impure_assign_target(self) -> bool {
+        matches!(self, Self::ImpureAssignTarget)
     }
 }
 
@@ -1397,41 +1477,89 @@ fn strip_redundant_casts_expr(
         strip_redundant_casts_expr,
         strip_redundant_casts_stmts,
     );
-    let redundant = if let ExprKind::Cast { ty, e: inner } = &e.kind {
-        if ty.is_primitive() || matches!(inner.kind, ExprKind::Lit(Literal::Null)) {
-            false
-        } else {
+    let redundant_typevar_cast = if let ExprKind::Cast { ty, e: inner } = &e.kind {
+        if !ty.is_primitive() && !matches!(inner.kind, ExprKind::Lit(Literal::Null)) {
             let inner_ty = cx.ty(inner, env);
-            if matches!(inner_ty.ty, JType::Null) || inner_ty.prim_kind().is_some() {
-                false
+            if let (JType::TypeVar { name, .. }, JType::Class { .. }) = (&inner_ty.ty, ty) {
+                inner_ty.null == Null::NotNull
+                    && matches!(
+                        inner.kind,
+                        ExprKind::Call { .. }
+                            | ExprKind::KCall(_)
+                            | ExprKind::Field { .. }
+                            | ExprKind::ArrayIndex { .. }
+                    )
+                    && jtype_id(cx.program(), &cx.known, ty, false).is_some_and(|dst_id| {
+                        dst_id != cx.known.object && type_var_has_upper_bound(cx, name, dst_id)
+                    })
             } else {
-                match (&inner_ty.ty, ty) {
-                    (JType::TypeVar { name: a, .. }, JType::TypeVar { name: b, .. }) => a == b,
-                    (JType::Class { .. }, JType::Class { .. }) => {
-                        match (
-                            jtype_id(cx.program(), &cx.known, &inner_ty.ty, false),
-                            jtype_id(cx.program(), &cx.known, ty, false),
-                        ) {
-                            (Some(src_id), Some(dst_id)) if dst_id != cx.known.object => {
-                                src_id == dst_id
-                                    || cx.program().is_subtype(src_id, dst_id) == Subtype::Yes
-                                    || is_library_subtype(cx, src_id, dst_id)
-                            }
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                }
+                false
             }
+        } else {
+            false
         }
     } else {
         false
     };
-    if redundant {
+    let redundant = !redundant_typevar_cast
+        && if let ExprKind::Cast { ty, e: inner } = &e.kind {
+            if ty.is_primitive() || matches!(inner.kind, ExprKind::Lit(Literal::Null)) {
+                false
+            } else {
+                let inner_ty = cx.ty(inner, env);
+                if matches!(inner_ty.ty, JType::Null) {
+                    false
+                } else if inner_ty.prim_kind().is_some() {
+                    // Boxed primitive widening upcast (`num as Comparable`): stripping it lets
+                    // generic constructors (`Box<Int>(num)`) see `Int` instead of `Comparable<Any?>`.
+                    // Only on locals (never on erased `Object`-returning calls like `it.next() as Number`).
+                    matches!(inner.kind, ExprKind::Local(_))
+                        && matches!(inner.ty, JType::Class { .. })
+                        && jtype_id(cx.program(), &cx.known, ty, false).is_some_and(|dst_id| {
+                            cx.program().symbols().type_desc(dst_id) == "Ljava/lang/Comparable;"
+                        })
+                } else {
+                    match (&inner_ty.ty, ty) {
+                        (JType::TypeVar { name: a, .. }, JType::TypeVar { name: b, .. }) => a == b,
+                        (JType::Class { .. }, JType::Class { .. }) => {
+                            match (
+                                jtype_id(cx.program(), &cx.known, &inner_ty.ty, false),
+                                jtype_id(cx.program(), &cx.known, ty, false),
+                            ) {
+                                (Some(src_id), Some(dst_id)) if dst_id != cx.known.object => {
+                                    let is_sub = src_id == dst_id
+                                        || cx.program().is_subtype(src_id, dst_id) == Subtype::Yes
+                                        || is_library_subtype(cx, src_id, dst_id);
+                                    is_sub && !extends_with_nothing_arg(cx, src_id, dst_id)
+                                }
+                                _ => false,
+                            }
+                        }
+                        _ => false,
+                    }
+                }
+            }
+        } else {
+            false
+        };
+    if redundant_typevar_cast {
+        if let ExprKind::Cast { ty, e: mut inner } =
+            std::mem::replace(&mut e.kind, ExprKind::Lit(Literal::Null))
+        {
+            // Preserve the cast's erased upper-bound JVM type on `inner.ty` so V2's
+            // `maybe_erasure_cast` emits the exact same `CheckCast(Bound)` while kotlinc sees the
+            // uncast `TypeVar` (`f.invoke(this.value)` of type `R`).
+            inner.ty = ty;
+            *e = *inner;
+            cx.clear_memo();
+            changed = true;
+        }
+    } else if redundant {
         if let ExprKind::Cast { e: inner, .. } =
             std::mem::replace(&mut e.kind, ExprKind::Lit(Literal::Null))
         {
             *e = *inner;
+            cx.clear_memo();
             changed = true;
         }
     } else if let ExprKind::Cast { ty, e: inner } = &e.kind {
@@ -1445,7 +1573,390 @@ fn strip_redundant_casts_expr(
             }
         }
     }
+    if parameterize_raw_projected_cast(cx, e, env) {
+        cx.clear_memo();
+        changed = true;
+    }
     changed
+}
+
+/// Returns `true` when `src_id` is a Kotlin class extending `dst_id` with a `kotlin/Nothing` type
+/// argument (e.g. `object None : Maybe<Nothing>()`): stripping `None as Maybe` narrows `Maybe<*>`
+/// to `Maybe<Nothing>` and breaks calls taking `@UnsafeVariance T` like `none.orElse(9)`.
+fn extends_with_nothing_arg(
+    cx: &Cx<'_, '_>,
+    src_id: dexrs_model::TypeId,
+    dst_id: dexrs_model::TypeId,
+) -> bool {
+    let Some(planned) = cx
+        .scope
+        .facts()
+        .plan
+        .kotlin()
+        .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+    else {
+        return false;
+    };
+    let program = cx.program();
+    let s = program.symbols();
+    let dst_desc = s.type_desc(dst_id);
+    let kc = program
+        .class(src_id)
+        .and_then(|c| planned.program.metadata(c.id))
+        .or_else(|| planned.program.library().metadata(src_id))
+        .and_then(|m| match &m.metadata {
+            crate::metadata::KotlinMetadata::Class(kc) => Some(kc),
+            _ => None,
+        });
+    let Some(kc) = kc else {
+        return false;
+    };
+    kc.supertypes.iter().any(|st| {
+        if let crate::km::KmClassifier::Class(name) = &st.classifier {
+            let (d, _) = crate::pass::metadata::km_ast::kotlin_class_to_jvm(name);
+            d == dst_desc
+                && st.arguments.iter().any(|arg| {
+                    matches!(
+                        arg,
+                        crate::km::KmTypeProjection::Type { type_, .. }
+                            if matches!(&type_.classifier, crate::km::KmClassifier::Class(n) if n == "kotlin/Nothing")
+                    )
+                })
+        } else {
+            false
+        }
+    })
+}
+
+/// Returns `true` when type variable `tv_name` in the enclosing Kotlin method or class declares a
+/// non-null upper bound that is equal to or a subtype of `dst_id` (e.g. `R : Comparable<R>`
+/// casting to `Comparable`).
+fn type_var_has_upper_bound(cx: &Cx<'_, '_>, tv_name: &str, dst_id: dexrs_model::TypeId) -> bool {
+    let program = cx.program();
+    if let Some(kf) = cx.method.and_then(|m| m.kotlin) {
+        if let Some(tp) = kf.type_params.iter().find(|tp| &*tp.name == tv_name) {
+            return tp.bounds.iter().any(|b| {
+                !b.nullable
+                    && b.ty.class_id().is_some_and(|bid| {
+                        bid == dst_id
+                            || program.is_subtype(bid, dst_id) == Subtype::Yes
+                            || is_library_subtype(cx, bid, dst_id)
+                    })
+            });
+        }
+    }
+    let Some(planned) = cx
+        .scope
+        .facts()
+        .plan
+        .kotlin()
+        .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+    else {
+        return false;
+    };
+    let s = program.symbols();
+    let check_km_tps = |tps: &[crate::km::KmTypeParameter]| -> Option<bool> {
+        let tp = tps.iter().find(|tp| tp.name == tv_name)?;
+        Some(tp.upper_bounds.iter().any(|ub| {
+            !ub.is_nullable()
+                && match &ub.classifier {
+                    crate::km::KmClassifier::Class(cname) => {
+                        let (desc, _) = crate::pass::metadata::km_ast::kotlin_class_to_jvm(cname);
+                        s.lookup_type(&desc).is_some_and(|bid| {
+                            bid == dst_id
+                                || program.is_subtype(bid, dst_id) == Subtype::Yes
+                                || is_library_subtype(cx, bid, dst_id)
+                        })
+                    }
+                    _ => false,
+                }
+        }))
+    };
+    if let Some(mid) = cx.method.map(|m| m.id) {
+        if let Some(kf) = planned
+            .program
+            .decl_of_method(mid)
+            .and_then(|d| planned.program.index().function(d))
+        {
+            if let Some(found) = check_km_tps(&kf.type_parameters) {
+                return found;
+            }
+        }
+    }
+    if let Some(cid) = program.class_id(cx.scope.class()) {
+        if let Some(crate::metadata::KotlinMetadata::Class(kc)) =
+            planned.program.metadata(cid).map(|m| &m.metadata)
+        {
+            if let Some(found) = check_km_tps(&kc.type_parameters) {
+                return found;
+            }
+        }
+    }
+    false
+}
+
+/// Builds a `JTypeArg` printing as `Any?` in Kotlin (`kt_type_arg(Type(Wildcard(Any))) -> Any?`).
+fn any_nullable_jtype_arg() -> JTypeArg {
+    JTypeArg::Type(JType::Wildcard(Box::new(JTypeArg::Any)))
+}
+
+/// If `ty` is raw `Comparable` or raw `FunctionN` (`N >= 1`), returns the parameterized `JType`
+/// (`Comparable<Any?>` or `FunctionN<Any?, ..., Any?>`, printing as `(Any?, ...) -> Any?`) so
+/// invoking `.compareTo(...)` or `.invoke(...)` does not trigger Kotlin's `MEMBER_PROJECTED_OUT`.
+fn parameterize_raw_projected_jtype(program: &dexrs_model::Program<'_>, ty: &mut JType) -> bool {
+    let JType::Class {
+        ty: tid,
+        args,
+        outer: None,
+    } = ty
+    else {
+        return false;
+    };
+    if !args.is_empty() {
+        return false;
+    }
+    let desc = program.symbols().type_desc(*tid);
+    if desc == "Ljava/lang/Comparable;" {
+        *args = vec![any_nullable_jtype_arg()];
+        return true;
+    }
+    if let Some(arity) = desc
+        .strip_prefix("Lkotlin/jvm/functions/Function")
+        .and_then(|r| r.strip_suffix(';'))
+        .and_then(|r| r.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+    {
+        *args = vec![any_nullable_jtype_arg(); arity + 1];
+        return true;
+    }
+    false
+}
+
+fn parameterize_raw_projected_cast(cx: &Cx<'_, '_>, e: &mut Expr, env: &Env) -> bool {
+    let program = cx.program();
+    let s = program.symbols();
+    let updated = match &mut e.kind {
+        ExprKind::Cast { ty, e: inner } | ExprKind::NotNullCast { ty, e: inner } => {
+            if let JType::Class {
+                ty: tid,
+                args,
+                outer: None,
+            } = ty
+            {
+                if args.is_empty() {
+                    if s.type_desc(*tid) == "Ljava/lang/Comparable;" {
+                        *args = vec![any_nullable_jtype_arg()];
+                        true
+                    } else if let Some(src_id) =
+                        jtype_id(program, &cx.known, &cx.ty(inner, env).ty, false)
+                    {
+                        if extends_with_nothing_arg(cx, src_id, *tid) {
+                            let arity = program
+                                .class(*tid)
+                                .and_then(|c| {
+                                    cx.scope
+                                        .facts()
+                                        .plan
+                                        .kotlin()
+                                        .and_then(|k| {
+                                            k.as_any().downcast_ref::<crate::plan::KotlinPlanned>()
+                                        })
+                                        .and_then(|p| p.program.metadata(c.id))
+                                })
+                                .and_then(|m| match &m.metadata {
+                                    crate::metadata::KotlinMetadata::Class(kc) => {
+                                        Some(kc.type_parameters.len())
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or(0);
+                            if arity > 0 {
+                                *args = vec![any_nullable_jtype_arg(); arity];
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        _ => false,
+    };
+    if updated {
+        if let ExprKind::Cast { ty, .. } | ExprKind::NotNullCast { ty, .. } = &e.kind {
+            e.ty = ty.clone();
+        }
+    }
+    updated
+}
+
+/// Returns `true` when `l` is declared in Kotlin with a typed function type (`(P...) -> R`) or
+/// parameterized generic arguments so its printed Kotlin type is not star-projected.
+fn local_is_typed_generic_or_fun(cx: &Cx<'_, '_>, l: LocalId) -> bool {
+    if let Some(d) = cx.locals.get(l.index()) {
+        if let Some(kl) = &d.kotlin {
+            if kl.ty.fun_type.is_some()
+                || !kl.ty.args.is_empty()
+                || matches!(kl.ty.ty, JType::TypeVar { .. })
+            {
+                return true;
+            }
+        }
+        if matches!(&d.ty, JType::Class { args, .. } if !args.is_empty())
+            || matches!(d.ty, JType::TypeVar { .. })
+        {
+            return true;
+        }
+    }
+    if let Some(kf) = cx.method.and_then(|m| m.kotlin) {
+        if kf.receiver_local == Some(l) {
+            if let Some(rec) = &kf.receiver {
+                return rec.fun_type.is_some()
+                    || !rec.args.is_empty()
+                    || matches!(rec.ty, JType::TypeVar { .. });
+            }
+        }
+        if let Some(kp) = kf.params.iter().find(|p| p.local == l) {
+            return kp.ty.fun_type.is_some()
+                || !kp.ty.args.is_empty()
+                || matches!(kp.ty.ty, JType::TypeVar { .. });
+        }
+    }
+    false
+}
+
+/// Wraps a dereferenceable receiver `r` whose Kotlin type prints as star-projected raw
+/// `FunctionN<*, ...>` (`N >= 1`) or `Comparable<*>` in `as (Any?, ...) -> Any?` / `as Comparable<Any?>`
+/// at an `.invoke(...)` / `.compareTo(...)` call so kotlinc does not reject it with
+/// `MEMBER_PROJECTED_OUT`. Since `r`'s JVM type already matches `msym.class`, the cast is an
+/// identity `check-cast` that V2 canonicalises away.
+fn maybe_cast_raw_projected_recv(
+    cx: &Cx<'_, '_>,
+    r: &mut Expr,
+    m: MethodId,
+    env: &Env,
+    expr_prov: Option<dexrs_ast::Provenance>,
+    pure_args: bool,
+) -> bool {
+    let program = cx.program();
+    let s = program.symbols();
+    let Some(msym) = s.get_method(m) else {
+        return false;
+    };
+    let Some(mname) = s.get_string(msym.name) else {
+        return false;
+    };
+    let owner_desc = s.type_desc(msym.class);
+    let is_projected_target = (mname == "invoke"
+        && owner_desc
+            .strip_prefix("Lkotlin/jvm/functions/Function")
+            .and_then(|rest| rest.strip_suffix(';'))
+            .and_then(|rest| rest.parse::<usize>().ok())
+            .is_some_and(|n| n >= 1))
+        || (mname == "compareTo" && owner_desc == "Ljava/lang/Comparable;");
+    if !is_projected_target {
+        return false;
+    }
+    let mut cast_ty = JType::class(msym.class);
+    if !parameterize_raw_projected_jtype(program, &mut cast_ty) {
+        return false;
+    }
+    let rty = cx.ty(r, env);
+    if !rty.null.dereferenceable() {
+        return false;
+    }
+    // Check that `r`'s printed Kotlin type is actually raw `msym.class` (empty `args`).
+    let is_raw_owner = matches!(
+        &rty.ty,
+        JType::Class { ty, args, outer: None } if *ty == msym.class && args.is_empty()
+    );
+    if !is_raw_owner {
+        return false;
+    }
+    // Peel `NotNull` wrappers to see if the inner expression is already typed, already cast, or
+    // a raw `Cast`/`NotNullCast` to `msym.class` that we can parameterize in place!
+    let mut cur_mut: &mut Expr = r;
+    for _ in 0..4 {
+        match cur_mut.kind {
+            ExprKind::NotNull(_) => {
+                let ExprKind::NotNull(inner) = &mut cur_mut.kind else {
+                    unreachable!()
+                };
+                cur_mut = inner;
+            }
+            _ => break,
+        }
+    }
+    match &mut cur_mut.kind {
+        ExprKind::Cast {
+            ty:
+                JType::Class {
+                    ty,
+                    args,
+                    outer: None,
+                },
+            ..
+        }
+        | ExprKind::NotNullCast {
+            ty:
+                JType::Class {
+                    ty,
+                    args,
+                    outer: None,
+                },
+            ..
+        } => {
+            if !args.is_empty() {
+                return false;
+            }
+            if *ty == msym.class {
+                if let JType::Class { args: new_args, .. } = cast_ty {
+                    *args = new_args;
+                    if let ExprKind::Cast { ty: updated, .. }
+                    | ExprKind::NotNullCast { ty: updated, .. } = &cur_mut.kind
+                    {
+                        cur_mut.ty = updated.clone();
+                    }
+                    cx.clear_memo();
+                    return true;
+                }
+            }
+            return false;
+        }
+        ExprKind::Local(l) if local_is_typed_generic_or_fun(cx, *l) => return false,
+        ExprKind::PropertyRead {
+            prop: PropRef::Kotlin(_),
+            ..
+        } => return false,
+        _ => {}
+    }
+    if rty.null != Null::NotNull
+        && !pure_args
+        && !expr_proven_non_null(cx, r, expr_prov, Some(0), false)
+    {
+        return false;
+    }
+    let prov = r.prov;
+    let inner = std::mem::replace(r, Expr::lit(Literal::Null, JType::Null));
+    *r = Expr {
+        kind: ExprKind::NotNullCast {
+            ty: cast_ty.clone(),
+            e: Box::new(inner),
+        },
+        ty: cast_ty,
+        prov,
+    };
+    cx.clear_memo();
+    true
 }
 
 /// Checks whether `src` is a subtype of `dst` through `--kotlin-lib` metadata supertypes
@@ -1641,6 +2152,7 @@ fn rewrite_kotlin_calls_expr(
             type_args: Vec::new(),
             args: Vec::new(),
         };
+        cx.clear_memo();
         return true;
     }
 
@@ -1662,10 +2174,12 @@ fn rewrite_kotlin_calls_expr(
         })
     {
         if let Some(coll_ty) = s.lookup_type("Ljava/util/Collection;") {
+            let recv_kty = args
+                .first()
+                .map_or_else(|| KTy::unknown(JType::Null), |a| cx.ty(a, env));
             let def_arg = args.remove(1);
             let recv = args.remove(0);
             let prov = e.prov;
-            let recv_kty = cx.ty(&recv, env);
             let recv_desc = recv_kty.ty.class_id().map(|t| s.type_desc(t));
             let is_final_non_coll = matches!(
                 recv_desc,
@@ -1680,6 +2194,7 @@ fn rewrite_kotlin_calls_expr(
             );
             if is_final_non_coll {
                 *e = def_arg;
+                cx.clear_memo();
                 return true;
             }
             let size_expr = if let Some(size_m) = s
@@ -1720,6 +2235,7 @@ fn rewrite_kotlin_calls_expr(
             });
             if is_coll {
                 *e = size_expr;
+                cx.clear_memo();
                 return true;
             }
             let cond = Expr::new(
@@ -1741,6 +2257,7 @@ fn rewrite_kotlin_calls_expr(
                     value: Some(Box::new(def_arg)),
                 }),
             };
+            cx.clear_memo();
             return true;
         }
     }
@@ -1767,6 +2284,7 @@ fn rewrite_kotlin_calls_expr(
                         name: prop.name.clone().into_boxed_str(),
                         descriptor: ret_desc.into(),
                     };
+                    cx.clear_memo();
                     return true;
                 }
             }
@@ -1832,6 +2350,7 @@ fn rewrite_kotlin_calls_expr(
                         init: Some(elems), ..
                     } => {
                         args.extend(elems);
+                        cx.clear_memo();
                         changed = true;
                     }
                     _ => {}
@@ -1900,6 +2419,7 @@ fn rewrite_kotlin_calls_expr(
                     composable: false,
                     default: None,
                 }));
+                cx.clear_memo();
                 changed = true;
             }
         }
@@ -1982,6 +2502,7 @@ fn rewrite_stdlib_default_call(
             type_args: Vec::new(),
             args: out_args,
         };
+        cx.clear_memo();
         return true;
     }
 
@@ -2055,6 +2576,7 @@ fn rewrite_stdlib_default_call(
         type_args: Vec::new(),
         args: taken,
     };
+    cx.clear_memo();
     true
 }
 
@@ -3336,15 +3858,34 @@ std::thread_local! {
         const { std::cell::RefCell::new(BTreeSet::new()) };
     static STATIC_JVM_METHODS: std::cell::RefCell<BTreeSet<MethodId>> =
         const { std::cell::RefCell::new(BTreeSet::new()) };
+    static JVM_NULLABLE_FIELDS: std::cell::RefCell<BTreeSet<FieldId>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
+    static FOLDED_OR_KOTLIN_METHODS: std::cell::RefCell<BTreeSet<MethodId>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
     static CLASS_CAPTURED_LOCALS: std::cell::RefCell<Option<BTreeMap<ClassId, BTreeSet<LocalId>>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// The current unit's surely-non-null helpers, static JVM-only methods, and per-class captured
-/// outer locals, installed for one legalise run and restored on drop.
+pub(super) fn is_static_jvm_method(m: MethodId) -> bool {
+    STATIC_JVM_METHODS.with(|s| s.borrow().contains(&m))
+}
+
+pub(super) fn is_folded_or_kotlin_method(m: MethodId) -> bool {
+    FOLDED_OR_KOTLIN_METHODS.with(|s| s.borrow().contains(&m))
+}
+
+pub(super) fn is_jvm_nullable_field(f: FieldId) -> bool {
+    JVM_NULLABLE_FIELDS.with(|s| s.borrow().contains(&f))
+}
+
+/// The current unit's surely-non-null helpers, static JVM-only methods, hidden/Kotlin-declared
+/// methods, visible JVM-only nullable fields, and per-class captured outer locals, installed for
+/// one legalise run and restored on drop.
 struct NonNullHelpers {
     helpers: BTreeSet<MethodId>,
     static_jvm: BTreeSet<MethodId>,
+    folded_or_kotlin: BTreeSet<MethodId>,
+    nullable_fields: BTreeSet<FieldId>,
     captured: Option<BTreeMap<ClassId, BTreeSet<LocalId>>>,
 }
 
@@ -3352,16 +3893,24 @@ impl NonNullHelpers {
     fn install(
         helpers: BTreeSet<MethodId>,
         static_jvm: BTreeSet<MethodId>,
+        folded_or_kotlin: BTreeSet<MethodId>,
+        nullable_fields: BTreeSet<FieldId>,
         captured: Option<BTreeMap<ClassId, BTreeSet<LocalId>>>,
     ) -> Self {
         let helpers = NON_NULL_HELPERS.with(|h| std::mem::replace(&mut *h.borrow_mut(), helpers));
         let static_jvm =
             STATIC_JVM_METHODS.with(|s| std::mem::replace(&mut *s.borrow_mut(), static_jvm));
+        let folded_or_kotlin = FOLDED_OR_KOTLIN_METHODS
+            .with(|m| std::mem::replace(&mut *m.borrow_mut(), folded_or_kotlin));
+        let nullable_fields =
+            JVM_NULLABLE_FIELDS.with(|f| std::mem::replace(&mut *f.borrow_mut(), nullable_fields));
         let captured =
             CLASS_CAPTURED_LOCALS.with(|c| std::mem::replace(&mut *c.borrow_mut(), captured));
         Self {
             helpers,
             static_jvm,
+            folded_or_kotlin,
+            nullable_fields,
             captured,
         }
     }
@@ -3371,9 +3920,13 @@ impl Drop for NonNullHelpers {
     fn drop(&mut self) {
         let helpers = std::mem::take(&mut self.helpers);
         let static_jvm = std::mem::take(&mut self.static_jvm);
+        let folded_or_kotlin = std::mem::take(&mut self.folded_or_kotlin);
+        let nullable_fields = std::mem::take(&mut self.nullable_fields);
         let captured = self.captured.take();
         NON_NULL_HELPERS.with(|h| *h.borrow_mut() = helpers);
         STATIC_JVM_METHODS.with(|s| *s.borrow_mut() = static_jvm);
+        FOLDED_OR_KOTLIN_METHODS.with(|m| *m.borrow_mut() = folded_or_kotlin);
+        JVM_NULLABLE_FIELDS.with(|f| *f.borrow_mut() = nullable_fields);
         CLASS_CAPTURED_LOCALS.with(|c| *c.borrow_mut() = captured);
     }
 }
@@ -3590,6 +4143,17 @@ fn class_captured_locals(
     Some(out)
 }
 
+/// The methods of `unit` that are hidden (e.g. folded into a Kotlin property) or have an explicit
+/// `KotlinFunDecl` (so they do NOT print via `kt_fun_from_jvm` as `: T?`).
+fn folded_or_kotlin_methods(unit: &UnitAst) -> BTreeSet<MethodId> {
+    unit.classes
+        .iter()
+        .flat_map(ClassAst::methods)
+        .filter(|m| m.hidden.is_some() || m.kotlin.is_some())
+        .map(|m| m.id)
+        .collect()
+}
+
 /// The visible static JVM-only methods of `unit` (printed with nullable return `T?`).
 fn static_jvm_methods(unit: &UnitAst) -> BTreeSet<MethodId> {
     unit.classes
@@ -3597,6 +4161,25 @@ fn static_jvm_methods(unit: &UnitAst) -> BTreeSet<MethodId> {
         .flat_map(ClassAst::methods)
         .filter(|m| m.hidden.is_none() && m.kotlin.is_none() && m.access.is_static())
         .map(|m| m.id)
+        .collect()
+}
+
+/// The visible non-`const` JVM-only reference fields of `unit` (printed as `: T?` by
+/// `decl.rs:kt_field_decl`, regardless of whether `UnitSignatures::kotlin_field` has metadata).
+fn jvm_nullable_fields(unit: &UnitAst) -> BTreeSet<FieldId> {
+    unit.classes
+        .iter()
+        .flat_map(|c| c.members.iter())
+        .filter_map(|mem| match mem {
+            MemberAst::Field(f)
+                if f.hidden.is_none()
+                    && !f.ty.is_primitive()
+                    && !(f.access.is_public() && f.access.is_static() && f.access.is_final()) =>
+            {
+                Some(f.id)
+            }
+            _ => None,
+        })
         .collect()
 }
 
@@ -3773,10 +4356,14 @@ fn expr_proven_non_null(
             }
         }
     }
-    // 2. Non-local expression (`Cast`, `Call`, `Field`, etc.): check its own definition's IR
+    // 2. Non-local expression (`Cast`, `Call`, etc.): check its own definition's IR
     //    nullability at `e.prov` in `ep.method`'s `TypeTable` (including folded cross-method
-    //    expressions from suspend lambdas or `$suspendImpl`).
-    if !matches!(e.kind, ExprKind::Local(_)) {
+    //    expressions from suspend lambdas or `$suspendImpl`). Skip `ExprKind::Field` for fields
+    //    printed as JVM-nullable (`T?`): Dalvik `iget` carries no runtime null proof even if
+    //    Kotlin metadata marked the property non-null, so V2 rejects `!!` before impure siblings.
+    if !matches!(e.kind, ExprKind::Local(_))
+        && !matches!(e.kind, ExprKind::Field { field, .. } if is_jvm_nullable_field(field))
+    {
         if let Some(ep) = e.prov {
             if let Some(mfact) = cx.scope.facts().method(ep.method) {
                 if let (Some(types), Some(ir)) = (mfact.types.as_ref(), mfact.ir.as_ref()) {
@@ -3805,6 +4392,9 @@ fn expr_proven_non_null(
     //    (e.g. `Call`/`KCall`/`New`/`KNew` argument proven `NotNull` at that `UseSite` in
     //    `prov.method`'s `TypeTable`).
     if let (Some(prov), Some(want_slot)) = (site_prov, slot) {
+        if matches!(e.kind, ExprKind::Field { field, .. } if is_jvm_nullable_field(field)) {
+            return false;
+        }
         if !matches!(e.kind, ExprKind::Local(_))
             && e.prov.is_some_and(|ep| ep.method != prov.method)
         {
@@ -3888,6 +4478,27 @@ fn is_pure_sibling_arg(e: &Expr) -> bool {
             | ExprKind::ObjectRef(_)
             | ExprKind::ClassLit(_)
     )
+}
+
+/// Whether evaluating and converting `value` for assignment to `target` emits no call or side
+/// effect (a value class like `kotlin.Result` assigned into an `Object` field lowers to
+/// `Result.box-impl` before `iput`, so `target`'s receiver cannot eagerly throw `NPE` before it).
+fn assign_value_is_pure(cx: &Cx<'_, '_>, target: &Expr, value: &Expr) -> bool {
+    if !is_pure_sibling_arg(value) {
+        return false;
+    }
+    if let ExprKind::Field { field, .. } = target.kind {
+        let s = cx.program().symbols();
+        if s.field(field).ty == cx.known.object
+            && value
+                .ty
+                .class_id()
+                .is_some_and(|tid| s.type_desc(tid) == "Lkotlin/Result;")
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Like [`maybe_not_null`], also allowing any nullable non-`null`-literal expression at a
@@ -4043,7 +4654,7 @@ fn rewrite_deref_not_null_expr(
     cx: &Cx<'_, '_>,
     e: &mut Expr,
     env: &mut Env,
-    _ctx: ExprCtx<'_>,
+    ctx: ExprCtx<'_>,
     mutated: &mut Vec<LocalId>,
     depth: usize,
 ) -> bool {
@@ -4060,12 +4671,13 @@ fn rewrite_deref_not_null_expr(
         rewrite_deref_not_null_stmts,
     );
     let expr_prov = e.prov;
+    let target_no_sibling = !ctx.impure_assign_target();
     match &mut e.kind {
         ExprKind::Field { obj: Some(r), .. }
         | ExprKind::PropertyRead { recv: Some(r), .. }
         | ExprKind::CallableRef { recv: Some(r), .. } => {
             if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
-                && maybe_not_null_deref(cx, r, env, expr_prov, true)
+                && maybe_not_null_deref(cx, r, env, expr_prov, target_no_sibling)
             {
                 changed = true;
             }
@@ -4078,8 +4690,8 @@ fn rewrite_deref_not_null_expr(
             ..
         } => {
             let has_recv = recv.is_some();
+            let pure_args = args.iter().all(is_pure_sibling_arg);
             if let Some(r) = recv.as_deref_mut() {
-                let pure_args = args.iter().all(is_pure_sibling_arg);
                 if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
                     && maybe_not_null_deref(cx, r, env, expr_prov, pure_args)
                 {
@@ -4087,6 +4699,11 @@ fn rewrite_deref_not_null_expr(
                 }
             }
             if let InvokeTarget::Method(m) = target {
+                if let Some(r) = recv.as_deref_mut() {
+                    if maybe_cast_raw_projected_recv(cx, r, *m, env, expr_prov, pure_args) {
+                        changed = true;
+                    }
+                }
                 if let Some(params) = cx.params_of(*m, *kind) {
                     if params.len() == args.len() {
                         for (idx, (a, slot)) in args.iter_mut().zip(&params).enumerate() {
@@ -4105,14 +4722,25 @@ fn rewrite_deref_not_null_expr(
             recv: Some(r),
             args,
             ..
-        }
-        | ExprKind::SynthCall {
-            recv: Some(r),
-            args,
-            ..
         } => {
             if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
                 && maybe_not_null_deref(cx, r, env, expr_prov, args.is_empty())
+            {
+                changed = true;
+            }
+        }
+        ExprKind::SynthCall {
+            recv: Some(r),
+            name,
+            args,
+            ..
+        } => {
+            // `uppercase()` / `lowercase()` lower to `toUpperCase(Locale.ROOT)`, which reads
+            // `Locale.ROOT` before dereferencing `recv`, so eager `!!` before `Locale.ROOT` is
+            // only sound when `r` is already proven non-null.
+            let pure_args = args.is_empty() && !matches!(&**name, "uppercase" | "lowercase");
+            if !matches!(r.kind, ExprKind::Super | ExprKind::OuterSuper(_))
+                && maybe_not_null_deref(cx, r, env, expr_prov, pure_args)
             {
                 changed = true;
             }
@@ -4921,7 +5549,12 @@ fn rewrite_stmt_exprs(
     match s {
         Stmt::Expr(e) => {
             if let ExprKind::Assign { target, value, .. } = &mut e.kind {
-                if fe(cx, target, env, ExprCtx::None, mutated, depth) {
+                let target_ctx = if assign_value_is_pure(cx, target, value) {
+                    ExprCtx::None
+                } else {
+                    ExprCtx::ImpureAssignTarget
+                };
+                if fe(cx, target, env, target_ctx, mutated, depth) {
                     changed = true;
                 }
                 if fe(cx, value, env, ExprCtx::None, mutated, depth) {
@@ -5381,7 +6014,12 @@ fn visit_expr_mut(
             }
         },
         ExprKind::Assign { target, value, .. } => {
-            if fe(cx, target, env, ExprCtx::None, mutated, depth) {
+            let target_ctx = if assign_value_is_pure(cx, target, value) {
+                ExprCtx::None
+            } else {
+                ExprCtx::ImpureAssignTarget
+            };
+            if fe(cx, target, env, target_ctx, mutated, depth) {
                 changed = true;
             }
             if fe(cx, value, env, ExprCtx::None, mutated, depth) {
@@ -6243,6 +6881,7 @@ fn splice_vararg_literal(cx: &Cx<'_, '_>, method: MethodId, args: &mut Vec<Expr>
         return false;
     };
     args.extend(take_fresh_array_elems(last));
+    cx.clear_memo();
     true
 }
 
@@ -6341,6 +6980,7 @@ fn rewrite_check_radix_to_string(body: &mut Body, scope: &Scope<'_>, fuel: &mut 
 fn specialise_local_generics(
     body: &mut Body,
     method: Option<MethodId>,
+    known: &Known,
     scope: &Scope<'_>,
     fuel: &mut Fuel,
 ) -> bool {
@@ -6383,7 +7023,6 @@ fn specialise_local_generics(
     };
     let program = scope.program();
     let s = program.symbols();
-    let known = Known::of(program);
 
     // 1. Collect candidate raw collection locals and unconstrained `Channel(...)` locals.
     let mut cands: BTreeMap<LocalId, CandKind> = BTreeMap::new();
@@ -6883,19 +7522,19 @@ fn specialise_local_generics(
 /// between `Channel<String>` and `ChannelIterator<Int>`, or `Flow<Int>` and a local `Flow<Any?>`).
 fn split_incompatible_local_overwrites(
     body: &mut Body,
+    known: &Known,
     scope: &Scope<'_>,
     fuel: &mut Fuel,
 ) -> bool {
     if fuel.consume(1).is_err() {
         return false;
     }
-    let known = Known::of(scope.program());
     let mut changed = false;
     split_overwrites_stmts(
         &mut body.stmts,
         &mut body.locals,
         scope,
-        &known,
+        known,
         fuel,
         &mut changed,
         0,
@@ -7699,7 +8338,12 @@ fn coerce_method_returns(
 /// (e.g. `Box<Int>(3)`, `Box<String>("p")`, `ListSource<String>(listOf("a"))`,
 /// `Collector<Any>()`, `Maybe.Some<Int>(1)`, `Pipeline<Int, String, Int>(a, b)`) so the
 /// printer does not fall back to `<Any?>` and violate upper bounds or expected generic types.
-fn specialise_ctor_generics(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel) -> bool {
+fn specialise_ctor_generics(
+    body: &mut Body,
+    known: &Known,
+    scope: &Scope<'_>,
+    fuel: &mut Fuel,
+) -> bool {
     if fuel.consume(1).is_err() {
         return false;
     }
@@ -7713,7 +8357,6 @@ fn specialise_ctor_generics(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel)
     };
     let program = scope.program();
     let s = program.symbols();
-    let known = Known::of(program);
     let locals = body.locals.clone();
 
     let lookup_kc = |ty: dexrs_model::TypeId| -> Option<&crate::km::KmClass> {
@@ -7772,7 +8415,13 @@ fn specialise_ctor_generics(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel)
                 }
             }
         }
-        if cur.ty != JType::Null && cur.ty != JType::VOID && cur.ty.class_id() != Some(known.object)
+        if cur.ty != JType::Null
+            && cur.ty != JType::VOID
+            && cur.ty.class_id() != Some(known.object)
+            && cur
+                .ty
+                .class_id()
+                .is_none_or(|tid| s.type_desc(tid) != "Ljava/lang/Comparable;")
         {
             return Some(cur.ty.clone());
         }
@@ -9300,6 +9949,1788 @@ fn coerce_local_delegates(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel) -
     walk_stmts(&mut body.stmts, locals, scope, facts, fuel, 0)
 }
 
+/// Hoists the receiver and impure sibling arguments of a direct statement-level dereference of a
+/// JVM-nullable field (`this.label.toUpperCase(Locale.ROOT)` or `this.$out.element = box(...)`)
+/// into temporaries evaluated in original Dalvik order (`var r = this.label; var a0 = Locale.ROOT;
+/// r!!.toUpperCase(a0)`) so Step 6 can attach `!!` right at the dereference with 100% exact V2
+/// bytecode equivalence.
+fn hoist_nullable_field_derefs(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel) -> bool {
+    if fuel.consume(1).is_err() {
+        return false;
+    }
+    let has_any = JVM_NULLABLE_FIELDS.with(|f| !f.borrow().is_empty());
+    if !has_any {
+        return false;
+    }
+    let _ = scope;
+    let locals = &mut body.locals;
+    let mut changed = false;
+    let _ = dexrs_idioms::walk::rewrite_stmt_lists(&mut body.stmts, |list| {
+        let mut list_changed = false;
+        let mut i = 0usize;
+        while i < list.len() {
+            if fuel.consume(1).is_err() {
+                break;
+            }
+            // Case 1: `this.f.field = impure_val` -> `var r = this.f; var v = impure_val; r.field = v`
+            let assign_hit = matches!(
+                list.get(i),
+                Some(Stmt::Expr(Expr {
+                    kind: ExprKind::Assign {
+                        target,
+                        op: None,
+                        value,
+                    },
+                    ..
+                })) if !is_pure_sibling_arg(value)
+                    && matches!(
+                        &target.kind,
+                        ExprKind::Field { obj: Some(r), .. }
+                            if matches!(r.kind, ExprKind::Field { field, .. } if is_jvm_nullable_field(field))
+                    )
+            );
+            if assign_hit {
+                if let (Some(r_id), Some(v_id)) = (
+                    LocalId::from_index(locals.len()),
+                    LocalId::from_index(locals.len() + 1),
+                ) {
+                    if let Some(Stmt::Expr(Expr {
+                        kind: ExprKind::Assign { target, value, .. },
+                        ..
+                    })) = list.get_mut(i)
+                    {
+                        if let ExprKind::Field { obj: Some(r), .. } = &mut target.kind {
+                            let r_ty = r.ty.clone();
+                            let v_ty = value.ty.clone();
+                            let r_orig = std::mem::replace(
+                                &mut **r,
+                                Expr::synth(ExprKind::Local(r_id), r_ty.clone()),
+                            );
+                            let v_orig = std::mem::replace(
+                                &mut **value,
+                                Expr::synth(ExprKind::Local(v_id), v_ty.clone()),
+                            );
+                            let mut r_decl = LocalDecl::var(r_ty);
+                            r_decl.kotlin = Some(KLocal {
+                                ty: KType::nullable(r_decl.ty.clone()),
+                                null: KNull::Nullable,
+                                explicit_type: false,
+                            });
+                            locals.push(r_decl);
+                            locals.push(LocalDecl::var(v_ty));
+                            list.insert(
+                                i,
+                                Stmt::Declare {
+                                    local: v_id,
+                                    init: Some(v_orig),
+                                },
+                            );
+                            list.insert(
+                                i,
+                                Stmt::Declare {
+                                    local: r_id,
+                                    init: Some(r_orig),
+                                },
+                            );
+                            list_changed = true;
+                            changed = true;
+                            i += 3;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Case 2: `var x = this.f.call(impure_args...)` / `return this.f.call(...)` / `this.f.call(...)`
+            let is_const_arg = |a: &Expr| {
+                matches!(
+                    a.kind,
+                    ExprKind::Lit(_)
+                        | ExprKind::ClassLit(_)
+                        | ExprKind::This
+                        | ExprKind::OuterThis(_)
+                )
+            };
+            let hoist_plan: Option<(usize, usize)> = match list.get(i) {
+                Some(
+                    Stmt::Declare { init: Some(e), .. } | Stmt::Expr(e) | Stmt::Return(Some(e)),
+                ) => match &e.kind {
+                    ExprKind::Call {
+                        recv: Some(r),
+                        args,
+                        ..
+                    } if matches!(r.kind, ExprKind::Field { field, .. } if is_jvm_nullable_field(field)) => {
+                        args.iter()
+                            .rposition(|a| !is_pure_sibling_arg(a))
+                            .map(|last_impure| {
+                                let arg_slots = args.get(..=last_impure).map_or(0, |prefix| {
+                                    prefix.iter().filter(|a| !is_const_arg(a)).count()
+                                });
+                                (last_impure, 1 + arg_slots)
+                            })
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((last_impure, needed)) = hoist_plan {
+                // Pre-check that every temp LocalId we will allocate fits before mutating anything.
+                let can_alloc = locals
+                    .len()
+                    .checked_add(needed)
+                    .and_then(LocalId::from_index)
+                    .is_some();
+                if can_alloc {
+                    let mut hoisted: Vec<Stmt> = Vec::with_capacity(needed);
+                    if let Some(
+                        Stmt::Declare { init: Some(e), .. } | Stmt::Expr(e) | Stmt::Return(Some(e)),
+                    ) = list.get_mut(i)
+                    {
+                        if let ExprKind::Call {
+                            recv: Some(r),
+                            args,
+                            ..
+                        } = &mut e.kind
+                        {
+                            if let Some(r_id) = LocalId::from_index(locals.len()) {
+                                let r_ty = r.ty.clone();
+                                let r_orig = std::mem::replace(
+                                    &mut **r,
+                                    Expr::synth(ExprKind::Local(r_id), r_ty.clone()),
+                                );
+                                let mut r_decl = LocalDecl::var(r_ty);
+                                r_decl.kotlin = Some(KLocal {
+                                    ty: KType::nullable(r_decl.ty.clone()),
+                                    null: KNull::Nullable,
+                                    explicit_type: false,
+                                });
+                                locals.push(r_decl);
+                                hoisted.push(Stmt::Declare {
+                                    local: r_id,
+                                    init: Some(r_orig),
+                                });
+                                // Hoist ALL arguments in `0..=last_impure` (except compile-time
+                                // `Lit`/`ClassLit`/`This`/`OuterThis`) in exact left-to-right
+                                // order so earlier local reads never shift past later impure args.
+                                if let Some(prefix) = args.get_mut(..=last_impure) {
+                                    for arg in prefix {
+                                        if is_const_arg(arg) {
+                                            continue;
+                                        }
+                                        if let Some(a_id) = LocalId::from_index(locals.len()) {
+                                            let a_ty = arg.ty.clone();
+                                            let a_orig = std::mem::replace(
+                                                arg,
+                                                Expr::synth(ExprKind::Local(a_id), a_ty.clone()),
+                                            );
+                                            locals.push(LocalDecl::var(a_ty));
+                                            hoisted.push(Stmt::Declare {
+                                                local: a_id,
+                                                init: Some(a_orig),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !hoisted.is_empty() {
+                        let n_ins = hoisted.len();
+                        for (off, h) in hoisted.into_iter().enumerate() {
+                            list.insert(i + off, h);
+                        }
+                        list_changed = true;
+                        changed = true;
+                        i += n_ins + 1;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+        list_changed
+    });
+    changed
+}
+
+/// Inserts unchecked casts (`as (P...) -> R`) on RHS of assignments to function-typed Kotlin
+/// properties when R8 passes a raw synthetic `FunctionN` instance (`this.callback = Service$0(0)`).
+fn coerce_prop_fun_assigns(
+    stmts: &mut Vec<Stmt>,
+    prop_fun_tys: &BTreeMap<dexrs_ast::PropertyId, KType>,
+    scope: &Scope<'_>,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
+) -> bool {
+    if fuel.consume(1).is_err() {
+        return false;
+    }
+    let mut changed = false;
+    let _ = dexrs_idioms::walk::rewrite_exprs(stmts, |e| {
+        if fuel.consume(1).is_err() {
+            return false;
+        }
+        let ExprKind::Assign {
+            target,
+            op: None,
+            value,
+        } = &mut e.kind
+        else {
+            return false;
+        };
+        let ExprKind::PropertyRead {
+            prop: PropRef::Kotlin(pid),
+            ..
+        } = &target.kind
+        else {
+            return false;
+        };
+        let Some(target_kty) = prop_fun_tys.get(pid) else {
+            return false;
+        };
+        if maybe_cast_raw_synth_fun(value, target_kty, scope, facts) {
+            changed = true;
+            true
+        } else {
+            false
+        }
+    });
+    changed
+}
+
+/// Inlines immutable local copies of captured `FunctionN` locals (`var f2 = f; ... f2.invoke(...)`
+/// -> `... f.invoke(...)`), avoiding Kotlin `USAGE_IS_NOT_INLINABLE` when R8 copies a
+/// `crossinline` parameter into a local inside an anonymous `FunctionN` object.
+fn inline_captured_fun_copies(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel) -> bool {
+    if fuel.consume(1).is_err() {
+        return false;
+    }
+    let s = scope.program().symbols();
+    let is_captured_fun = |l: LocalId| -> bool {
+        body.locals.get(l.index()).is_some_and(|d| {
+            matches!(d.role, LocalRole::Captured(_))
+                && d.ty.class_id().is_some_and(|tid| {
+                    let desc = s.type_desc(tid);
+                    desc.starts_with("Lkotlin/jvm/functions/Function") && desc.ends_with(';')
+                })
+        })
+    };
+    if !(0..body.locals.len()).any(|i| LocalId::from_index(i).is_some_and(is_captured_fun)) {
+        return false;
+    }
+
+    // Track locals written via `Assign` / `++` / `--`, declared more than once, or read more
+    // than once (inlining a multi-read copy of a captured field would duplicate `iget` instructions).
+    let mut written: BTreeSet<LocalId> = BTreeSet::new();
+    let mut decl_counts = vec![0usize; body.locals.len()];
+    let mut read_counts = vec![0usize; body.locals.len()];
+    let w1 = dexrs_idioms::walk::for_each_stmt(&body.stmts, &mut |st| {
+        if let Stmt::Declare { local, .. } = st {
+            if let Some(c) = decl_counts.get_mut(local.index()) {
+                *c = c.saturating_add(1);
+            }
+        }
+    });
+    let w2 = dexrs_idioms::walk::for_each_expr(&body.stmts, &mut |e| match &e.kind {
+        ExprKind::Local(l) => {
+            if let Some(c) = read_counts.get_mut(l.index()) {
+                *c = c.saturating_add(1);
+            }
+        }
+        ExprKind::Assign { target, .. } => {
+            if let ExprKind::Local(l) = target.kind {
+                written.insert(l);
+            }
+        }
+        ExprKind::Unary { op, e: x } if op.is_increment() => {
+            if let ExprKind::Local(l) = x.kind {
+                written.insert(l);
+            }
+        }
+        _ => {}
+    });
+    if w1.truncated || w2.truncated {
+        return false;
+    }
+
+    let mut changed = false;
+    let _ = dexrs_idioms::walk::rewrite_stmt_lists(&mut body.stmts, |list| {
+        let mut list_changed = false;
+        let mut i = 0usize;
+        while i < list.len() {
+            if fuel.consume(1).is_err() {
+                break;
+            }
+            let copy_pair = match list.get(i) {
+                Some(Stmt::Declare {
+                    local: dst,
+                    init:
+                        Some(Expr {
+                            kind: ExprKind::Local(src),
+                            ..
+                        }),
+                }) if *dst != *src
+                    && is_captured_fun(*src)
+                    && body
+                        .locals
+                        .get(dst.index())
+                        .is_some_and(|d| matches!(d.role, LocalRole::Var))
+                    && decl_counts.get(dst.index()).copied() == Some(1)
+                    && read_counts.get(dst.index()).copied().unwrap_or(usize::MAX) <= 1
+                    && !written.contains(dst)
+                    && !written.contains(src) =>
+                {
+                    Some((*dst, *src))
+                }
+                _ => None,
+            };
+            let Some((dst, src)) = copy_pair else {
+                i += 1;
+                continue;
+            };
+            // Verify `dst` is not read before statement `i`.
+            let read_before = list.get(..i).is_some_and(|prefix| {
+                let mut seen = false;
+                let w = dexrs_idioms::walk::for_each_expr(prefix, &mut |e| {
+                    if matches!(e.kind, ExprKind::Local(l) if l == dst) {
+                        seen = true;
+                    }
+                });
+                seen || w.truncated
+            });
+            if read_before {
+                i += 1;
+                continue;
+            }
+            let mut tail = list.split_off(i + 1);
+            let orig = tail.clone();
+            let r = dexrs_idioms::walk::rewrite_exprs(&mut tail, |e| {
+                if let ExprKind::Local(l) = &mut e.kind {
+                    if *l == dst {
+                        *l = src;
+                        return true;
+                    }
+                }
+                false
+            });
+            if r.walked.truncated {
+                list.extend(orig);
+                i += 1;
+                continue;
+            }
+            list.pop();
+            list.extend(tail);
+            list_changed = true;
+            changed = true;
+        }
+        list_changed
+    });
+    changed
+}
+
+/// Attaches `outer = Some(This)` (or `OuterThis(outer_ty)` inside a receiver-`KLambda`) on
+/// unqualified `ExprKind::New` constructing a direct Kotlin `inner class` of `scope.class()`
+/// inside an instance method (`Outer.Inner(1)` -> `this.Inner(1)`), avoiding Kotlin
+/// `INNER_CLASS_CONSTRUCTOR_NO_RECEIVER`.
+fn attach_inner_ctor_this_receiver(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel) -> bool {
+    fn walk_stmts(
+        stmts: &mut [Stmt],
+        in_receiver_lambda: bool,
+        depth: usize,
+        rewrite: &mut impl FnMut(&mut Expr, bool) -> bool,
+        fuel: &mut Fuel,
+        changed: &mut bool,
+    ) {
+        if depth > LEG_DEPTH {
+            return;
+        }
+        for st in stmts {
+            if fuel.consume(1).is_err() {
+                return;
+            }
+            if matches!(st, Stmt::CtorCall { .. }) {
+                continue;
+            }
+            dexrs_idioms::walk::stmt_parts_mut(st, &mut |part| match part {
+                dexrs_idioms::walk::PartMut::Expr(e) => {
+                    walk_expr(e, in_receiver_lambda, depth + 1, rewrite, fuel, changed);
+                }
+                dexrs_idioms::walk::PartMut::Stmts(sub) => {
+                    walk_stmts(sub, in_receiver_lambda, depth + 1, rewrite, fuel, changed);
+                }
+                dexrs_idioms::walk::PartMut::Stmt(sub) => {
+                    walk_stmts(
+                        std::slice::from_mut(sub),
+                        in_receiver_lambda,
+                        depth + 1,
+                        rewrite,
+                        fuel,
+                        changed,
+                    );
+                }
+            });
+        }
+    }
+
+    fn walk_expr(
+        e: &mut Expr,
+        in_receiver_lambda: bool,
+        depth: usize,
+        rewrite: &mut impl FnMut(&mut Expr, bool) -> bool,
+        fuel: &mut Fuel,
+        changed: &mut bool,
+    ) {
+        if depth > LEG_DEPTH || fuel.consume(1).is_err() {
+            return;
+        }
+        let next_in_recv =
+            in_receiver_lambda || matches!(&e.kind, ExprKind::KLambda(kl) if kl.receiver.is_some());
+        dexrs_idioms::walk::expr_parts_mut(e, &mut |part| match part {
+            dexrs_idioms::walk::PartMut::Expr(sub) => {
+                walk_expr(sub, next_in_recv, depth + 1, rewrite, fuel, changed);
+            }
+            dexrs_idioms::walk::PartMut::Stmts(sub) => {
+                walk_stmts(sub, next_in_recv, depth + 1, rewrite, fuel, changed);
+            }
+            dexrs_idioms::walk::PartMut::Stmt(sub) => {
+                walk_stmts(
+                    std::slice::from_mut(sub),
+                    next_in_recv,
+                    depth + 1,
+                    rewrite,
+                    fuel,
+                    changed,
+                );
+            }
+        });
+        if rewrite(e, in_receiver_lambda) {
+            *changed = true;
+        }
+    }
+
+    if fuel.consume(1).is_err() {
+        return false;
+    }
+    let Some(planned) = scope
+        .facts()
+        .plan
+        .kotlin()
+        .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+    else {
+        return false;
+    };
+    let program = scope.program();
+    let s = program.symbols();
+    let outer_ty = scope.class();
+    let Some(outer_stem) = s.type_desc(outer_ty).strip_suffix(';') else {
+        return false;
+    };
+    let outer_prefix = format!("{outer_stem}$");
+
+    let mut changed = false;
+    let mut rewrite = |e: &mut Expr, in_receiver_lambda: bool| -> bool {
+        let ExprKind::New {
+            outer,
+            ty: JType::Class { ty: cls_ty, .. },
+            ctor: Some(ctor_m),
+            args,
+            body: None,
+        } = &mut e.kind
+        else {
+            return false;
+        };
+        if outer.is_some() {
+            return false;
+        }
+        let cls_desc = s.type_desc(*cls_ty);
+        let Some(rest) = cls_desc.strip_prefix(&outer_prefix) else {
+            return false;
+        };
+        if rest.contains('$') {
+            return false;
+        }
+        let proto_ok = s
+            .get_method(*ctor_m)
+            .and_then(|msym| s.get_proto(msym.proto))
+            .is_some_and(|p| {
+                p.params.len() == args.len() + 1 && p.params.first() == Some(&outer_ty)
+            });
+        if !proto_ok {
+            return false;
+        }
+        let is_inner = program
+            .class(*cls_ty)
+            .and_then(|c| planned.program.metadata(c.id))
+            .is_some_and(|m| {
+                matches!(
+                    &m.metadata,
+                    crate::metadata::KotlinMetadata::Class(kc) if kc.flags.is_inner()
+                )
+            });
+        if !is_inner {
+            return false;
+        }
+        let recv_kind = if in_receiver_lambda {
+            ExprKind::OuterThis(outer_ty)
+        } else {
+            ExprKind::This
+        };
+        *outer = Some(Box::new(Expr::synth(recv_kind, JType::class(outer_ty))));
+        true
+    };
+    walk_stmts(&mut body.stmts, false, 0, &mut rewrite, fuel, &mut changed);
+    changed
+}
+
+/// Folds single-use local arrays initialized element-by-element right before a `vararg` call
+/// (`var arr = arrayOfNulls<Number>(2); var n = 1; arr[0] = n; arr[1] = 2.0; mutableListOf(arr)`
+/// -> `var n = 1; mutableListOf(arrayOf(n, 2.0))`), preserving exact evaluation order by hoisting
+/// any non-pure element into a local at its original statement position.
+fn fold_local_vararg_arrays(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel) -> bool {
+    const MAX_ARRAY_LEN: usize = 16;
+    const MAX_WINDOW: usize = 16;
+
+    if fuel.consume(1).is_err() {
+        return false;
+    }
+    let Some(planned) = scope
+        .facts()
+        .plan
+        .kotlin()
+        .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+    else {
+        return false;
+    };
+    let program = scope.program();
+    let symbols = program.symbols();
+
+    let is_vararg_call_method = |mid: MethodId| -> Option<bool> {
+        let msym = symbols.get_method(mid)?;
+        let mname = symbols.get_string(msym.name)?;
+        let owner_desc = symbols.type_desc(msym.class);
+        let is_known_stdlib_pkg = owner_desc.starts_with("Lkotlin/collections/")
+            || owner_desc.starts_with("Lkotlin/sequences/");
+        let is_known_stdlib = is_known_stdlib_pkg
+            && matches!(
+                mname,
+                "listOf"
+                    | "mutableListOf"
+                    | "arrayListOf"
+                    | "setOf"
+                    | "mutableSetOf"
+                    | "mapOf"
+                    | "mutableMapOf"
+                    | "hashMapOf"
+                    | "linkedMapOf"
+                    | "linkedSetOf"
+                    | "hashSetOf"
+                    | "sequenceOf"
+            );
+        let kp = &planned.program;
+        let kf = kp
+            .decl_of_method(mid)
+            .and_then(|d| kp.index().function(d))
+            .or_else(|| {
+                kp.library()
+                    .method(mid)
+                    .and_then(|d| kp.library().function(d))
+            });
+        if let Some(f) = kf {
+            if f.value_parameters
+                .last()
+                .is_some_and(|vp| vp.vararg_element_type.is_some())
+            {
+                return Some(is_known_stdlib);
+            }
+            return None;
+        }
+        if is_known_stdlib
+            && symbols.get_proto(msym.proto).is_some_and(
+                |p| matches!(&*p.params, [only] if symbols.type_desc(*only).starts_with('[')),
+            )
+        {
+            return Some(true);
+        }
+        None
+    };
+
+    // Count total expression references to every local across the entire body (excluding the
+    // declaration LHS itself).
+    let mut use_counts = vec![0usize; body.locals.len()];
+    let walked = dexrs_idioms::walk::for_each_expr(&body.stmts, &mut |e| {
+        if let ExprKind::Local(loc) = e.kind {
+            if let Some(c) = use_counts.get_mut(loc.index()) {
+                *c = c.saturating_add(1);
+            }
+        }
+    });
+    if walked.truncated {
+        return false;
+    }
+
+    let mut changed = false;
+    let locals = &mut body.locals;
+    let _ = dexrs_idioms::walk::rewrite_stmt_lists(&mut body.stmts, |list| {
+        let mut list_changed = false;
+        let mut idx = 0usize;
+        while idx + 1 < list.len() {
+            if fuel.consume(1).is_err() {
+                break;
+            }
+            // Match `var arr = new T[N]` or `var arr = arrayOf(e0, ..., e_{N-1})`.
+            let decl_info: Option<(LocalId, JType, Vec<Option<Expr>>)> = match list.get(idx) {
+                Some(Stmt::Declare {
+                    local: arr,
+                    init: Some(init),
+                }) if matches!(init.ty, JType::Array(_)) => match &init.kind {
+                    ExprKind::NewArray {
+                        dims,
+                        init: None,
+                        ty,
+                    } if dims.len() == 1 => {
+                        if let Some(ExprKind::Lit(Literal::Int(len_i32))) =
+                            dims.first().map(|d| &d.kind)
+                        {
+                            usize::try_from(*len_i32)
+                                .ok()
+                                .filter(|&len| (1..=MAX_ARRAY_LEN).contains(&len))
+                                .map(|len| (*arr, ty.clone(), vec![None; len]))
+                        } else {
+                            None
+                        }
+                    }
+                    ExprKind::ArrayLit(elems)
+                    | ExprKind::NewArray {
+                        init: Some(elems), ..
+                    } if (1..=MAX_ARRAY_LEN).contains(&elems.len()) => Some((
+                        *arr,
+                        init.ty.clone(),
+                        elems.iter().cloned().map(Some).collect(),
+                    )),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some((arr, arr_ty, mut slots)) = decl_info else {
+                idx += 1;
+                continue;
+            };
+            let slot_count = slots.len();
+            let total_uses = use_counts.get(arr.index()).copied().unwrap_or(usize::MAX);
+            if total_uses == 0 || total_uses == usize::MAX {
+                idx += 1;
+                continue;
+            }
+
+            // Track which statement index produced each slot (None = initial decl `idx`, Some(j) = store `j`).
+            let mut slot_origin: Vec<Option<usize>> = vec![None; slot_count];
+            let mut store_indices: Vec<(usize, usize)> = Vec::new(); // (stmt_idx, elem_idx)
+            let mut use_idx: Option<(usize, bool, bool)> = None; // (stmt_idx, is_known_stdlib, impure_before)
+            let mut aborted = false;
+
+            let end = (idx + 1 + MAX_WINDOW).min(list.len());
+            for j in (idx + 1)..end {
+                let Some(st) = list.get(j) else {
+                    aborted = true;
+                    break;
+                };
+                // Check for `arr[k] = val`.
+                if let Stmt::Expr(Expr {
+                    kind:
+                        ExprKind::Assign {
+                            target,
+                            op: None,
+                            value,
+                        },
+                    ..
+                }) = st
+                {
+                    if let ExprKind::ArrayIndex {
+                        arr: arr_e,
+                        idx: idx_e,
+                    } = &target.kind
+                    {
+                        if matches!(arr_e.kind, ExprKind::Local(loc) if loc == arr) {
+                            if let ExprKind::Lit(Literal::Int(k)) = idx_e.kind {
+                                if let Ok(ku) = usize::try_from(k) {
+                                    if ku < slot_count
+                                        && crate::pass::metadata::km_ast::count_local_in_expr(
+                                            value, arr,
+                                        ) == Some(0)
+                                    {
+                                        // Only allow overwriting an empty (`None`) or `null` literal slot.
+                                        let can_fill = match slots.get(ku) {
+                                            Some(None) => true,
+                                            Some(Some(prev)) => {
+                                                matches!(prev.kind, ExprKind::Lit(Literal::Null))
+                                            }
+                                            None => false,
+                                        };
+                                        if can_fill {
+                                            if let Some(s_slot) = slots.get_mut(ku) {
+                                                *s_slot = Some((**value).clone());
+                                            }
+                                            if let Some(o_slot) = slot_origin.get_mut(ku) {
+                                                *o_slot = Some(j);
+                                            }
+                                            store_indices.push((j, ku));
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                            aborted = true;
+                            break;
+                        }
+                    }
+                }
+                // Check if this statement is a straight-line statement containing a vararg call
+                // consuming `arr` as its last argument.
+                let arr_refs_in_j = {
+                    let mut count = 0usize;
+                    let wj =
+                        dexrs_idioms::walk::for_each_expr(std::slice::from_ref(st), &mut |e| {
+                            if matches!(e.kind, ExprKind::Local(loc) if loc == arr) {
+                                count += 1;
+                            }
+                        });
+                    if wj.truncated { usize::MAX } else { count }
+                };
+                if arr_refs_in_j == 1 && store_indices.len() + 1 == total_uses {
+                    if let Some((is_stdlib, impure_before)) =
+                        stmt_has_eager_vararg_call_using_local(st, arr, &is_vararg_call_method)
+                    {
+                        use_idx = Some((j, is_stdlib, impure_before));
+                        break;
+                    }
+                    aborted = true;
+                    break;
+                }
+                if arr_refs_in_j > 0 {
+                    aborted = true;
+                    break;
+                }
+                // Only allow straight-line non-control-flow statements between `idx` and `use_idx`.
+                if !matches!(st, Stmt::Declare { .. } | Stmt::Expr(_) | Stmt::Comment(_)) {
+                    aborted = true;
+                    break;
+                }
+            }
+
+            let Some((target_j, is_stdlib, target_has_impure_before)) =
+                (!aborted).then_some(use_idx).flatten()
+            else {
+                idx += 1;
+                continue;
+            };
+            if !(slot_count >= 2 || (slot_count == 1 && is_stdlib)) {
+                idx += 1;
+                continue;
+            }
+            if slots.iter().any(Option::is_none) {
+                idx += 1;
+                continue;
+            }
+
+            // Collect locals written per statement across `idx..=target_j` (INCLUDING `store_set`
+            // and `target_j`!) so we never delay reading a local across a mutation of that local.
+            let mut mutated_by_stmt: BTreeMap<usize, BTreeSet<LocalId>> = BTreeMap::new();
+            let store_set: BTreeSet<usize> = store_indices.iter().map(|&(j, _)| j).collect();
+            let mut scan_ok = true;
+            for j in idx..=target_j {
+                let Some(st) = list.get(j) else {
+                    scan_ok = false;
+                    break;
+                };
+                let entry = mutated_by_stmt.entry(j).or_default();
+                if j > idx {
+                    if let Stmt::Declare { local, .. } = st {
+                        entry.insert(*local);
+                    }
+                }
+                let wj =
+                    dexrs_idioms::walk::for_each_expr(std::slice::from_ref(st), &mut |e| match &e
+                        .kind
+                    {
+                        ExprKind::Assign { target, .. } => {
+                            if let ExprKind::Local(loc) = target.kind {
+                                entry.insert(loc);
+                            }
+                        }
+                        ExprKind::Unary { op, e: inner } if op.is_increment() => {
+                            if let ExprKind::Local(loc) = inner.kind {
+                                entry.insert(loc);
+                            }
+                        }
+                        _ => {}
+                    });
+                if wj.truncated {
+                    scan_ok = false;
+                    break;
+                }
+            }
+            if !scan_ok {
+                idx += 1;
+                continue;
+            }
+
+            // Determine each element's origin statement, whether stores occurred in ascending
+            // `0..N` order, and which elements must be hoisted to preserve exact evaluation order.
+            let mut origins: Vec<usize> = Vec::with_capacity(slot_count);
+            for elem_i in 0..slot_count {
+                origins.push(slot_origin.get(elem_i).copied().flatten().unwrap_or(idx));
+            }
+            let stores_in_order = origins.is_sorted();
+
+            let mut pure_unmutated: Vec<bool> = Vec::with_capacity(slot_count);
+            let mut must_hoist: Vec<bool> = Vec::with_capacity(slot_count);
+            for elem_i in 0..slot_count {
+                let Some(elem) = slots.get(elem_i).and_then(|o| o.as_ref()) else {
+                    scan_ok = false;
+                    break;
+                };
+                let origin_stmt = origins.get(elem_i).copied().unwrap_or(idx);
+                let has_intervening =
+                    ((origin_stmt + 1)..target_j).any(|pos| !store_set.contains(&pos));
+                let local_mutated_later = match elem.kind {
+                    ExprKind::Local(loc) => {
+                        let start = if origin_stmt == idx {
+                            idx
+                        } else {
+                            origin_stmt + 1
+                        };
+                        (start..=target_j).any(|pos| {
+                            mutated_by_stmt
+                                .get(&pos)
+                                .is_some_and(|set| set.contains(&loc))
+                        })
+                    }
+                    _ => false,
+                };
+                let is_pure = is_pure_sibling_arg(elem) && !local_mutated_later;
+                pure_unmutated.push(is_pure);
+                let hoist = if is_pure {
+                    false
+                } else {
+                    local_mutated_later
+                        || has_intervening
+                        || target_has_impure_before
+                        || !stores_in_order
+                };
+                must_hoist.push(hoist);
+            }
+            if !scan_ok {
+                idx += 1;
+                continue;
+            }
+
+            // Monotonicity: if any element evaluated AFTER `elem_i` is hoisted before `target_j`,
+            // then any non-pure `elem_i` evaluated earlier must also be hoisted at its origin so
+            // it still executes before that later hoisted element.
+            let max_hoisted_pos = (0..slot_count)
+                .filter(|&i| must_hoist.get(i).copied().unwrap_or(false))
+                .map(|i| (origins.get(i).copied().unwrap_or(idx), i))
+                .max();
+            if let Some(mh) = max_hoisted_pos {
+                for i in 0..slot_count {
+                    let is_pure = pure_unmutated.get(i).copied().unwrap_or(false);
+                    let pos = (origins.get(i).copied().unwrap_or(idx), i);
+                    if !is_pure && pos < mh {
+                        if let Some(slot) = must_hoist.get_mut(i) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+
+            // Pre-check that every temp LocalId fits before mutating `locals`.
+            let hoist_count = must_hoist.iter().filter(|&&h| h).count();
+            if locals
+                .len()
+                .checked_add(hoist_count)
+                .and_then(LocalId::from_index)
+                .is_none()
+            {
+                idx += 1;
+                continue;
+            }
+
+            // Build hoisted temps for every element in `must_hoist`, keeping each temp at the
+            // exact statement where the element was evaluated.
+            let orig_locals_len = locals.len();
+            let mut replacements_at: BTreeMap<usize, Vec<Stmt>> = BTreeMap::new();
+            let mut final_elems: Vec<Expr> = Vec::with_capacity(slot_count);
+            let mut hoist_ok = true;
+            for elem_i in 0..slot_count {
+                let Some(elem) = slots.get(elem_i).and_then(|o| o.as_ref()).cloned() else {
+                    hoist_ok = false;
+                    break;
+                };
+                if must_hoist.get(elem_i).copied().unwrap_or(false) {
+                    let Some(tmp_id) = LocalId::from_index(locals.len()) else {
+                        hoist_ok = false;
+                        break;
+                    };
+                    let origin_stmt = origins.get(elem_i).copied().unwrap_or(idx);
+                    let tmp_ty = elem.ty.clone();
+                    locals.push(LocalDecl::var(tmp_ty.clone()));
+                    replacements_at
+                        .entry(origin_stmt)
+                        .or_default()
+                        .push(Stmt::Declare {
+                            local: tmp_id,
+                            init: Some(elem),
+                        });
+                    final_elems.push(Expr::synth(ExprKind::Local(tmp_id), tmp_ty));
+                } else {
+                    final_elems.push(elem);
+                }
+            }
+            if !hoist_ok {
+                locals.truncate(orig_locals_len);
+                idx += 1;
+                continue;
+            }
+
+            let arr_lit = Expr::synth(ExprKind::ArrayLit(final_elems), arr_ty);
+            let mut arr_lit_slot = Some(arr_lit);
+            let replaced = list.get_mut(target_j).is_some_and(|st| {
+                replace_eager_vararg_local_arg(st, arr, &mut arr_lit_slot, &is_vararg_call_method)
+            });
+            if !replaced {
+                locals.truncate(orig_locals_len);
+                idx += 1;
+                continue;
+            }
+
+            // Rebuild statements `idx..=target_j` in order: replace `idx` and each store statement
+            // with its hoisted temps (if any), dropping the dead array decl and stores!
+            let mut new_list = Vec::with_capacity(list.len());
+            for (pos, st) in std::mem::take(list).into_iter().enumerate() {
+                if pos == idx || store_set.contains(&pos) {
+                    if let Some(hoisted) = replacements_at.remove(&pos) {
+                        new_list.extend(hoisted);
+                    }
+                } else {
+                    new_list.push(st);
+                }
+            }
+            *list = new_list;
+            list_changed = true;
+            changed = true;
+            // Re-check from `idx` since indices shifted.
+        }
+        list_changed
+    });
+    changed
+}
+
+fn stmt_has_eager_vararg_call_using_local(
+    st: &Stmt,
+    target: LocalId,
+    is_vararg: &dyn Fn(MethodId) -> Option<bool>,
+) -> Option<(bool, bool)> {
+    let (Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::Declare { init: Some(e), .. }) = st else {
+        return None;
+    };
+    expr_has_eager_vararg_call_using_local(e, target, is_vararg, 0)
+}
+
+fn expr_has_eager_vararg_call_using_local(
+    e: &Expr,
+    target: LocalId,
+    is_vararg: &dyn Fn(MethodId) -> Option<bool>,
+    depth: usize,
+) -> Option<(bool, bool)> {
+    if depth > LEG_DEPTH {
+        return None;
+    }
+    if let ExprKind::Call {
+        recv: None,
+        target: InvokeTarget::Method(m),
+        kind: InvokeKind::Static,
+        args,
+        ..
+    } = &e.kind
+    {
+        if args
+            .last()
+            .is_some_and(|last| matches!(last.kind, ExprKind::Local(l) if l == target))
+        {
+            if let Some(is_stdlib) = is_vararg(*m) {
+                let impure_before = args
+                    .get(..args.len().saturating_sub(1))
+                    .is_some_and(|prefix| prefix.iter().any(|a| !is_pure_sibling_arg(a)));
+                return Some((is_stdlib, impure_before));
+            }
+        }
+    }
+    match &e.kind {
+        ExprKind::Call { recv, args, .. }
+        | ExprKind::SynthCall { recv, args, .. }
+        | ExprKind::ExternCall { recv, args, .. } => {
+            if let Some(r) = recv {
+                if let Some(res) =
+                    expr_has_eager_vararg_call_using_local(r, target, is_vararg, depth + 1)
+                {
+                    return Some(res);
+                }
+            }
+            let recv_impure = recv.as_deref().is_some_and(|r| !is_pure_sibling_arg(r));
+            let mut prefix_impure = recv_impure;
+            for a in args {
+                if let Some((is_stdlib, inner_impure)) =
+                    expr_has_eager_vararg_call_using_local(a, target, is_vararg, depth + 1)
+                {
+                    return Some((is_stdlib, prefix_impure || inner_impure));
+                }
+                if !is_pure_sibling_arg(a) {
+                    prefix_impure = true;
+                }
+            }
+            None
+        }
+        ExprKind::New {
+            outer,
+            args,
+            body: None,
+            ..
+        } => {
+            if let Some(o) = outer {
+                if let Some(res) =
+                    expr_has_eager_vararg_call_using_local(o, target, is_vararg, depth + 1)
+                {
+                    return Some(res);
+                }
+            }
+            let mut prefix_impure = outer.as_deref().is_some_and(|o| !is_pure_sibling_arg(o));
+            for a in args {
+                if let Some((is_stdlib, inner_impure)) =
+                    expr_has_eager_vararg_call_using_local(a, target, is_vararg, depth + 1)
+                {
+                    return Some((is_stdlib, prefix_impure || inner_impure));
+                }
+                if !is_pure_sibling_arg(a) {
+                    prefix_impure = true;
+                }
+            }
+            None
+        }
+        ExprKind::KCall(kc) => {
+            if let Some(r) = &kc.recv {
+                if let Some(res) =
+                    expr_has_eager_vararg_call_using_local(r, target, is_vararg, depth + 1)
+                {
+                    return Some(res);
+                }
+            }
+            let mut prefix_impure = kc.recv.as_ref().is_some_and(|r| !is_pure_sibling_arg(r));
+            for a in &kc.args {
+                if let Some((is_stdlib, inner_impure)) =
+                    expr_has_eager_vararg_call_using_local(&a.value, target, is_vararg, depth + 1)
+                {
+                    return Some((is_stdlib, prefix_impure || inner_impure));
+                }
+                if !is_pure_sibling_arg(&a.value) {
+                    prefix_impure = true;
+                }
+            }
+            None
+        }
+        ExprKind::KNew(n) => {
+            if let Some(o) = &n.outer {
+                if let Some(res) =
+                    expr_has_eager_vararg_call_using_local(o, target, is_vararg, depth + 1)
+                {
+                    return Some(res);
+                }
+            }
+            let mut prefix_impure = n.outer.as_ref().is_some_and(|o| !is_pure_sibling_arg(o));
+            for a in &n.args {
+                if let Some((is_stdlib, inner_impure)) =
+                    expr_has_eager_vararg_call_using_local(&a.value, target, is_vararg, depth + 1)
+                {
+                    return Some((is_stdlib, prefix_impure || inner_impure));
+                }
+                if !is_pure_sibling_arg(&a.value) {
+                    prefix_impure = true;
+                }
+            }
+            None
+        }
+        ExprKind::Cast { e: x, .. } | ExprKind::NotNullCast { e: x, .. } | ExprKind::NotNull(x) => {
+            expr_has_eager_vararg_call_using_local(x, target, is_vararg, depth + 1)
+        }
+        ExprKind::Assign {
+            target: lhs,
+            value,
+            op: None,
+        } => {
+            let lhs_impure = match &lhs.kind {
+                ExprKind::Local(_) => false,
+                ExprKind::Field { obj, .. } => {
+                    obj.as_deref().is_some_and(|o| !is_pure_sibling_arg(o))
+                }
+                _ => true,
+            };
+            expr_has_eager_vararg_call_using_local(value, target, is_vararg, depth + 1)
+                .map(|(is_stdlib, inner_impure)| (is_stdlib, lhs_impure || inner_impure))
+        }
+        _ => None,
+    }
+}
+
+fn replace_eager_vararg_local_arg(
+    st: &mut Stmt,
+    target: LocalId,
+    slot: &mut Option<Expr>,
+    is_vararg: &dyn Fn(MethodId) -> Option<bool>,
+) -> bool {
+    let (Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::Declare { init: Some(e), .. }) = st else {
+        return false;
+    };
+    replace_eager_vararg_local_arg_expr(e, target, slot, is_vararg, 0)
+}
+
+fn replace_eager_vararg_local_arg_expr(
+    e: &mut Expr,
+    target: LocalId,
+    slot: &mut Option<Expr>,
+    is_vararg: &dyn Fn(MethodId) -> Option<bool>,
+    depth: usize,
+) -> bool {
+    if depth > LEG_DEPTH || slot.is_none() {
+        return false;
+    }
+    if let ExprKind::Call {
+        recv: None,
+        target: InvokeTarget::Method(m),
+        kind: InvokeKind::Static,
+        args,
+        ..
+    } = &mut e.kind
+    {
+        if args
+            .last()
+            .is_some_and(|last| matches!(last.kind, ExprKind::Local(l) if l == target))
+            && is_vararg(*m).is_some()
+        {
+            if let (Some(last), Some(repl)) = (args.last_mut(), slot.take()) {
+                let prov = last.prov;
+                *last = repl;
+                if last.prov.is_none() {
+                    last.prov = prov;
+                }
+                return true;
+            }
+        }
+    }
+    eager_children_mut(e, &mut |c| {
+        replace_eager_vararg_local_arg_expr(c, target, slot, is_vararg, depth + 1)
+    })
+}
+
+/// Refines `private static` / synthetic JVM-only R8-outlined lambda helpers in `class` whose
+/// JVM-defaulted Kotlin signatures (`MutableList<*>?`, `FunctionN<*, *>?`) conflict with their
+/// Kotlin bodies or callers while keeping 100% identical JVM descriptors and null-check behavior:
+/// 1. Helpers whose `m.ret` is raw `java.util.List`/`Set`/`Map` and whose returns are read-only
+///    Kotlin collections (`listOf`/`setOf`/`mapOf`) get read-only `List<*>?`/`Set<*>?`/`Map<*, *>?`.
+/// 2. Private helpers whose `m.ret` is raw `FunctionN` and whose returns are `KLambda`s of a
+///    consistent concrete function type `(P...) -> R` get that non-null Kotlin function return type.
+/// 3. Private helpers with raw `FunctionN` parameters called consistently with a concrete Kotlin
+///    function type `(P...) -> R` in `class` get `((P...) -> R)?` parameter types.
+fn refine_private_r8_helpers(
+    class: &mut ClassAst,
+    facts: &UnitFacts<'_>,
+    known: &Known,
+    fuel: &mut Fuel,
+) -> bool {
+    #[derive(Clone, PartialEq, Eq)]
+    enum ParamArgEv {
+        Concrete(JType),
+        Conflict,
+    }
+    if fuel.consume(1).is_err() {
+        return false;
+    }
+    let program = facts.program;
+    let s = program.symbols();
+    let aliases = facts.plan.aliases();
+    let mut changed = false;
+
+    // --- 1. Read-only collection returns (`topLazy_delegate$lmb$0`, synthetic forwarder `m38`) ---
+    let mut refined_ro_coll: BTreeSet<MethodId> = BTreeSet::new();
+    for _pass in 0..2 {
+        for member in &mut class.members {
+            let MemberAst::Method(m) = member else {
+                continue;
+            };
+            if m.hidden.is_some()
+                || m.kotlin.is_some()
+                || !m.access.is_static()
+                || !(m.access.is_private() || m.access.is_synthetic())
+                || m.has_no_body()
+                || fuel.consume(1).is_err()
+            {
+                continue;
+            }
+            let JType::Class {
+                ty: ret_ty, args, ..
+            } = &m.ret
+            else {
+                continue;
+            };
+            if !args.is_empty() {
+                continue;
+            }
+            let ret_desc = s.type_desc(*ret_ty);
+            let Some((star_count, ok_factories)) = (match ret_desc {
+                "Ljava/util/List;" => Some((1usize, &["listOf", "emptyList"][..])),
+                "Ljava/util/Set;" => Some((1usize, &["setOf", "emptySet"][..])),
+                "Ljava/util/Map;" => Some((2usize, &["mapOf", "emptyMap"][..])),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let mut any_ret = false;
+            let mut all_ro = true;
+            let w = dexrs_idioms::walk::for_each_stmt(&m.body.stmts, &mut |st| {
+                if let Stmt::Return(val) = st {
+                    match val {
+                        Some(e) => {
+                            let ok = match &e.kind {
+                                ExprKind::Call {
+                                    recv: None,
+                                    target: InvokeTarget::Method(cm),
+                                    kind: InvokeKind::Static,
+                                    ..
+                                } => {
+                                    refined_ro_coll.contains(cm)
+                                        || s.get_method(*cm).is_some_and(|ms| {
+                                            s.type_desc(ms.class)
+                                                .starts_with("Lkotlin/collections/")
+                                                && s.get_string(ms.name)
+                                                    .is_some_and(|n| ok_factories.contains(&n))
+                                        })
+                                }
+                                _ => false,
+                            };
+                            if ok {
+                                any_ret = true;
+                            } else {
+                                all_ro = false;
+                            }
+                        }
+                        None => all_ro = false,
+                    }
+                }
+            });
+            if !w.truncated && any_ret && all_ro {
+                let ret_kty = KType {
+                    ty: m.ret.clone(),
+                    args: vec![dexrs_ast::KTypeArg::Star; star_count],
+                    nullable: true,
+                    flexible: false,
+                    mutable: false,
+                    fun_type: None,
+                };
+                m.kotlin = Some(Box::new(synth_static_helper_decl(m, aliases, s, ret_kty)));
+                refined_ro_coll.insert(m.id);
+                changed = true;
+            }
+        }
+    }
+
+    // --- 2. Private static helpers returning a `KLambda` (`curried$lmb$0`) ---
+    for member in &mut class.members {
+        let MemberAst::Method(m) = member else {
+            continue;
+        };
+        if m.hidden.is_some()
+            || m.kotlin.is_some()
+            || !m.access.is_static()
+            || !m.access.is_private()
+            || m.has_no_body()
+            || fuel.consume(1).is_err()
+        {
+            continue;
+        }
+        let JType::Class {
+            ty: ret_ty, args, ..
+        } = &m.ret
+        else {
+            continue;
+        };
+        if !args.is_empty() {
+            continue;
+        }
+        let Some(arity) = s
+            .type_desc(*ret_ty)
+            .strip_prefix("Lkotlin/jvm/functions/Function")
+            .and_then(|r| r.strip_suffix(';'))
+            .and_then(|r| r.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let mut inferred_ft: Option<dexrs_ast::KFunType> = None;
+        let mut ok = true;
+        let w = dexrs_idioms::walk::for_each_stmt(&m.body.stmts, &mut |st| {
+            if let Stmt::Return(val) = st {
+                match val {
+                    Some(Expr {
+                        kind: ExprKind::KLambda(kl),
+                        ..
+                    }) if kl.params.len() == arity => {
+                        let Some(ft) = infer_klambda_kfun_type(kl, &m.body.locals, known) else {
+                            ok = false;
+                            return;
+                        };
+                        match &inferred_ft {
+                            None => inferred_ft = Some(ft),
+                            Some(prev) if *prev == ft => {}
+                            Some(_) => ok = false,
+                        }
+                    }
+                    _ => ok = false,
+                }
+            }
+        });
+        if !w.truncated && ok {
+            if let Some(ft) = inferred_ft {
+                let ret_kty = KType {
+                    ty: m.ret.clone(),
+                    args: Vec::new(),
+                    nullable: false,
+                    flexible: false,
+                    mutable: false,
+                    fun_type: Some(Box::new(ft)),
+                };
+                m.kotlin = Some(Box::new(synth_static_helper_decl(m, aliases, s, ret_kty)));
+                changed = true;
+            }
+        }
+    }
+
+    // --- 3. Private static helpers with raw `FunctionN` params (`compose$lmb$0`) ---
+    // Require complete xrefs so we can verify every call site is within the scanned bodies.
+    if !program.has_xrefs()
+        || program
+            .xref_stats()
+            .is_none_or(|st| st.skipped_definitions > 0)
+    {
+        return changed;
+    }
+
+    // Collect candidate `(method_id -> param_indices_with_raw_FunctionN)` whose param local is
+    // never reassigned inside the helper body.
+    let mut raw_fn_helpers: BTreeMap<MethodId, Vec<(usize, dexrs_model::TypeId)>> = BTreeMap::new();
+    for member in &class.members {
+        let MemberAst::Method(m) = member else {
+            continue;
+        };
+        if m.hidden.is_some()
+            || m.kotlin.is_some()
+            || !m.access.is_static()
+            || !m.access.is_private()
+        {
+            continue;
+        }
+        let mut raw_ps = Vec::new();
+        for (pi, jp) in m.params.iter().enumerate() {
+            if let Some(d) = m.body.local(jp.local) {
+                if let JType::Class { ty, args, .. } = &d.ty {
+                    if args.is_empty()
+                        && s.type_desc(*ty)
+                            .strip_prefix("Lkotlin/jvm/functions/Function")
+                            .and_then(|r| r.strip_suffix(';'))
+                            .and_then(|r| r.parse::<usize>().ok())
+                            .is_some_and(|n| n >= 1)
+                    {
+                        raw_ps.push((pi, *ty, jp.local));
+                    }
+                }
+            }
+        }
+        if raw_ps.is_empty() {
+            continue;
+        }
+        let mut reassigned: BTreeSet<LocalId> = BTreeSet::new();
+        let w_st = dexrs_idioms::walk::for_each_stmt(&m.body.stmts, &mut |st| {
+            if let Stmt::Declare { local, .. } = st {
+                reassigned.insert(*local);
+            }
+        });
+        let w_ex = dexrs_idioms::walk::for_each_expr(&m.body.stmts, &mut |e| match &e.kind {
+            ExprKind::Assign { target, .. } => {
+                if let ExprKind::Local(l) = target.kind {
+                    reassigned.insert(l);
+                }
+            }
+            ExprKind::Unary { op, e: inner } if op.is_increment() => {
+                if let ExprKind::Local(l) = inner.kind {
+                    reassigned.insert(l);
+                }
+            }
+            _ => {}
+        });
+        if w_st.truncated || w_ex.truncated {
+            continue;
+        }
+        let stable_ps: Vec<(usize, dexrs_model::TypeId)> = raw_ps
+            .into_iter()
+            .filter(|&(_, _, local)| !reassigned.contains(&local))
+            .map(|(pi, ty, _)| (pi, ty))
+            .collect();
+        if !stable_ps.is_empty() {
+            raw_fn_helpers.insert(m.id, stable_ps);
+        }
+    }
+    if raw_fn_helpers.is_empty() {
+        return changed;
+    }
+
+    // Scan every visible body in `class` (including `class.kotlin` property initializers/bodies,
+    // `init_order` blocks, and primary constructor delegation) to infer consistent concrete
+    // `JType` for each raw `FunctionN` param.
+    let mut evidence: BTreeMap<(MethodId, usize), ParamArgEv> = BTreeMap::new();
+    let mut ref_escaped: BTreeSet<MethodId> = BTreeSet::new();
+    let mut scanned_methods: BTreeSet<MethodId> = BTreeSet::new();
+    let mut folded_lambda_origins: Vec<(Option<dexrs_model::ClassId>, MethodId)> = Vec::new();
+    let mut record_expr = |e: &Expr, caller_params: Option<&[dexrs_ast::KParam]>| match &e.kind {
+        ExprKind::KLambda(kl) => match kl.origin {
+            dexrs_ast::LambdaOrigin::D8Class {
+                class: lcid,
+                forwarder: Some(fwd),
+            } => {
+                folded_lambda_origins.push((Some(lcid), fwd));
+            }
+            dexrs_ast::LambdaOrigin::Impl(impl_m) => {
+                folded_lambda_origins.push((None, impl_m));
+            }
+            dexrs_ast::LambdaOrigin::KotlinClass(lcid)
+            | dexrs_ast::LambdaOrigin::SuspendClass(lcid) => {
+                if let Some(cdef) = program.get_class_by_id(lcid) {
+                    for md in &cdef.methods {
+                        if s.get_string(s.method(md.id).name) == Some("invoke") {
+                            folded_lambda_origins.push((Some(lcid), md.id));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        },
+        ExprKind::Call {
+            target: InvokeTarget::Method(mid),
+            args,
+            ..
+        } => {
+            if let Some(raw_ps) = raw_fn_helpers.get(mid) {
+                for &(pi, expected_fn_ty) in raw_ps {
+                    let inferred = args.get(pi).and_then(|a| {
+                        let ExprKind::Local(l) = a.kind else {
+                            return None;
+                        };
+                        let kty = caller_params
+                            .and_then(|ps| ps.iter().find(|kp| kp.local == l).map(|kp| &kp.ty))?;
+                        kty.fun_type.as_ref()?;
+                        let jt = ktype_to_cast_jtype(s, kty)?;
+                        (jt.class_id() == Some(expected_fn_ty)).then_some(jt)
+                    });
+                    match inferred {
+                        Some(jt) => match evidence.get_mut(&(*mid, pi)) {
+                            None => {
+                                evidence.insert((*mid, pi), ParamArgEv::Concrete(jt));
+                            }
+                            Some(ParamArgEv::Concrete(prev)) if *prev == jt => {}
+                            Some(slot) => *slot = ParamArgEv::Conflict,
+                        },
+                        None => {
+                            evidence.insert((*mid, pi), ParamArgEv::Conflict);
+                        }
+                    }
+                }
+            }
+        }
+        ExprKind::KCall(kc) => {
+            if let Some(raw_ps) = raw_fn_helpers.get(&kc.target) {
+                for &(pi, _) in raw_ps {
+                    evidence.insert((kc.target, pi), ParamArgEv::Conflict);
+                }
+            }
+        }
+        ExprKind::MethodRef {
+            method: Some(mid), ..
+        }
+        | ExprKind::CallableRef {
+            target: dexrs_ast::RefTarget::Method(mid),
+            ..
+        } if raw_fn_helpers.contains_key(mid) => {
+            ref_escaped.insert(*mid);
+        }
+        _ => {}
+    };
+
+    for member in &class.members {
+        match member {
+            MemberAst::Method(caller) => {
+                if caller.hidden.is_some() {
+                    continue;
+                }
+                scanned_methods.insert(caller.id);
+                let caller_params = caller.kotlin.as_deref().map(|kf| kf.params.as_slice());
+                let w = dexrs_idioms::walk::for_each_expr(&caller.body.stmts, &mut |e| {
+                    record_expr(e, caller_params);
+                });
+                if w.truncated {
+                    return changed;
+                }
+            }
+            MemberAst::Field(f) => {
+                if f.hidden.is_some() {
+                    continue;
+                }
+                if let Some(init) = &f.init {
+                    let w = dexrs_idioms::walk::for_each_expr_in(init, &mut |e| {
+                        record_expr(e, None);
+                    });
+                    if w.truncated {
+                        return changed;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(kcls) = class.kotlin.as_deref() {
+        let primary_params = kcls.primary.as_ref().map(|p| p.params.as_slice());
+        if let Some(primary) = &kcls.primary {
+            scanned_methods.insert(primary.ctor);
+            if let Some(deleg) = &primary.delegation {
+                for arg in deleg {
+                    let w = dexrs_idioms::walk::for_each_expr_in(arg, &mut |e| {
+                        record_expr(e, primary_params);
+                    });
+                    if w.truncated {
+                        return changed;
+                    }
+                }
+            }
+        }
+        for prop in &kcls.properties {
+            if let Some(init) = &prop.init {
+                let w = dexrs_idioms::walk::for_each_expr_in(init, &mut |e| {
+                    record_expr(e, primary_params);
+                });
+                if w.truncated {
+                    return changed;
+                }
+            }
+            if let Some(del) = &prop.delegate {
+                let w = dexrs_idioms::walk::for_each_expr_in(del, &mut |e| {
+                    record_expr(e, primary_params);
+                });
+                if w.truncated {
+                    return changed;
+                }
+            }
+            if let Some(gb) = &prop.get_body {
+                if let Some(gm) = prop.getter {
+                    scanned_methods.insert(gm);
+                }
+                let w = dexrs_idioms::walk::for_each_expr(&gb.stmts, &mut |e| {
+                    record_expr(e, None);
+                });
+                if w.truncated {
+                    return changed;
+                }
+            }
+            if let Some(sb) = &prop.set_body {
+                if let Some(sm) = prop.setter {
+                    scanned_methods.insert(sm);
+                }
+                let w = dexrs_idioms::walk::for_each_expr(&sb.stmts, &mut |e| {
+                    record_expr(e, None);
+                });
+                if w.truncated {
+                    return changed;
+                }
+            }
+        }
+        for item in &kcls.init_order {
+            if let dexrs_ast::KInit::Block(stmts) = item {
+                let w = dexrs_idioms::walk::for_each_expr(stmts, &mut |e| {
+                    record_expr(e, primary_params);
+                });
+                if w.truncated {
+                    return changed;
+                }
+            }
+        }
+    }
+
+    // A single-purpose lambda class (`D8Class` / `KotlinClass` / `SuspendClass`) or `Impl` whose
+    // body was folded into a scanned `KLambda` is itself accounted for by the scanned bodies iff
+    // every external instantiation / call site of that lambda class / `Impl` is also in
+    // `scanned_methods`.
+    for (lcid_opt, origin_m) in folded_lambda_origins {
+        if let Some(lcid) = lcid_opt {
+            if let Some(cdef) = program.get_class_by_id(lcid) {
+                let all_in_scanned = program.xrefs_to_type(cdef.ty).iter().all(|site| {
+                    s.method(site.method).class == cdef.ty || scanned_methods.contains(&site.method)
+                });
+                if all_in_scanned {
+                    scanned_methods.insert(origin_m);
+                }
+            }
+        } else {
+            let all_in_scanned = program
+                .xrefs_to_method(origin_m)
+                .iter()
+                .all(|site| scanned_methods.contains(&site.method));
+            if all_in_scanned {
+                scanned_methods.insert(origin_m);
+            }
+        }
+    }
+
+    for member in &mut class.members {
+        let MemberAst::Method(m) = member else {
+            continue;
+        };
+        if ref_escaped.contains(&m.id) {
+            continue;
+        }
+        let Some(raw_ps) = raw_fn_helpers.get(&m.id) else {
+            continue;
+        };
+        if !program.handle_refs_to_method(m.id).is_empty()
+            || program
+                .xrefs_to_method(m.id)
+                .iter()
+                .any(|site| !scanned_methods.contains(&site.method))
+        {
+            continue;
+        }
+        for &(pi, _) in raw_ps {
+            if let Some(ParamArgEv::Concrete(jt)) = evidence.get(&(m.id, pi)) {
+                if let Some(jp) = m.params.get(pi) {
+                    if let Some(d) = m.body.local_mut(jp.local) {
+                        if d.ty != *jt {
+                            d.ty = jt.clone();
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    changed
+}
+
+fn synth_static_helper_decl(
+    m: &MethodAst,
+    aliases: &dexrs_ast::AliasTable,
+    s: &dexrs_model::Symbols,
+    ret: KType,
+) -> dexrs_ast::KotlinFunDecl {
+    let visibility = if m.access.is_private() {
+        dexrs_ast::KVisibility::Private
+    } else if m.access.is_protected() {
+        dexrs_ast::KVisibility::Protected
+    } else {
+        dexrs_ast::KVisibility::Public
+    };
+    let mut kparams = Vec::with_capacity(m.params.len());
+    for (idx, jp) in m.params.iter().enumerate() {
+        let decl = m.body.local(jp.local);
+        let jty = decl.map_or(JType::Null, |d| d.ty.clone());
+        let pname: Box<str> = decl
+            .and_then(|d| d.name_hint.as_ref().and_then(|h| h.text()))
+            .filter(|n| !n.is_empty())
+            .map_or_else(|| format!("p{}", idx + 1).into(), Into::into);
+        let pty = if jty.is_primitive() {
+            KType::not_null(jty)
+        } else {
+            KType::nullable(jty)
+        };
+        kparams.push(dexrs_ast::KParam {
+            local: jp.local,
+            name: pname,
+            ty: pty,
+            default: None,
+            vararg: false,
+        });
+    }
+    let raw_name = aliases.method_name(s, m.id);
+    let name: Box<str> = if m.access.is_private() && raw_name.contains("$lambda$") {
+        raw_name.replace("$lambda$", "$lmb$").into_boxed_str()
+    } else {
+        raw_name.into()
+    };
+    dexrs_ast::KotlinFunDecl {
+        name,
+        modifiers: dexrs_ast::KModifiers {
+            visibility,
+            modality: dexrs_ast::Modality::Final,
+            flags: dexrs_ast::KFlags::NONE,
+            jvm: Vec::new(),
+        },
+        type_params: Vec::new(),
+        receiver: None,
+        receiver_local: None,
+        params: kparams,
+        ret,
+    }
+}
+
+fn infer_klambda_kfun_type(
+    kl: &dexrs_ast::KLambda,
+    locals: &[LocalDecl],
+    known: &Known,
+) -> Option<dexrs_ast::KFunType> {
+    let mut params = Vec::with_capacity(kl.params.len());
+    for p in &kl.params {
+        let d = locals.get(p.local.index())?;
+        if let Some(kl_decl) = &d.kotlin {
+            params.push(kl_decl.ty.clone());
+        } else if d.ty.is_primitive() {
+            params.push(KType::not_null(d.ty.clone()));
+        } else if d.ty.class_id() == Some(known.object) {
+            params.push(KType::nullable(d.ty.clone()));
+        } else {
+            return None;
+        }
+    }
+    let ret = if let Some(v) = &kl.body.value {
+        if v.ty.is_primitive() && v.ty != JType::VOID {
+            KType::not_null(v.ty.clone())
+        } else if v.ty == JType::VOID {
+            KType::not_null(JType::VOID)
+        } else {
+            return None;
+        }
+    } else {
+        let mut has_value_return = false;
+        let w = dexrs_idioms::walk::for_each_stmt(&kl.body.stmts, &mut |st| {
+            if matches!(st, Stmt::Return(Some(_))) {
+                has_value_return = true;
+            }
+        });
+        if w.truncated || has_value_return {
+            return None;
+        }
+        KType::not_null(JType::VOID)
+    };
+    Some(dexrs_ast::KFunType {
+        suspend: false,
+        composable: false,
+        receiver: None,
+        params,
+        ret,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9319,7 +11750,13 @@ mod tests {
 
         // Installed with `None` (fuel-truncated): must fail closed (`true`).
         {
-            let _guard = NonNullHelpers::install(BTreeSet::new(), BTreeSet::new(), None);
+            let _guard = NonNullHelpers::install(
+                BTreeSet::new(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+                None,
+            );
             let mut fuel = Fuel::new(1000);
             assert!(
                 local_captured_in_stmts(&stmts, target, &mut fuel),
@@ -9329,8 +11766,13 @@ mod tests {
 
         // Installed with empty map (`cid` absent): must fail closed (`true`).
         {
-            let _guard =
-                NonNullHelpers::install(BTreeSet::new(), BTreeSet::new(), Some(BTreeMap::new()));
+            let _guard = NonNullHelpers::install(
+                BTreeSet::new(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+                Some(BTreeMap::new()),
+            );
             let mut fuel = Fuel::new(1000);
             assert!(
                 local_captured_in_stmts(&stmts, target, &mut fuel),
@@ -9341,7 +11783,13 @@ mod tests {
             {
                 let mut map = BTreeMap::new();
                 map.insert(cid, BTreeSet::new());
-                let _inner = NonNullHelpers::install(BTreeSet::new(), BTreeSet::new(), Some(map));
+                let _inner = NonNullHelpers::install(
+                    BTreeSet::new(),
+                    BTreeSet::new(),
+                    BTreeSet::new(),
+                    BTreeSet::new(),
+                    Some(map),
+                );
                 let mut fuel = Fuel::new(1000);
                 assert!(
                     !local_captured_in_stmts(&stmts, target, &mut fuel),

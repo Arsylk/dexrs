@@ -79,19 +79,41 @@ pub(crate) fn holder_plan_check(cx: &PlanCx<'_>, holder: ClassId) -> Option<Kotl
         if !cx.is_kotlin(caller_u) {
             return Some(KotlinRefusal::new("compose: singletons"));
         }
-        if holder_unit != Some(caller_u) && !same_kt_file_group(program, holder_def, caller_def) {
+        if holder_unit != Some(caller_u)
+            && !holder_matches_caller_file_group(program, kp, holder_def, caller_def)
+        {
             return Some(KotlinRefusal::new("compose: singletons"));
         }
         allowed_callers.insert(site.method);
 
-        // Verify block class captures nothing (0 instance fields) and its block method elides.
+        // Verify block class captures nothing (0 instance fields), does not escape outside
+        // `holder`'s unit, and its block method elides cleanly.
         let Some(block_def) = program.get_class_by_id(g.block_class) else {
             return Some(KotlinRefusal::new("compose: singletons"));
         };
         if block_def.fields.iter().any(|f| !f.is_static) {
             return Some(KotlinRefusal::new("compose: singletons"));
         }
-        let Some(impl_m) = find_block_impl_method(program, g.block_class) else {
+        for bsite in program.xrefs_to_type(block_def.ty) {
+            let Some((ref_cls, _)) = program.method_def(bsite.method) else {
+                return Some(KotlinRefusal::new("compose: singletons"));
+            };
+            if ref_cls.id != holder && ref_cls.id != g.block_class {
+                return Some(KotlinRefusal::new("compose: singletons"));
+            }
+        }
+        if let Some(added) = cx.added_refs() {
+            if added
+                .of(RefKey::Class(block_def.ty))
+                .iter()
+                .any(|&cid| cid != holder && cid != g.block_class)
+            {
+                return Some(KotlinRefusal::new("compose: singletons"));
+            }
+        }
+        let Some(impl_m) = find_block_impl_method(program, kp, g.block_class, Some(holder), &|m| {
+            cx.lift(m).map(std::borrow::Cow::Owned)
+        }) else {
             return Some(KotlinRefusal::new("compose: singletons"));
         };
         let Some(impl_ir) = cx.lift(impl_m) else {
@@ -140,6 +162,17 @@ pub(crate) fn holder_plan_check(cx: &PlanCx<'_>, holder: ClassId) -> Option<Kotl
     None
 }
 
+fn is_real_kt_source_file(sf: Option<&str>) -> bool {
+    sf.is_some_and(|name| {
+        std::path::Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("kt"))
+            && name != "SourceFile"
+            && name != "D8$$SyntheticClass"
+            && name != "R8$$SyntheticClass"
+    })
+}
+
 /// Checks whether `a` and `b` belong to the same Kotlin file group (`docs/KOTLIN.md` §1.3):
 /// same package and same non-placeholder `.kt` `SourceFile`. Units without a non-placeholder `.kt`
 /// `SourceFile` are each their own file group (never grouped by package alone).
@@ -154,19 +187,39 @@ fn same_kt_file_group(
     if pkg_a != pkg_b {
         return false;
     }
-    let is_real_kt = |sf: Option<&str>| {
-        sf.is_some_and(|name| {
-            std::path::Path::new(name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("kt"))
-                && name != "SourceFile"
-                && name != "D8$$SyntheticClass"
-                && name != "R8$$SyntheticClass"
-        })
-    };
     let sf_a = a.source_file.and_then(|id| s.get_string(id));
     let sf_b = b.source_file.and_then(|id| s.get_string(id));
-    is_real_kt(sf_a) && is_real_kt(sf_b) && sf_a == sf_b
+    is_real_kt_source_file(sf_a) && is_real_kt_source_file(sf_b) && sf_a == sf_b
+}
+
+/// Matches a Compose singleton holder against its caller unit:
+/// - Always accepts exact Kotlin file-group matches (`same_kt_file_group`).
+/// - For Kotlin 2.1+ / R8 `k = 3` (`SyntheticClass`) singleton holders where R8 stripped
+///   `SourceFile` to `"SourceFile"` (or omitted it) on either class, accepts same-package
+///   matches (never when both classes carry distinct real `.kt` source file names!).
+fn holder_matches_caller_file_group(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    holder_def: &dexrs_model::ClassDef,
+    caller_def: &dexrs_model::ClassDef,
+) -> bool {
+    if same_kt_file_group(program, holder_def, caller_def) {
+        return true;
+    }
+    let is_k3 = matches!(
+        kp.metadata(holder_def.id).map(|m| &m.metadata),
+        Some(crate::metadata::KotlinMetadata::SyntheticClass(_))
+    );
+    if !is_k3 {
+        return false;
+    }
+    let s = program.symbols();
+    if desc_pkg(s.type_desc(holder_def.ty)) != desc_pkg(s.type_desc(caller_def.ty)) {
+        return false;
+    }
+    let sf_h = holder_def.source_file.and_then(|id| s.get_string(id));
+    let sf_c = caller_def.source_file.and_then(|id| s.get_string(id));
+    !is_real_kt_source_file(sf_h) || !is_real_kt_source_file(sf_c)
 }
 
 fn desc_pkg(desc: &str) -> &str {
@@ -182,21 +235,44 @@ fn desc_pkg(desc: &str) -> &str {
 
 /// Finds the composable block implementation method called by singleton block class `block_cid`
 /// (e.g. `ComposableSingletons$LambdasKt.lambda__335625733$lambda$0`), or `block_cid`'s own
-/// `invoke` method when R8 inlined the implementation directly into it.
+/// typed `invoke` method when the implementation lives directly on `block_cid`.
 #[must_use]
-pub(crate) fn find_block_impl_method(
+pub(crate) fn find_block_impl_method<'a>(
     program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
     block_cid: ClassId,
+    holder: Option<ClassId>,
+    lift: &dyn Fn(MethodId) -> Option<std::borrow::Cow<'a, MethodIr>>,
 ) -> Option<MethodId> {
     let def = program.get_class_by_id(block_cid)?;
     let s = program.symbols();
-    let invoke = def.methods.iter().find(|m| {
+    let is_candidate = |m: &&dexrs_model::MethodDef| {
         !m.access.is_static()
             && !m.access.is_abstract()
             && m.code.is_some()
             && s.get_string(s.method(m.id).name) != Some("<init>")
-    })?;
-    // Follow single static call to a composable helper (e.g., `lambda__...$lambda$0`).
+    };
+    // Prefer a non-bridge typed method (e.g. `invoke(Composer, int)` / `b(T, Composer, int)`)
+    // over a synthetic bridge `invoke(Object, Object)` so we don't lose the real signature.
+    let invoke = def
+        .methods
+        .iter()
+        .find(|m| is_candidate(m) && !m.access.is_bridge())
+        .or_else(|| def.methods.iter().find(is_candidate))?;
+
+    // If `invoke` already takes trailing `int` (`(..., Composer, int)`), it IS the composable
+    // block implementation — do NOT jump into a static composable called inside its body!
+    let invoke_ends_with_int = s.get_proto(s.method(invoke.id).proto).is_some_and(|p| {
+        p.params.len() >= 2 && p.params.last().is_some_and(|&t| s.type_desc(t) == "I")
+    });
+    if invoke_ends_with_int {
+        return Some(invoke.id);
+    }
+
+    // Otherwise (`invoke(Object, Object)` D8 synthetic forwarder), follow the single static call
+    // ONLY when `*only` is declared on `holder`/`block_cid` (or a same-package synthetic helper)
+    // AND `invoke`'s IR is a pure 1-block forwarding wrapper that casts/unboxes its parameters
+    // directly into `*only` (never an external composable like `Text(...)`!).
     let mut static_callees: Vec<MethodId> = program
         .callees(invoke.id)
         .filter_map(|(_, c, kind)| {
@@ -209,15 +285,174 @@ pub(crate) fn find_block_impl_method(
         .collect();
     static_callees.sort_unstable();
     static_callees.dedup();
-    for c in static_callees {
-        // Check it takes Composer + int+ at the end.
-        if let Some(proto) = s.get_proto(s.method(c).proto) {
-            if proto.params.len() >= 2 && s.type_desc(*proto.params.last()?) == "I" {
-                return Some(c);
-            }
+    if let [only] = static_callees.as_slice() {
+        let trailing_int = s.get_proto(s.method(*only).proto).is_some_and(|proto| {
+            proto.params.len() >= 2 && proto.params.last().is_some_and(|&t| s.type_desc(t) == "I")
+        });
+        let owner_ok = program
+            .method_def(*only)
+            .is_some_and(|(only_cls, only_idx)| {
+                if only_cls.id == block_cid || holder == Some(only_cls.id) {
+                    return true;
+                }
+                if desc_pkg(s.type_desc(only_cls.ty)) != desc_pkg(s.type_desc(def.ty)) {
+                    return false;
+                }
+                let Some(only_m) = only_cls.methods.get(only_idx) else {
+                    return false;
+                };
+                let mname = s.get_string(s.method(*only).name).unwrap_or("");
+                only_cls.access.is_synthetic()
+                    || only_m.access.is_synthetic()
+                    || only_m.access.is_private()
+                    || mname.contains("$lambda")
+            });
+        if trailing_int
+            && owner_ok
+            && lift(invoke.id)
+                .is_some_and(|inv_ir| is_pure_forwarding_wrapper(program, kp, &inv_ir, *only))
+        {
+            return Some(*only);
         }
     }
     Some(invoke.id)
+}
+
+/// Checks whether `invoke_ir` is a pure 1-block forwarding wrapper that only reads `this` capture
+/// fields, casts/unboxes its parameters directly into a single static call to `target`, and
+/// returns the result (or `kotlin.Unit.INSTANCE` / void).
+fn is_pure_forwarding_wrapper(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    ir: &MethodIr,
+    target: MethodId,
+) -> bool {
+    if ir.blocks.len() != 1 {
+        return false;
+    }
+    let Some(blk) = ir.block(ir.entry) else {
+        return false;
+    };
+    if !blk.catches.is_empty() {
+        return false;
+    }
+    let this_param = ir.params.first().copied();
+    let mut forwarded: BTreeSet<ValueId> = ir.params.iter().skip(1).copied().collect();
+    let mut saw_target = false;
+    let mut target_ret: Option<ValueId> = None;
+    let mut unit_ret: Option<ValueId> = None;
+
+    for &ii in &blk.insts {
+        let Some(inst) = ir.inst(ii) else {
+            return false;
+        };
+        match inst.op {
+            Op::InstanceGet { dst, obj, .. } if !saw_target => {
+                if Some(obj) != this_param {
+                    return false;
+                }
+                forwarded.insert(dst);
+            }
+            Op::CheckCast { dst, obj, .. } if !saw_target => {
+                if !forwarded.contains(&obj) {
+                    return false;
+                }
+                forwarded.insert(dst);
+            }
+            Op::Invoke {
+                dst: Some(dst),
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(m),
+                args,
+            } if !saw_target && is_primitive_unbox_method(program, m) => {
+                let ops = ir.operands_of(args);
+                if ops.len() != 1 || !ops.first().is_some_and(|v| forwarded.contains(v)) {
+                    return false;
+                }
+                forwarded.insert(dst);
+            }
+            Op::Invoke {
+                dst,
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(m),
+                args,
+            } if !saw_target && m == target => {
+                let ops = ir.operands_of(args);
+                if !ops.iter().all(|v| forwarded.contains(v)) {
+                    return false;
+                }
+                saw_target = true;
+                target_ret = dst;
+            }
+            Op::StaticGet {
+                dst,
+                field: FieldTarget::Field(f),
+                ..
+            } if saw_target && target_ret.is_none() && is_unit_instance_field(program, kp, f) => {
+                unit_ret = Some(dst);
+            }
+            _ => return false,
+        }
+    }
+
+    if !saw_target {
+        return false;
+    }
+    match blk.term {
+        Terminator::Return(None) => target_ret.is_none(),
+        Terminator::Return(Some(v)) => Some(v) == target_ret || Some(v) == unit_ret,
+        _ => false,
+    }
+}
+
+fn is_unit_instance_field(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    f: FieldId,
+) -> bool {
+    if kp.runtime().fields(RuntimeRole::Unit).contains(&f) {
+        return true;
+    }
+    let s = program.symbols();
+    let fsym = s.field(f);
+    s.type_desc(fsym.class) == "Lkotlin/Unit;" && s.get_string(fsym.name) == Some("INSTANCE")
+}
+
+fn is_primitive_unbox_method(program: &Program<'_>, m: MethodId) -> bool {
+    let s = program.symbols();
+    let msym = s.method(m);
+    let cdesc = s.type_desc(msym.class);
+    let mname = s.get_string(msym.name).unwrap_or("");
+    let pdesc = s.proto_descriptor(msym.proto);
+    matches!(
+        (cdesc, mname, pdesc.as_str()),
+        (
+            "Ljava/lang/Number;" | "Ljava/lang/Integer;",
+            "intValue",
+            "()I"
+        ) | (
+            "Ljava/lang/Number;" | "Ljava/lang/Long;",
+            "longValue",
+            "()J"
+        ) | (
+            "Ljava/lang/Number;" | "Ljava/lang/Float;",
+            "floatValue",
+            "()F"
+        ) | (
+            "Ljava/lang/Number;" | "Ljava/lang/Double;",
+            "doubleValue",
+            "()D"
+        ) | (
+            "Ljava/lang/Number;" | "Ljava/lang/Short;",
+            "shortValue",
+            "()S"
+        ) | (
+            "Ljava/lang/Number;" | "Ljava/lang/Byte;",
+            "byteValue",
+            "()B"
+        ) | ("Ljava/lang/Boolean;", "booleanValue", "()Z")
+            | ("Ljava/lang/Character;", "charValue", "()C")
+    )
 }
 
 fn edge_key(bid: BlockId, ek: dexrs_ir::EdgeKind) -> (u32, u8, i32) {
@@ -342,7 +577,7 @@ fn collapse_scaffolding_target(
     if let Some(&cached) = memo.get(&start) {
         return cached;
     }
-    if depth >= 16 || !active.insert(start) {
+    if depth >= 128 || !active.insert(start) {
         return start;
     }
     let res = (|| {
@@ -1334,5 +1569,67 @@ mod tests {
             &mut memo,
         );
         assert!(!succs.is_empty());
+    }
+
+    #[test]
+    fn is_real_kt_source_file_distinguishes_real_and_stripped_names() {
+        assert!(is_real_kt_source_file(Some("CreateReturnTicketScreen.kt")));
+        assert!(is_real_kt_source_file(Some("Foo.KT")));
+        assert!(!is_real_kt_source_file(None));
+        assert!(!is_real_kt_source_file(Some("SourceFile")));
+        assert!(!is_real_kt_source_file(Some("R8$$SyntheticClass")));
+        assert!(!is_real_kt_source_file(Some("D8$$SyntheticClass")));
+        assert!(!is_real_kt_source_file(Some("Foo.java")));
+    }
+
+    #[test]
+    fn collapse_scaffolding_target_handles_deep_dirty_chain_above_16() {
+        // 24 chained empty scaffolding blocks before a real target block (multi-param singleton
+        // lambda `$dirty` chain): must collapse all the way to the terminal block.
+        let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
+        let p0 = b.new_param(TypeHint::Int32);
+        let mut blocks = Vec::new();
+        for i in 0..26u32 {
+            blocks.push(b.new_block(CodeUnit(i * 2)));
+        }
+        b.set_entry(blocks[0]);
+        for i in 0..25 {
+            b.set_term(
+                blocks[i],
+                Terminator::If {
+                    cond: Cond::Eq,
+                    lhs: p0,
+                    rhs: None,
+                    then_: blocks[i + 1],
+                    else_: blocks[i + 1],
+                },
+                Some(CodeUnit((i as u32) * 2)),
+            );
+        }
+        let dst = b.new_value(TypeHint::Int32);
+        b.push_inst(
+            blocks[25],
+            Op::Const {
+                dst,
+                value: ConstValue::I32(1),
+            },
+            CodeUnit(50),
+        );
+        b.set_term(blocks[25], Terminator::Return(None), Some(CodeUnit(52)));
+        let ir = b.finish().expect("finish ir");
+
+        let deleted_insts = BTreeSet::new();
+        let deleted_edges = BTreeSet::new();
+        let deleted_blocks = BTreeSet::new();
+        let mut memo = BTreeMap::new();
+        let succs = remaining_succs(
+            &ir,
+            blocks[0],
+            &deleted_insts,
+            &deleted_edges,
+            &deleted_blocks,
+            &mut memo,
+        );
+        assert_eq!(succs, vec![blocks[25], blocks[25]]);
     }
 }

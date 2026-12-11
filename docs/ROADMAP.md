@@ -700,6 +700,48 @@ variants are exported with their `--kotlin-lib` jars (`docs/KOTLIN.md` §10.1).
        `coroutinesx` d8 `96.6%` [28/29], `.r8` `96.8%` [30/31]; `collections` d8 `33.3% -> 52.6%`,
        `.r8` `81.2%`; `coroutines` `100.0%` on both). Tier-1 `dexrs-verify` acceptance holds at
        **100.0%** (`333/333` d8, `364/364` `.r8`, `16/16` negative tests).
+   - **Wave 5 (multi-APK Kotlin 90%+ & performance, 2026-12-11):** Landed 7 disjoint units across
+     performance (`perf-idioms`, `perf-verify`, `perf-decompile`) and multi-APK Kotlin recovery
+     (`w5-coro`, `w5-objects-perf`, `w5-compose`, `w5-check-perf`) with dual blind reviews
+     (`review-w5-perf` + `review-w5-kotlin`) and full fix passes:
+     - **Performance (100% byte-identical output)**: zero-clone `rewrite_code` + borrow-free
+       `UnitIndexTable` + fused `count_and_nesting` + short-circuiting `walk::any_expr`/`any_stmt`
+       + 128-bit `FastHash128` in `dexrs-idioms::driver`; precomputed per-package Kotlin facade
+       extension property map (fixing `O(U * R * C)` full-program scan in `properties.rs`);
+       Kotlin `OverloadCache` + single-`Cx` warm-`memo` reuse with `declared_epoch` & `FxHasher` +
+       zero-alloc `kotlin_builtin`; `Copy` `CanonProv` + zero-clone `canonicalise_kotlin_roles` +
+       instance-ID-keyed `CanonCache` in `dexrs-verify`; fast throw-free bytecode/CFG summariser
+       in `plan/throws.rs`; longest-unit-first (LPT) scheduling, gated nested `par_iter()`,
+       directory pre-creation, parallel Kotlin group assembly/writes, and direct `unit_path` in
+       `export.rs`/`driver.rs`.
+       - **Measured wall-clock speedups**: `mobywatel` `kotlin_apk` (`threads=2`) `plan` `15.7s ->
+         9.5s` (**-39.5%**), `export` `352.2s -> 134.1s` (**-61.9%, 2.63× faster**), total `399.8s
+         -> 154.0s` (**-61.5%**); `hink` `export` `10.7s -> 5.8s` (**-45.8%**); `--threads 6` CLI
+         exports: `mobywatel` `-44.8%` (`123.5s -> 68.2s`), `deliveroo` `-41.1%` (`210.2s ->
+         123.8s`), `inpost` `-39.8%` (`106.1s -> 63.9s`), `mBank` `-38.5%` (`42.9s -> 26.4s`),
+         `app-debug` `-36.2%` (`7.2s -> 4.6s`), `pass-base` `-32.9%` (`16.0s -> 10.7s`),
+         `KernelSU_Next` Java `-32.8%` (`3.21s -> 2.15s`).
+     - **Multi-APK Kotlin recovery & `kotlinc` recompilation**: eliminated the `kotlinx.coroutines`
+       unintercepted `uCont` builder poison cascade (`builders.rs`), R8-renamed `SpillingKt` &
+       `DefaultConstructorMarker` (`runtime.rs`), stale `d2` `@Metadata` & `$default`/`$-CC`/
+       value-class suspend callees, V2 `absorbed_suspend_impl` & `$default` verification, R8-renamed
+       `Companion` detection (`r8_companions`), `@Parcelize` `CREATOR` folding, enum `$VALUES` /
+       pure `static final` `StaticGet` CSE / dead `EnumEntriesList` / single-value `<clinit>`
+       diamonds, Compose 1.7+/1.8+ strong-skipping compound `remember` invalidation tests +
+       secondary `startReplaceableGroup`/`endReplaceableGroup` + `k = 3` singleton holders, plus
+       JVM nullable field/unfolded getter derefs, inner-class `this` receiver, local vararg array
+       folding, generic bound/star-projection fixes, and private R8 helper refinement.
+       - **Multi-APK Kotlin units**: `pass-base` `91.6% -> 95.3%` (`1,604/1,683`), `chatgpt`
+         `88.3% -> 94.3%` (`1,936/2,054`), `mBank` `81.1% -> 92.1%` (`3,468/3,764`), `app-debug`
+         `88.7% -> 90.8%` (coros `9.1% -> 18.1%`, `2×`), `mobywatel` `87.7% -> 88.0%` (`20,783 /
+         23,620`; coros `64.40% -> 64.78%` `7,247/11,187` in `--verify report`, `48.5% -> 51.9%` in
+         `--verify enforce`), `deliveroo` `85.2% -> 87.4%` (coros `11.4% -> 15.8%`), `inpost`
+         `81.7% -> 84.6%` (coros `11.4% -> 14.9%`).
+       - **20-set `kotlinc 2.4.21` recompile**: d8 **`396/439` (`90.2%`)** (`classes` `100.0%`,
+         `generics` `100.0%`), `.r8` **`394/439` (`89.7%`)**; Tier-1 `dexrs-verify` holds at
+         **100.0%** (`641/641` Kotlin mutants killed, `16/16` negative tests).
+       - **Gate (`./scripts/check.sh --apk`)**: `3,090` dev + `243` release + `59` APK tests,
+         `192/192` neutrality, `fmt`, `clippy -D warnings`, `rustdoc -D warnings` — all green.
 6. **V1. Verifier for Java.** Owns `crates/dexrs-verify/` except `src/kotlin/`: the Java
    lowering (with its own SSA construction), the canonicalisation, the simulation, the modes
    and the report (`docs/VERIFY.md` §2.1, §3 to §5, §7 to §9). Depends on K1. Acceptance: in

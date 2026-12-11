@@ -633,6 +633,11 @@ impl ComposeRoles {
             self.disambiguate_group_ends(program, ir, &composer_vals);
         }
 
+        // 6b. Disambiguate secondary `(I)V` / `()V` replace groups (e.g. Compose 1.6
+        // `startReplaceableGroup(I)V` / `endReplaceableGroup()V` coexisting with Compose 1.7+
+        // `startReplaceGroup(I)V` / `endReplaceGroup()V` in obfuscated R8 APKs).
+        self.disambiguate_secondary_replace_groups(program, ir, &composer_vals);
+
         // 7. Disambiguate missing `changed(P)Z` overloads on `composer_types` used in `$dirty` or
         // `remember` (never overlapping `getSkipping`/`getDefaultsInvalid`).
         for inst in &ir.insts {
@@ -889,6 +894,137 @@ impl ComposeRoles {
             }
         }
     }
+
+    /// Resolves secondary paired `(I)V` / `()V` replace groups (such as Compose 1.6
+    /// `startReplaceableGroup(I)V` / `endReplaceableGroup()V` alongside Compose 1.7+
+    /// `startReplaceGroup(I)V` / `endReplaceGroup()V`). Requires every call to the candidate
+    /// `(I)V` method to pass a compile-time constant `i32` key (excluding `endToMarker(I)V`) and
+    /// an unambiguous 1-to-1 CFG nesting balance with a single unknown `()V` method on `Composer`.
+    fn disambiguate_secondary_replace_groups(
+        &mut self,
+        program: &Program<'_>,
+        ir: &MethodIr,
+        composer_vals: &BTreeSet<ValueId>,
+    ) {
+        const EXCLUDED_NON_REPLACE_NAMES: &[&str] = &[
+            "endToMarker",
+            "useNode",
+            "startNode",
+            "endNode",
+            "endReusableGroup",
+            "endProvider",
+            "disableReusing",
+            "enableReusing",
+            "collectParameterInformation",
+            "sourceInformationMarkerEnd",
+        ];
+
+        let s = program.symbols();
+        let is_const_i32 = |v: ValueId| -> bool {
+            ir.value(v)
+                .and_then(|val| val.def.inst())
+                .and_then(|ii| ir.inst(ii))
+                .is_some_and(|i| {
+                    matches!(
+                        i.op,
+                        Op::Const {
+                            value: ConstValue::I32(_),
+                            ..
+                        }
+                    )
+                })
+        };
+
+        let mut cand_starts: BTreeMap<MethodId, bool> = BTreeMap::new();
+        let mut cand_ends: BTreeSet<MethodId> = BTreeSet::new();
+        for inst in &ir.insts {
+            let Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } = inst.op
+            else {
+                continue;
+            };
+            let ops = ir.operands_of(args);
+            if !ops.first().is_some_and(|v| composer_vals.contains(v))
+                || !self.composer_types.contains(&s.method(m).class)
+                || self.is_known_composer_method(m)
+                || s.get_string(s.method(m).name)
+                    .is_some_and(|name| EXCLUDED_NON_REPLACE_NAMES.contains(&name))
+            {
+                continue;
+            }
+            match s.proto_descriptor(s.method(m).proto).as_str() {
+                "(I)V" => {
+                    let key_is_const = ops.get(1).copied().is_some_and(is_const_i32);
+                    let entry = cand_starts.entry(m).or_insert(true);
+                    if !key_is_const {
+                        *entry = false;
+                    }
+                }
+                "()V" => {
+                    cand_ends.insert(m);
+                }
+                _ => {}
+            }
+        }
+
+        let valid_starts: Vec<MethodId> = cand_starts
+            .into_iter()
+            .filter_map(|(m, all_const)| all_const.then_some(m))
+            .collect();
+        if valid_starts.is_empty() {
+            return;
+        }
+
+        // Before pairing `start_m` with an unknown `end_m`, check whether `start_m` already
+        // balances with an existing method in `self.end_replace_group`.
+        let mut remaining_starts: Vec<MethodId> = Vec::new();
+        for &start_m in &valid_starts {
+            let mut single = BTreeSet::new();
+            single.insert(start_m);
+            let mut combined = self.start_replace_group.clone();
+            combined.insert(start_m);
+            let balances_existing_end = self.end_replace_group.iter().any(|&known_end| {
+                method_balances_group(ir, &single, known_end)
+                    || method_balances_group(ir, &combined, known_end)
+            });
+            if balances_existing_end {
+                self.start_replace_group.insert(start_m);
+            } else {
+                remaining_starts.push(start_m);
+            }
+        }
+        if remaining_starts.is_empty() || cand_ends.is_empty() {
+            return;
+        }
+
+        // Compute all `(start_m, end_m)` pairs that balance across `ir`'s CFG and accept ONLY
+        // unambiguous 1-to-1 matches (each `start_m` matches a unique `end_m`, and each `end_m`
+        // matches a unique `start_m`).
+        let mut start_matches: BTreeMap<MethodId, Vec<MethodId>> = BTreeMap::new();
+        let mut end_match_count: BTreeMap<MethodId, usize> = BTreeMap::new();
+        for &start_m in &remaining_starts {
+            let mut single = BTreeSet::new();
+            single.insert(start_m);
+            for &end_m in &cand_ends {
+                if method_balances_group(ir, &single, end_m) {
+                    start_matches.entry(start_m).or_default().push(end_m);
+                    *end_match_count.entry(end_m).or_insert(0) += 1;
+                }
+            }
+        }
+
+        for (start_m, ends) in start_matches {
+            if let [only_end] = ends.as_slice() {
+                if end_match_count.get(only_end).copied() == Some(1) {
+                    self.start_replace_group.insert(start_m);
+                    self.end_replace_group.insert(*only_end);
+                }
+            }
+        }
+    }
 }
 
 /// Checks whether `end_m` balances every call to a method in `starts` across `ir`'s CFG
@@ -1044,4 +1180,169 @@ fn single_composer_void_call(
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{KotlinOptions, plan as run_kotlin_plan};
+    use dexrs_ir::{Fuel, IrBuilder, MethodMeta, TypeHint};
+    use dexrs_model::CodeUnit;
+
+    #[test]
+    fn secondary_replace_group_disambiguates_balanced_const_and_rejects_unpaired_or_non_const() {
+        let dex_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/k3_compose/clean-compose.dex");
+        let bytes = std::fs::read(&dex_path).expect("read clean-compose.dex");
+        let dex = dexrs_format::Dex::open(&bytes).expect("parse dex");
+        let mut program = Program::new();
+        program
+            .add_dex("classes.dex", dex, dexrs_model::Role::Primary)
+            .expect("add dex");
+        let lift = |m: MethodId| -> Option<MethodIr> {
+            let mut f = Fuel::new(2_000_000);
+            dexrs_lift::lift_method(&program, m, &mut f).ok()
+        };
+        let mut fuel = Fuel::new(2_000_000);
+        let kp = run_kotlin_plan(&program, &KotlinOptions::default(), &lift, &mut fuel);
+        let rt = kp.runtime();
+        let composer_ty = rt.types(RuntimeRole::Composer)[0];
+        let start_m = rt.methods(RuntimeRole::StartReplaceGroup)[0];
+        let end_m = rt.methods(RuntimeRole::EndReplaceGroup)[0];
+
+        let run_case = |balanced: bool, const_key: bool| -> ComposeRoles {
+            let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
+            let c = b.new_param(TypeHint::Ref);
+            let k_param = b.new_param(TypeHint::Int32);
+            let b0 = b.new_block(CodeUnit(0));
+            b.set_entry(b0);
+            let key_v = if const_key {
+                let k = b.new_value(TypeHint::Int32);
+                b.push_inst(
+                    b0,
+                    Op::Const {
+                        dst: k,
+                        value: ConstValue::I32(42),
+                    },
+                    CodeUnit(0),
+                );
+                k
+            } else {
+                k_param
+            };
+            let s_ops = b.operands(&[c, key_v]);
+            b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Interface,
+                    target: InvokeTarget::Method(start_m),
+                    args: s_ops,
+                },
+                CodeUnit(2),
+            );
+            if balanced {
+                let e_ops = b.operands(&[c]);
+                b.push_inst(
+                    b0,
+                    Op::Invoke {
+                        dst: None,
+                        kind: InvokeKind::Interface,
+                        target: InvokeTarget::Method(end_m),
+                        args: e_ops,
+                    },
+                    CodeUnit(4),
+                );
+            }
+            b.set_term(b0, Terminator::Return(None), Some(CodeUnit(6)));
+            let ir = b.finish().expect("finish ir");
+
+            // Simulate an obfuscated APK where `start_m`/`end_m` are the secondary
+            // `startReplaceableGroup`/`endReplaceableGroup` pair unknown to `RuntimeMap`.
+            let mut roles = ComposeRoles::default();
+            roles.composer_types.insert(composer_ty);
+            let mut cvals = BTreeSet::new();
+            cvals.insert(c);
+            roles.disambiguate_secondary_replace_groups(&program, &ir, &cvals);
+            roles
+        };
+
+        let ok = run_case(true, true);
+        assert!(ok.start_replace_group.contains(&start_m));
+        assert!(ok.end_replace_group.contains(&end_m));
+
+        let unpaired = run_case(false, true);
+        assert!(!unpaired.start_replace_group.contains(&start_m));
+        assert!(!unpaired.end_replace_group.contains(&end_m));
+
+        let non_const = run_case(true, false);
+        assert!(!non_const.start_replace_group.contains(&start_m));
+        assert!(!non_const.end_replace_group.contains(&end_m));
+
+        // If `end_m` is ALREADY in `self.end_replace_group`, `start_m` must balance with it
+        // rather than pairing with an unrelated unknown `()V` method on `Composer`.
+        let other_void_m = rt.methods(RuntimeRole::StartDefaults).first().copied();
+        if let Some(other_m) = other_void_m {
+            let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
+            let c = b.new_param(TypeHint::Ref);
+            let b0 = b.new_block(CodeUnit(0));
+            b.set_entry(b0);
+            let k = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b0,
+                Op::Const {
+                    dst: k,
+                    value: ConstValue::I32(99),
+                },
+                CodeUnit(0),
+            );
+            let s_ops = b.operands(&[c, k]);
+            b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Interface,
+                    target: InvokeTarget::Method(start_m),
+                    args: s_ops,
+                },
+                CodeUnit(2),
+            );
+            let o_ops = b.operands(&[c]);
+            b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Interface,
+                    target: InvokeTarget::Method(other_m),
+                    args: o_ops,
+                },
+                CodeUnit(4),
+            );
+            let e_ops = b.operands(&[c]);
+            b.push_inst(
+                b0,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Interface,
+                    target: InvokeTarget::Method(end_m),
+                    args: e_ops,
+                },
+                CodeUnit(6),
+            );
+            b.set_term(b0, Terminator::Return(None), Some(CodeUnit(8)));
+            let ir = b.finish().expect("finish ir");
+
+            let mut roles = ComposeRoles::default();
+            roles.composer_types.insert(composer_ty);
+            roles.end_replace_group.insert(end_m);
+            let mut cvals = BTreeSet::new();
+            cvals.insert(c);
+            roles.disambiguate_secondary_replace_groups(&program, &ir, &cvals);
+            assert!(roles.start_replace_group.contains(&start_m));
+            assert!(
+                !roles.end_replace_group.contains(&other_m),
+                "must NOT pair start_m with unknown ()V when start_m already balances with existing end_replace_group"
+            );
+        }
+    }
 }

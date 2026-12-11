@@ -148,6 +148,7 @@ pub struct ProgramFacts {
     default_stubs: BTreeMap<MethodId, DefaultStub>,
     objects: BTreeSet<ClassId>,
     companions: BTreeMap<ClassId, ClassId>,
+    r8_companions: BTreeMap<ClassId, ClassId>,
     property_groups: BTreeMap<ClassId, Vec<PropertyGroup>>,
     singleton_holders: BTreeMap<ClassId, SingletonHolder>,
     singleton_getters: BTreeMap<MethodId, ClassId>,
@@ -246,6 +247,24 @@ impl ProgramFacts {
     #[must_use]
     pub fn companions(&self) -> &BTreeMap<ClassId, ClassId> {
         &self.companions
+    }
+
+    /// R8-renamed / metadata-stripped companion object classes mapped to their enclosing outer
+    /// class (also present in [`Self::companions`] so downstream passes and verification resolve
+    /// them uniformly).
+    #[must_use]
+    pub fn r8_companions(&self) -> &BTreeMap<ClassId, ClassId> {
+        &self.r8_companions
+    }
+
+    /// The enclosing outer class of companion `class`, if it is a companion object (metadata or
+    /// R8-renamed).
+    #[must_use]
+    pub fn companion_outer(&self, class: ClassId) -> Option<ClassId> {
+        self.companions
+            .get(&class)
+            .or_else(|| self.r8_companions.get(&class))
+            .copied()
     }
 
     /// The property groups declared by `class`'s metadata.
@@ -490,6 +509,39 @@ pub(crate) fn compute(
                     &mut facts.composables,
                 );
             }
+        }
+    }
+
+    // 7b. R8-renamed / metadata-stripped companion objects: when an outer Kotlin class names a
+    // `companion_object` whose descriptor `$Name` no longer exists (R8 renamed `Outer$Companion`
+    // to e.g. `Outer$b` and stripped its `@Metadata`), locate the companion by its static final
+    // field on `outer` and its companion shape.
+    for def in &classes {
+        let cid = def.id;
+        let Some(meta) = index.metadata(cid) else {
+            continue;
+        };
+        let KotlinMetadata::Class(k) = &meta.metadata else {
+            continue;
+        };
+        let Some(comp_name) = &k.companion_object else {
+            continue;
+        };
+        if nested_class(program, def.ty, comp_name).is_some() {
+            continue;
+        }
+        if let Some(comp_id) = find_r8_companion(
+            program,
+            index,
+            &facts,
+            def,
+            comp_name,
+            obj_ty,
+            &marker_types,
+        ) {
+            facts.objects.remove(&comp_id);
+            facts.r8_companions.insert(comp_id, cid);
+            facts.companions.insert(comp_id, cid);
         }
     }
 
@@ -790,6 +842,247 @@ fn outer_from_desc(program: &Program<'_>, ty: TypeId) -> Option<ClassId> {
     let outer = format!("{};", &stem[..idx]);
     let outer_ty = program.symbols().lookup_type(&outer)?;
     program.class_id(outer_ty)
+}
+
+/// Checks whether `ty` is `DefaultConstructorMarker` either via `RuntimeMap` or by its exact
+/// structural shape when `RuntimeRole::DefaultConstructorMarker` is ambiguous/unresolved (e.g.
+/// R8 builds with multiple empty final marker classes): final concrete class extending
+/// `java.lang.Object` with no interfaces, no fields, and no non-constructor methods.
+fn is_default_ctor_marker_type(
+    program: &Program<'_>,
+    marker_types: &BTreeSet<TypeId>,
+    obj_ty: TypeId,
+    ty: TypeId,
+) -> bool {
+    if marker_types.contains(&ty) {
+        return true;
+    }
+    let Some(cd) = program.class(ty) else {
+        return false;
+    };
+    if cd.access.is_interface()
+        || cd.access.is_enum()
+        || cd.superclass != Some(obj_ty)
+        || !cd.interfaces.is_empty()
+        || !cd.fields.is_empty()
+    {
+        return false;
+    }
+    if cd.access.is_final() {
+        return cd.methods.iter().all(|m| {
+            !m.access.is_static() && shape::name(program, m.id) == "<init>" && m.access.is_private()
+        });
+    }
+    if cd.access.is_abstract() {
+        return cd.methods.is_empty() && program.subclasses(ty).is_empty();
+    }
+    false
+}
+
+/// Locates an R8-renamed, metadata-stripped companion class of `def` when `def`'s metadata names
+/// `companion_object = Some(comp_name)` but `nested_class(program, def.ty, comp_name)` is `None`.
+fn find_r8_companion(
+    program: &Program<'_>,
+    index: &MetadataIndex,
+    facts: &ProgramFacts,
+    def: &ClassDef,
+    comp_name: &str,
+    obj_ty: TypeId,
+    marker_types: &BTreeSet<TypeId>,
+) -> Option<ClassId> {
+    let s = program.symbols();
+    let outer_desc = s.type_desc(def.ty);
+    let outer_prefix = outer_desc.strip_suffix(';').map(|stem| format!("{stem}$"));
+    let parcelable_creator_ty = s.lookup_type("Landroid/os/Parcelable$Creator;");
+    let def_clinit = def
+        .methods
+        .iter()
+        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+        .map(|m| m.id);
+
+    // Best candidate ordered by `(name_match, has_marker_ctor, is_nested)`.
+    let mut best: Option<((bool, bool, bool), ClassId)> = None;
+
+    for f in &def.fields {
+        if !f.is_static || !f.access.is_final() {
+            continue;
+        }
+        let fsym = s.field(f.id);
+        let Some(comp_id) = program.class_id(fsym.ty) else {
+            continue;
+        };
+        if comp_id == def.id
+            || facts.companions.contains_key(&comp_id)
+            || facts.machines.contains_key(&comp_id)
+            || facts.is_lambda_class(comp_id)
+            || facts.is_mapping_class(comp_id)
+        {
+            continue;
+        }
+        // `comp_def` must have no `Class` metadata (if it did, step 1 already handled it).
+        if matches!(
+            index.metadata(comp_id).map(|m| &m.metadata),
+            Some(
+                KotlinMetadata::Class(_)
+                    | KotlinMetadata::FileFacade(_)
+                    | KotlinMetadata::MultiFileClassPart { .. }
+                    | KotlinMetadata::MultiFileClassFacade(_)
+            )
+        ) {
+            continue;
+        }
+        let Some(comp_def) = program.get_class_by_id(comp_id) else {
+            continue;
+        };
+        if !comp_def.access.is_final()
+            || comp_def.access.is_interface()
+            || comp_def.access.is_enum()
+        {
+            continue;
+        }
+        let fname = s.get_string(fsym.name).unwrap_or("");
+        let name_match = fname == comp_name || fname == "Companion";
+        let comp_desc = s.type_desc(comp_def.ty);
+        let is_nested = outer_prefix
+            .as_deref()
+            .is_some_and(|p| comp_desc.starts_with(p))
+            || program
+                .class_decl(comp_def.ty)
+                .is_some_and(|d| d.enclosing == dexrs_model::Enclosing::Class(def.ty));
+        if !name_match && !is_nested {
+            continue;
+        }
+        if comp_def.superclass != Some(obj_ty) && !(name_match && is_nested) {
+            continue;
+        }
+        // Never mistake a `Parcelable.Creator` nested class for a companion when not named
+        // `Companion`/`comp_name`.
+        if !name_match
+            && parcelable_creator_ty.is_some_and(|pct| {
+                comp_def.interfaces.contains(&pct)
+                    || program.is_subtype(comp_def.ty, pct) == dexrs_model::Subtype::Yes
+            })
+        {
+            continue;
+        }
+        // Static fields on `comp_def`: none for class companions; interface companions may carry
+        // their single self-typed `static final` `$$INSTANCE` field.
+        // When `!name_match`, also require zero instance fields on `comp_def` and at most one
+        // `static final` field of type `comp_def.ty` on `def`.
+        if !name_match {
+            if comp_def.fields.iter().any(|cf| !cf.is_static) {
+                continue;
+            }
+            let same_type_static_finals = def
+                .fields
+                .iter()
+                .filter(|df| {
+                    df.is_static && df.access.is_final() && s.field(df.id).ty == comp_def.ty
+                })
+                .count();
+            if same_type_static_finals > 1 {
+                continue;
+            }
+        }
+        let static_fields: Vec<&dexrs_model::FieldDef> =
+            comp_def.fields.iter().filter(|cf| cf.is_static).collect();
+        let statics_ok = if def.access.is_interface() {
+            static_fields.is_empty()
+                || (static_fields.len() == 1
+                    && static_fields
+                        .first()
+                        .is_some_and(|sf| sf.access.is_final() && s.field(sf.id).ty == comp_def.ty))
+        } else {
+            static_fields.is_empty()
+        };
+        if !statics_ok {
+            continue;
+        }
+        // Companion constructor shape: 1 or 2 constructors, each either `()V` or
+        // `(DefaultConstructorMarker)V`, either `private ()V` + optional `synthetic (Marker)V`
+        // or called exclusively from `def.<clinit>` / `comp_def.<clinit>` / `comp_def`'s ctors.
+        let ctors: Vec<&dexrs_model::MethodDef> = comp_def
+            .methods
+            .iter()
+            .filter(|m| !m.access.is_static() && shape::name(program, m.id) == "<init>")
+            .collect();
+        if ctors.is_empty() || ctors.len() > 2 {
+            continue;
+        }
+        let comp_clinit = comp_def
+            .methods
+            .iter()
+            .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+            .map(|m| m.id);
+        let is_zero = |m: &dexrs_model::MethodDef| shape::proto_desc(program, m.id) == "()V";
+        let is_marker = |m: &dexrs_model::MethodDef| {
+            shape::signature(program, m.id).is_some_and(|(ps, _)| {
+                ps.len() == 1
+                    && ps.first().is_some_and(|&t| {
+                        is_default_ctor_marker_type(program, marker_types, obj_ty, t)
+                    })
+            })
+        };
+        if !ctors.iter().all(|m| is_zero(m) || is_marker(m)) {
+            continue;
+        }
+        let has_marker_ctor = ctors.iter().any(|m| is_marker(m));
+        let has_private_zero = ctors.iter().any(|m| is_zero(m) && m.access.is_private());
+        let standard_ctor_shape = has_private_zero
+            && ctors.iter().all(|m| {
+                (is_zero(m) && m.access.is_private()) || (is_marker(m) && m.access.is_synthetic())
+            });
+        let clinit_only_ctors = !standard_ctor_shape && {
+            let mut saw_clinit_call = false;
+            let all_ok = ctors.iter().all(|m| {
+                program.xrefs_to_method(m.id).iter().all(|site| {
+                    if Some(site.method) == def_clinit || Some(site.method) == comp_clinit {
+                        saw_clinit_call = true;
+                        true
+                    } else {
+                        ctors.iter().any(|c| c.id == site.method)
+                    }
+                })
+            });
+            all_ok && saw_clinit_call
+        };
+        if !standard_ctor_shape && !clinit_only_ctors {
+            continue;
+        }
+        // When `!name_match`, require `comp_def`'s constructors to be called at most once total
+        // across `def.<clinit>` / `comp_def.<clinit>` (and never outside `def.<clinit>`,
+        // `comp_def.<clinit>`, or `comp_def`'s own constructors), even under `standard_ctor_shape`.
+        if !name_match {
+            let mut clinit_calls = 0usize;
+            let mut external_call = false;
+            for m in &ctors {
+                for site in program.xrefs_to_method(m.id) {
+                    if Some(site.method) == def_clinit || Some(site.method) == comp_clinit {
+                        clinit_calls += 1;
+                    } else if !ctors.iter().any(|c| c.id == site.method) {
+                        external_call = true;
+                    }
+                }
+            }
+            if clinit_calls > 1 || external_call {
+                continue;
+            }
+        }
+        // `f` on `def` must not be written outside `def.<clinit>`.
+        if let Some(cl) = def_clinit {
+            if program.field_writes(f.id).any(|w| w.method != cl) {
+                continue;
+            }
+        } else if program.field_writes(f.id).next().is_some() {
+            continue;
+        }
+
+        let score = (name_match, has_marker_ctor, is_nested);
+        if best.is_none_or(|(bs, _)| score > bs) {
+            best = Some((score, comp_id));
+        }
+    }
+    best.map(|(_, cid)| cid)
 }
 
 fn is_object_shape(program: &Program<'_>, def: &ClassDef) -> bool {

@@ -1061,6 +1061,7 @@ fn collect_dirty_locals(m: &MethodAst, analyzed: &AnalyzedCompose) -> BTreeSet<L
                         e,
                         &default_locals.iter().copied().collect::<Vec<_>>(),
                     )
+                    && !expr_mentions_remember(e, analyzed)
                     && is_dirty_expr(e, analyzed, &out, 0) =>
                 {
                     out.insert(*local);
@@ -1069,7 +1070,10 @@ fn collect_dirty_locals(m: &MethodAst, analyzed: &AnalyzedCompose) -> BTreeSet<L
                 Stmt::Expr(e) => {
                     if let ExprKind::Assign { target, value, .. } = &e.kind {
                         if let ExprKind::Local(l) = target.kind {
-                            if !out.contains(&l) && is_dirty_expr(value, analyzed, &out, 0) {
+                            if !out.contains(&l)
+                                && !expr_mentions_remember(value, analyzed)
+                                && is_dirty_expr(value, analyzed, &out, 0)
+                            {
                                 out.insert(l);
                                 grow = true;
                             }
@@ -1291,24 +1295,11 @@ fn is_dirty_build_stmt(
         Stmt::Declare {
             local,
             init: Some(e),
-        } => {
-            dirty_locals.contains(local)
-                && !expr_mentions_role(
-                    e,
-                    analyzed,
-                    &[ComposeRole::RememberKey, ComposeRole::RememberedValue],
-                )
-        }
+        } => dirty_locals.contains(local) && !expr_mentions_remember(e, analyzed),
         Stmt::Expr(e) => {
             if let ExprKind::Assign { target, value, .. } = &e.kind {
                 if let ExprKind::Local(l) = target.kind {
-                    if dirty_locals.contains(&l)
-                        && !expr_mentions_role(
-                            value,
-                            analyzed,
-                            &[ComposeRole::RememberKey, ComposeRole::RememberedValue],
-                        )
-                    {
+                    if dirty_locals.contains(&l) && !expr_mentions_remember(value, analyzed) {
                         return true;
                     }
                 }
@@ -1326,6 +1317,31 @@ fn is_dirty_build_stmt(
         }
         _ => false,
     }
+}
+
+fn expr_mentions_remember(e: &Expr, analyzed: &AnalyzedCompose) -> bool {
+    if let Some(prov) = e.prov {
+        if analyzed.remember_scaffolding_ats.contains(&prov.at) {
+            return true;
+        }
+        if let Some(&role) = analyzed.deleted_ats.get(&prov.at) {
+            if matches!(
+                role,
+                ComposeRole::RememberKey
+                    | ComposeRole::RememberedValue
+                    | ComposeRole::RememberParam { .. }
+            ) {
+                return true;
+            }
+        }
+    }
+    let mut found = false;
+    e.for_each_child(|c| {
+        if !found && expr_mentions_remember(c, analyzed) {
+            found = true;
+        }
+    });
+    found
 }
 
 fn expr_mentions_role(e: &Expr, analyzed: &AnalyzedCompose, wanted: &[ComposeRole]) -> bool {
@@ -1969,9 +1985,7 @@ fn rewrite_remember_stmts(
                             after_if,
                             &needed_setup_locals,
                         ) {
-                            prev.for_each_expr(|e| {
-                                collect_expr_locals(e, &mut needed_setup_locals, 0);
-                            });
+                            collect_stmt_locals(prev, &mut needed_setup_locals, 0);
                             consumed_prefix_start -= 1;
                             continue;
                         }
@@ -2178,22 +2192,36 @@ fn stmt_is_remember_invalid_setup(
             RememberKeySpec::Keyed { at } | RememberKeySpec::Intrinsic { at, .. } => at,
         })
         .collect();
+    let is_remember_role_expr = |e: &Expr| -> bool {
+        expr_mentions_any_at(e, &key_ats)
+            || expr_mentions_remember(e, analyzed)
+            || expr_mentions_role(
+                e,
+                analyzed,
+                &[
+                    ComposeRole::RememberKey,
+                    ComposeRole::Mask,
+                    ComposeRole::Changed,
+                ],
+            )
+    };
     match s {
         Stmt::Declare {
             local,
             init: Some(e),
         } => {
-            if expr_mentions_any_at(e, &key_ats)
-                || expr_mentions_role(e, analyzed, &[ComposeRole::RememberKey, ComposeRole::Mask])
-            {
-                return true;
-            }
             if stmts_mention_local(after_if, *local, 0)
                 || kblock_mentions_local(calc_block, *local, 0)
             {
                 return false;
             }
+            if is_remember_role_expr(e) && is_pure_or_role_remember_expr(e, &key_ats, analyzed, 0) {
+                return true;
+            }
             if matches!(e.kind, ExprKind::Local(src) if composer_local == Some(src)) {
+                return true;
+            }
+            if needed_setup_locals.contains(local) && is_pure_remember_setup_expr(e, 0) {
                 return true;
             }
             matches!(
@@ -2208,19 +2236,314 @@ fn stmt_is_remember_invalid_setup(
                 && (needed_setup_locals.contains(local)
                     || is_inline_marker_local(body, *local, facts))
         }
-        Stmt::Expr(e) => {
-            expr_mentions_any_at(e, &key_ats)
-                || expr_mentions_role(e, analyzed, &[ComposeRole::RememberKey, ComposeRole::Mask])
+        Stmt::Expr(e) => is_remember_setup_expr_stmt(
+            e,
+            &key_ats,
+            analyzed,
+            calc_block,
+            after_if,
+            needed_setup_locals,
+        ),
+        Stmt::If { cond, then, else_ } => {
+            is_pure_or_role_remember_expr(cond, &key_ats, analyzed, 0)
+                && (is_remember_role_expr(cond)
+                    || stmt_mentions_remember_scaffolding(s, &key_ats, analyzed, 0))
+                && then.iter().all(|c| {
+                    is_remember_setup_inner_stmt(
+                        c,
+                        &key_ats,
+                        analyzed,
+                        calc_block,
+                        after_if,
+                        needed_setup_locals,
+                        0,
+                    )
+                })
+                && else_.iter().all(|c| {
+                    is_remember_setup_inner_stmt(
+                        c,
+                        &key_ats,
+                        analyzed,
+                        calc_block,
+                        after_if,
+                        needed_setup_locals,
+                        0,
+                    )
+                })
         }
-        Stmt::If { cond, .. } => {
-            expr_mentions_any_at(cond, &key_ats)
-                || expr_mentions_role(
-                    cond,
+        Stmt::Labeled { stmt, .. } => {
+            stmt_mentions_remember_scaffolding(s, &key_ats, analyzed, 0)
+                && is_remember_setup_inner_stmt(
+                    stmt,
+                    &key_ats,
                     analyzed,
-                    &[ComposeRole::RememberKey, ComposeRole::Mask],
+                    calc_block,
+                    after_if,
+                    needed_setup_locals,
+                    0,
                 )
         }
+        Stmt::Nested(inner) => {
+            !inner.is_empty()
+                && stmt_mentions_remember_scaffolding(s, &key_ats, analyzed, 0)
+                && inner.iter().all(|c| {
+                    is_remember_setup_inner_stmt(
+                        c,
+                        &key_ats,
+                        analyzed,
+                        calc_block,
+                        after_if,
+                        needed_setup_locals,
+                        0,
+                    )
+                })
+        }
         _ => false,
+    }
+}
+
+fn stmt_mentions_remember_scaffolding(
+    s: &Stmt,
+    key_ats: &BTreeSet<CodeUnit>,
+    analyzed: &AnalyzedCompose,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    let mut hit = false;
+    s.for_each_expr(|e| {
+        if !hit
+            && (expr_mentions_any_at(e, key_ats)
+                || expr_mentions_remember(e, analyzed)
+                || expr_mentions_role(
+                    e,
+                    analyzed,
+                    &[
+                        ComposeRole::RememberKey,
+                        ComposeRole::Mask,
+                        ComposeRole::Changed,
+                    ],
+                ))
+        {
+            hit = true;
+        }
+    });
+    if hit {
+        return true;
+    }
+    for list in s.child_lists() {
+        if list
+            .iter()
+            .any(|c| stmt_mentions_remember_scaffolding(c, key_ats, analyzed, depth + 1))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_direct_remember_role_expr(
+    e: &Expr,
+    key_ats: &BTreeSet<CodeUnit>,
+    analyzed: &AnalyzedCompose,
+) -> bool {
+    e.prov.is_some_and(|prov| {
+        key_ats.contains(&prov.at)
+            || analyzed.remember_scaffolding_ats.contains(&prov.at)
+            || matches!(
+                analyzed.deleted_ats.get(&prov.at),
+                Some(
+                    ComposeRole::RememberKey
+                        | ComposeRole::RememberedValue
+                        | ComposeRole::RememberParam { .. }
+                        | ComposeRole::Mask
+                        | ComposeRole::Changed
+                )
+            )
+    })
+}
+
+fn is_pure_or_role_remember_expr(
+    e: &Expr,
+    key_ats: &BTreeSet<CodeUnit>,
+    analyzed: &AnalyzedCompose,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    if is_direct_remember_role_expr(e, key_ats, analyzed) {
+        return true;
+    }
+    match &e.kind {
+        ExprKind::Local(_) | ExprKind::Lit(_) => true,
+        ExprKind::Unary { op, e: inner } if !op.is_increment() => {
+            is_pure_or_role_remember_expr(inner, key_ats, analyzed, depth + 1)
+        }
+        ExprKind::Binary { op, l, r } if !matches!(op, JBinOp::Div | JBinOp::Rem) => {
+            is_pure_or_role_remember_expr(l, key_ats, analyzed, depth + 1)
+                && is_pure_or_role_remember_expr(r, key_ats, analyzed, depth + 1)
+        }
+        ExprKind::Cond { c, t, e } => {
+            is_pure_or_role_remember_expr(c, key_ats, analyzed, depth + 1)
+                && is_pure_or_role_remember_expr(t, key_ats, analyzed, depth + 1)
+                && is_pure_or_role_remember_expr(e, key_ats, analyzed, depth + 1)
+        }
+        _ => false,
+    }
+}
+
+fn is_remember_setup_expr_stmt(
+    e: &Expr,
+    key_ats: &BTreeSet<CodeUnit>,
+    analyzed: &AnalyzedCompose,
+    calc_block: &KBlock,
+    after_if: &[Stmt],
+    needed_setup_locals: &BTreeSet<LocalId>,
+) -> bool {
+    // Direct remember role call (e.g. standalone `c.changed(k)`).
+    if matches!(e.kind, ExprKind::Call { .. }) && is_direct_remember_role_expr(e, key_ats, analyzed)
+    {
+        return true;
+    }
+    // Pure/role assignment to a dead/setup local (never an arbitrary compound side-effecting stmt).
+    if let ExprKind::Assign { target, op, value } = &e.kind {
+        if matches!(op, None | Some(JBinOp::Or | JBinOp::And | JBinOp::Xor)) {
+            if let ExprKind::Local(l) = target.kind {
+                let is_dead_setup = !stmts_mention_local(after_if, l, 0)
+                    && !kblock_mentions_local(calc_block, l, 0);
+                let has_role = expr_mentions_any_at(value, key_ats)
+                    || expr_mentions_remember(value, analyzed)
+                    || expr_mentions_role(
+                        value,
+                        analyzed,
+                        &[
+                            ComposeRole::RememberKey,
+                            ComposeRole::Mask,
+                            ComposeRole::Changed,
+                        ],
+                    );
+                if is_dead_setup
+                    && (needed_setup_locals.contains(&l) || has_role)
+                    && is_pure_or_role_remember_expr(value, key_ats, analyzed, 0)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_remember_setup_inner_stmt(
+    s: &Stmt,
+    key_ats: &BTreeSet<CodeUnit>,
+    analyzed: &AnalyzedCompose,
+    calc_block: &KBlock,
+    after_if: &[Stmt],
+    needed_setup_locals: &BTreeSet<LocalId>,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    match s {
+        Stmt::Break(_) | Stmt::Comment(_) => true,
+        Stmt::Declare { local, init } => {
+            !stmts_mention_local(after_if, *local, 0)
+                && !kblock_mentions_local(calc_block, *local, 0)
+                && init
+                    .as_ref()
+                    .is_none_or(|e| is_pure_or_role_remember_expr(e, key_ats, analyzed, 0))
+        }
+        Stmt::Expr(e) => is_remember_setup_expr_stmt(
+            e,
+            key_ats,
+            analyzed,
+            calc_block,
+            after_if,
+            needed_setup_locals,
+        ),
+        Stmt::If { cond, then, else_ } => {
+            is_pure_or_role_remember_expr(cond, key_ats, analyzed, 0)
+                && then.iter().all(|c| {
+                    is_remember_setup_inner_stmt(
+                        c,
+                        key_ats,
+                        analyzed,
+                        calc_block,
+                        after_if,
+                        needed_setup_locals,
+                        depth + 1,
+                    )
+                })
+                && else_.iter().all(|c| {
+                    is_remember_setup_inner_stmt(
+                        c,
+                        key_ats,
+                        analyzed,
+                        calc_block,
+                        after_if,
+                        needed_setup_locals,
+                        depth + 1,
+                    )
+                })
+        }
+        Stmt::Labeled { stmt, .. } => is_remember_setup_inner_stmt(
+            stmt,
+            key_ats,
+            analyzed,
+            calc_block,
+            after_if,
+            needed_setup_locals,
+            depth + 1,
+        ),
+        Stmt::Nested(inner) => inner.iter().all(|c| {
+            is_remember_setup_inner_stmt(
+                c,
+                key_ats,
+                analyzed,
+                calc_block,
+                after_if,
+                needed_setup_locals,
+                depth + 1,
+            )
+        }),
+        _ => false,
+    }
+}
+
+fn is_pure_remember_setup_expr(e: &Expr, depth: usize) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Local(_) | ExprKind::Lit(_) => true,
+        ExprKind::Unary { op, e: inner } if !op.is_increment() => {
+            is_pure_remember_setup_expr(inner, depth + 1)
+        }
+        ExprKind::Binary { op, l, r } if !matches!(op, JBinOp::Div | JBinOp::Rem) => {
+            is_pure_remember_setup_expr(l, depth + 1) && is_pure_remember_setup_expr(r, depth + 1)
+        }
+        ExprKind::Cond { c, t, e } => {
+            is_pure_remember_setup_expr(c, depth + 1)
+                && is_pure_remember_setup_expr(t, depth + 1)
+                && is_pure_remember_setup_expr(e, depth + 1)
+        }
+        _ => false,
+    }
+}
+
+fn collect_stmt_locals(s: &Stmt, out: &mut BTreeSet<LocalId>, depth: usize) {
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    s.for_each_expr(|e| collect_expr_locals(e, out, depth + 1));
+    for list in s.child_lists() {
+        for c in list {
+            collect_stmt_locals(c, out, depth + 1);
+        }
     }
 }
 
@@ -2896,7 +3219,20 @@ fn run_composable_lambda(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
     let mut block_field_maps: BTreeMap<ClassId, BTreeMap<FieldId, usize>> = BTreeMap::new();
     let mut block_inst_fields: BTreeMap<ClassId, Option<FieldId>> = BTreeMap::new();
     for &bcid in &referenced_blocks {
-        if let Some(impl_mid) = find_block_impl_method(facts.program, bcid) {
+        let holder = kp
+            .program
+            .facts()
+            .singleton_holders()
+            .iter()
+            .find_map(|(&h, sh)| {
+                sh.getters
+                    .iter()
+                    .any(|g| g.block_class == bcid)
+                    .then_some(h)
+            });
+        if let Some(impl_mid) =
+            find_block_impl_method(facts.program, &kp.program, bcid, holder, &|m| facts.ir(m))
+        {
             if let Some((_, m)) = unit.method(impl_mid) {
                 if m.hidden.is_none() {
                     impl_methods_snap.insert(impl_mid, m.clone());
@@ -3186,7 +3522,25 @@ impl ComposableLambdaReplacer<'_, '_> {
             return None;
         }
 
-        let impl_mid = find_block_impl_method(self.facts.program, block_cid)?;
+        let holder = self
+            .kp
+            .program
+            .facts()
+            .singleton_holders()
+            .iter()
+            .find_map(|(&h, sh)| {
+                sh.getters
+                    .iter()
+                    .any(|g| g.block_class == block_cid)
+                    .then_some(h)
+            });
+        let impl_mid = find_block_impl_method(
+            self.facts.program,
+            &self.kp.program,
+            block_cid,
+            holder,
+            &|m| self.facts.ir(m),
+        )?;
         let impl_ast = self.methods_snap.get(&impl_mid)?;
         let analyzed = analyze_in_unit(self.facts, self.kp, impl_mid, self.fuel).ok()?;
         let real_param_count = analyzed.composer_ast_param.unwrap_or(0);
@@ -3478,7 +3832,13 @@ impl SingletonGetterReplacer<'_, '_> {
             .singleton_holders()
             .get(&holder_cid)?;
         let getter = sh.getters.iter().copied().find(|g| g.getter == *callee)?;
-        let impl_mid = find_block_impl_method(self.facts.program, getter.block_class)?;
+        let impl_mid = find_block_impl_method(
+            self.facts.program,
+            &self.kp.program,
+            getter.block_class,
+            Some(holder_cid),
+            &|m| self.facts.ir(m),
+        )?;
         let ir = self.facts.ir(impl_mid)?;
         let analyzed = analyze_in_unit(self.facts, self.kp, impl_mid, self.fuel).ok()?;
         translate_block_method_to_klambda(self.body, getter, impl_mid, &ir, &analyzed, self.facts)
@@ -4056,6 +4416,7 @@ mod tests {
             default_count: 0,
             composer_ast_param: Some(0),
             deleted_ats: BTreeMap::new(),
+            remember_scaffolding_ats: BTreeSet::new(),
             remembers: Vec::new(),
             calls: Vec::new(),
             movable_groups: Vec::new(),
@@ -4191,6 +4552,146 @@ mod tests {
         assert!(matches!(
             km_type_to_ktype(&tp_km, &program, &scope).ty,
             JType::TypeVar { ref name, .. } if name.as_ref() == "T"
+        ));
+    }
+
+    #[test]
+    fn remember_setup_rejects_side_effects_in_if_arms_and_compound_exprs() {
+        let role_at = CodeUnit(10);
+        let mut deleted_ats = BTreeMap::new();
+        deleted_ats.insert(role_at, ComposeRole::Changed);
+        let analyzed = AnalyzedCompose {
+            is_lambda_block: false,
+            elision: ComposeElision::default(),
+            roles: super::super::roles::ComposeRoles::default(),
+            slots: Vec::new(),
+            changed_count: 1,
+            default_count: 0,
+            composer_ast_param: Some(0),
+            deleted_ats,
+            remember_scaffolding_ats: BTreeSet::new(),
+            remembers: Vec::new(),
+            calls: Vec::new(),
+            movable_groups: Vec::new(),
+        };
+        let key_ats: BTreeSet<CodeUnit> = BTreeSet::from([role_at]);
+        let calc_block = KBlock {
+            stmts: Vec::new(),
+            value: None,
+        };
+        let after_if: Vec<Stmt> = Vec::new();
+        let needed_setup_locals: BTreeSet<LocalId> = BTreeSet::from([LocalId(1)]);
+
+        let role_call = Expr {
+            kind: ExprKind::Call {
+                recv: None,
+                target: dexrs_ir::InvokeTarget::Method(MethodId(1)),
+                kind: dexrs_ir::InvokeKind::Static,
+                type_args: Vec::new(),
+                args: Vec::new(),
+            },
+            ty: JType::BOOLEAN,
+            prov: Some(dexrs_ast::Provenance {
+                method: MethodId(0),
+                at: role_at,
+            }),
+        };
+        let user_call = Expr {
+            kind: ExprKind::Call {
+                recv: None,
+                target: dexrs_ir::InvokeTarget::Method(MethodId(2)),
+                kind: dexrs_ir::InvokeKind::Static,
+                type_args: Vec::new(),
+                args: vec![role_call.clone()],
+            },
+            ty: JType::VOID,
+            prov: Some(dexrs_ast::Provenance {
+                method: MethodId(0),
+                at: CodeUnit(20),
+            }),
+        };
+        let pure_side_effect = Expr {
+            kind: ExprKind::Call {
+                recv: None,
+                target: dexrs_ir::InvokeTarget::Method(MethodId(3)),
+                kind: dexrs_ir::InvokeKind::Static,
+                type_args: Vec::new(),
+                args: Vec::new(),
+            },
+            ty: JType::VOID,
+            prov: Some(dexrs_ast::Provenance {
+                method: MethodId(0),
+                at: CodeUnit(30),
+            }),
+        };
+
+        // 1. Compound side-effecting call wrapping a remember-role subexpression must NOT match
+        //    `is_remember_setup_expr_stmt`.
+        assert!(
+            !is_remember_setup_expr_stmt(
+                &user_call,
+                &key_ats,
+                &analyzed,
+                &calc_block,
+                &after_if,
+                &needed_setup_locals,
+            ),
+            "compound user call wrapping a role call must be rejected"
+        );
+        // Direct role call IS allowed.
+        assert!(is_remember_setup_expr_stmt(
+            &role_call,
+            &key_ats,
+            &analyzed,
+            &calc_block,
+            &after_if,
+            &needed_setup_locals,
+        ));
+
+        // 2. `If` with a role condition whose `then` arm contains a user side effect must be
+        //    rejected by `is_remember_setup_inner_stmt` (and `stmt_is_remember_invalid_setup`).
+        let bad_if = Stmt::If {
+            cond: role_call.clone(),
+            then: vec![Stmt::Expr(pure_side_effect)],
+            else_: Vec::new(),
+        };
+        assert!(
+            !is_remember_setup_inner_stmt(
+                &bad_if,
+                &key_ats,
+                &analyzed,
+                &calc_block,
+                &after_if,
+                &needed_setup_locals,
+                0,
+            ),
+            "If with role cond and user side-effect in then-branch must be rejected"
+        );
+
+        // Clean `If` with role cond and pure assignment to a dead setup local IS allowed.
+        let good_if = Stmt::If {
+            cond: role_call,
+            then: vec![Stmt::Expr(Expr::synth(
+                ExprKind::Assign {
+                    target: Box::new(Expr::synth(ExprKind::Local(LocalId(1)), JType::BOOLEAN)),
+                    op: None,
+                    value: Box::new(Expr::synth(
+                        ExprKind::Lit(dexrs_ast::Literal::Bool(true)),
+                        JType::BOOLEAN,
+                    )),
+                },
+                JType::BOOLEAN,
+            ))],
+            else_: Vec::new(),
+        };
+        assert!(is_remember_setup_inner_stmt(
+            &good_if,
+            &key_ats,
+            &analyzed,
+            &calc_block,
+            &after_if,
+            &needed_setup_locals,
+            0,
         ));
     }
 }

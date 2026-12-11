@@ -15,19 +15,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    ClassAst, Expr, ExprKind, HideKind, JType, JUnOp, JvmAnnotation, KClassKind, KInit, KLog,
-    KVisibility, KotlinHide, Literal, MemberAst, MemberKey, MethodAst, MethodKind, PrimaryCtor,
-    PropRef, Stmt, Tier, UnitAst,
+    ClassAst, Expr, ExprKind, HideKind, JClassKind, JType, JUnOp, JvmAnnotation, KClassKind, KInit,
+    KLog, KModifiers, KType, KVisibility, KotlinClassDecl, KotlinHide, Literal, MemberAst,
+    MemberKey, MethodAst, MethodKind, PrimaryCtor, PropRef, PropertyAst, Stmt, Tier, UnitAst,
 };
 use dexrs_idioms::{IdiomTarget, Pass, RefKey, UnitFacts, hide, walk};
 use dexrs_ir::{
     BlockId, FieldTarget, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, Terminator, ValueId,
 };
-use dexrs_model::{ClassDef, ClassId, FieldId, MethodId, Program, TypeId};
+use dexrs_model::{AccessFlags, ClassDef, ClassId, FieldId, MethodId, Program, TypeId};
 
 use super::metadata::km_ast::{
     class_km_properties, ensure_class_kotlin, expr_uses_only_locals, find_property_slot, hidden_by,
-    ir_has_handlers, merge_locals, planned_of, prop_id, remap_stmts_locals,
+    ir_has_handlers, merge_locals, planned_of, prop_id, remap_expr_locals, remap_stmts_locals,
     rewrite_all_unit_exprs_fuel, specialise_raw_collection_init,
 };
 use super::{KotlinRow, RowScope};
@@ -471,7 +471,330 @@ fn clinit_only_initialises_singleton(
     true
 }
 
-/// Straight-line `<clinit>` validation (case (b) of `docs/KOTLIN.md` §6.2).
+/// Maximum number of reachable blocks in a branched `<clinit>` diamond CFG (fits in a `u64`
+/// dominator bitmask).
+const MAX_CLINIT_DIAMOND_BLOCKS: usize = 64;
+
+/// A validated `<clinit>` block plan in topological order, distinguishing straight-line spine
+/// blocks from blocks inside single-value `if`/`&&`/`||` diamonds.
+struct ClinitPlan {
+    order: Vec<BlockId>,
+    is_spine: Vec<bool>,
+}
+
+/// Validates that `ir` is an acyclic single-exit (`Return(None)`) CFG with no switches or throws,
+/// and computes its topological order and spine blocks (blocks dominating the unique exit).
+fn build_clinit_cfg_plan(cx: &PlanCx<'_>, ir: &MethodIr) -> Result<ClinitPlan, KotlinRefusal> {
+    // Fast path: straight-line `<clinit>` (zero branches).
+    let mut linear = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut cur = ir.entry;
+    let mut has_branch = false;
+    loop {
+        if !visited.insert(cur) {
+            return Err(KotlinRefusal::new("clinit: loop in <clinit>"));
+        }
+        let Some(block) = ir.blocks.get(cur.index()) else {
+            return Err(KotlinRefusal::new("clinit: invalid block"));
+        };
+        linear.push(cur);
+        match block.term {
+            Terminator::Goto(next) => cur = next,
+            Terminator::Return(None) => break,
+            Terminator::If { .. } => {
+                has_branch = true;
+                break;
+            }
+            Terminator::Switch { .. } => {
+                return Err(KotlinRefusal::new("clinit: branch in <clinit>"));
+            }
+            Terminator::Throw(_) => {
+                return Err(KotlinRefusal::new("clinit: throw in <clinit>"));
+            }
+            Terminator::Return(Some(_)) | Terminator::Unreachable => {
+                return Err(KotlinRefusal::new("clinit: unexpected terminator"));
+            }
+        }
+    }
+    if !has_branch {
+        let len = linear.len();
+        return Ok(ClinitPlan {
+            order: linear,
+            is_spine: vec![true; len],
+        });
+    }
+
+    // Branched DAG path: DFS for cycle detection, terminator validation, and post-order.
+    let mut state: BTreeMap<BlockId, u8> = BTreeMap::new(); // 1 = active, 2 = done
+    let mut postorder: Vec<BlockId> = Vec::new();
+    let mut exit_blocks: Vec<BlockId> = Vec::new();
+    let mut stack: Vec<(BlockId, usize)> = vec![(ir.entry, 0)];
+    state.insert(ir.entry, 1);
+
+    while let Some(&(b, idx)) = stack.last() {
+        if !cx.charge(1) {
+            return Err(KotlinRefusal::new("clinit: branch in <clinit>"));
+        }
+        let Some(blk) = ir.blocks.get(b.index()) else {
+            return Err(KotlinRefusal::new("clinit: invalid block"));
+        };
+        let succs: [Option<BlockId>; 2] = match blk.term {
+            Terminator::Goto(next) => [Some(next), None],
+            Terminator::If { then_, else_, .. } => [Some(then_), Some(else_)],
+            Terminator::Return(None) => [None, None],
+            Terminator::Switch { .. } => {
+                return Err(KotlinRefusal::new("clinit: branch in <clinit>"));
+            }
+            Terminator::Throw(_) => {
+                return Err(KotlinRefusal::new("clinit: throw in <clinit>"));
+            }
+            Terminator::Return(Some(_)) | Terminator::Unreachable => {
+                return Err(KotlinRefusal::new("clinit: unexpected terminator"));
+            }
+        };
+        if let Some(next) = succs.get(idx).copied().flatten() {
+            if let Some(top) = stack.last_mut() {
+                top.1 += 1;
+            }
+            match state.get(&next).copied() {
+                None => {
+                    if state.len() >= MAX_CLINIT_DIAMOND_BLOCKS {
+                        return Err(KotlinRefusal::new("clinit: branch in <clinit>"));
+                    }
+                    state.insert(next, 1);
+                    stack.push((next, 0));
+                }
+                Some(1) => return Err(KotlinRefusal::new("clinit: loop in <clinit>")),
+                _ => {}
+            }
+        } else {
+            if matches!(blk.term, Terminator::Return(None)) {
+                exit_blocks.push(b);
+            }
+            state.insert(b, 2);
+            postorder.push(b);
+            stack.pop();
+        }
+    }
+
+    let &[exit_block] = exit_blocks.as_slice() else {
+        return Err(KotlinRefusal::new("clinit: branch in <clinit>"));
+    };
+
+    postorder.reverse();
+    let order = postorder;
+    let n = order.len();
+    if n == 0 || n > MAX_CLINIT_DIAMOND_BLOCKS || order.last() != Some(&exit_block) {
+        return Err(KotlinRefusal::new("clinit: branch in <clinit>"));
+    }
+
+    let mut pos: BTreeMap<BlockId, usize> = BTreeMap::new();
+    for (i, &b) in order.iter().enumerate() {
+        pos.insert(b, i);
+    }
+
+    // Build predecessor lists restricted to reachable blocks and compute exact dominators in
+    // topological order using a `u64` bitmask.
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, &b) in order.iter().enumerate() {
+        let Some(blk) = ir.blocks.get(b.index()) else {
+            return Err(KotlinRefusal::new("clinit: invalid block"));
+        };
+        match blk.term {
+            Terminator::Goto(next) => {
+                if let Some(&ni) = pos.get(&next) {
+                    if let Some(slot) = preds.get_mut(ni) {
+                        slot.push(i);
+                    }
+                }
+            }
+            Terminator::If { then_, else_, .. } => {
+                if let Some(&ti) = pos.get(&then_) {
+                    if let Some(slot) = preds.get_mut(ti) {
+                        slot.push(i);
+                    }
+                }
+                if else_ != then_ {
+                    if let Some(&ei) = pos.get(&else_) {
+                        if let Some(slot) = preds.get_mut(ei) {
+                            slot.push(i);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut dom: Vec<u64> = vec![0; n];
+    if let Some(d0) = dom.first_mut() {
+        *d0 = 1u64;
+    }
+    for i in 1..n {
+        let Some(ps) = preds.get(i) else {
+            return Err(KotlinRefusal::new("clinit: branch in <clinit>"));
+        };
+        let mut mask = u64::MAX;
+        for &p in ps {
+            mask &= dom.get(p).copied().unwrap_or(0);
+        }
+        if let Some(di) = dom.get_mut(i) {
+            *di = mask | (1u64 << i);
+        }
+    }
+
+    let exit_dom = dom.last().copied().unwrap_or(0);
+    let is_spine: Vec<bool> = (0..n).map(|i| ((exit_dom >> i) & 1) != 0).collect();
+    Ok(ClinitPlan { order, is_spine })
+}
+
+/// Classification for `static final` `StaticGet` reuse across `<clinit>` stretches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StaticFinalReuse {
+    /// Not reusable across stretches.
+    None,
+    /// Pure constant read (no `<clinit>` trigger): reusable across stretches unconditionally.
+    Pure,
+    /// External `static final` whose declaring class may trigger `<clinit>`: reusable in later
+    /// stretches only if its result is actually used in the stretch where it first appears.
+    RequireSameStretchUse,
+}
+
+fn class_has_clinit(program: &Program<'_>, cd: &ClassDef) -> bool {
+    cd.methods
+        .iter()
+        .any(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+}
+
+/// Checks whether `ty` and every superclass up to `Ljava/lang/Object;` (and optionally
+/// `Lkotlin/collections/AbstractList;` when `allow_kotlin_abstract_list` is true) are defined in
+/// `program` and carry no `<clinit>`.
+fn class_and_supers_have_no_clinit(
+    program: &Program<'_>,
+    ty: TypeId,
+    allow_kotlin_abstract_list: bool,
+) -> bool {
+    let s = program.symbols();
+    let Some(cd) = program.class(ty) else {
+        return false;
+    };
+    if class_has_clinit(program, cd) {
+        return false;
+    }
+    let mut chain = program.superclass_chain(ty);
+    let mut reached_safe_root = false;
+    for sup in &mut chain {
+        let desc = s.type_desc(sup);
+        if desc == "Ljava/lang/Object;"
+            || (allow_kotlin_abstract_list && desc == "Lkotlin/collections/AbstractList;")
+        {
+            reached_safe_root = true;
+            break;
+        }
+        let Some(sup_cd) = program.class(sup) else {
+            return false;
+        };
+        if class_has_clinit(program, sup_cd) {
+            return false;
+        }
+    }
+    reached_safe_root || matches!(chain.end(), Some(dexrs_model::ChainEnd::Root))
+}
+
+/// Classifies whether reading `static` field `f` inside `<clinit>` of `owner_ty` is a reusable
+/// `static final` read across initialiser stretches (R8/D8 commonly shares a single `sget` of an
+/// external `static final` field or an already-stored single-put own `static final` field across
+/// multiple stretches).
+fn classify_reusable_static_final(
+    program: &Program<'_>,
+    owner_ty: TypeId,
+    f: FieldId,
+    stored_own_fields: &BTreeSet<FieldId>,
+    single_put_fields: &BTreeSet<FieldId>,
+) -> StaticFinalReuse {
+    let s = program.symbols();
+    let fsym = s.field(f);
+    if fsym.class == owner_ty {
+        let ok = stored_own_fields.contains(&f)
+            && single_put_fields.contains(&f)
+            && program
+                .field_def(f)
+                .and_then(|(cls, idx)| cls.fields.get(idx))
+                .is_some_and(|fd| fd.access.is_static() && fd.access.is_final());
+        return if ok {
+            StaticFinalReuse::Pure
+        } else {
+            StaticFinalReuse::None
+        };
+    }
+    if let Some((cls, idx)) = program.field_def(f) {
+        let is_sf = cls
+            .fields
+            .get(idx)
+            .is_some_and(|fd| fd.access.is_static() && fd.access.is_final());
+        if !is_sf {
+            return StaticFinalReuse::None;
+        }
+        return if class_and_supers_have_no_clinit(program, cls.ty, false) {
+            StaticFinalReuse::Pure
+        } else {
+            StaticFinalReuse::RequireSameStretchUse
+        };
+    }
+    let cdesc = s.type_desc(fsym.class);
+    if let Some(fw) = program.framework().and_then(|set| set.find(cdesc)) {
+        let fname = s.get_string(fsym.name).unwrap_or("");
+        let fdesc = s.type_desc(fsym.ty);
+        let is_sf = fw.fields().any(|cf| {
+            cf.name() == fname && cf.descriptor() == fdesc && {
+                let acc = AccessFlags(cf.access());
+                acc.is_static() && acc.is_final()
+            }
+        });
+        if !is_sf {
+            return StaticFinalReuse::None;
+        }
+        let is_immutable_fw = AccessFlags(fw.access()).is_enum()
+            || matches!(
+                cdesc,
+                "Ljava/lang/Boolean;"
+                    | "Ljava/lang/Byte;"
+                    | "Ljava/lang/Character;"
+                    | "Ljava/lang/Double;"
+                    | "Ljava/lang/Float;"
+                    | "Ljava/lang/Integer;"
+                    | "Ljava/lang/Long;"
+                    | "Ljava/lang/Short;"
+                    | "Ljava/lang/String;"
+                    | "Ljava/lang/Void;"
+                    | "Lkotlin/Unit;"
+                    | "Ljava/util/Collections;"
+            );
+        return if is_immutable_fw {
+            StaticFinalReuse::Pure
+        } else {
+            StaticFinalReuse::RequireSameStretchUse
+        };
+    }
+    StaticFinalReuse::None
+}
+
+/// Whether `ty` is a concrete non-abstract, non-interface program class with no `<clinit>` on
+/// itself or any superclass up to `Ljava/lang/Object;` (or `Lkotlin/collections/AbstractList;`),
+/// so a dead unused `Op::NewInstance` left behind when R8 dead-store-eliminates `$ENTRIES` has
+/// no side effect to place in Kotlin.
+fn is_dead_enum_entries_new_instance_ty(program: &Program<'_>, ty: TypeId) -> bool {
+    let Some(cd) = program.class(ty) else {
+        return false;
+    };
+    if cd.access.is_abstract() || cd.access.is_interface() {
+        return false;
+    }
+    class_and_supers_have_no_clinit(program, ty, true)
+}
+
+/// Straight-line (plus single-value `if`/`&&`/`||` diamond) `<clinit>` validation
+/// (case (b) of `docs/KOTLIN.md` §6.2).
 fn check_straight_line_clinit(
     cx: &PlanCx<'_>,
     program: &Program<'_>,
@@ -484,201 +807,418 @@ fn check_straight_line_clinit(
         return Some(KotlinRefusal::new("clinit: exception handler"));
     }
 
-    // Collect instructions along the single straight-line path from entry to `Return(None)`.
-    let mut linear = Vec::new();
-    let mut visited = BTreeSet::new();
-    let mut cur = ir.entry;
-    loop {
-        if !visited.insert(cur) {
-            return Some(KotlinRefusal::new("clinit: loop in <clinit>"));
-        }
-        let Some(block) = ir.blocks.get(cur.index()) else {
-            return Some(KotlinRefusal::new("clinit: invalid block"));
-        };
-        for &iid in &block.insts {
-            if let Some(inst) = ir.insts.get(iid.index()) {
-                linear.push(inst);
+    let cfg = match build_clinit_cfg_plan(cx, ir) {
+        Ok(c) => c,
+        Err(refusal) => return Some(refusal),
+    };
+
+    let pf = collect_placeable_static_fields(cx, program, kp, def, clinit_id, ir)?;
+
+    // Collect all used `ValueId`s across reachable blocks so dead 0-use `Op::NewInstance` (e.g.
+    // R8 dead-store-eliminated `$ENTRIES` leaving `new-instance EnumEntriesList`) can be detected
+    // in O(I).
+    let mut used_vals: BTreeSet<ValueId> = BTreeSet::new();
+    for &bid in &cfg.order {
+        if let Some(blk) = ir.blocks.get(bid.index()) {
+            for &iid in &blk.insts {
+                if let Some(inst) = ir.insts.get(iid.index()) {
+                    used_vals.extend(ir.uses_of(inst));
+                }
             }
-        }
-        match block.term {
-            Terminator::Goto(next) => cur = next,
-            Terminator::Return(None) => break,
-            Terminator::If { .. } | Terminator::Switch { .. } => {
-                return Some(KotlinRefusal::new("clinit: branch in <clinit>"));
-            }
-            Terminator::Throw(_) => {
-                return Some(KotlinRefusal::new("clinit: throw in <clinit>"));
-            }
-            Terminator::Return(Some(_)) | Terminator::Unreachable => {
-                return Some(KotlinRefusal::new("clinit: unexpected terminator"));
+            if let Terminator::If { lhs, rhs, .. } = blk.term {
+                used_vals.insert(lhs);
+                if let Some(r) = rhs {
+                    used_vals.insert(r);
+                }
             }
         }
     }
 
-    let (placeable, enum_values_field) = collect_placeable_static_fields(cx, program, kp, def, ir)?;
     let mut stretch_idx = 0usize;
     let mut val_stretch: BTreeMap<ValueId, (usize, bool)> = BTreeMap::new();
-    let mut fresh_objs: BTreeSet<ValueId> = BTreeSet::new();
-    let mut fresh_arrs: BTreeSet<ValueId> = BTreeSet::new();
+    // Maps freshly allocated objects/arrays in the current stretch to `allocated_on_spine`.
+    let mut fresh_objs: BTreeMap<ValueId, bool> = BTreeMap::new();
+    let mut fresh_arrs: BTreeMap<ValueId, bool> = BTreeMap::new();
     let mut values_field_val: Option<ValueId> = None;
+    let mut enum_const_vals: BTreeSet<ValueId> = BTreeSet::new();
+    let mut stored_own_fields: BTreeSet<FieldId> = BTreeSet::new();
     let mut stretch_has_effect = false;
+
+    // R8 may dead-strip an unused enum constant's static field while keeping its `NewInstance` +
+    // `<init>` feeding `$VALUES` across subsequent enum constant stores. Identify such fieldless
+    // enum constants so they are verified against `$VALUES` rather than an intervening store.
+    let fieldless_enum_vals: BTreeSet<ValueId> = if pf.is_enum {
+        if let Some(vf) = pf.enum_values {
+            let mut stored_vals: BTreeSet<ValueId> = BTreeSet::new();
+            let mut values_arr: Option<ValueId> = None;
+            for inst in &ir.insts {
+                if let Op::StaticPut { field, value, .. } = inst.op {
+                    stored_vals.insert(value);
+                    if field == vf {
+                        values_arr = Some(value);
+                    }
+                }
+            }
+            let mut arr_elems: BTreeSet<ValueId> = BTreeSet::new();
+            if let Some(arr_v) = values_arr {
+                match shape::def_op(ir, arr_v) {
+                    Some(Op::FilledNewArray { elems, .. }) => {
+                        arr_elems.extend(ir.operands_of(*elems).iter().copied());
+                    }
+                    Some(Op::NewArray { .. }) => {
+                        for inst in &ir.insts {
+                            if let Op::ArrayPut { array, value, .. } = inst.op {
+                                if array == arr_v {
+                                    arr_elems.insert(value);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            arr_elems
+                .into_iter()
+                .filter(|&v| {
+                    !stored_vals.contains(&v)
+                        && matches!(
+                            shape::def_op(ir, v),
+                            Some(Op::NewInstance { ty, .. })
+                                if *ty == def.ty
+                                    || program
+                                        .class(*ty)
+                                        .is_some_and(|c| c.superclass == Some(def.ty))
+                        )
+                })
+                .collect()
+        } else {
+            BTreeSet::new()
+        }
+    } else {
+        BTreeSet::new()
+    };
+    let mut pending_fieldless_enums: Vec<ValueId> = Vec::new();
 
     // Per-stretch dependency graph for verifying every effectful instruction (including non-void
     // `Op::Invoke { dst: Some(dst), .. }`) actually feeds the stretch's `StaticPut`.
     let mut stretch_defs: BTreeMap<ValueId, Vec<ValueId>> = BTreeMap::new();
     let mut stretch_effect_vals: Vec<ValueId> = Vec::new();
 
-    for inst in linear {
-        if !cx.charge(1) {
-            return None;
-        }
-        // Every operand must come from the current stretch, be a pure constant, or be the
-        // `$VALUES` array passed directly into `$ENTRIES`.
-        let mut bad_operand = false;
-        let uses: Vec<ValueId> = ir.uses_of(inst).collect();
-        for &v in &uses {
-            let ok = match val_stretch.get(&v) {
-                Some(&(st, is_const)) => {
-                    st == stretch_idx || is_const || values_field_val == Some(v)
-                }
-                None => false,
-            };
-            if !ok {
-                bad_operand = true;
-            }
-        }
-        if bad_operand {
-            return Some(KotlinRefusal::new(
-                "clinit: value crosses initialiser stretch",
-            ));
-        }
+    // Active single-value diamond state between two consecutive spine blocks.
+    let mut in_diamond = false;
+    let mut diamond_conds: Vec<ValueId> = Vec::new();
+    let mut diamond_had_phi = false;
 
-        match inst.op {
-            Op::Const { dst, .. } => {
-                val_stretch.insert(dst, (stretch_idx, true));
+    let is_valid_operand = |v: ValueId,
+                            val_stretch: &BTreeMap<ValueId, (usize, bool)>,
+                            stretch_idx: usize,
+                            values_field_val: Option<ValueId>,
+                            enum_const_vals: &BTreeSet<ValueId>|
+     -> bool {
+        match val_stretch.get(&v) {
+            Some(&(st, is_const)) => {
+                st == stretch_idx
+                    || is_const
+                    || values_field_val == Some(v)
+                    || enum_const_vals.contains(&v)
             }
-            Op::StaticPut { field, value, .. } => {
-                if !placeable.contains(&field) {
-                    let fname = program
-                        .symbols()
-                        .get_string(program.symbols().field(field).name)
-                        .unwrap_or("?");
-                    return Some(KotlinRefusal::new(format!(
-                        "clinit: unplaceable static field {fname}"
-                    )));
+            None => false,
+        }
+    };
+
+    for (bi, &bid) in cfg.order.iter().enumerate() {
+        let is_spine = cfg.is_spine.get(bi).copied().unwrap_or(false);
+        let Some(block) = ir.blocks.get(bid.index()) else {
+            return Some(KotlinRefusal::new("clinit: invalid block"));
+        };
+
+        // When entering a spine block that closes a diamond, leading `Phi`s consume
+        // `diamond_conds`; once non-Phi instructions start, verify the diamond produced a value.
+        let closing_diamond = is_spine && in_diamond;
+        let mut checked_diamond_close = !closing_diamond;
+
+        for &iid in &block.insts {
+            let Some(inst) = ir.insts.get(iid.index()) else {
+                continue;
+            };
+            if !cx.charge(1) {
+                return None;
+            }
+            if !checked_diamond_close && !matches!(inst.op, Op::Phi { .. }) {
+                if !diamond_had_phi {
+                    return Some(KotlinRefusal::new("clinit: branch in <clinit>"));
                 }
-                // Verify every effectful instruction in this stretch feeds `value` (so unused
-                // non-void calls like `list.add(x); myProp = 42;` are rejected per §6.2 (b)).
-                if !stretch_effect_vals.is_empty() {
-                    let mut reachable: BTreeSet<ValueId> = BTreeSet::new();
-                    let mut work = vec![value];
-                    while let Some(v) = work.pop() {
-                        if !reachable.insert(v) {
-                            continue;
+                in_diamond = false;
+                diamond_conds.clear();
+                diamond_had_phi = false;
+                checked_diamond_close = true;
+            }
+
+            // Every operand must come from the current stretch, be a pure constant / CSE'd
+            // `static final`, be `$VALUES` passed to `$ENTRIES`, or be an already-stored enum
+            // constant feeding `$VALUES`.
+            let uses: Vec<ValueId> = ir.uses_of(inst).collect();
+            for &v in &uses {
+                if !is_valid_operand(
+                    v,
+                    &val_stretch,
+                    stretch_idx,
+                    values_field_val,
+                    &enum_const_vals,
+                ) {
+                    return Some(KotlinRefusal::new(
+                        "clinit: value crosses initialiser stretch",
+                    ));
+                }
+            }
+
+            match inst.op {
+                Op::Const { dst, .. } => {
+                    val_stretch.insert(dst, (stretch_idx, true));
+                }
+                Op::StaticPut { field, value, .. } => {
+                    if !is_spine {
+                        return Some(KotlinRefusal::new("clinit: branch in <clinit>"));
+                    }
+                    if !pf.placeable.contains(&field) {
+                        let fname = program
+                            .symbols()
+                            .get_string(program.symbols().field(field).name)
+                            .unwrap_or("?");
+                        return Some(KotlinRefusal::new(format!(
+                            "clinit: unplaceable static field {fname}"
+                        )));
+                    }
+                    // Verify every effectful instruction in this stretch feeds `value` (so unused
+                    // non-void calls like `list.add(x); myProp = 42;` are rejected per §6.2 (b)).
+                    let check_fieldless =
+                        Some(field) == pf.enum_values && !pending_fieldless_enums.is_empty();
+                    if !stretch_effect_vals.is_empty() || check_fieldless {
+                        let mut reachable: BTreeSet<ValueId> = BTreeSet::new();
+                        let mut work = vec![value];
+                        while let Some(v) = work.pop() {
+                            if !reachable.insert(v) {
+                                continue;
+                            }
+                            if let Some(deps) = stretch_defs.get(&v) {
+                                work.extend(deps.iter().copied());
+                            }
                         }
-                        if let Some(deps) = stretch_defs.get(&v) {
-                            work.extend(deps.iter().copied());
+                        if stretch_effect_vals.iter().any(|ev| !reachable.contains(ev))
+                            || (check_fieldless
+                                && pending_fieldless_enums
+                                    .iter()
+                                    .any(|ev| !reachable.contains(ev)))
+                        {
+                            return Some(KotlinRefusal::new("clinit: unused side-effecting call"));
+                        }
+                        if check_fieldless {
+                            pending_fieldless_enums.clear();
                         }
                     }
-                    if stretch_effect_vals.iter().any(|ev| !reachable.contains(ev)) {
-                        return Some(KotlinRefusal::new("clinit: unused side-effecting call"));
+                    if Some(field) == pf.enum_values {
+                        values_field_val = Some(value);
+                    }
+                    if pf.enum_consts.contains(&field) && fresh_objs.contains_key(&value) {
+                        enum_const_vals.insert(value);
+                    }
+                    if program.symbols().field(field).class == def.ty {
+                        stored_own_fields.insert(field);
+                    }
+                    stretch_idx = stretch_idx.saturating_add(1);
+                    fresh_objs.clear();
+                    fresh_arrs.clear();
+                    stretch_defs.clear();
+                    stretch_effect_vals.clear();
+                    stretch_has_effect = false;
+                }
+                Op::StaticGet {
+                    dst,
+                    field: FieldTarget::Field(f),
+                    ..
+                } => {
+                    match classify_reusable_static_final(
+                        program,
+                        def.ty,
+                        f,
+                        &stored_own_fields,
+                        &pf.single_put_fields,
+                    ) {
+                        StaticFinalReuse::None => {
+                            val_stretch.insert(dst, (stretch_idx, false));
+                            stretch_defs.entry(dst).or_default().extend(uses);
+                        }
+                        StaticFinalReuse::Pure => {
+                            val_stretch.insert(dst, (stretch_idx, true));
+                            stretch_defs.entry(dst).or_default().extend(uses);
+                        }
+                        StaticFinalReuse::RequireSameStretchUse => {
+                            val_stretch.insert(dst, (stretch_idx, true));
+                            stretch_defs.entry(dst).or_default().extend(uses);
+                            stretch_effect_vals.push(dst);
+                            stretch_has_effect = true;
+                        }
                     }
                 }
-                if Some(field) == enum_values_field {
-                    values_field_val = Some(value);
-                }
-                stretch_idx = stretch_idx.saturating_add(1);
-                fresh_objs.clear();
-                fresh_arrs.clear();
-                stretch_defs.clear();
-                stretch_effect_vals.clear();
-                stretch_has_effect = false;
-            }
-            Op::NewInstance { dst, .. } => {
-                fresh_objs.insert(dst);
-                val_stretch.insert(dst, (stretch_idx, false));
-                stretch_effect_vals.push(dst);
-                stretch_has_effect = true;
-            }
-            Op::NewArray { dst, .. } => {
-                fresh_arrs.insert(dst);
-                val_stretch.insert(dst, (stretch_idx, false));
-                stretch_defs.entry(dst).or_default().extend(uses);
-                stretch_effect_vals.push(dst);
-                stretch_has_effect = true;
-            }
-            Op::FilledNewArray { dst, .. } => {
-                if let Some(d) = dst {
-                    fresh_arrs.insert(d);
-                    val_stretch.insert(d, (stretch_idx, false));
-                    stretch_defs.entry(d).or_default().extend(uses);
-                    stretch_effect_vals.push(d);
-                } else {
-                    return Some(KotlinRefusal::new("clinit: unused filled-new-array"));
-                }
-                stretch_has_effect = true;
-            }
-            Op::ArrayPut { array, .. } | Op::FillArrayData { array, .. } => {
-                if !fresh_arrs.contains(&array) {
-                    return Some(KotlinRefusal::new("clinit: external array mutation"));
-                }
-                // `array` now depends on the stored element/index operands too.
-                stretch_defs.entry(array).or_default().extend(uses);
-                stretch_has_effect = true;
-            }
-            Op::Invoke {
-                dst: None,
-                kind,
-                target,
-                args,
-            } => {
-                let op_args = ir.operands_of(args);
-                let is_fresh_ctor = kind == InvokeKind::Direct
-                    && matches!(target, InvokeTarget::Method(m) if shape::name(program, m) == "<init>")
-                    && op_args.first().is_some_and(|v| fresh_objs.contains(v));
-                let is_null_check = is_allowed_clinit_null_check(program, kp, kind, target);
-                if is_fresh_ctor {
-                    if let Some(&obj_v) = op_args.first() {
-                        stretch_defs
-                            .entry(obj_v)
-                            .or_default()
-                            .extend(op_args.iter().skip(1).copied());
+                Op::NewInstance { dst, ty } => {
+                    if pf.is_enum
+                        && !used_vals.contains(&dst)
+                        && is_dead_enum_entries_new_instance_ty(program, ty)
+                    {
+                        // Dead `new-instance EnumEntriesList` left behind after R8 dead-store-
+                        // eliminated `$ENTRIES`: no side effect to place in Kotlin.
+                        val_stretch.insert(dst, (stretch_idx, false));
+                    } else if fieldless_enum_vals.contains(&dst) {
+                        fresh_objs.insert(dst, is_spine);
+                        val_stretch.insert(dst, (stretch_idx, false));
+                        enum_const_vals.insert(dst);
+                        pending_fieldless_enums.push(dst);
+                        stretch_has_effect = true;
+                    } else {
+                        fresh_objs.insert(dst, is_spine);
+                        val_stretch.insert(dst, (stretch_idx, false));
+                        stretch_effect_vals.push(dst);
+                        stretch_has_effect = true;
                     }
-                } else if is_null_check {
-                    if let Some(&checked_v) = op_args.first() {
-                        stretch_effect_vals.push(checked_v);
-                    }
-                } else {
-                    return Some(KotlinRefusal::new("clinit: side-effecting call"));
                 }
-                stretch_has_effect = true;
-            }
-            Op::Invoke { dst: Some(dst), .. } => {
-                val_stretch.insert(dst, (stretch_idx, false));
-                stretch_defs.entry(dst).or_default().extend(uses);
-                stretch_effect_vals.push(dst);
-                stretch_has_effect = true;
-            }
-            Op::InstancePut { .. } => {
-                return Some(KotlinRefusal::new("clinit: instance field store"));
-            }
-            Op::MonitorEnter { .. } | Op::MonitorExit { .. } => {
-                return Some(KotlinRefusal::new("clinit: monitor"));
-            }
-            Op::Phi { .. } | Op::Exception { .. } => {
-                return Some(KotlinRefusal::new("clinit: unexpected control flow"));
-            }
-            _ => {
-                if let Some(dst) = inst.op.dst() {
+                Op::NewArray { dst, .. } => {
+                    fresh_arrs.insert(dst, is_spine);
                     val_stretch.insert(dst, (stretch_idx, false));
                     stretch_defs.entry(dst).or_default().extend(uses);
+                    stretch_effect_vals.push(dst);
+                    stretch_has_effect = true;
+                }
+                Op::FilledNewArray { dst, .. } => {
+                    if let Some(d) = dst {
+                        fresh_arrs.insert(d, is_spine);
+                        val_stretch.insert(d, (stretch_idx, false));
+                        stretch_defs.entry(d).or_default().extend(uses);
+                        stretch_effect_vals.push(d);
+                    } else {
+                        return Some(KotlinRefusal::new("clinit: unused filled-new-array"));
+                    }
+                    stretch_has_effect = true;
+                }
+                Op::ArrayPut { array, .. } | Op::FillArrayData { array, .. } => {
+                    let Some(&allocated_on_spine) = fresh_arrs.get(&array) else {
+                        return Some(KotlinRefusal::new("clinit: external array mutation"));
+                    };
+                    if !is_spine && allocated_on_spine {
+                        return Some(KotlinRefusal::new("clinit: branch in <clinit>"));
+                    }
+                    // `array` now depends on the stored element/index operands too.
+                    stretch_defs.entry(array).or_default().extend(uses);
+                    stretch_has_effect = true;
+                }
+                Op::Invoke {
+                    dst: None,
+                    kind,
+                    target,
+                    args,
+                } => {
+                    let op_args = ir.operands_of(args);
+                    let is_fresh_ctor = kind == InvokeKind::Direct
+                        && matches!(target, InvokeTarget::Method(m) if shape::name(program, m) == "<init>")
+                        && op_args.first().is_some_and(|v| {
+                            fresh_objs
+                                .get(v)
+                                .is_some_and(|&allocated_on_spine| is_spine || !allocated_on_spine)
+                        });
+                    let is_null_check = is_allowed_clinit_null_check(program, kp, kind, target);
+                    if is_fresh_ctor {
+                        if let Some(&obj_v) = op_args.first() {
+                            stretch_defs
+                                .entry(obj_v)
+                                .or_default()
+                                .extend(op_args.iter().skip(1).copied());
+                        }
+                    } else if is_null_check {
+                        if let Some(&checked_v) = op_args.first() {
+                            stretch_effect_vals.push(checked_v);
+                        }
+                    } else {
+                        return Some(KotlinRefusal::new("clinit: side-effecting call"));
+                    }
+                    stretch_has_effect = true;
+                }
+                Op::Invoke { dst: Some(dst), .. } => {
+                    val_stretch.insert(dst, (stretch_idx, false));
+                    stretch_defs.entry(dst).or_default().extend(uses);
+                    stretch_effect_vals.push(dst);
+                    stretch_has_effect = true;
+                }
+                Op::InstancePut { .. } => {
+                    return Some(KotlinRefusal::new("clinit: instance field store"));
+                }
+                Op::MonitorEnter { .. } | Op::MonitorExit { .. } => {
+                    return Some(KotlinRefusal::new("clinit: monitor"));
+                }
+                Op::Phi { dst, .. } => {
+                    if !in_diamond && is_spine {
+                        return Some(KotlinRefusal::new("clinit: unexpected control flow"));
+                    }
+                    val_stretch.insert(dst, (stretch_idx, false));
+                    let entry = stretch_defs.entry(dst).or_default();
+                    entry.extend(uses);
+                    entry.extend(diamond_conds.iter().copied());
+                    if closing_diamond {
+                        if diamond_had_phi {
+                            return Some(KotlinRefusal::new("clinit: branch in <clinit>"));
+                        }
+                        diamond_had_phi = true;
+                        stretch_effect_vals.push(dst);
+                    }
+                    stretch_has_effect = true;
+                }
+                Op::Exception { .. } => {
+                    return Some(KotlinRefusal::new("clinit: unexpected control flow"));
+                }
+                _ => {
+                    if let Some(dst) = inst.op.dst() {
+                        val_stretch.insert(dst, (stretch_idx, false));
+                        stretch_defs.entry(dst).or_default().extend(uses);
+                    }
                 }
             }
+        }
+
+        // If `block` was an empty closing spine block (no non-Phi instructions), verify the
+        // diamond produced a `Phi` before moving on to its terminator.
+        if !checked_diamond_close {
+            if !diamond_had_phi {
+                return Some(KotlinRefusal::new("clinit: branch in <clinit>"));
+            }
+            in_diamond = false;
+            diamond_conds.clear();
+            diamond_had_phi = false;
+        }
+
+        // Check `If` terminator condition operands and mark entering/continuing a diamond.
+        if let Terminator::If { lhs, rhs, .. } = block.term {
+            for v in std::iter::once(lhs).chain(rhs) {
+                if !is_valid_operand(
+                    v,
+                    &val_stretch,
+                    stretch_idx,
+                    values_field_val,
+                    &enum_const_vals,
+                ) {
+                    return Some(KotlinRefusal::new(
+                        "clinit: value crosses initialiser stretch",
+                    ));
+                }
+                diamond_conds.push(v);
+            }
+            in_diamond = true;
+            stretch_has_effect = true;
         }
     }
 
-    if stretch_has_effect {
-        let _ = clinit_id;
+    if in_diamond {
+        return Some(KotlinRefusal::new("clinit: branch in <clinit>"));
+    }
+
+    if stretch_has_effect || !pending_fieldless_enums.is_empty() {
         return Some(KotlinRefusal::new(
             "clinit: trailing instructions after last store",
         ));
@@ -744,23 +1284,66 @@ impl ClinitIndex {
     }
 }
 
-/// Collects every static field of `def` that a K2a / Compose / enum row places
-/// (`docs/KOTLIN.md` §6.2 (b)), plus `$VALUES` (for `$VALUES -> $ENTRIES` value reuse).
+/// Placeable static fields and enum metadata gathered for [`check_straight_line_clinit`].
+struct PlaceableFields {
+    placeable: BTreeSet<FieldId>,
+    enum_values: Option<FieldId>,
+    enum_consts: BTreeSet<FieldId>,
+    single_put_fields: BTreeSet<FieldId>,
+    is_enum: bool,
+}
+
+/// Checks whether `def` implements `android.os.Parcelable` (directly or via a supertype) and is
+/// eligible to host a `companion object { @JvmField val CREATOR = ... }`.
+fn is_parcelable_creator_owner(program: &Program<'_>, kp: &KotlinProgram, def: &ClassDef) -> bool {
+    if def.access.is_annotation() {
+        return false;
+    }
+    if matches!(
+        kp.metadata(def.id).map(|m| &m.metadata),
+        Some(KotlinMetadata::Class(kc)) if kc.flags.is_inner()
+    ) {
+        return false;
+    }
+    let Some(parcelable_ty) = program.symbols().lookup_type("Landroid/os/Parcelable;") else {
+        return false;
+    };
+    def.interfaces.contains(&parcelable_ty)
+        || program.is_subtype(def.ty, parcelable_ty) == dexrs_model::Subtype::Yes
+}
+
+/// Checks whether `field_ty` is `android.os.Parcelable$Creator` or a subtype of it.
+fn is_parcelable_creator_type(program: &Program<'_>, field_ty: TypeId) -> bool {
+    let Some(creator_ty) = program
+        .symbols()
+        .lookup_type("Landroid/os/Parcelable$Creator;")
+    else {
+        return false;
+    };
+    field_ty == creator_ty || program.is_subtype(field_ty, creator_ty) == dexrs_model::Subtype::Yes
+}
+
+/// Collects every static field of `def` that a K2a / Compose / enum / Parcelize row places
+/// (`docs/KOTLIN.md` §6.2 (b)), plus `$VALUES` (for `$VALUES -> $ENTRIES` value reuse) and enum
+/// constant fields (for R8-inlined `$VALUES` array reuse).
 /// Returns `None` if `cx` fuel runs out.
 fn collect_placeable_static_fields(
     cx: &PlanCx<'_>,
     program: &Program<'_>,
     kp: &KotlinProgram,
     def: &ClassDef,
+    clinit_id: MethodId,
     ir: &MethodIr,
-) -> Option<(BTreeSet<FieldId>, Option<FieldId>)> {
+) -> Option<PlaceableFields> {
     let idx = ClinitIndex::build(cx, ir)?;
     let s = program.symbols();
     let mut placeable = BTreeSet::new();
     let mut enum_values = None;
+    let mut enum_consts = BTreeSet::new();
 
     let enum_ty = s.lookup_type("Ljava/lang/Enum;");
     let is_enum = def.access.is_enum() && def.superclass == enum_ty;
+    let is_parcelable = is_parcelable_creator_owner(program, kp, def);
     let self_array_desc = format!("[{}", s.type_desc(def.ty));
     let self_array_ty = s.lookup_type(&self_array_desc);
     let int_ty = s.lookup_type("I");
@@ -795,6 +1378,7 @@ fn collect_placeable_static_fields(
         if is_enum {
             if f.access.is_enum() || (f.access.is_final() && fsym.ty == def.ty) {
                 placeable.insert(f.id);
+                enum_consts.insert(f.id);
                 continue;
             }
             if Some(fsym.ty) == self_array_ty {
@@ -841,6 +1425,22 @@ fn collect_placeable_static_fields(
             )?
         {
             placeable.insert(f.id);
+            continue;
+        }
+
+        // 5. `@Parcelize` / `Parcelable` `CREATOR` field (`public static final Parcelable.Creator`
+        //    written once in `<clinit>` and nowhere else): placed by `InitPass` as
+        //    `companion object { @JvmField val CREATOR: ... = ... }`.
+        if is_parcelable
+            && f.access.is_public()
+            && f.access.is_final()
+            && fname == "CREATOR"
+            && kp.decl_of_field(f.id).is_none()
+            && is_parcelable_creator_type(program, fsym.ty)
+            && idx.static_puts.get(&f.id).is_some_and(|vs| vs.len() == 1)
+            && field_written_only_in(program, cx.added_refs(), f.id, clinit_id)
+        {
+            placeable.insert(f.id);
         }
     }
 
@@ -859,7 +1459,19 @@ fn collect_placeable_static_fields(
         }
     }
 
-    Some((placeable, enum_values))
+    let single_put_fields: BTreeSet<FieldId> = idx
+        .static_puts
+        .iter()
+        .filter_map(|(&f, vs)| (vs.len() == 1).then_some(f))
+        .collect();
+
+    Some(PlaceableFields {
+        placeable,
+        enum_values,
+        enum_consts,
+        single_put_fields,
+        is_enum,
+    })
 }
 
 /// Checks whether `field` is stored in `ir` from a 1-arg static call whose argument is
@@ -1927,23 +2539,26 @@ impl Pass for CompanionPass {
                 continue;
             }
 
-            // Determine companion name (None for default "Companion").
-            let comp_name = match kp.metadata(outer_id).map(|m| &m.metadata) {
+            // Determine companion name (None for default "Companion"). For an R8-renamed named
+            // companion, use its actual printed simple class name so `companion object <Name>`
+            // matches `ObjectRef(comp_ty)`.
+            let meta_comp_name = match kp.metadata(outer_id).map(|m| &m.metadata) {
                 Some(KotlinMetadata::Class(kc)) => kc.companion_object.clone(),
                 _ => None,
-            }
-            .unwrap_or_else(|| {
-                facts
-                    .plan
-                    .aliases()
-                    .class_name(s, comp_def.ty)
-                    .simple
-                    .into_owned()
-            });
-            let opt_name: Option<Box<str>> = if comp_name == "Companion" {
-                None
-            } else {
-                Some(comp_name.into_boxed_str())
+            };
+            let printed_simple = facts
+                .plan
+                .aliases()
+                .class_name(s, comp_def.ty)
+                .simple
+                .into_owned();
+            let is_r8_comp = kp.facts().r8_companions().contains_key(&comp_id);
+            let opt_name: Option<Box<str>> = match meta_comp_name.as_deref() {
+                Some("Companion") => None,
+                Some(_) if is_r8_comp => Some(printed_simple.into_boxed_str()),
+                Some(name) => Some(name.into()),
+                None if printed_simple == "Companion" => None,
+                None => Some(printed_simple.into_boxed_str()),
             };
 
             // Mark companion class and attach to outer.
@@ -2007,21 +2622,66 @@ impl Pass for CompanionPass {
                 .types(RuntimeRole::DefaultConstructorMarker)
                 .into_iter()
                 .collect();
+            let outer_clinit = outer_def
+                .methods
+                .iter()
+                .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+                .map(|m| m.id);
+            let comp_clinit = comp_def
+                .methods
+                .iter()
+                .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+                .map(|m| m.id);
+            let comp_ctor_ids: BTreeSet<MethodId> = comp_def
+                .methods
+                .iter()
+                .filter(|m| !m.access.is_static() && shape::name(program, m.id) == "<init>")
+                .map(|m| m.id)
+                .collect();
+            let only_called_by_companion_init = |ctor_id: MethodId| -> bool {
+                let sites = program.xrefs_to_method(ctor_id);
+                !sites.is_empty()
+                    && sites.iter().all(|site| {
+                        Some(site.method) == outer_clinit
+                            || Some(site.method) == comp_clinit
+                            || comp_ctor_ids.contains(&site.method)
+                    })
+            };
+            let obj_ty = program.object_type();
+            let is_marker_ty = |t: TypeId| -> bool {
+                if marker_types.contains(&t) {
+                    return true;
+                }
+                program.class(t).is_some_and(|cd| {
+                    cd.access.is_final()
+                        && !cd.access.is_interface()
+                        && !cd.access.is_enum()
+                        && cd.superclass == Some(obj_ty)
+                        && cd.interfaces.is_empty()
+                        && cd.fields.is_empty()
+                        && cd.methods.iter().all(|mm| {
+                            !mm.access.is_static() && shape::name(program, mm.id) == "<init>"
+                        })
+                })
+            };
             let comp_ctors: Vec<(MethodId, bool)> = unit
                 .class(comp_id)
                 .map(|c| {
                     c.methods()
                         .filter(|m| m.kind == MethodKind::Constructor && m.hidden.is_none())
                         .filter_map(|m| {
-                            if m.params.is_empty() && m.access.is_private() {
+                            if m.params.is_empty()
+                                && (m.access.is_private() || only_called_by_companion_init(m.id))
+                            {
                                 Some((m.id, false))
-                            } else if m.access.is_synthetic()
+                            } else if (m.access.is_synthetic()
+                                || only_called_by_companion_init(m.id))
                                 && m.params.len() == 1
                                 && m.params.first().is_some_and(|p| {
                                     m.body
                                         .local(p.local)
                                         .and_then(|d| d.ty.class_id())
-                                        .is_some_and(|t| marker_types.contains(&t))
+                                        .is_some_and(is_marker_ty)
                                 })
                             {
                                 Some((m.id, true))
@@ -2829,13 +3489,17 @@ impl Pass for InitPass {
             .map(|c| c.id)
             .collect();
 
+        // 0a. Strip dead `dexrs$init(EnumEntriesList.class)` left in an enum's `<clinit>` when
+        // R8 dead-store-eliminated `$ENTRIES`.
+        changed |= strip_dead_enum_class_inits(unit, program, &class_ids, fuel);
+
         for &cid in &class_ids {
             if fuel.consume(1).is_err() {
                 return changed;
             }
             // Target class that receives `<clinit>` statements:
             // - if `cid` is an object/data object/companion -> `cid` itself;
-            // - if `cid` has a companion `comp_id` -> `comp_id`.
+            // - if `cid` has a real (non-synthesised) companion `comp_id` -> `comp_id`.
             let target_cid = {
                 let Some(c) = unit.class(cid) else {
                     continue;
@@ -2848,7 +3512,10 @@ impl Pass for InitPass {
                     KClassKind::Object | KClassKind::DataObject | KClassKind::Companion(_)
                 ) {
                     cid
-                } else if let Some(comp_id) = kd.companion {
+                } else if let Some(comp_id) = kd
+                    .companion
+                    .filter(|&id| program.get_class_by_id(id).is_some())
+                {
                     comp_id
                 } else {
                     continue;
@@ -2930,6 +3597,30 @@ impl Pass for InitPass {
                 }
             }
 
+            // Check whether `cid` is a `@Parcelize` / `Parcelable` owner with an eligible
+            // single-store `CREATOR` static field so it can be folded inline in exact `<clinit>`
+            // statement order inside the main loop below (never reordered out-of-band!).
+            let parcelable_creator = if tier < Tier::Listing {
+                program
+                    .get_class_by_id(cid)
+                    .filter(|def| is_parcelable_creator_owner(program, kp, def))
+                    .and_then(|_| {
+                        let c = unit.class(cid)?;
+                        let (creator_fid, creator_jty) =
+                            find_parcelable_creator_field(program, kp, c)?;
+                        if !field_written_only_in(program, None, creator_fid, clinit_id) {
+                            return None;
+                        }
+                        let clinit = c.methods().find(|m| m.id == clinit_id)?;
+                        if count_field_writes_in_stmts(&clinit.body.stmts, creator_fid) != 1 {
+                            return None;
+                        }
+                        Some((creator_fid, creator_jty))
+                    })
+            } else {
+                None
+            };
+
             // Extract `<clinit>` statements and locals.
             let (mut stmts, locals) = {
                 let Some(c) = unit.class_mut(cid) else {
@@ -2986,6 +3677,7 @@ impl Pass for InitPass {
             }
 
             // Tier 1 / 2: place statements in source order as property initialisers or `init { }`.
+            let mut folded_creator_fid: Option<FieldId> = None;
             if let Some(target) = unit.class_mut(target_cid) {
                 let kd = ensure_class_kotlin(program, kp, target, KClassKind::Object);
                 let map = merge_locals(&mut kd.locals, &locals);
@@ -3031,6 +3723,29 @@ impl Pass for InitPass {
                                 }
                                 continue;
                             }
+                        } else if let Some((creator_fid, ref creator_jty)) = parcelable_creator {
+                            if fid == creator_fid
+                                && expr_uses_only_locals(&rhs, &allowed_params)
+                                && !kd.properties.iter().any(|p| p.field == Some(creator_fid))
+                            {
+                                if !current_block.is_empty() {
+                                    push_object_init_block(
+                                        kd,
+                                        &prop_by_field,
+                                        target_cid,
+                                        std::mem::take(&mut current_block),
+                                    );
+                                }
+                                let pi = u32::try_from(kd.properties.len()).unwrap_or(u32::MAX);
+                                kd.properties.push(make_parcelable_creator_prop(
+                                    creator_fid,
+                                    creator_jty.clone(),
+                                    rhs,
+                                ));
+                                kd.init_order.push(KInit::Property(pi));
+                                folded_creator_fid = Some(creator_fid);
+                                continue;
+                            }
                         }
                     }
                     // Strip bare `return;` statements (illegal inside Kotlin `init { }`).
@@ -3045,6 +3760,16 @@ impl Pass for InitPass {
                 target.kotlin_log.push(("init", KLog::Rewrite));
             }
 
+            if let Some(creator_fid) = folded_creator_fid {
+                let _ = hide::hide(
+                    unit,
+                    MemberKey::Field(creator_fid),
+                    hidden_by(
+                        HideKind::Kotlin(KotlinHide::CompanionAccessor),
+                        MemberKey::Class(cid),
+                    ),
+                );
+            }
             let _ = hide::hide(
                 unit,
                 MemberKey::Method(clinit_id),
@@ -3052,6 +3777,11 @@ impl Pass for InitPass {
             );
             changed = true;
         }
+
+        // Fold `@Parcelize` / `Parcelable` `public static final CREATOR = ...` for classes without
+        // a real companion object (synthesising or reusing a synthetic companion ONLY when `<clinit>`
+        // contains no other statements so `<clinit>` is completely emptied and hidden).
+        changed |= fold_parcelable_creators(unit, program, kp, &class_ids, fuel);
 
         // Also check: any uninitialised `val`/`var` properties on an object/companion that have
         // a backing field, no initialiser, no `init` block assigning them, and a static default
@@ -3112,6 +3842,315 @@ impl Pass for InitPass {
 
         changed
     }
+}
+
+/// Strips dead `dexrs$init(T.class);` statements left in an enum's `<clinit>` when R8
+/// dead-store-eliminated `$ENTRIES` (leaving an unused `new-instance EnumEntriesList`), and hides
+/// `<clinit>` once empty.
+fn strip_dead_enum_class_inits(
+    unit: &mut UnitAst,
+    program: &Program<'_>,
+    class_ids: &[ClassId],
+    fuel: &mut Fuel,
+) -> bool {
+    let mut changed = false;
+    for &cid in class_ids {
+        if fuel.consume(1).is_err() {
+            return changed;
+        }
+        let is_enum = unit.class(cid).is_some_and(|c| {
+            c.kind == JClassKind::Enum
+                || c.kotlin
+                    .as_deref()
+                    .is_some_and(|k| k.kind == KClassKind::Enum)
+        });
+        if !is_enum {
+            continue;
+        }
+        let mut hide_clinit: Option<MethodId> = None;
+        if let Some(c) = unit.class_mut(cid) {
+            for mem in &mut c.members {
+                let MemberAst::Method(m) = mem else {
+                    continue;
+                };
+                if m.kind != MethodKind::StaticInit
+                    || m.hidden.is_some()
+                    || m.tier > Tier::Statement
+                {
+                    continue;
+                }
+                let before = m.body.stmts.len();
+                m.body.stmts.retain(|st| {
+                    let Stmt::Expr(e) = st else {
+                        return true;
+                    };
+                    let ExprKind::SynthCall { name, args, .. } = &e.kind else {
+                        return true;
+                    };
+                    if &**name != "dexrs$init" {
+                        return true;
+                    }
+                    let [arg] = args.as_slice() else {
+                        return true;
+                    };
+                    let ExprKind::ClassLit(ty) = &arg.kind else {
+                        return true;
+                    };
+                    let Some(cls_ty) = ty.class_id() else {
+                        return true;
+                    };
+                    !is_dead_enum_entries_new_instance_ty(program, cls_ty)
+                });
+                if m.body.stmts.len() != before {
+                    changed = true;
+                    let empty = m
+                        .body
+                        .stmts
+                        .iter()
+                        .all(|s| matches!(s, Stmt::Comment(_) | Stmt::Return(None)));
+                    if empty {
+                        hide_clinit = Some(m.id);
+                    }
+                }
+            }
+        }
+        if let Some(clinit_id) = hide_clinit {
+            changed |= hide::hide(
+                unit,
+                MemberKey::Method(clinit_id),
+                hidden_by(HideKind::Pass("static block"), MemberKey::Class(cid)),
+            );
+        }
+    }
+    changed
+}
+
+fn find_parcelable_creator_field(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    c: &ClassAst,
+) -> Option<(FieldId, JType)> {
+    let s = program.symbols();
+    c.fields().find_map(|f| {
+        if f.hidden.is_some()
+            || !f.access.is_static()
+            || !f.access.is_public()
+            || !f.access.is_final()
+        {
+            return None;
+        }
+        let fsym = s.field(f.id);
+        if s.get_string(fsym.name) != Some("CREATOR")
+            || kp.decl_of_field(f.id).is_some()
+            || !is_parcelable_creator_type(program, fsym.ty)
+        {
+            return None;
+        }
+        Some((f.id, f.ty.clone()))
+    })
+}
+
+fn make_parcelable_creator_prop(
+    creator_fid: FieldId,
+    creator_jty: JType,
+    init_expr: Expr,
+) -> PropertyAst {
+    PropertyAst {
+        name: "CREATOR".into(),
+        ty: KType::not_null(creator_jty),
+        mutable: false,
+        field: Some(creator_fid),
+        getter: None,
+        setter: None,
+        setter_access: None,
+        lateinit: false,
+        constant: false,
+        jvm_field: true,
+        init: Some(init_expr),
+        delegate: None,
+        get_body: None,
+        set_body: None,
+        annotations: Vec::new(),
+        modifiers: KModifiers::PUBLIC_FINAL,
+    }
+}
+
+fn count_field_writes_in_stmts(stmts: &[Stmt], target_fid: FieldId) -> usize {
+    let mut count = 0usize;
+    let _ = walk::for_each_expr(stmts, &mut |e| {
+        if let ExprKind::Assign { target, .. } = &e.kind {
+            if matches!(target.kind, ExprKind::Field { obj: None, field } if field == target_fid) {
+                count += 1;
+            }
+        }
+    });
+    count
+}
+
+/// Folds `@Parcelize` / `Parcelable` `public static final Parcelable.Creator CREATOR = ...` into
+/// `companion object { @JvmField val CREATOR: ... = ... }` for classes that are NOT objects /
+/// companions and have NO real companion (those are handled inline in exact `<clinit>` statement
+/// order inside [`InitPass::run`]). ONLY folds when `<clinit>` contains no other statements
+/// besides `CREATOR = ...` (plus optional comments / bare `return;`), so `<clinit>` is always
+/// completely emptied and hidden and never partially mutated or reordered.
+fn fold_parcelable_creators(
+    unit: &mut UnitAst,
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    class_ids: &[ClassId],
+    fuel: &mut Fuel,
+) -> bool {
+    let allowed_empty = BTreeSet::new();
+    let mut used_ids: BTreeSet<u32> = unit.classes.iter().map(|c| c.id.0).collect();
+    let mut next_synth_id = u32::MAX;
+    let mut changed = false;
+
+    for &cid in class_ids {
+        if fuel.consume(1).is_err() {
+            return changed;
+        }
+        let Some(def) = program.get_class_by_id(cid) else {
+            continue;
+        };
+        if !is_parcelable_creator_owner(program, kp, def) {
+            continue;
+        }
+
+        // Objects/companions and classes with a real companion are handled inline in exact
+        // statement order by `InitPass::run`'s main `<clinit>` walk.
+        let placement = unit.class(cid).map(|c| {
+            let is_obj = c.kotlin.as_deref().is_some_and(|kd| {
+                matches!(
+                    kd.kind,
+                    KClassKind::Object | KClassKind::DataObject | KClassKind::Companion(_)
+                )
+            });
+            let existing_comp = c.kotlin.as_deref().and_then(|kd| kd.companion);
+            let has_real_comp =
+                existing_comp.is_some_and(|id| program.get_class_by_id(id).is_some());
+            (is_obj, has_real_comp, existing_comp)
+        });
+        let Some((is_obj, has_real_comp, existing_comp)) = placement else {
+            continue;
+        };
+        if is_obj || has_real_comp {
+            continue;
+        }
+
+        let Some((creator_fid, creator_jty)) = unit
+            .class(cid)
+            .and_then(|c| find_parcelable_creator_field(program, kp, c))
+        else {
+            continue;
+        };
+
+        // Require `<clinit>` to contain ONLY the single closed `CREATOR = rhs` store (plus
+        // optional comments / bare `return;`) so `<clinit>` is completely emptied and hidden.
+        let clinit_match = unit.class(cid).and_then(|c| {
+            let clinit = c.methods().find(|m| {
+                m.kind == MethodKind::StaticInit && m.hidden.is_none() && m.tier <= Tier::Statement
+            })?;
+            if !field_written_only_in(program, None, creator_fid, clinit.id) {
+                return None;
+            }
+            if count_field_writes_in_stmts(&clinit.body.stmts, creator_fid) != 1 {
+                return None;
+            }
+            let mut found: Option<(usize, Expr)> = None;
+            for (idx, st) in clinit.body.stmts.iter().enumerate() {
+                if let Some((fid, rhs)) = extract_static_field_store(st) {
+                    if fid == creator_fid {
+                        if found.is_some() || !expr_uses_only_locals(&rhs, &allowed_empty) {
+                            return None;
+                        }
+                        found = Some((idx, rhs));
+                        continue;
+                    }
+                }
+                if !matches!(st, Stmt::Comment(_) | Stmt::Return(None)) {
+                    return None;
+                }
+            }
+            let (stmt_idx, rhs) = found?;
+            Some((clinit.id, stmt_idx, rhs, clinit.body.locals.clone(), c.ty))
+        });
+        let Some((clinit_id, stmt_idx, mut rhs, clinit_locals, owner_ty)) = clinit_match else {
+            continue;
+        };
+
+        // Remove `CREATOR = rhs` from `<clinit>` (guaranteed to leave only comments/returns).
+        if let Some(c) = unit.class_mut(cid) {
+            for mem in &mut c.members {
+                if let MemberAst::Method(m) = mem {
+                    if m.id == clinit_id {
+                        if stmt_idx < m.body.stmts.len() {
+                            m.body.stmts.remove(stmt_idx);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(comp_cid) = existing_comp {
+            if let Some(comp_c) = unit.class_mut(comp_cid) {
+                let kd = comp_c.kotlin.get_or_insert_with(|| {
+                    Box::new(KotlinClassDecl::new(KClassKind::Companion(None)))
+                });
+                let map = merge_locals(&mut kd.locals, &clinit_locals);
+                remap_expr_locals(&mut rhs, &map);
+                if !kd.properties.iter().any(|p| p.field == Some(creator_fid)) {
+                    let pi = u32::try_from(kd.properties.len()).unwrap_or(u32::MAX);
+                    kd.properties
+                        .push(make_parcelable_creator_prop(creator_fid, creator_jty, rhs));
+                    kd.init_order.push(KInit::Property(pi));
+                }
+            }
+        } else {
+            while used_ids.contains(&next_synth_id) && next_synth_id > 0 {
+                next_synth_id -= 1;
+            }
+            let synth_cid = ClassId(next_synth_id);
+            used_ids.insert(next_synth_id);
+
+            let mut comp_cls = ClassAst::new(synth_cid, owner_ty, AccessFlags::PUBLIC);
+            let mut comp_kd = KotlinClassDecl::new(KClassKind::Companion(None));
+            let map = merge_locals(&mut comp_kd.locals, &clinit_locals);
+            remap_expr_locals(&mut rhs, &map);
+            comp_kd
+                .properties
+                .push(make_parcelable_creator_prop(creator_fid, creator_jty, rhs));
+            comp_kd.init_order.push(KInit::Property(0));
+            comp_cls.kotlin = Some(Box::new(comp_kd));
+            unit.classes.push(comp_cls);
+
+            if let Some(c) = unit.class_mut(cid) {
+                let kd = ensure_class_kotlin(program, kp, c, KClassKind::Class);
+                kd.companion = Some(synth_cid);
+                c.members.push(MemberAst::Class(synth_cid));
+            }
+        }
+
+        let _ = hide::hide(
+            unit,
+            MemberKey::Field(creator_fid),
+            hidden_by(
+                HideKind::Kotlin(KotlinHide::CompanionAccessor),
+                MemberKey::Class(cid),
+            ),
+        );
+        let _ = hide::hide(
+            unit,
+            MemberKey::Method(clinit_id),
+            hidden_by(HideKind::Pass("static block"), MemberKey::Class(cid)),
+        );
+        if let Some(c) = unit.class_mut(cid) {
+            c.kotlin_log.push(("init", KLog::Rewrite));
+        }
+        changed = true;
+    }
+
+    changed
 }
 
 fn push_object_init_block(

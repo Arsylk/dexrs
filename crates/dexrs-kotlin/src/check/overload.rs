@@ -7,6 +7,7 @@
 //! over `Callable`).
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use dexrs_ast::{Expr, ExprKind, JType, KArg, KClassKind, Literal};
 use dexrs_model::{AccessFlags, InvokeKind, MethodId, Prim, Program, Subtype, TypeId};
@@ -14,10 +15,63 @@ use dexrs_model::{AccessFlags, InvokeKind, MethodId, Prim, Program, Subtype, Typ
 use super::flow::Env;
 use super::kty::{KTy, Known, Null, fits, jtype_id, of_jtype};
 use super::names::{BuiltinForm, kotlin_builtin, kotlin_builtin_by_desc, proto_descriptor};
-use super::typing::{Cx, desc_jtype, parse_desc_jtype, parse_param_descs};
+use super::typing::{Cx, FxHashMap, desc_jtype, parse_desc_jtype, parse_param_descs};
 
 /// Maximum number of classes visited while collecting an overload set.
 const MAX_CLASSES: usize = 64;
+
+/// Per-class DEX methods indexed by printed Kotlin name (positions in `def.methods`).
+#[derive(Debug, Default)]
+struct ClassMethods {
+    by_printed: FxHashMap<Box<str>, Vec<usize>>,
+    method_count: usize,
+}
+
+type CandidateOuterKey = (TypeId, Option<TypeId>, bool, bool, TypeId, Option<MethodId>);
+
+#[derive(Clone, Debug)]
+struct CachedCandidates {
+    candidates: Rc<[Candidate]>,
+    steps_cost: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CachedSam {
+    is_sam: bool,
+    steps_cost: u64,
+}
+
+/// Per-unit/class cache of DEX method-name indices, overload candidate sets, and SAM interface
+/// checks. Cache hits charge the recorded `steps_cost` to [`Cx`] for exact fuel parity.
+#[derive(Debug, Default)]
+pub(crate) struct OverloadCache {
+    by_class: FxHashMap<TypeId, ClassMethods>,
+    candidates: FxHashMap<CandidateOuterKey, FxHashMap<Box<str>, CachedCandidates>>,
+    sam: FxHashMap<TypeId, CachedSam>,
+}
+
+impl OverloadCache {
+    fn get_candidates(
+        &self,
+        outer: &CandidateOuterKey,
+        target_name: &str,
+    ) -> Option<(Rc<[Candidate]>, u64)> {
+        let hit = self.candidates.get(outer)?.get(target_name)?;
+        Some((Rc::clone(&hit.candidates), hit.steps_cost))
+    }
+
+    fn insert_candidates(
+        &mut self,
+        outer: CandidateOuterKey,
+        target_name: Box<str>,
+        entry: CachedCandidates,
+    ) {
+        self.candidates
+            .entry(outer)
+            .or_default()
+            .insert(target_name, entry);
+    }
+}
 
 /// Borrowed call argument list (avoids cloning `KCall::args` into a temporary `Vec<Expr>`).
 #[derive(Clone, Copy)]
@@ -300,8 +354,38 @@ fn param_key_of_method(program: &Program<'_>, m: MethodId) -> Option<String> {
     Some(out)
 }
 
+/// Looks up the positions in `def.methods` of methods in DEX class `ty` whose printed Kotlin name
+/// equals `target_name`, indexing `ty` once in [`OverloadCache::by_class`]. Returns
+/// `(total_method_count, matching_indices)`.
+fn dex_methods_named(
+    cx: &Cx<'_, '_>,
+    ty: TypeId,
+    def: &dexrs_model::ClassDef,
+    target_name: &str,
+) -> (usize, Vec<usize>) {
+    let mut cache = cx.overload_cache().borrow_mut();
+    let entry = cache.by_class.entry(ty).or_insert_with(|| {
+        let mut by_printed: FxHashMap<Box<str>, Vec<usize>> = FxHashMap::default();
+        for (i, md) in def.methods.iter().enumerate() {
+            if let Some(name) = printed_name(cx, md.id) {
+                by_printed.entry(Box::from(name)).or_default().push(i);
+            }
+        }
+        ClassMethods {
+            by_printed,
+            method_count: def.methods.len(),
+        }
+    });
+    let indices = entry
+        .by_printed
+        .get(target_name)
+        .cloned()
+        .unwrap_or_default();
+    (entry.method_count, indices)
+}
+
 /// Collects candidate methods with printed Kotlin name `target_name` reachable from `owner`
-/// (and `searched` for instance calls).
+/// (and `searched` for instance calls), reusing [`OverloadCache`] with full fuel parity.
 fn collect_candidates(
     cx: &Cx<'_, '_>,
     target_method: MethodId,
@@ -310,10 +394,34 @@ fn collect_candidates(
     target_name: &str,
     is_ctor: bool,
     is_static: bool,
-) -> Vec<Candidate> {
+) -> Rc<[Candidate]> {
     let program = cx.program();
     let s = program.symbols();
     let caller_class = cx.scope.class();
+    let target_is_private = program
+        .method_def(target_method)
+        .and_then(|(c, i)| c.methods.get(i))
+        .is_some_and(|d| d.access.is_private());
+    let private_target = (target_is_private && owner != caller_class).then_some(target_method);
+    let outer_key: CandidateOuterKey = (
+        owner,
+        searched,
+        is_ctor,
+        is_static,
+        caller_class,
+        private_target,
+    );
+
+    if let Some((cands, cost)) = cx
+        .overload_cache()
+        .borrow()
+        .get_candidates(&outer_key, target_name)
+    {
+        let _ = cx.charge(cost);
+        return cands;
+    }
+
+    let budget_before = cx.budget_remaining();
     let mut queue: Vec<(&str, Option<TypeId>)> = Vec::with_capacity(4);
     if let Some(t) = searched {
         if t != owner && !is_ctor && !is_static {
@@ -337,18 +445,16 @@ fn collect_candidates(
         let in_caller_class = ty == Some(caller_class);
         let mut bridges: Vec<Box<str>> = Vec::new();
 
-        if let Some(def) = ty.and_then(|t| program.class(t)) {
-            for md in &def.methods {
-                if !cx.step() {
-                    return out;
-                }
-                if md.access.is_static() != is_static {
-                    continue;
-                }
-                let Some(name) = printed_name(cx, md.id) else {
+        if let Some((t, def)) = ty.and_then(|t| program.class(t).map(|d| (t, d))) {
+            let (method_count, matching) = dex_methods_named(cx, t, def, target_name);
+            if !cx.charge(u64::try_from(method_count).unwrap_or(u64::MAX)) {
+                return Rc::from(out);
+            }
+            for idx in matching {
+                let Some(md) = def.methods.get(idx) else {
                     continue;
                 };
-                if name != target_name {
+                if md.access.is_static() != is_static {
                     continue;
                 }
                 if md.access.is_bridge() {
@@ -387,7 +493,7 @@ fn collect_candidates(
             if let Some(c) = fw.find(desc) {
                 for fm in c.methods() {
                     if !cx.step() {
-                        return out;
+                        return Rc::from(out);
                     }
                     let access = AccessFlags(fm.access());
                     if access.is_static() != is_static {
@@ -438,7 +544,20 @@ fn collect_candidates(
             seen.insert(b);
         }
     }
-    out
+
+    let rc: Rc<[Candidate]> = Rc::from(out);
+    if !cx.exhausted() {
+        let steps_cost = budget_before.saturating_sub(cx.budget_remaining());
+        cx.overload_cache().borrow_mut().insert_candidates(
+            outer_key,
+            Box::from(target_name),
+            CachedCandidates {
+                candidates: Rc::clone(&rc),
+                steps_cost,
+            },
+        );
+    }
+    rc
 }
 
 fn usable(access: AccessFlags, allow_private: bool) -> bool {
@@ -717,6 +836,22 @@ pub(crate) fn is_lambda_target(cx: &Cx<'_, '_>, ty: TypeId) -> bool {
 /// Whether `ty` is a SAM interface: a Kotlin `fun interface` in the unit, or a Java
 /// interface with exactly one abstract non-`Object` method.
 pub(crate) fn is_sam_interface(cx: &Cx<'_, '_>, ty: TypeId) -> bool {
+    if let Some(hit) = cx.overload_cache().borrow().sam.get(&ty).copied() {
+        return cx.charge(hit.steps_cost) && hit.is_sam;
+    }
+    let budget_before = cx.budget_remaining();
+    let is_sam = compute_is_sam_interface(cx, ty);
+    if !cx.exhausted() {
+        let steps_cost = budget_before.saturating_sub(cx.budget_remaining());
+        cx.overload_cache()
+            .borrow_mut()
+            .sam
+            .insert(ty, CachedSam { is_sam, steps_cost });
+    }
+    is_sam
+}
+
+fn compute_is_sam_interface(cx: &Cx<'_, '_>, ty: TypeId) -> bool {
     if !cx.step() {
         return false;
     }

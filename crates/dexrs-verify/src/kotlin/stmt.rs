@@ -656,20 +656,40 @@ pub(crate) fn emit_kotlin_entry<'a>(
     low.is_suspend = is_suspend;
     low.is_composable = is_composable;
 
+    // A `suspend fun(): Unit` has JVM return type `Ljava/lang/Object;`, so `low.ret_ty` starts as
+    // `Object`. Set `low.ret_ty = Void` so bare early `return` (`Stmt::Return(None)`) emits
+    // `return Unit.INSTANCE;` (matching `lower_return` in `java/lower.rs:2380`), while tail-call
+    // `return f()` (`Stmt::Return(Some(e))`) keeps its `Object` value via `convert_value`'s
+    // `to_ty.is_void()` no-op.
+    let unit_ty = kp.runtime().types(RuntimeRole::Unit).first().copied();
+    if is_suspend
+        && m.kotlin.as_deref().is_some_and(|kd| {
+            kd.ret.ty.is_void() || (unit_ty.is_some() && kd.ret.ty.class_id() == unit_ty)
+        })
+    {
+        low.ret_ty = JType::Prim(Prim::Void);
+    }
+
     if is_suspend {
         if let Some(&comp_val) = params_vals.last() {
             // §6.1: Tail-call suspend functions (no `Inversion` with a `Prologue`) pass their
             // completion parameter directly as `CONT`; inverted state-machine functions use
-            // `CONT = ContinuationOf(completion)`.
-            let has_prologue = low
-                .cx
-                .inversions
-                .and_then(|invs| invs.get(&m.id))
-                .is_some_and(|inv| {
-                    inv.deleted_insts
-                        .iter()
-                        .any(|(_, r)| *r == dexrs_kotlin::DeletedRole::Prologue)
-                });
+            // `CONT = ContinuationOf(completion)`. When an open/interface `suspend` method inlined
+            // its static `$suspendImpl` helper, its inversion is keyed by that absorbed helper.
+            let inv_has_prologue = |id: MethodId| {
+                low.cx
+                    .inversions
+                    .and_then(|invs| invs.get(&id))
+                    .is_some_and(|inv| {
+                        inv.deleted_insts
+                            .iter()
+                            .any(|(_, r)| *r == dexrs_kotlin::DeletedRole::Prologue)
+                    })
+            };
+            let absorbed_impl = (low.cx.reference)(m.id)
+                .and_then(|ref_ir| super::absorbed_suspend_impl(class, m.id, &ref_ir));
+            let has_prologue =
+                inv_has_prologue(m.id) || absorbed_impl.is_some_and(inv_has_prologue);
             if has_prologue {
                 let em = low.ssa.add_extern(ExternMethod {
                     class: low.cx.program.object_type(),

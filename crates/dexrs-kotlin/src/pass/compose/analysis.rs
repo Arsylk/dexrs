@@ -127,6 +127,9 @@ pub(crate) struct AnalyzedCompose {
     pub composer_ast_param: Option<usize>,
     /// Code units of every instruction in `elision.deleted_insts` mapped to its role.
     pub deleted_ats: BTreeMap<CodeUnit, ComposeRole>,
+    /// Code units of instructions belonging to `remember` invalidation tests (`Or`, `Phi`, `Xor`,
+    /// `And`, `changed*`), kept distinct from `$dirty` computation so `skip` never deletes them.
+    pub remember_scaffolding_ats: BTreeSet<CodeUnit>,
     /// Recognised `remember` sites.
     pub remembers: Vec<RememberSite>,
     /// Recognised composable call sites.
@@ -197,6 +200,7 @@ pub(crate) fn analyze_method(
             default_count: 0,
             composer_ast_param: None,
             deleted_ats: BTreeMap::new(),
+            remember_scaffolding_ats: BTreeSet::new(),
             remembers: Vec::new(),
             calls: Vec::new(),
             movable_groups: Vec::new(),
@@ -349,6 +353,7 @@ fn analyze_non_composable_caller(
         default_count: 0,
         composer_ast_param: None,
         deleted_ats: BTreeMap::new(),
+        remember_scaffolding_ats: BTreeSet::new(),
         remembers: Vec::new(),
         calls: Vec::new(),
         movable_groups: Vec::new(),
@@ -802,6 +807,8 @@ struct AnalysisState<'a, 'p> {
     dirty_default_test_bbs: BTreeSet<BlockId>,
     /// Remember sites.
     remembers: Vec<RememberSite>,
+    /// Code units of instructions belonging to `remember` invalidation tests.
+    remember_scaffolding_ats: BTreeSet<CodeUnit>,
     /// Composable call sites.
     calls: Vec<ComposableCallSite>,
     /// Composable call insts (allowed to use `composer_vals` and `mask_vals`).
@@ -872,6 +879,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             allowed_default_and_insts: BTreeSet::new(),
             dirty_default_test_bbs: BTreeSet::new(),
             remembers: Vec::new(),
+            remember_scaffolding_ats: BTreeSet::new(),
             calls: Vec::new(),
             composable_call_insts: BTreeSet::new(),
             composable_lambda_insts: BTreeSet::new(),
@@ -3275,6 +3283,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                     ..
                 } => {
                     self.mark_inst(ii, ComposeRole::Mask);
+                    self.remember_scaffolding_ats.insert(inst.at);
                     stack.push(rhs);
                     stack.push(lhs);
                 }
@@ -3291,12 +3300,20 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                         .is_some_and(|r| self.composer_vals.contains(r)) =>
                 {
                     self.mark_inst(ii, ComposeRole::RememberKey);
+                    self.remember_scaffolding_ats.insert(inst.at);
                     keys.push(RememberKeySpec::Keyed { at: inst.at });
                 }
-                // Phi joining `1` and `0` from `if ((dirty_w & (7 << s)) == (2 << s)) 1 else 0`.
+                // Phi joining `1` and `0` from:
+                // - Compose 1.6 single diamond: `if ((dirty_w & (7 << s)) == (2 << s)) 1 else 0`,
+                // - Compose 1.7+ strong-skipping compound test (stable/uncertain):
+                //   `(((dirty_w & (0xE << 3j)) ^ (6 << 3j)) > (4 << 3j) && c.changed*(param))
+                //    || ((dirty_w & (6 << 3j)) == (4 << 3j))`, or
+                // - Compose 1.7+ strong-skipping unstable test:
+                //   `((dirty_w & (7 << s)) == (2 << s))
+                //    || ((dirty_w & (4 << s)) != 0 && c.changed*(param))`.
                 Op::Phi { args, .. } => {
                     let ops = self.ir.operands_of(args);
-                    if ops.len() == 2
+                    if (2..=4).contains(&ops.len())
                         && ops
                             .iter()
                             .all(|&o| matches!(ir_const_i32(self.ir, o), Some(0 | 1)))
@@ -3305,7 +3322,8 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                             KotlinRefusal::new("compose: remember: invalid block")
                         })?;
                         self.mark_inst(ii, ComposeRole::Mask);
-                        self.parse_intrinsic_diamond(phi_bb, args, keys)?;
+                        self.remember_scaffolding_ats.insert(inst.at);
+                        self.parse_intrinsic_phi(phi_bb, args, keys)?;
                     } else {
                         return Err(KotlinRefusal::new(
                             "compose: remember: unrecognised phi in invalid condition",
@@ -3322,16 +3340,52 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         Ok(())
     }
 
-    /// Parses the diamond feeding a boolean `Phi(1, 0)` in `phi_bb` for an intrinsic test
-    /// `if ((dirty_w & (7 << s)) == (2 << s)) 1 else 0` (`docs/KOTLIN.md` §4.4, `docs/VERIFY.md`
-    /// §6.3 check 2). Strictly requires mask `7 << s`, compared constant `2 << s`, single use of
-    /// the `And` result, and non-inverted polarity (`Eq` -> `1`, `Ne` -> `0`).
-    fn parse_intrinsic_diamond(
+    fn record_remember_at(&mut self, ii: InstId) {
+        if let Some(inst) = self.ir.inst(ii) {
+            self.remember_scaffolding_ats.insert(inst.at);
+        }
+    }
+
+    /// Parses the CFG diamond feeding a boolean `Phi(1, 0)` in `phi_bb`:
+    /// - Compose 1.6 single diamond (`2` arms from one `test_bb`):
+    ///   `if ((dirty_w & (7 << s)) == (2 << s)) 1 else 0`
+    /// - Compose 1.7+ / Kotlin 2.0+ strong-skipping compound test (`3` arms from `mask2_bb` +
+    ///   `changed_bb`):
+    ///   `(((dirty_w & (0xE << 3j)) ^ (6 << 3j)) > (4 << 3j) && c.changed*(param))
+    ///    || ((dirty_w & (6 << 3j)) == (4 << 3j))`
+    /// - Compose 1.7+ strong-skipping unstable test (`4` arms from `mask1_bb` + `bit2_bb` +
+    ///   `changed_bb`):
+    ///   `((dirty_w & (7 << s)) == (2 << s)) || ((dirty_w & (4 << s)) != 0 && c.changed*(param))`
+    fn parse_intrinsic_phi(
         &mut self,
         phi_bb: BlockId,
         phi_args: dexrs_ir::Operands,
         keys: &mut Vec<RememberKeySpec>,
     ) -> Result<(), KotlinRefusal> {
+        let arms = self.unwind_phi_arms(phi_bb, phi_args)?;
+        match arms.as_slice() {
+            [arm0, arm1] if arm0.0 == arm1.0 => {
+                self.parse_intrinsic_diamond_arms([*arm0, *arm1], keys)
+            }
+            [arm0, arm1, arm2] => {
+                self.parse_strong_skipping_compound_arms([*arm0, *arm1, *arm2], keys)
+            }
+            [arm0, arm1, arm2, arm3] => {
+                self.parse_strong_skipping_unstable_arms([*arm0, *arm1, *arm2, *arm3], keys)
+            }
+            _ => Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic diamond",
+            )),
+        }
+    }
+
+    /// Unwinds incoming edges of `phi_bb` through at most 2 pure constant-loading / forwarding
+    /// `Goto` blocks into `(if_bb, edge_from_if_bb, const_val)` arms.
+    fn unwind_phi_arms(
+        &self,
+        phi_bb: BlockId,
+        phi_args: dexrs_ir::Operands,
+    ) -> Result<Vec<(BlockId, EdgeKind, i32)>, KotlinRefusal> {
         let phi_blk = self
             .ir
             .block(phi_bb)
@@ -3343,9 +3397,22 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             ));
         }
 
-        // Map each incoming `phi_blk.preds[i]` (walking at most 1 single-pred constant-loading
-        // block back) to `(test_bb, edge_from_test_bb, const_val)`.
-        let mut arms: Vec<(BlockId, EdgeKind, i32)> = Vec::with_capacity(phi_ops.len());
+        let is_pure_goto = |bb: BlockId, expected_target: BlockId| -> bool {
+            let Some(blk) = self.ir.block(bb) else {
+                return false;
+            };
+            blk.term == Terminator::Goto(expected_target)
+                && blk.catches.is_empty()
+                && blk.insts.iter().all(|&ii| {
+                    self.deleted_insts.contains_key(&ii)
+                        || matches!(
+                            self.ir.inst(ii).map(|i| i.op),
+                            Some(Op::Const { .. } | Op::Phi { .. })
+                        )
+                })
+        };
+
+        let mut arms: Vec<(BlockId, EdgeKind, i32)> = Vec::with_capacity(4);
         for (pred, &op_v) in phi_blk.preds.iter().zip(phi_ops) {
             let cval = ir_const_i32(self.ir, op_v)
                 .ok_or_else(|| KotlinRefusal::new("compose: remember: non-const intrinsic phi"))?;
@@ -3355,16 +3422,34 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                 .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid pred block"))?;
             if matches!(p_blk.term, Terminator::If { .. }) {
                 arms.push((pred.block, pred.edge, cval));
-            } else if let [gp] = p_blk.preds.as_slice() {
-                if matches!(
-                    self.ir.block(gp.block).map(|b| b.term),
-                    Some(Terminator::If { .. })
-                ) {
-                    arms.push((gp.block, gp.edge, cval));
-                } else {
-                    return Err(KotlinRefusal::new(
-                        "compose: remember: missing intrinsic test",
-                    ));
+            } else if is_pure_goto(pred.block, phi_bb)
+                && !p_blk.preds.is_empty()
+                && p_blk.preds.len() <= 2
+            {
+                for gp in &p_blk.preds {
+                    let gp_blk = self.ir.block(gp.block).ok_or_else(|| {
+                        KotlinRefusal::new("compose: remember: invalid pred block")
+                    })?;
+                    if matches!(gp_blk.term, Terminator::If { .. }) {
+                        arms.push((gp.block, gp.edge, cval));
+                    } else if is_pure_goto(gp.block, pred.block) && gp_blk.preds.len() == 1 {
+                        if let Some(ggp) = gp_blk.preds.first() {
+                            if matches!(
+                                self.ir.block(ggp.block).map(|b| b.term),
+                                Some(Terminator::If { .. })
+                            ) {
+                                arms.push((ggp.block, ggp.edge, cval));
+                                continue;
+                            }
+                        }
+                        return Err(KotlinRefusal::new(
+                            "compose: remember: missing intrinsic test",
+                        ));
+                    } else {
+                        return Err(KotlinRefusal::new(
+                            "compose: remember: missing intrinsic test",
+                        ));
+                    }
                 }
             } else {
                 return Err(KotlinRefusal::new(
@@ -3372,16 +3457,111 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                 ));
             }
         }
-        let [arm0, arm1] = arms.as_slice() else {
-            return Err(KotlinRefusal::new(
-                "compose: remember: unsupported intrinsic diamond",
-            ));
+        Ok(arms)
+    }
+
+    /// Checks whether every instruction use of an intrinsic `And` value `and_v` (other than
+    /// `allowed_inst`, e.g. `xor_ii` in Compose 1.7+) is strictly a Compose `$dirty`/`$changed`
+    /// forwarding mask or a composable call's `$changed` slot (never a user expression or a second
+    /// `remember` test).
+    fn is_safe_intrinsic_and_uses(&self, and_v: ValueId, allowed_inst: Option<InstId>) -> bool {
+        let Some(uses) = self.value_uses.get(&and_v) else {
+            return true;
         };
-        if arm0.0 != arm1.0 {
-            return Err(KotlinRefusal::new(
-                "compose: remember: unsupported intrinsic diamond",
-            ));
+        let kp = self.cx.kotlin();
+        for &ui in uses {
+            if Some(ui) == allowed_inst {
+                continue;
+            }
+            if matches!(self.deleted_insts.get(&ui), Some(ComposeRole::Mask)) {
+                continue;
+            }
+            let Some(inst) = self.ir.inst(ui) else {
+                return false;
+            };
+            if let Op::Invoke {
+                target: InvokeTarget::Method(cm),
+                args,
+                ..
+            } = inst.op
+            {
+                let is_comp = kp.facts().is_composable(cm) || kp.library().method(cm).is_some();
+                if is_comp {
+                    let ops = self.ir.operands_of(args);
+                    if let Some(c_pos) = ops.iter().position(|v| self.composer_vals.contains(v)) {
+                        let before_c = ops.get(..=c_pos).is_some_and(|pre| pre.contains(&and_v));
+                        if !before_c {
+                            continue;
+                        }
+                    }
+                }
+            }
+            return false;
         }
+        true
+    }
+
+    /// Verifies that `and_ii` sits in `anchor_bb` (or in an immediate dominating block separated
+    /// only by scaffolding/const/mask instructions from `anchor_bb`), ensuring `canon_orig.rs`
+    /// never reorders `RememberKeys` across a user call.
+    fn is_and_adjacent_to_test(&self, and_ii: InstId, anchor_bb: BlockId) -> bool {
+        let Some(&and_bb) = self.inst_block.get(and_ii.index()) else {
+            return false;
+        };
+        let inst_is_pure_or_scaffolding = |ii: InstId| -> bool {
+            if self.deleted_insts.contains_key(&ii) {
+                return true;
+            }
+            matches!(
+                self.ir.inst(ii).map(|i| i.op),
+                Some(Op::Const { .. } | Op::Phi { .. } | Op::Binary { .. })
+            )
+        };
+        if and_bb == anchor_bb {
+            let Some(blk) = self.ir.block(and_bb) else {
+                return false;
+            };
+            let mut after = false;
+            for &ii in &blk.insts {
+                if ii == and_ii {
+                    after = true;
+                    continue;
+                }
+                if after && !inst_is_pure_or_scaffolding(ii) {
+                    return false;
+                }
+            }
+            return after;
+        }
+        // Allow `and_ii` in a single-edge predecessor block with no non-scaffolding insts after it.
+        let Some(and_blk) = self.ir.block(and_bb) else {
+            return false;
+        };
+        if and_blk.term != Terminator::Goto(anchor_bb) {
+            return false;
+        }
+        let mut after = false;
+        for &ii in &and_blk.insts {
+            if ii == and_ii {
+                after = true;
+                continue;
+            }
+            if after && !inst_is_pure_or_scaffolding(ii) {
+                return false;
+            }
+        }
+        after
+    }
+
+    /// Parses the Compose 1.6 single diamond feeding a boolean `Phi(1, 0)` for an intrinsic test
+    /// `if ((dirty_w & (7 << s)) == (2 << s)) 1 else 0` (`docs/KOTLIN.md` §4.4, `docs/VERIFY.md`
+    /// §6.3 check 2). Strictly requires mask `7 << s`, compared constant `2 << s`, single terminator
+    /// use of the `And` result, and non-inverted polarity (`Eq` -> `1`, `Ne` -> `0`).
+    fn parse_intrinsic_diamond_arms(
+        &mut self,
+        [arm0, arm1]: [(BlockId, EdgeKind, i32); 2],
+        keys: &mut Vec<RememberKeySpec>,
+    ) -> Result<(), KotlinRefusal> {
         let test_bb = arm0.0;
         let tb = self
             .ir
@@ -3403,7 +3583,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         // must produce `0`.
         let mut true_val = None;
         let mut false_val = None;
-        for &(_, edge, cval) in &arms {
+        for (_, edge, cval) in [arm0, arm1] {
             match edge {
                 EdgeKind::IfTrue => true_val = Some(cval),
                 EdgeKind::IfFalse => false_val = Some(cval),
@@ -3431,9 +3611,10 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             ));
         };
         // `docs/VERIFY.md` §6.3 check 2: the `And` result must be used ONLY by this single
-        // equality comparison!
-        if self.value_uses.contains_key(&and_v)
-            || self.term_uses.get(&and_v).map(Vec::len) != Some(1)
+        // equality comparison (plus optional Compose `$changed` forwarding masks, never user ops or
+        // a second `remember`).
+        if self.term_uses.get(&and_v).map(Vec::len) != Some(1)
+            || !self.is_safe_intrinsic_and_uses(and_v, None)
         {
             return Err(KotlinRefusal::new(
                 "compose: remember: intrinsic And used outside comparison",
@@ -3444,6 +3625,19 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                 "compose: remember: intrinsic operand not an And",
             ));
         };
+        if matches!(
+            self.deleted_insts.get(&and_ii),
+            Some(ComposeRole::RememberParam { .. })
+        ) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        if !self.is_and_adjacent_to_test(and_ii, test_bb) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
         let Some(and_inst) = self.ir.inst(and_ii) else {
             return Err(KotlinRefusal::new("compose: remember: missing And"));
         };
@@ -3498,14 +3692,1003 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             return Err(KotlinRefusal::new("compose: remember: defaulted parameter"));
         }
 
-        // Overwrite any earlier `ComposeRole::Mask` with `RememberParam { slot }`.
+        // Overwrite any earlier `ComposeRole::Mask` with `RememberParam { slot }` and record
+        // `and_v` as a mask value so composable-call checks enforce no leakage into real args.
+        self.mask_vals.insert(and_v);
         self.deleted_insts
             .insert(and_ii, ComposeRole::RememberParam { slot });
+        self.record_remember_at(and_ii);
         keys.push(RememberKeySpec::Intrinsic {
             slot,
             at: and_inst.at,
         });
         Ok(())
+    }
+
+    /// Parses the Compose 1.7+ / Kotlin 2.0+ strong-skipping 2-branch compound invalidation test
+    /// for parameter slot `s = 3 * j`:
+    /// ```text
+    /// (((dirty_w & (0xE << s)) ^ (6 << s)) > (4 << s) && composer.changed*(param))
+    ///   || ((dirty_w & (6 << s)) == (4 << s))
+    /// ```
+    /// Validates every bit mask (`0xE << s == 7 << (3j+1)`, `6 << s == 3 << (3j+1)`,
+    /// `4 << s == 2 << (3j+1)`), exact branch polarity, parameter identity of `changed(param)` /
+    /// `changedInstance(param)`, and zero extra side effects in all 3 blocks.
+    fn parse_strong_skipping_compound_arms(
+        &mut self,
+        [arm0, arm1, arm2]: [(BlockId, EdgeKind, i32); 3],
+        keys: &mut Vec<RememberKeySpec>,
+    ) -> Result<(), KotlinRefusal> {
+        // Partition the 3 unwound arms into:
+        // - `mask2_bb` supplying BOTH `1` and `0` (2 arms from the same block), and
+        // - `changed_bb` supplying `1` (1 arm from a different block).
+        let (mask2_bb, mask2_arm_a, mask2_arm_b, changed_bb, changed_edge) =
+            if arm0.0 == arm1.0 && arm2.0 != arm0.0 && arm2.2 == 1 {
+                (arm0.0, arm0, arm1, arm2.0, arm2.1)
+            } else if arm0.0 == arm2.0 && arm1.0 != arm0.0 && arm1.2 == 1 {
+                (arm0.0, arm0, arm2, arm1.0, arm1.1)
+            } else if arm1.0 == arm2.0 && arm0.0 != arm1.0 && arm0.2 == 1 {
+                (arm1.0, arm1, arm2, arm0.0, arm0.1)
+            } else {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: unsupported intrinsic diamond",
+                ));
+            };
+
+        let reaches_block_trivially = |from: BlockId, target: BlockId| -> bool {
+            if from == target {
+                return true;
+            }
+            let Some(blk) = self.ir.block(from) else {
+                return false;
+            };
+            blk.term == Terminator::Goto(target)
+                && blk.catches.is_empty()
+                && blk.insts.iter().all(|&ii| {
+                    self.deleted_insts.contains_key(&ii)
+                        || matches!(
+                            self.ir.inst(ii).map(|i| i.op),
+                            Some(Op::Const { .. } | Op::Phi { .. })
+                        )
+                })
+        };
+
+        // 1. Validate `mask2_bb`: `(dirty_w & (6 << 3j)) == (4 << 3j)` produces `1`, else `0`.
+        let m2_blk = self
+            .ir
+            .block(mask2_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+        if !m2_blk.catches.is_empty() {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Terminator::If {
+            cond: m2_cond @ (Cond::Eq | Cond::Ne),
+            lhs: m2_lhs,
+            rhs: Some(m2_rhs),
+            ..
+        } = m2_blk.term
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic comparison",
+            ));
+        };
+        let mut m2_true_val = None;
+        let mut m2_false_val = None;
+        for (_, edge, cval) in [mask2_arm_a, mask2_arm_b] {
+            match edge {
+                EdgeKind::IfTrue => m2_true_val = Some(cval),
+                EdgeKind::IfFalse => m2_false_val = Some(cval),
+                _ => {}
+            }
+        }
+        let m2_polarity_ok = match m2_cond {
+            Cond::Eq => m2_true_val == Some(1) && m2_false_val == Some(0),
+            Cond::Ne => m2_true_val == Some(0) && m2_false_val == Some(1),
+            _ => false,
+        };
+        if !m2_polarity_ok {
+            return Err(KotlinRefusal::new(
+                "compose: remember: inverted intrinsic test",
+            ));
+        }
+
+        let (and2_v, cmp2_val) = if let Some(c) = ir_const_i32(self.ir, m2_rhs) {
+            (m2_lhs, c)
+        } else if let Some(c) = ir_const_i32(self.ir, m2_lhs) {
+            (m2_rhs, c)
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: non-constant intrinsic comparison",
+            ));
+        };
+        if self.value_uses.contains_key(&and2_v)
+            || self.term_uses.get(&and2_v).map(Vec::len) != Some(1)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        let Some(and2_ii) = self.ir.value(and2_v).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic operand not an And",
+            ));
+        };
+        let Some(Op::Binary {
+            op: BinOp::And,
+            lhs: a2_lhs,
+            rhs: a2_rhs,
+            ..
+        }) = self.ir.inst(and2_ii).map(|i| i.op)
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic test is not bitwise And",
+            ));
+        };
+        let (dirty2_v, mask2) = if let Some(m) = ir_const_i32(self.ir, a2_rhs) {
+            (a2_lhs, m)
+        } else if let Some(m) = ir_const_i32(self.ir, a2_lhs) {
+            (a2_rhs, m)
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: non-constant intrinsic mask",
+            ));
+        };
+        let Some(&w2) = self.dirty_word_of.get(&dirty2_v) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic source not derived from $changed",
+            ));
+        };
+        let Some(j) = (0u32..10).find(|&j| {
+            let s = 3 * j + 1;
+            mask2 == (3i32 << s) && cmp2_val == (2i32 << s)
+        }) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic mask",
+            ));
+        };
+        let shift = 3 * j + 1;
+        let expected_mask1 = 7i32 << shift; // 0xE << (3*j)
+        let expected_xor = 3i32 << shift; // 6 << (3*j)
+        let expected_cmp = 2i32 << shift; // 4 << (3*j)
+
+        // Ensure `mask2_bb` holds no stray user instructions.
+        for &ii in &m2_blk.insts {
+            if ii == and2_ii || self.deleted_insts.contains_key(&ii) {
+                continue;
+            }
+            if !matches!(
+                self.ir.inst(ii).map(|i| i.op),
+                Some(Op::Const { .. } | Op::Phi { .. })
+            ) {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: unrecognised invalidation test",
+                ));
+            }
+        }
+
+        // 2. Validate `changed_bb`: `composer.changed(param)` / `changedInstance(param)` ->
+        //    if true, takes `changed_edge` to `1`; if false, goes to `mask2_bb`.
+        let ch_blk = self
+            .ir
+            .block(changed_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+        if !ch_blk.catches.is_empty() {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Terminator::If {
+            cond: ch_cond @ (Cond::Eq | Cond::Ne),
+            lhs: ch_val,
+            rhs: None,
+            then_: ch_then,
+            else_: ch_else,
+        } = ch_blk.term
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        let ch_false_target = match (ch_cond, changed_edge) {
+            (Cond::Ne, EdgeKind::IfTrue) => ch_else,
+            (Cond::Eq, EdgeKind::IfFalse) => ch_then,
+            _ => {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: inverted intrinsic test",
+                ));
+            }
+        };
+        if !reaches_block_trivially(ch_false_target, mask2_bb) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        if self.value_uses.contains_key(&ch_val)
+            || self.term_uses.get(&ch_val).map(Vec::len) != Some(1)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Some(changed_ii) = self.ir.value(ch_val).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        if self.inst_block.get(changed_ii.index()) != Some(&changed_bb) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Some(Op::Invoke {
+            target: InvokeTarget::Method(cm),
+            args: ch_args,
+            ..
+        }) = self.ir.inst(changed_ii).map(|i| i.op)
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        let ch_ops = self.ir.operands_of(ch_args);
+        if !self.roles.is_changed(cm)
+            || !ch_ops
+                .first()
+                .is_some_and(|r| self.composer_vals.contains(r))
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Some(&ch_arg) = ch_ops.get(1) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+
+        // `changed_bb` must have a unique predecessor `xor_bb`.
+        let [xor_pred] = ch_blk.preds.as_slice() else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        let xor_bb = xor_pred.block;
+        let xor_gt_edge = xor_pred.edge;
+
+        // 3. Validate `xor_bb`: `((dirty_w & (0xE << 3j)) ^ (6 << 3j)) > (4 << 3j)` ->
+        //    if true, goes to `changed_bb`; if false, goes to `mask2_bb`.
+        let x_blk = self
+            .ir
+            .block(xor_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+        if !x_blk.catches.is_empty() {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Terminator::If {
+            cond: x_cond,
+            lhs: x_lhs,
+            rhs: Some(x_rhs),
+            then_: x_then,
+            else_: x_else,
+        } = x_blk.term
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        let x_le_target = match xor_gt_edge {
+            EdgeKind::IfTrue => x_else,
+            EdgeKind::IfFalse => x_then,
+            _ => {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: unrecognised invalidation test",
+                ));
+            }
+        };
+        if !reaches_block_trivially(x_le_target, mask2_bb) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+
+        // Check `xor_v > expected_cmp` polarity (handling both operand orders and `Gt`/`Le`).
+        let xor_v = if ir_const_i32(self.ir, x_rhs) == Some(expected_cmp) {
+            match (x_cond, xor_gt_edge) {
+                (Cond::Gt, EdgeKind::IfTrue) | (Cond::Le, EdgeKind::IfFalse) => x_lhs,
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "compose: remember: inverted intrinsic test",
+                    ));
+                }
+            }
+        } else if ir_const_i32(self.ir, x_lhs) == Some(expected_cmp) {
+            match (x_cond, xor_gt_edge) {
+                (Cond::Lt, EdgeKind::IfTrue) | (Cond::Ge, EdgeKind::IfFalse) => x_rhs,
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "compose: remember: inverted intrinsic test",
+                    ));
+                }
+            }
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic mask",
+            ));
+        };
+
+        // Ensure `xor_v` is used ONLY by `xor_bb`'s comparison (never CSE'd across two remembers!).
+        if self.value_uses.contains_key(&xor_v)
+            || self.term_uses.get(&xor_v).map(Vec::len) != Some(1)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        let Some(xor_ii) = self.ir.value(xor_v).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        let Some(Op::Binary {
+            op: BinOp::Xor,
+            lhs: xr_lhs,
+            rhs: xr_rhs,
+            ..
+        }) = self.ir.inst(xor_ii).map(|i| i.op)
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        let and1_v = if ir_const_i32(self.ir, xr_rhs) == Some(expected_xor) {
+            xr_lhs
+        } else if ir_const_i32(self.ir, xr_lhs) == Some(expected_xor) {
+            xr_rhs
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic mask",
+            ));
+        };
+
+        // Validate `and1_v = dirty_w & (0xE << 3j)`: must not feed any terminator directly, must not
+        // already be a `RememberParam`, and any extra uses must be pure `$changed` forwarding masks.
+        if self.term_uses.contains_key(&and1_v)
+            || !self.is_safe_intrinsic_and_uses(and1_v, Some(xor_ii))
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        let Some(and1_ii) = self.ir.value(and1_v).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic operand not an And",
+            ));
+        };
+        if matches!(
+            self.deleted_insts.get(&and1_ii),
+            Some(ComposeRole::RememberParam { .. })
+        ) || !self.is_and_adjacent_to_test(and1_ii, xor_bb)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        let Some(and1_inst) = self.ir.inst(and1_ii) else {
+            return Err(KotlinRefusal::new("compose: remember: missing And"));
+        };
+        let Op::Binary {
+            op: BinOp::And,
+            lhs: a1_lhs,
+            rhs: a1_rhs,
+            ..
+        } = and1_inst.op
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic test is not bitwise And",
+            ));
+        };
+        let (dirty1_v, mask1) = if let Some(m) = ir_const_i32(self.ir, a1_rhs) {
+            (a1_lhs, m)
+        } else if let Some(m) = ir_const_i32(self.ir, a1_lhs) {
+            (a1_rhs, m)
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: non-constant intrinsic mask",
+            ));
+        };
+        if mask1 != expected_mask1 {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic mask",
+            ));
+        }
+        let Some(&w1) = self.dirty_word_of.get(&dirty1_v) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic source not derived from $changed",
+            ));
+        };
+        if w1 != w2 {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic mask",
+            ));
+        }
+
+        // 4. Resolve parameter slot and verify `changed*(ch_arg)` tests the EXACT parameter for
+        //    `slot` (allowing an inline single-use `CheckCast` or `Enum.ordinal()` inside
+        //    `changed_bb`), and that `changed_bb` holds no stray user instructions.
+        let slot = u32::try_from(w1)
+            .ok()
+            .and_then(|ww| ww.checked_mul(10))
+            .and_then(|base| base.checked_add(j))
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: slot overflow"))?;
+        let Some(param_slot) = self.slots.iter().find(|ps| ps.slot == slot) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: slot is not a real parameter",
+            ));
+        };
+        if param_slot.has_default {
+            return Err(KotlinRefusal::new("compose: remember: defaulted parameter"));
+        }
+        if param_slot.kind == ParamSlotKind::DispatchReceiver {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic dispatch receiver",
+            ));
+        }
+
+        let mut adapter_inst: Option<InstId> = None;
+        let arg_matches = if ch_arg == param_slot.value {
+            true
+        } else if let Some(ad_ii) =
+            self.check_changed_adapter_inst(ch_arg, param_slot, changed_bb, changed_ii, true)
+        {
+            adapter_inst = Some(ad_ii);
+            true
+        } else {
+            false
+        };
+        if !arg_matches {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+
+        for &ii in &ch_blk.insts {
+            if ii == changed_ii || Some(ii) == adapter_inst || self.deleted_insts.contains_key(&ii)
+            {
+                continue;
+            }
+            if !matches!(
+                self.ir.inst(ii).map(|i| i.op),
+                Some(Op::Const { .. } | Op::Phi { .. })
+            ) {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: unrecognised invalidation test",
+                ));
+            }
+        }
+
+        // Also ensure `mask2_bb` has no unexpected incoming predecessors outside `xor_bb` and
+        // `changed_bb` (via optional trivial `Goto` blocks).
+        for pred in &m2_blk.preds {
+            let from_xor = pred.block == xor_bb
+                || (reaches_block_trivially(x_le_target, mask2_bb) && pred.block == x_le_target);
+            let from_ch = pred.block == changed_bb
+                || (reaches_block_trivially(ch_false_target, mask2_bb)
+                    && pred.block == ch_false_target);
+            if !from_xor && !from_ch {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: unrecognised invalidation test",
+                ));
+            }
+        }
+
+        // 5. Mark all scaffolding instructions cleanly for V2 `dexrs-verify`:
+        //    - `and1_ii` (`dirty & (0xE << 3j)`) -> `RememberParam { slot }` (emits ONE
+        //      `RememberKeys(param)` unconditionally at `and1_ii`!).
+        //    - `xor_ii`, `and2_ii`, optional `adapter_inst` -> `Mask`.
+        //    - `changed_ii` -> `Changed` (so `changed_bb` becomes empty and collapses cleanly!).
+        self.mask_vals.insert(and1_v);
+        self.mask_vals.insert(xor_v);
+        self.mask_vals.insert(and2_v);
+        self.mask_vals.insert(ch_val);
+        self.deleted_insts
+            .insert(and1_ii, ComposeRole::RememberParam { slot });
+        self.deleted_insts.insert(xor_ii, ComposeRole::Mask);
+        self.deleted_insts.insert(and2_ii, ComposeRole::Mask);
+        self.deleted_insts.insert(changed_ii, ComposeRole::Changed);
+        self.record_remember_at(and1_ii);
+        self.record_remember_at(xor_ii);
+        self.record_remember_at(and2_ii);
+        self.record_remember_at(changed_ii);
+        if let Some(ad_ii) = adapter_inst {
+            self.deleted_insts.insert(ad_ii, ComposeRole::Mask);
+            self.record_remember_at(ad_ii);
+        }
+        keys.push(RememberKeySpec::Intrinsic {
+            slot,
+            at: and1_inst.at,
+        });
+        Ok(())
+    }
+
+    /// Parses the Compose 1.7+ strong-skipping unstable-parameter compound invalidation test
+    /// for parameter slot `s = 3*j + 1`:
+    /// ```text
+    /// ((dirty_w & (7 << s)) == (2 << s)) || ((dirty_w & (4 << s)) != 0 && c.changed*(param))
+    /// ```
+    /// Unwound into 4 arms:
+    /// - 2 arms from `changed_bb` (`1` on true, `0` on false),
+    /// - 1 arm from `mask1_bb` (`1` when `(dirty_w & (7 << s)) == (2 << s)`),
+    /// - 1 arm from `bit2_bb` (`0` when `(dirty_w & (4 << s)) == 0`).
+    fn parse_strong_skipping_unstable_arms(
+        &mut self,
+        arms: [(BlockId, EdgeKind, i32); 4],
+        keys: &mut Vec<RememberKeySpec>,
+    ) -> Result<(), KotlinRefusal> {
+        // Identify the unique block appearing twice (`changed_bb`, supplying both `1` and `0`),
+        // one distinct block supplying `1` (`mask1_bb`), and one distinct block supplying `0` (`bit2_bb`).
+        let mut counts: BTreeMap<BlockId, Vec<(EdgeKind, i32)>> = BTreeMap::new();
+        for (bb, edge, cval) in arms {
+            counts.entry(bb).or_default().push((edge, cval));
+        }
+        if counts.len() != 3 {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic diamond",
+            ));
+        }
+        let mut changed_entry: Option<(BlockId, Vec<(EdgeKind, i32)>)> = None;
+        let mut mask1_entry: Option<(BlockId, EdgeKind)> = None;
+        let mut bit2_entry: Option<(BlockId, EdgeKind)> = None;
+        for (bb, edges) in counts {
+            match edges.as_slice() {
+                [_, _] => changed_entry = Some((bb, edges)),
+                [(edge, 1)] => mask1_entry = Some((bb, *edge)),
+                [(edge, 0)] => bit2_entry = Some((bb, *edge)),
+                _ => {
+                    return Err(KotlinRefusal::new(
+                        "compose: remember: unsupported intrinsic diamond",
+                    ));
+                }
+            }
+        }
+        let (
+            Some((changed_bb, ch_arms)),
+            Some((mask1_bb, mask1_true_edge)),
+            Some((bit2_bb, bit2_zero_edge)),
+        ) = (changed_entry, mask1_entry, bit2_entry)
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic diamond",
+            ));
+        };
+
+        let reaches_block_trivially = |from: BlockId, target: BlockId| -> bool {
+            if from == target {
+                return true;
+            }
+            let Some(blk) = self.ir.block(from) else {
+                return false;
+            };
+            blk.term == Terminator::Goto(target)
+                && blk.catches.is_empty()
+                && blk.insts.iter().all(|&ii| {
+                    self.deleted_insts.contains_key(&ii)
+                        || matches!(
+                            self.ir.inst(ii).map(|i| i.op),
+                            Some(Op::Const { .. } | Op::Phi { .. })
+                        )
+                })
+        };
+
+        // 1. Validate `mask1_bb`: `(dirty_w & (7 << s)) == (2 << s)` -> `1`, else `bit2_bb`.
+        let m1_blk = self
+            .ir
+            .block(mask1_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+        if !m1_blk.catches.is_empty() {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Terminator::If {
+            cond: m1_cond @ (Cond::Eq | Cond::Ne),
+            lhs: m1_lhs,
+            rhs: Some(m1_rhs),
+            then_: m1_then,
+            else_: m1_else,
+        } = m1_blk.term
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic comparison",
+            ));
+        };
+        let m1_other_target = match (m1_cond, mask1_true_edge) {
+            (Cond::Eq, EdgeKind::IfTrue) => m1_else,
+            (Cond::Ne, EdgeKind::IfFalse) => m1_then,
+            _ => {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: inverted intrinsic test",
+                ));
+            }
+        };
+        if !reaches_block_trivially(m1_other_target, bit2_bb) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic diamond",
+            ));
+        }
+
+        let (and1_v, cmp1_val) = if let Some(c) = ir_const_i32(self.ir, m1_rhs) {
+            (m1_lhs, c)
+        } else if let Some(c) = ir_const_i32(self.ir, m1_lhs) {
+            (m1_rhs, c)
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: non-constant intrinsic comparison",
+            ));
+        };
+        if self.term_uses.get(&and1_v).map(Vec::len) != Some(1)
+            || !self.is_safe_intrinsic_and_uses(and1_v, None)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        let Some(and1_ii) = self.ir.value(and1_v).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic operand not an And",
+            ));
+        };
+        if matches!(
+            self.deleted_insts.get(&and1_ii),
+            Some(ComposeRole::RememberParam { .. })
+        ) || !self.is_and_adjacent_to_test(and1_ii, mask1_bb)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        let Some(and1_inst) = self.ir.inst(and1_ii) else {
+            return Err(KotlinRefusal::new("compose: remember: missing And"));
+        };
+        let Op::Binary {
+            op: BinOp::And,
+            lhs: a1_lhs,
+            rhs: a1_rhs,
+            ..
+        } = and1_inst.op
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic test is not bitwise And",
+            ));
+        };
+        let (dirty1_v, mask1) = if let Some(m) = ir_const_i32(self.ir, a1_rhs) {
+            (a1_lhs, m)
+        } else if let Some(m) = ir_const_i32(self.ir, a1_lhs) {
+            (a1_rhs, m)
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: non-constant intrinsic mask",
+            ));
+        };
+        let Some(&w1) = self.dirty_word_of.get(&dirty1_v) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic source not derived from $changed",
+            ));
+        };
+        let Some(j) = (0u32..10).find(|&j| {
+            let s = 3 * j + 1;
+            mask1 == (7i32 << s) && cmp1_val == (2i32 << s)
+        }) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic mask",
+            ));
+        };
+        let expected_bit2_mask = 4i32 << (3 * j + 1); // 8 << (3*j)
+
+        // 2. Validate `bit2_bb`: unique pred from `mask1_bb`, `(dirty_w & (4 << s)) != 0` -> `changed_bb`,
+        //    else `0`.
+        let b2_blk = self
+            .ir
+            .block(bit2_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+        if !b2_blk.catches.is_empty() || b2_blk.preds.len() != 1 {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic diamond",
+            ));
+        }
+        let Terminator::If {
+            cond: b2_cond @ (Cond::Eq | Cond::Ne),
+            lhs: and2_v,
+            rhs: None,
+            then_: b2_then,
+            else_: b2_else,
+        } = b2_blk.term
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic comparison",
+            ));
+        };
+        let b2_nonzero_target = match (b2_cond, bit2_zero_edge) {
+            (Cond::Eq, EdgeKind::IfTrue) => b2_else,
+            (Cond::Ne, EdgeKind::IfFalse) => b2_then,
+            _ => {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: inverted intrinsic test",
+                ));
+            }
+        };
+        if !reaches_block_trivially(b2_nonzero_target, changed_bb) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic diamond",
+            ));
+        }
+        if self.value_uses.contains_key(&and2_v)
+            || self.term_uses.get(&and2_v).map(Vec::len) != Some(1)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic And used outside comparison",
+            ));
+        }
+        let Some(and2_ii) = self.ir.value(and2_v).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic operand not an And",
+            ));
+        };
+        let Some(Op::Binary {
+            op: BinOp::And,
+            lhs: a2_lhs,
+            rhs: a2_rhs,
+            ..
+        }) = self.ir.inst(and2_ii).map(|i| i.op)
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: intrinsic test is not bitwise And",
+            ));
+        };
+        let (dirty2_v, mask2) = if let Some(m) = ir_const_i32(self.ir, a2_rhs) {
+            (a2_lhs, m)
+        } else if let Some(m) = ir_const_i32(self.ir, a2_lhs) {
+            (a2_rhs, m)
+        } else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: non-constant intrinsic mask",
+            ));
+        };
+        if mask2 != expected_bit2_mask || self.dirty_word_of.get(&dirty2_v).copied() != Some(w1) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic mask",
+            ));
+        }
+        for &ii in &b2_blk.insts {
+            if ii == and2_ii || self.deleted_insts.contains_key(&ii) {
+                continue;
+            }
+            if !matches!(
+                self.ir.inst(ii).map(|i| i.op),
+                Some(Op::Const { .. } | Op::Phi { .. })
+            ) {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: unrecognised invalidation test",
+                ));
+            }
+        }
+
+        // 3. Validate `changed_bb`: unique pred from `bit2_bb`, `composer.changed*(param)` -> `1` / `0`.
+        let ch_blk = self
+            .ir
+            .block(changed_bb)
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: invalid block"))?;
+        if !ch_blk.catches.is_empty() || ch_blk.preds.len() != 1 {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Terminator::If {
+            cond: ch_cond @ (Cond::Eq | Cond::Ne),
+            lhs: ch_val,
+            rhs: None,
+            ..
+        } = ch_blk.term
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        let mut ch_true_val = None;
+        let mut ch_false_val = None;
+        for &(edge, cval) in &ch_arms {
+            match edge {
+                EdgeKind::IfTrue => ch_true_val = Some(cval),
+                EdgeKind::IfFalse => ch_false_val = Some(cval),
+                _ => {}
+            }
+        }
+        let ch_polarity_ok = match ch_cond {
+            Cond::Ne => ch_true_val == Some(1) && ch_false_val == Some(0),
+            Cond::Eq => ch_true_val == Some(0) && ch_false_val == Some(1),
+            _ => false,
+        };
+        if !ch_polarity_ok {
+            return Err(KotlinRefusal::new(
+                "compose: remember: inverted intrinsic test",
+            ));
+        }
+        if self.value_uses.contains_key(&ch_val)
+            || self.term_uses.get(&ch_val).map(Vec::len) != Some(1)
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Some(changed_ii) = self.ir.value(ch_val).and_then(|v| v.def.inst()) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        if self.inst_block.get(changed_ii.index()) != Some(&changed_bb) {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Some(Op::Invoke {
+            target: InvokeTarget::Method(cm),
+            args: ch_args,
+            ..
+        }) = self.ir.inst(changed_ii).map(|i| i.op)
+        else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+        let ch_ops = self.ir.operands_of(ch_args);
+        if !self.roles.is_changed(cm)
+            || !ch_ops
+                .first()
+                .is_some_and(|r| self.composer_vals.contains(r))
+        {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+        let Some(&ch_arg) = ch_ops.get(1) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        };
+
+        // 4. Resolve parameter slot and verify `ch_arg` matches the exact parameter.
+        let slot = u32::try_from(w1)
+            .ok()
+            .and_then(|ww| ww.checked_mul(10))
+            .and_then(|base| base.checked_add(j))
+            .ok_or_else(|| KotlinRefusal::new("compose: remember: slot overflow"))?;
+        let Some(param_slot) = self.slots.iter().find(|ps| ps.slot == slot) else {
+            return Err(KotlinRefusal::new(
+                "compose: remember: slot is not a real parameter",
+            ));
+        };
+        if param_slot.has_default {
+            return Err(KotlinRefusal::new("compose: remember: defaulted parameter"));
+        }
+        if param_slot.kind == ParamSlotKind::DispatchReceiver {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unsupported intrinsic dispatch receiver",
+            ));
+        }
+
+        let mut adapter_inst: Option<InstId> = None;
+        let arg_matches = if ch_arg == param_slot.value {
+            true
+        } else if let Some(ad_ii) =
+            self.check_changed_adapter_inst(ch_arg, param_slot, changed_bb, changed_ii, false)
+        {
+            adapter_inst = Some(ad_ii);
+            true
+        } else {
+            false
+        };
+        if !arg_matches {
+            return Err(KotlinRefusal::new(
+                "compose: remember: unrecognised invalidation test",
+            ));
+        }
+
+        for &ii in &ch_blk.insts {
+            if ii == changed_ii || Some(ii) == adapter_inst || self.deleted_insts.contains_key(&ii)
+            {
+                continue;
+            }
+            if !matches!(
+                self.ir.inst(ii).map(|i| i.op),
+                Some(Op::Const { .. } | Op::Phi { .. })
+            ) {
+                return Err(KotlinRefusal::new(
+                    "compose: remember: unrecognised invalidation test",
+                ));
+            }
+        }
+
+        // 5. Mark scaffolding for V2 `dexrs-verify`.
+        self.mask_vals.insert(and1_v);
+        self.mask_vals.insert(and2_v);
+        self.mask_vals.insert(ch_val);
+        self.deleted_insts
+            .insert(and1_ii, ComposeRole::RememberParam { slot });
+        self.deleted_insts.insert(and2_ii, ComposeRole::Mask);
+        self.deleted_insts.insert(changed_ii, ComposeRole::Changed);
+        self.record_remember_at(and1_ii);
+        self.record_remember_at(and2_ii);
+        self.record_remember_at(changed_ii);
+        if let Some(ad_ii) = adapter_inst {
+            self.deleted_insts.insert(ad_ii, ComposeRole::Mask);
+            self.record_remember_at(ad_ii);
+        }
+        keys.push(RememberKeySpec::Intrinsic {
+            slot,
+            at: and1_inst.at,
+        });
+        Ok(())
+    }
+
+    /// Validates an optional inline single-use adapter instruction (`CheckCast` or `Enum.ordinal()`)
+    /// inside `changed_bb` that feeds `composer.changed*(ch_arg)`.
+    /// - For `CheckCast`: requires `program.is_subtype(param_ty, ty) == Subtype::Yes` so the cast
+    ///   cannot throw `ClassCastException`.
+    /// - For `ordinal()I`: requires `program.is_subtype(method_class, java.lang.Enum) == Subtype::Yes`
+    ///   so a user class's side-effecting `ordinal()` is never deleted.
+    fn check_changed_adapter_inst(
+        &self,
+        ch_arg: ValueId,
+        param_slot: &ParamSlot,
+        changed_bb: BlockId,
+        changed_ii: InstId,
+        allow_enum_ordinal: bool,
+    ) -> Option<InstId> {
+        let ad_ii = self.ir.value(ch_arg).and_then(|v| v.def.inst())?;
+        let single_use = !self.term_uses.contains_key(&ch_arg)
+            && self
+                .value_uses
+                .get(&ch_arg)
+                .is_some_and(|us| us.as_slice() == [changed_ii]);
+        let in_ch_bb = self.inst_block.get(ad_ii.index()) == Some(&changed_bb);
+        if !single_use || !in_ch_bb {
+            return None;
+        }
+        let program = self.cx.program();
+        let s = program.symbols();
+        let param_ty = param_slot.ast_param_index.and_then(|idx| {
+            s.get_proto(s.method(self.method).proto)?
+                .params
+                .get(idx)
+                .copied()
+        });
+        let ok = match self.ir.inst(ad_ii).map(|i| i.op) {
+            Some(Op::CheckCast { obj, ty, .. }) => {
+                obj == param_slot.value
+                    && param_ty
+                        .is_some_and(|pty| program.is_subtype(pty, ty) == dexrs_model::Subtype::Yes)
+            }
+            Some(Op::Invoke {
+                kind: InvokeKind::Virtual | InvokeKind::Interface,
+                target: InvokeTarget::Method(om),
+                args: o_args,
+                ..
+            }) if allow_enum_ordinal => {
+                let o_ops = self.ir.operands_of(o_args);
+                let enum_ty = s.lookup_type("Ljava/lang/Enum;");
+                o_ops == [param_slot.value]
+                    && s.get_string(s.method(om).name) == Some("ordinal")
+                    && s.proto_descriptor(s.method(om).proto) == "()I"
+                    && enum_ty.is_some_and(|et| {
+                        program.is_subtype(s.method(om).class, et) == dexrs_model::Subtype::Yes
+                    })
+            }
+            _ => false,
+        };
+        ok.then_some(ad_ii)
     }
 
     fn find_and_mark_update_remembered(
@@ -4529,6 +5712,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             default_count: self.default_params.len(),
             composer_ast_param,
             deleted_ats,
+            remember_scaffolding_ats: self.remember_scaffolding_ats,
             remembers: self.remembers,
             calls: self.calls,
             movable_groups: self.movable_groups,

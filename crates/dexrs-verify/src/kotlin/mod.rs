@@ -12,12 +12,12 @@ pub(crate) mod stmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    ClassAst, HideKind, JType, KFlags, KotlinHide, MemberAst, MethodAst, MethodKind, PropertyAst,
-    Tier,
+    ClassAst, HideKind, JType, KFlags, KotlinHide, MemberAst, MemberKey, MethodAst, MethodKind,
+    PropertyAst, Tier,
 };
 use dexrs_ir::{
-    BinOp, Cond, ConstValue, ElemKind, FieldTarget, Fuel, InvokeKind, InvokeTarget, NumKind,
-    TypeHint,
+    BinOp, Cond, ConstValue, ElemKind, FieldTarget, Fuel, InvokeKind, InvokeTarget, MethodIr,
+    NumKind, Op, Terminator, TypeHint,
 };
 use dexrs_kotlin::{Inversion, KotlinProgram};
 use dexrs_model::{ClassId, MethodId, Prim, TypeId};
@@ -382,11 +382,33 @@ fn verify_kotlin_method(
 
     let mut used_canonical = false;
 
+    // Open/interface `suspend` function whose body was inlined from its static `$suspendImpl`
+    // (or R8-renamed equivalent) helper: verify that `method`'s original IR is strictly a pure
+    // 1-call forwarding stub `return impl(this, params..., cont)` and verify against `impl`'s IR
+    // (and `impl`'s coroutine `Inversion`, if any).
+    let mut inv_method = method;
+    if let Some((cls, _)) = cx.method_by_id.get(&method) {
+        if let Some(impl_id) = absorbed_suspend_impl(cls, method, &ref_ir) {
+            let Some(impl_ir) = (input.reference)(impl_id) else {
+                return (
+                    Verdict::Unverified(Unverified::NoLowering(
+                        "missing reference IR for $suspendImpl".into(),
+                    )),
+                    0,
+                );
+            };
+            ref_ir = impl_ir;
+            inv_method = impl_id;
+            used_canonical = true;
+        }
+    }
+
     // §6.1: Original-side coroutine canonicalisation & independent checks (1..3).
-    if let Some(inv) = inversions.get(&method) {
-        let is_sl = cx.method_by_id.get(&method).is_some_and(|(cls, m)| {
-            canon_orig::is_suspend_lambda_method(input.program, kp, cls.ty, m)
-        });
+    if let Some(inv) = inversions.get(&inv_method) {
+        let is_sl = inv_method == method
+            && cx.method_by_id.get(&method).is_some_and(|(cls, m)| {
+                canon_orig::is_suspend_lambda_method(input.program, kp, cls.ty, m)
+            });
         match canon_orig::apply_coroutine_orig(
             input.program,
             kp,
@@ -483,6 +505,59 @@ fn verify_kotlin_method(
         crate::sim::SimResult::Budget => Verdict::Unverified(Unverified::Budget),
     };
     (verdict, added)
+}
+
+/// If `class` has a hidden static `$suspendImpl` helper absorbed into `method`, verifies directly
+/// against `orig_ref_ir` that `method`'s original bytecode is strictly a pure 1-block, 0-catch
+/// forwarding stub `return invoke-static impl(param_0, ..., param_n)` with exact parameter order
+/// and zero extra instructions, and returns `Some(impl_id)`.
+pub(crate) fn absorbed_suspend_impl(
+    class: &ClassAst,
+    method: MethodId,
+    orig_ref_ir: &MethodIr,
+) -> Option<MethodId> {
+    if orig_ref_ir.blocks.len() != 1 {
+        return None;
+    }
+    let blk = orig_ref_ir.blocks.first()?;
+    if !blk.catches.is_empty() {
+        return None;
+    }
+    let [only_inst] = blk.insts.as_slice() else {
+        return None;
+    };
+    let inst = orig_ref_ir.inst(*only_inst)?;
+    let Op::Invoke {
+        kind: InvokeKind::Static,
+        target: InvokeTarget::Method(target),
+        args,
+        dst: Some(dst),
+    } = inst.op
+    else {
+        return None;
+    };
+    if orig_ref_ir.operands_of(args) != orig_ref_ir.params.as_slice() {
+        return None;
+    }
+    if blk.term != Terminator::Return(Some(dst)) {
+        return None;
+    }
+    class.members.iter().find_map(|mem| {
+        let MemberAst::Method(im) = mem else {
+            return None;
+        };
+        if im.id != target || !im.access.is_static() || im.access.is_synchronized() {
+            return None;
+        }
+        let h = im.hidden.as_ref()?;
+        let is_coro_absorbed = h.absorbed_by == Some(MemberKey::Method(method))
+            && matches!(
+                h.why,
+                HideKind::Kotlin(KotlinHide::Continuation { function }) if function == method
+            );
+        let is_accessor_absorbed = im.access.is_synthetic() && matches!(h.why, HideKind::Accessor);
+        (is_coro_absorbed || is_accessor_absorbed).then_some(im.id)
+    })
 }
 
 /// Lowers one printed Kotlin method (including Kotlin entry checks, primary constructor

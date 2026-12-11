@@ -1254,6 +1254,13 @@ fn is_valid_ast_suspend_callee_depth(
         if unwrapped != callee {
             return is_valid_ast_suspend_callee_depth(unwrapped, facts, planned, depth + 1);
         }
+        if m_def.access.is_static() {
+            if let Some(iface_method) =
+                super::canon::find_interface_default_suspend_target(program, kp, callee)
+            {
+                return is_valid_ast_suspend_callee_depth(iface_method, facts, planned, depth + 1);
+            }
+        }
         if !is_suspend_function(program, kp, callee) {
             if m_def.access.is_static() {
                 if is_renamed_suspend_impl_with(program, kp, c_def.id, callee) {
@@ -1262,7 +1269,8 @@ fn is_valid_ast_suspend_callee_depth(
                         .unit_of(c_def.id)
                         .is_none_or(|u| planned.units.is_kotlin_unit(u));
                 }
-                if let Some(target) = find_cross_class_default_stub_target_with(program, kp, callee)
+                if let Some(target) =
+                    find_cross_class_default_stub_target_with(program, kp, &lift, callee)
                 {
                     return is_valid_ast_suspend_callee_depth(target, facts, planned, depth + 1);
                 }
@@ -2817,7 +2825,7 @@ fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -
     let Some((ps, ret)) = shape::signature(program, m) else {
         return false;
     };
-    if ret != program.object_type() || args.len() != ps.len() || args.len() < 4 {
+    if ret != program.object_type() || args.len() != ps.len() || args.len() < 3 {
         return false;
     }
     let Some(int_ty) = program.symbols().lookup_type("I") else {
@@ -2829,19 +2837,26 @@ fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -
         .skip(1)
         .take_while(|&&t| t == int_ty)
         .count();
-    if trailing_ints != 1 || ps.len() <= 3 {
+    if trailing_ints == 0 || ps.len() <= trailing_ints + 1 {
         return false;
     }
-    let cont_idx = ps.len() - 3;
+    let cont_idx = ps.len() - trailing_ints - 2;
     if !args
         .get(cont_idx)
         .is_some_and(|a| ctx.cont_match.matches(a))
     {
         return false;
     }
-    let Some(mask) = args.get(ps.len() - 2).and_then(const_i64) else {
+    let mut masks: Vec<i32> = Vec::with_capacity(trailing_ints);
+    for m_arg in args.get(cont_idx + 1..ps.len() - 1).unwrap_or(&[]) {
+        let Some(mv) = const_i64(m_arg) else {
+            return false;
+        };
+        masks.push(mv as i32);
+    }
+    if masks.len() != trailing_ints {
         return false;
-    };
+    }
     if !matches!(
         args.last().map(|a| &a.kind),
         Some(ExprKind::Lit(Literal::Null))
@@ -2849,21 +2864,28 @@ fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -
         return false;
     }
 
-    // Program `$default` suspend stub (including interface `$DefaultImpls` `$default` stubs):
-    // rewrite directly to `KCall { target, suspend: true }` with `$completion` and omitted args
-    // dropped so `this` (in a suspend lambda) or `$completion` is removed cleanly.
+    // Program `$default` suspend stub (including interface `$DefaultImpls` / `$-CC`, `k = 4`
+    // facade `$default`, and R8-stripped `$default` stubs): rewrite directly to
+    // `KCall { target, suspend: true, default: Some(DefaultCall { stub: m, masks }) }` so
+    // `$completion` and omitted args are dropped cleanly AND `dexrs-verify` re-lowers back to `m`.
+    let lift = |id: MethodId| ctx.facts.ir(id).map(std::borrow::Cow::into_owned);
+    let stub_m = unwrap_synthetic_suspend_forwarder_with(program, kp, &lift, m);
     let prog_target = kp
         .facts()
         .default_stub(m)
+        .or_else(|| kp.facts().default_stub(stub_m))
         .map(|s| s.target)
-        .or_else(|| find_cross_class_default_stub_target_with(program, kp, m));
+        .or_else(|| find_cross_class_default_stub_target_with(program, kp, &lift, stub_m));
     if let Some(target) = prog_target {
         if is_valid_ast_suspend_callee(target, ctx.facts, ctx.planned) {
             let target_static =
                 shape::method_def(program, target).is_some_and(|(_, md)| md.access.is_static());
             let kf = kp
                 .decl_of_method(target)
-                .and_then(|d| kp.index().function(d));
+                .and_then(|d| kp.index().function(d))
+                .or_else(|| {
+                    super::canon::find_multifile_part_function(program, kp, target).map(|(_, f)| f)
+                });
             let has_ext_recv = kf.is_some_and(|f| f.receiver_parameter_type.is_some());
             let old = std::mem::replace(&mut e.kind, ExprKind::This);
             if let ExprKind::Call { mut args, .. } = old {
@@ -2885,7 +2907,11 @@ fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -
                     (None, InvokeKind::Static, args)
                 };
                 // Extension receiver (if any) sits before value parameters and has no mask bit.
-                let ext_offset = usize::from(has_ext_recv);
+                // When `recv_expr` is `None` (top-level extension), `ext_r` becomes `final_recv`
+                // (JVM param 0), so value params are 0-indexed relative to `param_cursor = 1`.
+                // When `recv_expr` is `Some` (member extension), `ext_r` is `KArg { param: 0 }`
+                // and value params start at `param = 1`.
+                let val_param_offset = usize::from(has_ext_recv && recv_expr.is_some());
                 let mut kargs: Vec<KArg> = Vec::new();
                 let mut final_recv = recv_expr;
                 let mut final_kind = call_kind;
@@ -2904,7 +2930,10 @@ fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -
                 }
                 let mut any_omitted = false;
                 for (i, a) in val_args.into_iter().enumerate() {
-                    if (mask & (1i64 << i)) != 0 {
+                    let omitted = masks
+                        .get(i / 32)
+                        .is_some_and(|&mw| (mw & (1i32 << (i % 32))) != 0);
+                    if omitted {
                         any_omitted = true;
                         continue;
                     }
@@ -2916,7 +2945,7 @@ fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -
                         None
                     };
                     kargs.push(KArg {
-                        param: u32::try_from(ext_offset + i).unwrap_or(u32::MAX),
+                        param: u32::try_from(val_param_offset + i).unwrap_or(u32::MAX),
                         name: pname,
                         value: a,
                     });
@@ -2931,12 +2960,17 @@ fn try_rewrite_suspend_default_call(e: &mut Expr, ctx: &SuspendRewriteCtx<'_>) -
                     args: kargs,
                     suspend: true,
                     composable: false,
-                    default: None,
+                    default: Some(dexrs_ast::DefaultCall { stub: m, masks }),
                 }));
                 return true;
             }
         }
     }
+
+    let [only_mask] = masks.as_slice() else {
+        return false;
+    };
+    let mask = i64::from(*only_mask);
 
     let mname = shape::name(program, m);
     let Some(base_name) = mname.strip_suffix("$default") else {

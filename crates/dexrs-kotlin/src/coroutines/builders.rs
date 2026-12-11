@@ -1526,9 +1526,36 @@ fn check_k_use(
                     return Err(KotlinRefusal::new("coroutine: kotlinx builder"));
                 }
                 if shape::name(program, m) == "<init>" {
-                    let class = program.symbols().method(m).class;
-                    if cont_ty.is_none_or(|ct| program.is_subtype(class, ct) != Subtype::No) {
+                    let Some(ct) = cont_ty else {
                         return Err(KotlinRefusal::new("coroutine: kotlinx builder"));
+                    };
+                    let class = program.symbols().method(m).class;
+                    if program.is_subtype(class, ct) != Subtype::No {
+                        // Only refuse `<init>` shapes that match an unrecognised
+                        // `CancellableContinuationImpl(Continuation[, int])` or
+                        // `SafeContinuation(Continuation[, Object])` builder (when the role itself
+                        // did not resolve and `intercepted(K)` was absent/inlined). Do NOT refuse
+                        // legitimate `suspendCoroutineUninterceptedOrReturn { uCont -> ... }`
+                        // wrappers like `ScopeCoroutine(ctx, uCont)` / `UndispatchedCoroutine` /
+                        // `DispatchedCoroutine` / `SupervisorCoroutine` / `FlowCoroutine` /
+                        // `TimeoutCoroutine(ms, uCont)`.
+                        let unrecognised_builder_ctor =
+                            shape::signature(program, m).is_some_and(|(ps, _)| {
+                                let p0_is_cont = ps.first() == Some(&ct);
+                                let int_ty = program.symbols().lookup_type("I");
+                                let is_cci_shape = runtime.kotlinx_cancellable().is_none()
+                                    && p0_is_cont
+                                    && (ps.len() == 1
+                                        || (ps.len() == 2 && ps.get(1).copied() == int_ty));
+                                let is_safe_cont_shape = runtime.safe_continuation().is_none()
+                                    && p0_is_cont
+                                    && (ps.len() == 1
+                                        || (ps.len() == 2 && ps.get(1).copied() == Some(obj_ty)));
+                                is_cci_shape || is_safe_cont_shape
+                            });
+                        if unrecognised_builder_ctor {
+                            return Err(KotlinRefusal::new("coroutine: kotlinx builder"));
+                        }
                     }
                 }
             }

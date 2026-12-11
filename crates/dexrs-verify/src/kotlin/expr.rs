@@ -116,6 +116,9 @@ pub(crate) fn lower_kotlin_expr<'a>(
         ),
         ExprKind::PropertyRead { recv, prop } => {
             let recv_v = match recv.as_deref() {
+                Some(r) if matches!(r.kind, ExprKind::ObjectRef(obj_ty) if prop_read_is_static_no_recv(low, kp, obj_ty, prop)) => {
+                    None
+                }
                 Some(r) => Some(lower_expr(low, r, true, fuel)?),
                 None => None,
             };
@@ -2587,9 +2590,30 @@ fn lower_kcall<'a>(
     need_value: bool,
     fuel: &mut Fuel,
 ) -> Result<DraftVal, Unverified> {
-    let recv_val = match &kc.recv {
-        Some(r) => Some(lower_expr(low, r, true, fuel)?),
-        None => None,
+    let skip_static_obj_recv = kc.default.is_none()
+        && kc.kind == InvokeKind::Static
+        && kc.recv.as_ref().is_some_and(|r| {
+            matches!(r.kind, ExprKind::ObjectRef(obj_ty)
+                if low
+                    .cx
+                    .symbols()
+                    .get_method(kc.target)
+                    .is_some_and(|ms| {
+                        object_ref_matches_static_owner(low, kp, obj_ty, ms.class)
+                            && low
+                                .cx
+                                .symbols()
+                                .get_proto(ms.proto)
+                                .is_some_and(|pr| pr.params.len() == kc.args.len() + usize::from(kc.suspend))
+                    }))
+        });
+    let recv_val = if skip_static_obj_recv {
+        None
+    } else {
+        match &kc.recv {
+            Some(r) => Some(lower_expr(low, r, true, fuel)?),
+            None => None,
+        }
     };
     lower_kcall_with_recv(low, kp, kc, recv_val, res_ty, prov, need_value, fuel)
 }
@@ -2676,16 +2700,10 @@ fn lower_kcall_with_recv<'a>(
     if let Some(rv) = recv_val {
         argv.push(rv);
         if kc.default.is_some() {
-            // Check whether stub's param 0 is the instance receiver.
-            let target_is_instance = low
-                .cx
-                .program
-                .method_def(kc.target)
-                .and_then(|(c, i)| c.methods.get(i))
-                .is_some_and(|d| !d.access.is_static());
-            if target_is_instance {
-                param_cursor = 1;
-            }
+            // For a static `$default` stub, any explicit receiver `rv` (whether the dispatch
+            // receiver of an instance method OR the extension receiver of a top-level extension
+            // function) occupies JVM parameter slot 0.
+            param_cursor = 1;
         }
     }
 
@@ -3684,7 +3702,143 @@ fn resolve_multifile_facade_method(
     mid
 }
 
+/// Whether an `ObjectRef(obj_ty)` qualifier matches a static target declared on `target_cls`
+/// (same class, subclass/supertype, companion, or outer/enclosing class).
+fn object_ref_matches_static_owner(
+    low: &MethodLowerer<'_, '_>,
+    kp: &KotlinProgram,
+    obj_ty: TypeId,
+    target_cls: TypeId,
+) -> bool {
+    let program = low.cx.program;
+    let related = |a: TypeId, b: TypeId| {
+        a == b
+            || program.is_subtype(a, b) == Subtype::Yes
+            || program.is_subtype(b, a) == Subtype::Yes
+    };
+    if related(obj_ty, target_cls) {
+        return true;
+    }
+    let outer_of = |ty: TypeId| -> Option<TypeId> {
+        if let Some(cid) = program.class_id(ty) {
+            if let Some(&outer_cid) = kp.facts().companions().get(&cid) {
+                if let Some(outer_def) = program.get_class_by_id(outer_cid) {
+                    return Some(outer_def.ty);
+                }
+            }
+        }
+        if let Some(dexrs_model::Enclosing::Class(et)) = program.class_decl(ty).map(|d| d.enclosing)
+        {
+            return Some(et);
+        }
+        None
+    };
+    if let Some(obj_outer) = outer_of(obj_ty) {
+        if related(obj_outer, target_cls) {
+            return true;
+        }
+    }
+    if let Some(tgt_outer) = outer_of(target_cls) {
+        if related(obj_ty, tgt_outer) {
+            return true;
+        }
+    }
+    let ast_companion_of = |outer_ty: TypeId| -> Option<TypeId> {
+        let comp_cid = low
+            .cx
+            .class_by_ty
+            .get(&outer_ty)
+            .and_then(|c| c.kotlin.as_deref())
+            .and_then(|kc| kc.companion)?;
+        low.cx.class_by_id.get(&comp_cid).map(|c| c.ty)
+    };
+    if let Some(comp_ty) = ast_companion_of(obj_ty) {
+        if related(comp_ty, target_cls) {
+            return true;
+        }
+    }
+    if let Some(comp_ty) = ast_companion_of(target_cls) {
+        if related(obj_ty, comp_ty) {
+            return true;
+        }
+    }
+    if program.class_id(obj_ty).is_none() || program.class_id(target_cls).is_none() {
+        let symbols = low.cx.symbols();
+        let obj_desc = symbols.type_desc(obj_ty);
+        let tgt_desc = symbols.type_desc(target_cls);
+        let is_companion_desc = |outer: &str, inner: &str| {
+            outer
+                .strip_suffix(';')
+                .and_then(|p| inner.strip_prefix(p))
+                .is_some_and(|rest| rest == "$Companion;")
+        };
+        if is_companion_desc(obj_desc, tgt_desc) || is_companion_desc(tgt_desc, obj_desc) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Reads a Kotlin or Java-getter property (`docs/VERIFY.md` §2.2).
+/// Whether `prop` reads a static field or a 0-parameter `@JvmStatic` getter on a class matching
+/// `obj_ty` (so an `ObjectRef(obj_ty)` qualifier such as `Dispatchers` in `Dispatchers.Main` is
+/// purely syntactic and must NOT emit `sget Dispatchers.INSTANCE`).
+fn prop_read_is_static_no_recv(
+    low: &MethodLowerer<'_, '_>,
+    kp: &KotlinProgram,
+    obj_ty: TypeId,
+    prop: &PropRef,
+) -> bool {
+    let symbols = low.cx.symbols();
+    match prop {
+        PropRef::JavaGetter { get, .. } => {
+            let is_static = low
+                .cx
+                .program
+                .method_def(*get)
+                .and_then(|(c, i)| c.methods.get(i))
+                .is_some_and(|d| d.access.is_static());
+            let matches_sig_and_owner = symbols.get_method(*get).is_some_and(|ms| {
+                object_ref_matches_static_owner(low, kp, obj_ty, ms.class)
+                    && symbols
+                        .get_proto(ms.proto)
+                        .is_some_and(|pr| pr.params.is_empty())
+            });
+            is_static && matches_sig_and_owner
+        }
+        PropRef::Kotlin(pid) => lookup_property_info(low, kp, *pid).is_some_and(|p| {
+            if let Some(getter) = p.getter {
+                let is_static = low
+                    .cx
+                    .program
+                    .method_def(getter)
+                    .and_then(|(c, i)| c.methods.get(i))
+                    .is_some_and(|d| d.access.is_static());
+                let matches_sig_and_owner = symbols.get_method(getter).is_some_and(|ms| {
+                    object_ref_matches_static_owner(low, kp, obj_ty, ms.class)
+                        && symbols
+                            .get_proto(ms.proto)
+                            .is_some_and(|pr| pr.params.is_empty())
+                });
+                is_static && matches_sig_and_owner
+            } else if let Some(fid) = p.field {
+                let is_static = low
+                    .cx
+                    .program
+                    .field_def(fid)
+                    .and_then(|(c, i)| c.fields.get(i))
+                    .is_some_and(|d| d.access.is_static());
+                is_static
+                    && symbols.get_field(fid).is_some_and(|fs| {
+                        object_ref_matches_static_owner(low, kp, obj_ty, fs.class)
+                    })
+            } else {
+                false
+            }
+        }),
+    }
+}
+
 pub(crate) fn read_property(
     low: &mut MethodLowerer<'_, '_>,
     kp: &KotlinProgram,
@@ -3740,11 +3894,21 @@ pub(crate) fn read_property(
                     .and_then(|(c, i)| c.methods.get(i))
                     .is_some_and(|d| d.access.is_static());
                 let (kind, target_mid, argv) = if is_static {
-                    (
-                        InvokeKind::Static,
-                        resolve_multifile_facade_method(low.cx.program, kp, getter),
-                        Vec::new(),
-                    )
+                    let target = resolve_multifile_facade_method(low.cx.program, kp, getter);
+                    let takes_recv = symbols
+                        .get_method(target)
+                        .and_then(|ms| symbols.get_proto(ms.proto))
+                        .is_some_and(|pr| pr.params.len() == 1);
+                    let args = if takes_recv {
+                        if let Some(r) = recv.or(low.this_val) {
+                            vec![r]
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    (InvokeKind::Static, target, args)
                 } else {
                     let mut r = recv.or(low.this_val).ok_or_else(|| {
                         Unverified::NoLowering("kotlin getter without receiver".into())
@@ -4033,7 +4197,23 @@ fn lower_object_ref(
     fuel: &mut Fuel,
 ) -> Result<DraftVal, Unverified> {
     let symbols = low.cx.symbols();
-    // 1. Check for `INSTANCE` static field on `ty` (object / data object).
+    // 1. Check for `RuntimeRole::Unit` field or literal `INSTANCE` static field on `ty`.
+    if let Some(kp) = low.cx.kotlin {
+        if kp.runtime().types(RuntimeRole::Unit).contains(&ty) {
+            if let Some(&uf) = kp.runtime().fields(RuntimeRole::Unit).first() {
+                return low
+                    .ssa
+                    .emit_val(TypeHint::Exact(ty), Some(ty), prov, fuel, |dst| {
+                        DraftOp::StaticGet {
+                            dst,
+                            kind: ElemKind::Object,
+                            field: FieldTarget::Field(uf),
+                        }
+                    })
+                    .map_err(ssa_to_unverified);
+            }
+        }
+    }
     if let Some(def) = low.cx.program.class(ty) {
         if let Some(f) = def.fields.iter().find(|f| {
             f.access.is_static()
@@ -4121,6 +4301,34 @@ fn lower_object_ref(
                     }
                 })
                 .map_err(ssa_to_unverified);
+        }
+        // 2b. R8-renamed `INSTANCE` field on a Kotlin `object` / `data object` (checked AFTER
+        //     companions so a class's `static final EMPTY: T` constant on a class with a companion
+        //     is never mistaken for `INSTANCE`).
+        let is_kotlin_object = low
+            .cx
+            .kotlin
+            .is_some_and(|kp| kp.facts().objects().contains(&def.id));
+        if is_kotlin_object {
+            let mut self_finals = def.fields.iter().filter(|f| {
+                f.access.is_static()
+                    && f.access.is_final()
+                    && symbols.get_field(f.id).is_some_and(|fs| fs.ty == ty)
+            });
+            if let Some(first) = self_finals.next() {
+                if self_finals.next().is_none() {
+                    return low
+                        .ssa
+                        .emit_val(TypeHint::Exact(ty), Some(ty), prov, fuel, |dst| {
+                            DraftOp::StaticGet {
+                                dst,
+                                kind: ElemKind::Object,
+                                field: FieldTarget::Field(first.id),
+                            }
+                        })
+                        .map_err(ssa_to_unverified);
+                }
+            }
         }
     }
     // 3. Fallback: external `INSTANCE` static field (e.g. `kotlin.Unit.INSTANCE` from stdlib).

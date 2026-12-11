@@ -17,6 +17,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{BuildHasher, Hasher};
 
 use dexrs_ast::{
     ElvisDefault, Expr, ExprKind, JBinOp, JType, JUnOp, KBlock, KNull, Literal, LocalDecl, LocalId,
@@ -34,7 +35,82 @@ use super::flow::{
 use super::kty::{
     KTy, Known, MAX_ARRAY_DIMS, Null, is_number, join_types, of_jtype, of_ktype, promoted,
 };
+use super::overload::OverloadCache;
 use super::{KotlinTypeError, KotlinTypeErrorKind};
+
+/// Fast non-cryptographic hasher (`FxHash`) for internal pointer/id lookup tables.
+#[derive(Default)]
+pub(crate) struct FxHasher {
+    hash: u64,
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        while let Some((&chunk, rest)) = bytes.split_first_chunk::<8>() {
+            self.hash = (self.hash.rotate_left(5) ^ u64::from_ne_bytes(chunk)).wrapping_mul(K);
+            bytes = rest;
+        }
+        for &b in bytes {
+            self.hash = (self.hash.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.hash = (self.hash.rotate_left(5) ^ u64::from(i)).wrapping_mul(K);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.hash = (self.hash.rotate_left(5) ^ i).wrapping_mul(K);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+/// [`BuildHasher`] for [`FxHasher`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FxBuildHasher;
+
+impl BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher::default()
+    }
+}
+
+/// Internal `HashMap` backed by [`FxHasher`].
+pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+
+/// Borrowed (unit/class-shared) or owned (single-query) [`OverloadCache`].
+pub(crate) enum SharedOverloadCache<'s> {
+    Borrowed(&'s RefCell<OverloadCache>),
+    Owned(RefCell<OverloadCache>),
+}
+
+impl SharedOverloadCache<'_> {
+    #[inline]
+    pub(crate) fn as_ref_cell(&self) -> &RefCell<OverloadCache> {
+        match self {
+            Self::Borrowed(c) => c,
+            Self::Owned(c) => c,
+        }
+    }
+}
 
 /// How deep the typing of one expression follows its operands; past it the expression is
 /// undecided. Twice what `dexrs_ast::verify` accepts, as for Java.
@@ -101,8 +177,13 @@ pub(crate) struct Cx<'s, 'a> {
     out: Cell<bool>,
     /// Next version id for derived [`Env`]s.
     env_ver: Cell<u32>,
-    /// Typed nodes, by address and [`Env::version`].
-    memo: RefCell<HashMap<(usize, u32), KTy>>,
+    /// Monotonic epoch bumped whenever `declared` is mutated (`declare` / `clear_declared`),
+    /// included in `memo`'s key so `clear_declared()` / `declare()` never serve stale entries.
+    declared_epoch: Cell<u32>,
+    /// Typed nodes, by address, [`Env::version`], and `declared_epoch`.
+    memo: RefCell<FxHashMap<(usize, u32, u32), KTy>>,
+    /// Shared overload-resolution cache (per class/unit in legalise, per query in checker).
+    overload_cache: SharedOverloadCache<'s>,
 }
 
 impl<'s, 'a> Cx<'s, 'a> {
@@ -115,8 +196,14 @@ impl<'s, 'a> Cx<'s, 'a> {
         units: u64,
     ) -> Self {
         let program = scope.program();
+        let known = Known::of(program);
         if units == 0 {
-            return Self::exhausted_empty(scope, program, locals);
+            return Self::exhausted_empty(
+                scope,
+                known,
+                locals,
+                SharedOverloadCache::Owned(RefCell::new(OverloadCache::default())),
+            );
         }
         let mut left = units;
         let mut exhausted = false;
@@ -137,37 +224,75 @@ impl<'s, 'a> Cx<'s, 'a> {
         };
         Self::build(
             scope,
-            program,
+            known,
             locals,
             None,
             Cow::Owned(stability),
+            SharedOverloadCache::Owned(RefCell::new(OverloadCache::default())),
             units,
             left,
             exhausted,
         )
     }
 
-    /// A context reusing precomputed `stability` facts (for multi-pass legalise without
-    /// rescanning the body on each pass), supplying `method` directly so legalise sees the
-    /// enclosing method's parameters, `kind` and `KotlinFunDecl` even when `scope` has no
-    /// immutable `UnitAst` borrow.
-    pub(crate) fn with_stability_and_method(
+    /// A context for standalone expression legalisation reusing precomputed `known` and
+    /// `overload_cache` across all passes on the expression.
+    pub(crate) fn with_known_and_cache(
+        scope: &'s Scope<'a>,
+        locals: &'s [LocalDecl],
+        known: Known,
+        overload_cache: &'s RefCell<OverloadCache>,
+        units: u64,
+    ) -> Self {
+        if units == 0 {
+            return Self::exhausted_empty(
+                scope,
+                known,
+                locals,
+                SharedOverloadCache::Borrowed(overload_cache),
+            );
+        }
+        Self::build(
+            scope,
+            known,
+            locals,
+            None,
+            Cow::Owned(BodyStability::default()),
+            SharedOverloadCache::Borrowed(overload_cache),
+            units,
+            units,
+            false,
+        )
+    }
+
+    /// A context reusing precomputed `stability`, `known`, and `overload_cache` (for multi-pass
+    /// legalise without rescanning the body or rebuilding `Known` / `OverloadCache` on each pass),
+    /// supplying `method` directly so legalise sees the enclosing method's parameters, `kind` and
+    /// `KotlinFunDecl` even when `scope` has no immutable `UnitAst` borrow.
+    pub(crate) fn with_stability_method_and_cache(
         scope: &'s Scope<'a>,
         locals: &'s [LocalDecl],
         stability: &'s BodyStability,
         method: Option<MethodView<'s>>,
+        known: Known,
+        overload_cache: &'s RefCell<OverloadCache>,
         units: u64,
     ) -> Self {
-        let program = scope.program();
         if units == 0 {
-            return Self::exhausted_empty(scope, program, locals);
+            return Self::exhausted_empty(
+                scope,
+                known,
+                locals,
+                SharedOverloadCache::Borrowed(overload_cache),
+            );
         }
         Self::build(
             scope,
-            program,
+            known,
             locals,
             method,
             Cow::Borrowed(stability),
+            SharedOverloadCache::Borrowed(overload_cache),
             units,
             units,
             false,
@@ -176,12 +301,13 @@ impl<'s, 'a> Cx<'s, 'a> {
 
     fn exhausted_empty(
         scope: &'s Scope<'a>,
-        program: &'a Program<'a>,
+        known: Known,
         locals: &'s [LocalDecl],
+        overload_cache: SharedOverloadCache<'s>,
     ) -> Self {
         Self {
             scope,
-            known: Known::of(program),
+            known,
             locals,
             method: None,
             decl: None,
@@ -192,17 +318,20 @@ impl<'s, 'a> Cx<'s, 'a> {
             budget: Cell::new(0),
             out: Cell::new(true),
             env_ver: Cell::new(1),
-            memo: RefCell::new(HashMap::new()),
+            declared_epoch: Cell::new(0),
+            memo: RefCell::new(FxHashMap::default()),
+            overload_cache,
         }
     }
 
     #[allow(clippy::too_many_arguments, reason = "internal Cx constructor")]
     fn build(
         scope: &'s Scope<'a>,
-        program: &'a Program<'a>,
+        known: Known,
         locals: &'s [LocalDecl],
         explicit_method: Option<MethodView<'s>>,
         stability: Cow<'s, BodyStability>,
+        overload_cache: SharedOverloadCache<'s>,
         initial: u64,
         left: u64,
         exhausted: bool,
@@ -224,7 +353,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         }
         Self {
             scope,
-            known: Known::of(program),
+            known,
             locals,
             method,
             decl,
@@ -235,13 +364,27 @@ impl<'s, 'a> Cx<'s, 'a> {
             budget: Cell::new(left),
             out: Cell::new(exhausted),
             env_ver: Cell::new(1),
-            memo: RefCell::new(HashMap::new()),
+            declared_epoch: Cell::new(0),
+            memo: RefCell::new(FxHashMap::default()),
+            overload_cache,
         }
     }
 
     /// The program.
     pub(crate) fn program(&self) -> &'a Program<'a> {
         self.scope.program()
+    }
+
+    /// The shared overload-resolution cache.
+    #[inline]
+    pub(crate) fn overload_cache(&self) -> &RefCell<OverloadCache> {
+        self.overload_cache.as_ref_cell()
+    }
+
+    /// Remaining work units in this context's budget.
+    #[inline]
+    pub(crate) fn budget_remaining(&self) -> u64 {
+        self.budget.get()
     }
 
     /// A fresh monotonic version number for [`Env`].
@@ -255,6 +398,17 @@ impl<'s, 'a> Cx<'s, 'a> {
     /// is rewritten in place so stale pointer entries and freed-address ABA reuse cannot occur).
     pub(crate) fn clear_memo(&self) {
         self.memo.borrow_mut().clear();
+    }
+
+    /// Resets per-local declared types learnt during a pass and bumps `declared_epoch` so
+    /// cached expression types from earlier declarations cannot be reused.
+    pub(crate) fn clear_declared(&self) {
+        self.declared.borrow_mut().fill(None);
+        let next = self.declared_epoch.get().wrapping_add(1);
+        self.declared_epoch.set(next);
+        if next == 0 {
+            self.clear_memo();
+        }
     }
 
     /// Whether local `l` is eligible for smart casts (`docs/KOTLIN.md` §4.13): not assigned
@@ -358,6 +512,11 @@ impl<'s, 'a> Cx<'s, 'a> {
         k.lit = None;
         if let Some(slot) = self.declared.borrow_mut().get_mut(l.index()) {
             *slot = Some(k);
+            let next = self.declared_epoch.get().wrapping_add(1);
+            self.declared_epoch.set(next);
+            if next == 0 {
+                self.clear_memo();
+            }
         }
     }
 
@@ -474,15 +633,20 @@ impl<'s, 'a> Cx<'s, 'a> {
     }
 
     /// The Kotlin type of field `f`'s value (`ty` its Java type): its metadata slot, else
-    /// a platform type. When R8 reuses a register (`iget-object p0, p0, C.f`), `expr.ty` can be
-    /// widened to `Object` or an unrelated class (e.g. `this`'s class); prefer the field's
-    /// declared JVM class in that case.
+    /// a platform type. A visible non-const JVM-only `MemberAst::Field` in a Kotlin unit prints
+    /// `: T?` (`decl.rs:kt_field_decl`), so kotlinc sees `Null::Nullable` regardless of metadata.
+    /// When R8 reuses a register (`iget-object p0, p0, C.f`), `expr.ty` can be widened to `Object`
+    /// or an unrelated class (e.g. `this`'s class); prefer the field's declared JVM class in that
+    /// case.
     pub(crate) fn field_type(&self, f: FieldId, ty: &JType) -> KTy {
-        let null = self
-            .scope
-            .sigs()
-            .kotlin_field(f)
-            .map_or(Null::Platform, Null::of_slot);
+        let null = if is_jvm_nullable_field(self.scope, f) {
+            Null::Nullable
+        } else {
+            self.scope
+                .sigs()
+                .kotlin_field(f)
+                .map_or(Null::Platform, Null::of_slot)
+        };
         let f_ty = self.program().symbols().field(f).ty;
         if f_ty != self.known.object
             && self.program().symbols().type_desc(f_ty).starts_with('L')
@@ -528,26 +692,33 @@ impl<'s, 'a> Cx<'s, 'a> {
         ty: &JType,
         is_suspend_kcall: bool,
     ) -> KTy {
-        let null = m
-            .and_then(|mid| self.scope.sigs().kotlin_method(mid))
-            .map_or_else(
-                || {
-                    // A JVM-only static method in the same Kotlin unit prints its reference return
-                    // type as nullable `T?` (`decl.rs:kt_jmethod`), never as a platform type.
-                    if let Some(mid) = m {
-                        if let Some(ast_m) = find_method(self.scope, mid) {
-                            if ast_m.hidden.is_none()
-                                && ast_m.kotlin.is_none()
-                                && ast_m.access.is_static()
+        let is_unfolded_getter =
+            !is_suspend_kcall && m.is_some_and(|mid| is_unfolded_kotlin_getter(self.scope, mid));
+        let null = if is_unfolded_getter {
+            Null::Nullable
+        } else {
+            m.and_then(|mid| self.scope.sigs().kotlin_method(mid))
+                .map_or_else(
+                    || {
+                        // A JVM-only static method in the same Kotlin unit prints its reference
+                        // return type as nullable `T?` (`decl.rs:kt_fun_from_jvm`), never as a
+                        // platform type.
+                        if let Some(mid) = m {
+                            if super::legalise::is_static_jvm_method(mid)
+                                || find_method(self.scope, mid).is_some_and(|ast_m| {
+                                    ast_m.hidden.is_none()
+                                        && ast_m.kotlin.is_none()
+                                        && ast_m.access.is_static()
+                                })
                             {
                                 return Null::Nullable;
                             }
                         }
-                    }
-                    Null::Platform
-                },
-                |d| Null::of_slot(&d.ret),
-            );
+                        Null::Platform
+                    },
+                    |d| Null::of_slot(&d.ret),
+                )
+        };
         // A `suspend fun` erases its JVM return type to `java.lang.Object`; for a Kotlin-level
         // suspend `KCall`, recover the Kotlin return type and exact nullability from metadata
         // regardless of whether `e.ty` was already retyped from `Object` (e.g. by
@@ -779,7 +950,11 @@ impl<'s, 'a> Cx<'s, 'a> {
         if depth > TYPE_DEPTH || !self.step() {
             return KTy::unknown(e.ty.clone());
         }
-        let key = (std::ptr::from_ref(e) as usize, env.version());
+        let key = (
+            std::ptr::from_ref(e) as usize,
+            env.version(),
+            self.declared_epoch.get(),
+        );
         if let Some(k) = self.memo.borrow().get(&key) {
             return k.clone();
         }
@@ -1406,6 +1581,68 @@ pub(crate) fn find_method<'a>(scope: &Scope<'a>, m: MethodId) -> Option<&'a Meth
         .find(|x| x.id == m)
 }
 
+/// Whether `f` is printed in its JVM-faithful form as `: T?` by `dexrs-ast`'s `kt_field_decl`
+/// (a visible non-`const` `MemberAst::Field` in the current Kotlin unit).
+fn is_jvm_nullable_field(scope: &Scope<'_>, f: FieldId) -> bool {
+    if super::legalise::is_jvm_nullable_field(f) {
+        return true;
+    }
+    let find_in = |classes: &[dexrs_ast::ClassAst]| -> bool {
+        for c in classes {
+            for mem in &c.members {
+                if let dexrs_ast::MemberAst::Field(fa) = mem {
+                    if fa.id == f {
+                        let a = fa.access;
+                        let is_const_candidate = a.is_public() && a.is_static() && a.is_final();
+                        return fa.hidden.is_none() && !fa.ty.is_primitive() && !is_const_candidate;
+                    }
+                }
+            }
+        }
+        false
+    };
+    if let Some(unit) = scope.unit() {
+        return find_in(&unit.classes);
+    }
+    if let Some(idx) = scope.index() {
+        if let Some(fsym) = scope.program().symbols().get_field(f) {
+            if let Some(c) = idx.class(fsym.class) {
+                return find_in(std::slice::from_ref(c));
+            }
+        }
+    }
+    false
+}
+
+/// Whether `m` is an unfolded Kotlin property getter in a program Kotlin unit (still invoked via
+/// `ExprKind::Call` rather than `PropertyRead`), which `kt_fun_from_jvm` prints as `: T?`.
+fn is_unfolded_kotlin_getter(scope: &Scope<'_>, mid: MethodId) -> bool {
+    let Some(planned) = scope
+        .facts()
+        .plan
+        .kotlin()
+        .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+    else {
+        return false;
+    };
+    let Some(decl) = planned.program.decl_of_method(mid) else {
+        return false;
+    };
+    if !matches!(decl.kind, crate::plan::MemberDeclKind::Getter(_)) {
+        return false;
+    }
+    if super::legalise::is_folded_or_kotlin_method(mid)
+        || !find_method(scope, mid).is_none_or(|m| m.hidden.is_none() && m.kotlin.is_none())
+    {
+        return false;
+    }
+    scope
+        .facts()
+        .plan
+        .unit_of(decl.class)
+        .is_some_and(|u| planned.units.is_kotlin_unit(u))
+}
+
 /// The `JType` of type `t` by its descriptor.
 pub(crate) fn desc_jtype(program: &Program<'_>, mut t: TypeId) -> Option<JType> {
     let s = program.symbols();
@@ -1591,4 +1828,84 @@ pub fn cast_prints_non_null(e: &Expr) -> bool {
         depth += 1;
     }
     dexrs_ast::kotlin_cast_prints_non_null(cur)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests assert directly on Cx::memo epoch invalidation"
+)]
+mod tests {
+    use std::path::PathBuf;
+
+    use dexrs_ast::{Expr, JType, LocalDecl, LocalId};
+    use dexrs_container::Artifact;
+    use dexrs_idioms::{Plan, PlanParts, Scope, UnitFacts, UnitId};
+    use dexrs_model::{Program, Role};
+    use dexrs_types::UnitSignatures;
+
+    use super::*;
+
+    #[test]
+    fn memo_key_includes_declared_epoch_across_declare_and_clear_declared() {
+        let dex_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/check/j.dex");
+        let artifact = Artifact::open(dex_path).expect("open j.dex");
+        let entries = artifact.dex_entries().expect("dex entries");
+        let mut program = Program::new();
+        for e in &entries {
+            let dex = e.open().expect("open entry");
+            program
+                .add_dex(&e.to_string(), dex, Role::Primary)
+                .expect("add dex");
+        }
+        program.finish().expect("finish");
+
+        let str_ty = program
+            .symbols()
+            .lookup_type("Ljava/lang/String;")
+            .expect("String type");
+        let cls_ty = program.symbols().lookup_type("Ltest/J;").expect("J class");
+        let plan = Plan::new(&program, PlanParts::default()).expect("plan");
+        let sigs = UnitSignatures::builder(&program).finish();
+        let methods = Vec::new();
+        let facts = UnitFacts {
+            program: &program,
+            plan: &plan,
+            sigs: &sigs,
+            unit: UnitId(0),
+            methods: &methods,
+            lift_other: &|_| None,
+        };
+        let scope = Scope::new(&facts, cls_ty);
+
+        let locals = vec![LocalDecl::var(JType::class(str_ty))];
+        let cx = Cx::new(&scope, &locals, &[], 10_000);
+        let env = Env::empty();
+        let expr = Expr::local(LocalId(0), JType::class(str_ty));
+
+        // Initial lookup at `Env::empty()` (`version == 0`): undeclared local defaults to Nullable.
+        let initial = cx.ty(&expr, &env);
+        assert_eq!(initial.null, Null::Nullable);
+
+        // `declare()` must bump `declared_epoch` so the same `(expr_ptr, version == 0)` is NOT
+        // served from the stale memo entry.
+        cx.declare(LocalId(0), KTy::new(JType::class(str_ty), Null::NotNull));
+        let declared = cx.ty(&expr, &env);
+        assert_eq!(
+            declared.null,
+            Null::NotNull,
+            "declare() must invalidate memo at Env::empty() (version == 0)"
+        );
+
+        // `clear_declared()` must bump `declared_epoch` again so the `NotNull` entry is NOT
+        // served from memo after clearing!
+        cx.clear_declared();
+        let after_clear = cx.ty(&expr, &env);
+        assert_eq!(
+            after_clear.null,
+            Null::Nullable,
+            "clear_declared() must never serve stale version == 0 memo entries"
+        );
+    }
 }

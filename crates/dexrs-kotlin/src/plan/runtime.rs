@@ -1763,9 +1763,12 @@ fn ref_boxes(cx: &mut Cx<'_, '_, '_>) -> Vec<Vec<RoleMember>> {
 fn default_marker(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
     let p = cx.program;
     let int_ty = p.symbols().lookup_type("I");
-    // Track per candidate marker type: (distinct classes using it, used after an `int` mask).
+    // Track per candidate marker type: (distinct classes using it, used after an `int` mask,
+    // used as sole parameter of a 1-arg synthetic `<init>(T)` — Kotlin companion marker ctor).
     let mut used_classes: BTreeMap<TypeId, BTreeSet<dexrs_model::ClassId>> = BTreeMap::new();
     let mut used_after_int: BTreeSet<TypeId> = BTreeSet::new();
+    let mut used_after_int_non_leading_int: BTreeSet<TypeId> = BTreeSet::new();
+    let mut used_as_sole_ctor_param: BTreeSet<TypeId> = BTreeSet::new();
     for class in p.classes() {
         for d in &class.methods {
             if !d.access.is_synthetic() || shape::name(p, d.id) != "<init>" {
@@ -1774,22 +1777,32 @@ fn default_marker(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
             if let Some((params, _)) = shape::signature(p, d.id) {
                 if let Some(&last) = params.last() {
                     used_classes.entry(last).or_default().insert(class.id);
-                    if params.len() >= 2 && params.get(params.len() - 2).copied() == int_ty {
+                    if params.len() == 1 {
+                        used_as_sole_ctor_param.insert(last);
+                    } else if params.get(params.len() - 2).copied() == int_ty {
                         used_after_int.insert(last);
+                        if params.first().copied() != int_ty {
+                            used_after_int_non_leading_int.insert(last);
+                        }
                     }
                 }
             }
         }
     }
-    let mut out = Vec::new();
+    let mut cands: Vec<TypeId> = Vec::new();
     for (t, classes) in used_classes {
         let Some(class) = p.class(t) else { continue };
         // Exclude javac's synthetic `$1` access-constructor tag classes: `DefaultConstructorMarker`
         // is non-synthetic, has no fields, no non-private methods, and is used either after an
-        // `int` mask or across multiple distinct classes.
+        // `int` mask or across multiple distinct classes. R8 may also turn an uninstantiated
+        // `DefaultConstructorMarker` into `public abstract` with zero methods and zero subclasses.
+        let is_marker_flags = class.access.is_final()
+            || (class.access.is_abstract()
+                && class.methods.is_empty()
+                && p.subclasses(class.ty).is_empty());
         if class.access.is_interface()
             || class.access.is_synthetic()
-            || !class.access.is_final()
+            || !is_marker_flags
             || class.superclass != Some(p.object_type())
             || !class.interfaces.is_empty()
             || !class.fields.is_empty()
@@ -1804,10 +1817,54 @@ fn default_marker(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
             .iter()
             .all(|d| shape::name(p, d.id) == "<init>" && d.access.is_private());
         if only_private_ctor {
-            out.push(RoleMember::Type(t));
+            cands.push(t);
         }
     }
-    out
+    // When multiple empty marker classes exist (e.g. `DefaultConstructorMarker` alongside
+    // `kotlinx.serialization.internal.SerializationConstructorMarker` or Dagger markers):
+    // 1) `DefaultConstructorMarker` is used BOTH after an `int` mask (`<init>(..., int, T)`) AND
+    //    as a 1-arg companion ctor (`<init>(T)`), unlike `SerializationConstructorMarker` (whose
+    //    `int seen` mask is param 0) and Dagger markers (never after an `int` mask).
+    // 2) Otherwise keep candidates used in either Kotlin marker position (after an `int` mask OR
+    //    as a sole 1-arg ctor param — never discarding `used_as_sole_ctor_param` in favor of
+    //    `after_int`), and exclude `SerializationConstructorMarker`-shaped candidates whose
+    //    `after_int` ctors all start with `I` and never appear as a sole ctor param.
+    if cands.len() > 1 {
+        let both: Vec<TypeId> = cands
+            .iter()
+            .copied()
+            .filter(|t| used_after_int.contains(t) && used_as_sole_ctor_param.contains(t))
+            .collect();
+        if !both.is_empty() {
+            return both.into_iter().map(RoleMember::Type).collect();
+        }
+        let kotlin_shaped: Vec<TypeId> = cands
+            .iter()
+            .copied()
+            .filter(|t| used_after_int.contains(t) || used_as_sole_ctor_param.contains(t))
+            .collect();
+        let pool = if kotlin_shaped.is_empty() {
+            &cands
+        } else {
+            &kotlin_shaped
+        };
+        if pool.len() > 1 {
+            let non_ser: Vec<TypeId> = pool
+                .iter()
+                .copied()
+                .filter(|t| {
+                    !(used_after_int.contains(t)
+                        && !used_as_sole_ctor_param.contains(t)
+                        && !used_after_int_non_leading_int.contains(t))
+                })
+                .collect();
+            if !non_ser.is_empty() {
+                return non_ser.into_iter().map(RoleMember::Type).collect();
+            }
+        }
+        return pool.iter().copied().map(RoleMember::Type).collect();
+    }
+    cands.into_iter().map(RoleMember::Type).collect()
 }
 
 /// What the coroutine recognisers found by shape.
@@ -2200,8 +2257,13 @@ fn boxing(cx: &mut Cx<'_, '_, '_>) -> Vec<Vec<RoleMember>> {
     out
 }
 
-fn null_out(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
-    let mut out = Vec::new();
+fn null_out(
+    cx: &mut Cx<'_, '_, '_>,
+    bases: &BTreeSet<TypeId>,
+    continuation_ty: Option<TypeId>,
+) -> Vec<RoleMember> {
+    let p = cx.program;
+    let mut cands: Vec<MethodId> = Vec::new();
     for m in cx.statics("(Ljava/lang/Object;)Ljava/lang/Object;", 4) {
         let Some(ir) = cx.lift(m) else { continue };
         let null = shape::returns(&ir)
@@ -2215,10 +2277,119 @@ fn null_out(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
                 )
             });
         if null && shape::effect_count(&ir) == 0 {
-            out.push(RoleMember::Method(m));
+            cands.push(m);
         }
     }
-    out
+    if cands.is_empty() {
+        return Vec::new();
+    }
+    // 1. Disambiguate by `SourceFile: "Spilling.kt"` or `@Metadata` `d2` naming
+    //    `nullOutSpilledVariable` (Kotlin 2.2+ R8-renamed `SpillingKt`).
+    let meta_matches: Vec<RoleMember> = cands
+        .iter()
+        .copied()
+        .filter(|&m| is_spilling_class(p, p.symbols().method(m).class))
+        .map(RoleMember::Method)
+        .collect();
+    if !meta_matches.is_empty() {
+        return meta_matches;
+    }
+    // 2. Narrow to non-interface, non-synthetic classes with no fields (`SpillingKt` facade shape,
+    //    excluding e.g. Java `@FunctionalInterface` synthetic nop lambdas like `FailableFunction`).
+    let facade_cands: Vec<MethodId> = cands
+        .iter()
+        .copied()
+        .filter(|&m| {
+            shape::method_def(p, m).is_some_and(|(cls, md)| {
+                !cls.access.is_interface()
+                    && !md.access.is_synthetic()
+                    && cls.superclass == Some(p.object_type())
+                    && cls.interfaces.is_empty()
+                    && cls.fields.is_empty()
+            })
+        })
+        .collect();
+    let pool = if facade_cands.is_empty() {
+        &cands
+    } else {
+        &facade_cands
+    };
+    // 3. Corroboration: called from a coroutine state machine (`bases` subclass) or
+    //    a suspend function taking `Continuation`. Run on `pool` before accepting even a single
+    //    non-`is_spilling_class` candidate; if `bases`/`continuation_ty` exist with zero
+    //    coroutine callers, return empty.
+    if !bases.is_empty() || continuation_ty.is_some() {
+        return pool
+            .iter()
+            .copied()
+            .filter(|&m| {
+                p.xrefs_to_method(m).iter().any(|site| {
+                    shape::method_def(p, site.method).is_some_and(|(owner, _)| {
+                        bases.contains(&owner.ty)
+                            || p.superclass_chain(owner.ty).any(|t| bases.contains(&t))
+                            || continuation_ty.is_some_and(|ct| {
+                                shape::signature(p, site.method).is_some_and(|(ps, ret)| {
+                                    ret == p.object_type() && ps.last() == Some(&ct)
+                                })
+                            })
+                    })
+                })
+            })
+            .map(RoleMember::Method)
+            .collect();
+    }
+    pool.iter().copied().map(RoleMember::Method).collect()
+}
+
+/// Checks whether `ty` is Kotlin 2.2+'s `SpillingKt` facade (even when R8 renamed it),
+/// via `SourceFile == "Spilling.kt"` or `@Metadata` `d2` containing `"nullOutSpilledVariable"`.
+fn is_spilling_class(program: &Program<'_>, ty: TypeId) -> bool {
+    let Some(def) = program.class(ty) else {
+        return false;
+    };
+    if def
+        .source_file
+        .and_then(|id| program.symbols().get_string(id))
+        == Some("Spilling.kt")
+    {
+        return true;
+    }
+    let Some(dex) = program.get_dex(def.dex) else {
+        return false;
+    };
+    let Ok(item) = dex.class_def(def.def_idx) else {
+        return false;
+    };
+    let Ok(Some(dir)) = dex.annotations_directory(&item) else {
+        return false;
+    };
+    let Ok(Some(set)) = dir.class_annotations() else {
+        return false;
+    };
+    let Ok(Some(ann)) = set.find(dex, "Lkotlin/Metadata;") else {
+        return false;
+    };
+    for el in ann.annotation.elements() {
+        let Ok(el) = el else { continue };
+        let Ok(name) = dex.string(el.name) else {
+            continue;
+        };
+        if name != "d2" {
+            continue;
+        }
+        if let dexrs_format::EncodedValue::Array(arr) = el.value {
+            for item in &arr {
+                if let Ok(dexrs_format::EncodedValue::String(idx)) = item {
+                    if let Ok(s) = dex.string(idx) {
+                        if s == "nullOutSpilledVariable" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn debug_metadata(cx: &mut Cx<'_, '_, '_>, bases: &BTreeSet<TypeId>) -> Vec<RoleMember> {
@@ -3255,7 +3426,14 @@ pub(crate) fn resolve(
     }
     shape_one!(R::ThrowOnFailure, throw_on_failure(&mut cx));
     shape_slots!(R::Boxing, boxing(&mut cx));
-    shape_one!(R::NullOutSpilledVariable, null_out(&mut cx));
+    shape_one!(
+        R::NullOutSpilledVariable,
+        null_out(
+            &mut cx,
+            &map.bases,
+            map.types(R::Continuation).first().copied()
+        )
+    );
     shape_one!(R::DebugMetadata, debug_metadata(&mut cx, &map.bases));
     resolve_coroutine_helpers(&mut cx, lib, &mut map);
     if unresolved(&map, R::FunctionReferenceImpl) {

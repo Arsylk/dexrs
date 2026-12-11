@@ -532,13 +532,23 @@ fn mutate_expr(
             }
         }
         MutationOp::SwapCallArgs => {
-            if let ExprKind::Call { args, .. } | ExprKind::ExternCall { args, .. } = &mut e.kind {
-                if args.len() >= 2 && args[0] != args[1] && args[0].ty == args[1].ty {
-                    if *target_idx == 0 {
-                        args.swap(0, 1);
-                        return true;
+            let skip_intrinsic = matches!(
+                &e.kind,
+                ExprKind::Call {
+                    target: dexrs_ir::InvokeTarget::Method(mid),
+                    ..
+                } if is_kotlin_intrinsic_noop(*mid, program)
+            );
+            if !skip_intrinsic {
+                if let ExprKind::Call { args, .. } | ExprKind::ExternCall { args, .. } = &mut e.kind
+                {
+                    if args.len() >= 2 && args[0] != args[1] && args[0].ty == args[1].ty {
+                        if *target_idx == 0 {
+                            args.swap(0, 1);
+                            return true;
+                        }
+                        *target_idx -= 1;
                     }
-                    *target_idx -= 1;
                 }
             }
         }

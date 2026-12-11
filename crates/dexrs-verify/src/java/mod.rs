@@ -112,7 +112,14 @@ impl<'a> JavaUnitCx<'a> {
         for c in &unit.classes {
             let _ = unit_fuel.consume(1);
             class_by_id.insert(c.id, c);
-            class_by_ty.insert(c.ty, c);
+            let is_synth = program.get_class_by_id(c.id).is_none();
+            let is_companion = c
+                .kotlin
+                .as_deref()
+                .is_some_and(|kd| matches!(kd.kind, dexrs_ast::KClassKind::Companion(_)));
+            if !(is_synth || (is_companion && class_by_ty.contains_key(&c.ty))) {
+                class_by_ty.insert(c.ty, c);
+            }
             for m in &c.members {
                 match m {
                     MemberAst::Method(ma) => {

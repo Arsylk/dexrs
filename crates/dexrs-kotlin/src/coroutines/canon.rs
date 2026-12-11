@@ -1198,17 +1198,161 @@ pub(crate) fn find_multifile_part_function<'a>(
             }) {
                 return Some((pcid, kf));
             }
+            // Value-class mangled suspend function (e.g. `delay-VtjQ1oo`): `f.name` is `"delay"`,
+            // JVM name is `"delay-<hash>"`, and `f.signature` may be absent or stale under R8.
+            if let Some(prefix) = mname.split_once('-').map(|(p, _)| p) {
+                if let Some((ps, ret)) = shape::signature(program, m) {
+                    let cont_last = ps.last().is_some_and(|&t| {
+                        kp.runtime().role_of_type(t) == Some(RuntimeRole::Continuation)
+                    });
+                    if ret == program.object_type() && cont_last {
+                        let has_conflicting_non_suspend = package.functions.iter().any(|f| {
+                            !f.flags.is_suspend()
+                                && f.name == prefix
+                                && km_expected_jvm_params(f) == ps.len()
+                                && km_last_param_could_be_continuation(f)
+                        });
+                        if !has_conflicting_non_suspend {
+                            if let Some(kf) = package.functions.iter().find(|f| {
+                                f.flags.is_suspend()
+                                    && f.name == prefix
+                                    && km_expected_jvm_params(f) == ps.len()
+                            }) {
+                                return Some((pcid, kf));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     None
 }
 
-/// Checks whether `m` is a `suspend` function in `program` (by own `KmFunction`, by `k = 4`
-/// `MultiFileClassFacade` part metadata, by overriding a `suspend` function in a superclass or
-/// interface in program or `--kotlin-lib`, or by being a `$suspendImpl` static synthetic companion
-/// of a `suspend` function on the same class).
-#[must_use]
-pub(crate) fn is_suspend_function(
+/// Number of JVM parameters (excluding dispatch `this`) for a `KmFunction`.
+fn km_expected_jvm_params(f: &crate::km::KmFunction) -> usize {
+    f.context_parameters.len()
+        + usize::from(f.receiver_parameter_type.is_some())
+        + f.value_parameters.len()
+        + usize::from(f.flags.is_suspend())
+}
+
+/// Whether a non-suspend `KmFunction`'s last JVM parameter could accept a `Continuation`.
+fn km_last_param_could_be_continuation(f: &crate::km::KmFunction) -> bool {
+    let last_ty = f
+        .value_parameters
+        .last()
+        .map(|vp| &vp.type_)
+        .or(f.receiver_parameter_type.as_ref())
+        .or_else(|| f.context_parameters.last().map(|cp| &cp.type_));
+    let Some(ty) = last_ty else {
+        return false;
+    };
+    match &ty.classifier {
+        crate::km::KmClassifier::Class(name) => {
+            name == "kotlin/coroutines/Continuation" || name == "kotlin/Any"
+        }
+        crate::km::KmClassifier::TypeParameter(_) | crate::km::KmClassifier::TypeAlias(_) => true,
+    }
+}
+
+/// Fallback for R8-obfuscated classes/facades with stale `@Metadata` `d2` (e.g. `SequenceScope`
+/// `La70/l;->c(Object, Lq30/f;)Object`) and value-class mangled suspend methods (`foo-hash`):
+/// returns `true` when `m` has `(..., Continuation)Object` and `def`'s Kotlin metadata has a
+/// matching unbound `suspend` `KmFunction` (with no ambiguous non-suspend `KmFunction` of the
+/// same arity taking a `Continuation`).
+fn matches_unbound_suspend_km(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    def: &dexrs_model::ClassDef,
+    mdef: &dexrs_model::MethodDef,
+    m: MethodId,
+) -> bool {
+    if kp.decl_of_method(m).is_some() {
+        return false;
+    }
+    let mname = shape::name(program, m);
+    if mname == "<init>"
+        || mname == "<clinit>"
+        || mdef.access.is_synthetic()
+        || mdef.access.is_bridge()
+    {
+        return false;
+    }
+    let Some((ps, ret)) = shape::signature(program, m) else {
+        return false;
+    };
+    if ret != program.object_type() {
+        return false;
+    }
+    if ps
+        .last()
+        .is_none_or(|&t| kp.runtime().role_of_type(t) != Some(RuntimeRole::Continuation))
+    {
+        return false;
+    }
+    let Some(meta) = kp.metadata(def.id) else {
+        return false;
+    };
+    let km_fns: &[crate::km::KmFunction] = match &meta.metadata {
+        crate::metadata::KotlinMetadata::Class(kc) if !mdef.access.is_static() => &kc.functions,
+        crate::metadata::KotlinMetadata::FileFacade(pkg)
+        | crate::metadata::KotlinMetadata::MultiFileClassPart { package: pkg, .. }
+            if mdef.access.is_static() =>
+        {
+            &pkg.functions
+        }
+        _ => return false,
+    };
+    if km_fns.is_empty() {
+        return false;
+    }
+    // Value-class mangled name (`foo-<hash>`): match by unmangled `f.name` + arity,
+    // guarding against any conflicting non-suspend overload with the same unmangled name.
+    if let Some((prefix, _)) = mname.split_once('-') {
+        let has_conflicting_non_suspend = km_fns.iter().any(|f| {
+            !f.flags.is_suspend()
+                && f.name == prefix
+                && km_expected_jvm_params(f) == ps.len()
+                && km_last_param_could_be_continuation(f)
+        });
+        if !has_conflicting_non_suspend
+            && km_fns.iter().any(|f| {
+                f.flags.is_suspend() && f.name == prefix && km_expected_jvm_params(f) == ps.len()
+            })
+        {
+            return true;
+        }
+    }
+    // Collect `KmFunction` indices already bound to some DEX method of `def`.
+    let mut bound: BTreeSet<u32> = BTreeSet::new();
+    for om in &def.methods {
+        if let Some(decl) = kp.decl_of_method(om.id) {
+            if decl.class == def.id {
+                if let crate::plan::MemberDeclKind::Function(idx) = decl.kind {
+                    bound.insert(idx);
+                }
+            }
+        }
+    }
+    let has_unbound_suspend = km_fns.iter().enumerate().any(|(idx, f)| {
+        f.flags.is_suspend()
+            && !bound.contains(&(idx as u32))
+            && km_expected_jvm_params(f) == ps.len()
+    });
+    if !has_unbound_suspend {
+        return false;
+    }
+    let has_conflicting_non_suspend = km_fns.iter().any(|f| {
+        !f.flags.is_suspend()
+            && km_expected_jvm_params(f) == ps.len()
+            && km_last_param_could_be_continuation(f)
+    });
+    !has_conflicting_non_suspend
+}
+
+/// Direct (non-override) `suspend` check on `m`'s own declaring class/facade metadata.
+fn is_suspend_function_direct(
     program: &Program<'_>,
     kp: &crate::plan::KotlinProgram,
     m: MethodId,
@@ -1223,24 +1367,100 @@ pub(crate) fn is_suspend_function(
     if find_multifile_part_function(program, kp, m).is_some_and(|(_, f)| f.flags.is_suspend()) {
         return true;
     }
+    if let Some((def, mdef)) = shape::method_def(program, m) {
+        if matches_unbound_suspend_km(program, kp, def, mdef, m) {
+            return true;
+        }
+    }
+    false
+}
+
+/// If `m` is a static interface-default suspend helper on a companion class (`Iface$-CC` or
+/// `Iface$DefaultImpls`, e.g. `NestedScrollConnection$-CC.$default$onPostFling-RZ2iAVY` or
+/// `onPostFling-RZ2iAVY$suspendImpl`), returns the corresponding instance `suspend` method on
+/// `Iface` (`ps[0]`).
+#[must_use]
+pub(crate) fn find_interface_default_suspend_target(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    m: MethodId,
+) -> Option<MethodId> {
+    let (def, mdef) = shape::method_def(program, m)?;
+    if !mdef.access.is_static() {
+        return None;
+    }
+    let (ps, ret) = shape::signature(program, m)?;
+    let obj = program.object_type();
+    if ret != obj || ps.len() < 2 {
+        return None;
+    }
+    let last = *ps.last()?;
+    if kp.runtime().role_of_type(last) != Some(RuntimeRole::Continuation)
+        && !kp.runtime().machine_bases().contains(&last)
+    {
+        return None;
+    }
+    let iface_ty = *ps.first()?;
+    if iface_ty == def.ty {
+        return None;
+    }
+    let mname = shape::name(program, m);
+    let cls_desc = program.symbols().type_desc(def.ty);
+    let stripped = mname.strip_prefix("$default$").unwrap_or(mname);
+    let base_name = stripped.strip_suffix("$suspendImpl").unwrap_or(stripped);
+    let name_marked = base_name != mname;
+    let is_companion_holder = cls_desc.ends_with("$-CC;") || cls_desc.ends_with("$DefaultImpls;");
+    if !name_marked && !is_companion_holder {
+        return None;
+    }
+    let iface_def = program.class(iface_ty)?;
+    let tail = ps.get(1..)?;
+    iface_def.methods.iter().find_map(|om| {
+        (!om.access.is_static()
+            && shape::name(program, om.id) == base_name
+            && shape::signature(program, om.id)
+                .is_some_and(|(ops, oret)| oret == obj && ops == tail)
+            && is_suspend_function(program, kp, om.id))
+        .then_some(om.id)
+    })
+}
+
+/// Checks whether `m` is a `suspend` function in `program` (by own `KmFunction`, by `k = 4`
+/// `MultiFileClassFacade` part metadata, by overriding a `suspend` function in a superclass or
+/// interface in program or `--kotlin-lib`, by stale-`d2`/value-class-mangled metadata, by being a
+/// `$suspendImpl` static companion, or by being a `$-CC`/`$DefaultImpls` default suspend helper).
+#[must_use]
+pub(crate) fn is_suspend_function(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    m: MethodId,
+) -> bool {
+    if is_suspend_function_direct(program, kp, m) {
+        return true;
+    }
     let Some((def, mdef)) = shape::method_def(program, m) else {
         return false;
     };
     let mname = shape::name(program, m);
-    // Open/interface suspend function `$suspendImpl` static synthetic helper.
-    if mdef.access.is_static() && mdef.access.is_synthetic() {
+    // Open/interface suspend function `$suspendImpl` static helper on the same class.
+    if mdef.access.is_static() {
         if let Some(base_name) = mname.strip_suffix("$suspendImpl") {
-            let matches_base = def.methods.iter().any(|other| {
-                !other.access.is_static()
-                    && shape::name(program, other.id) == base_name
-                    && kp
-                        .decl_of_method(other.id)
-                        .and_then(|d| kp.index().function(d))
-                        .is_some_and(|f| f.flags.is_suspend())
+            let sig_ok = shape::signature(program, m).is_some_and(|(ps, ret)| {
+                ret == program.object_type() && ps.first() == Some(&def.ty)
             });
-            if matches_base {
-                return true;
+            if mdef.access.is_synthetic() || sig_ok {
+                let matches_base = def.methods.iter().any(|other| {
+                    !other.access.is_static()
+                        && shape::name(program, other.id) == base_name
+                        && is_suspend_function_direct(program, kp, other.id)
+                });
+                if matches_base {
+                    return true;
+                }
             }
+        }
+        if find_interface_default_suspend_target(program, kp, m).is_some() {
+            return true;
         }
     }
     // Overriding a suspend function in a superclass or interface (e.g. anonymous `FlowCollector.emit`).
@@ -1264,10 +1484,7 @@ pub(crate) fn is_suspend_function(
                     if !sm.access.is_static()
                         && shape::name(program, sm.id) == mname
                         && program.symbols().method(sm.id).proto == mproto
-                        && kp
-                            .decl_of_method(sm.id)
-                            .and_then(|d| kp.index().function(d))
-                            .is_some_and(|f| f.flags.is_suspend())
+                        && is_suspend_function_direct(program, kp, sm.id)
                     {
                         return true;
                     }

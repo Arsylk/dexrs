@@ -448,9 +448,11 @@ pub(crate) fn unwrap_synthetic_suspend_forwarder_with(
     m: MethodId,
 ) -> MethodId {
     let mut cur = m;
+    let mut seen = BTreeSet::new();
+    seen.insert(cur);
     for _ in 0..4 {
         let next = unwrap_one_forwarder_with(program, kp, lift, cur);
-        if next == cur {
+        if next == cur || !seen.insert(next) {
             break;
         }
         cur = next;
@@ -472,6 +474,7 @@ fn unwrap_one_forwarder_with(
         Some(crate::metadata::KotlinMetadata::MultiFileClassFacade(_))
     );
     if (!m_def.access.is_synthetic() && !m_def.access.is_bridge() && !is_mf_facade)
+        || m_def.access.is_synchronized()
         || m_def.code.is_none()
     {
         return m;
@@ -497,11 +500,49 @@ fn unwrap_one_forwarder_with(
     if *callee == m {
         return m;
     }
+    // Verify `ir` has no side-effecting instructions other than the single forwarding call
+    // (and allowed primitive unboxing helpers).
+    let mut saw_forward_call = false;
+    for &ii in &blk.insts {
+        let Some(inst) = ir.inst(ii) else {
+            return m;
+        };
+        match inst.op {
+            Op::Const { .. }
+            | Op::Phi { .. }
+            | Op::Unary { .. }
+            | Op::Compare { .. }
+            | Op::InstanceOf { .. }
+            | Op::CheckCast { .. }
+            | Op::InstanceGet { .. } => {}
+            Op::Invoke {
+                kind: k,
+                target: InvokeTarget::Method(cm),
+                dst: d,
+                ..
+            } if !saw_forward_call && k == *kind && cm == *callee && d == Some(*dst) => {
+                saw_forward_call = true;
+            }
+            Op::Invoke {
+                target: InvokeTarget::Method(cm),
+                ..
+            } if crate::pass::lambdas::fold::is_unbox_method(program, cm).is_some() => {}
+            _ => return m,
+        }
+    }
+    if !saw_forward_call {
+        return m;
+    }
     let target_ty = program.symbols().method(*callee).class;
+    let is_companion_static_forward = *kind == InvokeKind::Static
+        && m_def.access.is_synthetic()
+        && m_def.access.is_static()
+        && shape::signature(program, m).is_some_and(|(ps, _)| ps.first() == Some(&target_ty));
     let allowed_target = target_ty == c_def.ty
         || (*kind == InvokeKind::Super
             && (m_def.access.is_bridge() || m_def.access.is_synthetic()))
-        || (*kind == InvokeKind::Static && is_mf_facade);
+        || (*kind == InvokeKind::Static && is_mf_facade)
+        || is_companion_static_forward;
     if !allowed_target {
         return m;
     }
@@ -1143,13 +1184,51 @@ fn check_continuation_class_e5(
         allowed_owners.insert(owner);
     }
 
-    // Check E5 xrefs: `C` is named only by `allowed_owners` and `C`'s own members.
+    // Check E5 xrefs: `C` is named only by `allowed_owners`, `C`'s own members, and hidden
+    // `$$forInline` duplicates of an allowed owner on the same class (`KotlinHide::ForInline`).
     let own_methods: BTreeSet<MethodId> = def.methods.iter().map(|m| m.id).collect();
+    let owner_class_names: BTreeSet<(ClassId, &str)> = allowed_owners
+        .iter()
+        .filter_map(|&m| {
+            shape::method_def(program, m).map(|(c, _)| (c.id, shape::name(program, m)))
+        })
+        .collect();
     for site in program.xrefs_to_type(def.ty) {
         if !own_methods.contains(&site.method) && !allowed_owners.contains(&site.method) {
-            return Err(KotlinRefusal::new(
-                "coroutine: continuation class referenced externally",
-            ));
+            let is_for_inline_dup = shape::name(program, site.method)
+                .strip_suffix("$$forInline")
+                .is_some_and(|stem| {
+                    shape::method_def(program, site.method).is_some_and(|(c, m_def)| {
+                        owner_class_names.contains(&(c.id, stem))
+                            && m_def.access.is_private()
+                            && m_def.access.is_static()
+                            && program.xrefs_to_method(site.method).is_empty()
+                            && cx.added_refs().is_none_or(|added| {
+                                added.of(RefKey::Method(site.method)).is_empty()
+                            })
+                            && cx.kotlin().metadata(c.id).is_some_and(|meta| {
+                                let fns = match &meta.metadata {
+                                    crate::metadata::KotlinMetadata::Class(k) => {
+                                        k.functions.as_slice()
+                                    }
+                                    crate::metadata::KotlinMetadata::FileFacade(p)
+                                    | crate::metadata::KotlinMetadata::MultiFileClassPart {
+                                        package: p,
+                                        ..
+                                    } => p.functions.as_slice(),
+                                    _ => &[],
+                                };
+                                fns.iter().any(|f| {
+                                    f.flags.is_inline() && f.flags.is_suspend() && f.name == stem
+                                })
+                            })
+                    })
+                });
+            if !is_for_inline_dup {
+                return Err(KotlinRefusal::new(
+                    "coroutine: continuation class referenced externally",
+                ));
+            }
         }
     }
     if let Some(added) = cx.added_refs() {
@@ -3113,6 +3192,19 @@ pub(crate) fn check_suspend_callee_e6(
     cx: &PlanCx<'_>,
     callee: MethodId,
 ) -> Result<(), KotlinRefusal> {
+    let mut visited = BTreeSet::new();
+    check_suspend_callee_e6_inner(cx, callee, &mut visited, 0)
+}
+
+fn check_suspend_callee_e6_inner(
+    cx: &PlanCx<'_>,
+    callee: MethodId,
+    visited: &mut BTreeSet<MethodId>,
+    depth: usize,
+) -> Result<(), KotlinRefusal> {
+    if depth > 8 || !visited.insert(callee) {
+        return Err(KotlinRefusal::new("coroutine: cyclic suspend callee"));
+    }
     let program = cx.program();
     let kp = cx.kotlin();
     let runtime = kp.runtime();
@@ -3130,7 +3222,7 @@ pub(crate) fn check_suspend_callee_e6(
 
     // Program `$default` stub: check its target suspend function!
     if let Some(stub) = kp.facts().default_stub(callee) {
-        return check_suspend_callee_e6(cx, stub.target);
+        return check_suspend_callee_e6_inner(cx, stub.target, visited, depth + 1);
     }
 
     if let Some((c_def, m_def)) = shape::method_def(program, callee) {
@@ -3151,12 +3243,23 @@ pub(crate) fn check_suspend_callee_e6(
         // Unwrap synthetic `access$f` forwarders and bridge methods on the same class.
         let unwrapped = unwrap_synthetic_suspend_forwarder(cx, callee);
         if unwrapped != callee {
-            return check_suspend_callee_e6(cx, unwrapped);
+            return check_suspend_callee_e6_inner(cx, unwrapped, visited, depth + 1);
+        }
+        // Interface `$-CC` / `$DefaultImpls` default suspend helpers (e.g.
+        // `NestedScrollConnection$-CC.$default$onPostFling-RZ2iAVY`): validate against the
+        // interface method and the interface's own unit.
+        if m_def.access.is_static() {
+            if let Some(iface_method) =
+                super::canon::find_interface_default_suspend_target(program, kp, callee)
+            {
+                return check_suspend_callee_e6_inner(cx, iface_method, visited, depth + 1);
+            }
         }
         if !is_suspend_function(program, kp, callee) {
             // Also check renamed `$suspendImpl` (static method taking `(ThisClass, ..., Continuation)`
             // called by a forwarding `suspend` instance method of `c_def` or a subclass) AND
-            // interface `$DefaultImpls` `$default` stubs (e.g. `Mutex$DefaultImpls.lock$default`).
+            // `$default` stubs (on `$DefaultImpls` / `$-CC`, `k = 5` parts, or same class, even when
+            // R8 stripped `ACC_SYNTHETIC`).
             if m_def.access.is_static() {
                 if is_renamed_suspend_impl(cx, c_def.id, callee) {
                     if let Some(u) = cx.unit_of(c_def.id) {
@@ -3167,7 +3270,7 @@ pub(crate) fn check_suspend_callee_e6(
                     return Ok(());
                 }
                 if let Some(target) = find_cross_class_default_stub_target(cx, callee) {
-                    return check_suspend_callee_e6(cx, target);
+                    return check_suspend_callee_e6_inner(cx, target, visited, depth + 1);
                 }
             }
             return Err(KotlinRefusal::new("coroutine: non-suspend callee"));
@@ -3179,7 +3282,7 @@ pub(crate) fn check_suspend_callee_e6(
         }
         Ok(())
     } else if let Some(resolved) = resolve_inherited_method(program, callee) {
-        check_suspend_callee_e6(cx, resolved)
+        check_suspend_callee_e6_inner(cx, resolved, visited, depth + 1)
     } else if is_library_suspend_function(program, kp, callee)
         || is_library_suspend_default_stub(program, kp, callee)
     {
@@ -3270,21 +3373,27 @@ pub(crate) fn is_renamed_suspend_impl_with(
     false
 }
 
-/// If `stub` is an interface `$DefaultImpls` `$default` stub
-/// (`static (Iface, params..., Continuation, int+, Object)Object`), finds its single forwarded
-/// target method on `Iface`.
+/// If `stub` is a static suspend `$default` stub (`(params..., Continuation, int+, Object)Object`)
+/// — whether on `$DefaultImpls`/`$-CC`, a `k = 5` `MultiFileClassPart` forwarding to its `k = 4`
+/// facade, or a same-class stub whose `ACC_SYNTHETIC` flag was stripped by R8 — finds its single
+/// forwarded suspend target method.
 fn find_cross_class_default_stub_target(cx: &PlanCx<'_>, stub: MethodId) -> Option<MethodId> {
-    find_cross_class_default_stub_target_with(cx.program(), cx.kotlin(), stub)
+    find_cross_class_default_stub_target_with(cx.program(), cx.kotlin(), &|id| cx.lift(id), stub)
 }
 
 pub(crate) fn find_cross_class_default_stub_target_with(
     program: &Program<'_>,
     kp: &crate::plan::KotlinProgram,
+    lift: &dyn Fn(MethodId) -> Option<MethodIr>,
     stub: MethodId,
 ) -> Option<MethodId> {
+    let (_, stub_mdef) = shape::method_def(program, stub)?;
+    if !stub_mdef.access.is_static() || stub_mdef.code.is_none() {
+        return None;
+    }
     let (ps, ret) = shape::signature(program, stub)?;
     let obj = program.object_type();
-    if ret != obj || ps.len() < 4 || ps.last() != Some(&obj) {
+    if ret != obj || ps.len() < 3 || ps.last() != Some(&obj) {
         return None;
     }
     let int_ty = program.symbols().lookup_type("I")?;
@@ -3294,26 +3403,45 @@ pub(crate) fn find_cross_class_default_stub_target_with(
         .skip(1)
         .take_while(|&&t| t == int_ty)
         .count();
-    if trailing_ints == 0 || ps.len() <= trailing_ints + 2 {
+    if trailing_ints == 0 || ps.len() <= trailing_ints + 1 {
         return None;
     }
     let cont_idx = ps.len() - trailing_ints - 2;
     let cont_ty = *ps.get(cont_idx)?;
     if kp.runtime().role_of_type(cont_ty) != Some(RuntimeRole::Continuation)
         && !kp.runtime().machine_bases().contains(&cont_ty)
+        && program.symbols().type_desc(cont_ty) != "Lkotlin/coroutines/Continuation;"
     {
         return None;
     }
-    let iface_ty = *ps.first()?;
-    let expected_target_params = ps.get(1..=cont_idx)?;
+    let expected_prefix = ps.get(..=cont_idx)?;
     let mut found: Option<MethodId> = None;
     for (_, callee, _) in program.callees(stub) {
-        if callee == stub || program.symbols().method(callee).class != iface_ty {
+        if callee == stub || shape::name(program, callee) == "<init>" {
             continue;
         }
-        if shape::signature(program, callee)
-            .is_some_and(|(tps, tret)| tret == obj && tps == expected_target_params)
-        {
+        let Some((tps, tret)) = shape::signature(program, callee) else {
+            continue;
+        };
+        if tret != obj {
+            continue;
+        }
+        let callee_is_static = shape::method_def(program, callee).map_or_else(
+            || tps.len() == expected_prefix.len(),
+            |(_, md)| md.access.is_static(),
+        );
+        let sig_matches = if callee_is_static {
+            tps == expected_prefix
+        } else if let Some((&recv_ty, rest)) = expected_prefix.split_first() {
+            !rest.is_empty() && tps == rest && {
+                let callee_cls = program.symbols().method(callee).class;
+                callee_cls == recv_ty
+                    || program.is_subtype(recv_ty, callee_cls) == dexrs_model::Subtype::Yes
+            }
+        } else {
+            false
+        };
+        if sig_matches {
             match found {
                 None => found = Some(callee),
                 Some(prev) if prev == callee => {}
@@ -3321,7 +3449,234 @@ pub(crate) fn find_cross_class_default_stub_target_with(
             }
         }
     }
-    found
+    let target = found?;
+    // Verify `stub` is genuinely a `$default` stub (not a regular user method that happens to have
+    // `(..., Continuation, int, Object)Object`): synthetic, named `*$default`, or body matches
+    // `$default` mask/marker shape.
+    if stub_mdef.access.is_synthetic() || shape::name(program, stub).ends_with("$default") {
+        return Some(target);
+    }
+    let ir = lift(stub)?;
+    if is_suspend_default_stub_body(&ir, cont_idx, trailing_ints, target) {
+        Some(target)
+    } else {
+        None
+    }
+}
+
+/// Verifies that a non-synthetic method `ir` with signature `(..., Continuation, int+, Object)Object`
+/// has the exact body shape of a Kotlin `$default` stub: no catch handlers, the trailing `Object`
+/// marker param is unused or only null-checked, the mask `int` param(s) are unused or only used in
+/// `And` bit tests, `target` is called exactly once with `cont_param` at the continuation slot,
+/// `cont_param` has zero uses outside that single call, and `target`'s return value is returned
+/// directly (through optional casts/phis) with zero post-call side effects.
+fn is_suspend_default_stub_body(
+    ir: &MethodIr,
+    cont_idx: usize,
+    trailing_ints: usize,
+    target: MethodId,
+) -> bool {
+    let Some(&cont_param) = ir.params.get(cont_idx) else {
+        return false;
+    };
+    let Some(&marker_param) = ir.params.last() else {
+        return false;
+    };
+    let mask_params: &[ValueId] = ir
+        .params
+        .get(cont_idx + 1..cont_idx + 1 + trailing_ints)
+        .unwrap_or(&[]);
+    if mask_params.len() != trailing_ints {
+        return false;
+    }
+    if ir.blocks.iter().any(|b| !b.catches.is_empty()) {
+        return false;
+    }
+
+    // Locate the unique invocation of `target`.
+    let mut call_site: Option<(usize, usize, InstId, dexrs_ir::Operands, ValueId)> = None;
+    for (bi, blk) in ir.blocks.iter().enumerate() {
+        for (pos, &ii) in blk.insts.iter().enumerate() {
+            let Some(inst) = ir.inst(ii) else {
+                return false;
+            };
+            if let Op::Invoke {
+                target: InvokeTarget::Method(cm),
+                args,
+                dst,
+                ..
+            } = inst.op
+            {
+                if cm == target {
+                    if call_site.is_some() {
+                        return false;
+                    }
+                    let Some(d) = dst else {
+                        return false;
+                    };
+                    call_site = Some((bi, pos, ii, args, d));
+                }
+            }
+        }
+    }
+    let Some((call_bi, call_pos, call_ii, call_args, call_dst)) = call_site else {
+        return false;
+    };
+
+    // Walk optional `CheckCast` chain from the call's continuation slot back to `cont_param`.
+    let ops = ir.operands_of(call_args);
+    let Some(&last_arg) = ops.last() else {
+        return false;
+    };
+    let mut allowed_cont_casts: BTreeSet<InstId> = BTreeSet::new();
+    let mut cont_chain_vals: BTreeSet<ValueId> = BTreeSet::new();
+    let mut cur_v = last_arg;
+    cont_chain_vals.insert(cur_v);
+    let mut cast_steps = 0usize;
+    while cur_v != cont_param {
+        cast_steps += 1;
+        if cast_steps > 16 {
+            return false;
+        }
+        let Some(def_ii) = ir.value(cur_v).and_then(|v| v.def.inst()) else {
+            return false;
+        };
+        let Some(def_inst) = ir.inst(def_ii) else {
+            return false;
+        };
+        let Op::CheckCast { obj, .. } = def_inst.op else {
+            return false;
+        };
+        allowed_cont_casts.insert(def_ii);
+        cur_v = obj;
+        if !cont_chain_vals.insert(cur_v) && cur_v != cont_param {
+            return false;
+        }
+    }
+    // `cont_param` (and its cast chain) must not appear in any other arg slot of `call_ii`.
+    if ops
+        .iter()
+        .take(ops.len().saturating_sub(1))
+        .any(|a| cont_chain_vals.contains(a))
+    {
+        return false;
+    }
+
+    // Check all instructions for marker, mask, and continuation uses.
+    for (idx, inst) in ir.insts.iter().enumerate() {
+        let Ok(ii_u32) = u32::try_from(idx) else {
+            return false;
+        };
+        let ii = InstId(ii_u32);
+        for u in ir.uses_of(inst) {
+            if u == marker_param {
+                // Marker param may not be used by any non-terminator instruction.
+                return false;
+            }
+            if mask_params.contains(&u)
+                && !matches!(
+                    inst.op,
+                    Op::Binary {
+                        op: dexrs_ir::BinOp::And,
+                        ..
+                    }
+                )
+            {
+                return false;
+            }
+            if cont_chain_vals.contains(&u) && ii != call_ii && !allowed_cont_casts.contains(&ii) {
+                return false;
+            }
+        }
+    }
+    for blk in &ir.blocks {
+        if let Terminator::If {
+            cond: Cond::Eq | Cond::Ne,
+            lhs,
+            rhs: None,
+            ..
+        } = blk.term
+        {
+            if lhs == marker_param {
+                continue;
+            }
+        }
+        for u in blk.term.uses().into_iter().flatten() {
+            if u == marker_param || mask_params.contains(&u) || cont_chain_vals.contains(&u) {
+                return false;
+            }
+        }
+    }
+
+    // Verify `call_dst` is returned directly (through optional casts/phis) with zero post-call
+    // side effects.
+    let mut ret_vals: BTreeSet<ValueId> = BTreeSet::new();
+    ret_vals.insert(call_dst);
+    let Some(call_blk) = ir.blocks.get(call_bi) else {
+        return false;
+    };
+    for &ii in call_blk.insts.get(call_pos + 1..).unwrap_or(&[]) {
+        let Some(inst) = ir.inst(ii) else {
+            return false;
+        };
+        match inst.op {
+            Op::CheckCast { dst, obj, .. } if ret_vals.contains(&obj) => {
+                ret_vals.insert(dst);
+            }
+            Op::Const { .. } => {}
+            _ => return false,
+        }
+    }
+    let Ok(call_bid_u32) = u32::try_from(call_bi) else {
+        return false;
+    };
+    let mut prev_bid = BlockId(call_bid_u32);
+    let mut visited_blks: BTreeSet<BlockId> = BTreeSet::new();
+    visited_blks.insert(prev_bid);
+    let mut next_bid = match call_blk.term {
+        Terminator::Return(Some(v)) => return ret_vals.contains(&v),
+        Terminator::Goto(b) => b,
+        _ => return false,
+    };
+    loop {
+        if !visited_blks.insert(next_bid) {
+            return false;
+        }
+        let Some(blk) = ir.block(next_bid) else {
+            return false;
+        };
+        let Some(pred_idx) = blk.preds.iter().position(|p| p.block == prev_bid) else {
+            return false;
+        };
+        for &ii in &blk.insts {
+            let Some(inst) = ir.inst(ii) else {
+                return false;
+            };
+            match inst.op {
+                Op::Phi { dst, args } => {
+                    let Some(&incoming) = ir.operands_of(args).get(pred_idx) else {
+                        return false;
+                    };
+                    if ret_vals.contains(&incoming) {
+                        ret_vals.insert(dst);
+                    }
+                }
+                Op::CheckCast { dst, obj, .. } if ret_vals.contains(&obj) => {
+                    ret_vals.insert(dst);
+                }
+                Op::Const { .. } => {}
+                _ => return false,
+            }
+        }
+        match blk.term {
+            Terminator::Return(Some(v)) => return ret_vals.contains(&v),
+            Terminator::Goto(b) => {
+                prev_bid = next_bid;
+                next_bid = b;
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// Checks whether a library method `foo$default(params..., Continuation, int+, Object)Object`
