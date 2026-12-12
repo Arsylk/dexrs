@@ -2,6 +2,27 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.3.2] - 2026-12-12
+
+Wave 8 performance release & Stage D5 benchmark harness: **30.1% faster** verified Kotlin batch export (`1.43×`), **39.9% lower** verification overhead (`1.66×`), **21.9% faster** unverified Kotlin export (`1.28×`), and zero-dependency `cargo bench` suites for both batch pipeline and interactive server workloads.
+
+### Highlights
+
+- **Measured head-to-head speedups (`v0.3.1` → `v0.3.2`, 151 MiB / 112,887-class / 539,184-method `mobywatel` APK, 8 threads)**
+  - Verified Kotlin export (`--target kotlin --verify enforce`): `122.6 s → 85.7 s` (**`-30.1%`, 1.43× faster**; pure verification overhead `55.6 s → 33.4 s`, **`-39.9%`**, `budgets_hit: {}`).
+  - Unverified Kotlin export (`--target kotlin --verify off`): `67.0 s → 52.3 s` (**`-21.9%`, 1.28× faster**).
+  - Java export (`--target java --verify off`): `28.2 s → 26.3 s` (**`-6.9%`**, 100% deterministic, `192/192` `--no-default-features` neutrality).
+  - Worst-case single-class tail (`t74.c4` cold CLI Kotlin decompile): `7.86 s → 5.24 s` (**`-33.3%`, 1.50× faster**).
+- **Planning & indexing (`dexrs-decompile::plan`, `dexrs-kotlin::plan`)**
+  - Accelerated `aliases::compute` (`~3×` faster) and `facts::compute` (`4.6×` faster), and fused 11 `runtime.rs` program sweeps into a single `ProgramScan` while preserving exact K01 census counts.
+- **Re-lowering verifier (`dexrs-verify`, `dexrs-decompile::verifier`)**
+  - Added `KotlinVerifyMethodIndex` (eliminating repeated 539k-method linear scans in `kotlin/expr.rs`), `UnitCanonCache`, dirty-tracked `indices_clean`, `u64` bitmask non-null dataflow, `compare_single_block`, and flat `HalfDom`.
+  - Plumbed `stage_added_refs` through `KotlinVerifyInput` so `count_method_call_sites_in_program` and `find_other_field_reader` stay `O(|callers|)` via xrefs while remaining sound under `IrStage` plugins (`100%` mutation kills & negative tests preserved).
+- **Pass driver & per-method tail latency (`dexrs-idioms`, `dexrs-kotlin`, `dexrs-decompile::finish`)**
+  - Added monotonic `Plan::instance_id()` ABA-proof cache keys for `OverloadLease` and Kotlin `CacheLease`, `BreakIndex` + zero-clone precheck in `labels.rs`, faster `narrow`/`copies` passes, `PlacementIndex`, lazy fingerprinting in `Pass::run_tracking`, `enum_unboxing` subclass lookup, and multi-lambda `init` stubbing.
+- **Stage D5 zero-dependency `cargo bench` suites (`dexrs-decompile::pipeline`, `dexrs-server::interactive`)**
+  - Added `crates/dexrs-decompile/benches/pipeline.rs` and `crates/dexrs-server/benches/interactive.rs` (`harness = false`, staying strictly within the 4-crate dependency allowlist) with `DEXRS_APKS`, `--filter`, and `--iters` support (`docs/TESTING.md`, `docs/ROADMAP.md`).
+
 ## [0.3.1] - 2026-12-12
 
 Wave 7 Kotlin/coroutine/Compose/`kotlinc` recovery (`95.2%` d8 / `94.1%` R8 fixture recompilation), **7.4× faster** Kotlin planning with cancellable background pre-planning, and opt-in eager background LSP export (`--export-all` / `exportAll` / `dexrs/exportAll`).

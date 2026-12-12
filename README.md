@@ -211,7 +211,7 @@ Tested against `dexdump`, `baksmali`, `javap`, `javac`, `kotlinc 2.4.21`, JVM ex
 | Kotlin recompilation | `95.2%` d8 (`414/435`) and `94.1%` R8 (`413/439`) fixture methods recompile with `kotlinc 2.4.21`; 0 execution diffs |
 | Coroutine inversion | `88/90` fixture machines; `8,475/11,187` (`75.8%`) on a 151 MB R8 Kotlin APK (`90.5%` Kotlin units, 0 raw state machines in `.kt`) |
 | 321-APK corpus | `0.079%` Java fallback (`5,071 / 6.39M` methods), `0.409%` Kotlin fallback (`25,652 / 6.27M`), 0 crashes or timeouts |
-| Batch export speed | 151 MB / 112,887-class APK exported to verified Kotlin in ~68 s on 6 threads; 0 byte diffs between 1 and 16 threads |
+| Batch export speed | 151 MB / 112,887-class APK exported to Kotlin in ~52 s (`~86 s` verified) on 8 threads; 0 byte diffs between 1 and 16 threads |
 | Interactive server (112,887 classes) | Cold open `1.70 s`, `workspace/symbol` `5.51 ms`, `get_xrefs` `0.51 ms`, cold decompile median `2.81 ms`, live rename `44.7 ms` |
 
 ## Limitations
