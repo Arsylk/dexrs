@@ -2,6 +2,26 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.3.1] - 2026-12-12
+
+Wave 7 Kotlin/coroutine/Compose/`kotlinc` recovery (`95.2%` d8 / `94.1%` R8 fixture recompilation), **7.4× faster** Kotlin planning with cancellable background pre-planning, and opt-in eager background LSP export (`--export-all` / `exportAll` / `dexrs/exportAll`).
+
+### Highlights
+
+- **Interactive Kotlin plan speedup & background pre-planning**
+  - Parallelized `dexrs_kotlin::languages` (`deps`, `Round 0` with deterministic fuel folding + sequential tail fallback, `compute_jvm_default_modes`, `compute_concat_modes`) with dense O(1) `ClassUnitMap`, cutting `languages` on the 145 MiB / 112,887-class `mobywatel` APK from `3,842 ms` to **`518 ms` (7.4× faster)**.
+  - Replaced `BTreeSet`/`BTreeMap` empty-method wakeups in `plan/throws.rs` with a dense active-seed fixpoint (`ensure_planned` Kotlin `7.51 s → 3.44 s`, Java `3.03 s → 2.06 s`).
+  - Added `plan_cancellable` / `languages_cancellable` wired to `ProjectActor::shutdown` for prompt exit, and enabled background `schedule_plan` on MCP open/startup to match LSP.
+- **Wave 7 Kotlin, coroutines, Compose 1.8+, & `--kotlin-stripped` recovery**
+  - **Stdlib idioms & `kotlinc 2.4.21` recompilation (`90.4% → 95.2%` d8, `90.0% → 94.1%` R8)**: recovered `buildList`/`buildMap`/`buildSet` (including `List.removeAt`), `Closeable.use` (`closeFinally`), `kotlin.Result` idioms (`getOrThrow`, `getOrDefault`, `getOrNull`, `exceptionOrNull`), `MapsKt.mapCapacity`, `ProgressionUtilKt.getProgressionLastElement`, `throwIndexOverflow`/`throwCountOverflow`, `KotlinNothingValueException` tail pruning, `uppercase(locale)`/`lowercase(locale)`, `kotlin.arrayOf`, `SequencesKt.sumOf*`, `Pair`/`Triple.copy`, and `@JvmName` facade calls — **0 `INVISIBLE_REFERENCE`**, **0 `DEPRECATION_ERROR`**, **100% V2 tier-1 pass & mutation kills**, and **0 execution diffs**.
+  - **R8 & stripped coroutines**: recognized R8 1-arg `throw-ISE(String)` RBI outline helpers + dominating-block RBI strings (`ChatGPT` `dispatch default not RBI throw` `2,348 → 58`, `-97.5%`), labelless 0-suspension-point R8 `SuspendLambda`s (`636 → 37`), `ContinuationImpl` value-class/`Result`/`Nothing` boxing tails, R8-narrowed suspend return types, hoisted entry non-prologue instructions (`IR rebuild failed` `255 → 0`), and non-synthetic `$r8$lambda$` nested helpers (`morphe` isolated machine inversions `0 → 1,320/1,531 = 86.2%`).
+  - **Stripped Kotlin & `<clinit>` (`--kotlin-stripped=auto`)**: single-creator unit joining for enclosing-stripped coroutine machines/lambdas/companions (`MMRL` `sl_outside` `605 → 10`, `ChatGPT` `443 → 23`), structural facade `<clinit>` folding, ctor-less `object` recovery, and stripped `$stable`/`Parcelable.CREATOR` handling (`KernelSU_Next` `49.3% → 60.3%`, `MMRL` `38.6% → 55.7%`, `ChatGPT` `38.1% → 52.2%+`, `hink` = `0`, `mobywatel` all 21 K01 census counts exact).
+  - **Compose 1.8+**: global `shouldExecute` (`(ZI)Z`/`(IZ)Z`), `skipToGroupEnd`, `traceEventEnd`, `startDefaults`/`endDefaults`/`getDefaultsInvalid`, `endReplaceGroup`/`endMovableGroup` role resolution, R8 `If`-dispatched merged restart lambdas (`ChatGPT` `121 → 6`, `-95%`), shared `updateScope` Phi tails, R8-stripped `@Composable` arity-delta recovery, and `mobywatel` Compose refusal buckets cut `93–100%` with **0 Compose V2 rejections**.
+- **Eager background LSP export (`--export-all` / `exportAll` / `dexrs/exportAll`)**
+  - Added dedicated per-project background export worker (`dexrs-exp-<id>`) exporting all planned `.kt`/`.java` files into `srcRoot` in parallel without blocking fast-lane queries or evicting the interactive RAM LRU, with edit invalidation and prompt shutdown abort.
+  - Exposed `srcRoot` on `ProjectSummary` and `export` progress on `dexrs/status`, added `dexrs lsp --export-all`, `initializationOptions.exportAll`, `workspace/didChangeConfiguration`, and `dexrs/exportAll`.
+  - Silenced spurious `-32602` errors on non-project / unnamed buffer URIs for `documentSymbol`, `inlayHint`, `codeLens`, and `semanticTokens/full`.
+
 ## [0.3.0] - 2026-12-11
 
 Major Kotlin & coroutine decompilation leap (Waves 4–6), opt-in metadata-stripped R8 Kotlin recovery (`--kotlin-stripped`), lightweight `resources.arsc` resolution across LSP and MCP, and **33–62% faster** batch decompilation with 100% byte-identical Java output.
