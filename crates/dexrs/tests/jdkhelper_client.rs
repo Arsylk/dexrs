@@ -29,7 +29,10 @@ use dexrs::jdkhelper::{
     MAX_REQUEST_ELEMENTS, MAX_REQUEST_VALUES, MAX_VALUE_ELEMENTS, NoHelper,
 };
 use dexrs_plugin::json::JsonValue;
-use dexrs_plugin::{BuildStep, JdkOracle, JdkReply, JdkRequest, MemberRef, WireArray, WireValue};
+use dexrs_plugin::{
+    BuildStep, JdkOracle, JdkReply, JdkRequest, MemberRef, SessionCall, SessionReply, SessionValue,
+    WireArray, WireValue,
+};
 
 /// The environment variable that turns the test binary into the fake helper.
 const MODE: &str = "DEXRS_FAKE_JDKHELPER";
@@ -105,6 +108,18 @@ fn main() {
         (
             "the_jvm_option_variables_never_reach_the_helper",
             the_jvm_option_variables_never_reach_the_helper,
+        ),
+        (
+            "session_calls_are_never_cached_and_never_retried_after_crash",
+            session_calls_are_never_cached_and_never_retried_after_crash,
+        ),
+        (
+            "monotonic_session_tokens_prevent_cross_restart_collision_and_fail_closed",
+            monotonic_session_tokens_prevent_cross_restart_collision_and_fail_closed,
+        ),
+        (
+            "open_session_transparently_recovers_from_idle_child_crash",
+            open_session_transparently_recovers_from_idle_child_crash,
         ),
     ];
     // libtest's listing, as cargo-nextest reads it: `--list --format terse` names every test,
@@ -629,6 +644,169 @@ fn client_child() {
     println!("seen by the helper: {seen}");
 }
 
+fn session_call_req(name: &str, arg: i32) -> SessionCall {
+    SessionCall {
+        member: MemberRef::new("Ljava/lang/StrictMath;", name, "(I)I"),
+        receiver: None,
+        args: vec![SessionValue::Wire(WireValue::Int(arg))],
+    }
+}
+
+fn session_calls_are_never_cached_and_never_retried_after_crash() {
+    use dexrs_plugin::JdkSession;
+
+    // 1. A v1-only helper (no session_protocol in hello) cleanly rejects open_session while v1 works.
+    let scratch_v1 = Scratch::new("session-v1-only");
+    let (h_v1, _) = start("v1-only", &scratch_v1);
+    assert_eq!(h_v1.session_protocol(), None);
+    let err = h_v1.open_session().unwrap_err();
+    assert!(err.message().contains("session protocol 2"), "{err}");
+    assert_eq!(
+        JdkOracle::call(&h_v1, &request("echo", 9)).unwrap(),
+        JdkReply::Value(WireValue::Int(9))
+    );
+
+    // 2. Identical session calls are NEVER cached in the v1 reply cache.
+    let scratch = Scratch::new("session-v2");
+    let (h, _) = start("good", &scratch);
+    assert_eq!(h.session_protocol(), Some(2));
+    let sid = h.open_session().unwrap();
+    let req = session_call_req("echo", 42);
+    assert_eq!(
+        JdkSession::call(&h, sid, &req).unwrap(),
+        SessionReply::Value(SessionValue::Wire(WireValue::Int(42)))
+    );
+    assert_eq!(
+        JdkSession::call(&h, sid, &req).unwrap(),
+        SessionReply::Value(SessionValue::Wire(WireValue::Int(42)))
+    );
+    let s = stats(&h);
+    // 1 open + 2 calls, 0 cache hits.
+    assert_eq!((s.exchanges, s.cache_hits, s.spawns), (3, 0, 1), "{s:?}");
+
+    // 3. A crash inside session_call fails immediately with NO retry against a restarted helper.
+    let crash_err = JdkSession::call(&h, sid, &session_call_req("crash", 0)).unwrap_err();
+    assert!(crash_err.message().contains("exited"), "{crash_err}");
+    let after_crash = stats(&h);
+    assert_eq!(
+        (after_crash.exchanges, after_crash.spawns),
+        (4, 1),
+        "{after_crash:?}"
+    );
+    // Calling the dead session again fails closed immediately without restarting or exchanging.
+    let dead_err = JdkSession::call(&h, sid, &req).unwrap_err();
+    assert!(dead_err.message().contains("closed session"), "{dead_err}");
+    assert_eq!(stats(&h).exchanges, after_crash.exchanges);
+    assert_eq!(stats(&h).spawns, after_crash.spawns);
+
+    // 4. Opening a new session starts a fresh helper with a monotonic client token; if a v1 call
+    // triggers a restart, the old token is rejected fail-closed without reaching the new helper.
+    let sid2 = h.open_session().unwrap();
+    assert!(
+        sid2 > sid,
+        "client session tokens must be monotonic: {sid} -> {sid2}"
+    );
+    assert_eq!(stats(&h).spawns, 2);
+    // Trigger a v1 restart via `flaky` (crashes once, succeeds on restart).
+    assert_eq!(
+        JdkOracle::call(&h, &request("flaky", 7)).unwrap(),
+        JdkReply::Value(WireValue::Int(7))
+    );
+    let before_stale = stats(&h);
+    assert_eq!(before_stale.spawns, 3);
+    let stale_err = JdkSession::call(&h, sid2, &req).unwrap_err();
+    assert!(stale_err.message().contains("restarted"), "{stale_err}");
+    assert_eq!(stats(&h).exchanges, before_stale.exchanges);
+    // Closing a stale/removed session fails closed with zero exchanges.
+    let stale_close = h.close_session(sid2).unwrap_err();
+    assert!(
+        stale_close.message().contains("closed session"),
+        "{stale_close}"
+    );
+    assert_eq!(stats(&h).exchanges, before_stale.exchanges);
+}
+
+fn monotonic_session_tokens_prevent_cross_restart_collision_and_fail_closed() {
+    use dexrs_plugin::JdkSession;
+
+    let scratch = Scratch::new("session-tokens");
+    let (h, _) = start("good", &scratch);
+    let req = session_call_req("echo", 123);
+
+    // Gen 1: JVM assigns remote_sid = 1; client issues token t1 = 1.
+    let t1 = h.open_session().unwrap();
+    assert_eq!(t1, 1);
+    assert_eq!(
+        JdkSession::call(&h, t1, &req).unwrap(),
+        SessionReply::Value(SessionValue::Wire(WireValue::Int(123)))
+    );
+
+    // Force a helper restart to Gen 2 via flaky v1 call.
+    assert_eq!(
+        JdkOracle::call(&h, &request("flaky", 7)).unwrap(),
+        JdkReply::Value(WireValue::Int(7))
+    );
+    assert_eq!(stats(&h).spawns, 2);
+
+    // Gen 2: fresh JVM ALSO assigns remote_sid = 1, but client issues monotonic token t2 = 2.
+    let t2 = h.open_session().unwrap();
+    assert_eq!(t2, 2);
+    assert_ne!(t1, t2);
+
+    // Repeated calls on stale token t1 MUST fail closed every time with 0 exchanges (never collide with t2).
+    let before = stats(&h);
+    let err1 = JdkSession::call(&h, t1, &req).unwrap_err();
+    assert!(err1.message().contains("restarted"), "{err1}");
+    let err2 = JdkSession::call(&h, t1, &req).unwrap_err();
+    assert!(err2.message().contains("closed session"), "{err2}");
+    let err_close = h.close_session(t1).unwrap_err();
+    assert!(
+        err_close.message().contains("closed session"),
+        "{err_close}"
+    );
+    // Unknown/forged token also fails closed with 0 exchanges.
+    assert!(JdkSession::call(&h, 9999, &req).is_err());
+    assert!(h.close_session(9999).is_err());
+    assert_eq!(stats(&h).exchanges, before.exchanges);
+
+    // Live session t2 (remote_sid = 1 on Gen 2) was NOT disrupted or closed by stale t1 calls.
+    assert_eq!(
+        JdkSession::call(&h, t2, &req).unwrap(),
+        SessionReply::Value(SessionValue::Wire(WireValue::Int(123)))
+    );
+    h.close_session(t2).unwrap();
+    // Subsequent calls/closes on closed t2 also fail closed with 0 exchanges.
+    let after_close = stats(&h);
+    assert!(JdkSession::call(&h, t2, &req).is_err());
+    assert!(h.close_session(t2).is_err());
+    assert_eq!(stats(&h).exchanges, after_close.exchanges);
+}
+
+fn open_session_transparently_recovers_from_idle_child_crash() {
+    use dexrs_plugin::JdkSession;
+
+    // 1. Idle child dies on the first session_open -> client transparently restarts ONCE and succeeds.
+    let scratch = Scratch::new("session-idle-crash");
+    let (h, _) = start("flaky-open", &scratch);
+    assert_eq!(stats(&h).spawns, 1);
+    let tok = h.open_session().unwrap();
+    let s = stats(&h);
+    assert_eq!((s.spawns, s.exchanges), (2, 2), "{s:?}");
+    assert_eq!(
+        JdkSession::call(&h, tok, &session_call_req("echo", 77)).unwrap(),
+        SessionReply::Value(SessionValue::Wire(WireValue::Int(77)))
+    );
+    h.close_session(tok).unwrap();
+
+    // 2. If the restarted child ALSO fails on session_open, retry is capped at ONCE (no infinite loop).
+    let scratch2 = Scratch::new("session-always-die-open");
+    let (h2, _) = start("always-die-open", &scratch2);
+    let err = h2.open_session().unwrap_err();
+    assert!(err.message().contains("exited"), "{err}");
+    let s2 = stats(&h2);
+    assert_eq!((s2.spawns, s2.exchanges), (2, 2), "{s2:?}");
+}
+
 #[cfg(target_os = "linux")]
 fn alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
@@ -682,6 +860,8 @@ mod fake {
         eprintln!("fake helper started ({mode})");
         let mut input = std::io::stdin().lock();
         let mut out = std::io::stdout().lock();
+        let mut next_session: u64 = 1;
+        let mut open_sessions = std::collections::HashSet::<u64>::new();
         while let Some(frame) = read_frame(&mut input) {
             let v = JsonValue::parse(std::str::from_utf8(&frame).unwrap()).unwrap();
             let id = v.get("id").and_then(JsonValue::as_u64).unwrap();
@@ -697,8 +877,13 @@ mod fake {
                             "not-the-helper" => ("something-else", "1", 1),
                             _ => ("dexrs-jdkhelper", "1", 1),
                         };
+                        let session_field = if mode == "v1-only" {
+                            ""
+                        } else {
+                            r#","session_protocol":2"#
+                        };
                         format!(
-                            r#"{{"id":{id},"helper":"{helper}","version":"{version}","protocol":{protocol},"vendor":"Fake Vendor","jdk":"17.0.99","unicode":"13.0"}}"#
+                            r#"{{"id":{id},"helper":"{helper}","version":"{version}","protocol":{protocol}{session_field},"vendor":"Fake Vendor","jdk":"17.0.99","unicode":"13.0"}}"#
                         )
                     }
                 },
@@ -706,9 +891,60 @@ mod fake {
                     format!(r#"{{"id":{id},"passed":3,"failed":["broken check"]}}"#)
                 }
                 "self-test" => format!(r#"{{"id":{id},"passed":5,"failed":[]}}"#),
+                "session_open" => {
+                    if mode == "always-die-open" {
+                        std::process::exit(3);
+                    }
+                    if mode == "flaky-open" {
+                        let state = PathBuf::from(std::env::var(STATE).unwrap());
+                        let seen: u32 = std::fs::read_to_string(&state)
+                            .ok()
+                            .and_then(|s| s.trim().parse().ok())
+                            .unwrap_or(0);
+                        std::fs::write(&state, (seen + 1).to_string()).unwrap();
+                        if seen == 0 {
+                            std::process::exit(3);
+                        }
+                    }
+                    let s = next_session;
+                    next_session += 1;
+                    open_sessions.insert(s);
+                    format!(r#"{{"id":{id},"session":{s}}}"#)
+                }
+                "session_close" => {
+                    if let Some(s) = v.get("session").and_then(JsonValue::as_u64) {
+                        open_sessions.remove(&s);
+                    }
+                    format!(r#"{{"id":{id},"closed":true}}"#)
+                }
+                "session_call" => {
+                    let s = v.get("session").and_then(JsonValue::as_u64).unwrap_or(0);
+                    if open_sessions.contains(&s) {
+                        session_call(&v, id)
+                    } else {
+                        format!(
+                            r#"{{"id":{id},"reply":"refused","reason":"unknown or closed session {s}"}}"#
+                        )
+                    }
+                }
                 _ => call(&v, id, &mut out),
             };
             write_frame(&mut out, &reply);
+        }
+    }
+
+    fn session_call(v: &JsonValue, id: u64) -> String {
+        let name = v.get("name").and_then(JsonValue::as_string).unwrap();
+        let arg = v.get("args").unwrap().items().first().cloned();
+        match name.as_str() {
+            "echo" => format!(
+                r#"{{"id":{id},"reply":"value","value":{}}}"#,
+                arg.as_ref().unwrap().to_json()
+            ),
+            "crash" => std::process::exit(3),
+            other => {
+                format!(r#"{{"id":{id},"reply":"refused","reason":"unknown fake member {other}"}}"#)
+            }
         }
     }
 

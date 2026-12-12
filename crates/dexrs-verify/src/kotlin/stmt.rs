@@ -1,18 +1,20 @@
 //! Kotlin statement, block, and method-entry lowering (`docs/VERIFY.md` §2.2).
 
+use std::collections::BTreeSet;
+
 use dexrs_ast::{
     ClassAst, Expr, ExprKind, JType, KBlock, KFlags, KInit, KNull, KParam, LabelId, LocalId,
-    MethodAst, MethodKind, RangeKind, Stmt,
+    MemberAst, MethodAst, MethodKind, RangeKind, Stmt,
 };
 use dexrs_ir::{
     BinOp, Cond, ConstValue, ExternMethod, Fuel, InvokeKind, InvokeTarget, NumKind, TypeHint,
 };
 use dexrs_kotlin::{KotlinProgram, RuntimeRole};
-use dexrs_model::{MethodId, Prim, TypeId};
+use dexrs_model::{FieldId, MethodId, Prim, TypeId};
 
 use crate::Unverified;
 use crate::canon::{PSEUDO_COMPOSE_MARKER, PSEUDO_CONT_OF, PSEUDO_MOVABLE_KEYS};
-use crate::java::expr::{lower_expr, lower_expr_to_type};
+use crate::java::expr::{lower_expr, lower_expr_to_type, lower_expr_to_type_id};
 use crate::java::lower::{JumpTarget, MethodLowerer};
 use crate::java::{
     elem_kind_of_jtype, erase_jtype, field_elem_kind, jdk_invoke_target, ssa_to_unverified,
@@ -931,13 +933,37 @@ pub(crate) fn emit_param_null_check(
             fuel,
         )
         .map_err(ssa_to_unverified)?;
+    let is_reversed = match target {
+        InvokeTarget::Method(mid) => low
+            .cx
+            .symbols()
+            .get_method(mid)
+            .and_then(|ms| low.cx.symbols().get_proto(ms.proto))
+            .is_some_and(|pr| {
+                pr.params.len() == 2
+                    && pr
+                        .params
+                        .first()
+                        .is_some_and(|&t| low.cx.symbols().type_desc(t) == "Ljava/lang/String;")
+                    && pr
+                        .params
+                        .get(1)
+                        .is_some_and(|&t| low.cx.symbols().type_desc(t) == "Ljava/lang/Object;")
+            }),
+        _ => false,
+    };
+    let args = if is_reversed {
+        vec![name_v, val]
+    } else {
+        vec![val, name_v]
+    };
     low.ssa
         .emit(
             DraftOp::Invoke {
                 dst: None,
                 kind: InvokeKind::Static,
                 target,
-                args: vec![val, name_v],
+                args,
             },
             None,
             fuel,
@@ -963,6 +989,7 @@ pub(crate) fn emit_kotlin_class_inits<'a>(
     let Some(this_v) = low.this_val else {
         return Ok(());
     };
+    let mut emitted_fields: BTreeSet<FieldId> = BTreeSet::new();
     // First store primary constructor property parameters (`val`/`var` in header).
     if let Some(primary) = &kc.primary {
         for (p, prop_opt) in primary.params.iter().zip(&primary.property) {
@@ -984,6 +1011,7 @@ pub(crate) fn emit_kotlin_class_inits<'a>(
                                 fuel,
                             )
                             .map_err(ssa_to_unverified)?;
+                        emitted_fields.insert(fid);
                     }
                 }
             }
@@ -998,8 +1026,21 @@ pub(crate) fn emit_kotlin_class_inits<'a>(
             KInit::Property(pidx) => {
                 if let Some(prop) = kc.properties.get(*pidx as usize) {
                     if let Some(fid) = prop.field {
-                        if let Some(init_e) = prop.init.as_ref().or(prop.delegate.as_ref()) {
-                            let val = lower_expr_to_type(low, init_e, &prop.ty.ty, fuel)?;
+                        let init_and_is_delegate = match (&prop.delegate, &prop.init) {
+                            (Some(del), _) => Some((del, true)),
+                            (None, Some(init)) => Some((init, false)),
+                            (None, None) => None,
+                        };
+                        if let Some((init_e, is_delegate)) = init_and_is_delegate {
+                            let val = if is_delegate {
+                                if let Some(ftid) = low.cx.symbols().get_field(fid).map(|f| f.ty) {
+                                    lower_expr_to_type_id(low, init_e, ftid, fuel)?
+                                } else {
+                                    lower_expr(low, init_e, true, fuel)?
+                                }
+                            } else {
+                                lower_expr_to_type(low, init_e, &prop.ty.ty, fuel)?
+                            };
                             let ek = field_elem_kind(low.cx.symbols(), fid);
                             low.ssa
                                 .emit(
@@ -1013,6 +1054,7 @@ pub(crate) fn emit_kotlin_class_inits<'a>(
                                     fuel,
                                 )
                                 .map_err(ssa_to_unverified)?;
+                            emitted_fields.insert(fid);
                         }
                     }
                 }
@@ -1020,6 +1062,91 @@ pub(crate) fn emit_kotlin_class_inits<'a>(
             KInit::Block(stmts) => {
                 low.lower_stmts(stmts, fuel)?;
             }
+        }
+    }
+    // Emit any instance field initialisers folded by `FieldInitPass` (e.g. `@JvmField` properties
+    // whose `fa.init` was copied before `fold_primary_constructor`) that were not in `init_order`.
+    if low.ssa.current_block().is_some() {
+        if let Some(inits) = low.cx.field_inits_for.get(&ctor_id) {
+            for &fid in inits {
+                if low.ssa.current_block().is_none() {
+                    break;
+                }
+                if emitted_fields.contains(&fid) {
+                    continue;
+                }
+                let init_e = low
+                    .cx
+                    .field_by_id
+                    .get(&fid)
+                    .and_then(|(_, fa)| fa.init.as_ref())
+                    .or_else(|| {
+                        kc.properties
+                            .iter()
+                            .find(|p| p.field == Some(fid))
+                            .and_then(|p| p.init.as_ref())
+                    });
+                if let Some(init_e) = init_e {
+                    let fty = low.cx.symbols().get_field(fid).map(|f| f.ty);
+                    let val = if let Some(t) = fty {
+                        lower_expr_to_type_id(low, init_e, t, fuel)?
+                    } else {
+                        lower_expr(low, init_e, true, fuel)?
+                    };
+                    let ek = field_elem_kind(low.cx.symbols(), fid);
+                    low.ssa
+                        .emit(
+                            DraftOp::InstancePut {
+                                kind: ek,
+                                obj: this_v,
+                                field: fid,
+                                value: val,
+                            },
+                            init_e.prov,
+                            fuel,
+                        )
+                        .map_err(ssa_to_unverified)?;
+                    emitted_fields.insert(fid);
+                }
+            }
+        }
+    }
+    // Emit any remaining visible non-static `MemberAst::Field` with an attached literal initialiser
+    // (moved from the primary constructor body by `fold_primary_constructor` for unfolded fields).
+    if low.ssa.current_block().is_some() {
+        for member in &class.members {
+            if low.ssa.current_block().is_none() {
+                break;
+            }
+            let MemberAst::Field(fa) = member else {
+                continue;
+            };
+            if fa.hidden.is_some() || fa.access.is_static() || emitted_fields.contains(&fa.id) {
+                continue;
+            }
+            let Some(init_e) = &fa.init else {
+                continue;
+            };
+            let fty = low.cx.symbols().get_field(fa.id).map(|f| f.ty);
+            let val = if let Some(t) = fty {
+                lower_expr_to_type_id(low, init_e, t, fuel)?
+            } else {
+                lower_expr(low, init_e, true, fuel)?
+            };
+            let ek = field_elem_kind(low.cx.symbols(), fa.id);
+            low.ssa
+                .emit(
+                    DraftOp::InstancePut {
+                        kind: ek,
+                        obj: this_v,
+                        field: fa.id,
+                        value: val,
+                    },
+                    init_e.prov,
+                    fuel,
+                )
+                .map_err(ssa_to_unverified)?;
+            emitted_fields.insert(fa.id);
         }
     }
     Ok(())

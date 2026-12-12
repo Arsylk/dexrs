@@ -2441,13 +2441,17 @@ impl Pass for EnumEntriesPass {
         let s = program.symbols();
         let mut changed = false;
 
+        let enum_entries_ty = kp.runtime().enum_entries_type();
+        let enum_entries_fn = kp.runtime().enum_entries_fn();
+
         let enum_ids: Vec<ClassId> = unit
             .classes
             .iter()
             .filter(|c| {
                 c.hidden.is_none()
                     && c.kind == dexrs_ast::JClassKind::Enum
-                    && kp.index().class_kind(c.id) == Some(KmClassKind::EnumClass)
+                    && (kp.index().class_kind(c.id) == Some(KmClassKind::EnumClass)
+                        || kp.metadata(c.id).is_none())
             })
             .map(|c| c.id)
             .collect();
@@ -2457,7 +2461,8 @@ impl Pass for EnumEntriesPass {
                 return changed;
             }
             let Some(c) = unit.class(cid) else { continue };
-            let self_array_desc = format!("[{}", s.type_desc(c.ty));
+            let c_ty = c.ty;
+            let self_array_desc = format!("[{}", s.type_desc(c_ty));
             let self_array_ty = s.lookup_type(&self_array_desc);
 
             let values_field = c
@@ -2472,19 +2477,27 @@ impl Pass for EnumEntriesPass {
             let entries_field = c
                 .fields()
                 .find(|f| {
+                    let fty = s.field(f.id).ty;
+                    let is_entries_ty = s.type_desc(fty) == "Lkotlin/enums/EnumEntries;"
+                        || enum_entries_ty == Some(fty);
                     f.hidden.is_none()
                         && f.access.is_static()
                         && f.access.is_final()
-                        && f.access.is_synthetic()
-                        && (s.get_string(s.field(f.id).name) == Some("$ENTRIES")
-                            || s.type_desc(s.field(f.id).ty) == "Lkotlin/enums/EnumEntries;")
+                        && (f.access.is_synthetic()
+                            || (is_entries_ty
+                                && f.access.is_private()
+                                && kp.decl_of_field(f.id).is_none()))
+                        && (s.get_string(s.field(f.id).name) == Some("$ENTRIES") || is_entries_ty)
                 })
                 .map(|f| f.id);
 
             let Some(ef) = entries_field else {
                 continue;
             };
-            let Some(vf) = values_field else {
+            if values_field.is_none()
+                && c.enum_constants.is_empty()
+                && c.named_enum_constants.is_empty()
+            {
                 if let Some(cm) = unit.class_mut(cid) {
                     log_once(
                         &mut cm.kotlin_log,
@@ -2493,19 +2506,25 @@ impl Pass for EnumEntriesPass {
                     );
                 }
                 continue;
-            };
-            let Some(ge) = c
+            }
+            let ef_ty = s.field(ef).ty;
+            let ef_is_entries_ty = s.type_desc(ef_ty) == "Lkotlin/enums/EnumEntries;"
+                || enum_entries_ty == Some(ef_ty);
+            let ge = c
                 .methods()
                 .find(|m| {
                     m.hidden.is_none()
                         && m.access.is_static()
                         && m.params.is_empty()
                         && m.tier <= Tier::Statement
-                        && shape::name(program, m.id) == "getEntries"
+                        && (shape::name(program, m.id) == "getEntries"
+                            || (ef_is_entries_ty
+                                && s.get_proto(s.method(m.id).proto)
+                                    .is_some_and(|p| p.ret == ef_ty)))
                         && method_returns_static_field(m, ef)
                 })
-                .map(|m| m.id)
-            else {
+                .map(|m| m.id);
+            if ge.is_none() && program.field_reads(ef).next().is_some() {
                 if let Some(cm) = unit.class_mut(cid) {
                     log_once(
                         &mut cm.kotlin_log,
@@ -2514,7 +2533,33 @@ impl Pass for EnumEntriesPass {
                     );
                 }
                 continue;
-            };
+            }
+            // When R8 renamed `getEntries()`, kotlinc's synthesized `entries`/`getEntries()` will
+            // not satisfy callers of the renamed method. Refuse the fold if any live caller or
+            // external declaration reference still targets it so we never leave dangling calls.
+            let renamed_ge_has_live_callers = ge.is_some_and(|ge_id| {
+                shape::name(program, ge_id) != "getEntries"
+                    && (program
+                        .xrefs_to_method(ge_id)
+                        .iter()
+                        .any(|site| !is_dead_or_hidden_caller(unit, program, site.method))
+                        || facts.plan.decl_refs().of(RefKey::Method(ge_id)).iter().any(
+                            |&cid_ref| {
+                                cid_ref != cid
+                                    && unit.class(cid_ref).is_none_or(|uc| uc.hidden.is_none())
+                            },
+                        ))
+            });
+            if renamed_ge_has_live_callers {
+                if let Some(cm) = unit.class_mut(cid) {
+                    log_once(
+                        &mut cm.kotlin_log,
+                        "enum entries",
+                        KLog::Refused("renamed getEntries() has live callers".into()),
+                    );
+                }
+                continue;
+            }
             let Some(clinit) = c
                 .methods()
                 .find(|m| m.kind == MethodKind::StaticInit && m.hidden.is_none())
@@ -2530,9 +2575,10 @@ impl Pass for EnumEntriesPass {
             };
             let clinit_id = clinit.id;
 
-            // Exactness: `$ENTRIES` read only by `getEntries`, written only in `<clinit>`, and
-            // not referenced from outside `cid` in `decl_refs`.
-            let reads_ok = program.field_reads(ef).all(|site| site.method == ge);
+            // Exactness: `$ENTRIES` read only by `getEntries` (or unread when R8 removed
+            // `getEntries`), written only in `<clinit>`, and not referenced from outside `cid` in
+            // `decl_refs`.
+            let reads_ok = program.field_reads(ef).all(|site| Some(site.method) == ge);
             let writes_ok = program
                 .field_writes(ef)
                 .all(|site| site.method == clinit_id);
@@ -2565,17 +2611,16 @@ impl Pass for EnumEntriesPass {
                 }
                 continue;
             }
-            let values_locals = collect_values_locals(&clinit.body.stmts, vf);
-            let mut matched_init = 0usize;
-            let mut other_ef_write = false;
-            for st in &clinit.body.stmts {
-                if is_entries_init_stmt(program, st, ef, vf, &values_locals) {
-                    matched_init += 1;
-                } else if stmt_writes_field(st, ef) {
-                    other_ef_write = true;
-                }
-            }
-            if matched_init == 0 || other_ef_write {
+            let Some(to_remove) = find_entries_init_indices(
+                program,
+                c_ty,
+                self_array_ty,
+                enum_entries_ty,
+                enum_entries_fn,
+                &clinit.body.stmts,
+                ef,
+                values_field,
+            ) else {
                 if let Some(cm) = unit.class_mut(cid) {
                     log_once(
                         &mut cm.kotlin_log,
@@ -2586,15 +2631,18 @@ impl Pass for EnumEntriesPass {
                     );
                 }
                 continue;
-            }
+            };
 
             // Remove `$ENTRIES = enumEntries($VALUES)` from `<clinit>`.
             if let Some(cm) = unit.class_mut(cid) {
                 for mem in &mut cm.members {
                     if let MemberAst::Method(x) = mem {
                         if x.kind == MethodKind::StaticInit && x.hidden.is_none() {
-                            x.body.stmts.retain(|st| {
-                                !is_entries_init_stmt(program, st, ef, vf, &values_locals)
+                            let mut idx = 0usize;
+                            x.body.stmts.retain(|_| {
+                                let keep = !to_remove.contains(&idx);
+                                idx += 1;
+                                keep
                             });
                         }
                     }
@@ -2606,30 +2654,73 @@ impl Pass for EnumEntriesPass {
                 MemberKey::Field(ef),
                 hidden_by(HideKind::Kotlin(KotlinHide::Entries), MemberKey::Class(cid)),
             );
-            changed |= hide::hide(
-                unit,
-                MemberKey::Method(ge),
-                hidden_by(HideKind::Kotlin(KotlinHide::Entries), MemberKey::Class(cid)),
-            );
+            if let Some(ge_id) = ge {
+                changed |= hide::hide(
+                    unit,
+                    MemberKey::Method(ge_id),
+                    hidden_by(HideKind::Kotlin(KotlinHide::Entries), MemberKey::Class(cid)),
+                );
+            }
         }
         changed
     }
 }
 
-fn collect_values_locals(stmts: &[Stmt], values_field: FieldId) -> BTreeSet<LocalId> {
+fn is_dead_or_hidden_caller(unit: &UnitAst, program: &Program<'_>, caller: MethodId) -> bool {
+    let Some((cd, _)) = program.method_def(caller) else {
+        return false;
+    };
+    let Some(uc) = unit.class(cd.id) else {
+        return false;
+    };
+    uc.hidden.is_some()
+        || uc
+            .methods()
+            .find(|m| m.id == caller)
+            .is_some_and(|m| m.hidden.is_some())
+}
+
+fn invalidate_assigned_locals_in_expr(expr: &Expr, locals: &mut BTreeSet<LocalId>) {
+    let mut invalidated = BTreeSet::new();
+    let w = walk::for_each_expr_in(expr, &mut |e| {
+        if let ExprKind::Assign { target, .. } = &e.kind {
+            if let ExprKind::Local(l) = target.kind {
+                invalidated.insert(l);
+            }
+        }
+    });
+    if w.truncated {
+        locals.clear();
+    } else {
+        for l in invalidated {
+            locals.remove(&l);
+        }
+    }
+}
+
+fn collect_values_locals(
+    program: &Program<'_>,
+    c_ty: TypeId,
+    self_array_ty: Option<TypeId>,
+    stmts: &[Stmt],
+    values_field: Option<FieldId>,
+) -> BTreeSet<LocalId> {
     let mut locals = BTreeSet::new();
     for st in stmts {
         match st {
-            // `arr = $VALUES;`
-            Stmt::Declare {
-                local,
-                init: Some(e),
-            } if matches!(
-                walk::strip_casts(e).kind,
-                ExprKind::Field { obj: None, field } if field == values_field
-            ) =>
-            {
-                locals.insert(*local);
+            // `arr = $VALUES;` or `arr = values();` or `arr = $values();`
+            Stmt::Declare { local, init } => {
+                if let Some(e) = init {
+                    invalidate_assigned_locals_in_expr(e, &mut locals);
+                    if is_values_array_expr(program, c_ty, self_array_ty, e, values_field, &locals)
+                    {
+                        locals.insert(*local);
+                    } else {
+                        locals.remove(local);
+                    }
+                } else {
+                    locals.remove(local);
+                }
             }
             // `$VALUES = arr;` (kotlinc writes `val arr = $values(); $VALUES = arr; $ENTRIES = enumEntries(arr);`)
             Stmt::Expr(Expr {
@@ -2640,12 +2731,56 @@ fn collect_values_locals(stmts: &[Stmt], values_field: FieldId) -> BTreeSet<Loca
                         value,
                     },
                 ..
-            }) if matches!(target.kind, ExprKind::Field { obj: None, field } if field == values_field) => {
+            }) if values_field.is_some_and(
+                |vf| matches!(target.kind, ExprKind::Field { obj: None, field } if field == vf),
+            ) =>
+            {
+                invalidate_assigned_locals_in_expr(value, &mut locals);
                 if let ExprKind::Local(l) = walk::strip_casts(value).kind {
                     locals.insert(l);
                 }
             }
-            _ => {}
+            // `arr = rhs;` — keep/insert if `rhs` is `$VALUES`, otherwise invalidate `arr`.
+            Stmt::Expr(Expr {
+                kind: ExprKind::Assign { target, op, value },
+                ..
+            }) if matches!(target.kind, ExprKind::Local(_)) => {
+                let ExprKind::Local(l) = target.kind else {
+                    continue;
+                };
+                invalidate_assigned_locals_in_expr(value, &mut locals);
+                if op.is_none()
+                    && is_values_array_expr(
+                        program,
+                        c_ty,
+                        self_array_ty,
+                        value,
+                        values_field,
+                        &locals,
+                    )
+                {
+                    locals.insert(l);
+                } else {
+                    locals.remove(&l);
+                }
+            }
+            other => {
+                let mut invalidated = BTreeSet::new();
+                let w = walk::for_each_expr(std::slice::from_ref(other), &mut |e| {
+                    if let ExprKind::Assign { target, .. } = &e.kind {
+                        if let ExprKind::Local(l) = target.kind {
+                            invalidated.insert(l);
+                        }
+                    }
+                });
+                if w.truncated {
+                    locals.clear();
+                } else {
+                    for l in invalidated {
+                        locals.remove(&l);
+                    }
+                }
+            }
         }
     }
     locals
@@ -2670,64 +2805,247 @@ fn method_returns_static_field(m: &MethodAst, field: FieldId) -> bool {
         .iter()
         .filter(|s| !matches!(s, Stmt::Comment(_)))
         .collect();
-    matches!(
-        stmts.as_slice(),
-        [Stmt::Return(Some(Expr {
-            kind: ExprKind::Field { obj: None, field: f },
-            ..
-        }))] if *f == field
-    )
-}
-
-fn is_entries_init_stmt(
-    program: &Program<'_>,
-    stmt: &Stmt,
-    entries_field: FieldId,
-    values_field: FieldId,
-    values_locals: &BTreeSet<LocalId>,
-) -> bool {
-    let Stmt::Expr(e) = stmt else {
-        return false;
-    };
-    let ExprKind::Assign {
-        target,
-        op: None,
-        value,
-    } = &e.kind
-    else {
-        return false;
-    };
-    if !matches!(target.kind, ExprKind::Field { obj: None, field } if field == entries_field) {
-        return false;
-    }
-    let ExprKind::Call {
-        kind: InvokeKind::Static,
-        target: InvokeTarget::Method(callee),
-        args,
-        ..
-    } = &value.kind
-    else {
-        return false;
-    };
-    let [arg] = args.as_slice() else {
-        return false;
-    };
-    let s = program.symbols();
-    let csym = s.method(*callee);
-    let cname = s.get_string(csym.name).unwrap_or("");
-    let ret_desc = s.get_proto(csym.proto).map_or("", |p| s.type_desc(p.ret));
-    let callee_ok = cname == "enumEntries"
-        || ret_desc == "Lkotlin/enums/EnumEntries;"
-        || ret_desc == s.type_desc(s.field(entries_field).ty);
-    if !callee_ok {
-        return false;
-    }
-    let inner = walk::strip_casts(arg);
-    match &inner.kind {
-        ExprKind::Field { obj: None, field } => *field == values_field,
-        ExprKind::Local(l) => values_locals.contains(l),
+    match stmts.as_slice() {
+        [
+            Stmt::Return(Some(Expr {
+                kind:
+                    ExprKind::Field {
+                        obj: None,
+                        field: f,
+                    },
+                ..
+            })),
+        ] => *f == field,
+        [
+            Stmt::Declare {
+                local,
+                init:
+                    Some(Expr {
+                        kind:
+                            ExprKind::Field {
+                                obj: None,
+                                field: f,
+                            },
+                        ..
+                    }),
+            },
+            Stmt::Return(Some(Expr {
+                kind: ExprKind::Local(ret_l),
+                ..
+            })),
+        ] => *f == field && *ret_l == *local,
         _ => false,
     }
+}
+
+fn is_values_array_expr(
+    program: &Program<'_>,
+    c_ty: TypeId,
+    self_array_ty: Option<TypeId>,
+    expr: &Expr,
+    values_field: Option<FieldId>,
+    values_locals: &BTreeSet<LocalId>,
+) -> bool {
+    let inner = walk::strip_casts(expr);
+    match &inner.kind {
+        ExprKind::Field { obj: None, field } => values_field == Some(*field),
+        ExprKind::Local(l) => values_locals.contains(l),
+        ExprKind::SynthCall {
+            recv: None,
+            name,
+            args,
+            ..
+        } => &**name == "values" && args.is_empty(),
+        ExprKind::Call {
+            recv: None,
+            kind: InvokeKind::Static,
+            target: InvokeTarget::Method(m),
+            args,
+            ..
+        } if args.is_empty() => {
+            let s = program.symbols();
+            let ms = s.method(*m);
+            ms.class == c_ty
+                && s.get_proto(ms.proto)
+                    .is_some_and(|p| p.params.is_empty() && Some(p.ret) == self_array_ty)
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "entries init matcher")]
+fn is_entries_init_value(
+    program: &Program<'_>,
+    c_ty: TypeId,
+    self_array_ty: Option<TypeId>,
+    enum_entries_ty: Option<TypeId>,
+    enum_entries_fn: Option<MethodId>,
+    value: &Expr,
+    entries_field: FieldId,
+    values_field: Option<FieldId>,
+    values_locals: &BTreeSet<LocalId>,
+) -> bool {
+    let s = program.symbols();
+    let ef_ty = s.field(entries_field).ty;
+    match &walk::strip_casts(value).kind {
+        ExprKind::Call {
+            kind: InvokeKind::Static,
+            target: InvokeTarget::Method(callee),
+            args,
+            ..
+        } => {
+            let [arg] = args.as_slice() else {
+                return false;
+            };
+            let csym = s.method(*callee);
+            let cname = s.get_string(csym.name).unwrap_or("");
+            let ret_ty = s.get_proto(csym.proto).map(|p| p.ret);
+            let ret_desc = ret_ty.map_or("", |t| s.type_desc(t));
+            let callee_ok = cname == "enumEntries"
+                || enum_entries_fn == Some(*callee)
+                || ret_desc == "Lkotlin/enums/EnumEntries;"
+                || (enum_entries_ty.is_some() && ret_ty == enum_entries_ty)
+                || ret_ty == Some(ef_ty);
+            callee_ok
+                && is_values_array_expr(
+                    program,
+                    c_ty,
+                    self_array_ty,
+                    arg,
+                    values_field,
+                    values_locals,
+                )
+        }
+        ExprKind::New { ty, args, .. } => {
+            let [arg] = args.as_slice() else {
+                return false;
+            };
+            let implements_entries = ty.class_id().is_some_and(|nt| {
+                program
+                    .class(nt)
+                    .is_some_and(|cd| cd.interfaces.contains(&ef_ty))
+            });
+            implements_entries
+                && is_values_array_expr(
+                    program,
+                    c_ty,
+                    self_array_ty,
+                    arg,
+                    values_field,
+                    values_locals,
+                )
+        }
+        _ => false,
+    }
+}
+
+fn stmt_mentions_local(stmt: &Stmt, target: LocalId) -> bool {
+    let mut used = false;
+    let w = walk::for_each_expr(std::slice::from_ref(stmt), &mut |e| {
+        if matches!(e.kind, ExprKind::Local(l) if l == target) {
+            used = true;
+        }
+    });
+    used || w.truncated
+}
+
+/// Finds the statement indices in `<clinit>` that initialise `entries_field` from
+/// `enumEntries($VALUES)` (Tier 1 single statement or Tier 2 `var tmp = enumEntries(..); ef = tmp;`),
+/// returning `None` if no match is found or any other statement writes `entries_field`.
+#[allow(clippy::too_many_arguments, reason = "entries clinit matcher")]
+fn find_entries_init_indices(
+    program: &Program<'_>,
+    c_ty: TypeId,
+    self_array_ty: Option<TypeId>,
+    enum_entries_ty: Option<TypeId>,
+    enum_entries_fn: Option<MethodId>,
+    stmts: &[Stmt],
+    entries_field: FieldId,
+    values_field: Option<FieldId>,
+) -> Option<BTreeSet<usize>> {
+    let values_locals = collect_values_locals(program, c_ty, self_array_ty, stmts, values_field);
+    let mut to_remove = BTreeSet::new();
+    let mut i = 0usize;
+    while i < stmts.len() {
+        let Some(st) = stmts.get(i) else { break };
+        // Tier 1: `ef = enumEntries(values);`
+        if let Stmt::Expr(Expr {
+            kind:
+                ExprKind::Assign {
+                    target,
+                    op: None,
+                    value,
+                },
+            ..
+        }) = st
+        {
+            if matches!(target.kind, ExprKind::Field { obj: None, field } if field == entries_field)
+                && is_entries_init_value(
+                    program,
+                    c_ty,
+                    self_array_ty,
+                    enum_entries_ty,
+                    enum_entries_fn,
+                    value,
+                    entries_field,
+                    values_field,
+                    &values_locals,
+                )
+            {
+                to_remove.insert(i);
+                i += 1;
+                continue;
+            }
+        }
+        // Tier 2: `var tmp = enumEntries(values); ef = tmp;`
+        if let Stmt::Declare {
+            local: tmp,
+            init: Some(init_e),
+        } = st
+        {
+            if is_entries_init_value(
+                program,
+                c_ty,
+                self_array_ty,
+                enum_entries_ty,
+                enum_entries_fn,
+                init_e,
+                entries_field,
+                values_field,
+                &values_locals,
+            ) {
+                if let Some(Stmt::Expr(Expr {
+                    kind:
+                        ExprKind::Assign {
+                            target,
+                            op: None,
+                            value,
+                        },
+                    ..
+                })) = stmts.get(i + 1)
+                {
+                    if matches!(target.kind, ExprKind::Field { obj: None, field } if field == entries_field)
+                        && matches!(walk::strip_casts(value).kind, ExprKind::Local(l) if l == *tmp)
+                    {
+                        let used_elsewhere = stmts.iter().enumerate().any(|(j, other)| {
+                            j != i && j != i + 1 && stmt_mentions_local(other, *tmp)
+                        });
+                        if !used_elsewhere {
+                            to_remove.insert(i);
+                            to_remove.insert(i + 1);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if stmt_writes_field(st, entries_field) {
+            return None;
+        }
+        i += 1;
+    }
+    (!to_remove.is_empty()).then_some(to_remove)
 }
 
 fn log_once(log: &mut Vec<(&'static str, KLog)>, pass: &'static str, entry: KLog) {
@@ -2824,5 +3142,67 @@ impl Pass for ForInlineCopiesPass {
             }
         }
         changed
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    reason = "unit tests assert directly on collect_values_locals"
+)]
+mod tests {
+    use dexrs_ast::{Expr, ExprKind, JType, Literal, LocalId, Stmt};
+    use dexrs_model::{FieldId, Program, TypeId};
+
+    use super::collect_values_locals;
+
+    #[test]
+    fn collect_values_locals_invalidates_reassigned_local() {
+        let mut program = Program::new();
+        program.finish().expect("finish empty program");
+
+        let obj_ty = program.object_type();
+        let arr_ty = JType::Array(Box::new(JType::class(obj_ty)));
+        let values_field = FieldId(0);
+        let l0 = LocalId(0);
+        let l1 = LocalId(1);
+
+        let stmts = vec![
+            // `var l0 = $VALUES;`
+            Stmt::Declare {
+                local: l0,
+                init: Some(Expr::synth(
+                    ExprKind::Field {
+                        obj: None,
+                        field: values_field,
+                    },
+                    arr_ty.clone(),
+                )),
+            },
+            // `var l1 = l0;`
+            Stmt::Declare {
+                local: l1,
+                init: Some(Expr::local(l0, arr_ty.clone())),
+            },
+            // `l0 = null;` -> must invalidate `l0`, while `l1` still holds `$VALUES`.
+            Stmt::Expr(Expr::synth(
+                ExprKind::Assign {
+                    target: Box::new(Expr::local(l0, arr_ty.clone())),
+                    op: None,
+                    value: Box::new(Expr::lit(Literal::Null, JType::Null)),
+                },
+                arr_ty,
+            )),
+        ];
+
+        let locals = collect_values_locals(&program, TypeId(0), None, &stmts, Some(values_field));
+        assert!(
+            !locals.contains(&l0),
+            "reassigned local must be invalidated from values locals"
+        );
+        assert!(
+            locals.contains(&l1),
+            "non-reassigned local initialized from $VALUES must remain tracked"
+        );
     }
 }

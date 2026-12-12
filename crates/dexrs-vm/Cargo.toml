@@ -1,0 +1,26 @@
+[package]
+name = "dexrs-vm"
+description = "Fuel-bounded pure-Rust SSA DEX execution kernel and JDK ports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+dexrs-plugin = { workspace = true }
+dexrs-model = { workspace = true }
+dexrs-ir = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+dexrs-container = { workspace = true }
+dexrs-decompile = { workspace = true }
+dexrs-lift = { workspace = true }
+dexrs-format = { workspace = true }
+dexrs-insn = { workspace = true }
+dexrs-testkit = { workspace = true, features = ["classset"] }
+
+[lints]
+workspace = true

@@ -1,4 +1,4 @@
-//! Implementation of all 28 MCP tools (`docs/DAEMON.md` §5.2) wired directly to
+//! Implementation of all 29 MCP tools (`docs/DAEMON.md` §5.2, `docs/VM.md` §3) wired directly to
 //! [`ProjectManager`].
 
 use std::collections::HashMap;
@@ -15,6 +15,9 @@ use dexrs_verify::{Checked, Verdict};
 use crate::axml::AndroidManifest;
 use crate::cache::CachedMethodVerdict;
 use crate::edits::{CommentKind, RenameKind};
+use crate::eval_json::{
+    eval_response_to_json, parse_eval_args, parse_eval_caller, parse_eval_mocks,
+};
 use crate::filter::BUILTIN_PRESETS;
 use crate::index::{
     CallGraphDirection, ClassFilter, HierarchyRelation, StringMatchMode, SymbolKind,
@@ -32,13 +35,15 @@ use crate::mcp::schema::{
     MAX_CALL_GRAPH_MAX_NODES, MAX_DECOMPILE_LINE_LIMIT, MAX_HIERARCHY_DEPTH,
     MAX_HIERARCHY_MAX_NODES, MAX_LIST_LIMIT, allowed_tool_keys, format_code_unit, invalid_params,
     json_u64, json_usize, opt_bool, opt_f64, opt_i64_or_str, opt_plugin_options, opt_str,
-    opt_str_vec, opt_str_vec_opt, opt_usize_clamped, opt_usize_min, reject_unknown_keys, req_str,
-    req_str_or_str_vec, tool_err, tool_ok,
+    opt_str_vec, opt_str_vec_opt, opt_u64_clamped, opt_usize_clamped, opt_usize_min,
+    reject_unknown_keys, req_str, req_str_or_str_vec, tool_err, tool_ok,
 };
 use crate::project::{
-    ArchiveEntryEncoding, BufferDecompileOverrides, DEFAULT_ARCHIVE_READ_BYTES, DisasmFormat,
-    FallbackScope, FilterState, HierarchyDirection, MAX_ARCHIVE_READ_BYTES, ProjectError,
-    ProjectId, ProjectInputKind, ProjectManager, ProjectSpec, ProjectSummary, XrefDirection,
+    ArchiveEntryEncoding, BufferDecompileOverrides, DEFAULT_ARCHIVE_READ_BYTES,
+    DEFAULT_EVAL_MAX_DEPTH, DEFAULT_EVAL_MAX_FUEL, DisasmFormat, EvalMethodParams,
+    EvalMethodTarget, FallbackScope, FilterState, HierarchyDirection, MAX_ARCHIVE_READ_BYTES,
+    MAX_EVAL_DEPTH, MAX_EVAL_FUEL, ProjectError, ProjectId, ProjectInputKind, ProjectManager,
+    ProjectSpec, ProjectSummary, XrefDirection,
 };
 use crate::rpc::RpcErrorObject;
 
@@ -92,6 +97,7 @@ pub(crate) fn call_tool(
         "read_archive_entry" => tool_read_archive_entry(manager, args),
         "get_edits" => tool_get_edits(manager, args),
         "resolve_resource" => tool_resolve_resource(manager, args),
+        "eval_method" => tool_eval_method(manager, args, cancel),
         _ => Err(invalid_params(format!("unknown tool `{name}`"))),
     }
 }
@@ -2526,5 +2532,113 @@ fn tool_resolve_resource(
             ),
         ),
     ]);
+    Ok(tool_ok(&payload))
+}
+
+// ---------------------------------------------------------------------------
+// 29. eval_method
+// ---------------------------------------------------------------------------
+
+fn resolve_eval_project_id(
+    manager: &ProjectManager,
+    args: &JsonValue,
+) -> Result<Result<ProjectId, JsonValue>, RpcErrorObject> {
+    let raw_pid = opt_str(args, "project_id")?;
+    let raw_proj = opt_str(args, "project")?;
+    let chosen = match (raw_pid, raw_proj) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(invalid_params(
+                "specify only one of `project_id` or `project` (values conflict)",
+            ));
+        }
+        (Some(a), _) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let parsed = match chosen {
+        Some(s) => match ProjectId::parse(&s) {
+            Ok(id) => Some(id),
+            Err(err) => return Ok(Err(domain_error(err))),
+        },
+        None => None,
+    };
+    match manager.resolve_default_project(parsed.as_ref()) {
+        Ok(id) => Ok(Ok(id)),
+        Err(err) => Ok(Err(domain_error(err))),
+    }
+}
+
+fn tool_eval_method(
+    manager: &ProjectManager,
+    args: &JsonValue,
+    cancel: &AtomicBool,
+) -> Result<JsonValue, RpcErrorObject> {
+    let pid = match resolve_eval_project_id(manager, args)? {
+        Ok(id) => id,
+        Err(err_val) => return Ok(err_val),
+    };
+
+    let method = opt_str(args, "method")?.filter(|s| !s.trim().is_empty());
+    let class = opt_str(args, "class")?.filter(|s| !s.trim().is_empty());
+    let name = opt_str(args, "name")?.filter(|s| !s.trim().is_empty());
+    let descriptor = opt_str(args, "descriptor")?.filter(|s| !s.trim().is_empty());
+
+    let target = match (method, class, name) {
+        (Some(m), None, None) if descriptor.is_none() => EvalMethodTarget::FullDescriptor(m),
+        (Some(_), _, _) => {
+            return Err(invalid_params(
+                "provide either full `method` descriptor OR `class` + `name` (with optional `descriptor`), not both",
+            ));
+        }
+        (None, Some(cls), Some(n)) => EvalMethodTarget::ByClassAndName {
+            class: cls,
+            name: n,
+            descriptor,
+        },
+        (None, _, _) => {
+            return Err(invalid_params(
+                "`eval_method` requires either `method` (full DEX descriptor `La/b;->name(desc)ret`) or both `class` and `name`",
+            ));
+        }
+    };
+
+    let eval_args = match args.get("args") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_args(v).map_err(invalid_params)?,
+    };
+    let mocks = match args.get("mocks") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
+    };
+    let max_fuel = opt_u64_clamped(args, "max_fuel", DEFAULT_EVAL_MAX_FUEL, 1, MAX_EVAL_FUEL)?;
+    let max_depth =
+        opt_usize_clamped(args, "max_depth", DEFAULT_EVAL_MAX_DEPTH, 1, MAX_EVAL_DEPTH)?;
+    let use_jdk_helper = opt_bool(args, "use_jdk_helper")?.unwrap_or(false);
+    let trace_calls = opt_bool(args, "trace_calls")?.unwrap_or(false);
+    let caller = match args.get("caller") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(parse_eval_caller(v).map_err(invalid_params)?),
+    };
+
+    let params = EvalMethodParams {
+        target,
+        args: eval_args,
+        mocks,
+        max_fuel,
+        max_depth,
+        use_jdk_helper,
+        trace_calls,
+        caller,
+    };
+
+    let resp = match manager.eval_method(&pid, params, cancel) {
+        Ok(r) => r,
+        Err(err) => return Ok(domain_error(err)),
+    };
+
+    let mut payload = eval_response_to_json(&resp);
+    if let JsonValue::Object(ref mut members) = payload {
+        members.insert(0, ("project_id".to_owned(), JsonValue::str(pid.as_str())));
+    }
     Ok(tool_ok(&payload))
 }

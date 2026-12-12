@@ -27,9 +27,9 @@ changing the code.
    graph, no global state, no `unsafe` outside the memory-map wrapper, public
    APIs documented, every phase shipped with tests.
 
-Non-goals: rebuilding or patching APKs, ODEX/VDEX/CDEX, executing
-application code outside the deobfuscation stage's fuel-bounded evaluator
-(`docs/DEOBF.md`), full resource XML reconstruction (binary
+Non-goals: rebuilding or patching APKs, ODEX/VDEX/CDEX, full Android OS/framework
+emulation (pure fuel-bounded DEX execution with an allowlisted JVM delegate lives in
+`dexrs-vm`, `docs/VM.md`), full resource XML reconstruction (binary
 `AndroidManifest.xml`, generic binary XML files, and lightweight
 `resources.arsc` ID → name/value resolution are decoded with zero
 dependencies in `dexrs-server::{axml,arsc}`).
@@ -40,14 +40,18 @@ All crates live under `crates/`. Arrows point at dependencies. A crate may only
 depend on crates below it in this list.
 
 ```
-dexrs              (bin)   CLI: info, dump, disasm, classset, decompile, export, plugins,
-                           lsp, mcp, serve; wires enabled plugins, JVM helper client,
-                           replacement-pipeline host, and optional `server` feature
+dexrs              (bin)   CLI: info, dump, disasm, classset, decompile, export, eval,
+                           plugins, lsp, mcp, serve; wires enabled plugins, JVM helper
+                           client (Protocol v1 + v2), replacement-pipeline host,
+                           EvalService, and optional `server` feature
 dexrs-server               optional feature `server`: multi-project on-demand cache/index
                            engine, persistent `.dexrs-project.json` edits, LSP 3.17 server,
                            and MCP 2025-03-26 server (docs/DAEMON.md)
-dexrs-deobf                plugin `string-decrypt`: the deobfuscation stage (docs/DEOBF.md)
+dexrs-deobf                plugins `string-decrypt` & `cfg-deobf`: deobfuscation stages
+                           over `dexrs-vm` (docs/DEOBF.md, docs/VM.md)
 dexrs-naming               plugin `smart-naming`: name proposals (docs/PLUGINS.md §6)
+dexrs-vm                   fuel-bounded pure-Rust SSA DEX execution kernel + JDK ports
+                           (`PureFold` & `Sandbox` modes, docs/VM.md; no `std::process`)
 dexrs-decompile            program plan, per-unit driver, class assembly, fallback tiers
 dexrs-plugin               plugin API: hook traits, option schema, records, their JSON
                            encodings (docs/PLUGINS.md)

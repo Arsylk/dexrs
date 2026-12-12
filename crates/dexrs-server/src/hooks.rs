@@ -29,6 +29,12 @@ pub trait HookFactory: Send + Sync {
         plugins: &[String],
         plugin_options: &[(String, String)],
     ) -> Result<(PluginOptions, Box<dyn HookSession>), String>;
+
+    /// Optional sandbox evaluation service (`docs/VM.md` §3) for MCP `eval_method` and
+    /// LSP `dexrs/eval`. Returns `None` when not wired into this server instance.
+    fn eval_service(&self) -> Option<&dyn dexrs_plugin::EvalService> {
+        None
+    }
 }
 
 /// A [`HookSession`] with no plugins or helpers active.

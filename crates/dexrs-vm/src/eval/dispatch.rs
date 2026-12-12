@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use dexrs_model::{AccessFlags, ExternalKind, InvokeKind, MethodId, Resolution, Role, TypeId};
 
-use super::{Evaluator, MAX_DEPTH, Missing};
+use super::{Evaluator, Missing};
 use crate::jdk::{self, Host, JdkMember};
 use crate::options::DeobfOptions;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
@@ -74,8 +74,10 @@ enum Receiver {
     Scratch(Rc<str>),
     /// A `new-instance` whose constructor has not run.
     Uninit,
-    /// A modelled JDK object of this class.
-    Jdk(Rc<str>),
+    /// A Protocol v2 remote handle inside an open `JdkSession`.
+    Remote(Rc<str>),
+    /// A modelled JDK object of this class (`is_exception` marks `Obj::Exception`).
+    Jdk { class: Rc<str>, is_exception: bool },
 }
 
 impl Evaluator<'_, '_> {
@@ -192,15 +194,38 @@ impl Evaluator<'_, '_> {
         m: MethodId,
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
-        if self.depth() > MAX_DEPTH {
+        if self.depth() > self.policy.max_depth {
             return refuse(Reason::Depth, "call depth");
         }
         let names = self.names(m)?;
         if names.params.len() + usize::from(kind != InvokeKind::Static) != args.len() {
             return refuse(Reason::Unmodelled, "argument count");
         }
+        let trace_idx = self.trace_begin(&names, args);
+        let res = self.invoke_dispatch(kind, m, &names, args);
+        self.trace_end(trace_idx, &res);
+        res
+    }
+
+    fn invoke_dispatch(
+        &mut self,
+        kind: InvokeKind,
+        m: MethodId,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        if self.is_sandbox() {
+            if let Some(mocked) = self.try_mock_call(names, args) {
+                return mocked;
+            }
+            if kind != InvokeKind::Static {
+                if let Some(apk) = self.try_apk_context_call(names, args) {
+                    return apk;
+                }
+            }
+        }
         if kind == InvokeKind::Super {
-            if let Some(out) = self.invoke_super(m, &names, args)? {
+            if let Some(out) = self.invoke_super(m, names, args)? {
                 return out;
             }
         }
@@ -211,7 +236,11 @@ impl Evaluator<'_, '_> {
                         .first()
                         .ok_or(Refusal::new(Reason::Unmodelled, "receiver"))?;
                     if recv.is_null() {
-                        return refuse(Reason::Throws, "null receiver");
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "null receiver",
+                        );
                     }
                 }
                 if &*names.class == "Ljava/lang/Object;" && &*names.name == "<init>" {
@@ -220,6 +249,9 @@ impl Evaluator<'_, '_> {
                 if let Some((def, access, class, has_code)) = self.program_def(m, kind)? {
                     if kind == InvokeKind::Static {
                         self.note_init(class);
+                        if self.is_sandbox() {
+                            self.ensure_clinit(class)?;
+                        }
                     }
                     if let Some(EvalValue::Opaque(id)) =
                         args.first().filter(|_| kind != InvokeKind::Static)
@@ -228,32 +260,40 @@ impl Evaluator<'_, '_> {
                     }
                     self.interpret(def, access, has_code, args)
                 } else {
-                    {
-                        let class = self
-                            .declaring_class(m, kind)
-                            .map_or_else(|| Rc::clone(&names.class), |t| Rc::from(self.desc(t)));
-                        if kind == InvokeKind::Static {
-                            if let Some(t) = self.cx.program.symbols().lookup_type(&class) {
-                                self.note_init(t);
-                            }
-                            // A device-range getter has no single value: inside an evaluation
-                            // it stops it (§11.1; only a root call reports its range).
-                            let ranged = jdk::ranges::lookup(&class, &names.name, &names.desc)
-                                .or_else(|| {
-                                    jdk::ranges::lookup(&names.class, &names.name, &names.desc)
-                                });
-                            if let Some(row) = ranged {
-                                self.note_api(Some(row.api), Missing::Linkage)?;
-                                return refuse(Reason::DeviceRange, row.name);
+                    // An instance direct/super call on a Protocol v2 remote handle delegates
+                    // directly to the session.
+                    if kind != InvokeKind::Static {
+                        if let Some(EvalValue::Ref(id)) = args.first() {
+                            if let Some(Obj::Remote { class: rc, .. }) = self.heap.get(*id) {
+                                let rc = rc.clone();
+                                return self.session_member(&rc, &names.name, &names.desc, args);
                             }
                         }
-                        let row = jdk::lookup(&class, &names.name, &names.desc)
-                            .or_else(|| jdk::lookup(&names.class, &names.name, &names.desc));
-                        self.jdk_row(row, args, &names)
                     }
+                    let class = self
+                        .declaring_class(m, kind)
+                        .map_or_else(|| Rc::clone(&names.class), |t| Rc::from(self.desc(t)));
+                    if kind == InvokeKind::Static {
+                        if let Some(t) = self.cx.program.symbols().lookup_type(&class) {
+                            self.note_init(t);
+                        }
+                        // A device-range getter has no single value: inside an evaluation
+                        // it stops it (§11.1; only a root call reports its range).
+                        let ranged =
+                            jdk::ranges::lookup(&class, &names.name, &names.desc).or_else(|| {
+                                jdk::ranges::lookup(&names.class, &names.name, &names.desc)
+                            });
+                        if let Some(row) = ranged {
+                            self.note_api(Some(row.api), Missing::Linkage)?;
+                            return refuse(Reason::DeviceRange, row.name);
+                        }
+                    }
+                    let row = jdk::lookup(&class, &names.name, &names.desc)
+                        .or_else(|| jdk::lookup(&names.class, &names.name, &names.desc));
+                    self.jdk_row(row, args, names)
                 }
             }
-            InvokeKind::Virtual | InvokeKind::Interface => self.dispatch(kind, m, &names, args),
+            InvokeKind::Virtual | InvokeKind::Interface => self.dispatch(kind, m, names, args),
             InvokeKind::Polymorphic | InvokeKind::Custom => {
                 refuse(Reason::Unmodelled, "invoke-polymorphic or invoke-custom")
             }
@@ -305,7 +345,9 @@ impl Evaluator<'_, '_> {
             .cloned()
             .ok_or(Refusal::new(Reason::Unmodelled, "receiver"))?;
         match &recv {
-            r if r.is_null() => refuse(Reason::Throws, "null receiver"),
+            r if r.is_null() => {
+                self.throw_runtime("Ljava/lang/NullPointerException;", None, "null receiver")
+            }
             EvalValue::Opaque(id) => {
                 let id = *id;
                 // Interpreted only when dispatch does not depend on the receiver.
@@ -334,7 +376,15 @@ impl Evaluator<'_, '_> {
                 let receiver = match self.heap.get(*id) {
                     Some(Obj::Scratch(s)) => Receiver::Scratch(Rc::clone(&s.class)),
                     Some(Obj::Uninit(_)) => Receiver::Uninit,
-                    Some(other) => Receiver::Jdk(other.class()),
+                    Some(Obj::Remote { class, .. }) => Receiver::Remote(Rc::from(&**class)),
+                    Some(Obj::Exception { class, .. }) => Receiver::Jdk {
+                        class: Rc::from(&**class),
+                        is_exception: true,
+                    },
+                    Some(other) => Receiver::Jdk {
+                        class: other.class(),
+                        is_exception: false,
+                    },
                     None => return refuse(Reason::Unmodelled, "dangling"),
                 };
                 match receiver {
@@ -357,8 +407,25 @@ impl Evaluator<'_, '_> {
                     Receiver::Uninit => {
                         refuse(Reason::Unmodelled, "call on an uninitialised object")
                     }
-                    Receiver::Jdk(runtime) => {
-                        self.check_named_class(&runtime, &names.class)?;
+                    Receiver::Remote(runtime) => {
+                        self.session_member(&runtime, &names.name, &names.desc, args)
+                    }
+                    Receiver::Jdk {
+                        class: runtime,
+                        is_exception,
+                    } => {
+                        if !(is_exception
+                            && matches!(
+                                &*names.class,
+                                "Ljava/lang/Throwable;"
+                                    | "Ljava/lang/Exception;"
+                                    | "Ljava/lang/RuntimeException;"
+                                    | "Ljava/lang/Error;"
+                                    | "Ljava/lang/Object;"
+                            ))
+                        {
+                            self.check_named_class(&runtime, &names.class)?;
+                        }
                         let row = jdk::lookup_dispatched(
                             &names.class,
                             &runtime,
@@ -371,6 +438,13 @@ impl Evaluator<'_, '_> {
                             jdk::jdk_supertypes(&runtime)
                                 .iter()
                                 .find_map(|sup| jdk::lookup(sup, &names.name, &names.desc))
+                        })
+                        .or_else(|| {
+                            is_exception
+                                .then(|| {
+                                    jdk::lookup("Ljava/lang/Throwable;", &names.name, &names.desc)
+                                })
+                                .flatten()
                         })
                         .or_else(|| {
                             // Object's own members on any modelled object.
@@ -424,6 +498,11 @@ impl Evaluator<'_, '_> {
             }
             Selected::Framework(class) => {
                 let row = jdk::lookup(&class, &names.name, &names.desc)
+                    .or_else(|| {
+                        jdk::jdk_supertypes(&class)
+                            .iter()
+                            .find_map(|sup| jdk::lookup(sup, &names.name, &names.desc))
+                    })
                     .or_else(|| jdk::lookup("Ljava/lang/Object;", &names.name, &names.desc));
                 self.jdk_row(row, args, names)
             }
@@ -639,7 +718,7 @@ impl Evaluator<'_, '_> {
             .first()
             .ok_or(Refusal::new(Reason::Unmodelled, "receiver"))?;
         if recv.is_null() {
-            return refuse(Reason::Throws, "null receiver");
+            return self.throw_runtime("Ljava/lang/NullPointerException;", None, "null receiver");
         }
         if &*names.name == "<init>" {
             return Ok(None);
@@ -700,7 +779,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Interprets program method `def`.
-    fn interpret(
+    pub(crate) fn interpret(
         &mut self,
         def: MethodId,
         access: AccessFlags,
@@ -716,7 +795,7 @@ impl Evaluator<'_, '_> {
             // A synchronized method locks its receiver or class; on a scratch object or a
             // class whose monitor nobody else holds in an evaluation, that is a no-op.
         }
-        if self.depth() > MAX_DEPTH {
+        if self.depth() > self.policy.max_depth {
             return refuse(Reason::Depth, "call depth");
         }
         let ir = self.body(def)?;
@@ -735,6 +814,11 @@ impl Evaluator<'_, '_> {
     ) -> EvalResult<Option<EvalValue>> {
         let Some(row) = row else {
             self.note_api(None, Missing::Linkage)?;
+            // In Sandbox mode with a Protocol v2 JdkSession, delegate external JDK calls not
+            // handled in pure Rust directly to the session whitelist.
+            if self.has_sandbox_session() {
+                return self.session_member(&names.class, &names.name, &names.desc, args);
+            }
             // A member without a row on a helper object: the helper's whitelist decides.
             let recipe = args.first().is_some_and(|a| self.is_recipe(a))
                 && names.params.len() + 1 == args.len();
@@ -754,6 +838,23 @@ impl Evaluator<'_, '_> {
         // The arrays the member wrote in place (a writable root argument's copy among them).
         let written = self.heap.take_written();
         self.effects.written_args.extend(written);
+        if let Err(r) = out {
+            if r.reason == Reason::Throws && self.pending_exception.is_none() {
+                if let Some(exc_class) = jdk::classify_jdk_throw(row.class, row.name, r.detail) {
+                    let stack = self.capture_stack();
+                    if let Ok(id) = self.heap.alloc(Obj::Exception {
+                        class: Box::from(exc_class),
+                        message: Some(Box::from(r.detail)),
+                        message_known: false,
+                        cause: None,
+                        stack,
+                    }) {
+                        self.pending_exception = Some(id);
+                    }
+                }
+            }
+            return Err(r);
+        }
         out
     }
 
@@ -979,6 +1080,19 @@ impl Host for Evaluator<'_, '_> {
                 _ => Ok(false),
             },
         }
+    }
+
+    fn is_sandbox(&self) -> bool {
+        self.policy.is_sandbox()
+    }
+
+    fn allow_stack_trace(&self) -> bool {
+        self.policy.allow_synthetic_stack_trace
+            && (self.policy.is_sandbox() || self.caller_frame.is_some())
+    }
+
+    fn capture_stack(&self) -> Vec<crate::stack::StackFrame> {
+        Evaluator::capture_stack(self)
     }
 }
 

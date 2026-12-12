@@ -37,16 +37,24 @@ final class Server {
         }
     }
 
+    /** Shared store used by single-frame {@link #handle(byte[])} calls (such as {@link SelfTest}). */
+    private static final SessionStore DEFAULT_SESSIONS = new SessionStore();
+
     static void serve(InputStream in, OutputStream out) throws IOException {
         DataInputStream din = new DataInputStream(new BufferedInputStream(in, 1 << 16));
         OutputStream bout = new BufferedOutputStream(out, 1 << 16);
-        while (true) {
-            byte[] frame = readFrame(din);
-            if (frame == null) {
-                bout.flush();
-                return;
+        SessionStore sessions = new SessionStore();
+        try {
+            while (true) {
+                byte[] frame = readFrame(din);
+                if (frame == null) {
+                    bout.flush();
+                    return;
+                }
+                writeFrame(bout, Json.write(handle(frame, sessions)).getBytes(StandardCharsets.US_ASCII));
             }
-            writeFrame(bout, Json.write(handle(frame)).getBytes(StandardCharsets.US_ASCII));
+        } finally {
+            sessions.closeAll();
         }
     }
 
@@ -85,8 +93,13 @@ final class Server {
         out.flush();
     }
 
-    /** The reply to one frame. */
+    /** The reply to one frame, using {@link #DEFAULT_SESSIONS}. */
     static Map<String, Object> handle(byte[] frame) {
+        return handle(frame, DEFAULT_SESSIONS);
+    }
+
+    /** The reply to one frame against {@code sessions}. */
+    static Map<String, Object> handle(byte[] frame, SessionStore sessions) {
         Map<String, Object> request;
         try {
             Object v = Json.parse(Json.utf8(frame));
@@ -123,6 +136,12 @@ final class Server {
             reply.put("failed", r.failed);
         } else if ("call".equals(op)) {
             reply.putAll(Exec.call(request));
+        } else if ("session_open".equals(op)) {
+            reply.putAll(sessions.open(request));
+        } else if ("session_call".equals(op)) {
+            reply.putAll(sessions.call(request));
+        } else if ("session_close".equals(op)) {
+            reply.putAll(sessions.close(request));
         } else {
             reply.putAll(Exec.refused("unknown op " + op));
         }

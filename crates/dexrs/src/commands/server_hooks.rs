@@ -42,18 +42,93 @@ impl HookSession for CliHookSession {
     }
 }
 
-/// [`HookFactory`] bridging [`crate::plugins::compiled`] and [`crate::jdkhelper`] into
-/// [`ProjectManager`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CliHookFactory {
+/// Sandbox evaluation service bridging `dexrs-vm` and a lazily-started Protocol v2
+/// [`JdkHelper`] into `dexrs-server` (`docs/VM.md` §3).
+#[cfg(feature = "vm")]
+#[derive(Debug)]
+pub struct CliEvalService {
     jdk: JdkChoice,
+    session: crate::commands::eval::LazyJdkSession,
 }
 
-impl CliHookFactory {
-    /// Creates a factory using `jdk` when `string-decrypt` is enabled on a project.
+#[cfg(feature = "vm")]
+impl CliEvalService {
+    /// Creates an evaluation service respecting `jdk` (`--jdk` / `--no-jdk-helper`).
+    ///
+    /// No JVM helper process is spawned until an evaluation requests `use_jdk_helper` and
+    /// invokes a stateful Protocol v2 JDK member.
     #[must_use]
-    pub const fn new(jdk: JdkChoice) -> Self {
-        Self { jdk }
+    pub fn new(jdk: JdkChoice) -> Self {
+        let api = crate::jdkhelper::ApiRange {
+            min: crate::jdkhelper::CLASS_SET_API,
+            max: crate::jdkhelper::CLASS_SET_API,
+        };
+        let session = crate::commands::eval::LazyJdkSession::new(jdk.clone(), api, true);
+        Self { jdk, session }
+    }
+}
+
+#[cfg(feature = "vm")]
+impl Clone for CliEvalService {
+    fn clone(&self) -> Self {
+        Self::new(self.jdk.clone())
+    }
+}
+
+#[cfg(feature = "vm")]
+impl Default for CliEvalService {
+    fn default() -> Self {
+        Self::new(JdkChoice::default())
+    }
+}
+
+#[cfg(feature = "vm")]
+impl dexrs_plugin::EvalService for CliEvalService {
+    fn eval_method(
+        &self,
+        program: &dexrs_model::Program<'_>,
+        lift: &(
+             dyn Fn(dexrs_model::MethodId, &mut dexrs_ir::Fuel) -> Option<dexrs_ir::MethodIr> + Sync
+         ),
+        apk_ctx: Option<&dyn dexrs_plugin::EvalApkContext>,
+        req: &dexrs_plugin::EvalRequest,
+    ) -> dexrs_plugin::EvalResponse {
+        let session: Option<&dyn dexrs_plugin::JdkSession> =
+            if req.use_jdk_helper && self.jdk != JdkChoice::Off {
+                Some(&self.session)
+            } else {
+                None
+            };
+        dexrs_vm::eval_sandbox(program, lift, session, apk_ctx, req)
+    }
+}
+
+/// [`HookFactory`] bridging [`crate::plugins::compiled`], [`crate::jdkhelper`], and
+/// (when the `vm` feature is enabled) [`CliEvalService`] into [`ProjectManager`].
+#[derive(Clone, Debug, Default)]
+pub struct CliHookFactory {
+    jdk: JdkChoice,
+    #[cfg(feature = "vm")]
+    eval_service: CliEvalService,
+}
+
+impl PartialEq for CliHookFactory {
+    fn eq(&self, other: &Self) -> bool {
+        self.jdk == other.jdk
+    }
+}
+
+impl Eq for CliHookFactory {}
+
+impl CliHookFactory {
+    /// Creates a factory using `jdk` for `string-decrypt` and interactive sandbox evaluation.
+    #[must_use]
+    pub fn new(jdk: JdkChoice) -> Self {
+        Self {
+            #[cfg(feature = "vm")]
+            eval_service: CliEvalService::new(jdk.clone()),
+            jdk,
+        }
     }
 }
 
@@ -86,6 +161,17 @@ impl HookFactory for CliHookFactory {
                 identity,
             }),
         ))
+    }
+
+    fn eval_service(&self) -> Option<&dyn dexrs_plugin::EvalService> {
+        #[cfg(feature = "vm")]
+        {
+            Some(&self.eval_service)
+        }
+        #[cfg(not(feature = "vm"))]
+        {
+            None
+        }
     }
 }
 
@@ -347,6 +433,37 @@ mod tests {
         );
         assert_ne!(decrypt_21.identity_bytes(), decrypt_26.identity_bytes());
         assert!(decrypt_21.hooks().jdk.is_none());
+    }
+
+    #[cfg(all(feature = "cfg-deobf", feature = "string-decrypt"))]
+    #[test]
+    fn cli_hook_factory_supports_cfg_deobf_standalone_and_composed() {
+        let factory = CliHookFactory::new(JdkChoice::Off);
+        let (_, cfg_only) = factory.create(&["cfg-deobf".to_owned()], &[]).unwrap();
+        assert!(cfg_only.hooks().stage.is_some());
+        assert_eq!(cfg_only.hooks().plugins, [("cfg-deobf", "0.1.0")]);
+
+        let (_, composed) = factory
+            .create(
+                &["string-decrypt".to_owned(), "cfg-deobf".to_owned()],
+                &[
+                    ("cfg-deobf.unflatten".to_owned(), "true".to_owned()),
+                    ("string-decrypt.min-sdk".to_owned(), "26".to_owned()),
+                ],
+            )
+            .unwrap();
+        assert!(composed.hooks().stage.is_some());
+        assert_eq!(
+            composed.hooks().plugins,
+            [("cfg-deobf", "0.1.0"), ("string-decrypt", "2.0.0")]
+        );
+        assert_ne!(cfg_only.identity_bytes(), composed.identity_bytes());
+    }
+
+    #[test]
+    fn cli_hook_factory_exposes_eval_service_iff_vm_feature_enabled() {
+        let factory = CliHookFactory::new(JdkChoice::Off);
+        assert_eq!(factory.eval_service().is_some(), cfg!(feature = "vm"));
     }
 
     #[cfg(unix)]

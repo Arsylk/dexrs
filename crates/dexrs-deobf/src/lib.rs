@@ -83,32 +83,30 @@ use std::sync::LazyLock;
 
 use dexrs_plugin::{HookSet, OptionKind, OptionSpec, Plugin, PluginOptions, PluginValue};
 
-mod eval;
-mod facts;
+pub mod cfg;
 mod flow;
-pub mod jdk;
 mod local;
-mod options;
-pub mod platform;
-mod prefix;
-pub mod reflect;
-mod refusal;
 mod replay;
 mod scan;
 mod stage;
-mod value;
+
+pub use cfg::{
+    CFG_ID, CFG_OPTIONS, CFG_PLUGIN, CFG_VERSION, CfgDeobf, CfgDeobfOptions, CfgOutcome, CfgStats,
+    clean_cfg,
+};
 
 pub use dexrs_plugin::{StageFacts, WireArray, WireValue};
-pub use eval::{
-    CallArg, CallOutcome, Effects, EvalCx, Evaluator, Frame, MAX_DEPTH, MEMO_LIMIT,
-    OutParamOutcome, Provenance, Returned, RootCall, arith,
+pub use dexrs_vm::{
+    ArrData, ArrayObj, B64Variant, BoxKind, CallArg, CallOutcome, CharsetKind, ClassFacts,
+    DeobfOptions, DigestAlg, EXPORT_LIMIT, Effects, EvalCx, EvalFacts, EvalResult, EvalValue,
+    Evaluator, Exported, Frame, HEAP_LIMIT, Heap, MAX_DEPTH, MEMO_LIMIT, MemberHandle, Obj, ObjId,
+    OpaqueId, Origin, OutParamOutcome, PrefixRun, PrefixStop, Provenance, Reason, Refusal,
+    Returned, RootCall, ScratchObj, StaticFact, StaticIntRange, StaticKind, arith, box_value,
+    can_throw, handler_always_throws, jdk, platform, reflect, wire_units,
 };
-pub use facts::{ClassFacts, EvalFacts, StaticFact, StaticKind};
+pub(crate) use dexrs_vm::{eval, facts, options, prefix, refusal, value};
 pub use flow::Flow;
 pub use local::{KnownArray, known_array, read_only_consumer};
-pub use options::DeobfOptions;
-pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
-pub use refusal::{EvalResult, Reason, Refusal};
 pub use replay::replay_builder;
 pub use scan::{
     ClinitOrderRefusal, DuringEnlargement, EnlargeCause, TrustCounts, TrustRule, UnresolvedWrite,
@@ -118,11 +116,6 @@ pub use stage::{
     APPENDED_DISCARD_KEY, FIELD_READ_KEY, FORNAME_KEY, FRAMEWORK_INIT_KEY, MAX_PEEL,
     OUT_PARAM_CALL_KEY, REWRITE_KEYS, TRUST_READ_KEYS, clean_method, clean_method_hooked,
     clean_method_with, method_notes, stage_report,
-};
-pub use value::{
-    ArrData, ArrayObj, B64Variant, BoxKind, CharsetKind, DigestAlg, EXPORT_LIMIT, EvalValue,
-    Exported, HEAP_LIMIT, Heap, MemberHandle, Obj, ObjId, OpaqueId, Origin, ScratchObj, box_value,
-    wire_units,
 };
 
 /// The plugin's id, which `--plugins` and `-P string-decrypt.<option>` name.
@@ -216,7 +209,8 @@ pub static OPTIONS: LazyLock<[OptionSpec; 21]> = LazyLock::new(|| {
             1,
             1000,
             1,
-            "the oldest API level the APK runs on (no manifest is read)",
+            "the oldest API level the APK runs on (CLI decompile/export auto-read \
+             minSdkVersion from APK AndroidManifest.xml when not explicitly set)",
         ),
         flag(
             "device-ranges",

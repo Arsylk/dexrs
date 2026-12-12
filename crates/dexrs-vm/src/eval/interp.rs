@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use dexrs_ir::{
-    ArrayData, BlockId, Cond, ConstValue, EdgeKind, ElemKind, Inst, InvokeTarget, MethodIr, Op,
-    Terminator,
+    ArrayData, BlockId, Cond, ConstValue, EdgeKind, ElemKind, Inst, InvokeTarget, LineEntry,
+    MethodIr, Op, Terminator,
 };
 use dexrs_model::{ExternalKind, FieldId, Resolution, TypeId};
 
@@ -15,7 +15,21 @@ use super::{Evaluator, Missing};
 use crate::facts::StaticKind;
 use crate::jdk;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
-use crate::value::{ArrData, BoxKind, EvalValue, Obj, Origin, ScratchObj, is_reference};
+use crate::stack::StackFrame;
+use crate::value::{ArrData, BoxKind, EvalValue, Obj, ObjId, Origin, ScratchObj, is_reference};
+
+/// Source line number at code unit `at`, or `-1` when no debug line entry covers `at`.
+fn line_at(lines: &[LineEntry], at: u32) -> i32 {
+    if lines.is_empty() {
+        return -1;
+    }
+    let idx = lines.partition_point(|e| e.at.0 <= at);
+    if idx > 0 {
+        lines.get(idx - 1).map_or(-1, |e| e.line as i32)
+    } else {
+        -1
+    }
+}
 
 /// The value of `v` in a frame.
 fn read(frame: &[Option<EvalValue>], v: dexrs_ir::ValueId) -> EvalResult<EvalValue> {
@@ -50,13 +64,163 @@ impl<'a> Evaluator<'a, '_> {
         ir: &Rc<MethodIr>,
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
+        let frame_entry = self.make_stack_frame(ir);
+        self.call_stack.push(frame_entry);
         self.guards.push(super::GuardFrame::Body {
             ir: Rc::clone(ir),
             block: ir.entry,
         });
         let out = self.run_frame(ir, args);
         self.guards.pop();
+        self.call_stack.pop();
         out
+    }
+
+    fn make_stack_frame(&mut self, ir: &MethodIr) -> StackFrame {
+        let (class_desc, method_name) = match self.names(ir.method) {
+            Ok(n) => (Box::from(&*n.class), Box::from(&*n.name)),
+            Err(_) => (Box::from("Ljava/lang/Object;"), Box::from("<unknown>")),
+        };
+        let p = self.cx.program;
+        let file_name = p
+            .method_def(ir.method)
+            .and_then(|(cd, _)| cd.source_file)
+            .and_then(|sf| p.symbols().get_string(sf))
+            .map(Box::from);
+        let start_cu = ir.block(ir.entry).map_or(0, |b| b.start.0);
+        let line_number = line_at(&ir.meta.lines, start_cu);
+        StackFrame {
+            class_desc,
+            method_name,
+            file_name,
+            line_number,
+        }
+    }
+
+    /// Updates the innermost call stack frame's line number from `ir.meta.lines`.
+    fn update_line(&mut self, ir: &MethodIr, at: u32) {
+        if !ir.meta.lines.is_empty() {
+            let line = line_at(&ir.meta.lines, at);
+            if let Some(top) = self.call_stack.last_mut() {
+                top.line_number = line;
+            }
+        }
+    }
+
+    /// Maximum superclass hops walked when matching an exception against a `catch` type.
+    const MAX_EXCEPTION_SUPER_HOPS: usize = 64;
+
+    /// Whether heap object `id` is a throwable (`Obj::Exception` or a program subclass of
+    /// `java.lang.Throwable`).
+    fn is_throwable_obj(&mut self, id: ObjId) -> EvalResult<bool> {
+        let scratch_class = match self.heap.get(id) {
+            Some(Obj::Exception { .. }) => return Ok(true),
+            Some(Obj::Scratch(s)) => {
+                if self.is_sandbox() {
+                    return Ok(true);
+                }
+                Rc::clone(&s.class)
+            }
+            _ => return Ok(false),
+        };
+        self.exception_matches_desc(&scratch_class, "Ljava/lang/Throwable;")
+    }
+
+    /// Whether thrown heap object `exc_id` is caught by handler type `catch_ty`.
+    ///
+    /// Fails closed (`Reason::Unmodelled`) if the subtype relation cannot be decisively
+    /// resolved or exceeds [`Self::MAX_EXCEPTION_SUPER_HOPS`].
+    fn exception_matches_id(&mut self, exc_id: ObjId, catch_ty: TypeId) -> EvalResult<bool> {
+        let Some(obj) = self.heap.get(exc_id) else {
+            return Ok(false);
+        };
+        let exc_class = obj.class();
+        let catch_desc = self.desc(catch_ty);
+        if &*exc_class == catch_desc
+            || catch_desc == "Ljava/lang/Throwable;"
+            || catch_desc == "Ljava/lang/Object;"
+        {
+            return Ok(true);
+        }
+        self.exception_subtype(&exc_class, catch_desc, Some(catch_ty))
+    }
+
+    /// Whether class descriptor `exc_class` is a subtype of `target_desc`.
+    ///
+    /// Fails closed (`Reason::Unmodelled`) if the subtype relation cannot be decisively
+    /// resolved or exceeds [`Self::MAX_EXCEPTION_SUPER_HOPS`].
+    pub(crate) fn exception_matches_desc(
+        &mut self,
+        exc_class: &str,
+        target_desc: &str,
+    ) -> EvalResult<bool> {
+        if exc_class == target_desc {
+            return Ok(true);
+        }
+        let target_ty = self.cx.program.symbols().lookup_type(target_desc);
+        self.exception_subtype(exc_class, target_desc, target_ty)
+    }
+
+    /// Shared fail-closed, fuel-charged, hop-bounded exception subtype check.
+    fn exception_subtype(
+        &mut self,
+        exc_class: &str,
+        catch_desc: &str,
+        catch_ty: Option<TypeId>,
+    ) -> EvalResult<bool> {
+        if jdk::is_jdk_exception_subtype(exc_class, catch_desc) {
+            return Ok(true);
+        }
+        let p = self.cx.program;
+        let s = p.symbols();
+        if let Some(exc_ty) = s.lookup_type(exc_class) {
+            if let Some(cty) = catch_ty {
+                match p.is_subtype(exc_ty, cty) {
+                    dexrs_model::Subtype::Yes => return Ok(true),
+                    dexrs_model::Subtype::No => return Ok(false),
+                    dexrs_model::Subtype::Unknown => {}
+                }
+            }
+            // Walk program superclass chain up to the first framework ancestor, capped at
+            // `MAX_EXCEPTION_SUPER_HOPS` and charging 1 fuel per hop.
+            let mut chain = p.superclass_chain(exc_ty);
+            for (hops, anc) in chain.by_ref().enumerate() {
+                if hops >= Self::MAX_EXCEPTION_SUPER_HOPS {
+                    return refuse(Reason::Unmodelled, "exception superclass depth");
+                }
+                self.charge(1)?;
+                let anc_desc = s.type_desc(anc);
+                if anc_desc == catch_desc || jdk::is_jdk_exception_subtype(anc_desc, catch_desc) {
+                    return Ok(true);
+                }
+                let is_prog = p
+                    .class(anc)
+                    .is_some_and(|c| p.role(c.dex) == dexrs_model::Role::Primary);
+                if !is_prog {
+                    // Reached the first non-program ancestor. If it is `Object` or a known
+                    // standard JDK exception whose full superclass chain is in `jdk/stack.rs`,
+                    // we decisively know `exc_class` is not a subtype of `catch_desc`;
+                    // otherwise fail closed.
+                    if anc_desc == "Ljava/lang/Object;" || jdk::is_exception_class(anc_desc) {
+                        return Ok(false);
+                    }
+                    return refuse(Reason::Unmodelled, "unknown exception subtype");
+                }
+            }
+            match chain.end() {
+                Some(dexrs_model::ChainEnd::Root) => return Ok(false),
+                Some(dexrs_model::ChainEnd::External | dexrs_model::ChainEnd::Cycle) | None => {
+                    if jdk::is_exception_class(exc_class) {
+                        return Ok(false);
+                    }
+                    return refuse(Reason::Unmodelled, "unknown exception subtype");
+                }
+            }
+        }
+        if jdk::is_exception_class(exc_class) {
+            return Ok(false);
+        }
+        refuse(Reason::Unmodelled, "unknown exception subtype")
     }
 
     /// The body of [`run_body`](Self::run_body) within its guard frame.
@@ -71,6 +235,7 @@ impl<'a> Evaluator<'a, '_> {
         let ret_desc = self.names(ir.method)?.ret.clone();
         let mut block = ir.entry;
         let mut from: Option<(BlockId, EdgeKind)> = None;
+        let mut active_exception: Option<EvalValue> = None;
         loop {
             let b = ir
                 .block(block)
@@ -78,9 +243,11 @@ impl<'a> Evaluator<'a, '_> {
             if let Some(super::GuardFrame::Body { block: at, .. }) = self.guards.last_mut() {
                 *at = block;
             }
+            self.update_line(ir, b.start.0);
             if let Some((pred, edge)) = from {
                 self.enter_phis(ir, block, pred, edge, &mut frame)?;
             }
+            let mut thrown: Option<(ObjId, Refusal)> = None;
             for &i in &b.insts {
                 let inst = ir
                     .inst(i)
@@ -89,70 +256,149 @@ impl<'a> Evaluator<'a, '_> {
                 if inst.op.is_phi() {
                     continue;
                 }
-                self.exec(ir.method, ir, &inst, &mut frame)?;
-            }
-            self.charge(1)?;
-            let (next, edge) = match b.term {
-                Terminator::Goto(t) => (
-                    t,
-                    if b.term_at.is_some() {
-                        EdgeKind::Jump
-                    } else {
-                        EdgeKind::Fallthrough
-                    },
-                ),
-                Terminator::If {
-                    cond,
-                    lhs,
-                    rhs,
-                    then_,
-                    else_,
-                } => {
-                    let taken = self.condition(
-                        cond,
-                        &read(&frame, lhs)?,
-                        rhs.map(|r| read(&frame, r)).transpose()?.as_ref(),
-                    )?;
-                    if taken {
-                        (then_, EdgeKind::IfTrue)
-                    } else {
-                        (else_, EdgeKind::IfFalse)
-                    }
-                }
-                Terminator::Switch {
-                    key,
-                    table,
-                    default,
-                } => {
-                    let k = match read(&frame, key)? {
-                        EvalValue::I32(k) => k,
-                        EvalValue::Opaque(_) => return refuse(Reason::Opaque, "switch on opaque"),
-                        _ => return refuse(Reason::Unmodelled, "switch key"),
+                self.update_line(ir, inst.at.0);
+                if let Op::Exception { dst } = inst.op {
+                    self.charge(1)?;
+                    let Some(exc) = active_exception.take() else {
+                        return refuse(Reason::Unmodelled, "handler entry");
                     };
-                    let t = ir
-                        .switch_table(table)
-                        .ok_or(Refusal::new(Reason::Unmodelled, "switch table"))?;
-                    match t.cases.iter().find(|c| c.key == k) {
-                        Some(c) => (c.target, EdgeKind::Switch(k)),
-                        None => (default, EdgeKind::SwitchDefault),
+                    write(&mut frame, dst, exc);
+                    continue;
+                }
+                if let Err(r) = self.exec(ir.method, ir, &inst, &mut frame) {
+                    if r.reason == Reason::Throws {
+                        if let Some(exc_id) = self.pending_exception.take() {
+                            thrown = Some((exc_id, r));
+                            break;
+                        }
+                    }
+                    return Err(r);
+                }
+            }
+            active_exception = None;
+
+            if thrown.is_none() {
+                self.charge(1)?;
+                if let Some(at) = b.term_at {
+                    self.update_line(ir, at.0);
+                }
+                let (next, edge) = match b.term {
+                    Terminator::Goto(t) => (
+                        t,
+                        if b.term_at.is_some() {
+                            EdgeKind::Jump
+                        } else {
+                            EdgeKind::Fallthrough
+                        },
+                    ),
+                    Terminator::If {
+                        cond,
+                        lhs,
+                        rhs,
+                        then_,
+                        else_,
+                    } => {
+                        let taken = self.condition(
+                            cond,
+                            &read(&frame, lhs)?,
+                            rhs.map(|r| read(&frame, r)).transpose()?.as_ref(),
+                        )?;
+                        if taken {
+                            (then_, EdgeKind::IfTrue)
+                        } else {
+                            (else_, EdgeKind::IfFalse)
+                        }
+                    }
+                    Terminator::Switch {
+                        key,
+                        table,
+                        default,
+                    } => {
+                        let k = match read(&frame, key)? {
+                            EvalValue::I32(k) => k,
+                            EvalValue::Opaque(_) => {
+                                return refuse(Reason::Opaque, "switch on opaque");
+                            }
+                            _ => return refuse(Reason::Unmodelled, "switch key"),
+                        };
+                        let t = ir
+                            .switch_table(table)
+                            .ok_or(Refusal::new(Reason::Unmodelled, "switch table"))?;
+                        match t.cases.iter().find(|c| c.key == k) {
+                            Some(c) => (c.target, EdgeKind::Switch(k)),
+                            None => (default, EdgeKind::SwitchDefault),
+                        }
+                    }
+                    Terminator::Return(v) => {
+                        let Some(v) = v else { return Ok(None) };
+                        let mut value = read(&frame, v)?;
+                        if matches!(value, EvalValue::Par(_)) {
+                            return refuse(Reason::Opaque, "parity value returned");
+                        }
+                        if is_reference(&ret_desc) && value.is_null() {
+                            value = EvalValue::Null;
+                        }
+                        return Ok(Some(value));
+                    }
+                    Terminator::Throw(v) => {
+                        let val = read(&frame, v)?;
+                        if val.is_null() {
+                            let stack = self.capture_stack();
+                            let npe = self.heap.alloc(Obj::Exception {
+                                class: Box::from("Ljava/lang/NullPointerException;"),
+                                message: None,
+                                message_known: false,
+                                cause: None,
+                                stack,
+                            })?;
+                            thrown = Some((npe, Refusal::new(Reason::Throws, "throw null")));
+                        } else if let EvalValue::Ref(id) = val {
+                            if self.is_throwable_obj(id)? {
+                                thrown = Some((id, Refusal::new(Reason::Throws, "throw")));
+                            } else {
+                                return refuse(Reason::Unmodelled, "throw non-throwable");
+                            }
+                        } else if matches!(val, EvalValue::Opaque(_)) {
+                            return refuse(Reason::Opaque, "throw opaque");
+                        } else {
+                            return refuse(Reason::Unmodelled, "throw");
+                        }
+                        // Unwind handled immediately below.
+                        (block, EdgeKind::Fallthrough)
+                    }
+                    Terminator::Unreachable => return refuse(Reason::Unmodelled, "unreachable"),
+                };
+                if thrown.is_none() {
+                    from = Some((block, edge));
+                    block = next;
+                    continue;
+                }
+            }
+
+            if let Some((exc_id, refusal)) = thrown {
+                if self.policy.allow_catch_unwinding {
+                    let mut matched = None;
+                    for c in &b.catches {
+                        self.charge(1)?;
+                        let hits = match c.ty {
+                            None => true,
+                            Some(catch_ty) => self.exception_matches_id(exc_id, catch_ty)?,
+                        };
+                        if hits {
+                            matched = Some(*c);
+                            break;
+                        }
+                    }
+                    if let Some(c) = matched {
+                        active_exception = Some(EvalValue::Ref(exc_id));
+                        from = Some((block, EdgeKind::Catch(c.ty)));
+                        block = c.handler;
+                        continue;
                     }
                 }
-                Terminator::Return(v) => {
-                    let Some(v) = v else { return Ok(None) };
-                    let mut value = read(&frame, v)?;
-                    if matches!(value, EvalValue::Par(_)) {
-                        return refuse(Reason::Opaque, "parity value returned");
-                    }
-                    if is_reference(&ret_desc) && value.is_null() {
-                        value = EvalValue::Null;
-                    }
-                    return Ok(Some(value));
-                }
-                Terminator::Throw(_) => return refuse(Reason::Throws, "throw"),
-                Terminator::Unreachable => return refuse(Reason::Unmodelled, "unreachable"),
-            };
-            from = Some((block, edge));
-            block = next;
+                self.pending_exception = Some(exc_id);
+                return Err(refusal);
+            }
         }
     }
 
@@ -326,7 +572,18 @@ impl<'a> Evaluator<'a, '_> {
                 lhs,
                 rhs,
             } => {
-                let v = super::arith::binary(op, kind, &read(frame, lhs)?, &read(frame, rhs)?)?;
+                let v = match super::arith::binary(op, kind, &read(frame, lhs)?, &read(frame, rhs)?)
+                {
+                    Ok(v) => v,
+                    Err(r) if r.reason == Reason::Throws => {
+                        return self.throw_runtime(
+                            "Ljava/lang/ArithmeticException;",
+                            Some("/ by zero"),
+                            r.detail,
+                        );
+                    }
+                    Err(r) => return Err(r),
+                };
                 write(frame, dst, v);
                 Ok(())
             }
@@ -368,7 +625,15 @@ impl<'a> Evaluator<'a, '_> {
                 if !v.is_null() {
                     let t = self.desc(ty);
                     if !self.instance_of(&v, t)? {
-                        return refuse(Reason::Throws, "ClassCastException");
+                        let msg = format!(
+                            "cannot be cast to {}",
+                            crate::jdk::stack::binary_class_name(t)
+                        );
+                        return self.throw_runtime(
+                            "Ljava/lang/ClassCastException;",
+                            Some(&msg),
+                            "ClassCastException",
+                        );
                     }
                 }
                 write(frame, dst, if v.is_null() { EvalValue::Null } else { v });
@@ -378,7 +643,13 @@ impl<'a> Evaluator<'a, '_> {
                 let a = read(frame, array)?;
                 let n = match self.heap.array_of(&a)? {
                     Some(arr) => arr.data.len(),
-                    None => return refuse(Reason::Throws, "array-length of null"),
+                    None => {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "array-length of null",
+                        );
+                    }
                 };
                 write(frame, dst, EvalValue::I32(n as i32));
                 Ok(())
@@ -395,7 +666,12 @@ impl<'a> Evaluator<'a, '_> {
                     _ => return refuse(Reason::Unmodelled, "length"),
                 };
                 if n < 0 {
-                    return refuse(Reason::Throws, "negative array size");
+                    let msg = n.to_string();
+                    return self.throw_runtime(
+                        "Ljava/lang/NegativeArraySizeException;",
+                        Some(&msg),
+                        "negative array size",
+                    );
                 }
                 let n = n as usize;
                 if n > jdk::MAX_SIZE_ARG || n > self.cx.opts.max_table_size as usize {
@@ -426,7 +702,11 @@ impl<'a> Evaluator<'a, '_> {
                         return refuse(Reason::Opaque, "parity value stored");
                     }
                     if is_reference(component) && !e.is_null() && !self.fits(&e, component)? {
-                        return refuse(Reason::Throws, "ArrayStoreException");
+                        return self.throw_runtime(
+                            "Ljava/lang/ArrayStoreException;",
+                            None,
+                            "ArrayStoreException",
+                        );
                     }
                     if !data.set(i, e) {
                         return refuse(Reason::Unmodelled, "filled-new-array element");
@@ -454,7 +734,14 @@ impl<'a> Evaluator<'a, '_> {
                 index,
             } => {
                 let a = read(frame, array)?;
-                let i = Self::index(&read(frame, index)?)?;
+                if a.is_null() {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        None,
+                        "aget on null",
+                    );
+                }
+                let i = self.index_checked(&read(frame, index)?)?;
                 let arr = self
                     .heap
                     .array_of(&a)?
@@ -462,10 +749,15 @@ impl<'a> Evaluator<'a, '_> {
                 if !kind_matches(kind, &arr.data) {
                     return refuse(Reason::Unmodelled, "aget kind");
                 }
-                let v = arr.data.get(i).ok_or(Refusal::new(
-                    Reason::Throws,
-                    "ArrayIndexOutOfBoundsException",
-                ))?;
+                let len = arr.data.len();
+                let Some(v) = arr.data.get(i) else {
+                    let msg = format!("length={len}; index={i}");
+                    return self.throw_runtime(
+                        "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                        Some(&msg),
+                        "ArrayIndexOutOfBoundsException",
+                    );
+                };
                 write(frame, dst, v);
                 Ok(())
             }
@@ -476,7 +768,14 @@ impl<'a> Evaluator<'a, '_> {
                 value,
             } => {
                 let a = read(frame, array)?;
-                let i = Self::index(&read(frame, index)?)?;
+                if a.is_null() {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        None,
+                        "aput on null",
+                    );
+                }
+                let i = self.index_checked(&read(frame, index)?)?;
                 let v = read(frame, value)?;
                 if matches!(v, EvalValue::Par(_)) {
                     return refuse(Reason::Opaque, "parity value stored");
@@ -548,7 +847,12 @@ impl<'a> Evaluator<'a, '_> {
                     EvalValue::Ref(id) if matches!(self.heap.get(*id), Some(Obj::Scratch(_))) => {
                         Ok(())
                     }
-                    o if o.is_null() => refuse(Reason::Throws, "monitor on null"),
+                    o if o.is_null() => self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        None,
+                        "monitor on null",
+                    ),
+                    _ if self.is_sandbox() => Ok(()),
                     _ => refuse(
                         Reason::Unmodelled,
                         "monitor on an object the evaluation does not own",
@@ -586,11 +890,18 @@ impl<'a> Evaluator<'a, '_> {
         })
     }
 
-    /// An array index.
-    fn index(v: &EvalValue) -> EvalResult<usize> {
+    /// An array index; negative indices throw `ArrayIndexOutOfBoundsException`.
+    fn index_checked(&mut self, v: &EvalValue) -> EvalResult<usize> {
         match v {
             EvalValue::I32(i) if *i >= 0 => Ok(*i as usize),
-            EvalValue::I32(_) => refuse(Reason::Throws, "negative index"),
+            EvalValue::I32(i) => {
+                let msg = format!("index={i}");
+                self.throw_runtime(
+                    "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                    Some(&msg),
+                    "negative index",
+                )
+            }
             EvalValue::Opaque(_) => refuse(Reason::Opaque, "opaque index"),
             _ => refuse(Reason::Unmodelled, "index"),
         }
@@ -611,18 +922,33 @@ impl<'a> Evaluator<'a, '_> {
                 arr.origin,
                 kind_matches(kind, &arr.data),
             ),
-            None => return refuse(Reason::Throws, "aput on null"),
+            None => {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    None,
+                    "aput on null",
+                );
+            }
         };
         if !data_ok {
             return refuse(Reason::Unmodelled, "aput kind");
         }
         if i >= len {
-            return refuse(Reason::Throws, "ArrayIndexOutOfBoundsException");
+            let msg = format!("length={len}; index={i}");
+            return self.throw_runtime(
+                "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                Some(&msg),
+                "ArrayIndexOutOfBoundsException",
+            );
         }
         if kind == ElemKind::Object && !v.is_null() {
             let component = ty.get(1..).unwrap_or("");
             if !self.fits(&v, component)? {
-                return refuse(Reason::Throws, "ArrayStoreException");
+                return self.throw_runtime(
+                    "Ljava/lang/ArrayStoreException;",
+                    None,
+                    "ArrayStoreException",
+                );
             }
         }
         if let Origin::Arg {
@@ -654,14 +980,24 @@ impl<'a> Evaluator<'a, '_> {
                 };
                 (arr.data.len(), arr.origin, width)
             }
-            None => return refuse(Reason::Throws, "fill-array-data on null"),
+            None => {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    None,
+                    "fill-array-data on null",
+                );
+            }
         };
         if usize::from(payload.element_width) != width {
             return refuse(Reason::Unmodelled, "fill-array-data width");
         }
         let n = payload.len();
         if n > len {
-            return refuse(Reason::Throws, "ArrayIndexOutOfBoundsException");
+            return self.throw_runtime(
+                "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                None,
+                "ArrayIndexOutOfBoundsException",
+            );
         }
         self.charge(n as u64)?;
         if let Origin::Arg {
@@ -726,7 +1062,9 @@ impl<'a> Evaluator<'a, '_> {
         ty: &str,
     ) -> EvalResult<EvalValue> {
         match o {
-            o if o.is_null() => refuse(Reason::Throws, "iget on null"),
+            o if o.is_null() => {
+                self.throw_runtime("Ljava/lang/NullPointerException;", None, "iget on null")
+            }
             EvalValue::Ref(id) => match self.heap.get(*id) {
                 Some(Obj::Scratch(s)) => Ok(s
                     .fields
@@ -760,7 +1098,9 @@ impl<'a> Evaluator<'a, '_> {
             v
         };
         match o {
-            o if o.is_null() => refuse(Reason::Throws, "iput on null"),
+            o if o.is_null() => {
+                self.throw_runtime("Ljava/lang/NullPointerException;", None, "iput on null")
+            }
             EvalValue::Ref(id) => match self.heap.get_mut(*id) {
                 Some(Obj::Scratch(s)) => {
                     s.fields.insert(key, v);
@@ -788,6 +1128,13 @@ impl<'a> Evaluator<'a, '_> {
             .get_field(field)
             .ok_or(Refusal::new(Reason::Unmodelled, "field id"))?;
         let ty = s.type_desc(fs.ty);
+        if self.is_sandbox() {
+            let class_desc = s.type_desc(fs.class);
+            let field_name = s.get_string(fs.name).unwrap_or("");
+            if let Some(mocked) = self.try_mock_field(class_desc, field_name, ty) {
+                return mocked;
+            }
+        }
         match p.resolve_field(field) {
             Resolution::Defined { class, def }
             | Resolution::DefinedInSuper {
@@ -801,10 +1148,26 @@ impl<'a> Evaluator<'a, '_> {
                     .get(def)
                     .ok_or(Refusal::new(Reason::Unmodelled, "field"))?;
                 if !fd.is_static {
-                    return refuse(Reason::Throws, "IncompatibleClassChangeError");
+                    return self.throw_runtime(
+                        "Ljava/lang/IncompatibleClassChangeError;",
+                        None,
+                        "IncompatibleClassChangeError",
+                    );
                 }
                 let decl = cd.ty;
                 self.note_init(decl);
+                if self.is_sandbox() {
+                    self.ensure_clinit(decl)?;
+                    if let Some(v) = self
+                        .sandbox
+                        .as_ref()
+                        .and_then(|sb| sb.statics.get_mutable(fd.id))
+                        .cloned()
+                    {
+                        return Ok(v);
+                    }
+                    return Ok(default_of(ty));
+                }
                 if let Some(sim) = &self.sim {
                     if sim.classes.contains(&decl) {
                         return sim
@@ -877,7 +1240,7 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     /// `sput` of `v` into `field` (§5.2): only a simulation's own statics, and the skipped
-    /// stores of junk and parity statics.
+    /// stores of junk and parity statics (or any program static in `EvalMode::Sandbox`).
     fn static_put(&mut self, field: FieldId, v: EvalValue) -> EvalResult<()> {
         let p = self.cx.program;
         let Some((class, def)) = p.resolve_field_def(field) else {
@@ -892,6 +1255,25 @@ impl<'a> Evaluator<'a, '_> {
             .ok_or(Refusal::new(Reason::Unmodelled, "field"))?;
         let decl = cd.ty;
         self.note_init(decl);
+        if self.is_sandbox() {
+            if matches!(v, EvalValue::Par(_)) {
+                return refuse(Reason::Opaque, "parity value stored");
+            }
+            let ty_desc = p
+                .symbols()
+                .get_field(fd.id)
+                .map_or("", |fs| p.symbols().type_desc(fs.ty));
+            let stored = if is_reference(ty_desc) && v.is_null() {
+                EvalValue::Null
+            } else {
+                v
+            };
+            self.ensure_clinit(decl)?;
+            if let Some(sb) = &mut self.sandbox {
+                sb.statics.put_mutable(fd.id, stored);
+            }
+            return Ok(());
+        }
         if let Some(sim) = &mut self.sim {
             if sim.classes.contains(&decl) {
                 if matches!(v, EvalValue::Par(_)) {
@@ -917,29 +1299,54 @@ impl<'a> Evaluator<'a, '_> {
         self.note_init(ty);
         if self.is_program_class(ty) {
             let p = self.cx.program;
+            if p.class(ty)
+                .is_some_and(|c| c.is_abstract() || c.is_interface())
+            {
+                return self.throw_runtime(
+                    "Ljava/lang/InstantiationError;",
+                    None,
+                    "InstantiationError",
+                );
+            }
+            if self.is_sandbox() {
+                self.ensure_clinit(ty)?;
+                let class = self.class_name(ty);
+                let id = self.heap.alloc(Obj::Scratch(ScratchObj {
+                    class,
+                    fields: BTreeMap::new(),
+                }))?;
+                return Ok(EvalValue::Ref(id));
+            }
             let mut chain = p.superclass_chain(ty);
             let mut walked: u64 = 0;
+            let mut hit_throwable = false;
             for c in chain.by_ref().take(4096) {
                 walked += 1;
                 if self.is_program_class(c) {
                     continue;
                 }
-                if self.desc(c) != "Ljava/lang/Object;" {
-                    return refuse(
-                        Reason::Unmodelled,
-                        "scratch object with a framework superclass",
-                    );
+                let super_desc = self.desc(c);
+                if super_desc == "Ljava/lang/Object;" {
+                    continue;
                 }
+                if jdk::is_modelled_throwable(super_desc) {
+                    hit_throwable = true;
+                    continue;
+                }
+                return refuse(
+                    Reason::Unmodelled,
+                    "scratch object with a framework superclass",
+                );
             }
             // The walk is work: one unit per class (§1.5).
             self.charge(walked)?;
-            if chain.end() != Some(dexrs_model::ChainEnd::Root) {
+            let end_ok = match chain.end() {
+                Some(dexrs_model::ChainEnd::Root) => true,
+                Some(dexrs_model::ChainEnd::External) => hit_throwable,
+                _ => false,
+            };
+            if !end_ok {
                 return refuse(Reason::Unmodelled, "superclass chain");
-            }
-            if p.class(ty)
-                .is_some_and(|c| c.is_abstract() || c.is_interface())
-            {
-                return refuse(Reason::Throws, "InstantiationError");
             }
             if !self.init_guaranteed(ty)? && !self.cx.facts.init_pure(ty) {
                 return refuse(
@@ -959,18 +1366,32 @@ impl<'a> Evaluator<'a, '_> {
             | "Ljava/lang/StringBuilder;"
             | "Ljava/lang/StringBuffer;"
             | "Ljava/util/Random;"
-            | "Ljava/lang/Object;" => {
+            | "Ljava/lang/Object;"
+            | "Ljava/io/ByteArrayInputStream;" => {
+                self.note_type_api(desc)?;
+                let class = self.class_name(ty);
+                let id = self.heap.alloc(Obj::Uninit(class))?;
+                Ok(EvalValue::Ref(id))
+            }
+            d if jdk::is_modelled_throwable(d) => {
                 self.note_type_api(desc)?;
                 let class = self.class_name(ty);
                 let id = self.heap.alloc(Obj::Uninit(class))?;
                 Ok(EvalValue::Ref(id))
             }
             d if super::HELPER_CONSTRUCTED.contains(&d) => {
-                // A JDK object of the helper (§3.4): its constructor's reply replaces it.
-                if self.helper.jdk.is_none() {
+                // A JDK object of the helper (§3.4) or sandbox Protocol v2 session.
+                if self.helper.jdk.is_none() && !self.has_sandbox_session() {
                     return refuse(Reason::HelperAbsent, "new-instance of a helper class");
                 }
                 self.note_type_api(desc)?;
+                let class = self.class_name(ty);
+                let id = self.heap.alloc(Obj::Uninit(class))?;
+                Ok(EvalValue::Ref(id))
+            }
+            _ if self.has_sandbox_session() => {
+                // In Sandbox mode with a Protocol v2 JdkSession, allow creating an uninit
+                // shell whose `<init>` delegates to the session whitelist.
                 let class = self.class_name(ty);
                 let id = self.heap.alloc(Obj::Uninit(class))?;
                 Ok(EvalValue::Ref(id))
@@ -1076,12 +1497,17 @@ impl<'a> Evaluator<'a, '_> {
         if class == t || jdk::is_jdk_supertype(class, t) {
             return Ok(true);
         }
-        let program_type = self
-            .cx
-            .program
-            .symbols()
-            .lookup_type(t)
-            .is_some_and(|ty| self.is_program_class(ty));
+        let s = self.cx.program.symbols();
+        if self.is_sandbox() {
+            if let (Some(a), Some(b)) = (s.lookup_type(class), s.lookup_type(t)) {
+                match self.cx.program.is_subtype(a, b) {
+                    dexrs_model::Subtype::Yes => return Ok(true),
+                    dexrs_model::Subtype::No => return Ok(false),
+                    dexrs_model::Subtype::Unknown => {}
+                }
+            }
+        }
+        let program_type = s.lookup_type(t).is_some_and(|ty| self.is_program_class(ty));
         if program_type || BoxKind::of_class(t).is_some() || t.starts_with('[') {
             return Ok(false);
         }
@@ -1090,8 +1516,13 @@ impl<'a> Evaluator<'a, '_> {
             "Ljava/lang/StringBuilder;",
             "Ljava/lang/StringBuffer;",
             "Ljava/lang/Class;",
+            "Ljava/lang/StackTraceElement;",
+            "Ljava/lang/Thread;",
         ];
         if known.contains(&t) {
+            return Ok(false);
+        }
+        if jdk::is_exception_class(class) && jdk::is_exception_class(t) {
             return Ok(false);
         }
         refuse(Reason::Unmodelled, "cast to a framework type")

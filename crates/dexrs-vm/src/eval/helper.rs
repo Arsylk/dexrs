@@ -204,8 +204,9 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     /// Runs JDK row `row` over `args` (the receiver first for an instance member): in the
-    /// helper when its home is the helper or its receiver is a helper object, else in Rust,
-    /// falling back to the helper when Rust refuses with [`Reason::HelperAbsent`].
+    /// helper (or sandbox Protocol v2 session) when its home is the helper or its receiver is
+    /// a helper/remote object, else in Rust, falling back to the helper/session when Rust
+    /// refuses with [`Reason::HelperAbsent`].
     pub(crate) fn run_jdk_row(
         &mut self,
         row: &'static JdkMember,
@@ -217,13 +218,32 @@ impl<'a> Evaluator<'a, '_> {
         if row.home == Home::Reflection {
             return self.reflect_row(row, args);
         }
+        let remote_receiver = instance
+            && args.first().is_some_and(|a| {
+                matches!(a, EvalValue::Ref(id) if matches!(self.heap.get(*id), Some(Obj::Remote { .. })))
+            });
+        if remote_receiver {
+            return self.session_member(row.class, row.name, row.descriptor, args);
+        }
         let recipe_receiver = instance && args.first().is_some_and(|a| self.is_recipe(a));
         if row.home == Home::Helper || recipe_receiver {
+            if self.has_sandbox_session() && !recipe_receiver {
+                return self.session_member(row.class, row.name, row.descriptor, args);
+            }
             return self.helper_member(row.class, row.name, row.descriptor, args);
         }
+        if matches!(row.home, Home::None(_)) && self.has_sandbox_session() {
+            return self.session_member(row.class, row.name, row.descriptor, args);
+        }
         match jdk::call(self, row, args) {
-            Err(r) if r.reason == Reason::HelperAbsent && self.helper.jdk.is_some() => {
-                self.helper_member(row.class, row.name, row.descriptor, args)
+            Err(r) if r.reason == Reason::HelperAbsent => {
+                if self.has_sandbox_session() {
+                    self.session_member(row.class, row.name, row.descriptor, args)
+                } else if self.helper.jdk.is_some() {
+                    self.helper_member(row.class, row.name, row.descriptor, args)
+                } else {
+                    Err(r)
+                }
             }
             out => out,
         }

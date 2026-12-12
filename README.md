@@ -27,10 +27,14 @@ dexrs info app.apk
 # Disassemble a class to reassemblable smali with DEX code-unit offsets
 dexrs disasm app.apk --class com.example.Auth --offsets
 
-# Decompile a class to Java with string decryption and smart naming
+# Decompile a class to Java with string decryption, CFG deobfuscation, and smart naming
 dexrs decompile app.apk --class com.example.Auth \
-  --plugins string-decrypt,smart-naming \
-  -P string-decrypt.min-sdk=21
+  --plugins string-decrypt,cfg-deobf,smart-naming
+
+# Evaluate a decryptor or helper method directly in the sandboxed VM
+dexrs eval app.apk \
+  --method "Lcom/example/Crypto;->dec(Ljava/lang/String;)Ljava/lang/String;" \
+  --arg "str:aGVsbG8="
 
 # Export an APK to Kotlin (falling back to Java per unit when needed)
 dexrs export app.apk -o ./out --target kotlin
@@ -48,8 +52,10 @@ dexrs plugins
 - **Java and Kotlin decompilation.** Infers types, structures control flow from the dominance tree, and recovers Java or Kotlin declarations. Under `--target kotlin`, it decodes `kotlin.Metadata`, recognizes R8-obfuscated Kotlin, coroutine, and Compose runtime calls by bytecode shape, elides Compose compiler boilerplate (`--compose-plain` turns this off), and inverts coroutine state machines.
 - **Re-lowering verifier.** Re-lowers emitted Java and Kotlin AST back to SSA and checks simulation equivalence against the original IR (`--verify off|report|enforce`, defaulting to `off` for Java and `enforce` for Kotlin). Methods that fail degrade through explicit fallback tiers instead of emitting broken code. Packer-hollowed and ART-rejected bodies get a distinct placeholder comment.
 - **Optional plugins.** Compiled behind Cargo features (`--no-default-features` strips them) and inert unless passed with `--plugins`:
-  - `string-decrypt` folds constants, `<clinit>` key tables, cipher/digest helpers, and `Class.forName`/`Method.invoke` reflection chains under deterministic fuel limits.
+  - `string-decrypt` folds constants, `<clinit>` key tables, cipher/digest helpers, and `Class.forName`/`Method.invoke` reflection chains under deterministic fuel limits (auto-reading `minSdkVersion` from binary `AndroidManifest.xml` on APKs).
+  - `cfg-deobf` eliminates opaque predicates (including whole-program `StaticIntRange` analysis across decoy static writes) and unflattens switch-dispatcher state machines with fail-closed IR verification.
   - `smart-naming` renames locals, fields, classes, and trivial accessors from types and class hierarchy.
+- **Sandboxed VM evaluator.** `dexrs eval` (plus MCP `eval_method` and LSP `dexrs/eval`) runs any target DEX method interactively inside `dexrs-vm` with fuel limits, on-demand `<clinit>`, mockable framework calls, and zero host execution of target bytecode.
 - **LSP and MCP servers.** `dexrs lsp`, `dexrs mcp`, and `dexrs serve` share an on-demand engine that indexes symbols, strings, xrefs, call graphs, binary `AndroidManifest.xml`, and `resources.arsc` upfront, then decompiles classes lazily into a disk cache. Renames, comments, and package filters persist in `<input>.dexrs-project.json`.
 - **Deterministic output.** Passes use fuel budgets rather than wall-clock timeouts. Exports are byte-identical from 1 to 16 threads, and `export --nav` emits `nav.jsonl` cross-references with zero overhead when off.
 
@@ -100,105 +106,16 @@ dexrs serve \
 
 Connect clients with `dexrs lsp --connect <lsp.sock>` or `dexrs mcp --connect <mcp.sock>` (these proxy flags take no `--input` or `--target`; open projects dynamically via `dexrs/openProject` or `open_project`).
 
-## Example
+## Examples
 
-On `AliCrackme_1.apk` (`k2015.a1.Check`), `--plugins string-decrypt,smart-naming` collapses 5,578 lines of XOR byte-array mutation, `BigInteger` string decoding, and chained reflection down to 61 lines of recompilable Java:
+See [`examples/`](examples/README.md) for full before-and-after decompilation showcases across real obfuscated APKs/DEXs (identified by SHA-256 only; no malware binaries or sample links are hosted):
 
-```java
-/*
- * dex-rs deobf: 32 folds; strings: "9527", "4680", "1290"
- */
-public static boolean check(String str1) {
-    MathContext mathContext = MathContext.DECIMAL64;
-    long j1 = (long) Integer.parseInt(str1);
-    BigDecimal bigDecimal1 = BigDecimal.valueOf(0L, 0);
-    BigDecimal bigDecimal2 = BigDecimal.valueOf(4L, 0);
-    if (System.out == null) {
-        return "9527".equals(str1);
-    }
-    int i = 1;
-    String str2 = str1;
-    String str3 = null;
-    long j2 = j1;
-    BigDecimal bigDecimal3 = bigDecimal1;
-    while (i < 1001) {
-        str3 = str2.toString();
-        BigDecimal bigDecimal4 = bigDecimal3.add(bigDecimal2.divide(BigDecimal.valueOf((long) i, 0), mathContext), mathContext);
-        BigDecimal bigDecimal5 = bigDecimal4.add(bigDecimal2.divide(BigDecimal.valueOf((long) -(i + 2), 0), mathContext), mathContext);
-        j2 += (long) i;
-        i += 4;
-        bigDecimal3 = bigDecimal5;
-    }
-    str2.hashCode();
-    long j3 = bigDecimal3.scaleByPowerOfTen((int) (7L + (1L + j2) * j2 * (2L + j2) % 6L)).longValue();
-    return j3 % 1000000L + 124750L == j2;
-}
-```
-
-<details>
-<summary>Before (without plugins) and Kotlin / coroutine output</summary>
-
-Without `--plugins string-decrypt,smart-naming`, the same method is 5,578 lines of reflection and `BigInteger` decoding:
-
-```java
-byte[] arr = new byte[]{0x21, (byte) 0xA1, 0x74, (byte) 0xFE, 0x5E, ...};
-arr[1] -= arr[12];
-BigInteger bigInteger = new BigInteger(arr);
-Class<?> cls = Class.forName(new String(
-    bigInteger.divide(BigInteger.valueOf((long) (arr[11] + 60))).toByteArray(), "UTF-8"));
-Method method = cls.getMethod(..., null);
-method.setAccessible(true);
-char[] arr3 = (char[]) method.invoke(str, new Object[0]);
-```
-
-Recovered Kotlin class and inverted coroutines under `--target kotlin`:
-
-```kotlin
-package fx.kotlin.basics
-
-import kotlin.text.StringsKt
-
-class Account(val id: Int, initial: Long) {
-    var balance: Long = initial
-        private set
-    val isEmpty: Boolean
-        get() {
-            return if (this.balance != 0L) false else true
-        }
-
-    private var label: String? = "acct"
-
-    fun deposit(amount: Long): Long {
-        this.balance += amount
-        return this.balance
-    }
-}
-```
-
-```kotlin
-suspend fun applySuspend(x: Int, f: suspend (Int) -> Int): Int {
-    var i = (f.invoke(x) as Number?)!!.toInt()
-    return i + (f.invoke(x + 1) as Number?)!!.toInt()
-}
-
-suspend fun await(): Int {
-    return suspendCoroutine<Int> { continuation2 ->
-        parked = continuation2
-    }
-}
-
-fun countdown(from: Int): Iterator<Int> {
-    return iterator({
-        var i = from
-        while (i > 0) {
-            yield(i)
-            i--
-        }
-    })
-}
-```
-
-</details>
+- [**AliCrackme_1 (`BigInteger` + reflection)**](examples/alicrackme-reflection-bigint.md): `string-decrypt,smart-naming` collapses 5,578 lines of byte-array XOR, `BigInteger` decoding, and chained reflection to 61 lines of recompilable Java.
+- [**Jiagu DEX Loader (`String.format` + AES reflection)**](examples/jiagu-aes-reflection-loader.md): `string-decrypt,cfg-deobf` recovers 59 strings in `d.j1`, exposing `"AES/CBC/PKCS5Padding"` and key `"h042000000000000"`.
+- [**Alien (`byte[]` XOR loops)**](examples/alien-xor-loop.md): auto-reads `minSdkVersion` from `AndroidManifest.xml` and collapses a 45-line multi-loop decryptor to `return "cuvudshdhdfhdfh";`.
+- [**Vultur (`char[]` arrays)**](examples/vultur-char-arrays.md): folds `fill-array-data` `char[]` strings and drops dead calls across 167 methods.
+- [**Anubis / NP Manager (CFG flattening + `dexrs eval`)**](examples/anubis-np-manager-cfg.md): prunes decoy-write opaque predicates, partially unflattens the switch dispatcher, and decrypts live payloads via `dexrs eval`.
+- [**Kotlin & Coroutines**](examples/kotlin-and-coroutines.md): recovered Kotlin classes, properties, `suspend` functions, and `iterator` builders under `--target kotlin`.
 
 ## Numbers
 
@@ -223,7 +140,7 @@ Tested against `dexdump`, `baksmali`, `javap`, `javac`, `kotlinc 2.4.21`, JVM ex
 
 ## Architecture
 
-`dexrs` is a 22-crate acyclic Rust workspace:
+`dexrs` is a 23-crate acyclic Rust workspace:
 
 ```text
 APK / DEX (mmap)
@@ -235,7 +152,7 @@ APK / DEX (mmap)
                            v
                       dexrs-lift -> dexrs-ir (verified SSA)
                                        |
-                  [optional] dexrs-deobf (constant / cipher / reflection IR stage)
+             [optional] dexrs-vm + dexrs-deobf (string-decrypt / cfg-deobf / eval)
                                        |
                                        v
                       dexrs-types -> dexrs-structure -> dexrs-ast
@@ -248,7 +165,7 @@ APK / DEX (mmap)
 
 Design specs, stage history, and testing docs live under `docs/`:
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/KOTLIN.md`](docs/KOTLIN.md), [`docs/VERIFY.md`](docs/VERIFY.md), [`docs/DAEMON.md`](docs/DAEMON.md)
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/VM.md`](docs/VM.md), [`docs/KOTLIN.md`](docs/KOTLIN.md), [`docs/VERIFY.md`](docs/VERIFY.md), [`docs/DAEMON.md`](docs/DAEMON.md)
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) (stage status and gate records)
 - [`docs/PROCESS.md`](docs/PROCESS.md) and [`docs/process/`](docs/process/README.md) (how the codebase was built and reviewed)
 

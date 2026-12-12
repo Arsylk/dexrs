@@ -39,6 +39,7 @@ mod reflective;
 #[cfg(test)]
 mod reflective_jvm;
 
+pub(crate) use dispatch::MethodNames;
 pub use helper::{HELPER_CONSTRUCTED, P15_CONFIRMED};
 pub use outparam::OutParamOutcome;
 
@@ -51,8 +52,10 @@ use dexrs_plugin::WireValue;
 
 use crate::facts::EvalFacts;
 use crate::options::DeobfOptions;
+use crate::policy::VmPolicy;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
-use crate::value::{EvalValue, Exported, Heap, Obj, OpaqueId, Origin};
+use crate::stack::StackFrame;
+use crate::value::{EvalValue, Exported, Heap, Obj, ObjId, OpaqueId, Origin};
 
 /// The most nested calls an evaluation makes (`MAX_DEPTH`, `PureFold.java:53`).
 pub const MAX_DEPTH: usize = 16;
@@ -420,6 +423,18 @@ pub struct Evaluator<'a, 'p> {
     out_visible: Vec<EvalValue>,
     /// The memo of [`Evaluator::call_out_param`], by call and argument.
     out_memo: HashMap<(RootCall, u16), OutParamOutcome>,
+    /// Execution policy ([`EvalMode::PureFold`] by default, or [`EvalMode::Sandbox`]).
+    pub(crate) policy: VmPolicy,
+    /// Active synthetic JVM call stack (outermost first; innermost frame last).
+    pub(crate) call_stack: Vec<StackFrame>,
+    /// Optional synthetic caller frame below the root call (enables `getStackTrace()` in
+    /// `PureFold` when statically known, or carries `EvalCallerOverride` in `Sandbox`).
+    pub(crate) caller_frame: Option<StackFrame>,
+    /// Heap object of an active exception currently unwinding across frames, paired with
+    /// `Err(Refusal { reason: Reason::Throws, .. })`.
+    pub(crate) pending_exception: Option<ObjId>,
+    /// Per-run interactive sandbox state when executing via [`crate::eval_sandbox`].
+    pub(crate) sandbox: Option<crate::sandbox::SandboxState<'a>>,
 }
 
 impl std::fmt::Debug for Evaluator<'_, '_> {
@@ -482,7 +497,81 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             out_value: None,
             out_visible: Vec::new(),
             out_memo: HashMap::new(),
+            policy: VmPolicy::pure_fold(),
+            call_stack: Vec::new(),
+            caller_frame: None,
+            pending_exception: None,
+            sandbox: None,
         }
+    }
+
+    /// Sets the optional synthetic caller frame appended beneath the active call stack
+    /// (`docs/VM.md` §2). In [`EvalMode::PureFold`](crate::EvalMode::PureFold), setting a
+    /// known caller frame together with `policy.allow_synthetic_stack_trace = true` permits
+    /// `Throwable.getStackTrace()` (while `Thread.getStackTrace()` remains refused in
+    /// `PureFold` because ART and JVM differ in frame layout).
+    pub fn set_caller_frame(&mut self, frame: Option<StackFrame>) {
+        if self.caller_frame != frame {
+            self.caller_frame = frame;
+            self.clear_memo();
+        }
+    }
+
+    /// Returns the currently configured synthetic caller frame, if any.
+    #[must_use]
+    pub fn caller_frame(&self) -> Option<&StackFrame> {
+        self.caller_frame.as_ref()
+    }
+
+    /// Returns the execution policy governing this evaluator.
+    #[must_use]
+    pub fn policy(&self) -> &VmPolicy {
+        &self.policy
+    }
+
+    /// Updates the execution policy governing this evaluator.
+    pub fn set_policy(&mut self, policy: VmPolicy) {
+        if self.policy != policy {
+            self.policy = policy;
+            self.clear_memo();
+        }
+    }
+
+    /// Returns the heap object of an uncaught exception from the last evaluation, if any.
+    #[must_use]
+    pub fn pending_exception(&self) -> Option<ObjId> {
+        self.pending_exception
+    }
+
+    /// Captures the active JVM call stack in Java order (innermost frame at index 0, optional
+    /// root caller frame last).
+    #[must_use]
+    pub(crate) fn capture_stack(&self) -> Vec<StackFrame> {
+        let mut frames: Vec<StackFrame> = self.call_stack.iter().rev().cloned().collect();
+        if let Some(caller) = &self.caller_frame {
+            frames.push(caller.clone());
+        }
+        frames
+    }
+
+    /// Allocates a runtime exception of `class` with optional `message` and the current stack
+    /// trace, records it as `pending_exception`, and returns `Err(Refusal::new(Reason::Throws, detail))`.
+    pub(crate) fn throw_runtime<T>(
+        &mut self,
+        class: &str,
+        message: Option<&str>,
+        detail: &'static str,
+    ) -> EvalResult<T> {
+        let stack = self.capture_stack();
+        let id = self.heap.alloc(Obj::Exception {
+            class: Box::from(class),
+            message: message.map(Box::from),
+            message_known: false,
+            cause: None,
+            stack,
+        })?;
+        self.pending_exception = Some(id);
+        refuse(Reason::Throws, detail)
     }
 
     /// What the evaluator reads.
@@ -497,6 +586,18 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         &self.heap
     }
 
+    /// Returns the cached imported static value for `field` in the current evaluation, if any.
+    #[must_use]
+    pub fn cached_static(&self, field: FieldId) -> Option<&EvalValue> {
+        self.statics.get(&field)
+    }
+
+    /// Caches an imported static `value` for `field` in the current evaluation so later static
+    /// reads observe the same object identity.
+    pub fn cache_static(&mut self, field: FieldId, value: EvalValue) {
+        self.statics.insert(field, value);
+    }
+
     /// The effects the current evaluation recorded so far.
     #[must_use]
     pub fn effects(&self) -> &Effects {
@@ -508,26 +609,26 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     /// evaluation): what a replay's step added to [`Effects::inits`], read without copying the
     /// set.
     #[must_use]
-    pub(crate) fn inits_since(&self, from: usize) -> &[TypeId] {
+    pub fn inits_since(&self, from: usize) -> &[TypeId] {
         self.init_log.get(from..).unwrap_or(&[])
     }
 
     /// The number of classes [`inits_since`](Self::inits_since) counts from.
     #[must_use]
-    pub(crate) fn inits_len(&self) -> usize {
+    pub fn inits_len(&self) -> usize {
         self.init_log.len()
     }
 
     /// The receiver slots the current evaluation used from the `from`-th on, as
     /// [`inits_since`](Self::inits_since) reads the classes.
     #[must_use]
-    pub(crate) fn receivers_since(&self, from: usize) -> &[u16] {
+    pub fn receivers_since(&self, from: usize) -> &[u16] {
         self.receiver_log.get(from..).unwrap_or(&[])
     }
 
     /// The number of receiver slots [`receivers_since`](Self::receivers_since) counts from.
     #[must_use]
-    pub(crate) fn receivers_len(&self) -> usize {
+    pub fn receivers_len(&self) -> usize {
         self.receiver_log.len()
     }
 
@@ -548,6 +649,8 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         self.statics.clear();
         self.sim = None;
         self.stack.clear();
+        self.call_stack.clear();
+        self.pending_exception = None;
         self.guards.clear();
         self.reflect_depth = 0;
         self.helper.transcendentals = 0;
@@ -649,6 +752,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     /// code unit of its arguments (importing them) and of its returned value (exporting
     /// it), as §3.3 charges a JDK call's arguments and result.
     pub fn call(&mut self, call: &RootCall, fuel: &mut Fuel) -> CallOutcome {
+        self.pending_exception = None;
         if let Some(hit) = self.memo.get(call) {
             let out = hit.clone();
             if fuel.consume(out.fuel).is_err() {
@@ -858,6 +962,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         args: &[EvalValue],
         fuel: &mut Fuel,
     ) -> EvalResult<Option<EvalValue>> {
+        self.pending_exception = None;
         self.fuel = *fuel;
         self.stack.push(site);
         let out = self.invoke_inner(kind, method, args);
@@ -880,6 +985,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         inst: InstId,
         fuel: &mut Fuel,
     ) -> EvalResult<()> {
+        self.pending_exception = None;
         let Some(i) = ir.inst(inst).copied() else {
             return refuse(Reason::Unmodelled, "instruction");
         };
@@ -933,7 +1039,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             Some(a) => self.effects.max_api = self.effects.max_api.max(a),
             None => self.effects.api_unknown = true,
         }
-        if missing == Missing::Nothing || self.guards.is_empty() {
+        if self.policy.is_sandbox() || missing == Missing::Nothing || self.guards.is_empty() {
             return Ok(());
         }
         // API 1's members are on every release.

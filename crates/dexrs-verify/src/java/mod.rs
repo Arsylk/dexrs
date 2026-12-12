@@ -10,6 +10,7 @@ pub(crate) mod lower;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use dexrs_ast::{
     ClassAst, FieldAst, HideKind, JClassKind, JType, JavaFold, LambdaBody, LocalId, MemberAst,
@@ -47,6 +48,13 @@ pub(crate) struct CallSiteCacheEntry {
 /// Cached `$SwitchMap` entry mapping enum constant fields to switch keys.
 pub(crate) type SwitchMapEntry = (FieldId, BTreeMap<FieldId, i32>);
 
+pub(crate) type ClassSigCache =
+    HashMap<TypeId, Option<Rc<dexrs_types::ClassSignature>>, FxBuildHasher>;
+pub(crate) type MethodSigCache =
+    HashMap<(MethodId, u8), Option<(TypeId, Rc<dexrs_types::MethodSignature>)>, FxBuildHasher>;
+pub(crate) type FieldSigCache =
+    HashMap<FieldId, Option<(TypeId, Rc<dexrs_types::SigType>)>, FxBuildHasher>;
+
 /// Indexed view of a Java [`UnitAst`] shared across all methods lowered in the unit.
 pub(crate) struct JavaUnitCx<'a> {
     pub(crate) program: &'a Program<'a>,
@@ -75,6 +83,12 @@ pub(crate) struct JavaUnitCx<'a> {
     pub(crate) lambda_classes_cache: RefCell<Option<Vec<LambdaClassCacheEntry>>>,
     /// Lazily populated cache of `LambdaMetafactory` call sites per DEX.
     pub(crate) call_site_cache: RefCell<BTreeMap<DexId, Vec<CallSiteCacheEntry>>>,
+    /// Cached parsed generic class signatures (`Program::class_decl` -> `parse_class`).
+    pub(crate) class_sig_cache: RefCell<ClassSigCache>,
+    /// Cached parsed generic method signatures (`Program::resolve_method_decl` -> `parse_method`).
+    pub(crate) method_sig_cache: RefCell<MethodSigCache>,
+    /// Cached parsed generic field signatures (`Program::field_decl` -> `parse_field`).
+    pub(crate) field_sig_cache: RefCell<FieldSigCache>,
     /// Optional Kotlin program plan when verifying a Kotlin unit (`docs/VERIFY.md` §2.2).
     pub(crate) kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
     /// Optional coroutine inversions when verifying a Kotlin unit (`docs/VERIFY.md` §6.1).
@@ -255,6 +269,9 @@ impl<'a> JavaUnitCx<'a> {
             enum_ordinals_cache: RefCell::new(BTreeMap::new()),
             lambda_classes_cache: RefCell::new(None),
             call_site_cache: RefCell::new(BTreeMap::new()),
+            class_sig_cache: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
+            method_sig_cache: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
+            field_sig_cache: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
             kotlin,
             inversions,
         }
@@ -2093,6 +2110,219 @@ mod tests {
                 .iter()
                 .any(|b| matches!(b.term, Terminator::Throw(_))),
             "regenerated default constructor must NOT read hidden unprinted m.body.stmts"
+        );
+    }
+
+    #[test]
+    fn sneaky_try_catch_wrapper_unwraps_without_catch_handler() {
+        let prog = empty_program();
+        let obj_ty = prog.object_type();
+        let thr_ty = prog.throwable_type();
+        let mut cls = ClassAst::new(ClassId(0), obj_ty, AccessFlags::PUBLIC);
+        let mut m = MethodAst::new(
+            MethodId(0),
+            MethodKind::Static,
+            AccessFlags::PUBLIC | AccessFlags::STATIC,
+            JType::INT,
+        );
+        let exc_loc = m
+            .body
+            .add_local(LocalDecl::var(JType::class(thr_ty)))
+            .unwrap();
+        m.body.stmts.push(Stmt::Try {
+            resources: Vec::new(),
+            body: vec![Stmt::Return(Some(Expr::new(
+                ExprKind::Lit(Literal::Int(42)),
+                JType::INT,
+                None,
+            )))],
+            catches: vec![CatchClause {
+                types: vec![JType::class(thr_ty)],
+                param: exc_loc,
+                body: vec![Stmt::Throw(Expr::new(
+                    ExprKind::SynthCall {
+                        class: obj_ty,
+                        name: "dexrs$sneaky".into(),
+                        recv: None,
+                        type_args: Vec::new(),
+                        args: vec![Expr::new(
+                            ExprKind::Local(exc_loc),
+                            JType::class(thr_ty),
+                            None,
+                        )],
+                    },
+                    JType::class(thr_ty),
+                    None,
+                ))],
+            }],
+            finally: None,
+        });
+        cls.members.push(MemberAst::Method(m));
+        let unit = UnitAst::new(ClassId(0), vec![cls]);
+        let no_ref = |_: MethodId| None;
+        let mut unit_fuel = Fuel::new(100_000);
+        let cx = JavaUnitCx::new(&prog, &unit, &no_ref, &mut unit_fuel);
+        let cls_ref = unit.class(ClassId(0)).unwrap();
+        let m_ref = cls_ref.method(MethodId(0)).unwrap();
+        let mut tasks = Vec::new();
+        let mut fuel = Fuel::new(100_000);
+        let lowered = lower::lower_method(&cx, cls_ref, m_ref, &mut tasks, &mut fuel).unwrap();
+        assert!(
+            lowered.ir.blocks.iter().all(|b| b.catches.is_empty()),
+            "dexrs$sneaky try-catch wrapper must lower with zero catch handlers"
+        );
+    }
+
+    #[test]
+    fn framework_generic_call_return_in_ternary_emits_erasure_cast() {
+        let fw = dexrs_decompile::embedded_framework().expect("embedded framework");
+        let mut prog = Program::new();
+        prog.set_framework(&fw).unwrap();
+        prog.finish().unwrap();
+        let syms = prog.symbols();
+        let obj_ty = prog.object_type();
+        let bundle_ty = syms.lookup_type("Landroid/os/Bundle;").unwrap();
+        let parcel_ty = syms.lookup_type("Landroid/os/Parcel;").unwrap();
+        let creator_ty = syms.lookup_type("Landroid/os/Parcelable$Creator;").unwrap();
+
+        let mut cls = ClassAst::new(ClassId(0), obj_ty, AccessFlags::PUBLIC);
+        let mut m = MethodAst::new(
+            MethodId(0),
+            MethodKind::Static,
+            AccessFlags::PUBLIC | AccessFlags::STATIC,
+            JType::class(bundle_ty),
+        );
+        let p_flag = m.body.add_local(LocalDecl::param(JType::BOOLEAN)).unwrap();
+        let p_creator = m
+            .body
+            .add_local(LocalDecl::param(JType::generic(
+                creator_ty,
+                vec![dexrs_ast::JTypeArg::Type(JType::class(bundle_ty))],
+            )))
+            .unwrap();
+        let p_parcel = m
+            .body
+            .add_local(LocalDecl::param(JType::class(parcel_ty)))
+            .unwrap();
+        for local in [p_flag, p_creator, p_parcel] {
+            m.params.push(JParam {
+                local,
+                annotations: Vec::new(),
+            });
+        }
+        // `return flag ? null : creator.createFromParcel(parcel);` where AST call node has erased
+        // `Object` type (simulating `generic casts` stripping `(Bundle)`).
+        let call_expr = Expr::new(
+            ExprKind::ExternCall {
+                class: creator_ty,
+                name: "createFromParcel".into(),
+                descriptor: "(Landroid/os/Parcel;)Ljava/lang/Object;".into(),
+                kind: InvokeKind::Interface,
+                recv: Some(Box::new(Expr::new(
+                    ExprKind::Local(p_creator),
+                    JType::class(creator_ty),
+                    None,
+                ))),
+                type_args: Vec::new(),
+                args: vec![Expr::new(
+                    ExprKind::Local(p_parcel),
+                    JType::class(parcel_ty),
+                    None,
+                )],
+            },
+            JType::class(obj_ty),
+            None,
+        );
+        let cond_expr = Expr::new(
+            ExprKind::Cond {
+                c: Box::new(Expr::new(ExprKind::Local(p_flag), JType::BOOLEAN, None)),
+                t: Box::new(Expr::new(ExprKind::Lit(Literal::Null), JType::Null, None)),
+                e: Box::new(call_expr),
+            },
+            JType::class(bundle_ty),
+            None,
+        );
+        m.body.stmts.push(Stmt::Return(Some(cond_expr)));
+        cls.members.push(MemberAst::Method(m));
+        let unit = UnitAst::new(ClassId(0), vec![cls]);
+        let no_ref = |_: MethodId| None;
+        let mut unit_fuel = Fuel::new(100_000);
+        let cx = JavaUnitCx::new(&prog, &unit, &no_ref, &mut unit_fuel);
+        let cls_ref = unit.class(ClassId(0)).unwrap();
+        let m_ref = cls_ref.method(MethodId(0)).unwrap();
+        let mut tasks = Vec::new();
+        let mut fuel = Fuel::new(100_000);
+        let lowered = lower::lower_method(&cx, cls_ref, m_ref, &mut tasks, &mut fuel).unwrap();
+        assert!(
+            lowered
+                .ir
+                .insts
+                .iter()
+                .any(|i| matches!(i.op, Op::CheckCast { ty, .. } if ty == bundle_ty)),
+            "Parcelable.Creator<Bundle>.createFromParcel must emit implicit CheckCast(Bundle)"
+        );
+    }
+
+    #[test]
+    fn narrowed_bridge_param_emits_entry_check_cast() {
+        let fw = dexrs_decompile::embedded_framework().expect("embedded framework");
+        let path = dexrs_testkit::fixtures_dir().join("kotlin-coroutines.dex");
+        let artifact = dexrs_container::Artifact::open(&path).unwrap();
+        let entries = artifact.dex_entries().unwrap();
+        let mut prog = Program::new();
+        prog.set_framework(&fw).unwrap();
+        for entry in &entries {
+            let dex = entry.open().unwrap();
+            prog.add_dex(&entry.to_string(), dex, dexrs_model::Role::Primary)
+                .unwrap();
+        }
+        prog.finish().unwrap();
+        let syms = prog.symbols();
+        let obj_ty = prog.object_type();
+        let str_ty = syms.lookup_type("Ljava/lang/String;").unwrap();
+        // Pick any method in `syms` whose proto has a single `Ljava/lang/Object;` parameter.
+        let mid = syms
+            .method_ids()
+            .find(|&id| {
+                syms.get_method(id)
+                    .and_then(|ms| syms.get_proto(ms.proto))
+                    .is_some_and(|pr| pr.params.as_ref() == [obj_ty])
+            })
+            .expect("fixture should have a 1-arg Object method");
+
+        let mut cls = ClassAst::new(ClassId(0), obj_ty, AccessFlags::PUBLIC);
+        let mut m = MethodAst::new(
+            mid,
+            MethodKind::Instance,
+            AccessFlags::PUBLIC | AccessFlags::BRIDGE,
+            JType::VOID,
+        );
+        let p0 = m
+            .body
+            .add_local(LocalDecl::param(JType::class(str_ty)))
+            .unwrap();
+        m.params.push(JParam {
+            local: p0,
+            annotations: Vec::new(),
+        });
+        m.body.stmts.push(Stmt::Return(None));
+        cls.members.push(MemberAst::Method(m));
+        let unit = UnitAst::new(ClassId(0), vec![cls]);
+        let no_ref = |_: MethodId| None;
+        let mut unit_fuel = Fuel::new(100_000);
+        let cx = JavaUnitCx::new(&prog, &unit, &no_ref, &mut unit_fuel);
+        let cls_ref = unit.class(ClassId(0)).unwrap();
+        let m_ref = cls_ref.method(mid).unwrap();
+        let mut tasks = Vec::new();
+        let mut fuel = Fuel::new(100_000);
+        let lowered = lower::lower_method(&cx, cls_ref, m_ref, &mut tasks, &mut fuel).unwrap();
+        assert!(
+            lowered
+                .ir
+                .insts
+                .iter()
+                .any(|i| matches!(i.op, Op::CheckCast { ty, .. } if ty == str_ty)),
+            "bridge method with narrowed String parameter for JVM Object param must emit entry CheckCast(String)"
         );
     }
 }

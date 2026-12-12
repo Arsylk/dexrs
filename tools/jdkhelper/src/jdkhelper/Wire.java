@@ -35,7 +35,9 @@ final class Wire {
         /** A reference array: {@link Val#v} is a {@code Val[]}. */
         REF_ARRAY,
         /** A JDK object: {@link Val#v} is its {@link Recipe}. */
-        OBJECT
+        OBJECT,
+        /** A Protocol v2 session handle: {@link Val#v} is its {@link Long} handle id. */
+        HANDLE
     }
 
     /** A decoded value with its type descriptor. */
@@ -534,6 +536,46 @@ final class Wire {
         return out;
     }
 
+    /**
+     * Decodes a Protocol v2 session value: either a handle
+     * ({@code {"t":"handle","id":<u64>,"class":"L...;"}}) or a plain wire value.
+     */
+    static Val decodeSession(Object json, int depth) throws Refusal {
+        if (depth >= MAX_DEPTH) {
+            throw new Refusal("malformed value: values nest too deep");
+        }
+        if (!(json instanceof Map)) {
+            throw new Refusal("malformed value: not an object");
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> o = (Map<String, Object>) json;
+        String t = text(o, "t");
+        if ("handle".equals(t)) {
+            Object idObj = o.get("id");
+            if (!(idObj instanceof Long) || (Long) idObj < 0) {
+                throw new Refusal("malformed value: a handle's `id` is not a non-negative integer");
+            }
+            String cls = text(o, "class");
+            if (!isReference(cls)) {
+                throw new Refusal("malformed value: bad handle class `" + cls + "`");
+            }
+            return new Val(Kind.HANDLE, cls, idObj);
+        }
+        return decode(json, depth);
+    }
+
+    /** The Protocol v2 session values of list {@code v} at {@code depth}. */
+    static List<Val> sessionValues(Object v, int depth) throws Refusal {
+        if (!(v instanceof List)) {
+            throw new Refusal("malformed request: `args` is not a list");
+        }
+        List<Val> out = new ArrayList<>();
+        for (Object e : (List<?>) v) {
+            out.add(decodeSession(e, depth));
+        }
+        return out;
+    }
+
     // -----------------------------------------------------------------------------------
     // Encoding
 
@@ -613,5 +655,33 @@ final class Wire {
         m.put("type", type);
         m.put("build", steps);
         return m;
+    }
+
+    /** A Protocol v2 session handle value as JSON ({@code dexrs_plugin::eval::SessionValue}). */
+    static Map<String, Object> handle(long id, String cls) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("t", "handle");
+        m.put("id", id);
+        m.put("class", cls);
+        return m;
+    }
+
+    /** The JVM type descriptor of {@code c}. */
+    static String classDescriptor(Class<?> c) {
+        if (c.isPrimitive()) {
+            if (c == boolean.class) return "Z";
+            if (c == byte.class) return "B";
+            if (c == short.class) return "S";
+            if (c == char.class) return "C";
+            if (c == int.class) return "I";
+            if (c == long.class) return "J";
+            if (c == float.class) return "F";
+            if (c == double.class) return "D";
+            if (c == void.class) return "V";
+        }
+        if (c.isArray()) {
+            return c.getName().replace('.', '/');
+        }
+        return "L" + c.getName().replace('.', '/') + ";";
     }
 }

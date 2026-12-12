@@ -353,6 +353,7 @@ pub(crate) fn scan(
             .collect();
         data.methods.clear();
         data.ctors.clear();
+        data.int_helpers.clear();
         data.sim = None;
     };
     // Lift every method with code once.
@@ -444,6 +445,11 @@ pub(crate) fn scan(
                 return data;
             };
             data.ctors.push(c);
+        }
+        if data.primary && is_static && !ms.is_clinit {
+            if let Some(helper) = super::method::extract_int_helper(program, cd, ir) {
+                data.int_helpers.push(helper);
+            }
         }
         data.methods.push(ms);
     }

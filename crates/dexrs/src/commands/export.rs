@@ -26,8 +26,8 @@ use dexrs_decompile::{
 use dexrs_plugin::PluginOptions;
 
 use crate::commands::decompile::{
-    FrameworkChoice, read_class_list, read_method_list, start_helper, with_helper,
-    with_program_sha256,
+    FrameworkChoice, apply_manifest_min_sdk, read_class_list, read_method_list, start_helper,
+    with_helper, with_program_sha256,
 };
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
@@ -121,9 +121,12 @@ impl ExportArgs {
 /// written. Files that could not be written are in the report's errors.
 pub fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<ExportReport> {
     let report = dexrs_decompile::with_threads(args.threads, || {
-        with_program_sha256(&args.path, &args.framework, args.nav, |program, sha256| {
-            run(args, program, sha256)
-        })
+        with_program_sha256(
+            &args.path,
+            &args.framework,
+            args.nav,
+            |program, artifact, sha256| run(args, program, artifact, sha256),
+        )
     })?;
     let t = &report.tiers;
     writeln!(
@@ -200,10 +203,13 @@ fn show_terminal_progress(args: &ExportArgs) -> bool {
 fn run(
     args: &ExportArgs,
     program: &dexrs_model::Program<'_>,
+    artifact: &dexrs_container::Artifact,
     input_sha256: Option<String>,
 ) -> Result<ExportReport> {
+    let mut plugins = args.plugins.clone();
+    apply_manifest_min_sdk(&mut plugins, artifact);
     let mut opts = DecompileOptions {
-        plugins: args.plugins.clone(),
+        plugins,
         rename_short: args.rename_short,
         keep_stage_irs: args.keep_stage_irs,
         tidy: args.tidy,

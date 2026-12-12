@@ -32,6 +32,10 @@ pub(crate) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../tools/jdkhelper/src/jdkhelper/Server.java"),
     ),
     (
+        "SessionStore.java",
+        include_str!("../../../../tools/jdkhelper/src/jdkhelper/SessionStore.java"),
+    ),
+    (
         "UcdData.java",
         include_str!("../../../../tools/jdkhelper/src/jdkhelper/UcdData.java"),
     ),
@@ -135,6 +139,10 @@ mod tests {
         assert!(main.contains(&format!(
             "static final int PROTOCOL = {};",
             super::super::client::HELPER_PROTOCOL
+        )));
+        assert!(main.contains(&format!(
+            "static final int SESSION_PROTOCOL = {};",
+            super::super::client::HELPER_SESSION_PROTOCOL
         )));
     }
 }

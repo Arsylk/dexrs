@@ -2,12 +2,15 @@
 //! its writes outside their trusted writers, its reflective writes and lookups, and the
 //! static arrays whose values it uses in a way §4.4 does not allow.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use dexrs_ir::{ConstValue, Fuel, Inst, InstId, InvokeTarget, MethodIr, Op, ValueId};
+use dexrs_ir::{
+    ConstValue, FieldTarget, Fuel, Inst, InstId, InvokeTarget, MethodIr, NumKind, Op, Terminator,
+    UnOp, ValueId,
+};
 use dexrs_model::{
     ClassDef, HandleTarget, InvokeKind, MethodId, Overridden, Program, ProgramValue, Resolution,
-    Symbols, TypeId,
+    Role, Symbols, TypeId,
 };
 
 use super::ir::{
@@ -18,7 +21,9 @@ use super::refl::{
     FieldSearch, Filter, Resolver, Statics, Target, Width, is_unsafe, is_updater,
     names_static_offset, unsafe_width, updater_unknown, updater_width,
 };
-use super::{Edge, Lookup, MethodScan, Write};
+use super::{
+    Edge, IntHelperInst, IntHelperSummary, Lookup, MAX_INT_HELPER_INSTS, MethodScan, Write,
+};
 use crate::facts::WriteKind;
 use crate::local::read_only_consumer;
 
@@ -403,6 +408,12 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
         sc.const_classes.dedup();
         sc.const_strings.sort_unstable();
         sc.const_strings.dedup();
+        sc.static_int_const_writes.sort_unstable();
+        sc.static_int_const_writes.dedup();
+        sc.static_int_nonconst_writes.sort_unstable();
+        sc.static_int_nonconst_writes.dedup();
+        sc.is_hashcode_proxy =
+            !sc.is_ctor && !sc.is_clinit && is_hashcode_proxy(p, self.class, self.ir);
         Some(acc.scan)
     }
 
@@ -463,7 +474,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                     }
                 }
             }
-            Op::StaticPut { field, .. } => {
+            Op::StaticPut { field, value, .. } => {
                 if let Some((cd, fd)) = self.field_def(field) {
                     if fd.is_static {
                         sc.inits.push(cd.ty);
@@ -473,7 +484,20 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                             InitRole::Helper { exact, .. } if own && exact.contains(&i) => {
                                 sc.helper_writes.push(fd.id);
                             }
-                            _ => sc.untrusted.push((fd.id, at)),
+                            _ => {
+                                sc.untrusted.push((fd.id, at));
+                                if s.get_field(fd.id)
+                                    .is_some_and(|fs| s.type_desc(fs.ty) == "I")
+                                {
+                                    match super::ir::def_inst(self.ir, value).map(|(_, d)| d.op) {
+                                        Some(Op::Const {
+                                            value: ConstValue::I32(k),
+                                            ..
+                                        }) => sc.static_int_const_writes.push((fd.id, k, i)),
+                                        _ => sc.static_int_nonconst_writes.push(fd.id),
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -944,6 +968,8 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                 None
             }
         });
+        let is_object_hashcode =
+            class == "Ljava/lang/Object;" && name == "hashCode" && callee.is(s, &[], "I");
         let mut callback = false;
         let mut open: Vec<TypeId> = Vec::new();
         for (v, declared) in receiver.into_iter().chain(params) {
@@ -952,7 +978,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
             }
             let ty = value_type(ir, v).filter(|&t| s.is_class(t) || s.is_array(t));
             let desc_of = ty.map_or(declared, |t| s.type_desc(t));
-            if CLASS_SUPERTYPES.contains(&desc_of) {
+            if !is_object_hashcode && CLASS_SUPERTYPES.contains(&desc_of) {
                 sc.edges.push((at, Edge::Reflect(denote_class(p, ir, v))));
             }
             match classify_type(desc_of) {
@@ -1203,4 +1229,210 @@ pub(crate) fn array_like(desc: &str) -> bool {
             desc,
             "Ljava/lang/Object;" | "Ljava/lang/Cloneable;" | "Ljava/io/Serializable;"
         )
+}
+
+/// Extracts a compact [`IntHelperSummary`] if `ir` is a pure single-block 0-arg static `()I`
+/// helper method (e.g. `return 0xFFFFFDC3 ^ C264.f264;`), reading static integral fields
+/// from at most one declaring class with no catches or side effects.
+pub(crate) fn extract_int_helper(
+    program: &Program<'_>,
+    cd: &ClassDef,
+    ir: &MethodIr,
+) -> Option<IntHelperSummary> {
+    if !ir.params.is_empty() {
+        return None;
+    }
+    let s = program.symbols();
+    let sym = s.get_method(ir.method)?;
+    let proto = s.get_proto(sym.proto)?;
+    if !proto.params.is_empty() || s.type_desc(proto.ret) != "I" {
+        return None;
+    }
+    let blk = ir.block(ir.entry)?;
+    if !blk.catches.is_empty() || blk.insts.is_empty() || blk.insts.len() > MAX_INT_HELPER_INSTS {
+        return None;
+    }
+    let Terminator::Return(Some(ret_val)) = blk.term else {
+        return None;
+    };
+
+    let mut val_slot: BTreeMap<ValueId, u8> = BTreeMap::new();
+    let mut insts: Vec<IntHelperInst> = Vec::with_capacity(blk.insts.len());
+    let mut field_class: Option<TypeId> = None;
+
+    for &i in &blk.insts {
+        let inst = ir.inst(i)?;
+        let slot = u8::try_from(insts.len()).ok()?;
+        let (dst, encoded) = match inst.op {
+            Op::Const {
+                dst,
+                value: ConstValue::I32(k),
+            } => (dst, IntHelperInst::Const(k)),
+            Op::StaticGet {
+                dst,
+                field: FieldTarget::Field(fid),
+                ..
+            } => {
+                let (cid, idx) = program.resolve_field_def(fid)?;
+                let f_cd = program.get_class_by_id(cid)?;
+                if program.role(f_cd.dex) != Role::Primary {
+                    return None;
+                }
+                let fd = f_cd.fields.get(idx)?;
+                if !fd.is_static {
+                    return None;
+                }
+                let fs = s.get_field(fd.id)?;
+                if !matches!(s.type_desc(fs.ty), "I" | "B" | "S" | "C" | "Z") {
+                    return None;
+                }
+                match field_class {
+                    None => field_class = Some(f_cd.ty),
+                    Some(prev) if prev == f_cd.ty => {}
+                    Some(_) => return None,
+                }
+                (dst, IntHelperInst::StaticGet(fd.id))
+            }
+            Op::Unary { dst, op, src }
+                if matches!(
+                    op,
+                    UnOp::NegInt
+                        | UnOp::NotInt
+                        | UnOp::IntToByte
+                        | UnOp::IntToChar
+                        | UnOp::IntToShort
+                ) =>
+            {
+                let src_slot = *val_slot.get(&src)?;
+                (dst, IntHelperInst::Unary { op, src: src_slot })
+            }
+            Op::Binary {
+                dst,
+                op,
+                kind: NumKind::Int,
+                lhs,
+                rhs,
+            } => {
+                let lhs_slot = *val_slot.get(&lhs)?;
+                let rhs_slot = *val_slot.get(&rhs)?;
+                (
+                    dst,
+                    IntHelperInst::Binary {
+                        op,
+                        lhs: lhs_slot,
+                        rhs: rhs_slot,
+                    },
+                )
+            }
+            _ => return None,
+        };
+        val_slot.insert(dst, slot);
+        insts.push(encoded);
+    }
+
+    let ret = *val_slot.get(&ret_val)?;
+    Some(IntHelperSummary {
+        method: ir.method,
+        class: field_class.unwrap_or(cd.ty),
+        insts,
+        ret,
+    })
+}
+
+/// Returns `true` if `ir` is a pure single-block 1-arg static `hashCode()` proxy
+/// (`m(Object|String) -> int`) whose body contains only optional `CheckCast`s to
+/// `String`/`Object`, a single `InvokeKind::Virtual` to `Object.hashCode()I` or
+/// `String.hashCode()I` on `param0` (through casts), and `Terminator::Return(Some(r))`.
+pub(crate) fn is_hashcode_proxy(program: &Program<'_>, cd: &ClassDef, ir: &MethodIr) -> bool {
+    let &[param0] = ir.params.as_slice() else {
+        return false;
+    };
+    if ir.blocks.len() != 1 {
+        return false;
+    }
+    let is_static = cd
+        .methods
+        .iter()
+        .find(|md| md.id == ir.method)
+        .is_some_and(|md| md.access.is_static());
+    if !is_static {
+        return false;
+    }
+    let s = program.symbols();
+    let Some(sym) = s.get_method(ir.method) else {
+        return false;
+    };
+    let Some(proto) = s.get_proto(sym.proto) else {
+        return false;
+    };
+    let &[p0_ty] = &*proto.params else {
+        return false;
+    };
+    if !matches!(
+        s.type_desc(p0_ty),
+        "Ljava/lang/Object;" | "Ljava/lang/String;"
+    ) || s.type_desc(proto.ret) != "I"
+    {
+        return false;
+    }
+    let Some(blk) = ir.block(ir.entry) else {
+        return false;
+    };
+    if !blk.catches.is_empty() {
+        return false;
+    }
+    let Terminator::Return(Some(ret_val)) = blk.term else {
+        return false;
+    };
+
+    let mut aliases: Vec<ValueId> = vec![param0];
+    let mut invoke_res: Option<ValueId> = None;
+
+    for &i in &blk.insts {
+        let Some(inst) = ir.inst(i) else {
+            return false;
+        };
+        match inst.op {
+            Op::CheckCast { dst, obj, ty }
+                if invoke_res.is_none()
+                    && aliases.contains(&obj)
+                    && matches!(s.type_desc(ty), "Ljava/lang/String;" | "Ljava/lang/Object;") =>
+            {
+                aliases.push(dst);
+            }
+            Op::Invoke {
+                dst: Some(r),
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(t),
+                args,
+            } if invoke_res.is_none() => {
+                let &[arg0] = ir.operands_of(args) else {
+                    return false;
+                };
+                if !aliases.contains(&arg0) {
+                    return false;
+                }
+                let Some(ms) = s.get_method(t) else {
+                    return false;
+                };
+                if !matches!(
+                    s.type_desc(ms.class),
+                    "Ljava/lang/Object;" | "Ljava/lang/String;"
+                ) || s.get_string(ms.name) != Some("hashCode")
+                {
+                    return false;
+                }
+                let Some(mp) = s.get_proto(ms.proto) else {
+                    return false;
+                };
+                if !mp.params.is_empty() || s.type_desc(mp.ret) != "I" {
+                    return false;
+                }
+                invoke_res = Some(r);
+            }
+            _ => return false,
+        }
+    }
+
+    invoke_res == Some(ret_val)
 }

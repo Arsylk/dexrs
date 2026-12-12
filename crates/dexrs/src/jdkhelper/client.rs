@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{
-    JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest, WireArray, WireValue,
+    JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest, JdkSession, SessionCall,
+    SessionReply, SessionValue, WireArray, WireValue,
 };
 use sha2::{Digest, Sha256};
 
@@ -27,6 +28,9 @@ pub const HELPER_VERSION: &str = "1";
 
 /// The protocol version of the frames (`Main.PROTOCOL` of `tools/jdkhelper`).
 pub const HELPER_PROTOCOL: i64 = 1;
+
+/// The Protocol v2 stateful session version (`Main.SESSION_PROTOCOL` of `tools/jdkhelper`).
+pub const HELPER_SESSION_PROTOCOL: i64 = 2;
 
 /// How long a request may wait for its reply once its frame is written (`docs/DEOBF.md`
 /// §3.4): long enough that only a hung helper reaches it, since work is bounded by §3.3.
@@ -218,6 +222,7 @@ pub struct HelperStats {
 pub struct JdkHelper {
     opts: HelperOptions,
     identity: JdkIdentity,
+    session_protocol: Option<i64>,
     state: Mutex<State>,
     cache: Mutex<HashMap<RequestKey, JdkReply>>,
     calls: AtomicU64,
@@ -243,6 +248,12 @@ type RequestKey = [u8; 32];
 struct State {
     /// The running helper, `None` after a failure until the next restart.
     proc: Option<Proc>,
+    /// Incremented whenever a child process is started, so stateful sessions can detect restarts.
+    proc_gen: u64,
+    /// Monotonic client-side session token counter (starts at 1, never resets on child restart).
+    next_client_session: u64,
+    /// Live Protocol v2 client session tokens mapped to `(proc_gen, remote_sid)`.
+    sessions: HashMap<u64, (u64, u64)>,
     /// The id of the next frame.
     next_id: u64,
     /// The failure that ended the client, once a request failed after its retries.
@@ -263,12 +274,17 @@ impl JdkHelper {
     /// killed.
     pub fn start(opts: HelperOptions) -> Result<Self, NoHelper> {
         let mut next_id = 0;
-        let (proc, identity) = handshake(&opts, &mut next_id, None).map_err(NoHelper::new)?;
+        let (proc, identity, session_protocol) =
+            handshake(&opts, &mut next_id, None).map_err(NoHelper::new)?;
         Ok(Self {
             opts,
             identity,
+            session_protocol,
             state: Mutex::new(State {
                 proc: Some(proc),
+                proc_gen: 1,
+                next_client_session: 1,
+                sessions: HashMap::new(),
                 next_id,
                 failed: None,
             }),
@@ -278,6 +294,12 @@ impl JdkHelper {
             exchanges: AtomicU64::new(0),
             spawns: AtomicU64::new(1),
         })
+    }
+
+    /// The Protocol v2 session version advertised by the helper's `hello` reply, if any.
+    #[must_use]
+    pub fn session_protocol(&self) -> Option<i64> {
+        self.session_protocol
     }
 
     /// The options the client runs with.
@@ -324,7 +346,10 @@ impl JdkHelper {
                 st.proc = None;
                 self.spawns.fetch_add(1, Ordering::Relaxed);
                 match handshake(&self.opts, &mut st.next_id, Some(&self.identity)) {
-                    Ok((proc, _)) => st.proc = Some(proc),
+                    Ok((proc, _, _)) => {
+                        st.proc_gen = st.proc_gen.saturating_add(1);
+                        st.proc = Some(proc);
+                    }
                     Err(e) => {
                         last = format!("restart: {e}");
                         continue;
@@ -410,6 +435,216 @@ impl JdkOracle for JdkHelper {
     }
 }
 
+impl JdkSession for JdkHelper {
+    fn open_session(&self) -> Result<u64, JdkFailure> {
+        if self.session_protocol != Some(HELPER_SESSION_PROTOCOL) {
+            return Err(JdkFailure::new(format!(
+                "the JVM helper does not support session protocol {HELPER_SESSION_PROTOCOL} \
+                 (advertised: {:?})",
+                self.session_protocol
+            )));
+        }
+        let mut st = lock(&self.state);
+        if let Some(f) = &st.failed {
+            return Err(f.clone());
+        }
+        // If an idle child died between requests, restart and retry session_open ONCE
+        // (safe because no session state exists before open_session succeeds).
+        let max_attempts = if st.proc.is_some() { 2 } else { 1 };
+        let mut last_err = String::new();
+        for attempt in 0..max_attempts {
+            if st.proc.is_none() {
+                self.spawns.fetch_add(1, Ordering::Relaxed);
+                match handshake(&self.opts, &mut st.next_id, Some(&self.identity)) {
+                    Ok((proc, _, _)) => {
+                        st.proc_gen = st.proc_gen.saturating_add(1);
+                        let gen_id = st.proc_gen;
+                        if st.sessions.len() > 256 {
+                            st.sessions.retain(|_, (g, _)| *g == gen_id);
+                        }
+                        st.proc = Some(proc);
+                    }
+                    Err(e) => {
+                        return Err(JdkFailure::new(format!(
+                            "cannot restart JVM helper to open session: {e}"
+                        )));
+                    }
+                }
+            }
+            let id = st.next_id;
+            st.next_id += 1;
+            let frame = session_open_frame(id, self.opts.api);
+            let Some(proc) = st.proc.as_mut() else {
+                return Err(JdkFailure::new("no running JVM helper".to_owned()));
+            };
+            self.exchanges.fetch_add(1, Ordering::Relaxed);
+            let reply = proc
+                .exchange(frame.into_bytes(), self.opts.deadline)
+                .and_then(|bytes| reply_of(&bytes, id));
+            match reply {
+                Ok(v) => {
+                    if let Some(remote_sid) = v.get("session").and_then(JsonValue::as_u64) {
+                        let token = st.next_client_session;
+                        st.next_client_session = st.next_client_session.saturating_add(1);
+                        let gen_id = st.proc_gen;
+                        st.sessions.insert(token, (gen_id, remote_sid));
+                        return Ok(token);
+                    }
+                    if v.get("reply").and_then(JsonValue::as_string).as_deref() == Some("refused") {
+                        let reason = v
+                            .get("reason")
+                            .and_then(JsonValue::as_string)
+                            .unwrap_or_else(|| "session_open refused".to_owned());
+                        return Err(JdkFailure::new(reason));
+                    }
+                    st.proc = None;
+                    "malformed session_open reply: missing session id".clone_into(&mut last_err);
+                    (self.opts.log)(&last_err);
+                }
+                Err(e) => {
+                    st.proc = None;
+                    last_err = format!("session_open failed: {e}");
+                    (self.opts.log)(&last_err);
+                }
+            }
+            if attempt + 1 >= max_attempts {
+                break;
+            }
+        }
+        Err(JdkFailure::new(last_err))
+    }
+
+    fn call(&self, session: u64, req: &SessionCall) -> Result<SessionReply, JdkFailure> {
+        if let Err(e) = req.check() {
+            return Ok(SessionReply::Refused(
+                format!("malformed request: {e}").into(),
+            ));
+        }
+        if let Some(reason) = over_session_caps(req) {
+            return Ok(SessionReply::Refused(reason.into()));
+        }
+        let body = req.to_json().to_json();
+        if body.len().saturating_add(256) > self.opts.max_frame {
+            return Ok(SessionReply::Refused(
+                "the request does not fit in a frame".into(),
+            ));
+        }
+        // Stateful session calls are NEVER cached in the v1 reply cache.
+        let mut st = lock(&self.state);
+        if let Some(f) = &st.failed {
+            return Err(f.clone());
+        }
+        // Fail-CLOSED: every client token must map to a live session of the current proc_gen.
+        let Some((entry_gen, remote_sid)) = st.sessions.get(&session).copied() else {
+            return Err(JdkFailure::new(format!(
+                "unknown or closed session {session}"
+            )));
+        };
+        if entry_gen != st.proc_gen {
+            st.sessions.remove(&session);
+            return Err(JdkFailure::new(format!(
+                "session {session} was lost when the JVM helper restarted"
+            )));
+        }
+        if st.proc.is_none() {
+            st.sessions.remove(&session);
+            return Err(JdkFailure::new(format!(
+                "session {session} has no running JVM helper"
+            )));
+        }
+        let id = st.next_id;
+        st.next_id += 1;
+        let frame = session_call_frame(remote_sid, &body, id);
+        let Some(proc) = st.proc.as_mut() else {
+            st.sessions.remove(&session);
+            return Err(JdkFailure::new(format!(
+                "session {session} has no running JVM helper"
+            )));
+        };
+        self.exchanges.fetch_add(1, Ordering::Relaxed);
+        let answer = proc
+            .exchange(frame.into_bytes(), self.opts.deadline)
+            .and_then(|bytes| reply_of(&bytes, id))
+            .and_then(|v| {
+                SessionReply::from_json(&v).map_err(|e| format!("malformed session reply: {e}"))
+            });
+        match answer {
+            Ok(reply) => Ok(reply),
+            Err(e) => {
+                st.proc = None;
+                st.sessions.remove(&session);
+                let msg = format!(
+                    "session {session} failed on {}->{}{}: {e}",
+                    req.member.class, req.member.name, req.member.descriptor
+                );
+                (self.opts.log)(&msg);
+                Err(JdkFailure::new(msg))
+            }
+        }
+    }
+
+    fn close_session(&self, session: u64) -> Result<(), JdkFailure> {
+        let mut st = lock(&self.state);
+        if let Some(f) = &st.failed {
+            return Err(f.clone());
+        }
+        // Fail-CLOSED: unknown, already-closed, or stale-generation tokens never reach the JVM.
+        let Some((entry_gen, remote_sid)) = st.sessions.remove(&session) else {
+            return Err(JdkFailure::new(format!(
+                "unknown or closed session {session}"
+            )));
+        };
+        if entry_gen != st.proc_gen {
+            return Err(JdkFailure::new(format!(
+                "session {session} was lost when the JVM helper restarted"
+            )));
+        }
+        if st.proc.is_none() {
+            return Err(JdkFailure::new(format!(
+                "session {session} has no running JVM helper"
+            )));
+        }
+        let id = st.next_id;
+        st.next_id += 1;
+        let frame = session_close_frame(remote_sid, id);
+        let Some(proc) = st.proc.as_mut() else {
+            return Err(JdkFailure::new(format!(
+                "session {session} has no running JVM helper"
+            )));
+        };
+        self.exchanges.fetch_add(1, Ordering::Relaxed);
+        let reply = proc
+            .exchange(frame.into_bytes(), self.opts.deadline)
+            .and_then(|bytes| reply_of(&bytes, id));
+        match reply {
+            Ok(v) => {
+                if v.get("closed").and_then(JsonValue::as_bool) == Some(true) {
+                    Ok(())
+                } else if v.get("reply").and_then(JsonValue::as_string).as_deref()
+                    == Some("refused")
+                {
+                    let reason = v
+                        .get("reason")
+                        .and_then(JsonValue::as_string)
+                        .unwrap_or_else(|| "session_close refused".to_owned());
+                    Err(JdkFailure::new(reason))
+                } else {
+                    st.proc = None;
+                    Err(JdkFailure::new(
+                        "malformed session_close reply: missing closed=true".to_owned(),
+                    ))
+                }
+            }
+            Err(e) => {
+                st.proc = None;
+                let msg = format!("session_close failed for session {session}: {e}");
+                (self.opts.log)(&msg);
+                Err(JdkFailure::new(msg))
+            }
+        }
+    }
+}
+
 /// A refusal with reason `reason`.
 fn refused(reason: String) -> JdkReply {
     JdkReply::Refused {
@@ -422,10 +657,35 @@ fn refused(reason: String) -> JdkReply {
 /// elements or more than [`MAX_REQUEST_VALUES`] values in all. Iterative, so that a deep value
 /// costs no stack; it stops at the first cap passed.
 fn over_caps(req: &JdkRequest) -> Option<String> {
+    over_wire_caps(req.receiver.iter().chain(&req.args), 0)
+}
+
+/// Why `req` (a Protocol v2 [`SessionCall`]) is past the helper's caps, if it is.
+fn over_session_caps(req: &SessionCall) -> Option<String> {
+    let mut handle_count = 0usize;
+    let mut wires = Vec::new();
+    for v in req.receiver.iter().chain(&req.args) {
+        match v {
+            SessionValue::Wire(w) => wires.push(w),
+            SessionValue::Handle { .. } => handle_count += 1,
+        }
+    }
+    over_wire_caps(wires.into_iter(), handle_count)
+}
+
+fn over_wire_caps<'a>(
+    roots: impl Iterator<Item = &'a WireValue>,
+    initial_values: usize,
+) -> Option<String> {
     let mut steps = 0usize;
-    let mut values = 0usize;
+    let mut values = initial_values;
     let mut elements = 0usize;
-    let mut stack: Vec<&WireValue> = req.receiver.iter().chain(&req.args).collect();
+    let mut stack: Vec<&WireValue> = roots.collect();
+    if values > MAX_REQUEST_VALUES {
+        return Some(format!(
+            "more than {MAX_REQUEST_VALUES} values in one request"
+        ));
+    }
     while let Some(v) = stack.pop() {
         values += 1;
         if values > MAX_REQUEST_VALUES {
@@ -481,6 +741,25 @@ fn call_frame(body: &str, id: u64, api: ApiRange) -> String {
     )
 }
 
+/// The Protocol v2 `session_open` frame with frame id `id` and API range `api`.
+fn session_open_frame(id: u64, api: ApiRange) -> String {
+    format!(
+        "{{\"id\":{id},\"op\":\"session_open\",\"api\":{{\"min\":{},\"max\":{}}}}}",
+        api.min, api.max
+    )
+}
+
+/// The Protocol v2 `session_call` frame for session `session` and request text `body`.
+fn session_call_frame(session: u64, body: &str, id: u64) -> String {
+    let rest = body.strip_prefix('{').unwrap_or(body);
+    format!("{{\"id\":{id},\"op\":\"session_call\",\"session\":{session},{rest}")
+}
+
+/// The Protocol v2 `session_close` frame for session `session`.
+fn session_close_frame(session: u64, id: u64) -> String {
+    format!("{{\"id\":{id},\"op\":\"session_close\",\"session\":{session}}}")
+}
+
 /// The reply frame `bytes` as JSON, checked to answer frame `id`.
 fn reply_of(bytes: &[u8], id: u64) -> Result<JsonValue, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "malformed frame: not UTF-8".to_owned())?;
@@ -500,7 +779,7 @@ fn handshake(
     opts: &HelperOptions,
     next_id: &mut u64,
     expect: Option<&JdkIdentity>,
-) -> Result<(Proc, JdkIdentity), String> {
+) -> Result<(Proc, JdkIdentity, Option<i64>), String> {
     let mut proc = Proc::spawn(opts)?;
     let mut ask = |op: &str| -> Result<JsonValue, String> {
         let id = *next_id;
@@ -521,6 +800,7 @@ fn handshake(
             "hello: protocol {protocol:?}, this client speaks {HELPER_PROTOCOL}"
         ));
     }
+    let session_protocol = hello.get("session_protocol").and_then(JsonValue::as_i64);
     let version = text("version");
     if version.as_deref() != Some(HELPER_VERSION) {
         return Err(format!(
@@ -557,7 +837,7 @@ fn handshake(
             }
         ));
     }
-    Ok((proc, identity))
+    Ok((proc, identity, session_protocol))
 }
 
 /// A running helper: the child, a writer thread for its standard input, a reader thread
@@ -851,5 +1131,258 @@ mod tests {
         let e = NoHelper::new("no java");
         assert_eq!(e.to_string(), "no java");
         assert_eq!(e.reason(), "no java");
+    }
+
+    #[test]
+    fn session_frames_carry_op_id_and_session() {
+        use dexrs_plugin::MemberRef;
+
+        let open = session_open_frame(3, ApiRange { min: 21, max: 37 });
+        assert_eq!(
+            open,
+            r#"{"id":3,"op":"session_open","api":{"min":21,"max":37}}"#
+        );
+        let call = SessionCall {
+            member: MemberRef::new("Ljava/util/HashMap;", "size", "()I"),
+            receiver: Some(SessionValue::Handle {
+                id: 5,
+                class: "Ljava/util/HashMap;".into(),
+            }),
+            args: Vec::new(),
+        };
+        let frame = session_call_frame(9, &call.to_json().to_json(), 4);
+        assert_eq!(
+            frame,
+            r#"{"id":4,"op":"session_call","session":9,"class":"Ljava/util/HashMap;","name":"size","descriptor":"()I","receiver":{"t":"handle","id":5,"class":"Ljava/util/HashMap;"},"args":[]}"#
+        );
+        let v = JsonValue::parse(&frame).unwrap();
+        assert_eq!(SessionCall::from_json(&v).unwrap(), call);
+        assert_eq!(
+            session_close_frame(9, 5),
+            r#"{"id":5,"op":"session_close","session":9}"#
+        );
+    }
+
+    #[test]
+    fn real_jvm_session_gzip_hashmap_and_security_refusals() {
+        use crate::jdkhelper::{JdkChoice, start_helper};
+        use dexrs_plugin::MemberRef;
+
+        let Ok(helper) = start_helper(
+            &JdkChoice::Auto,
+            ApiRange { min: 21, max: 37 },
+            &quiet_log(),
+        ) else {
+            // Skip gracefully if no JDK 17+ is installed in the test environment.
+            return;
+        };
+        assert_eq!(helper.session_protocol(), Some(HELPER_SESSION_PROTOCOL));
+
+        let session_host: &dyn JdkSession = &helper;
+        let sid = session_host.open_session().unwrap();
+
+        let call = |cls: &str,
+                    name: &str,
+                    desc: &str,
+                    receiver: Option<SessionValue>,
+                    args: Vec<SessionValue>| {
+            session_host
+                .call(
+                    sid,
+                    &SessionCall {
+                        member: MemberRef::new(cls, name, desc),
+                        receiver,
+                        args,
+                    },
+                )
+                .unwrap()
+        };
+
+        // 1. Stateful GZIPOutputStream -> ByteArrayOutputStream -> GZIPInputStream round-trip.
+        let payload: Vec<i8> = b"hello from dexrs JdkSession GZIP round-trip!"
+            .iter()
+            .map(|&b| b as i8)
+            .collect();
+        let SessionReply::Value(baos) = call(
+            "Ljava/io/ByteArrayOutputStream;",
+            "<init>",
+            "()V",
+            None,
+            vec![],
+        ) else {
+            panic!("expected ByteArrayOutputStream handle");
+        };
+        assert!(matches!(baos, SessionValue::Handle { .. }));
+
+        let SessionReply::Value(gzos) = call(
+            "Ljava/util/zip/GZIPOutputStream;",
+            "<init>",
+            "(Ljava/io/OutputStream;)V",
+            None,
+            vec![baos.clone()],
+        ) else {
+            panic!("expected GZIPOutputStream handle");
+        };
+        assert_eq!(
+            call(
+                "Ljava/util/zip/GZIPOutputStream;",
+                "write",
+                "([B)V",
+                Some(gzos.clone()),
+                vec![SessionValue::Wire(WireValue::Array(WireArray::Byte(
+                    payload.clone(),
+                )))],
+            ),
+            SessionReply::Void
+        );
+        assert_eq!(
+            call(
+                "Ljava/util/zip/GZIPOutputStream;",
+                "close",
+                "()V",
+                Some(gzos),
+                vec![],
+            ),
+            SessionReply::Void
+        );
+        let SessionReply::Value(compressed) = call(
+            "Ljava/io/ByteArrayOutputStream;",
+            "toByteArray",
+            "()[B",
+            Some(baos),
+            vec![],
+        ) else {
+            panic!("expected compressed byte[]");
+        };
+        assert!(matches!(
+            compressed,
+            SessionValue::Wire(WireValue::Array(WireArray::Byte(_)))
+        ));
+
+        let SessionReply::Value(bais) = call(
+            "Ljava/io/ByteArrayInputStream;",
+            "<init>",
+            "([B)V",
+            None,
+            vec![compressed],
+        ) else {
+            panic!("expected ByteArrayInputStream handle");
+        };
+        let SessionReply::Value(gzis) = call(
+            "Ljava/util/zip/GZIPInputStream;",
+            "<init>",
+            "(Ljava/io/InputStream;)V",
+            None,
+            vec![bais],
+        ) else {
+            panic!("expected GZIPInputStream handle");
+        };
+        let round_trip = call(
+            "Ljava/util/zip/GZIPInputStream;",
+            "readAllBytes",
+            "()[B",
+            Some(gzis),
+            vec![],
+        );
+        assert_eq!(
+            round_trip,
+            SessionReply::Value(SessionValue::Wire(WireValue::Array(WireArray::Byte(
+                payload
+            ))))
+        );
+
+        // 2. Stateful HashMap round-trip.
+        let SessionReply::Value(map) = call("Ljava/util/HashMap;", "<init>", "()V", None, vec![])
+        else {
+            panic!("expected HashMap handle");
+        };
+        call(
+            "Ljava/util/HashMap;",
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            Some(map.clone()),
+            vec![
+                SessionValue::Wire(WireValue::string("answer")),
+                SessionValue::Wire(WireValue::string("42")),
+            ],
+        );
+        assert_eq!(
+            call(
+                "Ljava/util/HashMap;",
+                "get",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                Some(map.clone()),
+                vec![SessionValue::Wire(WireValue::string("answer"))],
+            ),
+            SessionReply::Value(SessionValue::Wire(WireValue::string("42")))
+        );
+        assert_eq!(
+            call(
+                "Ljava/util/HashMap;",
+                "size",
+                "()I",
+                Some(map.clone()),
+                vec![]
+            ),
+            SessionReply::Value(SessionValue::Wire(WireValue::Int(1)))
+        );
+
+        // 3. Security boundary: java.io.File and java.lang.Runtime MUST be refused.
+        let file_reply = call(
+            "Ljava/io/File;",
+            "<init>",
+            "(Ljava/lang/String;)V",
+            None,
+            vec![SessionValue::Wire(WireValue::string("/etc/passwd"))],
+        );
+        assert!(
+            matches!(&file_reply, SessionReply::Refused(r) if r.contains("whitelist")),
+            "{file_reply:?}"
+        );
+        let rt_reply = call(
+            "Ljava/lang/Runtime;",
+            "getRuntime",
+            "()Ljava/lang/Runtime;",
+            None,
+            vec![],
+        );
+        assert!(
+            matches!(&rt_reply, SessionReply::Refused(r) if r.contains("whitelist")),
+            "{rt_reply:?}"
+        );
+
+        // 4. Closing the session drops handles and fails closed on subsequent calls/closes.
+        session_host.close_session(sid).unwrap();
+        let after_close_err = session_host
+            .call(
+                sid,
+                &SessionCall {
+                    member: MemberRef::new("Ljava/util/HashMap;", "size", "()I"),
+                    receiver: Some(map),
+                    args: vec![],
+                },
+            )
+            .unwrap_err();
+        assert!(
+            after_close_err.message().contains("closed session"),
+            "{after_close_err}"
+        );
+        let double_close_err = session_host.close_session(sid).unwrap_err();
+        assert!(
+            double_close_err.message().contains("closed session"),
+            "{double_close_err}"
+        );
+
+        // 5. Protocol v1 JdkOracle remains 100% functional on the same helper.
+        let v1 = JdkOracle::call(
+            &helper,
+            &JdkRequest {
+                member: MemberRef::new("Ljava/lang/StrictMath;", "sin", "(D)D"),
+                receiver: None,
+                args: vec![WireValue::Double(0.0_f64.to_bits())],
+            },
+        )
+        .unwrap();
+        assert_eq!(v1, JdkReply::Value(WireValue::Double(0.0_f64.to_bits())));
     }
 }

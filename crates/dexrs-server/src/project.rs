@@ -40,7 +40,10 @@ use dexrs_model::{
     ChainEnd, ClassDef, ClassId, CodeUnit, FieldId, InvokeKind, MethodId, Overridden, Program,
     Resolution, Role, Site, TypeId,
 };
-use dexrs_plugin::{PluginOptions, WireValue};
+use dexrs_plugin::{
+    EvalApkContext, EvalCallerOverride, EvalMock, EvalRequest, EvalResponse, PluginOptions,
+    WireValue,
+};
 use dexrs_verify::Verdict;
 use sha2::{Digest, Sha256};
 
@@ -510,6 +513,58 @@ pub const DEFAULT_ARCHIVE_READ_BYTES: usize = 256 * 1024;
 
 /// Hard upper bound on bytes read by [`ProjectManager::read_archive_entry`] (2 MiB).
 pub const MAX_ARCHIVE_READ_BYTES: usize = 2 * 1024 * 1024;
+
+/// Default fuel budget for interactive method evaluation (`eval_method` / `dexrs/eval`).
+pub const DEFAULT_EVAL_MAX_FUEL: u64 = 100_000;
+
+/// Hard upper bound on fuel budget accepted by server interactive evaluation.
+pub const MAX_EVAL_FUEL: u64 = 10_000_000;
+
+/// Default call-stack depth for interactive method evaluation.
+pub const DEFAULT_EVAL_MAX_DEPTH: usize = 32;
+
+/// Hard upper bound on call-stack depth accepted by server interactive evaluation.
+pub const MAX_EVAL_DEPTH: usize = 64;
+
+/// Hard upper bound on a single APK asset read through [`EvalApkContext::read_asset`] (4 MiB).
+pub const MAX_EVAL_ASSET_BYTES: usize = 4 * 1024 * 1024;
+
+/// Target selector for [`ProjectManager::eval_method`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalMethodTarget {
+    /// Full DEX method descriptor (for example `La/b/Foo;->decrypt(Ljava/lang/String;)Ljava/lang/String;`).
+    FullDescriptor(String),
+    /// Class name/descriptor + method name + optional prototype descriptor (`(I)I`).
+    ByClassAndName {
+        /// Class DEX descriptor (`La/b/Foo;`) or dotted Java name (`a.b.Foo`).
+        class: String,
+        /// Method name (for example `decrypt`).
+        name: String,
+        /// Optional method prototype descriptor (for example `(Ljava/lang/String;)Ljava/lang/String;`).
+        descriptor: Option<String>,
+    },
+}
+
+/// High-level interactive evaluation parameters passed to [`ProjectManager::eval_method`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalMethodParams {
+    /// Target method selector.
+    pub target: EvalMethodTarget,
+    /// Arguments in declaration order (receiver first for instance methods).
+    pub args: Vec<WireValue>,
+    /// User-supplied member mocks applied during this evaluation.
+    pub mocks: Vec<EvalMock>,
+    /// Maximum fuel budget (`0` defaults to [`DEFAULT_EVAL_MAX_FUEL`], clamped to [`MAX_EVAL_FUEL`]).
+    pub max_fuel: u64,
+    /// Maximum call-stack depth (`0` defaults to [`DEFAULT_EVAL_MAX_DEPTH`], clamped to [`MAX_EVAL_DEPTH`]).
+    pub max_depth: usize,
+    /// Whether the JVM helper may be consulted for allowlisted JDK members.
+    pub use_jdk_helper: bool,
+    /// Whether to record a call trace in [`EvalResponse::trace`].
+    pub trace_calls: bool,
+    /// Optional synthetic caller frame prepended to the call stack.
+    pub caller: Option<EvalCallerOverride>,
+}
 
 /// Output encoding requested from [`ProjectManager::read_archive_entry`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -2428,6 +2483,22 @@ impl ProjectManager {
         )
     }
 
+    /// Evaluates a DEX method interactively through the wired [`dexrs_plugin::EvalService`] on
+    /// the project actor's **compute lane** so fast-lane LSP/MCP queries are never blocked
+    /// (`docs/VM.md` §2–§3).
+    pub fn eval_method(
+        &self,
+        id: &ProjectId,
+        params: EvalMethodParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalResponse, ProjectError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ProjectError::Cancelled);
+        }
+        let actor = self.get_or_activate_actor(id)?;
+        actor.eval_method(params, cancel)
+    }
+
     // -----------------------------------------------------------------------
     // Internal registry & actor management
     // -----------------------------------------------------------------------
@@ -2645,6 +2716,7 @@ impl ProjectManager {
             spec,
             loaded,
             plugin_opts,
+            hook_factory: Arc::clone(&self.hook_factory),
             hook_session,
             framework: Arc::clone(&self.framework),
             cache: self.cache.clone(),
@@ -3252,6 +3324,11 @@ enum ActorJob {
         limit: usize,
         cursor: Option<String>,
         reply: Reply<PagedResult<ResourceEntry>>,
+    },
+    EvalMethod {
+        params: EvalMethodParams,
+        cancel: Arc<AtomicBool>,
+        reply: Reply<EvalResponse>,
     },
 }
 
@@ -4069,6 +4146,18 @@ impl ProjectActor {
             self.call_compute(build)
         }
     }
+
+    fn eval_method(
+        &self,
+        params: EvalMethodParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalResponse, ProjectError> {
+        self.call_compute_cancellable(cancel, |cancel, reply| ActorJob::EvalMethod {
+            params,
+            cancel,
+            reply,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4089,6 +4178,7 @@ struct SupervisorInit {
     spec: ProjectSpec,
     loaded: LoadedInput,
     plugin_opts: PluginOptions,
+    hook_factory: Arc<dyn HookFactory>,
     hook_session: Box<dyn HookSession>,
     framework: Arc<ClassSet>,
     cache: DiskCache,
@@ -4575,6 +4665,7 @@ struct ProjectContext<'a> {
     constant_index_ready: &'a AtomicBool,
     alt_plans: Mutex<HashMap<(OutputTarget, bool, bool), Arc<Plan>>>,
     recent_edits: Mutex<VecDeque<EditResult>>,
+    hook_factory: Arc<dyn HookFactory>,
     hook_session: &'a dyn HookSession,
     cache: &'a DiskCache,
     lease: &'a ProjectLease,
@@ -4770,6 +4861,7 @@ fn run_project_supervisor(init: SupervisorInit) {
         constant_index_ready: &init.constant_index_ready,
         alt_plans: Mutex::new(HashMap::new()),
         recent_edits: Mutex::new(VecDeque::new()),
+        hook_factory: init.hook_factory,
         hook_session: &*init.hook_session,
         cache: &init.cache,
         lease: &init.lease,
@@ -5477,6 +5569,13 @@ impl ProjectContext<'_> {
                     limit,
                     cursor.as_deref(),
                 )));
+            }
+            ActorJob::EvalMethod {
+                params,
+                cancel,
+                reply,
+            } => {
+                let _ = reply.send(self.handle_eval_method(&params, &cancel));
             }
         }
     }
@@ -8947,6 +9046,153 @@ impl ProjectContext<'_> {
     }
 
     // -----------------------------------------------------------------------
+    // Interactive sandbox evaluation (`docs/VM.md` §2–§3, compute lane)
+    // -----------------------------------------------------------------------
+
+    fn handle_eval_method(
+        &self,
+        params: &EvalMethodParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalResponse, ProjectError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ProjectError::Cancelled);
+        }
+        let Some(eval_service) = self.hook_factory.eval_service() else {
+            return Err(ProjectError::Plugin(
+                "evaluation service is not available in this server build".to_owned(),
+            ));
+        };
+        let method = self.resolve_eval_method_target(&params.target)?;
+        let max_fuel = if params.max_fuel == 0 {
+            DEFAULT_EVAL_MAX_FUEL
+        } else {
+            params.max_fuel.min(MAX_EVAL_FUEL)
+        };
+        let max_depth = if params.max_depth == 0 {
+            DEFAULT_EVAL_MAX_DEPTH
+        } else {
+            params.max_depth.min(MAX_EVAL_DEPTH)
+        };
+        let req = EvalRequest {
+            method,
+            args: params.args.clone(),
+            mocks: params.mocks.clone(),
+            max_fuel,
+            max_depth,
+            use_jdk_helper: params.use_jdk_helper,
+            trace_calls: params.trace_calls,
+            caller: params.caller.clone(),
+        };
+        let apk_ctx = ServerApkContext { ctx: self };
+        let lift = |mid: MethodId, fuel: &mut Fuel| -> Option<dexrs_ir::MethodIr> {
+            dexrs_lift::lift_method(self.program, mid, fuel).ok()
+        };
+        Ok(eval_service.eval_method(self.program, &lift, Some(&apk_ctx), &req))
+    }
+
+    fn resolve_eval_method_target(
+        &self,
+        target: &EvalMethodTarget,
+    ) -> Result<MethodId, ProjectError> {
+        let symbols = self.program.symbols();
+        match target {
+            EvalMethodTarget::FullDescriptor(raw) => {
+                let desc = raw.trim();
+                if desc.is_empty() {
+                    return Err(ProjectError::InvalidInput(
+                        "method descriptor must not be empty".to_owned(),
+                    ));
+                }
+                let mid = symbols.lookup_method_desc(desc).ok_or_else(|| {
+                    ProjectError::SymbolNotFound(format!("method `{desc}` not found"))
+                })?;
+                if self.program.method_def(mid).is_none() {
+                    return Err(ProjectError::SymbolNotFound(format!(
+                        "method `{desc}` is not defined in DEX"
+                    )));
+                }
+                Ok(mid)
+            }
+            EvalMethodTarget::ByClassAndName {
+                class,
+                name,
+                descriptor,
+            } => {
+                let class_trimmed = class.trim();
+                let name_trimmed = name.trim();
+                if class_trimmed.is_empty() || name_trimmed.is_empty() {
+                    return Err(ProjectError::InvalidInput(
+                        "`class` and `name` must be non-empty".to_owned(),
+                    ));
+                }
+                let cid = self
+                    .level1
+                    .resolve_class(self.program, class_trimmed)
+                    .ok_or_else(|| {
+                        ProjectError::SymbolNotFound(format!("class `{class_trimmed}` not found"))
+                    })?;
+                let cd = self.program.get_class_by_id(cid).ok_or_else(|| {
+                    ProjectError::SymbolNotFound(format!(
+                        "class `{class_trimmed}` has no definition"
+                    ))
+                })?;
+                let class_desc = symbols.type_desc(cd.ty);
+
+                let mut matches: Vec<(MethodId, String)> = Vec::new();
+                for m in &cd.methods {
+                    let Some(sym) = symbols.get_method(m.id) else {
+                        continue;
+                    };
+                    if symbols.get_string(sym.name) != Some(name_trimmed) {
+                        continue;
+                    }
+                    let proto = symbols.proto_descriptor(sym.proto);
+                    if let Some(want_desc) = descriptor.as_deref().map(str::trim) {
+                        if proto == want_desc {
+                            return Ok(m.id);
+                        }
+                    }
+                    matches.push((m.id, proto));
+                }
+
+                if let Some(want_desc) = descriptor.as_deref().map(str::trim) {
+                    if matches.is_empty() {
+                        return Err(ProjectError::SymbolNotFound(format!(
+                            "method `{class_desc}->{name_trimmed}{want_desc}` not found"
+                        )));
+                    }
+                    let overloads: Vec<String> = matches
+                        .iter()
+                        .map(|(mid, _)| symbols.method_descriptor(*mid))
+                        .collect();
+                    return Err(ProjectError::SymbolNotFound(format!(
+                        "method `{class_desc}->{name_trimmed}{want_desc}` not found; available overloads: {}",
+                        overloads.join(", ")
+                    )));
+                }
+
+                match matches.as_slice() {
+                    [] => Err(ProjectError::SymbolNotFound(format!(
+                        "method `{name_trimmed}` not found on class `{class_desc}`"
+                    ))),
+                    [(mid, _)] => Ok(*mid),
+                    many => {
+                        let overloads: Vec<String> = many
+                            .iter()
+                            .map(|(mid, _)| symbols.method_descriptor(*mid))
+                            .collect();
+                        Err(ProjectError::InvalidInput(format!(
+                            "ambiguous method `{name_trimmed}` on `{class_desc}` ({} overloads); specify `descriptor` or full `method`: {}",
+                            overloads.len(),
+                            overloads.join(", ")
+                        )))
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Cursor resolution & fallback discovery
     // -----------------------------------------------------------------------
 
@@ -11410,6 +11656,128 @@ fn format_local_key(method_desc: &str, span: &CachedLocalNavSpan) -> String {
         return format!("{method_desc}#def:@0x{:04x}", cu.0);
     }
     format!("{method_desc}#local:{}", span.local.0)
+}
+
+/// Read-only APK metadata, `resources.arsc`, and `assets/` view exposed to
+/// [`dexrs_plugin::EvalService`] during interactive sandbox evaluation (`docs/VM.md` §2–§3).
+struct ServerApkContext<'a> {
+    ctx: &'a ProjectContext<'a>,
+}
+
+impl EvalApkContext for ServerApkContext<'_> {
+    fn package_name(&self) -> Option<&str> {
+        self.ctx
+            .manifest
+            .as_ref()
+            .map(|m| m.package.as_ref())
+            .filter(|p| !p.is_empty())
+    }
+
+    fn version_code(&self) -> Option<i64> {
+        self.ctx.manifest.as_ref().and_then(|m| m.version_code)
+    }
+
+    fn string_resource(&self, res_id: u32) -> Option<String> {
+        let entry = self.ctx.resource_table()?.get(res_id)?;
+        entry.value.as_deref().map(ToOwned::to_owned)
+    }
+
+    fn read_asset(&self, path: &str) -> Option<Vec<u8>> {
+        let (archive_entry, rel_parts) = normalize_eval_asset_path(path)?;
+
+        // 1. Read from the open immutable APK/ZIP Artifact snapshot(s).
+        for art in self.ctx.artifacts {
+            if art.kind() != ArtifactKind::Zip {
+                continue;
+            }
+            let Some(zip) = art.zip() else {
+                continue;
+            };
+            let Ok(Some(entry)) = zip.find(archive_entry.as_bytes()) else {
+                continue;
+            };
+            if entry.is_dir() || entry.uncompressed_size() > MAX_EVAL_ASSET_BYTES as u64 {
+                return None;
+            }
+            let mut budget = MAX_EVAL_ASSET_BYTES as u64;
+            let data = entry.read_within(&mut budget).ok()?;
+            if data.len() > MAX_EVAL_ASSET_BYTES {
+                return None;
+            }
+            return Some(data.to_vec());
+        }
+
+        // 2. Fallback for unpacked APK directories (strictly regular files under `assets/`).
+        if self.ctx.canonical_input.is_dir() {
+            let assets_root = self.ctx.canonical_input.join("assets");
+            let root_meta = fs::symlink_metadata(&assets_root).ok()?;
+            if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+                return None;
+            }
+            let canonical_assets_root = fs::canonicalize(&assets_root).ok()?;
+            let mut full = assets_root;
+            let last_idx = rel_parts.len().checked_sub(1)?;
+            for (idx, seg) in rel_parts.iter().enumerate() {
+                full.push(seg);
+                let meta = fs::symlink_metadata(&full).ok()?;
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                if idx < last_idx {
+                    if !meta.file_type().is_dir() {
+                        return None;
+                    }
+                } else if !meta.file_type().is_file() || meta.len() > MAX_EVAL_ASSET_BYTES as u64 {
+                    return None;
+                }
+            }
+            let canonical_full = fs::canonicalize(&full).ok()?;
+            if !canonical_full.starts_with(&canonical_assets_root) {
+                return None;
+            }
+            return read_bounded_regular_file(&canonical_full, MAX_EVAL_ASSET_BYTES).ok();
+        }
+
+        None
+    }
+}
+
+/// Validates a relative asset path under `assets/`, rejecting drive prefixes (e.g. `C:secret`),
+/// root `/`, `..`, `.`, empty segments, backslashes, NUL bytes, and any non-[`Component::Normal`]
+/// path component. Returns `(archive_path, relative_segments)`.
+fn normalize_eval_asset_path(raw: &str) -> Option<(String, Vec<&str>)> {
+    if raw.is_empty()
+        || raw.starts_with('/')
+        || raw.contains('\\')
+        || raw.contains('\0')
+        || (raw.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && raw.as_bytes().get(1) == Some(&b':'))
+    {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let mut normal_count = 0usize;
+    for comp in Path::new(raw).components() {
+        match comp {
+            Component::Normal(_) => normal_count += 1,
+            _ => return None,
+        }
+    }
+    if normal_count != parts.len() {
+        return None;
+    }
+    let mut archive_path = String::from("assets/");
+    archive_path.push_str(&parts.join("/"));
+    Some((archive_path, parts))
 }
 
 fn resolve_class_desc(program: &Program<'_>, desc: &str) -> Option<ClassId> {

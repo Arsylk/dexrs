@@ -529,6 +529,42 @@ pub enum Obj {
         /// factory or a static field read), each later one is called on it.
         build: Vec<dexrs_plugin::BuildStep>,
     },
+    /// A JVM `Throwable` / `Exception` instance (`docs/VM.md` §2): created by runtime traps,
+    /// explicit `new Exception(...)`, or `SessionReply::Threw`.
+    Exception {
+        /// The exception's class descriptor (for example `Ljava/lang/NullPointerException;`).
+        class: Box<str>,
+        /// Optional detail message (`Throwable.getMessage()`).
+        message: Option<Box<str>>,
+        /// Whether `message` is guaranteed identical across all ART versions (`true` for
+        /// explicitly DEX-constructed exceptions; `false` for VM/JDK-synthesized runtime
+        /// traps whose messages vary across ART releases).
+        message_known: bool,
+        /// Optional cause (`Throwable.getCause()` / `InvocationTargetException.getTargetException()`).
+        cause: Option<ObjId>,
+        /// Captured stack trace at creation time (innermost frame first, Java convention).
+        stack: Vec<crate::stack::StackFrame>,
+    },
+    /// Synthetic `java.lang.Thread` sentinel returned by `Thread.currentThread()`.
+    Thread,
+    /// Synthetic `java.lang.StackTraceElement` instance.
+    StackTraceElement(crate::stack::StackFrame),
+    /// A session-scoped handle to a live object held inside an open Protocol v2 `JdkSession`
+    /// (`docs/VM.md` §3–§4).
+    Remote {
+        /// Handle identifier scoped to the open session.
+        handle: u64,
+        /// The object's runtime class descriptor (for example `Ljava/io/ByteArrayInputStream;`).
+        class: Box<str>,
+    },
+    /// Pure-Rust `java.io.ByteArrayInputStream` fallback used when reading APK assets without
+    /// an active `JdkSession`.
+    ByteArrayStream {
+        /// Underlying byte buffer.
+        bytes: Rc<[u8]>,
+        /// Current read position.
+        pos: usize,
+    },
 }
 
 impl Obj {
@@ -557,7 +593,12 @@ impl Obj {
             | Self::Locale(_)
             | Self::B64Encoder { .. }
             | Self::B64Decoder(_)
-            | Self::Member { .. } => true,
+            | Self::Member { .. }
+            | Self::Exception { .. }
+            | Self::Thread
+            | Self::StackTraceElement(_)
+            | Self::Remote { .. }
+            | Self::ByteArrayStream { .. } => true,
         }
     }
 
@@ -586,9 +627,39 @@ impl Obj {
                 MemberHandle::Constructor(_) => "Ljava/lang/reflect/Constructor;",
                 MemberHandle::Field(_) => "Ljava/lang/reflect/Field;",
             },
+            Self::Exception { class, .. } | Self::Remote { class, .. } => {
+                return Rc::from(&**class);
+            }
+            Self::Thread => "Ljava/lang/Thread;",
+            Self::StackTraceElement(_) => "Ljava/lang/StackTraceElement;",
+            Self::ByteArrayStream { .. } => "Ljava/io/ByteArrayInputStream;",
         };
         Rc::from(fixed)
     }
+}
+
+/// Exception metadata (`class`, `message`, `message_known`, `cause`, `stack`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExceptionInfo {
+    /// Exception class descriptor (for example `Ljava/lang/NullPointerException;`).
+    pub class: Box<str>,
+    /// Optional detail message (`Throwable.getMessage()`).
+    pub message: Option<Box<str>>,
+    /// Whether `message` is guaranteed identical across all ART versions.
+    pub message_known: bool,
+    /// Optional cause (`Throwable.getCause()` / `InvocationTargetException.getTargetException()`).
+    pub cause: Option<ObjId>,
+    /// Captured stack trace at creation time (innermost frame first, Java convention).
+    pub stack: Vec<crate::stack::StackFrame>,
+}
+
+/// Exception metadata attached to a program exception subclass represented as [`Obj::Scratch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScratchExceptionMeta {
+    message: Option<Box<str>>,
+    message_known: bool,
+    cause: Option<ObjId>,
+    stack: Vec<crate::stack::StackFrame>,
 }
 
 /// The objects of one evaluation, with a bound on the elements they hold.
@@ -600,6 +671,9 @@ pub struct Heap {
     /// The root argument slots whose writable array copy [`array_mut`](Self::array_mut)
     /// handed out for writing since the last [`take_written`](Self::take_written).
     written: BTreeSet<u16>,
+    /// Optional exception metadata attached to program exception subclasses represented as
+    /// [`Obj::Scratch`].
+    exception_meta: BTreeMap<ObjId, ScratchExceptionMeta>,
 }
 
 /// The most array elements and string code units one evaluation's heap holds (a bound on
@@ -639,6 +713,7 @@ impl Heap {
             elements: 0,
             limit,
             written: BTreeSet::new(),
+            exception_meta: BTreeMap::new(),
         }
     }
 
@@ -659,6 +734,75 @@ impl Heap {
         self.objects.clear();
         self.elements = 0;
         self.written.clear();
+        self.exception_meta.clear();
+    }
+
+    /// Attaches exception metadata (`message`, `message_known`, `cause`, captured `stack`) to an
+    /// [`Obj::Scratch`] representing a program exception subclass, or updates an [`Obj::Exception`]
+    /// in place.
+    pub fn set_exception_meta(
+        &mut self,
+        id: ObjId,
+        message: Option<Box<str>>,
+        message_known: bool,
+        cause: Option<ObjId>,
+        stack: Vec<crate::stack::StackFrame>,
+    ) {
+        if let Some(Obj::Exception {
+            message: m,
+            message_known: mk,
+            cause: c,
+            stack: s,
+            ..
+        }) = self.objects.get_mut(id.0 as usize)
+        {
+            *m = message;
+            *mk = message_known;
+            *c = cause;
+            *s = stack;
+            return;
+        }
+        self.exception_meta.insert(
+            id,
+            ScratchExceptionMeta {
+                message,
+                message_known,
+                cause,
+                stack,
+            },
+        );
+    }
+
+    /// Returns [`ExceptionInfo`] for an [`Obj::Exception`] or a program exception
+    /// [`Obj::Scratch`], or `None` for any other object.
+    #[must_use]
+    pub fn exception_info(&self, id: ObjId) -> Option<ExceptionInfo> {
+        match self.get(id)? {
+            Obj::Exception {
+                class,
+                message,
+                message_known,
+                cause,
+                stack,
+            } => Some(ExceptionInfo {
+                class: class.clone(),
+                message: message.clone(),
+                message_known: *message_known,
+                cause: *cause,
+                stack: stack.clone(),
+            }),
+            Obj::Scratch(s) => {
+                let meta = self.exception_meta.get(&id);
+                Some(ExceptionInfo {
+                    class: Box::from(&*s.class),
+                    message: meta.and_then(|m| m.message.clone()),
+                    message_known: meta.is_none_or(|m| m.message_known),
+                    cause: meta.and_then(|m| m.cause),
+                    stack: meta.map_or_else(Vec::new, |m| m.stack.clone()),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// The root argument slots ([`Origin::Arg`] with `writable`) whose array
@@ -682,6 +826,12 @@ impl Heap {
             Obj::Builder { text, .. } => text.len(),
             Obj::Digest { data, .. } => data.len(),
             Obj::Recipe { build, .. } => recipe_units(build).saturating_add(build.len()).max(1),
+            Obj::ByteArrayStream { bytes, .. } => bytes.len().max(1),
+            Obj::Exception { message, stack, .. } => message
+                .as_ref()
+                .map_or(0, |m| m.len())
+                .saturating_add(stack.len())
+                .max(1),
             _ => 1,
         };
         self.charge(n)?;
@@ -1091,7 +1241,7 @@ pub fn wire_units(w: &WireValue) -> usize {
 
 /// Whether array type `have` may be typed `want` by the JDK-only rules: identical
 /// descriptors, or reference arrays whose components fit (a `String[]` as an `Object[]`).
-pub(crate) fn array_fits(have: &str, want: &str) -> bool {
+pub fn array_fits(have: &str, want: &str) -> bool {
     match (have.strip_prefix('['), want.strip_prefix('[')) {
         (Some(h), Some(w)) => {
             h == w

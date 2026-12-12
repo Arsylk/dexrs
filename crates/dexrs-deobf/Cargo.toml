@@ -1,6 +1,6 @@
 [package]
 name = "dexrs-deobf"
-description = "Plugin string-decrypt: the deobfuscation stage between lift and infer (port of jadx-string-decrypt)"
+description = "Deobfuscation plugins (string-decrypt and cfg-deobf): the IR stage between lift and infer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,10 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+dexrs-vm = { workspace = true }
 dexrs-plugin = { workspace = true }
 dexrs-model = { workspace = true }
 dexrs-ir = { workspace = true }
-sha2 = { workspace = true }
 
 [dev-dependencies]
 dexrs-container = { workspace = true }

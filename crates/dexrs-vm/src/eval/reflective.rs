@@ -692,7 +692,48 @@ impl Evaluator<'_, '_> {
         let out = self.run_jdk_row(row, args);
         let written = self.heap.take_written();
         self.effects.written_args.extend(written);
+        if let Err(r) = out {
+            if r.reason == Reason::Throws && self.pending_exception.is_none() {
+                if let Some(exc_class) = jdk::classify_jdk_throw(row.class, row.name, r.detail) {
+                    let stack = self.capture_stack();
+                    if let Ok(id) = self.heap.alloc(Obj::Exception {
+                        class: Box::from(exc_class),
+                        message: Some(Box::from(r.detail)),
+                        message_known: false,
+                        cause: None,
+                        stack,
+                    }) {
+                        self.pending_exception = Some(id);
+                    }
+                }
+            }
+            return Err(r);
+        }
         out
+    }
+
+    /// Wraps a pending callee exception in `java.lang.reflect.InvocationTargetException`
+    /// as `Method.invoke` and `Constructor.newInstance` do on ART and the JVM.
+    fn wrap_invocation_target_exception(&mut self, r: Refusal) -> Refusal {
+        if r.reason == Reason::Throws {
+            if let Some(inner) = self.pending_exception.take() {
+                let stack = self.capture_stack();
+                return match self.heap.alloc(Obj::Exception {
+                    class: Box::from("Ljava/lang/reflect/InvocationTargetException;"),
+                    message: None,
+                    message_known: false,
+                    cause: Some(inner),
+                    stack,
+                }) {
+                    Ok(ite) => {
+                        self.pending_exception = Some(ite);
+                        Refusal::new(Reason::Throws, "InvocationTargetException")
+                    }
+                    Err(size_err) => size_err,
+                };
+            }
+        }
+        r
     }
 
     /// `Method.invoke(receiver, args)` (§8.1 (1) to (4)).
@@ -727,7 +768,9 @@ impl Evaluator<'_, '_> {
         let params = m.params();
         call.extend(self.convert_args(array, &params)?);
         let kind = self.kind_of(&m);
-        let out = self.call_member(&m, kind, &call)?;
+        let out = self
+            .call_member(&m, kind, &call)
+            .map_err(|r| self.wrap_invocation_target_exception(r))?;
         let ret = m.ret();
         match out {
             None => Ok(Some(EvalValue::Null)),
@@ -763,7 +806,8 @@ impl Evaluator<'_, '_> {
         let obj = self.new_instance(c.declaring)?;
         let mut call = vec![obj.clone()];
         call.extend(rest);
-        self.call_member(&c, InvokeKind::Direct, &call)?;
+        self.call_member(&c, InvokeKind::Direct, &call)
+            .map_err(|r| self.wrap_invocation_target_exception(r))?;
         Ok(Some(obj))
     }
 

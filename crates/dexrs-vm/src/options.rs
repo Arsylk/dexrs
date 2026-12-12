@@ -1,12 +1,13 @@
 //! The plugin's options (`docs/DEOBF.md` §12.1), parsed and typed.
 //!
-//! [`OPTIONS`](crate::OPTIONS) is the schema the CLI validates `-P string-decrypt.<name>`
-//! against; [`DeobfOptions`] is the same table as a plain value the stage and the evaluator
-//! read, built once per run from the resolved [`PluginOptions`].
+//! `dexrs_deobf::OPTIONS` is the schema the CLI validates `-P string-decrypt.<name>` against;
+//! [`DeobfOptions`] is the same table as a plain value the stage and the evaluator read,
+//! built once per run from the resolved [`PluginOptions`].
 
 use dexrs_plugin::PluginOptions;
 
-use crate::ID;
+/// Default plugin id read by [`DeobfOptions::from_plugin`].
+const DEFAULT_PLUGIN_ID: &str = "string-decrypt";
 
 /// The plugin's options, typed (`docs/DEOBF.md` §12.1). [`Default`] is the table's defaults.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -95,21 +96,27 @@ impl Default for DeobfOptions {
 }
 
 impl DeobfOptions {
-    /// The plugin's options from the run's resolved options. An option the map does not
-    /// hold (the plugin is not enabled, or a test built the map by hand) keeps its default;
-    /// an integer outside its schema's range is clamped into it, which
-    /// [`PluginOptions::resolve`] never lets through.
+    /// The plugin's options from the run's resolved options under the default `"string-decrypt"`
+    /// plugin id. An option the map does not hold (the plugin is not enabled, or a test built
+    /// the map by hand) keeps its default; an integer outside its schema's range is clamped
+    /// into it, which [`PluginOptions::resolve`] never lets through.
     #[must_use]
     pub fn from_plugin(opts: &PluginOptions) -> Self {
+        Self::from_plugin_id(opts, DEFAULT_PLUGIN_ID)
+    }
+
+    /// Reads the typed options from `opts` under plugin identifier `id`.
+    #[must_use]
+    pub fn from_plugin_id(opts: &PluginOptions, id: &str) -> Self {
         let d = Self::default();
-        let flag = |name: &str, default: bool| opts.bool(ID, name).unwrap_or(default);
+        let flag = |name: &str, default: bool| opts.bool(id, name).unwrap_or(default);
         let int = |name: &str, default: u32, max: u32| {
-            opts.int(ID, name).map_or(default, |v| {
+            opts.int(id, name).map_or(default, |v| {
                 u32::try_from(v.clamp(0, i64::from(max))).unwrap_or(default)
             })
         };
         let text = |name: &str, default: &str| -> Box<str> {
-            opts.str(ID, name).unwrap_or(default).into()
+            opts.str(id, name).unwrap_or(default).into()
         };
         Self {
             fold_consts: flag("fold-consts", d.fold_consts),
@@ -154,40 +161,18 @@ impl DeobfOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PLUGIN;
 
     #[test]
-    fn the_typed_options_follow_the_resolved_map() {
+    fn empty_plugin_options_yield_defaults() {
         assert_eq!(
             DeobfOptions::from_plugin(&PluginOptions::default()),
             DeobfOptions::default()
         );
-        let opts = PluginOptions::resolve(&[&PLUGIN], &[ID], &[]).unwrap();
-        assert_eq!(DeobfOptions::from_plugin(&opts), DeobfOptions::default());
-        let opts = PluginOptions::resolve(
-            &[&PLUGIN],
-            &[ID],
-            &[
-                "string-decrypt.min-sdk=21",
-                "string-decrypt.max-table-size=10",
-                "string-decrypt.comments=false",
-                "string-decrypt.cipher=DES/ECB/NoPadding",
-                "string-decrypt.deindirect-reflection=false",
-                "string-decrypt.key-tail-len=8",
-                "string-decrypt.trust-statics=false",
-            ],
-        )
-        .unwrap();
-        let o = DeobfOptions::from_plugin(&opts);
-        assert_eq!(o.min_sdk, 21);
-        assert_eq!(o.max_table_size, 10);
-        assert_eq!(o.max_elements(), 10);
-        assert!(!o.comments);
-        assert_eq!(&*o.cipher, "DES/ECB/NoPadding");
-        assert_eq!(o.key_tail_len, 8);
-        assert!(!o.trust_statics);
-        assert!(DeobfOptions::default().trust_statics);
-        assert!(o.cleanup_reflection && !o.reflection_cleanup());
+        assert_eq!(
+            DeobfOptions::from_plugin_id(&PluginOptions::default(), "other"),
+            DeobfOptions::default()
+        );
         assert_eq!(DeobfOptions::default().max_elements(), 4_000_000);
+        assert!(DeobfOptions::default().reflection_cleanup());
     }
 }

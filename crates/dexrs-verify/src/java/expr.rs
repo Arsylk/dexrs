@@ -1,16 +1,21 @@
 //! Expression lowering for Java ASTs in JLS §15.7 evaluation order (`docs/VERIFY.md` §2.1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use dexrs_ast::{
-    Expr, ExprKind, JBinOp, JRefQualifier, JType, JUnOp, LambdaBody, LambdaOrigin, Literal,
-    LocalId, LocalRole, Provenance, SynthMethodAst,
+    Expr, ExprKind, JBinOp, JRefQualifier, JType, JTypeArg, JTypeVarOwner, JUnOp, LambdaBody,
+    LambdaOrigin, Literal, LocalId, LocalRole, Provenance, SynthMethodAst,
 };
 use dexrs_ir::{
     BinOp, CmpOp, Cond, ConstValue, ElemKind, ExternField, ExternMethod, FieldTarget, Fuel,
     InvokeKind, InvokeTarget, NumKind, TypeHint, UnOp,
 };
-use dexrs_model::{MethodId, Prim, Subtype, Symbols, TypeId};
+use dexrs_model::{FieldId, MethodId, Prim, Subtype, Symbols, TypeId};
+use dexrs_types::signature::{
+    ClassSignature, MethodSignature, SigClass, SigType, SigTypeArg, parse_class, parse_field,
+    parse_method,
+};
 
 use super::lower::MethodLowerer;
 use super::{
@@ -109,8 +114,8 @@ fn lower_comparison_branch<'a>(
     let is_ref_eq =
         matches!(op, JBinOp::Eq | JBinOp::Ne) && l.ty.is_reference() && r.ty.is_reference();
     if is_ref_eq {
-        let lv = lower_expr(low, l, true, fuel)?;
-        let rv = lower_expr(low, r, true, fuel)?;
+        let lv = lower_expr_no_erasure(low, l, fuel)?;
+        let rv = lower_expr_no_erasure(low, r, fuel)?;
         let cond = if op == JBinOp::Eq { Cond::Eq } else { Cond::Ne };
         low.ssa
             .terminate_if(cond, lv, Some(rv), true_b, false_b, prov)
@@ -287,6 +292,7 @@ fn lower_expr_no_erasure_inner<'a>(
             recv,
             target,
             kind,
+            type_args,
             args,
             ..
         } => lower_call(
@@ -294,13 +300,44 @@ fn lower_expr_no_erasure_inner<'a>(
             recv.as_deref(),
             *target,
             *kind,
+            type_args,
             args,
+            None,
             &obj_jty,
             true,
             false,
             expr.prov,
             fuel,
         ),
+        ExprKind::ExternCall {
+            class,
+            name,
+            descriptor,
+            kind,
+            recv,
+            args,
+            ..
+        } => {
+            let eid = low.ssa.add_extern(ExternMethod {
+                class: *class,
+                name: name.clone(),
+                descriptor: descriptor.clone(),
+            });
+            lower_call(
+                low,
+                recv.as_deref(),
+                InvokeTarget::Extern(eid),
+                *kind,
+                &[],
+                args,
+                Some((*class, name, descriptor)),
+                &obj_jty,
+                true,
+                false,
+                expr.prov,
+                fuel,
+            )
+        }
         ExprKind::Field { obj, field } => {
             let symbols = low.cx.symbols();
             let ek = field_elem_kind(symbols, *field);
@@ -365,9 +402,15 @@ pub(crate) fn convert_value(
         }
         // Reference -> Primitive (unboxing + optional primitive widening, JLS §5.1.8).
         // Java only unboxes a boxed primitive type (e.g. `Integer -> int`), never raw `Object`
-        // without an explicit cast (`(Integer) o`).
+        // without an explicit cast (`(Integer) o`). Also check the SSA value's proven erased type
+        // when `generic casts` or bridge parameter narrowing refined `val` to a box type while
+        // `from_ty` kept raw `Object`.
         (_, JType::Prim(tp)) if !matches!(tp, Prim::Void) => {
-            let Some(unboxed_p) = box_prim_of_jtype(symbols, from_ty) else {
+            let Some(unboxed_p) = box_prim_of_jtype(symbols, from_ty).or_else(|| {
+                low.ssa
+                    .val_type(val)
+                    .and_then(|vt| box_prim_of_type_id(symbols, vt))
+            }) else {
                 return Ok(val);
             };
             let raw = unbox_prim(low, val, unboxed_p, prov, fuel)?;
@@ -593,143 +636,764 @@ fn erase_jtype_in_scope_depth(
     }
 }
 
-/// Emits an implicit erasure `CheckCast` when a generic JVM call/field/array read returns a
-/// broader erased type (e.g. `Object`) than the expression's Java type `expr_ty` (e.g. `String`,
-/// `Comparable`, or `T extends Comparable`). Redundant casts are stripped by §3.7 on both sides.
-/// When an AST call node lost its generic return type in a release/R8 build (so `ret_jty` is raw
-/// `Object` while `proto.ret` is `Object`), recovers the substituted return type from the receiver's
-/// declared type (`low.locals`) and the unit's `ClassAst` hierarchy (e.g. `Pair<A extends
-/// Comparable<A>, B>` calling inherited `Box<T>.get()` -> `A`).
+#[inline]
+const fn invoke_kind_tag(kind: InvokeKind) -> u8 {
+    match kind {
+        InvokeKind::Virtual => 0,
+        InvokeKind::Super => 1,
+        InvokeKind::Direct => 2,
+        InvokeKind::Static => 3,
+        InvokeKind::Interface => 4,
+        InvokeKind::Polymorphic => 5,
+        InvokeKind::Custom => 6,
+    }
+}
+
+fn cached_class_sig(low: &MethodLowerer<'_, '_>, ty: TypeId) -> Option<Rc<ClassSignature>> {
+    if let Some(hit) = low.cx.class_sig_cache.borrow().get(&ty) {
+        return hit.clone();
+    }
+    let parsed = low
+        .cx
+        .program
+        .class_decl(ty)
+        .and_then(|d| d.signature)
+        .and_then(|s| parse_class(&s).ok())
+        .map(Rc::new);
+    low.cx
+        .class_sig_cache
+        .borrow_mut()
+        .insert(ty, parsed.clone());
+    parsed
+}
+
+fn cached_method_sig(
+    low: &MethodLowerer<'_, '_>,
+    mid: MethodId,
+    kind: InvokeKind,
+) -> Option<(TypeId, Rc<MethodSignature>)> {
+    let key = (mid, invoke_kind_tag(kind));
+    if let Some(hit) = low.cx.method_sig_cache.borrow().get(&key) {
+        return hit.clone();
+    }
+    let resolved = low
+        .cx
+        .program
+        .resolve_method_decl(mid, kind)
+        .or_else(|| {
+            let cls = low.cx.symbols().get_method(mid)?.class;
+            low.cx.program.method_decl(mid).map(|d| (cls, d))
+        })
+        .and_then(|(decl_ty, decl)| {
+            let sig = decl.signature?;
+            let msig = parse_method(&sig).ok()?;
+            Some((decl_ty, Rc::new(msig)))
+        });
+    low.cx
+        .method_sig_cache
+        .borrow_mut()
+        .insert(key, resolved.clone());
+    resolved
+}
+
+fn cached_field_sig(low: &MethodLowerer<'_, '_>, fid: FieldId) -> Option<(TypeId, Rc<SigType>)> {
+    if let Some(hit) = low.cx.field_sig_cache.borrow().get(&fid) {
+        return hit.clone();
+    }
+    let resolved = low
+        .cx
+        .program
+        .resolve_field_decl(fid)
+        .or_else(|| {
+            let cls = low.cx.symbols().get_field(fid)?.class;
+            low.cx.program.field_decl(fid).map(|d| (cls, d))
+        })
+        .and_then(|(decl_ty, decl)| {
+            let sig = decl.signature?;
+            let fty = parse_field(&sig).ok()?;
+            Some((decl_ty, Rc::new(fty)))
+        });
+    low.cx
+        .field_sig_cache
+        .borrow_mut()
+        .insert(fid, resolved.clone());
+    resolved
+}
+
+fn resolve_sig_class(symbols: &Symbols, sc: &SigClass) -> Option<TypeId> {
+    let mut desc = String::with_capacity(32);
+    desc.push('L');
+    if !sc.package.is_empty() {
+        desc.push_str(&sc.package);
+        desc.push('/');
+    }
+    for (i, part) in sc.parts.iter().enumerate() {
+        if i > 0 {
+            desc.push('$');
+        }
+        desc.push_str(&part.name);
+    }
+    desc.push(';');
+    symbols.lookup_type(&desc)
+}
+
+fn jtype_arg_upper(arg: &JTypeArg) -> Option<&JType> {
+    match arg {
+        JTypeArg::Type(t) | JTypeArg::Extends(t) => Some(t),
+        JTypeArg::Any | JTypeArg::Super(_) => None,
+    }
+}
+
+fn sig_type_to_jtype(
+    symbols: &Symbols,
+    st: &SigType,
+    subst: &BTreeMap<&str, JType>,
+    depth: u8,
+) -> Option<JType> {
+    if depth >= MAX_ERASE_DEPTH {
+        return None;
+    }
+    match st {
+        SigType::Base(p) => Some(JType::Prim(*p)),
+        SigType::TypeVar(name) => subst.get(name.as_ref()).cloned(),
+        SigType::Class(sc) => {
+            let ty = resolve_sig_class(symbols, sc)?;
+            let raw_args = sc.parts.last().map_or(&[][..], |p| p.args.as_slice());
+            let args: Vec<JTypeArg> = raw_args
+                .iter()
+                .map(|a| match a {
+                    SigTypeArg::Any => JTypeArg::Any,
+                    SigTypeArg::Exact(t) => sig_type_to_jtype(symbols, t, subst, depth + 1)
+                        .map_or(JTypeArg::Any, JTypeArg::Type),
+                    SigTypeArg::Extends(t) => sig_type_to_jtype(symbols, t, subst, depth + 1)
+                        .map_or(JTypeArg::Any, JTypeArg::Extends),
+                    SigTypeArg::Super(t) => sig_type_to_jtype(symbols, t, subst, depth + 1)
+                        .map_or(JTypeArg::Any, JTypeArg::Super),
+                })
+                .collect();
+            Some(JType::generic(ty, args))
+        }
+        SigType::Array { dims, elem } => {
+            let mut cur = sig_type_to_jtype(symbols, elem, subst, depth + 1)?;
+            for _ in 0..*dims {
+                cur = JType::Array(Box::new(cur));
+            }
+            Some(cur)
+        }
+    }
+}
+
+/// Substitutes `owner_ty`'s class type variables inside a `JType` using `args`.
+fn subst_class_jtype(ty: &JType, owner_ty: TypeId, args: &[JTypeArg], depth: u8) -> Option<JType> {
+    if depth >= MAX_ERASE_DEPTH {
+        return None;
+    }
+    match ty {
+        JType::TypeVar {
+            owner: JTypeVarOwner::Class(ot),
+            index,
+            ..
+        } if *ot == owner_ty => args
+            .get(usize::from(*index))
+            .and_then(jtype_arg_upper)
+            .cloned(),
+        JType::Class {
+            ty: cty,
+            args: cargs,
+            ..
+        } => {
+            let mapped: Vec<JTypeArg> = cargs
+                .iter()
+                .map(|a| match a {
+                    JTypeArg::Type(t) => subst_class_jtype(t, owner_ty, args, depth + 1)
+                        .map_or_else(|| a.clone(), JTypeArg::Type),
+                    JTypeArg::Extends(t) => subst_class_jtype(t, owner_ty, args, depth + 1)
+                        .map_or_else(|| a.clone(), JTypeArg::Extends),
+                    JTypeArg::Super(t) => subst_class_jtype(t, owner_ty, args, depth + 1)
+                        .map_or_else(|| a.clone(), JTypeArg::Super),
+                    JTypeArg::Any => JTypeArg::Any,
+                })
+                .collect();
+            Some(JType::generic(*cty, mapped))
+        }
+        JType::Array(inner) => {
+            let mapped = subst_class_jtype(inner, owner_ty, args, depth + 1)?;
+            Some(JType::Array(Box::new(mapped)))
+        }
+        other => Some(other.clone()),
+    }
+}
+
+/// Walks superclasses AND superinterfaces from `(start_ty, start_args)` up to `target_decl`,
+/// substituting type arguments at each hop (supporting in-unit `ClassAst`, cross-unit DEX
+/// `dalvik.annotation.Signature`, and framework `ClassSet` signatures).
+fn supertype_args(
+    low: &MethodLowerer<'_, '_>,
+    start_ty: TypeId,
+    start_args: &[JTypeArg],
+    target_decl: TypeId,
+) -> Option<Vec<JTypeArg>> {
+    let symbols = low.cx.symbols();
+    let mut visited: BTreeSet<TypeId> = BTreeSet::new();
+    let mut queue: VecDeque<(TypeId, Vec<JTypeArg>)> = VecDeque::new();
+    visited.insert(start_ty);
+    queue.push_back((start_ty, start_args.to_vec()));
+    let mut hops = 0u8;
+    while let Some((cur_ty, cur_args)) = queue.pop_front() {
+        if cur_ty == target_decl {
+            return Some(cur_args);
+        }
+        if hops >= 48 {
+            break;
+        }
+        hops += 1;
+        // 1. Prefer in-unit `ClassAst` (already has parsed generic `superclass` & `interfaces`).
+        if let Some(cls_ast) = low.cx.class_by_ty.get(&cur_ty) {
+            for parent in cls_ast.superclass.iter().chain(&cls_ast.interfaces) {
+                if let JType::Class {
+                    ty: pty,
+                    args: pargs,
+                    ..
+                } = parent
+                {
+                    if visited.insert(*pty) {
+                        let next_args: Vec<JTypeArg> = pargs
+                            .iter()
+                            .map(|a| match a {
+                                JTypeArg::Type(t) => subst_class_jtype(t, cur_ty, &cur_args, 0)
+                                    .map_or(JTypeArg::Any, JTypeArg::Type),
+                                JTypeArg::Extends(t) => subst_class_jtype(t, cur_ty, &cur_args, 0)
+                                    .map_or(JTypeArg::Any, JTypeArg::Extends),
+                                JTypeArg::Super(t) => subst_class_jtype(t, cur_ty, &cur_args, 0)
+                                    .map_or(JTypeArg::Any, JTypeArg::Super),
+                                JTypeArg::Any => JTypeArg::Any,
+                            })
+                            .collect();
+                        queue.push_back((*pty, next_args));
+                    }
+                }
+            }
+            continue;
+        }
+        // 2. Cross-unit DEX or framework `ClassSet` generic signature (`Program::class_decl`).
+        if let Some(csig) = cached_class_sig(low, cur_ty) {
+            let mut subst: BTreeMap<&str, JType> = BTreeMap::new();
+            for (tp, arg) in csig.type_params.iter().zip(&cur_args) {
+                if let Some(t) = jtype_arg_upper(arg) {
+                    subst.insert(&tp.name, t.clone());
+                }
+            }
+            for parent in std::iter::once(&csig.superclass).chain(&csig.interfaces) {
+                if let Some(pty) = resolve_sig_class(symbols, parent) {
+                    if visited.insert(pty) {
+                        let raw_args = parent.parts.last().map_or(&[][..], |p| p.args.as_slice());
+                        let next_args: Vec<JTypeArg> = raw_args
+                            .iter()
+                            .map(|a| match a {
+                                SigTypeArg::Any => JTypeArg::Any,
+                                SigTypeArg::Exact(t) => sig_type_to_jtype(symbols, t, &subst, 0)
+                                    .map_or(JTypeArg::Any, JTypeArg::Type),
+                                SigTypeArg::Extends(t) => sig_type_to_jtype(symbols, t, &subst, 0)
+                                    .map_or(JTypeArg::Any, JTypeArg::Extends),
+                                SigTypeArg::Super(t) => sig_type_to_jtype(symbols, t, &subst, 0)
+                                    .map_or(JTypeArg::Any, JTypeArg::Super),
+                            })
+                            .collect();
+                        queue.push_back((pty, next_args));
+                    }
+                }
+            }
+            continue;
+        }
+        // 3. Fallback non-generic hierarchy step (e.g. a non-generic subclass of a generic parent).
+        if let Some(cdecl) = low.cx.program.class_decl(cur_ty) {
+            for pty in cdecl
+                .superclass
+                .into_iter()
+                .chain(cdecl.interfaces.iter().copied())
+            {
+                if visited.insert(pty) {
+                    queue.push_back((pty, Vec::new()));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Recovers the richest generic `JType` of an expression (locals, fields including framework
+/// static fields like `Bundle.CREATOR`, `this`/`super`, casts, class literals, and nested calls).
+fn expr_generic_jtype(low: &MethodLowerer<'_, '_>, expr: &Expr, depth: u8) -> Option<JType> {
+    if depth >= 6 {
+        return Some(expr.ty.clone());
+    }
+    let has_args = |t: &JType| matches!(t, JType::Class { args, .. } if !args.is_empty());
+    match &expr.kind {
+        ExprKind::Local(id) => {
+            if let Some(d) = low.local_decl(*id) {
+                if has_args(&d.ty) || !has_args(&expr.ty) {
+                    return Some(d.ty.clone());
+                }
+            }
+            Some(expr.ty.clone())
+        }
+        ExprKind::This => {
+            let args: Vec<JTypeArg> = low
+                .class
+                .type_params
+                .iter()
+                .enumerate()
+                .map(|(i, tp)| {
+                    JTypeArg::Type(JType::TypeVar {
+                        owner: JTypeVarOwner::Class(low.class.ty),
+                        index: i as u16,
+                        name: tp.name.clone(),
+                    })
+                })
+                .collect();
+            Some(JType::generic(low.class.ty, args))
+        }
+        ExprKind::Super => low
+            .class
+            .superclass
+            .clone()
+            .or_else(|| Some(expr.ty.clone())),
+        ExprKind::Cast { ty, .. } => Some(ty.clone()),
+        ExprKind::ClassLit(inner) => {
+            let cls_ty = low.cx.symbols().lookup_type("Ljava/lang/Class;")?;
+            Some(JType::generic(cls_ty, vec![JTypeArg::Type(inner.clone())]))
+        }
+        ExprKind::Field { obj, field } => {
+            if has_args(&expr.ty) {
+                return Some(expr.ty.clone());
+            }
+            if let Some((decl_cls, f_ast)) = low.cx.field_by_id.get(field) {
+                if let Some(o) = obj {
+                    if let Some(JType::Class {
+                        ty: recv_ty,
+                        args: recv_args,
+                        ..
+                    }) = expr_generic_jtype(low, o, depth + 1)
+                    {
+                        if let Some(decl_args) =
+                            supertype_args(low, recv_ty, &recv_args, decl_cls.ty)
+                        {
+                            if let Some(sub) =
+                                subst_class_jtype(&f_ast.ty, decl_cls.ty, &decl_args, 0)
+                            {
+                                return Some(sub);
+                            }
+                        }
+                    }
+                }
+                return Some(f_ast.ty.clone());
+            }
+            if let Some((decl_ty, sig_ty)) = cached_field_sig(low, *field) {
+                let mut subst: BTreeMap<&str, JType> = BTreeMap::new();
+                let owned_csig = cached_class_sig(low, decl_ty);
+                if let (Some(o), Some(csig)) = (obj, owned_csig.as_ref()) {
+                    if let Some(JType::Class {
+                        ty: recv_ty,
+                        args: recv_args,
+                        ..
+                    }) = expr_generic_jtype(low, o, depth + 1)
+                    {
+                        if let Some(decl_args) = supertype_args(low, recv_ty, &recv_args, decl_ty) {
+                            for (tp, arg) in csig.type_params.iter().zip(&decl_args) {
+                                if let Some(t) = jtype_arg_upper(arg) {
+                                    subst.insert(&tp.name, t.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(jty) = sig_type_to_jtype(low.cx.symbols(), &sig_ty, &subst, 0) {
+                    return Some(jty);
+                }
+            }
+            Some(expr.ty.clone())
+        }
+        ExprKind::Call {
+            recv,
+            target,
+            kind,
+            type_args,
+            args,
+        } => {
+            if has_args(&expr.ty) {
+                return Some(expr.ty.clone());
+            }
+            let ret_tid = match *target {
+                InvokeTarget::Method(mid) => low
+                    .cx
+                    .symbols()
+                    .get_method(mid)
+                    .and_then(|ms| low.cx.symbols().get_proto(ms.proto))
+                    .map(|pr| pr.ret),
+                _ => erase_jtype(low.cx.symbols(), &expr.ty),
+            };
+            refine_generic_call_return_inner(
+                low,
+                recv.as_deref(),
+                *target,
+                *kind,
+                type_args,
+                args,
+                None,
+                ret_tid,
+                &expr.ty,
+                depth + 1,
+            )
+            .or_else(|| Some(expr.ty.clone()))
+        }
+        _ => Some(expr.ty.clone()),
+    }
+}
+
+/// Refines a generic field read (`box.value` where `box: Box<String>` and field `value: T`).
+fn refine_generic_field_type(
+    low: &MethodLowerer<'_, '_>,
+    obj: Option<&Expr>,
+    field: FieldId,
+    fty: TypeId,
+    expr_ty: &JType,
+) -> Option<JType> {
+    let symbols = low.cx.symbols();
+    if symbols.prim(fty).is_some() || erase_jtype_in_scope(low, expr_ty) != Some(fty) {
+        return None;
+    }
+    let obj = obj?;
+    let JType::Class {
+        ty: recv_ty,
+        args: recv_args,
+        ..
+    } = expr_generic_jtype(low, obj, 0)?
+    else {
+        return None;
+    };
+    if let Some((decl_cls, f_ast)) = low.cx.field_by_id.get(&field) {
+        let decl_args = supertype_args(low, recv_ty, &recv_args, decl_cls.ty)?;
+        return subst_class_jtype(&f_ast.ty, decl_cls.ty, &decl_args, 0);
+    }
+    let (decl_ty, sig_ty) = cached_field_sig(low, field)?;
+    let csig = cached_class_sig(low, decl_ty)?;
+    let decl_args = supertype_args(low, recv_ty, &recv_args, decl_ty)?;
+    let mut subst: BTreeMap<&str, JType> = BTreeMap::new();
+    for (tp, arg) in csig.type_params.iter().zip(&decl_args) {
+        if let Some(t) = jtype_arg_upper(arg) {
+            subst.insert(&tp.name, t.clone());
+        }
+    }
+    sig_type_to_jtype(symbols, &sig_ty, &subst, 0)
+}
+
+/// Attempts to bind a method-level type variable `target_var` by unifying formal parameter
+/// signature `param_sig` against actual argument type `arg_jty` (e.g. `Class<T>` with
+/// `TextClassificationManager.class`, `T` with `arg`, `T[]` with `Foo[]`).
+fn infer_sig_method_var(
+    low: &MethodLowerer<'_, '_>,
+    param_sig: &SigType,
+    arg_jty: &JType,
+    target_var: &str,
+    depth: u8,
+) -> Option<JType> {
+    if depth >= 4 || matches!(arg_jty, JType::Null | JType::Prim(_)) {
+        return None;
+    }
+    match param_sig {
+        SigType::TypeVar(vn) if vn.as_ref() == target_var => Some(arg_jty.clone()),
+        SigType::Array { dims, elem } => {
+            let mut cur = arg_jty;
+            for _ in 0..*dims {
+                let JType::Array(inner) = cur else {
+                    return None;
+                };
+                cur = inner;
+            }
+            infer_sig_method_var(low, elem, cur, target_var, depth + 1)
+        }
+        SigType::Class(sc) => {
+            let raw_args = sc.parts.last().map_or(&[][..], |p| p.args.as_slice());
+            if raw_args.is_empty() {
+                return None;
+            }
+            let p_ty = resolve_sig_class(low.cx.symbols(), sc)?;
+            let JType::Class {
+                ty: arg_cls,
+                args: arg_targs,
+                ..
+            } = arg_jty
+            else {
+                return None;
+            };
+            let viewed_args = supertype_args(low, *arg_cls, arg_targs, p_ty)?;
+            for (p_arg, a_arg) in raw_args.iter().zip(&viewed_args) {
+                let p_inner = match p_arg {
+                    SigTypeArg::Exact(t) | SigTypeArg::Extends(t) | SigTypeArg::Super(t) => t,
+                    SigTypeArg::Any => continue,
+                };
+                if let Some(a_ty) = jtype_arg_upper(a_arg) {
+                    if let Some(hit) =
+                        infer_sig_method_var(low, p_inner, a_ty, target_var, depth + 1)
+                    {
+                        return Some(hit);
+                    }
+                }
+            }
+            None
+        }
+        SigType::Base(_) | SigType::TypeVar(_) => None,
+    }
+}
+
+/// Same as [`infer_sig_method_var`] for an in-unit `MethodAst` whose parameter types are `JType`.
+fn infer_jtype_method_var(
+    low: &MethodLowerer<'_, '_>,
+    param_jty: &JType,
+    arg_jty: &JType,
+    mid: MethodId,
+    var_idx: u16,
+    depth: u8,
+) -> Option<JType> {
+    if depth >= 4 || matches!(arg_jty, JType::Null | JType::Prim(_)) {
+        return None;
+    }
+    match param_jty {
+        JType::TypeVar {
+            owner: JTypeVarOwner::Method(om),
+            index,
+            ..
+        } if *om == mid && *index == var_idx => Some(arg_jty.clone()),
+        JType::Array(pelem) => {
+            let JType::Array(aelem) = arg_jty else {
+                return None;
+            };
+            infer_jtype_method_var(low, pelem, aelem, mid, var_idx, depth + 1)
+        }
+        JType::Class {
+            ty: p_ty,
+            args: p_args,
+            ..
+        } if !p_args.is_empty() => {
+            let JType::Class {
+                ty: arg_cls,
+                args: arg_targs,
+                ..
+            } = arg_jty
+            else {
+                return None;
+            };
+            let viewed_args = supertype_args(low, *arg_cls, arg_targs, *p_ty)?;
+            for (p_arg, a_arg) in p_args.iter().zip(&viewed_args) {
+                let Some(p_inner) = jtype_arg_upper(p_arg) else {
+                    continue;
+                };
+                if let Some(a_ty) = jtype_arg_upper(a_arg) {
+                    if let Some(hit) =
+                        infer_jtype_method_var(low, p_inner, a_ty, mid, var_idx, depth + 1)
+                    {
+                        return Some(hit);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// When an AST call node has its erased return type (`ret_jty` erases to `ret_tid`) because
+/// `generic casts` stripped the implicit erasure cast, recovers the substituted generic return
+/// type from:
+/// 1. In-unit `MethodAst` + receiver generic type arguments across superclasses & interfaces,
+/// 2. Cross-unit DEX `dalvik.annotation.Signature` and framework `ClassSet` signatures
+///    (`Program::resolve_method_decl` + `Program::class_decl` + `Program::field_decl`),
+/// 3. Method-level type variables bound by explicit `type_args` or call arguments (e.g.
+///    `Context.getSystemService(Class<T>) -> T`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "generic return refinement inspects receiver, target, kind, type args, args, extern metadata, and return types"
+)]
 fn refine_generic_call_return(
     low: &MethodLowerer<'_, '_>,
     recv: Option<&Expr>,
     target: InvokeTarget,
+    kind: InvokeKind,
+    call_type_args: &[JType],
+    args: &[Expr],
+    extern_info: Option<(TypeId, &str, &str)>,
     ret_tid: Option<TypeId>,
     ret_jty: &JType,
 ) -> Option<JType> {
-    let obj_ty = low.cx.program.object_type();
-    if ret_tid != Some(obj_ty) || erase_jtype(low.cx.symbols(), ret_jty) != Some(obj_ty) {
+    refine_generic_call_return_inner(
+        low,
+        recv,
+        target,
+        kind,
+        call_type_args,
+        args,
+        extern_info,
+        ret_tid,
+        ret_jty,
+        0,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "depth-bounded recursive helper for generic return refinement"
+)]
+fn refine_generic_call_return_inner(
+    low: &MethodLowerer<'_, '_>,
+    recv: Option<&Expr>,
+    target: InvokeTarget,
+    kind: InvokeKind,
+    call_type_args: &[JType],
+    args: &[Expr],
+    extern_info: Option<(TypeId, &str, &str)>,
+    ret_tid: Option<TypeId>,
+    ret_jty: &JType,
+    depth: u8,
+) -> Option<JType> {
+    if depth >= 6 {
         return None;
     }
-    let InvokeTarget::Method(mid) = target else {
-        return None;
-    };
-    let recv = recv?;
-    // Recover receiver's declared generic type (preferring `low.local_decl` when `recv` is a
-    // `Local` whose AST node type was stripped to raw).
-    let recv_ty = match &recv.kind {
-        ExprKind::Local(id) => low
-            .local_decl(*id)
-            .map(|d| &d.ty)
-            .filter(|t| matches!(t, JType::Class { args, .. } if !args.is_empty()))
-            .unwrap_or(&recv.ty),
-        _ => &recv.ty,
-    };
-    let JType::Class {
-        ty: mut cur_ty,
-        args: mut cur_args,
-        ..
-    } = recv_ty.clone()
-    else {
-        return None;
-    };
-    if cur_args.is_empty() {
+    let symbols = low.cx.symbols();
+    let rt = ret_tid?;
+    if symbols.prim(rt).is_some() {
         return None;
     }
-    // Common JDK generic container getters when AST call return type was stripped to raw `Object`:
-    // e.g. `List<T>.get(int) -> T`, `Iterator<T>.next() -> T`, `Map<K, V>.get(Object) -> V`.
-    let msym = low.cx.symbols().get_method(mid);
-    if let Some(ms) = msym {
-        let mname = low.cx.symbols().get_string(ms.name).unwrap_or("");
-        let mdesc = low.cx.symbols().proto_descriptor(ms.proto);
-        let cdesc = low.cx.symbols().type_desc(cur_ty);
-        if matches!(
-            (cdesc, mname, mdesc.as_str()),
-            (
-                "Ljava/util/List;" | "Ljava/util/ArrayList;",
-                "get",
-                "(I)Ljava/lang/Object;"
-            ) | ("Ljava/util/Iterator;", "next", "()Ljava/lang/Object;")
-        ) {
-            if let Some(dexrs_ast::JTypeArg::Type(t)) = cur_args.first() {
-                return Some(t.clone());
-            }
-        }
-        if matches!(
-            (cdesc, mname, mdesc.as_str()),
-            (
-                "Ljava/util/Map;" | "Ljava/util/HashMap;",
-                "get",
-                "(Ljava/lang/Object;)Ljava/lang/Object;"
-            )
-        ) {
-            if let Some(dexrs_ast::JTypeArg::Type(v)) = cur_args.get(1) {
-                return Some(v.clone());
-            }
-        }
-    }
-    // Resolve `mid` in the unit's classes to find its declaring class and generic `MethodAst.ret`.
-    let resolved_mid = low
-        .cx
-        .program
-        .resolve_method_def(mid, InvokeKind::Virtual)
-        .and_then(|(cid, idx)| {
-            low.cx
-                .program
-                .class_by_id(cid)
-                .methods
-                .get(idx)
-                .map(|d| d.id)
-        })
-        .unwrap_or(mid);
-    let (decl_cls, decl_m) = low.cx.unit.method(resolved_mid)?;
-    let JType::TypeVar {
-        owner: dexrs_ast::JTypeVarOwner::Class(owner_ty),
-        index,
-        ..
-    } = &decl_m.ret
-    else {
-        return None;
-    };
-    if *owner_ty != decl_cls.ty {
+    if erase_jtype_in_scope(low, ret_jty) != Some(rt) {
         return None;
     }
-    // Walk superclasses from `cur_ty` up to `decl_cls.ty`, substituting type arguments at each hop.
-    for _ in 0..8 {
-        if cur_ty == decl_cls.ty {
-            let dexrs_ast::JTypeArg::Type(subst) = cur_args.get(usize::from(*index))? else {
-                return None;
-            };
-            return Some(subst.clone());
-        }
-        let cid = low.cx.program.class_id(cur_ty)?;
-        let cls_ast = low.cx.class_by_id.get(&cid)?;
-        let JType::Class {
-            ty: sup_ty,
-            args: sup_args,
-            ..
-        } = cls_ast.superclass.as_ref()?
-        else {
-            return None;
-        };
-        let next_args: Vec<dexrs_ast::JTypeArg> = sup_args
-            .iter()
-            .map(|a| match a {
-                dexrs_ast::JTypeArg::Type(JType::TypeVar {
-                    owner: dexrs_ast::JTypeVarOwner::Class(ot),
-                    index: idx,
-                    ..
-                }) if *ot == cur_ty => cur_args
-                    .get(usize::from(*idx))
-                    .cloned()
-                    .unwrap_or_else(|| a.clone()),
-                other => other.clone(),
+
+    // Extract receiver's generic `(TypeId, Vec<JTypeArg>)` if present.
+    let recv_cls_args = recv.and_then(|r| match expr_generic_jtype(low, r, depth + 1)? {
+        JType::Class { ty, args, .. } => Some((ty, args)),
+        _ => None,
+    });
+
+    // 1. In-unit `MethodAst` lookup.
+    if let InvokeTarget::Method(mid) = target {
+        let resolved_mid = low
+            .cx
+            .program
+            .resolve_method_def(mid, kind)
+            .and_then(|(cid, idx)| {
+                low.cx
+                    .program
+                    .class_by_id(cid)
+                    .methods
+                    .get(idx)
+                    .map(|d| d.id)
             })
-            .collect();
-        cur_ty = *sup_ty;
-        cur_args = next_args;
+            .unwrap_or(mid);
+        if let Some((decl_cls, decl_m)) = low.cx.method_by_id.get(&resolved_mid).copied() {
+            match &decl_m.ret {
+                JType::TypeVar {
+                    owner: JTypeVarOwner::Class(owner_ty),
+                    index,
+                    ..
+                } if *owner_ty == decl_cls.ty => {
+                    let (recv_ty, recv_args) = recv_cls_args?;
+                    let decl_args = supertype_args(low, recv_ty, &recv_args, decl_cls.ty)?;
+                    return decl_args
+                        .get(usize::from(*index))
+                        .and_then(jtype_arg_upper)
+                        .cloned();
+                }
+                JType::TypeVar {
+                    owner: JTypeVarOwner::Method(om),
+                    index,
+                    ..
+                } if *om == decl_m.id => {
+                    if let Some(explicit) = call_type_args.get(usize::from(*index)) {
+                        return Some(explicit.clone());
+                    }
+                    for (jp, arg) in decl_m.params.iter().zip(args) {
+                        let Some(pdecl) = decl_m.body.local(jp.local) else {
+                            continue;
+                        };
+                        let Some(arg_ty) = expr_generic_jtype(low, arg, depth + 1) else {
+                            continue;
+                        };
+                        if let Some(hit) =
+                            infer_jtype_method_var(low, &pdecl.ty, &arg_ty, decl_m.id, *index, 0)
+                        {
+                            return Some(hit);
+                        }
+                    }
+                    return None;
+                }
+                JType::Array(inner) => {
+                    if let Some((recv_ty, recv_args)) = recv_cls_args {
+                        if let Some(decl_args) =
+                            supertype_args(low, recv_ty, &recv_args, decl_cls.ty)
+                        {
+                            if let Some(sub) = subst_class_jtype(inner, decl_cls.ty, &decl_args, 0)
+                            {
+                                return Some(JType::Array(Box::new(sub)));
+                            }
+                        }
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
     }
-    None
+
+    // 2. Cross-unit DEX or framework `ClassSet` generic signature lookup.
+    let (decl_ty, msig): (TypeId, Rc<MethodSignature>) = match target {
+        InvokeTarget::Method(mid) => cached_method_sig(low, mid, kind)?,
+        InvokeTarget::Extern(_) => {
+            let (cls, name, desc) = extern_info?;
+            let (dty, mdecl) =
+                dexrs_types::resolve_framework_method(low.cx.program, cls, name, desc)?;
+            let sig = mdecl.signature?;
+            (dty, Rc::new(parse_method(&sig).ok()?))
+        }
+        _ => return None,
+    };
+
+    let ret_sig = msig.ret.as_ref()?;
+    let mut subst: BTreeMap<&str, JType> = BTreeMap::new();
+
+    // Bind class-level type parameters of `decl_ty` from receiver's supertype view.
+    let owned_csig = cached_class_sig(low, decl_ty);
+    if let (Some((recv_ty, recv_args)), Some(csig)) = (recv_cls_args, owned_csig.as_ref()) {
+        if let Some(decl_args) = supertype_args(low, recv_ty, &recv_args, decl_ty) {
+            for (tp, arg) in csig.type_params.iter().zip(&decl_args) {
+                if let Some(t) = jtype_arg_upper(arg) {
+                    subst.insert(&tp.name, t.clone());
+                }
+            }
+        }
+    }
+
+    // Bind method-level type parameters from explicit `call_type_args` or call arguments.
+    if !msig.type_params.is_empty() {
+        for (i, tp) in msig.type_params.iter().enumerate() {
+            if let Some(explicit) = call_type_args.get(i) {
+                subst.insert(&tp.name, explicit.clone());
+                continue;
+            }
+            for (p_sig, arg) in msig.params.iter().zip(args) {
+                let Some(arg_ty) = expr_generic_jtype(low, arg, depth + 1) else {
+                    continue;
+                };
+                if let Some(hit) = infer_sig_method_var(low, p_sig, &arg_ty, &tp.name, 0) {
+                    subst.insert(&tp.name, hit);
+                    break;
+                }
+            }
+        }
+    }
+
+    if subst.is_empty() {
+        return None;
+    }
+    sig_type_to_jtype(symbols, ret_sig, &subst, 0)
 }
 
 pub(crate) fn maybe_erasure_cast(
@@ -872,7 +1536,10 @@ fn lower_expr_inner<'a>(
             if low.cx.kotlin.is_some() && fty != Some(low.cx.program.object_type()) {
                 return Ok(raw);
             }
-            maybe_erasure_cast(low, raw, fty, &expr.ty, expr.prov, fuel)
+            let effective_ty = fty
+                .and_then(|ft| refine_generic_field_type(low, obj.as_deref(), *field, ft, &expr.ty))
+                .unwrap_or_else(|| expr.ty.clone());
+            maybe_erasure_cast(low, raw, fty, &effective_ty, expr.prov, fuel)
         }
         ExprKind::ExternField {
             class,
@@ -986,6 +1653,7 @@ fn lower_expr_inner<'a>(
             recv,
             target,
             kind,
+            type_args,
             args,
             ..
         } => lower_call(
@@ -993,7 +1661,9 @@ fn lower_expr_inner<'a>(
             recv.as_deref(),
             *target,
             *kind,
+            type_args,
             args,
+            None,
             &expr.ty,
             need_val,
             true,
@@ -1019,7 +1689,9 @@ fn lower_expr_inner<'a>(
                 recv.as_deref(),
                 InvokeTarget::Extern(eid),
                 *kind,
+                &[],
                 args,
+                Some((*class, name, descriptor)),
                 &expr.ty,
                 need_val,
                 true,
@@ -1281,7 +1953,9 @@ fn lower_call<'a>(
     recv: Option<&'a Expr>,
     target: InvokeTarget,
     kind: InvokeKind,
+    call_type_args: &'a [JType],
     args: &'a [Expr],
+    extern_info: Option<(TypeId, &'a str, &'a str)>,
     ret_jty: &JType,
     need_val: bool,
     allow_erasure: bool,
@@ -1594,7 +2268,19 @@ fn lower_call<'a>(
             _ => None,
         };
         let effective_ret = special_ret
-            .or_else(|| refine_generic_call_return(low, recv, target, ret_tid, ret_jty))
+            .or_else(|| {
+                refine_generic_call_return(
+                    low,
+                    recv,
+                    target,
+                    kind,
+                    call_type_args,
+                    args,
+                    extern_info,
+                    ret_tid,
+                    ret_jty,
+                )
+            })
             .unwrap_or_else(|| ret_jty.clone());
         maybe_erasure_cast(low, raw, ret_tid, &effective_ret, prov, fuel)
     } else {
@@ -1650,6 +2336,8 @@ fn lower_synth_call<'a>(
                     InvokeTarget::Method(mid),
                     InvokeKind::Static,
                     &[],
+                    &[],
+                    None,
                     ret_jty,
                     need_val,
                     true,
@@ -1935,6 +2623,10 @@ fn lower_new<'a>(
                         && pr.params.last().is_some_and(|&last| {
                             symbols.type_desc(last)
                                 == "Lkotlin/jvm/internal/DefaultConstructorMarker;"
+                                || low.cx.kotlin.is_some_and(|kp| {
+                                    kp.runtime().role_of_type(last)
+                                        == Some(dexrs_kotlin::RuntimeRole::DefaultConstructorMarker)
+                                })
                         })
                     {
                         Some((md.id, pr.params.len() - prefix_len - 1))
@@ -4673,8 +5365,7 @@ fn unboxed_prim(symbols: &Symbols, ty: &JType) -> Option<Prim> {
     }
 }
 
-fn box_prim_of_jtype(symbols: &Symbols, ty: &JType) -> Option<Prim> {
-    let tid = ty.class_id()?;
+fn box_prim_of_type_id(symbols: &Symbols, tid: TypeId) -> Option<Prim> {
     match symbols.type_desc(tid) {
         "Ljava/lang/Boolean;" => Some(Prim::Boolean),
         "Ljava/lang/Byte;" => Some(Prim::Byte),
@@ -4686,6 +5377,11 @@ fn box_prim_of_jtype(symbols: &Symbols, ty: &JType) -> Option<Prim> {
         "Ljava/lang/Double;" => Some(Prim::Double),
         _ => None,
     }
+}
+
+fn box_prim_of_jtype(symbols: &Symbols, ty: &JType) -> Option<Prim> {
+    let tid = ty.class_id()?;
+    box_prim_of_type_id(symbols, tid)
 }
 
 pub(crate) const fn box_desc(p: Prim) -> &'static str {

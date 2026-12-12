@@ -106,6 +106,7 @@ binary_id(dexrs-format::mutation)"
 # canonicalisation was folded away only by the optimiser, overflow checks exist only in dev.
 # Every other dexrs-deobf binary runs once, in dev (or in release when it is a heavy oracle).
 DEOBF_ARITH="\
+binary_id(dexrs-vm) | \
 binary_id(dexrs-deobf) | \
 binary_id(dexrs-deobf::eval) | \
 binary_id(dexrs-deobf::fuel_memo) | \
@@ -418,7 +419,7 @@ echo "== test (release: oracles & deobf)"
 run_tests --step "test (release: oracles & deobf)" --cargo-profile release-test --rayon 2 \
     --filter "($HEAVY_ORACLES) | $DEOBF_ARITH" \
     "${HEAVY_REQUIRE[@]}" -- \
-    -p dexrs -p dexrs-deobf -p dexrs-naming -p dexrs-decompile -p dexrs-smali \
+    -p dexrs -p dexrs-vm -p dexrs-deobf -p dexrs-naming -p dexrs-decompile -p dexrs-smali \
     -p dexrs-verify -p dexrs-types -p dexrs-idioms -p dexrs-structure \
     -p dexrs-model -p dexrs-format
 if [ "$APK" = 1 ]; then

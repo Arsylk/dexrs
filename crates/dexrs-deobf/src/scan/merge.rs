@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use dexrs_ir::Fuel;
+use dexrs_ir::{
+    ArrayData, Block, BlockId, ConstValue, Def, EdgeKind, Fuel, InstId, MethodIr, Op, Terminator,
+    ValueId,
+};
 use dexrs_model::{ClassDef, FieldId, MethodId, Program, Role, StringId, Subtype, TypeId};
 use dexrs_plugin::{ClassScan, StageCx, WireArray, WireValue};
 
@@ -11,11 +14,57 @@ use super::graph::{Chain, Graph, HIERARCHY_LIMIT, Supers, Supertypes};
 use super::purity::Purity;
 use super::worlds::{FieldInfo, Out, Reflective, World};
 use super::{
-    ClassData, ClinitOrderRefusal, CtorScan, Denote, DuringEnlargement, Establish, SuperCall,
-    UnresolvedWrite, UnscannedReason,
+    ClassData, ClinitOrderRefusal, CtorScan, Denote, DuringEnlargement, Establish, IntHelperInst,
+    IntHelperSummary, MAX_INT_HELPER_INSTS, SuperCall, UnresolvedWrite, UnscannedReason,
 };
-use crate::facts::{ClassFacts, EvalFacts, TrustCounts, TrustRule};
+use crate::cfg::CfgDeobfOptions;
+use crate::cfg::opaque::KnownBits32;
+use crate::facts::{ClassFacts, EvalFacts, StaticIntRange, TrustCounts, TrustRule};
 use crate::options::DeobfOptions;
+
+/// Maximum number of distinct constant values kept in a sound [`StaticIntRange`].
+const MAX_STATIC_INT_RANGE_VALUES: usize = 32;
+
+/// Maximum number of distinct writing methods inspected during dead-write promotion.
+const MAX_PROMO_METHODS: usize = 1024;
+
+/// Maximum number of dead-write promotion rounds in [`Merge::promote_dead_static_int_writes`].
+const MAX_PROMO_ROUNDS: usize = 8;
+
+/// Per-method fuel cap during dead-write promotion.
+const PROMO_METHOD_FUEL: u64 = 250_000;
+
+/// Total fuel cap across all dead-write promotion work in one merge.
+const MAX_PROMO_TOTAL_FUEL: u64 = 40_000_000;
+
+/// Maximum number of candidate classes inspected for post-promotion `<clinit>` table recovery.
+const MAX_TABLE_RECOVERY_CLASSES: usize = 64;
+
+/// Per-method fuel cap during post-promotion `<clinit>` table recovery.
+const TABLE_RECOVERY_METHOD_FUEL: u64 = 250_000;
+
+/// Total fuel cap across all post-promotion `<clinit>` table recovery work in one merge.
+const MAX_TABLE_RECOVERY_TOTAL_FUEL: u64 = 10_000_000;
+
+/// Maximum deterministic prefix steps walked from `ir.entry` in post-promotion `<clinit>`
+/// table recovery when a switch dispatcher remains live after a constant entry prefix.
+const MAX_CLINIT_PREFIX_STEPS: usize = 16;
+
+/// A candidate sound constant-set range for a static `int` field with constant-only
+/// non-`<clinit>` writes.
+#[derive(Clone, Debug)]
+struct IntRangeCandidate {
+    /// Declaring class of the field.
+    class: TypeId,
+    /// Initial value after `<clinit>` (from `<clinit>` simulation or DEX encoded default).
+    v0: i32,
+    /// Sound range and known-bits summary over `{v0, v1, ...}`.
+    range: StaticIntRange,
+    /// Distinct methods performing the non-`<clinit>` constant writes to this field.
+    writers: BTreeSet<MethodId>,
+    /// Whether ruling out reflective writes depended on `trust-statics` rule (a).
+    rests_on_writes: bool,
+}
 
 fn charge(fuel: &mut Fuel, n: u64) -> Result<(), Out> {
     fuel.consume(n).map_err(|_| Out)
@@ -91,6 +140,9 @@ struct ClassValues {
     reads: Vec<(dexrs_model::CodeUnit, WireValue)>,
     /// The `String` statics §4.6 rule 3 refused, with the site to report.
     refused: Vec<(FieldId, Option<(MethodId, dexrs_model::CodeUnit)>)>,
+    /// Sound constant-set range candidates for static `int` fields with constant-only
+    /// non-`<clinit>` writes.
+    int_ranges: Vec<(FieldId, IntRangeCandidate)>,
 }
 
 /// Merges `scans` into the facts.
@@ -249,6 +301,11 @@ struct Merge<'a, 'p> {
     callers: HashMap<MethodId, BTreeSet<MethodId>>,
     /// Where each scanned method's scan is: class and method index.
     scans: HashMap<MethodId, (usize, usize)>,
+    /// Constant non-`<clinit>` writes to static `int` fields: `field -> [(method, value, inst)]`.
+    static_int_const_writes: BTreeMap<FieldId, Vec<(MethodId, i32, InstId)>>,
+    /// Static `int` fields with a non-constant non-`<clinit>` write (or unconfirmed helper
+    /// write).
+    static_int_nonconst_writes: HashSet<FieldId>,
 }
 
 impl<'a, 'p> Merge<'a, 'p> {
@@ -281,12 +338,15 @@ impl<'a, 'p> Merge<'a, 'p> {
             computed_names: false,
             callers: HashMap::new(),
             scans: HashMap::new(),
+            static_int_const_writes: BTreeMap::new(),
+            static_int_nonconst_writes: HashSet::new(),
         };
         m.globals(facts, fuel)?;
         m.worlds(fuel)?;
         m.report_poison(facts, fuel)?;
         let mut graph = Graph::new(program, data, fuel).ok_or(Out)?;
         let run_rules = m.rules;
+        let cfg_enabled = cx.opts.is_enabled(crate::CFG_ID);
         // Every primary class gets its class facts; during(D) only where a static is
         // recorded (the only query that reads it, §4.6 rule 2).
         let mut disabled_fields = 0u64;
@@ -305,7 +365,7 @@ impl<'a, 'p> Merge<'a, 'p> {
             if !d.unscanned.is_empty() {
                 disabled_classes += 1;
             }
-            let cv = m.static_values(d, cd, &mut graph, run_rules, fuel)?;
+            let cv = m.static_values(d, cd, &mut graph, run_rules, cfg_enabled, fuel)?;
             disabled_fields += cv.disabled;
             for &(f, site) in &cv.refused {
                 facts.push_clinit_order(ClinitOrderRefusal {
@@ -327,7 +387,7 @@ impl<'a, 'p> Merge<'a, 'p> {
                     if vleft.is_empty() && rleft.is_empty() {
                         break;
                     }
-                    let v = m.static_values(d, cd, &mut graph, rules, fuel)?;
+                    let v = m.static_values(d, cd, &mut graph, rules, false, fuel)?;
                     let kept: BTreeSet<FieldId> = v.values.iter().map(|(f, _)| *f).collect();
                     let rkept: BTreeSet<dexrs_model::CodeUnit> =
                         v.reads.iter().map(|(at, _)| *at).collect();
@@ -352,6 +412,9 @@ impl<'a, 'p> Merge<'a, 'p> {
         }
         let mut read_rests: HashMap<usize, Vec<(dexrs_model::CodeUnit, TrustRule)>> =
             read_rests.into_iter().collect();
+        let mut int_candidates: BTreeMap<FieldId, IntRangeCandidate> = BTreeMap::new();
+        let mut during_computed: BTreeSet<TypeId> = BTreeSet::new();
+        let mut strict_classes: BTreeMap<TypeId, ClassFacts> = BTreeMap::new();
         for (di, cv, rests) in statics {
             charge(fuel, 1)?;
             let d = data.get(di).ok_or(Out)?;
@@ -362,10 +425,17 @@ impl<'a, 'p> Merge<'a, 'p> {
                 during_everything: true,
                 clinit: d.clinit,
             };
-            // during(D) is read for a recorded static (§4.6 rule 2) and for a frozen
-            // singleton (§10.6), so it is computed for a class with a candidate too.
+            // during(D) is read for a recorded static (§4.6 rule 2), for a frozen singleton
+            // (§10.6), and for `StaticIntRange` / `int_helper` candidates when `cfg-deobf`
+            // is enabled.
             let singleton = d.sim.as_ref().is_some_and(|x| !x.singletons.is_empty());
-            if !cv.values.is_empty() || singleton {
+            let has_int_range = !cv.int_ranges.is_empty();
+            let has_int_helper_own = d.int_helpers.iter().any(|h| h.class == ty);
+            if !cv.values.is_empty()
+                || singleton
+                || (cfg_enabled && (has_int_range || has_int_helper_own))
+            {
+                during_computed.insert(ty);
                 if let Chain::Nodes(roots) = graph.chain(ty, fuel).ok_or(Out)? {
                     let skip = !run_rules.callbacks;
                     let reach = graph.reach(&roots, &[], &[], &[], skip, fuel).ok_or(Out)?;
@@ -385,6 +455,17 @@ impl<'a, 'p> Merge<'a, 'p> {
                     // Rule (c): the reads only the skipped callback edges would refuse.
                     if skip && reach.skipped && !cf.during_everything {
                         let strict = graph.reach(&roots, &[], &[], &[], false, fuel).ok_or(Out)?;
+                        let strict_cf = ClassFacts {
+                            init_pure: false,
+                            during: if strict.everything {
+                                BTreeSet::new()
+                            } else {
+                                strict.methods.iter().copied().collect()
+                            },
+                            during_everything: strict.everything,
+                            clinit: d.clinit,
+                        };
+                        strict_classes.insert(ty, strict_cf);
                         let extra = (!strict.everything).then(|| {
                             strict
                                 .methods
@@ -403,6 +484,9 @@ impl<'a, 'p> Merge<'a, 'p> {
             for (f, r) in rests {
                 facts.set_static_rests(f, r);
             }
+            for (f, cand) in cv.int_ranges {
+                int_candidates.insert(f, cand);
+            }
             if let Some(clinit) = d.clinit {
                 let rr: HashMap<dexrs_model::CodeUnit, TrustRule> = read_rests
                     .remove(&di)
@@ -414,6 +498,41 @@ impl<'a, 'p> Merge<'a, 'p> {
                     facts.insert_clinit_read(clinit, at, v, rests);
                 }
             }
+        }
+        // Dead-write static promotion, 0-arg `()I` helper ranges, 1-arg `hashCode()` proxies,
+        // and post-promotion `<clinit>` constant-table recovery (ONLY when `cfg-deobf` is
+        // enabled).
+        if cfg_enabled {
+            m.populate_hashcode_proxies(facts, fuel)?;
+            let mut strict_probe = m.promote_dead_static_int_writes(
+                cx,
+                facts,
+                &strict_classes,
+                &mut int_candidates,
+                &mut trust,
+                fuel,
+            )?;
+            for (f, cand) in int_candidates {
+                if let Some(sp) = strict_probe.as_mut() {
+                    if !cand.rests_on_writes {
+                        sp.insert_static_int_range(f, cand.range);
+                    }
+                }
+                facts.insert_static_int_range(f, cand.range);
+            }
+            m.populate_int_helper_ranges(facts, fuel)?;
+            if let Some(sp) = strict_probe.as_mut() {
+                m.populate_int_helper_ranges(sp, fuel)?;
+            }
+            m.recover_clinit_tables(
+                cx,
+                &mut graph,
+                &mut during_computed,
+                facts,
+                strict_probe.as_ref(),
+                &mut trust,
+                fuel,
+            )?;
         }
         facts.set_disabled(disabled_fields, disabled_classes);
         facts.set_trust_counts(trust);
@@ -475,12 +594,22 @@ impl<'a, 'p> Merge<'a, 'p> {
                         + ms.const_strings.len()
                         + ms.static_calls.len()
                         + ms.direct.len()
-                        + ms.edges.len()) as u64,
+                        + ms.edges.len()
+                        + ms.static_int_const_writes.len()
+                        + ms.static_int_nonconst_writes.len()) as u64,
                 )?;
                 for &(f, _) in &ms.untrusted {
                     self.untrusted.insert(f);
                     self.stored.insert(f);
                 }
+                for &(f, val, inst) in &ms.static_int_const_writes {
+                    self.static_int_const_writes
+                        .entry(f)
+                        .or_default()
+                        .push((ms.id, val, inst));
+                }
+                self.static_int_nonconst_writes
+                    .extend(ms.static_int_nonconst_writes.iter().copied());
                 self.stored.extend(ms.helper_writes.iter().copied());
                 helper_written.extend(ms.helper_writes.iter().copied());
                 self.array_bad.extend(ms.array_bad.iter().copied());
@@ -572,6 +701,8 @@ impl<'a, 'p> Merge<'a, 'p> {
                 if !ok.contains(&ms.id) {
                     self.untrusted.extend(ms.helper_writes.iter().copied());
                     self.array_bad.extend(ms.helper_array_bad.iter().copied());
+                    self.static_int_nonconst_writes
+                        .extend(ms.helper_writes.iter().copied());
                 }
             }
         }
@@ -701,18 +832,16 @@ impl<'a, 'p> Merge<'a, 'p> {
         Ok(())
     }
 
-    /// Whether field `f` (of class `class`) has an untrusted write (§4.3) under `rules`:
-    /// an untrusted `sput` or `iput`, a method handle naming it, or a reflective write that
-    /// reaches it (an unresolved one reaching a static only under rule (a)). `class_sets` are
-    /// the indices of the write sets that include its class.
-    fn is_untrusted(
+    /// Whether field `info` has a method-handle or reflective write under `rules` (ignoring
+    /// direct `sput`/`iput` untrusted writes).
+    fn has_reflective_or_handle_write(
         &mut self,
         info: &FieldInfo<'_>,
         rules: Rules,
         class_sets: &[usize],
         fuel: &mut Fuel,
     ) -> Result<bool, Out> {
-        if self.untrusted.contains(&info.id) || self.handle_fields.contains(&info.id) {
+        if self.handle_fields.contains(&info.id) {
             return Ok(true);
         }
         let p = self.program;
@@ -732,6 +861,23 @@ impl<'a, 'p> Merge<'a, 'p> {
             offsets,
             fuel,
         )
+    }
+
+    /// Whether field `f` (of class `class`) has an untrusted write (§4.3) under `rules`:
+    /// an untrusted `sput` or `iput`, a method handle naming it, or a reflective write that
+    /// reaches it (an unresolved one reaching a static only under rule (a)). `class_sets` are
+    /// the indices of the write sets that include its class.
+    fn is_untrusted(
+        &mut self,
+        info: &FieldInfo<'_>,
+        rules: Rules,
+        class_sets: &[usize],
+        fuel: &mut Fuel,
+    ) -> Result<bool, Out> {
+        if self.untrusted.contains(&info.id) {
+            return Ok(true);
+        }
+        self.has_reflective_or_handle_write(info, rules, class_sets, fuel)
     }
 
     /// Whether static field `info` is obtained by a reflective lookup (§4.4) under `rules`:
@@ -768,6 +914,7 @@ impl<'a, 'p> Merge<'a, 'p> {
     #[allow(
         clippy::too_many_lines,
         clippy::many_single_char_names,
+        clippy::too_many_arguments,
         reason = "the rules of §4.4 to §4.6 for one class, kept together, in the merge's short names"
     )]
     fn static_values(
@@ -776,6 +923,7 @@ impl<'a, 'p> Merge<'a, 'p> {
         cd: &ClassDef,
         graph: &mut Graph<'_, '_>,
         rules: Rules,
+        collect_int_ranges: bool,
         fuel: &mut Fuel,
     ) -> Result<ClassValues, Out> {
         let p = self.program;
@@ -954,6 +1102,108 @@ impl<'a, 'p> Merge<'a, 'p> {
                 Val::Dex(v) => v,
             };
             out.values.push((fd.id, value));
+        }
+        // Sound constant-set ranges for static `int` fields that were not recorded in
+        // `out.values` because they have non-`<clinit>` writes, when every write in the
+        // program is a known `i32` constant and no reflective/handle write reaches them.
+        if collect_int_ranges
+            && !self.unscanned.classes.contains(&cd.ty)
+            && !self.unscanned.disqualifies()
+        {
+            let recorded: HashSet<FieldId> = out.values.iter().map(|(f, _)| *f).collect();
+            let mut strict_sets: Option<Vec<usize>> = None;
+            for (k, fd) in cd.fields.iter().enumerate() {
+                if !fd.is_static || recorded.contains(&fd.id) {
+                    continue;
+                }
+                let Some(fs) = s.get_field(fd.id) else {
+                    continue;
+                };
+                if s.type_desc(fs.ty) != "I" {
+                    continue;
+                }
+                if self.static_int_nonconst_writes.contains(&fd.id)
+                    || !self.static_int_const_writes.contains_key(&fd.id)
+                {
+                    continue;
+                }
+                let info = FieldInfo::of(p, cd.ty, fd);
+                if self.has_reflective_or_handle_write(&info, rules, &class_sets, fuel)? {
+                    continue;
+                }
+                let v0 = match sim_values.get(&fd.id) {
+                    Some(Some(WireValue::Int(v))) => *v,
+                    Some(_) => continue,
+                    None => {
+                        let constant = decls
+                            .as_ref()
+                            .and_then(|ds| ds.get(k))
+                            .and_then(|dd| dd.constant.as_ref());
+                        match constant {
+                            Some(c) => match super::sim::initial_wire(p, "I", c) {
+                                Some(WireValue::Int(v)) => v,
+                                _ => continue,
+                            },
+                            None => 0,
+                        }
+                    }
+                };
+                let (vals, writers) = {
+                    let Some(writes) = self.static_int_const_writes.get(&fd.id) else {
+                        continue;
+                    };
+                    if writes.is_empty() {
+                        continue;
+                    }
+                    charge(fuel, 1 + writes.len() as u64)?;
+                    let mut vals: BTreeSet<i32> = BTreeSet::new();
+                    vals.insert(v0);
+                    let mut writers: BTreeSet<MethodId> = BTreeSet::new();
+                    for &(wm, val, _) in writes {
+                        vals.insert(val);
+                        writers.insert(wm);
+                        if vals.len() > MAX_STATIC_INT_RANGE_VALUES {
+                            break;
+                        }
+                    }
+                    (vals, writers)
+                };
+                if vals.len() > MAX_STATIC_INT_RANGE_VALUES {
+                    continue;
+                }
+                let Some(range) = StaticIntRange::from_values(cd.ty, vals) else {
+                    continue;
+                };
+                let rests_on_writes = if rules.writes {
+                    false
+                } else {
+                    let ssets = if let Some(sets) = &strict_sets {
+                        sets.clone()
+                    } else {
+                        let sw = self.strict.as_ref().ok_or(Out)?;
+                        let sets = sw.writes.class_sets(
+                            p,
+                            &mut self.supers,
+                            cd.ty,
+                            self.refl.static_offsets,
+                            fuel,
+                        )?;
+                        strict_sets = Some(sets.clone());
+                        sets
+                    };
+                    self.has_reflective_or_handle_write(&info, Rules::STRICT, &ssets, fuel)?
+                };
+                out.int_ranges.push((
+                    fd.id,
+                    IntRangeCandidate {
+                        class: cd.ty,
+                        v0,
+                        range,
+                        writers,
+                        rests_on_writes,
+                    },
+                ));
+            }
         }
         // §4.6's in-<clinit> reads: before the first point the stale-region rule drops
         // values from, of statics with no untrusted write whose arrays pass §4.4.
@@ -1213,6 +1463,1134 @@ impl<'a, 'p> Merge<'a, 'p> {
         out.dedup();
         Ok(Some(out))
     }
+
+    /// Builds a lightweight probe [`EvalFacts`] containing `ClassFacts`, scalar static
+    /// constants (no arrays or strings copied), candidate [`StaticIntRange`]s, and pure
+    /// 1-arg `hashCode()` proxies.
+    ///
+    /// When `strict_only` is `true`, only strictly-proven static values (`static_trust == None`),
+    /// strict `during(D)` sets (`strict_classes`), and `!cand.rests_on_writes` candidates are
+    /// included.
+    fn build_probe_facts(
+        &self,
+        facts: &EvalFacts,
+        strict_classes: &BTreeMap<TypeId, ClassFacts>,
+        candidates: &BTreeMap<FieldId, IntRangeCandidate>,
+        strict_only: bool,
+        fuel: &mut Fuel,
+    ) -> Option<EvalFacts> {
+        let mut probe = EvalFacts::new();
+        for (ty, cf) in facts.classes() {
+            fuel.consume(1).ok()?;
+            let eff = if strict_only {
+                strict_classes.get(&ty).unwrap_or(cf)
+            } else {
+                cf
+            };
+            probe.set_class(ty, eff.clone());
+        }
+        for (fid, sf) in facts.statics() {
+            fuel.consume(1).ok()?;
+            if strict_only && facts.static_trust(fid).is_some() {
+                continue;
+            }
+            match sf.value {
+                WireValue::Int(_)
+                | WireValue::Boolean(_)
+                | WireValue::Byte(_)
+                | WireValue::Char(_)
+                | WireValue::Short(_)
+                | WireValue::Long(_) => {
+                    probe.insert_static(fid, sf.class, sf.value.clone());
+                }
+                _ => {}
+            }
+        }
+        for (&fid, cand) in candidates {
+            fuel.consume(1).ok()?;
+            if strict_only && cand.rests_on_writes {
+                continue;
+            }
+            probe.insert_static_int_range(fid, cand.range);
+        }
+        for d in self.data {
+            if !d.primary || d.hashcode_proxies.is_empty() {
+                continue;
+            }
+            fuel.consume(d.hashcode_proxies.len() as u64).ok()?;
+            for &mid in &d.hashcode_proxies {
+                probe.insert_hashcode_proxy(mid);
+            }
+        }
+        Some(probe)
+    }
+
+    /// Runs up to [`MAX_PROMO_ROUNDS`] fuel-bounded rounds of opaque-predicate folding against
+    /// `probe_facts` over `base_lifted`, refreshing 0-arg `()I` helper ranges before each
+    /// round, and returns every promoted field `(FieldId -> (class, v0))`.
+    fn run_promotion_probe(
+        &self,
+        probe_facts: &mut EvalFacts,
+        mut candidates: BTreeMap<FieldId, IntRangeCandidate>,
+        base_lifted: &BTreeMap<MethodId, MethodIr>,
+        promo_fuel: &mut Fuel,
+    ) -> BTreeMap<FieldId, (TypeId, i32)> {
+        let mut promoted_all: BTreeMap<FieldId, (TypeId, i32)> = BTreeMap::new();
+        let mut overrides: BTreeMap<MethodId, MethodIr> = BTreeMap::new();
+        let symbols = Some(self.program.symbols());
+        let throwable = Some(self.program.throwable_type());
+
+        for _round in 0..MAX_PROMO_ROUNDS {
+            if candidates.is_empty() || promo_fuel.is_exhausted() {
+                break;
+            }
+            if self
+                .populate_int_helper_ranges(probe_facts, promo_fuel)
+                .is_err()
+            {
+                break;
+            }
+
+            let mut needed_writers: BTreeSet<MethodId> = BTreeSet::new();
+            let mut unpromotable: BTreeSet<FieldId> = BTreeSet::new();
+            for (&fid, cand) in &candidates {
+                if cand.writers.iter().all(|w| base_lifted.contains_key(w)) {
+                    needed_writers.extend(cand.writers.iter().copied());
+                } else {
+                    unpromotable.insert(fid);
+                }
+            }
+            if needed_writers.is_empty() {
+                break;
+            }
+
+            let mut surviving: BTreeSet<FieldId> = unpromotable;
+            let mut failed_writers: BTreeSet<MethodId> = BTreeSet::new();
+
+            for wm in needed_writers {
+                if promo_fuel.is_exhausted() {
+                    failed_writers.insert(wm);
+                    continue;
+                }
+                let Some(ir) = overrides.get(&wm).or_else(|| base_lifted.get(&wm)) else {
+                    failed_writers.insert(wm);
+                    continue;
+                };
+                let method_cap = promo_fuel.remaining().min(PROMO_METHOD_FUEL);
+                let mut method_fuel = Fuel::new(method_cap);
+                let op = crate::cfg::opaque::fold_opaque(
+                    ir,
+                    symbols,
+                    throwable,
+                    Some(probe_facts),
+                    Some(self.program),
+                    wm,
+                    &mut method_fuel,
+                );
+                let _ = promo_fuel.consume(method_cap - method_fuel.remaining());
+
+                if op.fuel_exhausted {
+                    failed_writers.insert(wm);
+                    continue;
+                }
+                if let Some(cleaned) = op.ir {
+                    overrides.insert(wm, cleaned);
+                }
+                let Some(cur_ir) = overrides.get(&wm).or_else(|| base_lifted.get(&wm)) else {
+                    failed_writers.insert(wm);
+                    continue;
+                };
+                if !surviving_static_puts(self.program, cur_ir, &mut surviving, promo_fuel) {
+                    failed_writers.insert(wm);
+                }
+            }
+
+            // Fail closed for any candidate whose writer failed or ran out of fuel.
+            for (&fid, cand) in &candidates {
+                if cand.writers.iter().any(|w| failed_writers.contains(w)) {
+                    surviving.insert(fid);
+                }
+            }
+
+            let promoted: Vec<FieldId> = candidates
+                .keys()
+                .copied()
+                .filter(|fid| !surviving.contains(fid))
+                .collect();
+            if promoted.is_empty() {
+                break;
+            }
+            for fid in promoted {
+                if let Some(cand) = candidates.remove(&fid) {
+                    promoted_all.insert(fid, (cand.class, cand.v0));
+                    probe_facts.insert_static(fid, cand.class, WireValue::Int(cand.v0));
+                    if let Some(exact_range) = StaticIntRange::from_values(cand.class, [cand.v0]) {
+                        probe_facts.insert_static_int_range(fid, exact_range);
+                    }
+                }
+            }
+        }
+        promoted_all
+    }
+
+    /// Runs up to [`MAX_PROMO_ROUNDS`] fuel-bounded rounds of opaque-predicate folding on the
+    /// constant-only non-`<clinit>` writers of `candidates`, promoting any static `int` field
+    /// whose every non-`<clinit>` write disappears into an exact static fact
+    /// `WireValue::Int(v0)`.
+    ///
+    /// When `trust-statics` is enabled (`self.rules == Rules::TRUSTING`), runs a strict probe
+    /// first (using only strict facts and strict `during(D)`) and then a trusting probe so any
+    /// field promoted only due to trusting facts is accurately attributed to
+    /// [`TrustRule::Writes`] in `facts` and `trust`.
+    ///
+    /// Returns the strictly-proven probe [`EvalFacts`] when `self.rules == Rules::TRUSTING`
+    /// and trusting facts differ from strict facts (reused for post-promotion table-recovery
+    /// provenance), else `None`.
+    fn promote_dead_static_int_writes(
+        &self,
+        cx: &StageCx<'_>,
+        facts: &mut EvalFacts,
+        strict_classes: &BTreeMap<TypeId, ClassFacts>,
+        candidates: &mut BTreeMap<FieldId, IntRangeCandidate>,
+        trust: &mut TrustCounts,
+        fuel: &mut Fuel,
+    ) -> Result<Option<EvalFacts>, Out> {
+        let is_trusting = self.rules == Rules::TRUSTING;
+        let has_trusting_delta = is_trusting
+            && (!strict_classes.is_empty()
+                || facts
+                    .statics()
+                    .any(|(fid, _)| facts.static_trust(fid).is_some())
+                || candidates.values().any(|c| c.rests_on_writes));
+
+        let promo_budget = (fuel.remaining() / 4).min(MAX_PROMO_TOTAL_FUEL);
+        let mut promo_fuel = Fuel::new(promo_budget);
+
+        if candidates.is_empty() {
+            let sp = if has_trusting_delta {
+                self.build_probe_facts(facts, strict_classes, candidates, true, &mut promo_fuel)
+            } else {
+                None
+            };
+            charge(fuel, promo_budget - promo_fuel.remaining())?;
+            return Ok(sp);
+        }
+
+        let Some(mut strict_probe) =
+            self.build_probe_facts(facts, strict_classes, candidates, true, &mut promo_fuel)
+        else {
+            charge(fuel, promo_budget - promo_fuel.remaining())?;
+            return Ok(None);
+        };
+
+        // Lift up to `MAX_PROMO_METHODS` distinct writing methods once in deterministic
+        // `MethodId` order. Any writer outside the cap fails closed (its writes stay live).
+        let mut all_writers: BTreeSet<MethodId> = BTreeSet::new();
+        for cand in candidates.values() {
+            all_writers.extend(cand.writers.iter().copied());
+        }
+        let mut base_lifted: BTreeMap<MethodId, MethodIr> = BTreeMap::new();
+        for wm in all_writers.into_iter().take(MAX_PROMO_METHODS) {
+            if promo_fuel.is_exhausted() {
+                break;
+            }
+            let lift_cap = promo_fuel.remaining().min(PROMO_METHOD_FUEL);
+            let mut lift_fuel = Fuel::new(lift_cap);
+            let ir = (cx.lift)(wm, &mut lift_fuel);
+            let _ = promo_fuel.consume(lift_cap - lift_fuel.remaining());
+            if let Some(ir) = ir {
+                if ir.method == wm {
+                    base_lifted.insert(wm, ir);
+                }
+            }
+        }
+
+        // 1. Strict probe: uses ONLY strict facts, strict `during(D)`, and `!rests_on_writes`.
+        let strict_cands: BTreeMap<FieldId, IntRangeCandidate> = candidates
+            .iter()
+            .filter(|(_, c)| !c.rests_on_writes)
+            .map(|(&fid, c)| (fid, c.clone()))
+            .collect();
+        let strictly_promoted = self.run_promotion_probe(
+            &mut strict_probe,
+            strict_cands,
+            &base_lifted,
+            &mut promo_fuel,
+        );
+
+        // 2. Trusting probe (only when `trust-statics` is on and trusting facts differ).
+        if has_trusting_delta {
+            let trusting_promoted = if let Some(mut trusting_probe) =
+                self.build_probe_facts(facts, strict_classes, candidates, false, &mut promo_fuel)
+            {
+                self.run_promotion_probe(
+                    &mut trusting_probe,
+                    candidates.clone(),
+                    &base_lifted,
+                    &mut promo_fuel,
+                )
+            } else {
+                BTreeMap::new()
+            };
+            let mut final_promoted = strictly_promoted.clone();
+            for (fid, val) in trusting_promoted {
+                final_promoted.entry(fid).or_insert(val);
+            }
+            for (fid, (class, v0)) in final_promoted {
+                candidates.remove(&fid);
+                facts.insert_static(fid, class, WireValue::Int(v0));
+                if !strictly_promoted.contains_key(&fid) {
+                    facts.set_static_rests(fid, TrustRule::Writes);
+                    if let Some(c) = trust.values.get_mut(TrustRule::Writes.index()) {
+                        *c += 1;
+                    }
+                }
+            }
+            charge(fuel, promo_budget - promo_fuel.remaining())?;
+            return Ok(Some(strict_probe));
+        }
+
+        // No trusting delta (either `trust-statics` is off or every fact is already strict).
+        for (fid, (class, v0)) in strictly_promoted {
+            candidates.remove(&fid);
+            facts.insert_static(fid, class, WireValue::Int(v0));
+        }
+        charge(fuel, promo_budget - promo_fuel.remaining())?;
+        Ok(None)
+    }
+
+    /// Inserts every pure single-block 1-arg static `hashCode()` proxy declared on primary
+    /// classes into `facts`.
+    fn populate_hashcode_proxies(&self, facts: &mut EvalFacts, fuel: &mut Fuel) -> Result<(), Out> {
+        for d in self.data {
+            if !d.primary || d.hashcode_proxies.is_empty() {
+                continue;
+            }
+            charge(fuel, d.hashcode_proxies.len() as u64)?;
+            for &mid in &d.hashcode_proxies {
+                facts.insert_hashcode_proxy(mid);
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluates every pure 0-arg static `()I` helper summary over `facts`'s recorded static
+    /// values and static `int` ranges using [`KnownBits32`], inserting sound helper ranges
+    /// into `facts`.
+    fn populate_int_helper_ranges(
+        &self,
+        facts: &mut EvalFacts,
+        fuel: &mut Fuel,
+    ) -> Result<(), Out> {
+        for d in self.data {
+            if !d.primary || d.int_helpers.is_empty() {
+                continue;
+            }
+            for helper in &d.int_helpers {
+                charge(fuel, 1 + helper.insts.len() as u64)?;
+                if let Some(range) = eval_int_helper(helper, facts) {
+                    facts.insert_int_helper_range(helper.method, range);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Post-promotion `<clinit>` constant primitive-array table recovery (ONLY when `cfg-deobf`
+    /// is enabled).
+    ///
+    /// Recovers constant `[B`, `[C`, `[S`, `[I`, `[J` static fields whose `<clinit>` was
+    /// switch-flattened or called an unmodelled framework method before `sput-object`,
+    /// whenever the cleaned `<clinit>` has a single reachable `NewArray` + `FillArrayData` +
+    /// `StaticPut` sequence whose block dominates every reachable `Return` and the array is
+    /// never mutated or leaked anywhere in the program.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "sound post-promotion <clinit> table recovery with trust attribution"
+    )]
+    fn recover_clinit_tables(
+        &mut self,
+        cx: &StageCx<'_>,
+        graph: &mut Graph<'_, '_>,
+        during_computed: &mut BTreeSet<TypeId>,
+        facts: &mut EvalFacts,
+        strict_facts: Option<&EvalFacts>,
+        trust: &mut TrustCounts,
+        fuel: &mut Fuel,
+    ) -> Result<(), Out> {
+        if self.unscanned.disqualifies() {
+            return Ok(());
+        }
+        let p = self.program;
+        let s = p.symbols();
+        let run_rules = self.rules;
+        let max_table = usize::try_from(self.opts.max_table_size).unwrap_or(usize::MAX);
+        if max_table == 0 {
+            return Ok(());
+        }
+
+        // Gather fields written outside their declaring class's `<clinit>` or by any helper.
+        let mut non_clinit_written: HashSet<FieldId> = HashSet::new();
+        let mut clinit_untrusted: HashMap<MethodId, BTreeSet<FieldId>> = HashMap::new();
+        for d in self.data {
+            for ms in &d.methods {
+                charge(
+                    fuel,
+                    1 + (ms.untrusted.len() + ms.helper_writes.len()) as u64,
+                )?;
+                for &(f, _) in &ms.untrusted {
+                    if ms.is_clinit && Some(ms.id) == d.clinit {
+                        clinit_untrusted.entry(ms.id).or_default().insert(f);
+                    } else {
+                        non_clinit_written.insert(f);
+                    }
+                }
+                non_clinit_written.extend(ms.helper_writes.iter().copied());
+            }
+        }
+        if clinit_untrusted.is_empty() {
+            return Ok(());
+        }
+
+        // Collect candidate `(data_idx, clinit_id, field -> desc)` in deterministic `ClassId` order.
+        let mut candidates: Vec<(usize, MethodId, BTreeMap<FieldId, &'static str>)> = Vec::new();
+        for (di, d) in self.data.iter().enumerate() {
+            charge(fuel, 1)?;
+            if !d.primary || !d.unscanned.is_empty() || self.unscanned.classes.contains(&d.ty) {
+                continue;
+            }
+            let Some(clinit) = d.clinit else {
+                continue;
+            };
+            let Some(written_in_clinit) = clinit_untrusted.get(&clinit) else {
+                continue;
+            };
+            let Some(cd) = p.get_class_by_id(d.class) else {
+                continue;
+            };
+            let mut field_descs: BTreeMap<FieldId, &'static str> = BTreeMap::new();
+            let mut class_sets_cache: Option<(Vec<usize>, Vec<usize>)> = None;
+            for fd in cd.fields.iter().filter(|fd| fd.is_static) {
+                if !written_in_clinit.contains(&fd.id)
+                    || facts.static_fact(fd.id).is_some()
+                    || self.array_bad.contains(&fd.id)
+                    || non_clinit_written.contains(&fd.id)
+                {
+                    continue;
+                }
+                let Some(fs) = s.get_field(fd.id) else {
+                    continue;
+                };
+                let prim_arr = match s.type_desc(fs.ty) {
+                    "[B" => "[B",
+                    "[C" => "[C",
+                    "[S" => "[S",
+                    "[I" => "[I",
+                    "[J" => "[J",
+                    _ => continue,
+                };
+                let (class_sets, lookup_sets) = if let Some(cached) = &class_sets_cache {
+                    cached.clone()
+                } else {
+                    let world = if run_rules.writes {
+                        self.strict.as_ref()
+                    } else {
+                        self.trusting.as_ref()
+                    }
+                    .ok_or(Out)?;
+                    let writes = world.writes.class_sets(
+                        p,
+                        &mut self.supers,
+                        cd.ty,
+                        self.refl.static_offsets,
+                        fuel,
+                    )?;
+                    let lookups = if run_rules.lookups {
+                        world
+                            .lookups
+                            .class_sets(p, &mut self.supers, cd.ty, false, fuel)?
+                    } else {
+                        Vec::new()
+                    };
+                    class_sets_cache = Some((writes.clone(), lookups.clone()));
+                    (writes, lookups)
+                };
+                let info = FieldInfo::of(p, cd.ty, fd);
+                if self.has_reflective_or_handle_write(&info, run_rules, &class_sets, fuel)?
+                    || self.looked_up(&info, run_rules, &lookup_sets, fuel)?
+                {
+                    continue;
+                }
+                field_descs.insert(fd.id, prim_arr);
+            }
+            if !field_descs.is_empty() {
+                candidates.push((di, clinit, field_descs));
+                if candidates.len() >= MAX_TABLE_RECOVERY_CLASSES {
+                    break;
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
+
+        let budget = (fuel.remaining() / 4).min(MAX_TABLE_RECOVERY_TOTAL_FUEL);
+        let mut rec_fuel = Fuel::new(budget);
+        let mut cfg_opts = CfgDeobfOptions::from_plugin(cx.opts);
+        cfg_opts.max_fuel = cfg_opts.max_fuel.min(TABLE_RECOVERY_METHOD_FUEL);
+
+        for (di, clinit, field_descs) in candidates {
+            if rec_fuel.is_exhausted() {
+                break;
+            }
+            let Some(d) = self.data.get(di) else {
+                continue;
+            };
+            let Some(cd) = p.get_class_by_id(d.class) else {
+                continue;
+            };
+            let lift_cap = rec_fuel.remaining().min(TABLE_RECOVERY_METHOD_FUEL);
+            let mut lift_fuel = Fuel::new(lift_cap);
+            let lifted = (cx.lift)(clinit, &mut lift_fuel);
+            let _ = rec_fuel.consume(lift_cap - lift_fuel.remaining());
+            let Some(ir) = lifted.filter(|x| x.method == clinit) else {
+                continue;
+            };
+
+            let clean_cap = rec_fuel.remaining().min(TABLE_RECOVERY_METHOD_FUEL);
+            let mut clean_fuel = Fuel::new(clean_cap);
+            let out = crate::cfg::clean_method(p, Some(facts), &ir, &cfg_opts, &mut clean_fuel);
+            let _ = rec_fuel.consume(clean_cap - clean_fuel.remaining());
+            if out.fuel_exhausted {
+                continue;
+            }
+            let cleaned = out.ir.as_ref().unwrap_or(&ir);
+            let recovered =
+                extract_clinit_tables(p, cleaned, facts, &field_descs, max_table, &mut rec_fuel);
+            if recovered.is_empty() {
+                continue;
+            }
+
+            // Determine strict-vs-trusting provenance when `trust-statics` is on.
+            let mut strict_recovered: Option<BTreeSet<FieldId>> = None;
+            let mut strict_sets: Option<(Vec<usize>, Vec<usize>)> = None;
+            if run_rules == Rules::TRUSTING {
+                if let Some(sf) = strict_facts {
+                    let scap = rec_fuel.remaining().min(TABLE_RECOVERY_METHOD_FUEL);
+                    let mut sfuel = Fuel::new(scap);
+                    let sout = crate::cfg::clean_method(p, Some(sf), &ir, &cfg_opts, &mut sfuel);
+                    let _ = rec_fuel.consume(scap - sfuel.remaining());
+                    if sout.fuel_exhausted {
+                        strict_recovered = Some(BTreeSet::new());
+                    } else {
+                        let scleaned = sout.ir.as_ref().unwrap_or(&ir);
+                        let srec = extract_clinit_tables(
+                            p,
+                            scleaned,
+                            sf,
+                            &field_descs,
+                            max_table,
+                            &mut rec_fuel,
+                        );
+                        strict_recovered = Some(srec.into_keys().collect());
+                    }
+                }
+            }
+
+            // Ensure `during(cd.ty)` is computed so `facts.static_value(f, site)` can serve
+            // the newly recorded static tables outside `during(cd.ty)`.
+            if !during_computed.contains(&cd.ty) {
+                during_computed.insert(cd.ty);
+                let mut cf = ClassFacts {
+                    init_pure: false,
+                    during: BTreeSet::new(),
+                    during_everything: true,
+                    clinit: d.clinit,
+                };
+                if let Chain::Nodes(roots) = graph.chain(cd.ty, fuel).ok_or(Out)? {
+                    let skip = !run_rules.callbacks;
+                    let reach = graph.reach(&roots, &[], &[], &[], skip, fuel).ok_or(Out)?;
+                    for (method, at, cause, added) in &reach.enlarged {
+                        facts.push_enlargement(DuringEnlargement {
+                            class: cd.ty,
+                            method: *method,
+                            at: *at,
+                            cause: *cause,
+                            added: *added,
+                        });
+                    }
+                    cf.during_everything = reach.everything;
+                    if !reach.everything {
+                        cf.during = reach.methods.into_iter().collect();
+                    }
+                    if skip && reach.skipped && !cf.during_everything {
+                        let strict = graph.reach(&roots, &[], &[], &[], false, fuel).ok_or(Out)?;
+                        let extra = (!strict.everything).then(|| {
+                            strict
+                                .methods
+                                .into_iter()
+                                .filter(|x| !cf.during.contains(x))
+                                .collect::<BTreeSet<MethodId>>()
+                        });
+                        facts.set_strict_during(cd.ty, extra);
+                    }
+                }
+                facts.set_class(cd.ty, cf);
+            }
+
+            for (fid, arr) in recovered {
+                let mut rests: Option<TrustRule> = None;
+                if run_rules == Rules::TRUSTING {
+                    let (sw, sl) = if let Some(cached) = &strict_sets {
+                        cached.clone()
+                    } else {
+                        let sworld = self.strict.as_ref().ok_or(Out)?;
+                        let writes = sworld.writes.class_sets(
+                            p,
+                            &mut self.supers,
+                            cd.ty,
+                            self.refl.static_offsets,
+                            fuel,
+                        )?;
+                        let lookups =
+                            sworld
+                                .lookups
+                                .class_sets(p, &mut self.supers, cd.ty, false, fuel)?;
+                        strict_sets = Some((writes.clone(), lookups.clone()));
+                        (writes, lookups)
+                    };
+                    if let Some(fd) = cd.fields.iter().find(|x| x.id == fid) {
+                        let info = FieldInfo::of(p, cd.ty, fd);
+                        if self.has_reflective_or_handle_write(&info, Rules::STRICT, &sw, fuel)? {
+                            rests = Some(TrustRule::Writes);
+                        } else if self.looked_up(&info, Rules::STRICT, &sl, fuel)? {
+                            rests = Some(TrustRule::Lookups);
+                        } else if strict_recovered
+                            .as_ref()
+                            .is_some_and(|set| !set.contains(&fid))
+                        {
+                            rests = Some(TrustRule::Writes);
+                        }
+                    }
+                }
+                facts.insert_static(fid, cd.ty, WireValue::Array(arr));
+                if let Some(rule) = rests {
+                    facts.set_static_rests(fid, rule);
+                    if let Some(c) = trust.values.get_mut(rule.index()) {
+                        *c += 1;
+                    }
+                }
+            }
+        }
+
+        charge(fuel, budget - rec_fuel.remaining())?;
+        Ok(())
+    }
+}
+
+/// Evaluates one pure 0-arg static `()I` helper summary over `facts` using [`KnownBits32`].
+fn eval_int_helper(helper: &IntHelperSummary, facts: &EvalFacts) -> Option<StaticIntRange> {
+    if helper.insts.is_empty() || helper.insts.len() > MAX_INT_HELPER_INSTS {
+        return None;
+    }
+    let mut slots = [KnownBits32::unknown(); MAX_INT_HELPER_INSTS];
+    for (idx, &inst) in helper.insts.iter().enumerate() {
+        let val = match inst {
+            IntHelperInst::Const(k) => KnownBits32::exact(k),
+            IntHelperInst::StaticGet(fid) => {
+                if let Some(sf) = facts.static_fact(fid) {
+                    let k = match sf.value {
+                        WireValue::Int(v) => v,
+                        WireValue::Boolean(v) => i32::from(v),
+                        WireValue::Byte(v) => i32::from(v),
+                        WireValue::Char(v) => i32::from(v),
+                        WireValue::Short(v) => i32::from(v),
+                        _ => return None,
+                    };
+                    KnownBits32::exact(k)
+                } else if let Some(&r) = facts.static_int_ranges().get(&fid) {
+                    KnownBits32::from_range(r)
+                } else {
+                    return None;
+                }
+            }
+            IntHelperInst::Unary { op, src } => slots.get(usize::from(src))?.eval_unary(op),
+            IntHelperInst::Binary { op, lhs, rhs } => slots
+                .get(usize::from(lhs))?
+                .eval_binary(op, *slots.get(usize::from(rhs))?),
+        };
+        *slots.get_mut(idx)? = val;
+    }
+    slots.get(usize::from(helper.ret))?.to_range(helper.class)
+}
+
+/// Decodes a `fill-array-data` payload into a [`WireArray`] for primitive array type `desc`
+/// (`[B`, `[C`, `[S`, `[I`, `[J`), requiring exact element width and element count.
+fn decode_array_data(desc: &str, expected_len: usize, data: &ArrayData) -> Option<WireArray> {
+    let width: u16 = match desc {
+        "[B" => 1,
+        "[C" | "[S" => 2,
+        "[I" => 4,
+        "[J" => 8,
+        _ => return None,
+    };
+    if data.element_width != width
+        || data.len() != expected_len
+        || data.data.len() != expected_len.checked_mul(usize::from(width))?
+    {
+        return None;
+    }
+    Some(match desc {
+        "[B" => WireArray::Byte(data.data.iter().map(|&b| b as i8).collect()),
+        "[C" => WireArray::Char(
+            data.elements()
+                .map(|e| {
+                    Ok::<u16, std::array::TryFromSliceError>(u16::from_le_bytes(e.try_into()?))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?,
+        ),
+        "[S" => WireArray::Short(
+            data.elements()
+                .map(|e| {
+                    Ok::<i16, std::array::TryFromSliceError>(i16::from_le_bytes(e.try_into()?))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?,
+        ),
+        "[I" => WireArray::Int(
+            data.elements()
+                .map(|e| {
+                    Ok::<i32, std::array::TryFromSliceError>(i32::from_le_bytes(e.try_into()?))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?,
+        ),
+        "[J" => WireArray::Long(
+            data.elements()
+                .map(|e| {
+                    Ok::<i64, std::array::TryFromSliceError>(i64::from_le_bytes(e.try_into()?))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?,
+        ),
+        _ => return None,
+    })
+}
+
+/// Resolves the constant `i32` switch key on entry to block `cur` from `prev`, checking both
+/// directly constant keys and a `Phi` in `cur` whose incoming value along `(prev_blk, prev_edge)`
+/// is constant.
+fn resolve_switch_key_const(
+    ir: &MethodIr,
+    cur: BlockId,
+    blk: &Block,
+    key: ValueId,
+    prev: Option<(BlockId, EdgeKind)>,
+    consts: &[Option<i32>],
+) -> Option<i32> {
+    if let Some(k) = consts.get(key.index()).copied().flatten() {
+        return Some(k);
+    }
+    let (prev_blk, prev_edge) = prev?;
+    let Def::Phi(phi_id) = ir.value(key)?.def else {
+        return None;
+    };
+    let phi_inst = ir.inst(phi_id)?;
+    if phi_inst.block != cur {
+        return None;
+    }
+    let Op::Phi { args, .. } = phi_inst.op else {
+        return None;
+    };
+    let mut matched: Option<usize> = None;
+    for (idx, p) in blk.preds.iter().enumerate() {
+        if p.block == prev_blk && p.edge == prev_edge {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(idx);
+        }
+    }
+    let pred_idx = matched?;
+    let incoming = *ir.operands_of(args).get(pred_idx)?;
+    consts.get(incoming.index()).copied().flatten()
+}
+
+/// Computes the set of blocks in `ir` visited by the unique catch-free deterministic entry
+/// prefix starting at `ir.entry` (following `Goto` and constant-key `Switch` transitions up to
+/// [`MAX_CLINIT_PREFIX_STEPS`] steps, stopping before any block with catch handlers and at the
+/// first branch, dynamic switch key, return, throw, or revisit).
+///
+/// Every normal execution of `<clinit>` that reaches any `Terminator::Return` MUST execute
+/// every block in the returned set first (any exception along this catch-free prefix aborts
+/// `<clinit>` uncaught).
+fn compute_clinit_entry_prefix(
+    program: &Program<'_>,
+    ir: &MethodIr,
+    eval_facts: &EvalFacts,
+    fuel: &mut Fuel,
+) -> BTreeSet<BlockId> {
+    let mut prefix = BTreeSet::new();
+    let Ok(consts) = crate::cfg::opaque::compute_i32_constants(
+        ir,
+        Some(eval_facts),
+        Some(program),
+        ir.method,
+        fuel,
+    ) else {
+        return prefix;
+    };
+    let mut cur = ir.entry;
+    let mut prev: Option<(BlockId, EdgeKind)> = None;
+    let mut visited: BTreeSet<(BlockId, Option<crate::cfg::EdgeKey>)> = BTreeSet::new();
+
+    for _ in 0..MAX_CLINIT_PREFIX_STEPS {
+        if fuel.consume(1).is_err() {
+            break;
+        }
+        let state_key = (cur, prev.map(|(pb, pe)| crate::cfg::EdgeKey::new(pb, pe)));
+        if !visited.insert(state_key) {
+            break;
+        }
+        let Some(blk) = ir.block(cur) else {
+            break;
+        };
+        if !blk.catches.is_empty() {
+            break;
+        }
+        prefix.insert(cur);
+        match blk.term {
+            Terminator::Goto(next) => {
+                let edge = if blk.term_at.is_some() {
+                    EdgeKind::Jump
+                } else {
+                    EdgeKind::Fallthrough
+                };
+                prev = Some((cur, edge));
+                cur = next;
+            }
+            Terminator::Switch {
+                key,
+                table,
+                default,
+            } => {
+                let Some(k) = resolve_switch_key_const(ir, cur, blk, key, prev, &consts) else {
+                    break;
+                };
+                let Some(t) = ir.switch_table(table) else {
+                    break;
+                };
+                if fuel.consume(t.cases.len() as u64 + 1).is_err() {
+                    break;
+                }
+                let (next, edge) = match t.cases.iter().find(|c| c.key == k) {
+                    Some(c) => (c.target, EdgeKind::Switch(k)),
+                    None => (default, EdgeKind::SwitchDefault),
+                };
+                prev = Some((cur, edge));
+                cur = next;
+            }
+            _ => break,
+        }
+    }
+    prefix
+}
+
+/// Extracts constant primitive-array tables from a cleaned `<clinit>` IR when each field has
+/// a single reachable `NewArray` + `FillArrayData` + `StaticPut` in one block that dominates
+/// every reachable `Return` (either statically over normal+catch edges, or dynamically via the
+/// catch-free deterministic entry prefix before any branch or return) and the array value never
+/// mutates or escapes anywhere in `<clinit>`.
+fn extract_clinit_tables(
+    program: &Program<'_>,
+    ir: &MethodIr,
+    eval_facts: &EvalFacts,
+    cand_fields: &BTreeMap<FieldId, &'static str>,
+    max_table_size: usize,
+    fuel: &mut Fuel,
+) -> BTreeMap<FieldId, WireArray> {
+    let mut out = BTreeMap::new();
+    let n_blocks = ir.blocks.len();
+    if fuel.consume(n_blocks as u64 + 1).is_err() || ir.entry.index() >= n_blocks {
+        return out;
+    }
+
+    // 1. Reachability over ALL edges (normal + catch) from `ir.entry`.
+    let mut reachable = vec![false; n_blocks];
+    let mut stack = vec![ir.entry];
+    if let Some(slot) = reachable.get_mut(ir.entry.index()) {
+        *slot = true;
+    } else {
+        return out;
+    }
+    while let Some(b) = stack.pop() {
+        let Some(blk) = ir.block(b) else {
+            continue;
+        };
+        for s in &blk.succs {
+            if let Some(slot) = reachable.get_mut(s.block.index()) {
+                if !*slot {
+                    *slot = true;
+                    stack.push(s.block);
+                }
+            }
+        }
+        for c in &blk.catches {
+            if let Some(slot) = reachable.get_mut(c.handler.index()) {
+                if !*slot {
+                    *slot = true;
+                    stack.push(c.handler);
+                }
+            }
+        }
+    }
+
+    // 2. Collect reachable `Return` blocks and candidate `StaticPut`s.
+    let mut ret_blocks: Vec<BlockId> = Vec::new();
+    let mut puts_by_field: BTreeMap<FieldId, Vec<(BlockId, usize, InstId, ValueId)>> =
+        BTreeMap::new();
+    for (bi, blk) in ir.blocks.iter().enumerate() {
+        if !reachable.get(bi).copied().unwrap_or(false) {
+            continue;
+        }
+        let bid = BlockId(bi as u32);
+        if matches!(blk.term, Terminator::Return(_)) {
+            ret_blocks.push(bid);
+        }
+        for (pos, &i) in blk.insts.iter().enumerate() {
+            if fuel.consume(1).is_err() {
+                return out;
+            }
+            if let Some(Op::StaticPut { field, value, .. }) = ir.inst(i).map(|x| x.op) {
+                if let Some((cid, idx)) = program.resolve_field_def(field) {
+                    if let Some(fd) = program
+                        .get_class_by_id(cid)
+                        .and_then(|cd| cd.fields.get(idx))
+                    {
+                        if fd.is_static && cand_fields.contains_key(&fd.id) {
+                            puts_by_field
+                                .entry(fd.id)
+                                .or_default()
+                                .push((bid, pos, i, value));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ret_blocks.is_empty() || !puts_by_field.values().any(|v| v.len() == 1) {
+        return out;
+    }
+
+    // 3. Collect all uses of candidate array values across reachable blocks.
+    let mut watched_vals: BTreeSet<ValueId> = BTreeSet::new();
+    for puts in puts_by_field.values() {
+        if let [(_, _, _, val)] = puts.as_slice() {
+            watched_vals.insert(*val);
+        }
+    }
+    let mut val_inst_uses: BTreeMap<ValueId, Vec<(BlockId, usize, InstId)>> = BTreeMap::new();
+    let mut val_term_used: BTreeSet<ValueId> = BTreeSet::new();
+    for (bi, blk) in ir.blocks.iter().enumerate() {
+        if !reachable.get(bi).copied().unwrap_or(false) {
+            continue;
+        }
+        let bid = BlockId(bi as u32);
+        for (pos, &i) in blk.insts.iter().enumerate() {
+            if fuel.consume(1).is_err() {
+                return out;
+            }
+            let Some(inst) = ir.inst(i) else {
+                continue;
+            };
+            for u in ir.uses_of(inst) {
+                if watched_vals.contains(&u) {
+                    val_inst_uses.entry(u).or_default().push((bid, pos, i));
+                }
+            }
+        }
+        for u in blk.term.uses().into_iter().flatten() {
+            if watched_vals.contains(&u) {
+                val_term_used.insert(u);
+            }
+        }
+    }
+
+    // 4. Compute full-CFG normal-completion dominance (handles catch edges soundly!), plus
+    //    lazily compute the catch-free deterministic entry prefix when a dispatcher stays live.
+    if fuel.consume(n_blocks as u64 + 1).is_err() {
+        return out;
+    }
+    let flow = crate::flow::Flow::new(ir);
+    let mut entry_prefix: Option<BTreeSet<BlockId>> = None;
+    let symbols = program.symbols();
+
+    for (&fid, &desc) in cand_fields {
+        let Some(puts) = puts_by_field.get(&fid) else {
+            continue;
+        };
+        let &[(put_blk, put_pos, put_inst, value)] = puts.as_slice() else {
+            continue;
+        };
+        if val_term_used.contains(&value) {
+            continue;
+        }
+        // `put_blk` must dominate every reachable normal `Return` of `<clinit>` (either
+        // statically over normal+catch edges, or dynamically via the catch-free deterministic
+        // entry prefix before any branch or return).
+        let dominates_all_returns = ret_blocks
+            .iter()
+            .all(|&rb| rb == put_blk || flow.block_dominates_normally(put_blk, rb))
+            || entry_prefix
+                .get_or_insert_with(|| compute_clinit_entry_prefix(program, ir, eval_facts, fuel))
+                .contains(&put_blk);
+        if !dominates_all_returns {
+            continue;
+        }
+        // `value` must be defined in `put_blk` (before `put_pos`) by `Op::NewArray` of matching
+        // type with constant positive length `n <= max_table_size`.
+        let Some(Def::Inst(new_inst)) = ir.value(value).map(|v| v.def) else {
+            continue;
+        };
+        let Some((new_blk, new_pos)) = flow.position(new_inst) else {
+            continue;
+        };
+        if new_blk != put_blk || new_pos >= put_pos {
+            continue;
+        }
+        let Some(Op::NewArray { ty, len, .. }) = ir.inst(new_inst).map(|x| x.op) else {
+            continue;
+        };
+        if symbols.type_desc(ty) != desc {
+            continue;
+        }
+        let Some(Def::Inst(len_inst)) = ir.value(len).map(|v| v.def) else {
+            continue;
+        };
+        let Some(Op::Const {
+            value: ConstValue::I32(n_i32),
+            ..
+        }) = ir.inst(len_inst).map(|x| x.op)
+        else {
+            continue;
+        };
+        let Ok(n) = usize::try_from(n_i32) else {
+            continue;
+        };
+        if n == 0 || n > max_table_size {
+            continue;
+        }
+
+        // Verify every reachable use of `value`: exactly one `FillArrayData` in `put_blk`
+        // strictly between `new_pos` and `put_pos`, the one `StaticPut`, and optionally
+        // read-only `ArrayGet`/`ArrayLength` uses; NO mutations or escapes anywhere.
+        let mut fill_data: Option<dexrs_ir::ArrayDataId> = None;
+        let mut uses_ok = true;
+        for &(ublk, upos, uinst) in val_inst_uses.get(&value).map_or(&[][..], Vec::as_slice) {
+            if uinst == put_inst {
+                continue;
+            }
+            let Some(op) = ir.inst(uinst).map(|x| x.op) else {
+                uses_ok = false;
+                break;
+            };
+            match op {
+                Op::FillArrayData { array, data }
+                    if array == value
+                        && ublk == put_blk
+                        && new_pos < upos
+                        && upos < put_pos
+                        && fill_data.is_none() =>
+                {
+                    fill_data = Some(data);
+                }
+                Op::ArrayGet { array, index, .. } if array == value && index != value => {}
+                Op::ArrayLength { array, .. } if array == value => {}
+                _ => {
+                    uses_ok = false;
+                    break;
+                }
+            }
+        }
+        if !uses_ok {
+            continue;
+        }
+        let Some(data_id) = fill_data else {
+            continue;
+        };
+        if fuel.consume(n as u64).is_err() {
+            return out;
+        }
+        let Some(payload) = ir.array_data_at(data_id) else {
+            continue;
+        };
+        if let Some(arr) = decode_array_data(desc, n, payload) {
+            out.insert(fid, arr);
+        }
+    }
+    out
+}
+
+/// Inserts every resolved static field written by a reachable `Op::StaticPut` in `ir` into
+/// `out`. Returns `false` if `fuel` runs out or `ir.entry` is out of bounds.
+fn surviving_static_puts(
+    program: &Program<'_>,
+    ir: &MethodIr,
+    out: &mut BTreeSet<FieldId>,
+    fuel: &mut Fuel,
+) -> bool {
+    let n = ir.blocks.len();
+    if fuel.consume(n as u64 + 1).is_err() {
+        return false;
+    }
+    let mut seen = vec![false; n];
+    let mut stack = vec![ir.entry];
+    if let Some(slot) = seen.get_mut(ir.entry.index()) {
+        *slot = true;
+    } else {
+        return false;
+    }
+    while let Some(b) = stack.pop() {
+        let Some(blk) = ir.block(b) else {
+            continue;
+        };
+        for &i in &blk.insts {
+            if fuel.consume(1).is_err() {
+                return false;
+            }
+            if let Some(Op::StaticPut { field, .. }) = ir.inst(i).map(|x| x.op) {
+                if let Some((cid, idx)) = program.resolve_field_def(field) {
+                    if let Some(fd) = program
+                        .get_class_by_id(cid)
+                        .and_then(|cd| cd.fields.get(idx))
+                    {
+                        if fd.is_static {
+                            out.insert(fd.id);
+                        }
+                    }
+                }
+            }
+        }
+        for s in &blk.succs {
+            if let Some(slot) = seen.get_mut(s.block.index()) {
+                if !*slot {
+                    *slot = true;
+                    stack.push(s.block);
+                }
+            }
+        }
+        for c in &blk.catches {
+            if let Some(slot) = seen.get_mut(c.handler.index()) {
+                if !*slot {
+                    *slot = true;
+                    stack.push(c.handler);
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The constant constructor `c` establishes for field `f`, following `this(..)` and

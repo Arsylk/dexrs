@@ -1,6 +1,6 @@
 [package]
 name = "dexrs"
-description = "Command line interface: info, dump, disasm, classset, decompile, export, plugins, lsp, mcp, serve"
+description = "Command line interface: info, dump, disasm, classset, decompile, export, eval, plugins, lsp, mcp, serve"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,13 +18,16 @@ path = "src/lib.rs"
 name = "dexrs"
 path = "src/main.rs"
 
-# One feature per plugin crate (`string-decrypt`, `smart-naming`; docs/PLUGINS.md §5) plus
-# `server` for the LSP/MCP/daemon subcommands (docs/DAEMON.md), all on by default. A plugin
-# compiled in but not enabled with --plugins has no effect: the output is byte-identical to a
-# build without its crate, which scripts/check.sh checks with a --no-default-features build.
+# One feature per plugin crate (`string-decrypt`, `cfg-deobf`, `smart-naming`; docs/PLUGINS.md §5)
+# plus `vm` for `dexrs eval` / `EvalService` (docs/VM.md) and `server` for the LSP/MCP/daemon
+# subcommands (docs/DAEMON.md), all on by default. A plugin compiled in but not enabled with
+# --plugins has no effect: the output is byte-identical to a build without its crate, which
+# scripts/check.sh checks with a --no-default-features build.
 [features]
-default = ["string-decrypt", "smart-naming", "server"]
-string-decrypt = ["dep:dexrs-deobf"]
+default = ["string-decrypt", "cfg-deobf", "smart-naming", "server", "vm"]
+vm = ["dep:dexrs-vm"]
+string-decrypt = ["dep:dexrs-deobf", "vm"]
+cfg-deobf = ["dep:dexrs-deobf", "vm"]
 smart-naming = ["dep:dexrs-naming"]
 server = ["dep:dexrs-server"]
 
@@ -35,9 +38,12 @@ dexrs-container = { workspace = true }
 dexrs-smali = { workspace = true }
 dexrs-classfile = { workspace = true }
 dexrs-model = { workspace = true }
+dexrs-ir = { workspace = true }
+dexrs-lift = { workspace = true }
 dexrs-decompile = { workspace = true }
 dexrs-idioms = { workspace = true }
 dexrs-plugin = { workspace = true }
+dexrs-vm = { workspace = true, optional = true }
 dexrs-naming = { workspace = true, optional = true }
 dexrs-deobf = { workspace = true, optional = true }
 dexrs-server = { workspace = true, optional = true }

@@ -15,7 +15,14 @@ use crate::{Error, Result};
 
 /// The id of every plugin dexrs has, compiled in or not, in id order. Each is also the name
 /// of the cargo feature of the `dexrs` crate that compiles it in.
-pub const PLUGIN_IDS: [&str; 2] = ["smart-naming", "string-decrypt"];
+pub const PLUGIN_IDS: [&str; 3] = ["cfg-deobf", "smart-naming", "string-decrypt"];
+
+/// `cfg-deobf`, when its feature is on.
+#[cfg(feature = "cfg-deobf")]
+static CFG_DEOBF: Option<&dyn Plugin> = Some(&dexrs_deobf::CFG_PLUGIN);
+/// `cfg-deobf`, when its feature is on.
+#[cfg(not(feature = "cfg-deobf"))]
+static CFG_DEOBF: Option<&dyn Plugin> = None;
 
 /// `smart-naming`, when its feature is on.
 #[cfg(feature = "smart-naming")]
@@ -34,7 +41,7 @@ static STRING_DECRYPT: Option<&dyn Plugin> = None;
 /// The plugins compiled into this build, in id order.
 #[must_use]
 pub fn compiled() -> Vec<&'static dyn Plugin> {
-    let mut out: Vec<&'static dyn Plugin> = [SMART_NAMING, STRING_DECRYPT]
+    let mut out: Vec<&'static dyn Plugin> = [CFG_DEOBF, SMART_NAMING, STRING_DECRYPT]
         .into_iter()
         .flatten()
         .collect();
@@ -156,6 +163,7 @@ mod tests {
         for id in &ids {
             assert!(PLUGIN_IDS.contains(id), "{id}");
         }
+        assert_eq!(ids.contains(&"cfg-deobf"), cfg!(feature = "cfg-deobf"));
         assert_eq!(
             ids.contains(&"smart-naming"),
             cfg!(feature = "smart-naming")
@@ -184,28 +192,45 @@ mod tests {
         assert!(resolve(&[], &[]).unwrap().is_empty());
     }
 
-    #[cfg(all(feature = "smart-naming", feature = "string-decrypt"))]
+    #[cfg(all(
+        feature = "cfg-deobf",
+        feature = "smart-naming",
+        feature = "string-decrypt"
+    ))]
     #[test]
     fn settings_of_compiled_plugins_resolve() {
         let opts = resolve(
-            &strings(&["string-decrypt", "smart-naming"]),
+            &strings(&["string-decrypt", "smart-naming", "cfg-deobf"]),
             &strings(&[
                 "string-decrypt.min-sdk=21",
                 "smart-naming.number-duplicates=false",
+                "cfg-deobf.unflatten=true",
             ]),
         )
         .unwrap();
         assert_eq!(
             opts.enabled().collect::<Vec<_>>(),
-            ["smart-naming", "string-decrypt"]
+            ["cfg-deobf", "smart-naming", "string-decrypt"]
         );
         assert_eq!(opts.int("string-decrypt", "min-sdk"), Some(21));
         assert_eq!(opts.bool("smart-naming", "number-duplicates"), Some(false));
+        assert_eq!(opts.bool("cfg-deobf", "unflatten"), Some(true));
         let hooks = hooks(&opts).unwrap();
         assert_eq!(
             hooks.plugins,
-            [("smart-naming", "1.1.2"), ("string-decrypt", "2.0.0")]
+            [
+                ("cfg-deobf", "0.1.0"),
+                ("smart-naming", "1.1.2"),
+                ("string-decrypt", "2.0.0")
+            ]
         );
+        assert!(hooks.stage.is_some());
+        // cfg-deobf standalone also offers an IR stage.
+        let cfg_only = resolve(&strings(&["cfg-deobf"]), &[]).unwrap();
+        let cfg_hooks = self::hooks(&cfg_only).unwrap();
+        assert_eq!(cfg_hooks.plugins, [("cfg-deobf", "0.1.0")]);
+        assert!(cfg_hooks.stage.is_some());
+
         let msg = match resolve(&[], &strings(&["smart-naming.impl-naming=false"])) {
             Err(Error::Usage(msg)) => msg,
             other => panic!("{other:?}"),
@@ -216,11 +241,14 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(
             text.starts_with(
-                "smart-naming 1.1.2\n  -P smart-naming.impl-naming=<true|false>  (default: true)\n"
+                "cfg-deobf 0.1.0\n  -P cfg-deobf.opaque-predicates=<true|false>  (default: true)\n"
             ),
             "{text}"
         );
-        assert!(text.contains("string-decrypt 2.0.0\n"));
+        assert!(text.contains(
+            "\nsmart-naming 1.1.2\n  -P smart-naming.impl-naming=<true|false>  (default: true)\n"
+        ));
+        assert!(text.contains("\nstring-decrypt 2.0.0\n"));
         assert!(text.contains(
             "  -P string-decrypt.max-table-size=<integer 0..=2147483647>  (default: 4000000)\n"
         ));

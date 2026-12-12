@@ -937,9 +937,10 @@ impl<'a> Cleaner<'a, '_> {
         // static gives (`a == TABLE`), so such a call is replayed, sharing the facts' table
         // (imported once per evaluation and charged then). A call that is not replayed costs
         // nothing, whatever the table's size: no argument is built.
-        let table_arg = ops
-            .iter()
-            .any(|a| matches!(self.known.get(a.index()), Some(Some(Known::Table(_)))));
+        let table_arg = ops.iter().any(|a| {
+            matches!(self.known.get(a.index()), Some(Some(Known::Table(_))))
+                || self.foreign_arrays.contains(a)
+        });
         if table_arg {
             if let Some(d) = dst.filter(|_| live && ret != "V" && is_immutable_type(ret)) {
                 return self.replay_value(i, d, ret, fuel);
@@ -1116,6 +1117,11 @@ impl<'a> Cleaner<'a, '_> {
                                 .refuse(Refusal::new(Reason::Unrepresentable, "call result type"));
                         }
                         if !fresh {
+                            if matches!(provenance, Provenance::Foreign)
+                                && matches!(value, WireValue::Array(_))
+                            {
+                                self.foreign_arrays.insert(d);
+                            }
                             return self
                                 .refuse(Refusal::new(Reason::Unrepresentable, "array result"));
                         }

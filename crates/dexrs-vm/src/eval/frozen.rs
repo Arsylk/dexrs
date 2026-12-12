@@ -113,7 +113,7 @@ impl<'a> Evaluator<'a, '_> {
     /// The refusal that stopped the construction; [`Reason::Platform`] when it named a
     /// framework member above `min-sdk` or outside the API-level table (the original's class
     /// initialisation would fail there, §3.1).
-    pub(crate) fn construct_frozen(
+    pub fn construct_frozen(
         &mut self,
         site: MethodId,
         class: TypeId,

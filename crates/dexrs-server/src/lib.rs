@@ -22,6 +22,7 @@ pub mod arsc;
 pub mod axml;
 pub mod cache;
 pub mod edits;
+pub mod eval_json;
 pub mod filter;
 pub mod hooks;
 pub mod index;
@@ -87,14 +88,16 @@ pub use mappings::{
 pub use project::{
     AffectedFile, ApkInfo, ArchiveEntryContent, ArchiveEntryEncoding, BackgroundExportStatus,
     BufferDecompileOverrides, ClassOutlineResult, CombinedStringSearchResult, CursorTarget,
-    DEFAULT_ARCHIVE_READ_BYTES, DEFAULT_COMPUTE_LANE_THREADS, DEFAULT_FAST_LANE_THREADS,
-    DEFAULT_KEEP_STAGE_IRS, DEFAULT_MAX_CACHED_UNITS, DEFAULT_MAX_RESIDENT_PROJECTS,
-    DecryptedStringMatch, DisasmFormat, DisasmResult, EditResult, ExternalSidecarUpdate,
+    DEFAULT_ARCHIVE_READ_BYTES, DEFAULT_COMPUTE_LANE_THREADS, DEFAULT_EVAL_MAX_DEPTH,
+    DEFAULT_EVAL_MAX_FUEL, DEFAULT_FAST_LANE_THREADS, DEFAULT_KEEP_STAGE_IRS,
+    DEFAULT_MAX_CACHED_UNITS, DEFAULT_MAX_RESIDENT_PROJECTS, DecryptedStringMatch, DisasmFormat,
+    DisasmResult, EditResult, EvalMethodParams, EvalMethodTarget, ExternalSidecarUpdate,
     FallbackEntry, FallbackScope, FallbackSearchResult, FilterState, HierarchyDirection,
-    MAX_ARCHIVE_READ_BYTES, MappingImportOutcome, MaterializedFile, MethodDecompileResult,
-    NativeMethodInfo, PackageTreeResult, PlannedFileEntry, ProjectError, ProjectId,
-    ProjectInputKind, ProjectManager, ProjectSpec, ProjectStatus, ProjectSummary, Readiness,
-    ReconfiguredFile, ResolvedCursor, SymbolInfo, TypeHierarchyResult, XrefDirection,
+    MAX_ARCHIVE_READ_BYTES, MAX_EVAL_ASSET_BYTES, MAX_EVAL_DEPTH, MAX_EVAL_FUEL,
+    MappingImportOutcome, MaterializedFile, MethodDecompileResult, NativeMethodInfo,
+    PackageTreeResult, PlannedFileEntry, ProjectError, ProjectId, ProjectInputKind, ProjectManager,
+    ProjectSpec, ProjectStatus, ProjectSummary, Readiness, ReconfiguredFile, ResolvedCursor,
+    SymbolInfo, TypeHierarchyResult, XrefDirection,
 };
 pub use rpc::{
     CONTENT_MODIFIED, CancelGuard, CancelRegistry, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,

@@ -22,6 +22,10 @@
 //! - **Naming**: [`NameProvider`], [`LocalNameProvider`], [`NameView`], [`Accessor`].
 //! - **The JVM helper**: [`JdkOracle`], [`JdkIdentity`], [`JdkRequest`], [`JdkReply`],
 //!   [`JdkFailure`].
+//! - **Stateful JVM sessions & interactive evaluation** (`docs/VM.md` §3): [`JdkSession`],
+//!   [`SessionValue`], [`SessionCall`], [`SessionReply`], [`EvalService`], [`EvalRequest`],
+//!   [`EvalResponse`], [`EvalStatus`], [`EvalMock`], [`EvalCallerOverride`], [`EvalApkContext`],
+//!   [`EvalTraceEntry`], [`EvalStaticChange`].
 //! - **Replacement pipelines**: [`PipelineHost`], [`PipelineSpec`], [`PipelineMatcher`],
 //!   [`PipelineRequest`], [`PipelineResponse`], [`hello_frame`], [`parse_hello`].
 //! - **JSON**: the codec of `dexrs-json`, re-exported as [`json`], and the value form of
@@ -33,6 +37,7 @@
 //! crates never depend on `dexrs-decompile` or on each other.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout)]
 // Tests assert on inputs they built themselves, so unwrap, indexing and panic are the intended
 // failure mode there. The lints stay on for the library build, which --all-targets also runs.
 #![cfg_attr(
@@ -46,6 +51,7 @@
 )]
 
 mod error;
+mod eval;
 mod jdk;
 mod naming;
 mod options;
@@ -59,6 +65,11 @@ mod value;
 pub use dexrs_json as json;
 
 pub use error::{Error, Result};
+pub use eval::{
+    EvalApkContext, EvalCallerOverride, EvalMock, EvalRequest, EvalResponse, EvalService,
+    EvalStaticChange, EvalStatus, EvalTraceEntry, JdkSession, SessionCall, SessionReply,
+    SessionValue,
+};
 pub use jdk::{JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest};
 pub use naming::{Accessor, LocalNameProvider, NameProvider, NameView};
 pub use options::{OptionKind, OptionSpec, PluginOptions, PluginValue};

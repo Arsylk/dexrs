@@ -16,10 +16,11 @@
 //! `disasm` (smali text), and Phase 3 `classset` (the framework class set
 //! the decompiler reads, built from JARs, `.jmod` files and `ct.sym`),
 //! `decompile` and `export`. The plugin phase adds [`plugins`]: the plugin
-//! crates compiled in behind the cargo features `string-decrypt` and
-//! `smart-naming` (both default), the resolution of `--plugins` and
-//! `-P <plugin>.<option>=<value>`, and the listing of `dexrs plugins`; and [`jdkhelper`], the
-//! client of the JVM helper that `string-decrypt` runs with (`--jdk`, `--no-jdk-helper`).
+//! crates compiled in behind the cargo features `string-decrypt`, `cfg-deobf` and
+//! `smart-naming` (all default), the resolution of `--plugins` and
+//! `-P <plugin>.<option>=<value>`, and the listing of `dexrs plugins`; [`commands::eval()`]
+//! (`dexrs eval`, behind the `vm` feature); and [`jdkhelper`], the
+//! client of the JVM helper (`--jdk`, `--no-jdk-helper`).
 //!
 //! # Example
 //!
@@ -37,6 +38,7 @@
 //! ```
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout)]
 // Tests assert on inputs they built themselves, so unwrap, indexing and panic are the intended
 // failure mode there. The lints stay on for the library build, which --all-targets also runs.
 #![cfg_attr(

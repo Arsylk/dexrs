@@ -10,7 +10,7 @@ use dexrs_ast::{
 use dexrs_ir::{
     BinOp, Cond, ConstValue, ElemKind, Fuel, InvokeKind, InvokeTarget, NumKind, TypeHint,
 };
-use dexrs_model::{FieldId, MethodId, Prim, TypeId};
+use dexrs_model::{FieldId, MethodId, Prim, Symbols, TypeId};
 
 use super::expr::{lower_cond, lower_expr, lower_expr_to_type};
 use super::{
@@ -641,7 +641,12 @@ impl<'a> MethodLowerer<'a, '_> {
             Stmt::Throw(expr) => {
                 // `throw dexrs$sneaky(e)` -> `throw e` (§2.1).
                 let actual = match &expr.kind {
-                    ExprKind::SynthCall { name, args, .. } if &**name == "dexrs$sneaky" => {
+                    ExprKind::SynthCall {
+                        name,
+                        recv: None,
+                        args,
+                        ..
+                    } if &**name == "dexrs$sneaky" && args.len() == 1 => {
                         args.first().unwrap_or(expr)
                     }
                     _ => expr,
@@ -1551,6 +1556,17 @@ impl<'a> MethodLowerer<'a, '_> {
     ) -> Result<(), Unverified> {
         if !resources.is_empty() {
             return self.lower_try_with_resources(resources, body, catches, finally, fuel);
+        }
+
+        // Legalise's undeclarable checked-exception wrapper (`legalise/sneaky.rs`):
+        // `try { body } catch (E1 | E2 e) { throw dexrs$sneaky(e); }` rethrows the exact
+        // exception object unchanged and introduces no runtime catch handler in bytecode.
+        if finally.is_none() {
+            if let [only] = catches {
+                if is_sneaky_rethrow_catch(self.cx.symbols(), only) {
+                    return self.lower_stmts(body, fuel);
+                }
+            }
         }
 
         let join_b = self.ssa.new_block(fuel).map_err(ssa_to_unverified)?;
@@ -2745,6 +2761,9 @@ pub(crate) fn lower_method<'a>(
             }
         }
     } else {
+        let mut narrowed_params: Vec<(LocalId, DraftVal, TypeId)> = Vec::new();
+        let may_have_narrowed_params =
+            m.kind != MethodKind::Constructor && (m.access.is_bridge() || !m.kind.is_static());
         for (i, jp) in m.params.iter().enumerate() {
             let pty = proto_params.get(i).copied().or_else(|| {
                 m.body
@@ -2753,7 +2772,37 @@ pub(crate) fn lower_method<'a>(
             });
             let hint = pty.map_or(TypeHint::Unknown, |t| type_hint_of_type_id(symbols, t));
             let pv = ssa.add_param(hint, pty);
+            if may_have_narrowed_params {
+                if let (Some(bp), Some(decl)) =
+                    (proto_params.get(i).copied(), m.body.local(jp.local))
+                {
+                    if let Some(tp) = erase_jtype_in_method_scope(cx, class, m, &decl.ty) {
+                        if tp != bp
+                            && symbols.prim(tp).is_none()
+                            && symbols.prim(bp).is_none()
+                            && cx.program.is_subtype(tp, bp) == dexrs_model::Subtype::Yes
+                        {
+                            narrowed_params.push((jp.local, pv, tp));
+                            continue;
+                        }
+                    }
+                }
+            }
             ssa.write_var_in(entry, VarKey(jp.local.0), pv);
+        }
+        // Emit implicit bridge entry `CheckCast` for parameters narrowed by `supertypes.rs`
+        // (e.g. `compare(T, T)` printed for R8-merged `compare(Object, Object)`).
+        for (local, pv, tp) in narrowed_params {
+            let cast_v = ssa
+                .emit_val(TypeHint::Exact(tp), Some(tp), None, fuel, |dst| {
+                    DraftOp::CheckCast {
+                        dst,
+                        obj: pv,
+                        ty: tp,
+                    }
+                })
+                .map_err(ssa_to_unverified)?;
+            ssa.write_var_in(entry, VarKey(local.0), cast_v);
         }
     }
 
@@ -3961,6 +4010,108 @@ fn build_captured_map(
     map
 }
 
+/// Returns `true` iff `clause` is legalise's undeclarable checked-exception rethrow wrapper:
+/// `catch (E1 | E2 e) { throw dexrs$sneaky(e); }` (allowing at most a widening cast to
+/// `java.lang.Throwable` or `java.lang.Object`, never narrowing casts or receiver calls).
+fn is_sneaky_rethrow_catch(symbols: &Symbols, clause: &dexrs_ast::CatchClause) -> bool {
+    let [Stmt::Throw(expr)] = clause.body.as_slice() else {
+        return false;
+    };
+    let ExprKind::SynthCall {
+        name, recv, args, ..
+    } = &expr.kind
+    else {
+        return false;
+    };
+    if recv.is_some() || &**name != "dexrs$sneaky" {
+        return false;
+    }
+    let [first] = args.as_slice() else {
+        return false;
+    };
+    let target = match &first.kind {
+        ExprKind::Cast {
+            ty: JType::Class { ty: tid, .. },
+            e,
+        } if matches!(
+            symbols.type_desc(*tid),
+            "Ljava/lang/Throwable;" | "Ljava/lang/Object;"
+        ) =>
+        {
+            e.as_ref()
+        }
+        _ => first,
+    };
+    matches!(target.kind, ExprKind::Local(id) if id == clause.param)
+}
+
+/// Erases `ty` resolving `TypeVar` bounds from `class`, `m`, and `cx`, and `Wildcard` upper
+/// bounds, bounded to depth 16 to avoid stack overflow on cyclic signatures.
+fn erase_jtype_in_method_scope(
+    cx: &JavaUnitCx<'_>,
+    class: &ClassAst,
+    m: &MethodAst,
+    ty: &JType,
+) -> Option<TypeId> {
+    fn go(
+        cx: &JavaUnitCx<'_>,
+        class: &ClassAst,
+        m: &MethodAst,
+        ty: &JType,
+        depth: u8,
+    ) -> Option<TypeId> {
+        if depth >= 16 {
+            return Some(cx.program.object_type());
+        }
+        match ty {
+            JType::TypeVar { owner, index, .. } => {
+                let bound = match *owner {
+                    dexrs_ast::JTypeVarOwner::Class(cls_ty) => {
+                        if cls_ty == class.ty {
+                            class
+                                .type_params
+                                .get(usize::from(*index))
+                                .and_then(|tp| tp.bounds.first())
+                        } else {
+                            cx.class_by_ty
+                                .get(&cls_ty)
+                                .and_then(|c| c.type_params.get(usize::from(*index)))
+                                .and_then(|tp| tp.bounds.first())
+                        }
+                    }
+                    dexrs_ast::JTypeVarOwner::Method(mid) => {
+                        if mid == m.id {
+                            m.type_params
+                                .get(usize::from(*index))
+                                .and_then(|tp| tp.bounds.first())
+                        } else {
+                            cx.method_by_id
+                                .get(&mid)
+                                .and_then(|(_, om)| om.type_params.get(usize::from(*index)))
+                                .and_then(|tp| tp.bounds.first())
+                        }
+                    }
+                    dexrs_ast::JTypeVarOwner::Synth => None,
+                };
+                match bound {
+                    Some(b) => go(cx, class, m, b, depth + 1),
+                    None => Some(cx.program.object_type()),
+                }
+            }
+            JType::Wildcard(arg) => match &**arg {
+                dexrs_ast::JTypeArg::Extends(b) | dexrs_ast::JTypeArg::Type(b) => {
+                    go(cx, class, m, b, depth + 1)
+                }
+                dexrs_ast::JTypeArg::Any | dexrs_ast::JTypeArg::Super(_) => {
+                    Some(cx.program.object_type())
+                }
+            },
+            _ => erase_jtype(cx.symbols(), ty),
+        }
+    }
+    go(cx, class, m, ty, 0)
+}
+
 fn find_assertions_disabled_field(cx: &JavaUnitCx<'_>, class: &ClassAst) -> Option<FieldId> {
     for f in class.fields() {
         if f.hidden
@@ -4178,4 +4329,86 @@ pub(crate) fn enum_ordinals(
         .borrow_mut()
         .insert(enum_ty, out.clone());
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dexrs_ast::CatchClause;
+    use dexrs_model::Program;
+
+    #[test]
+    fn sneaky_rethrow_catch_rejects_narrowing_cast_and_receiver() {
+        let fw = dexrs_decompile::embedded_framework().expect("embedded framework");
+        let mut prog = Program::new();
+        prog.set_framework(&fw).unwrap();
+        prog.finish().unwrap();
+        let symbols = prog.symbols();
+        let throwable_ty = symbols.lookup_type("Ljava/lang/Throwable;").unwrap();
+        let io_exc_ty = symbols.lookup_type("Ljava/io/IOException;").unwrap();
+        let rt_exc_ty = symbols.lookup_type("Ljava/lang/RuntimeException;").unwrap();
+        let throwable_jt = JType::class(throwable_ty);
+        let io_exc_jt = JType::class(io_exc_ty);
+        let rt_exc_jt = JType::class(rt_exc_ty);
+        let param = LocalId(0);
+
+        let make_clause = |recv: Option<Box<Expr>>, arg: Expr| CatchClause {
+            types: vec![throwable_jt.clone()],
+            param,
+            body: vec![Stmt::Throw(Expr::synth(
+                ExprKind::SynthCall {
+                    class: throwable_ty,
+                    name: "dexrs$sneaky".into(),
+                    recv,
+                    type_args: vec![],
+                    args: vec![arg],
+                },
+                rt_exc_jt.clone(),
+            ))],
+        };
+
+        // Direct `catch (Throwable e) { throw dexrs$sneaky(e); }` IS unwrapped.
+        let direct = make_clause(None, Expr::local(param, throwable_jt.clone()));
+        assert!(is_sneaky_rethrow_catch(symbols, &direct));
+
+        // Widening cast `catch (Throwable e) { throw dexrs$sneaky((Throwable) e); }` IS unwrapped.
+        let widening = make_clause(
+            None,
+            Expr::synth(
+                ExprKind::Cast {
+                    ty: throwable_jt.clone(),
+                    e: Box::new(Expr::local(param, throwable_jt.clone())),
+                },
+                throwable_jt.clone(),
+            ),
+        );
+        assert!(is_sneaky_rethrow_catch(symbols, &widening));
+
+        // Narrowing cast `catch (Throwable e) { throw dexrs$sneaky((IOException) e); }` MUST NOT
+        // be unwrapped (it can throw ClassCastException on non-IOException).
+        let narrowing = make_clause(
+            None,
+            Expr::synth(
+                ExprKind::Cast {
+                    ty: io_exc_jt.clone(),
+                    e: Box::new(Expr::local(param, throwable_jt.clone())),
+                },
+                io_exc_jt,
+            ),
+        );
+        assert!(
+            !is_sneaky_rethrow_catch(symbols, &narrowing),
+            "narrowing cast inside dexrs$sneaky must not be unwrapped"
+        );
+
+        // Non-static call with receiver `recv.dexrs$sneaky(e)` MUST NOT be unwrapped.
+        let with_recv = make_clause(
+            Some(Box::new(Expr::local(LocalId(1), throwable_jt.clone()))),
+            Expr::local(param, throwable_jt.clone()),
+        );
+        assert!(
+            !is_sneaky_rethrow_catch(symbols, &with_recv),
+            "SynthCall with receiver must not be treated as dexrs$sneaky"
+        );
+    }
 }

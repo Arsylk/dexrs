@@ -472,8 +472,10 @@ fn legalise_method(
     let view = MethodView {
         id: m.id,
         kind: m.kind,
+        is_private: m.access.is_private(),
         params: &m.params,
         kotlin: m.kotlin.as_deref(),
+        hidden: m.hidden.is_some(),
     };
     if legalise_body(
         &mut m.body,
@@ -4583,6 +4585,494 @@ fn surely_non_null_value(v: &Expr, depth: usize) -> bool {
     }
 }
 
+fn ir_method_is_static(program: &dexrs_model::Program<'_>, m: MethodId) -> bool {
+    program
+        .method_def(m)
+        .and_then(|(c, i)| c.methods.get(i))
+        .is_some_and(|d| d.access.is_static())
+}
+
+/// Returns the parameter index checked for null by a Kotlin runtime null-check helper:
+/// `1` when R8 reordered `checkNotNull(Object, String)` to `(Ljava/lang/String;Ljava/lang/Object;)V`,
+/// and `0` otherwise.
+fn checked_null_check_arg_index(symbols: &dexrs_model::Symbols, method: MethodId) -> usize {
+    let is_reversed = symbols
+        .get_method(method)
+        .and_then(|ms| symbols.get_proto(ms.proto))
+        .is_some_and(|pr| {
+            pr.params.len() == 2
+                && symbols.type_desc(pr.ret) == "V"
+                && pr
+                    .params
+                    .first()
+                    .is_some_and(|&t| symbols.type_desc(t) == "Ljava/lang/String;")
+                && pr
+                    .params
+                    .get(1)
+                    .is_some_and(|&t| symbols.type_desc(t) == "Ljava/lang/Object;")
+        });
+    usize::from(is_reversed)
+}
+
+/// Whether IR instruction `op` proves `v != null` once it completes (a dereference of `v` or a
+/// Kotlin runtime null-check call on `v`).
+fn ir_inst_checks_non_null(
+    program: &dexrs_model::Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    sigs: &dexrs_types::UnitSignatures,
+    op: &dexrs_ir::Op,
+    v: dexrs_ir::ValueId,
+) -> bool {
+    match *op {
+        dexrs_ir::Op::Invoke {
+            kind, target, args, ..
+        } => {
+            let op_args = ir.operands_of(args);
+            if !matches!(kind, InvokeKind::Static | InvokeKind::Custom)
+                && op_args.first() == Some(&v)
+            {
+                return true;
+            }
+            if let InvokeTarget::Method(m) = target {
+                if sigs.is_null_check(m) {
+                    let idx = checked_null_check_arg_index(program.symbols(), m);
+                    if op_args.get(idx) == Some(&v) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        dexrs_ir::Op::InstanceGet { obj, .. }
+        | dexrs_ir::Op::InstancePut { obj, .. }
+        | dexrs_ir::Op::MonitorEnter { obj }
+        | dexrs_ir::Op::MonitorExit { obj } => obj == v,
+        dexrs_ir::Op::ArrayGet { array, .. }
+        | dexrs_ir::Op::ArrayPut { array, .. }
+        | dexrs_ir::Op::ArrayLength { array, .. }
+        | dexrs_ir::Op::FillArrayData { array, .. } => array == v,
+        _ => false,
+    }
+}
+
+/// Whether `v` is immediately checked for null (e.g. `Intrinsics.checkNotNullExpressionValue`) in
+/// the same catch-free block right after its defining instruction `def_iid`, with only pure
+/// constant loads in between.
+fn ir_value_checked_immediately_after_def(
+    program: &dexrs_model::Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    sigs: &dexrs_types::UnitSignatures,
+    def_iid: InstId,
+    v: dexrs_ir::ValueId,
+) -> bool {
+    let Some(def_inst) = ir.inst(def_iid) else {
+        return false;
+    };
+    let Some(blk) = ir.block(def_inst.block) else {
+        return false;
+    };
+    if !blk.catches.is_empty() {
+        return false;
+    }
+    let Some(pos) = blk.insts.iter().position(|&id| id == def_iid) else {
+        return false;
+    };
+    for &next_id in blk.insts.iter().skip(pos + 1) {
+        let Some(inst) = ir.inst(next_id) else {
+            return false;
+        };
+        if ir_inst_checks_non_null(program, ir, sigs, &inst.op, v) {
+            return true;
+        }
+        if matches!(inst.op, dexrs_ir::Op::Const { .. }) {
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
+/// Whether `op` is a parameter null-check prologue instruction (`Intrinsics.checkNotNull*` /
+/// `Objects.requireNonNull` / `Object.getClass()` on a method parameter).
+fn ir_inst_is_param_null_check(
+    program: &dexrs_model::Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    sigs: &dexrs_types::UnitSignatures,
+    op: &dexrs_ir::Op,
+) -> bool {
+    let dexrs_ir::Op::Invoke {
+        kind, target, args, ..
+    } = *op
+    else {
+        return false;
+    };
+    let InvokeTarget::Method(m) = target else {
+        return false;
+    };
+    let op_args = ir.operands_of(args);
+    let checked_arg = if sigs.is_null_check(m) {
+        let idx = checked_null_check_arg_index(program.symbols(), m);
+        op_args.get(idx).copied()
+    } else if !matches!(kind, InvokeKind::Static | InvokeKind::Custom) {
+        let s = program.symbols();
+        let is_object_get_class = s.get_method(m).is_some_and(|ms| {
+            s.type_desc(ms.class) == "Ljava/lang/Object;"
+                && s.get_string(ms.name) == Some("getClass")
+                && s.get_proto(ms.proto).is_some_and(|p| p.params.is_empty())
+        });
+        is_object_get_class
+            .then(|| op_args.first().copied())
+            .flatten()
+    } else {
+        None
+    };
+    checked_arg
+        .and_then(|arg| ir.value(arg))
+        .is_some_and(|val| matches!(val.def, dexrs_ir::Def::Param(_)))
+}
+
+/// Whether a catch-free entry block checks parameter `v` for null before any non-check use of `v`
+/// and before any throwing or side-effecting instruction (other than earlier parameter null checks).
+fn ir_entry_checks_param_before_use(
+    program: &dexrs_model::Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    sigs: &dexrs_types::UnitSignatures,
+    v: dexrs_ir::ValueId,
+) -> bool {
+    let Some(entry) = ir.block(ir.entry) else {
+        return false;
+    };
+    if !entry.catches.is_empty() {
+        return false;
+    }
+    for &iid in &entry.insts {
+        let Some(inst) = ir.inst(iid) else {
+            return false;
+        };
+        if ir_inst_checks_non_null(program, ir, sigs, &inst.op, v) {
+            return true;
+        }
+        if ir.uses_of(inst).any(|u| u == v) {
+            return false;
+        }
+        let pure_non_throwing = match &inst.op {
+            dexrs_ir::Op::Const { .. }
+            | dexrs_ir::Op::Unary { .. }
+            | dexrs_ir::Op::Compare { .. } => true,
+            dexrs_ir::Op::Binary { op, .. } => {
+                !matches!(op, dexrs_ir::BinOp::Div | dexrs_ir::BinOp::Rem)
+            }
+            _ => ir_inst_is_param_null_check(program, ir, sigs, &inst.op),
+        };
+        if !pure_non_throwing {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether taking `edge` out of `pred_bid` proves `v != null` (from `if (v != null)`,
+/// `if (v == null)` fallthrough, or `if (v instanceof T)`).
+fn ir_edge_proves_non_null(
+    ir: &dexrs_ir::MethodIr,
+    types: &dexrs_types::TypeTable,
+    pred_bid: BlockId,
+    edge: dexrs_ir::EdgeKind,
+    v: dexrs_ir::ValueId,
+) -> bool {
+    let Some(pblk) = ir.block(pred_bid) else {
+        return false;
+    };
+    let Terminator::If { cond, lhs, rhs, .. } = pblk.term else {
+        return false;
+    };
+    let taken = match edge {
+        dexrs_ir::EdgeKind::IfTrue => true,
+        dexrs_ir::EdgeKind::IfFalse => false,
+        _ => return false,
+    };
+    let is_null_const = |slot: u32, cand: dexrs_ir::ValueId| -> bool {
+        let Some(def_i) = ir.value(cand).and_then(|val| val.def.inst()) else {
+            return false;
+        };
+        if !matches!(
+            ir.inst(def_i).map(|x| &x.op),
+            Some(dexrs_ir::Op::Const {
+                value: dexrs_ir::ConstValue::I32(0),
+                ..
+            })
+        ) {
+            return false;
+        }
+        let site = UseSite {
+            at: UseAt::Term(pred_bid),
+            slot,
+        };
+        match types.const_use(site) {
+            Some(t) => t.is_reference(),
+            None => {
+                ir.value(cand)
+                    .is_some_and(|val| val.hint == dexrs_ir::TypeHint::Null)
+                    || types.value(cand).is_reference()
+            }
+        }
+    };
+    if matches!(cond, dexrs_ir::Cond::Eq | dexrs_ir::Cond::Ne) {
+        let tested = match rhs {
+            None => Some(lhs),
+            Some(r) if is_null_const(1, r) => Some(lhs),
+            Some(r) if is_null_const(0, lhs) => Some(r),
+            Some(_) => None,
+        };
+        if tested == Some(v) {
+            return (cond == dexrs_ir::Cond::Ne) == taken;
+        }
+        // `if (v instanceof T)` -> `IfTrue` (for `Ne 0`) or `IfFalse` (for `Eq 0`) proves `v != null`.
+        let bool_val = match rhs {
+            None => Some(lhs),
+            Some(r)
+                if ir
+                    .value(r)
+                    .and_then(|val| val.def.inst())
+                    .and_then(|i| ir.inst(i))
+                    .is_some_and(|inst| {
+                        matches!(
+                            inst.op,
+                            dexrs_ir::Op::Const {
+                                value: dexrs_ir::ConstValue::I32(0),
+                                ..
+                            }
+                        )
+                    }) =>
+            {
+                Some(lhs)
+            }
+            _ => None,
+        };
+        if let Some(bv) = bool_val {
+            if let Some(def_i) = ir.value(bv).and_then(|val| val.def.inst()) {
+                if let Some(dexrs_ir::Op::InstanceOf { obj, .. }) = ir.inst(def_i).map(|x| &x.op) {
+                    if *obj == v {
+                        return (cond == dexrs_ir::Cond::Ne) == taken;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Maximum recursion stack depth for [`ir_value_def_proven_non_null`].
+const IR_NON_NULL_MAX_DEPTH: usize = 64;
+
+/// Maximum total uncached value visits for a single [`ir_value_def_proven_non_null`] query.
+const IR_NON_NULL_VISIT_BUDGET: usize = 128;
+
+/// Whether `v` is proven non-null by Dalvik bytecode at its definition (without trusting Kotlin
+/// `@Metadata` declarations on fields, calls, or unchecked parameters).
+#[allow(clippy::too_many_arguments, reason = "IR bytecode non-null verifier")]
+fn ir_value_def_proven_non_null(
+    program: &dexrs_model::Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    types: &dexrs_types::TypeTable,
+    sigs: &dexrs_types::UnitSignatures,
+    is_static: bool,
+    v: dexrs_ir::ValueId,
+    visited: &mut Vec<dexrs_ir::ValueId>,
+    memo: &mut BTreeMap<dexrs_ir::ValueId, bool>,
+    visits_left: &mut usize,
+) -> bool {
+    if let Some(&cached) = memo.get(&v) {
+        return cached;
+    }
+    if *visits_left == 0 || visited.len() >= IR_NON_NULL_MAX_DEPTH || visited.contains(&v) {
+        return false;
+    }
+    *visits_left -= 1;
+    if matches!(types.value(v), dexrs_types::Type::Prim(p) if *p != Prim::Void) {
+        memo.insert(v, true);
+        return true;
+    }
+    let Some(val) = ir.value(v) else {
+        memo.insert(v, false);
+        return false;
+    };
+    visited.push(v);
+    let res = match val.def {
+        dexrs_ir::Def::Param(0) if !is_static => true,
+        dexrs_ir::Def::Param(_) => ir_entry_checks_param_before_use(program, ir, sigs, v),
+        dexrs_ir::Def::Exception(_) => true,
+        dexrs_ir::Def::Inst(def_iid) | dexrs_ir::Def::Phi(def_iid) => match ir
+            .inst(def_iid)
+            .map(|x| &x.op)
+        {
+            Some(
+                dexrs_ir::Op::Const {
+                    value:
+                        dexrs_ir::ConstValue::String(_)
+                        | dexrs_ir::ConstValue::Text(_)
+                        | dexrs_ir::ConstValue::Class(_)
+                        | dexrs_ir::ConstValue::MethodHandle(_)
+                        | dexrs_ir::ConstValue::MethodType(_),
+                    ..
+                }
+                | dexrs_ir::Op::NewInstance { .. }
+                | dexrs_ir::Op::NewArray { .. }
+                | dexrs_ir::Op::FilledNewArray { .. }
+                | dexrs_ir::Op::Exception { .. },
+            ) => true,
+            Some(dexrs_ir::Op::CheckCast { obj, .. }) => ir_value_proven_non_null_at_rec(
+                program,
+                ir,
+                types,
+                sigs,
+                is_static,
+                UseSite {
+                    at: UseAt::Inst(def_iid),
+                    slot: 0,
+                },
+                *obj,
+                visited,
+                memo,
+                visits_left,
+            ),
+            Some(dexrs_ir::Op::Phi { args, .. }) => {
+                let op_args = ir.operands_of(*args);
+                let phi_blk = ir.inst(def_iid).and_then(|x| ir.block(x.block));
+                !op_args.is_empty()
+                    && op_args.iter().enumerate().all(|(pred_idx, &arg)| {
+                        if arg == v {
+                            return true;
+                        }
+                        if ir_value_def_proven_non_null(
+                            program,
+                            ir,
+                            types,
+                            sigs,
+                            is_static,
+                            arg,
+                            visited,
+                            memo,
+                            visits_left,
+                        ) {
+                            return true;
+                        }
+                        let Some(pred) = phi_blk.and_then(|b| b.preds.get(pred_idx)) else {
+                            return false;
+                        };
+                        if matches!(pred.edge, dexrs_ir::EdgeKind::Catch(_)) {
+                            return false;
+                        }
+                        ir_edge_proves_non_null(ir, types, pred.block, pred.edge, arg)
+                            || ir.block(pred.block).is_some_and(|pb| {
+                                pb.insts.iter().any(|&ii| {
+                                    ir.inst(ii).is_some_and(|inst| {
+                                        ir_inst_checks_non_null(program, ir, sigs, &inst.op, arg)
+                                    })
+                                })
+                            })
+                    })
+            }
+            Some(dexrs_ir::Op::Invoke {
+                target: InvokeTarget::Method(callee),
+                ..
+            }) if NON_NULL_HELPERS.with(|h| h.borrow().contains(callee)) => true,
+            Some(_) => ir_value_checked_immediately_after_def(program, ir, sigs, def_iid, v),
+            None => false,
+        },
+    };
+    visited.pop();
+    if res || *visits_left > 0 {
+        memo.insert(v, res);
+    }
+    res
+}
+
+/// Whether `v` is proven non-null by Dalvik bytecode at `site` (either by bytecode definition,
+/// by an explicit bytecode flow entry in `types.nullability_sites()`, or by an earlier bytecode
+/// null-check / dereference / null-test branch in `ir`), never solely from Kotlin `@Metadata`.
+#[allow(clippy::too_many_arguments, reason = "IR bytecode non-null verifier")]
+fn ir_value_proven_non_null_at_rec(
+    program: &dexrs_model::Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    types: &dexrs_types::TypeTable,
+    sigs: &dexrs_types::UnitSignatures,
+    is_static: bool,
+    site: UseSite,
+    v: dexrs_ir::ValueId,
+    visited: &mut Vec<dexrs_ir::ValueId>,
+    memo: &mut BTreeMap<dexrs_ir::ValueId, bool>,
+    visits_left: &mut usize,
+) -> bool {
+    if ir_value_def_proven_non_null(
+        program,
+        ir,
+        types,
+        sigs,
+        is_static,
+        v,
+        visited,
+        memo,
+        visits_left,
+    ) {
+        return true;
+    }
+    // Explicit `nullability_sites()` entries are ONLY populated by `dexrs-types`'s bytecode
+    // nullness flow (dereferences, null-check calls, `!= null` / `instanceof` branches), never
+    // from Kotlin metadata alone.
+    if types
+        .nullability_sites()
+        .binary_search_by(|(s, _)| s.cmp(&site))
+        .ok()
+        .and_then(|i| types.nullability_sites().get(i))
+        .is_some_and(|&(_, n)| n == Nullability::NotNull)
+    {
+        return true;
+    }
+    // For values whose base nullability in `dexrs-types` was `Fixed(NotNull)` from Kotlin
+    // metadata, `dexrs-types` skipped tracking them in `nullability_sites()`. Check directly
+    // for a dominating bytecode null-check / dereference / null-test branch in `ir`.
+    let use_blk = match site.at {
+        UseAt::Inst(iid) => match ir.inst(iid) {
+            Some(inst) => inst.block,
+            None => return false,
+        },
+        UseAt::Term(bid) => bid,
+    };
+    if let Some(blk) = ir.block(use_blk) {
+        for &iid in &blk.insts {
+            if site.at == UseAt::Inst(iid) {
+                break;
+            }
+            if let Some(inst) = ir.inst(iid) {
+                if ir_inst_checks_non_null(program, ir, sigs, &inst.op, v) {
+                    return true;
+                }
+            }
+        }
+        if use_blk != ir.entry
+            && ir.block(ir.entry).is_some_and(|eb| {
+                eb.catches.is_empty()
+                    && eb.insts.iter().any(|&ii| {
+                        ir.inst(ii).is_some_and(|inst| {
+                            ir_inst_checks_non_null(program, ir, sigs, &inst.op, v)
+                        })
+                    })
+            })
+        {
+            return true;
+        }
+        if let [pred] = blk.preds.as_slice() {
+            if !matches!(pred.edge, dexrs_ir::EdgeKind::Catch(_))
+                && ir_edge_proves_non_null(ir, types, pred.block, pred.edge, v)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether `e` is proven non-null at `site_prov` (or at a return terminator when `is_return`),
 /// so adding `!!` cannot introduce a `NullPointerException` that the bytecode could not throw.
 fn expr_proven_non_null(
@@ -4617,6 +5107,8 @@ fn expr_proven_non_null_at(
             return true;
         }
     }
+    let program = cx.program();
+    let sigs = cx.scope.sigs();
     // 1. Direct IR value check when `e` is a `Local(l)`: resolve `d.origin` first so locals
     //    folded from another method (e.g. a suspend lambda's `invokeSuspend` or `$suspendImpl`)
     //    index their own origin method's `TypeTable` and `MethodIr`.
@@ -4626,10 +5118,24 @@ fn expr_proven_non_null_at(
             if let (Some(lm), false) = (local_method, d.values.is_empty()) {
                 if let Some(mfact) = cx.scope.facts().method(lm) {
                     if let (Some(types), Some(ir)) = (mfact.types.as_ref(), mfact.ir.as_ref()) {
-                        if d.values
-                            .iter()
-                            .all(|v| types.nullability(*v) == Nullability::NotNull)
-                        {
+                        let is_static = ir_method_is_static(program, lm);
+                        let mut visited = Vec::new();
+                        let mut memo = BTreeMap::new();
+                        if d.values.iter().all(|v| {
+                            visited.clear();
+                            let mut visits_left = IR_NON_NULL_VISIT_BUDGET;
+                            ir_value_def_proven_non_null(
+                                program,
+                                ir,
+                                types,
+                                sigs,
+                                is_static,
+                                *v,
+                                &mut visited,
+                                &mut memo,
+                                &mut visits_left,
+                            )
+                        }) {
                             return true;
                         }
                         if is_return
@@ -4649,7 +5155,20 @@ fn expr_proven_non_null_at(
                                             at: UseAt::Term(BlockId(b_idx)),
                                             slot: 0,
                                         };
-                                        if types.nullability_at(site, v) != Nullability::NotNull {
+                                        visited.clear();
+                                        let mut visits_left = IR_NON_NULL_VISIT_BUDGET;
+                                        if !ir_value_proven_non_null_at_rec(
+                                            program,
+                                            ir,
+                                            types,
+                                            sigs,
+                                            is_static,
+                                            site,
+                                            v,
+                                            &mut visited,
+                                            &mut memo,
+                                            &mut visits_left,
+                                        ) {
                                             all_ok = false;
                                             break;
                                         }
@@ -4685,7 +5204,20 @@ fn expr_proven_non_null_at(
                                             at: UseAt::Inst(InstId(i_idx)),
                                             slot: u_slot,
                                         };
-                                        if types.nullability_at(site, v) != Nullability::NotNull {
+                                        visited.clear();
+                                        let mut visits_left = IR_NON_NULL_VISIT_BUDGET;
+                                        if !ir_value_proven_non_null_at_rec(
+                                            program,
+                                            ir,
+                                            types,
+                                            sigs,
+                                            is_static,
+                                            site,
+                                            v,
+                                            &mut visited,
+                                            &mut memo,
+                                            &mut visits_left,
+                                        ) {
                                             all_ok = false;
                                             break;
                                         }
@@ -4706,8 +5238,8 @@ fn expr_proven_non_null_at(
             }
         }
     }
-    // 2. Non-local expression (`Cast`, `Call`, etc.): check its own definition's IR
-    //    nullability at `e.prov` in `ep.method`'s `TypeTable` (including folded cross-method
+    // 2. Non-local expression (`Cast`, `Call`, etc.): check its own definition's bytecode
+    //    nullability at `e.prov` in `ep.method`'s `MethodIr` (including folded cross-method
     //    expressions from suspend lambdas or `$suspendImpl`). Skip `ExprKind::Field` for fields
     //    printed as JVM-nullable (`T?`): Dalvik `iget` carries no runtime null proof even if
     //    Kotlin metadata marked the property non-null, so V2 rejects `!!` before impure siblings.
@@ -4717,30 +5249,87 @@ fn expr_proven_non_null_at(
         if let Some(ep) = e.prov {
             if let Some(mfact) = cx.scope.facts().method(ep.method) {
                 if let (Some(types), Some(ir)) = (mfact.types.as_ref(), mfact.ir.as_ref()) {
-                    let mut any = false;
+                    let is_static = ir_method_is_static(program, ep.method);
+                    let mut visited = Vec::new();
+                    let mut memo = BTreeMap::new();
+                    let mut dsts = Vec::new();
                     let mut all_ok = true;
                     for inst in &ir.insts {
                         if inst.at != ep.at || inst.op.is_phi() || inst.op.is_exception() {
                             continue;
                         }
                         if let Some(dst) = inst.op.dst() {
-                            any = true;
-                            if types.nullability(dst) != Nullability::NotNull {
+                            dsts.push(dst);
+                            visited.clear();
+                            let mut visits_left = IR_NON_NULL_VISIT_BUDGET;
+                            if !ir_value_def_proven_non_null(
+                                program,
+                                ir,
+                                types,
+                                sigs,
+                                is_static,
+                                dst,
+                                &mut visited,
+                                &mut memo,
+                                &mut visits_left,
+                            ) {
                                 all_ok = false;
-                                break;
                             }
                         }
                     }
-                    if any && all_ok {
+                    if !dsts.is_empty() && all_ok {
                         return true;
+                    }
+                    if is_return
+                        && !dsts.is_empty()
+                        && site_prov.map(|p| p.method).or_else(|| cx.scope.method())
+                            == Some(ep.method)
+                    {
+                        let mut any_ret = false;
+                        let mut ret_ok = true;
+                        for (bi, blk) in ir.blocks.iter().enumerate() {
+                            if let Terminator::Return(Some(v)) = blk.term {
+                                if dsts.contains(&v) {
+                                    any_ret = true;
+                                    let Ok(b_idx) = u32::try_from(bi) else {
+                                        ret_ok = false;
+                                        break;
+                                    };
+                                    let site = UseSite {
+                                        at: UseAt::Term(BlockId(b_idx)),
+                                        slot: 0,
+                                    };
+                                    visited.clear();
+                                    let mut visits_left = IR_NON_NULL_VISIT_BUDGET;
+                                    if !ir_value_proven_non_null_at_rec(
+                                        program,
+                                        ir,
+                                        types,
+                                        sigs,
+                                        is_static,
+                                        site,
+                                        v,
+                                        &mut visited,
+                                        &mut memo,
+                                        &mut visits_left,
+                                    ) {
+                                        ret_ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if any_ret && ret_ok {
+                            return true;
+                        }
                     }
                 }
             }
         }
     }
     // 3. Operand nullability at the consuming instruction `site_prov` and exact `slot`
-    //    (e.g. `Call`/`KCall`/`New`/`KNew` argument proven `NotNull` at that `UseSite` in
-    //    `prov.method`'s `TypeTable`).
+    //    (e.g. `Call`/`KCall`/`New`/`KNew` argument proven non-null by bytecode at that
+    //    `UseSite` in `prov.method`'s `MethodIr`).
     if let (Some(prov), Some(want_slot)) = (site_prov, slot) {
         if matches!(e.kind, ExprKind::Field { field, .. } if is_jvm_nullable_field(field)) {
             return false;
@@ -4752,6 +5341,9 @@ fn expr_proven_non_null_at(
         }
         if let Some(mfact) = cx.scope.facts().method(prov.method) {
             if let (Some(types), Some(ir)) = (mfact.types.as_ref(), mfact.ir.as_ref()) {
+                let is_static = ir_method_is_static(program, prov.method);
+                let mut visited = Vec::new();
+                let mut memo = BTreeMap::new();
                 let mut any = false;
                 let mut all_ok = true;
                 for (ii, inst) in ir.insts.iter().enumerate() {
@@ -4768,7 +5360,20 @@ fn expr_proven_non_null_at(
                             at: UseAt::Inst(InstId(i_idx)),
                             slot: want_slot,
                         };
-                        if types.nullability_at(site, v) != Nullability::NotNull {
+                        visited.clear();
+                        let mut visits_left = IR_NON_NULL_VISIT_BUDGET;
+                        if !ir_value_proven_non_null_at_rec(
+                            program,
+                            ir,
+                            types,
+                            sigs,
+                            is_static,
+                            site,
+                            v,
+                            &mut visited,
+                            &mut memo,
+                            &mut visits_left,
+                        ) {
                             all_ok = false;
                             break;
                         }
@@ -4908,10 +5513,9 @@ fn assign_value_is_pure(cx: &Cx<'_, '_>, target: &Expr, value: &Expr) -> bool {
     true
 }
 
-/// Like [`maybe_not_null`], also allowing any nullable non-`null`-literal expression at a
-/// dereference when no sibling arguments can have observable effects before the dereference's
-/// own NPE (exact evaluation order and exceptions), or when `dexrs-types` proves the receiver
-/// non-null at `site_prov`.
+/// Adds `!!` to a nullable non-`null`-literal expression at a dereference only when no sibling
+/// arguments can have observable effects before the dereference's own NPE (exact evaluation
+/// order and exceptions), or when Dalvik bytecode proves the receiver non-null at `site_prov`.
 fn maybe_not_null_deref(
     cx: &Cx<'_, '_>,
     e: &mut Expr,
@@ -4919,9 +5523,6 @@ fn maybe_not_null_deref(
     site_prov: Option<dexrs_ast::Provenance>,
     no_sibling_effects: bool,
 ) -> bool {
-    if maybe_not_null(cx, e, env) {
-        return true;
-    }
     let k = cx.ty(e, env);
     if k.null.dereferenceable() || matches!(e.kind, ExprKind::Lit(Literal::Null)) {
         return false;
@@ -4982,10 +5583,27 @@ fn rewrite_deref_not_null_stmts(
             // `dexrs-types` proves `Nullability::NotNull` at that use site.
             Stmt::Return(Some(e)) => {
                 let ret = cx.return_type();
-                if ret.as_ref().is_some_and(|r| {
-                    r.null == Null::NotNull && !matches!(r.ty, JType::TypeVar { .. })
-                }) && maybe_not_null_in_slot(cx, e, env, e.prov, None, true)
-                {
+                // A `MemberAst::Method` with `m.kotlin.is_none()` prints via `kt_fun_from_jvm` as
+                // nullable `: T?` (except `override fun toString(): String`), even when
+                // `UnitSignatures::kotlin_method` holds a non-null metadata slot (e.g. an unfolded
+                // Kotlin property getter). Never force `!!` into a printed nullable return slot.
+                let printed_ret_non_null = match cx.method {
+                    Some(m) if m.kotlin.is_none() && !m.hidden => {
+                        let s = cx.program().symbols();
+                        !m.kind.is_static()
+                            && !m.is_private
+                            && m.params.is_empty()
+                            && s.get_string(s.method(m.id).name) == Some("toString")
+                            && ret.as_ref().is_some_and(|r| {
+                                r.ty.class_id()
+                                    .is_some_and(|tid| s.type_desc(tid) == "Ljava/lang/String;")
+                            })
+                    }
+                    _ => ret.as_ref().is_some_and(|r| {
+                        r.null == Null::NotNull && !matches!(r.ty, JType::TypeVar { .. })
+                    }),
+                };
+                if printed_ret_non_null && maybe_not_null_in_slot(cx, e, env, e.prov, None, true) {
                     changed = true;
                 } else if let Some(JType::TypeVar { .. }) = ret.as_ref().map(|r| &r.ty) {
                     // Into a type-parameter return, a nullable value takes the unchecked cast
@@ -13282,6 +13900,506 @@ mod tests {
         assert!(
             local_captured_in_stmts(&stmts, target, &mut fuel),
             "CLASS_CAPTURED_LOCALS must restore to None after outer guard drops"
+        );
+    }
+
+    #[test]
+    fn bytecode_non_null_rejects_metadata_only_invoke_and_field_get() {
+        let mut program = dexrs_model::Program::new();
+        program.finish().expect("finish empty program");
+
+        let obj_ty = program.object_type();
+        let meta = dexrs_ir::MethodMeta {
+            registers: 4,
+            ins: 2,
+            outs: 2,
+            units: 10,
+            tries: Vec::new(),
+            lines: Vec::new(),
+            locals: Vec::new(),
+        };
+        let mut b = dexrs_ir::IrBuilder::new(MethodId(0), meta);
+        let entry = b.new_block(dexrs_model::CodeUnit(0));
+        b.set_entry(entry);
+
+        let v_this = b.new_param(dexrs_ir::TypeHint::Exact(obj_ty));
+        let v_param = b.new_param(dexrs_ir::TypeHint::Exact(obj_ty));
+
+        let v_iget = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+        b.push_inst(
+            entry,
+            dexrs_ir::Op::InstanceGet {
+                dst: v_iget,
+                obj: v_this,
+                field: FieldId(0),
+                kind: dexrs_ir::ElemKind::Object,
+            },
+            dexrs_model::CodeUnit(0),
+        );
+        let invoke_args = b.operands(&[v_this]);
+        let v_call = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+        b.push_inst(
+            entry,
+            dexrs_ir::Op::Invoke {
+                dst: Some(v_call),
+                kind: InvokeKind::Super,
+                target: InvokeTarget::Method(MethodId(1)),
+                args: invoke_args,
+            },
+            dexrs_model::CodeUnit(2),
+        );
+        let v_cast = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+        b.push_inst(
+            entry,
+            dexrs_ir::Op::CheckCast {
+                dst: v_cast,
+                obj: v_call,
+                ty: obj_ty,
+            },
+            dexrs_model::CodeUnit(4),
+        );
+        let v_new = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+        b.push_inst(
+            entry,
+            dexrs_ir::Op::NewInstance {
+                dst: v_new,
+                ty: obj_ty,
+            },
+            dexrs_model::CodeUnit(6),
+        );
+        let v_cast_new = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+        b.push_inst(
+            entry,
+            dexrs_ir::Op::CheckCast {
+                dst: v_cast_new,
+                obj: v_new,
+                ty: obj_ty,
+            },
+            dexrs_model::CodeUnit(8),
+        );
+        b.set_term(
+            entry,
+            Terminator::Return(Some(v_call)),
+            Some(dexrs_model::CodeUnit(9)),
+        );
+        let ir = b.finish().expect("finish ir");
+
+        let sigs = dexrs_types::UnitSignatures::default();
+        let decl = dexrs_types::DeclaredTypes::of_method(&ir, &program, &sigs);
+        let mut fuel = Fuel::new(100_000);
+        let types = dexrs_types::infer(&ir, &program, &decl, &sigs, &mut fuel);
+
+        let mut visited = Vec::new();
+        let mut memo = BTreeMap::new();
+        let mut visits_left = IR_NON_NULL_VISIT_BUDGET;
+        let ret_site = UseSite {
+            at: UseAt::Term(entry),
+            slot: 0,
+        };
+
+        // `this`, `NewInstance`, and `CheckCast(NewInstance)` are genuinely bytecode-proven non-null.
+        assert!(ir_value_def_proven_non_null(
+            &program,
+            &ir,
+            &types,
+            &sigs,
+            false,
+            v_this,
+            &mut visited,
+            &mut memo,
+            &mut visits_left,
+        ));
+        visited.clear();
+        visits_left = IR_NON_NULL_VISIT_BUDGET;
+        assert!(ir_value_def_proven_non_null(
+            &program,
+            &ir,
+            &types,
+            &sigs,
+            false,
+            v_new,
+            &mut visited,
+            &mut memo,
+            &mut visits_left,
+        ));
+        visited.clear();
+        visits_left = IR_NON_NULL_VISIT_BUDGET;
+        assert!(ir_value_def_proven_non_null(
+            &program,
+            &ir,
+            &types,
+            &sigs,
+            false,
+            v_cast_new,
+            &mut visited,
+            &mut memo,
+            &mut visits_left,
+        ));
+
+        // Unchecked parameter, `iget`, `invoke-super`, and `CheckCast(invoke-super)` are NOT proven.
+        visited.clear();
+        visits_left = IR_NON_NULL_VISIT_BUDGET;
+        assert!(!ir_value_proven_non_null_at_rec(
+            &program,
+            &ir,
+            &types,
+            &sigs,
+            false,
+            ret_site,
+            v_param,
+            &mut visited,
+            &mut memo,
+            &mut visits_left,
+        ));
+        visited.clear();
+        visits_left = IR_NON_NULL_VISIT_BUDGET;
+        assert!(!ir_value_proven_non_null_at_rec(
+            &program,
+            &ir,
+            &types,
+            &sigs,
+            false,
+            ret_site,
+            v_iget,
+            &mut visited,
+            &mut memo,
+            &mut visits_left,
+        ));
+        visited.clear();
+        visits_left = IR_NON_NULL_VISIT_BUDGET;
+        assert!(!ir_value_proven_non_null_at_rec(
+            &program,
+            &ir,
+            &types,
+            &sigs,
+            false,
+            ret_site,
+            v_call,
+            &mut visited,
+            &mut memo,
+            &mut visits_left,
+        ));
+        visited.clear();
+        visits_left = IR_NON_NULL_VISIT_BUDGET;
+        assert!(!ir_value_proven_non_null_at_rec(
+            &program,
+            &ir,
+            &types,
+            &sigs,
+            false,
+            ret_site,
+            v_cast,
+            &mut visited,
+            &mut memo,
+            &mut visits_left,
+        ));
+    }
+
+    #[test]
+    fn ir_value_checked_immediately_after_def_rejects_try_block_with_catches() {
+        let mut program = dexrs_model::Program::new();
+        program.finish().expect("finish empty program");
+
+        let obj_ty = program.object_type();
+        let meta = dexrs_ir::MethodMeta {
+            registers: 3,
+            ins: 1,
+            outs: 1,
+            units: 10,
+            tries: Vec::new(),
+            lines: Vec::new(),
+            locals: Vec::new(),
+        };
+        let mut b = dexrs_ir::IrBuilder::new(MethodId(0), meta);
+        let try_blk = b.new_block(dexrs_model::CodeUnit(0));
+        let catch_blk = b.new_block(dexrs_model::CodeUnit(6));
+        b.set_entry(try_blk);
+
+        let v_this = b.new_param(dexrs_ir::TypeHint::Exact(obj_ty));
+        let v_iget = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+        let def_iid = b.push_inst(
+            try_blk,
+            dexrs_ir::Op::InstanceGet {
+                dst: v_iget,
+                obj: v_this,
+                field: FieldId(0),
+                kind: dexrs_ir::ElemKind::Object,
+            },
+            dexrs_model::CodeUnit(0),
+        );
+        // Dereference `v_iget` right after its definition, inside a `try` block with a catch handler.
+        let deref_args = b.operands(&[v_iget]);
+        b.push_inst(
+            try_blk,
+            dexrs_ir::Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(MethodId(1)),
+                args: deref_args,
+            },
+            dexrs_model::CodeUnit(2),
+        );
+        b.add_catch(try_blk, None, catch_blk);
+        b.set_term(
+            try_blk,
+            Terminator::Return(Some(v_iget)),
+            Some(dexrs_model::CodeUnit(4)),
+        );
+        let v_exc = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+        b.push_inst(
+            catch_blk,
+            dexrs_ir::Op::Exception { dst: v_exc },
+            dexrs_model::CodeUnit(6),
+        );
+        b.set_term(
+            catch_blk,
+            Terminator::Return(Some(v_iget)),
+            Some(dexrs_model::CodeUnit(8)),
+        );
+        let ir = b.finish().expect("finish ir");
+        let sigs = dexrs_types::UnitSignatures::default();
+
+        assert!(
+            !ir_value_checked_immediately_after_def(&program, &ir, &sigs, def_iid, v_iget),
+            "check inside a try block with catches must NOT prove value globally non-null"
+        );
+    }
+
+    #[test]
+    fn ir_entry_checks_param_before_use_stops_at_side_effects_and_throwing_ops() {
+        let mut program = dexrs_model::Program::new();
+        program.finish().expect("finish empty program");
+
+        let obj_ty = program.object_type();
+        let build_ir = |with_side_effect: bool| {
+            let meta = dexrs_ir::MethodMeta {
+                registers: 4,
+                ins: 3,
+                outs: 2,
+                units: 12,
+                tries: Vec::new(),
+                lines: Vec::new(),
+                locals: Vec::new(),
+            };
+            let mut b = dexrs_ir::IrBuilder::new(MethodId(0), meta);
+            let entry = b.new_block(dexrs_model::CodeUnit(0));
+            b.set_entry(entry);
+
+            let v_this = b.new_param(dexrs_ir::TypeHint::Exact(obj_ty));
+            let v_param = b.new_param(dexrs_ir::TypeHint::Exact(obj_ty));
+            let v_int = b.new_param(dexrs_ir::TypeHint::Prim(Prim::Int));
+
+            let v_c = b.new_value(dexrs_ir::TypeHint::Prim(Prim::Int));
+            b.push_inst(
+                entry,
+                dexrs_ir::Op::Const {
+                    dst: v_c,
+                    value: dexrs_ir::ConstValue::I32(1),
+                },
+                dexrs_model::CodeUnit(0),
+            );
+            let v_add = b.new_value(dexrs_ir::TypeHint::Prim(Prim::Int));
+            b.push_inst(
+                entry,
+                dexrs_ir::Op::Binary {
+                    dst: v_add,
+                    op: dexrs_ir::BinOp::Add,
+                    kind: dexrs_ir::NumKind::Int,
+                    lhs: v_int,
+                    rhs: v_c,
+                },
+                dexrs_model::CodeUnit(2),
+            );
+            if with_side_effect {
+                let side_args = b.operands(&[v_this]);
+                b.push_inst(
+                    entry,
+                    dexrs_ir::Op::Invoke {
+                        dst: None,
+                        kind: InvokeKind::Virtual,
+                        target: InvokeTarget::Method(MethodId(2)),
+                        args: side_args,
+                    },
+                    dexrs_model::CodeUnit(4),
+                );
+            }
+            let deref_args = b.operands(&[v_param]);
+            b.push_inst(
+                entry,
+                dexrs_ir::Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(MethodId(3)),
+                    args: deref_args,
+                },
+                dexrs_model::CodeUnit(6),
+            );
+            b.set_term(
+                entry,
+                Terminator::Return(None),
+                Some(dexrs_model::CodeUnit(8)),
+            );
+            (b.finish().expect("finish ir"), v_param)
+        };
+
+        let sigs = dexrs_types::UnitSignatures::default();
+        let (ir_pure, p_pure) = build_ir(false);
+        assert!(
+            ir_entry_checks_param_before_use(&program, &ir_pure, &sigs, p_pure),
+            "pure non-throwing Const/Binary(Add) before dereference must allow entry check"
+        );
+        let (ir_impure, p_impure) = build_ir(true);
+        assert!(
+            !ir_entry_checks_param_before_use(&program, &ir_impure, &sigs, p_impure),
+            "side-effecting invoke before dereference must stop scan so !! is never hoisted"
+        );
+    }
+
+    #[test]
+    fn ir_value_def_proven_non_null_phi_diamond_32_levels_is_linear() {
+        let mut program = dexrs_model::Program::new();
+        program.finish().expect("finish empty program");
+
+        let obj_ty = program.object_type();
+        let levels = 32usize;
+        let meta = dexrs_ir::MethodMeta {
+            registers: 6,
+            ins: 3,
+            outs: 1,
+            units: 1000,
+            tries: Vec::new(),
+            lines: Vec::new(),
+            locals: Vec::new(),
+        };
+        let mut b = dexrs_ir::IrBuilder::new(MethodId(0), meta);
+        let entry = b.new_block(dexrs_model::CodeUnit(0));
+        b.set_entry(entry);
+
+        let _v_this = b.new_param(dexrs_ir::TypeHint::Exact(obj_ty));
+        let v_nullable_leaf = b.new_param(dexrs_ir::TypeHint::Exact(obj_ty));
+        let v_cond = b.new_param(dexrs_ir::TypeHint::Prim(Prim::Int));
+        let v_nonnull_leaf = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+        b.push_inst(
+            entry,
+            dexrs_ir::Op::NewInstance {
+                dst: v_nonnull_leaf,
+                ty: obj_ty,
+            },
+            dexrs_model::CodeUnit(0),
+        );
+
+        let mut cur_blk = entry;
+        let mut cur_nonnull = v_nonnull_leaf;
+        let mut cur_nullable = v_nullable_leaf;
+        for lvl in 0..levels {
+            let base_cu = u32::try_from((lvl + 1) * 10).expect("cu fits u32");
+            let left = b.new_block(dexrs_model::CodeUnit(base_cu));
+            let right = b.new_block(dexrs_model::CodeUnit(base_cu + 2));
+            let merge = b.new_block(dexrs_model::CodeUnit(base_cu + 4));
+            b.set_term(
+                cur_blk,
+                Terminator::If {
+                    cond: dexrs_ir::Cond::Eq,
+                    lhs: v_cond,
+                    rhs: None,
+                    then_: left,
+                    else_: right,
+                },
+                Some(dexrs_model::CodeUnit(base_cu - 2)),
+            );
+            b.set_term(
+                left,
+                Terminator::Goto(merge),
+                Some(dexrs_model::CodeUnit(base_cu + 1)),
+            );
+            b.set_term(
+                right,
+                Terminator::Goto(merge),
+                Some(dexrs_model::CodeUnit(base_cu + 3)),
+            );
+
+            let next_nonnull = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+            let nn_args = b.operands(&[cur_nonnull, cur_nonnull]);
+            b.push_inst(
+                merge,
+                dexrs_ir::Op::Phi {
+                    dst: next_nonnull,
+                    args: nn_args,
+                },
+                dexrs_model::CodeUnit(base_cu + 4),
+            );
+
+            let next_nullable = b.new_value(dexrs_ir::TypeHint::Exact(obj_ty));
+            let nl_args = b.operands(&[cur_nullable, cur_nullable]);
+            b.push_inst(
+                merge,
+                dexrs_ir::Op::Phi {
+                    dst: next_nullable,
+                    args: nl_args,
+                },
+                dexrs_model::CodeUnit(base_cu + 4),
+            );
+
+            cur_blk = merge;
+            cur_nonnull = next_nonnull;
+            cur_nullable = next_nullable;
+        }
+        b.set_term(
+            cur_blk,
+            Terminator::Return(Some(cur_nonnull)),
+            Some(dexrs_model::CodeUnit(900)),
+        );
+        let ir = b.finish().expect("finish 32-level phi diamond ir");
+
+        let sigs = dexrs_types::UnitSignatures::default();
+        let decl = dexrs_types::DeclaredTypes::of_method(&ir, &program, &sigs);
+        let mut fuel = Fuel::new(100_000);
+        let types = dexrs_types::infer(&ir, &program, &decl, &sigs, &mut fuel);
+
+        let mut visited = Vec::new();
+        let mut memo = BTreeMap::new();
+        let mut visits_left = IR_NON_NULL_VISIT_BUDGET;
+        assert!(
+            ir_value_def_proven_non_null(
+                &program,
+                &ir,
+                &types,
+                &sigs,
+                false,
+                cur_nonnull,
+                &mut visited,
+                &mut memo,
+                &mut visits_left,
+            ),
+            "32-level phi diamond over NewInstance must be proven non-null in O(V)"
+        );
+        let spent = IR_NON_NULL_VISIT_BUDGET - visits_left;
+        assert_eq!(
+            spent,
+            levels + 1,
+            "memoization must visit each of the 33 diamond nodes exactly once"
+        );
+
+        visited.clear();
+        memo.clear();
+        visits_left = IR_NON_NULL_VISIT_BUDGET;
+        assert!(
+            !ir_value_def_proven_non_null(
+                &program,
+                &ir,
+                &types,
+                &sigs,
+                false,
+                cur_nullable,
+                &mut visited,
+                &mut memo,
+                &mut visits_left,
+            ),
+            "32-level phi diamond over unchecked param must NOT be proven non-null"
+        );
+        assert!(
+            IR_NON_NULL_VISIT_BUDGET - visits_left <= levels + 1,
+            "nullable 32-level phi diamond must also run in O(V)"
         );
     }
 }

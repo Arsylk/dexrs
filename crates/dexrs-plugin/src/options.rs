@@ -213,10 +213,30 @@ pub(crate) fn is_name(s: &str) -> bool {
 /// The default value enables nothing. `DecompileOptions` carries one; it is written to
 /// `report.json` and to the cache key in key order ([`pairs`](Self::pairs)), and a plan
 /// records it so that units decompiled with other options are refused.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default)]
 pub struct PluginOptions {
     enabled: BTreeSet<Box<str>>,
     values: BTreeMap<Box<str>, PluginValue>,
+    /// Option keys (`"<plugin>.<option>"`) explicitly set via [`set`](Self::set), rather than
+    /// filled from schema defaults by [`enable`](Self::enable) or updated via
+    /// [`set_default`](Self::set_default). Excluded from [`PartialEq`], [`Eq`], and [`Hash`]
+    /// so options compare and hash strictly by value.
+    explicit: BTreeSet<Box<str>>,
+}
+
+impl PartialEq for PluginOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled == other.enabled && self.values == other.values
+    }
+}
+
+impl Eq for PluginOptions {}
+
+impl std::hash::Hash for PluginOptions {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.enabled.hash(state);
+        self.values.hash(state);
+    }
 }
 
 impl PluginOptions {
@@ -226,6 +246,7 @@ impl PluginOptions {
         Self {
             enabled: BTreeSet::new(),
             values: BTreeMap::new(),
+            explicit: BTreeSet::new(),
         }
     }
 
@@ -313,13 +334,13 @@ impl PluginOptions {
         Ok(())
     }
 
-    /// Sets `option` of the enabled `plugin` from `text`, replacing its current value.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotEnabled`] when the plugin is not enabled, [`Error::UnknownOption`], and the
-    /// value errors of [`OptionSpec::parse`].
-    pub fn set(&mut self, plugin: &dyn Plugin, option: &str, text: &str) -> Result<()> {
+    /// Validates and parses `text` as a value for `option` of the enabled `plugin`.
+    fn parse_option(
+        &self,
+        plugin: &dyn Plugin,
+        option: &str,
+        text: &str,
+    ) -> Result<(Box<str>, PluginValue)> {
         let id = plugin.id();
         if !self.is_enabled(id) {
             return Err(Error::NotEnabled {
@@ -336,8 +357,42 @@ impl PluginOptions {
                 option: option.into(),
             })?;
         let value = spec.parse(id, text)?;
-        self.values.insert(format!("{id}.{option}").into(), value);
+        Ok((format!("{id}.{option}").into(), value))
+    }
+
+    /// Sets `option` of the enabled `plugin` from `text`, replacing its current value and
+    /// marking the option as explicitly configured ([`is_explicit`](Self::is_explicit)).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotEnabled`] when the plugin is not enabled, [`Error::UnknownOption`], and the
+    /// value errors of [`OptionSpec::parse`].
+    pub fn set(&mut self, plugin: &dyn Plugin, option: &str, text: &str) -> Result<()> {
+        let (key, value) = self.parse_option(plugin, option, text)?;
+        self.values.insert(key.clone(), value);
+        self.explicit.insert(key);
         Ok(())
+    }
+
+    /// Sets `option` of the enabled `plugin` from `text` without marking it as explicitly
+    /// configured (for example, when inferring a default from artifact metadata).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotEnabled`] when the plugin is not enabled, [`Error::UnknownOption`], and the
+    /// value errors of [`OptionSpec::parse`].
+    pub fn set_default(&mut self, plugin: &dyn Plugin, option: &str, text: &str) -> Result<()> {
+        let (key, value) = self.parse_option(plugin, option, text)?;
+        self.values.insert(key, value);
+        Ok(())
+    }
+
+    /// Whether `option` of `plugin` was explicitly set via [`set`](Self::set) (including `-P`
+    /// settings passed to [`resolve`](Self::resolve)), rather than left at its default.
+    #[must_use]
+    pub fn is_explicit(&self, plugin: &str, option: &str) -> bool {
+        self.explicit
+            .contains(format!("{plugin}.{option}").as_str())
     }
 
     /// Whether plugin `id` is enabled.
@@ -672,5 +727,54 @@ mod tests {
         assert_eq!(PluginValue::Bool(false).to_string(), "false");
         assert_eq!(PluginValue::Str("x y".into()).to_string(), "x y");
         assert!(is_name("max-table-size") && !is_name("") && !is_name("a.b"));
+    }
+
+    #[test]
+    fn explicit_tracking_distinguishes_set_from_defaults_and_preserves_value_equality() {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let hash_of = |opts: &PluginOptions| {
+            let mut h = DefaultHasher::new();
+            opts.hash(&mut h);
+            h.finish()
+        };
+
+        // Defaults filled by `enable` / `resolve` with no `-P` are not explicit.
+        let defaulted = resolve(&["kinds"], &[]).unwrap();
+        assert!(!defaulted.is_explicit("kinds", "flag"));
+        assert!(!defaulted.is_explicit("kinds", "size"));
+        assert!(!defaulted.is_explicit("kinds", "mode"));
+        assert!(!defaulted.is_explicit("kinds", "label"));
+        assert!(!defaulted.is_explicit("bare", "anything"));
+
+        // Explicitly setting an option to its default value marks it explicit, while
+        // keeping `PartialEq`, `Eq`, and `Hash` identical by value.
+        let explicit_same = resolve(&["kinds"], &["kinds.size=4"]).unwrap();
+        assert!(explicit_same.is_explicit("kinds", "size"));
+        assert!(!explicit_same.is_explicit("kinds", "flag"));
+        assert_eq!(explicit_same, defaulted);
+        assert_eq!(hash_of(&explicit_same), hash_of(&defaulted));
+
+        // Direct `set` marks explicit; failed `set` does not; `set_default` updates value
+        // without marking explicit.
+        let mut opts = PluginOptions::new();
+        opts.enable(&Kinds).unwrap();
+        assert!(opts.set(&Kinds, "size", "99").is_err());
+        assert!(!opts.is_explicit("kinds", "size"));
+        assert!(opts.set(&Kinds, "unknown", "1").is_err());
+        assert!(!opts.is_explicit("kinds", "unknown"));
+
+        opts.set_default(&Kinds, "size", "7").unwrap();
+        assert_eq!(opts.int("kinds", "size"), Some(7));
+        assert!(!opts.is_explicit("kinds", "size"));
+
+        opts.set(&Kinds, "size", "1").unwrap();
+        assert_eq!(opts.int("kinds", "size"), Some(1));
+        assert!(opts.is_explicit("kinds", "size"));
+
+        // `Clone` preserves `explicit`.
+        let cloned = opts.clone();
+        assert!(cloned.is_explicit("kinds", "size"));
+        assert!(!cloned.is_explicit("kinds", "flag"));
     }
 }

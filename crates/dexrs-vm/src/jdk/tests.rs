@@ -2975,3 +2975,491 @@ fn p5_unported_android_members_have_no_row() {
         );
     }
 }
+
+/// Helper to build an `Object[]` on `h`'s heap for `String.format` tests.
+fn obj_array(h: &mut TestHost, items: Vec<EvalValue>) -> EvalValue {
+    let id = h
+        .heap
+        .alloc(crate::value::Obj::Array(crate::value::ArrayObj {
+            ty: std::rc::Rc::from("[Ljava/lang/Object;"),
+            data: crate::value::ArrData::L(items),
+            origin: crate::value::Origin::Fresh,
+        }))
+        .unwrap();
+    EvalValue::Ref(id)
+}
+
+/// `obj_array(..)` with the items evaluated before the host is borrowed.
+macro_rules! obj_arr {
+    ($h:ident, [$($a:expr),* $(,)?]) => {{
+        let items: Vec<EvalValue> = vec![$($a),*];
+        obj_array(&mut $h, items)
+    }};
+}
+
+#[test]
+fn string_format_conversions_and_indexing() {
+    const FMT2: &str = "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;";
+    const FMT3: &str =
+        "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;";
+    let mut h = TestHost::new();
+
+    // Real-world obfuscator case (Stealer d/j1.java::l4): String.format("%s%s", ["\\", "u"]).
+    let fmt = h.s("%s%s");
+    let args = obj_arr!(h, [h.s("\\"), h.s("u")]);
+    assert_eq!(ok!(h, S, "format", FMT2, [fmt, args]), Some(ws("\\u")));
+
+    // %s / %S: null, String, StringBuilder, boxed primitives, precision, width, left-justify.
+    let f = h.s("[%s|%S|%.2s|%-6s|%6s|%s|%s]");
+    let a2 = obj_arr!(
+        h,
+        [
+            EvalValue::Null,
+            EvalValue::Null,
+            h.s("hello"),
+            h.s("ab"),
+            h.s("ab"),
+            builder(&mut h, "world"),
+            h.v(&box_value(BoxKind::Int, -7)),
+        ]
+    );
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f, a2]),
+        Some(ws("[null|NULL|he|ab    |    ab|world|-7]"))
+    );
+    // %S with ASCII without 'i' folds in 2-arg; with 'i' refuses in 2-arg but folds with Locale.US.
+    let f_upper = h.s("%S");
+    let abc = obj_arr!(h, [h.s("abc")]);
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_upper.clone(), abc]),
+        Some(ws("ABC"))
+    );
+    let hi = obj_arr!(h, [h.s("hi")]);
+    assert_eq!(
+        why!(h, S, "format", FMT2, [f_upper.clone(), hi.clone()]),
+        Reason::Locale
+    );
+    let loc_us = h
+        .call("Ljava/util/Locale;", "US", "Ljava/util/Locale;", &[])
+        .unwrap()
+        .unwrap();
+    let loc_root = h
+        .call("Ljava/util/Locale;", "ROOT", "Ljava/util/Locale;", &[])
+        .unwrap()
+        .unwrap();
+    let loc_en = h
+        .call("Ljava/util/Locale;", "ENGLISH", "Ljava/util/Locale;", &[])
+        .unwrap()
+        .unwrap();
+    for loc in [EvalValue::Null, loc_root.clone(), loc_us, loc_en] {
+        assert_eq!(
+            ok!(h, S, "format", FMT3, [loc, f_upper.clone(), hi.clone()]),
+            Some(ws("HI"))
+        );
+    }
+    // Truncation happens before uppercasing: %.1S on "hi" is "H" in all locales.
+    let f_trunc = h.s("%.1S");
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_trunc, hi.clone()]),
+        Some(ws("H"))
+    );
+
+    // %02x / %04X / %o are locale-independent and fold under 2-arg (default locale).
+    let f_hex10 = h.s("%02x");
+    let a_hex10 = obj_arr!(h, [h.v(&box_value(BoxKind::Int, 10))]);
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_hex10, a_hex10]),
+        Some(ws("0a"))
+    );
+    let neg_b = h.v(&box_value(BoxKind::Byte, -1));
+    let neg_s = h.v(&box_value(BoxKind::Short, -1));
+    let neg_i = h.v(&box_value(BoxKind::Int, -1));
+    let neg_l = h.v(&box_value(BoxKind::Long, -1));
+    let f_hex = h.s("%02x|%04X|%x|%x");
+    let a_hex = obj_arr!(
+        h,
+        [neg_b.clone(), neg_s.clone(), neg_i.clone(), neg_l.clone()]
+    );
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_hex, a_hex]),
+        Some(ws("ff|FFFF|ffffffff|ffffffffffffffff"))
+    );
+    let f_oct = h.s("%o|%o|%o|%o");
+    let a_oct = obj_arr!(h, [neg_b, neg_s, neg_i.clone(), neg_l]);
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_oct, a_oct]),
+        Some(ws("377|177777|37777777777|1777777777777777777777"))
+    );
+
+    // %d requires an explicit ASCII locale (Locale.ROOT / null / Locale.US / ...):
+    // 2-arg String.format("%d", 42) refuses with Reason::Locale because Locale.getDefault()
+    // may localize digits.
+    let f_d42 = h.s("%d");
+    let a_d42 = obj_arr!(h, [h.v(&box_value(BoxKind::Int, 42))]);
+    assert_eq!(
+        why!(h, S, "format", FMT2, [f_d42.clone(), a_d42.clone()]),
+        Reason::Locale
+    );
+    assert_eq!(
+        ok!(
+            h,
+            S,
+            "format",
+            FMT3,
+            [loc_root.clone(), f_d42.clone(), a_d42.clone()]
+        ),
+        Some(ws("42"))
+    );
+    assert_eq!(
+        ok!(h, S, "format", FMT3, [EvalValue::Null, f_d42, a_d42]),
+        Some(ws("42"))
+    );
+
+    // %d flags, zero-pad, sign flags, Long.MIN_VALUE under Locale.ROOT, and null on numeric conversions.
+    let f_num = h.s("%d|%+05d|% 05d|%05d|%-5d|%d");
+    let a_num = obj_arr!(
+        h,
+        [
+            h.v(&box_value(BoxKind::Byte, -1)),
+            h.v(&box_value(BoxKind::Int, 42)),
+            h.v(&box_value(BoxKind::Int, 42)),
+            h.v(&box_value(BoxKind::Int, -42)),
+            h.v(&box_value(BoxKind::Short, 7)),
+            h.v(&box_value(BoxKind::Long, i64::MIN)),
+        ]
+    );
+    assert_eq!(
+        ok!(h, S, "format", FMT3, [loc_root, f_num, a_num]),
+        Some(ws("-1|+0042| 0042|-0042|7    |-9223372036854775808"))
+    );
+    let f_alt = h.s("%#x|%#X|%#o|%#06x|%#04o|%#04o|%#-5x");
+    let zero = h.v(&box_value(BoxKind::Int, 0));
+    let one = h.v(&box_value(BoxKind::Int, 1));
+    let a_alt = obj_arr!(
+        h,
+        [
+            zero.clone(),
+            zero.clone(),
+            zero.clone(),
+            one.clone(),
+            zero,
+            one.clone(),
+            one,
+        ]
+    );
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_alt, a_alt]),
+        Some(ws("0x0|0X0|00|0x0001|0000|0001|0x1  "))
+    );
+    let f_num_null = h.s("%05d|%#05x|%6X|%6o");
+    let a_num_null = obj_arr!(
+        h,
+        [
+            EvalValue::Null,
+            EvalValue::Null,
+            EvalValue::Null,
+            EvalValue::Null,
+        ]
+    );
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_num_null, a_num_null]),
+        Some(ws(" null| null|  NULL|  null"))
+    );
+
+    // %b / %B, %c / %C, %h / %H, %%, %n.
+    let f_misc = h.s("%b|%B|%b|%b|%c|%c|%c|%C|%h|%H|%h|%%|%-3%|%n");
+    let a_misc = obj_arr!(
+        h,
+        [
+            EvalValue::Null,
+            h.v(&box_value(BoxKind::Boolean, 0)),
+            h.v(&box_value(BoxKind::Boolean, 1)),
+            h.s("false"),
+            h.v(&box_value(BoxKind::Byte, 65)),
+            h.v(&box_value(BoxKind::Int, 0x1F600)),
+            EvalValue::Null,
+            h.v(&box_value(BoxKind::Char, i64::from(b'z'))),
+            h.s("hello"),
+            neg_i,
+            EvalValue::Null,
+        ]
+    );
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_misc, a_misc]),
+        Some(ws(
+            "false|FALSE|true|true|A|\u{1F600}|null|Z|5e918d2|FFFFFFFF|null|%|%  |\n"
+        ))
+    );
+
+    // Positional %2$s%1$s, mixed sequential, and relative %<s indexing.
+    let f_pos = h.s("%2$s%1$s|%2$s%<s%s%<s|%s%%%<s");
+    let a_pos = obj_arr!(h, [h.s("A"), h.s("B")]);
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_pos, a_pos]),
+        Some(ws("BA|BBAA|B%B"))
+    );
+
+    // Null varargs Object[] formats every specifier as null (and %b as false).
+    let f_null_arr = h.s("%s|%5$d|%b|%%");
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_null_arr, EvalValue::Null]),
+        Some(ws("null|null|false|%"))
+    );
+
+    // Non-ASCII / unmodelled Locale: locale-independent conversions fold, %d and %S('i') refuse.
+    let tr = EvalValue::Ref(
+        h.heap
+            .alloc(crate::value::Obj::Locale(std::rc::Rc::from("tr_TR")))
+            .unwrap(),
+    );
+    let f_indep = h.s("%s-%02x-%b-%%");
+    let a_indep = obj_arr!(
+        h,
+        [
+            h.s("ok"),
+            h.v(&box_value(BoxKind::Byte, -1)),
+            EvalValue::Null,
+        ]
+    );
+    assert_eq!(
+        ok!(h, S, "format", FMT3, [tr.clone(), f_indep, a_indep]),
+        Some(ws("ok-ff-false-%"))
+    );
+    let f_dec = h.s("%d");
+    let a_dec = obj_arr!(h, [h.v(&box_value(BoxKind::Int, 42))]);
+    assert_eq!(
+        why!(h, S, "format", FMT3, [tr.clone(), f_dec, a_dec]),
+        Reason::Locale
+    );
+    assert_eq!(
+        why!(h, S, "format", FMT3, [tr, f_upper, hi]),
+        Reason::Locale
+    );
+}
+
+#[test]
+fn string_format_refusals_and_bounds() {
+    const FMT2: &str = "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;";
+    const FMT3: &str =
+        "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;";
+    let mut h = TestHost::new();
+    let one = obj_arr!(h, [h.v(&box_value(BoxKind::Int, 42))]);
+    let s_arg = obj_arr!(h, [h.s("x")]);
+
+    // Unsupported / locale-dependent conversions and flags -> Reason::Unmodelled.
+    for spec in [
+        "%f", "%.2f", "%e", "%E", "%g", "%G", "%a", "%A", "%tY", "%TH",
+    ] {
+        let f = h.s(spec);
+        assert_eq!(
+            why!(h, S, "format", FMT2, [f, one.clone()]),
+            Reason::Unmodelled,
+            "{spec}"
+        );
+    }
+    for spec in ["%,d", "%(d", "%(x", "%(o"] {
+        let f = h.s(spec);
+        assert_eq!(
+            why!(h, S, "format", FMT2, [f, one.clone()]),
+            Reason::Unmodelled,
+            "{spec}"
+        );
+    }
+    // Non-ASCII uppercase in %S / %C refuses even with Locale.US.
+    let loc_us = h
+        .call("Ljava/util/Locale;", "US", "Ljava/util/Locale;", &[])
+        .unwrap()
+        .unwrap();
+    let f_s_up = h.s("%S");
+    let non_ascii = obj_arr!(h, [h.s("caf\u{00e9}")]);
+    assert_eq!(
+        why!(h, S, "format", FMT3, [loc_us.clone(), f_s_up, non_ascii]),
+        Reason::Locale
+    );
+    let f_c_up = h.s("%C");
+    let non_ascii_c = obj_arr!(h, [h.v(&box_value(BoxKind::Int, 0x00E9))]);
+    assert_eq!(
+        why!(h, S, "format", FMT3, [loc_us, f_c_up, non_ascii_c]),
+        Reason::Locale
+    );
+
+    // BigInteger recipe refuses cleanly with Reason::Unmodelled.
+    let bi = EvalValue::Ref(
+        h.heap
+            .alloc(crate::value::Obj::Recipe {
+                ty: std::rc::Rc::from("Ljava/math/BigInteger;"),
+                build: Vec::new(),
+            })
+            .unwrap(),
+    );
+    let f_d = h.s("%d");
+    let bi_args = obj_arr!(h, [bi]);
+    assert_eq!(
+        why!(h, S, "format", FMT2, [f_d, bi_args]),
+        Reason::Unmodelled
+    );
+
+    // Syntax errors, missing arguments, bad flags, bad code points -> Reason::Throws.
+    for bad in [
+        "abc%", "%q", "%.s", "%0$s", "%<s", "%2$s", "%--5s", "%-05d", "%+ 5d", "%0d", "%-s",
+        "%.2d", "%5n", "%-n", "%#d", "%#s", "%+x", "% x", "%,x",
+    ] {
+        let f = h.s(bad);
+        assert_eq!(
+            why!(h, S, "format", FMT2, [f, one.clone()]),
+            Reason::Throws,
+            "{bad}"
+        );
+    }
+    // Null format throws NPE.
+    assert_eq!(
+        why!(h, S, "format", FMT2, [EvalValue::Null, s_arg.clone()]),
+        Reason::Throws
+    );
+    // Invalid code points for %c throw.
+    for bad_cp in [
+        box_value(BoxKind::Byte, -1),
+        box_value(BoxKind::Short, -1),
+        box_value(BoxKind::Int, -1),
+        box_value(BoxKind::Int, 0x11_0000),
+        box_value(BoxKind::Long, 65),
+    ] {
+        let f = h.s("%c");
+        let a = obj_arr!(h, [h.v(&bad_cp)]);
+        assert_eq!(why!(h, S, "format", FMT2, [f, a]), Reason::Throws);
+    }
+
+    // Width cap: 4096 folds, 4097 and 999999999 refuse with Reason::Size without OOM.
+    let f_huge = h.s("%999999999s");
+    assert_eq!(
+        why!(h, S, "format", FMT2, [f_huge, s_arg.clone()]),
+        Reason::Size
+    );
+    let f_over = h.s("%4097s");
+    assert_eq!(
+        why!(h, S, "format", FMT2, [f_over, s_arg.clone()]),
+        Reason::Size
+    );
+    let f_max = h.s("%4096s");
+    let got = ok!(h, S, "format", FMT2, [f_max, s_arg]);
+    assert_eq!(got, Some(ws(&format!("{:>4096}", "x"))));
+
+    // Tight fuel budget refuses rather than doing unbounded work.
+    let mut tight = TestHost::new();
+    tight.fuel = dexrs_ir::Fuel::new(100);
+    let f_big = tight.s("%4096s");
+    let a_big = obj_arr!(tight, [tight.s("x")]);
+    assert_eq!(
+        why!(tight, S, "format", FMT2, [f_big, a_big]),
+        Reason::Budget
+    );
+
+    // %s / %S (even without '#') refuse Scratch, Recipe, and Remote because they may implement
+    // java.util.Formattable.
+    let scratch = EvalValue::Ref(
+        h.heap
+            .alloc(crate::value::Obj::Scratch(crate::value::ScratchObj {
+                class: std::rc::Rc::from("Lcom/example/MyFormattable;"),
+                fields: std::collections::BTreeMap::new(),
+            }))
+            .unwrap(),
+    );
+    let recipe = EvalValue::Ref(
+        h.heap
+            .alloc(crate::value::Obj::Recipe {
+                ty: std::rc::Rc::from("Ljava/lang/Object;"),
+                build: Vec::new(),
+            })
+            .unwrap(),
+    );
+    let remote = EvalValue::Ref(
+        h.heap
+            .alloc(crate::value::Obj::Remote {
+                handle: 1,
+                class: "Ljava/lang/Object;".into(),
+            })
+            .unwrap(),
+    );
+    for obj in [&scratch, &recipe, &remote] {
+        for spec in ["%s", "%S", "%#s", "%#S"] {
+            let f = h.s(spec);
+            let a = obj_arr!(h, [obj.clone()]);
+            assert_eq!(
+                why!(h, S, "format", FMT2, [f, a]),
+                Reason::Unmodelled,
+                "{spec} on {obj:?}"
+            );
+        }
+    }
+
+    // %b / %B refuse Remote and Recipe (could be Boolean.FALSE at runtime) with Reason::Unmodelled,
+    // while Scratch (cannot subclass final Boolean) still folds to "true"/"TRUE".
+    for obj in [&recipe, &remote] {
+        for spec in ["%b", "%B"] {
+            let f = h.s(spec);
+            let a = obj_arr!(h, [obj.clone()]);
+            assert_eq!(
+                why!(h, S, "format", FMT2, [f, a]),
+                Reason::Unmodelled,
+                "{spec} on {obj:?}"
+            );
+        }
+    }
+    let f_b_scratch = h.s("%b|%B");
+    let a_b_scratch = obj_arr!(h, [scratch.clone(), scratch]);
+    assert_eq!(
+        ok!(h, S, "format", FMT2, [f_b_scratch, a_b_scratch]),
+        Some(ws("true|TRUE"))
+    );
+
+    // Fuel charging on varargs elements: repeated %h and %s on a long String charge content_len.
+    let mut fh = TestHost::new();
+    let long_s = fh.v(&WireValue::String(vec![u16::from(b'a'); 10_000].into()));
+    let long_arr = obj_arr!(fh, [long_s]);
+    let f_rep_h = fh.s("%1$h%1$h%1$h%1$h%1$h");
+    fh.fuel = dexrs_ir::Fuel::new(u64::MAX / 2);
+    fh.call(S, "format", FMT2, &[f_rep_h.clone(), long_arr.clone()])
+        .unwrap();
+    let used_h = u64::MAX / 2 - fh.fuel.remaining();
+    assert!(
+        used_h >= 50_000,
+        "expected >= 50_000 fuel for 5x %h on 10k string, got {used_h}"
+    );
+    fh.fuel = dexrs_ir::Fuel::new(15_000);
+    assert_eq!(
+        why!(fh, S, "format", FMT2, [f_rep_h, long_arr.clone()]),
+        Reason::Budget
+    );
+    let f_trunc_s = fh.s("%.1s");
+    fh.fuel = dexrs_ir::Fuel::new(5_000);
+    assert_eq!(
+        why!(fh, S, "format", FMT2, [f_trunc_s, long_arr]),
+        Reason::Budget
+    );
+
+    // Builder with .precision slices directly without cloning the whole multi-megabyte buffer:
+    // even under a tight fuel budget smaller than the builder length, %.3s / %.3S fold cleanly
+    // (and characters beyond the precision, like 'i', are never inspected), whereas %s without
+    // precision refuses with Reason::Budget before copying.
+    let mut bh = TestHost::new();
+    let mut big_text = String::with_capacity(50_000);
+    big_text.push_str("abc");
+    for _ in 0..49_997 {
+        big_text.push('i');
+    }
+    let big_sb = builder(&mut bh, &big_text);
+    let big_sb_arr = obj_arr!(bh, [big_sb.clone()]);
+    let f_sb_prec = bh.s("%.3s|%-5.3S");
+    let big_sb_arr2 = obj_arr!(bh, [big_sb.clone(), big_sb]);
+    bh.fuel = dexrs_ir::Fuel::new(500);
+    assert_eq!(
+        ok!(bh, S, "format", FMT2, [f_sb_prec, big_sb_arr2]),
+        Some(ws("abc|ABC  "))
+    );
+    let f_sb_full = bh.s("%s");
+    bh.fuel = dexrs_ir::Fuel::new(500);
+    assert_eq!(
+        why!(bh, S, "format", FMT2, [f_sb_full, big_sb_arr]),
+        Reason::Budget
+    );
+}

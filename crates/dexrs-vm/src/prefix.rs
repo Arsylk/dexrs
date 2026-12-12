@@ -510,6 +510,7 @@ impl Evaluator<'_, '_> {
         match self.step(ir, frame, i, fuel) {
             Ok(()) => true,
             Err(r) => {
+                self.pending_exception = None;
                 let _ = r.reason == Reason::Budget;
                 false
             }

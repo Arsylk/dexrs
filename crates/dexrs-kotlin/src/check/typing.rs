@@ -134,8 +134,10 @@ pub(crate) fn default_steps(nodes: usize) -> u64 {
 pub(crate) struct MethodView<'m> {
     pub(crate) id: MethodId,
     pub(crate) kind: dexrs_ast::MethodKind,
+    pub(crate) is_private: bool,
     pub(crate) params: &'m [dexrs_ast::JParam],
     pub(crate) kotlin: Option<&'m dexrs_ast::KotlinFunDecl>,
+    pub(crate) hidden: bool,
 }
 
 impl<'m> MethodView<'m> {
@@ -143,8 +145,10 @@ impl<'m> MethodView<'m> {
         Self {
             id: m.id,
             kind: m.kind,
+            is_private: m.access.is_private(),
             params: &m.params,
             kotlin: m.kotlin.as_deref(),
+            hidden: m.hidden.is_some(),
         }
     }
 }
@@ -657,25 +661,30 @@ impl<'s, 'a> Cx<'s, 'a> {
         if ret.is_void() {
             return None;
         }
-        let null = self.decl.map_or_else(
-            || {
-                let s = self.program().symbols();
-                let is_tostring_override = self.method.is_some_and(|m| {
-                    !m.kind.is_static()
-                        && m.params.is_empty()
-                        && s.get_string(s.method(m.id).name) == Some("toString")
-                        && ret
-                            .class_id()
-                            .is_some_and(|tid| s.type_desc(tid) == "Ljava/lang/String;")
-                });
-                if is_tostring_override {
-                    Null::NotNull
-                } else {
-                    Null::Nullable
-                }
-            },
-            |d| Null::of_slot(&d.ret),
-        );
+        // A visible `MemberAst::Method` with `m.kotlin.is_none()` prints via `kt_fun_from_jvm` as
+        // nullable `: T?` (except `override fun toString(): String`), even when `self.decl` holds
+        // a non-null metadata slot (e.g. an unfolded Kotlin property getter). Hidden methods
+        // (such as a custom property getter checked via `prop.get_body`) still use `self.decl`.
+        let printed_jvm_method = self.method.is_some_and(|m| !m.hidden);
+        let null = if printed_jvm_method {
+            let s = self.program().symbols();
+            let is_tostring_override = self.method.is_some_and(|m| {
+                !m.kind.is_static()
+                    && !m.is_private
+                    && m.params.is_empty()
+                    && s.get_string(s.method(m.id).name) == Some("toString")
+                    && ret
+                        .class_id()
+                        .is_some_and(|tid| s.type_desc(tid) == "Ljava/lang/String;")
+            });
+            if is_tostring_override {
+                Null::NotNull
+            } else {
+                Null::Nullable
+            }
+        } else {
+            self.decl.map_or(Null::Nullable, |d| Null::of_slot(&d.ret))
+        };
         Some(of_jtype(&self.known, ret, null))
     }
 
@@ -2163,6 +2172,79 @@ mod tests {
             after_clear.null,
             Null::Nullable,
             "clear_declared() must never serve stale version == 0 memo entries"
+        );
+    }
+
+    #[test]
+    fn private_jvm_tostring_return_type_is_nullable() {
+        let dex_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/k3_compose/clean-compose.dex");
+        let artifact = Artifact::open(dex_path).expect("open clean-compose.dex");
+        let entries = artifact.dex_entries().expect("dex entries");
+        let mut program = Program::new();
+        for e in &entries {
+            let dex = e.open().expect("open entry");
+            program
+                .add_dex(&e.to_string(), dex, Role::Primary)
+                .expect("add dex");
+        }
+        program.finish().expect("finish");
+
+        let s = program.symbols();
+        let str_ty = s.lookup_type("Ljava/lang/String;").expect("String type");
+        let to_string_id = (0..s.method_count())
+            .filter_map(|i| u32::try_from(i).ok().map(MethodId))
+            .find(|&mid| {
+                let ms = s.method(mid);
+                s.get_string(ms.name) == Some("toString")
+                    && s.get_proto(ms.proto)
+                        .is_some_and(|p| p.params.is_empty() && p.ret == str_ty)
+            })
+            .expect("toString()Ljava/lang/String; method in fixture");
+        let cls_ty = s.method(to_string_id).class;
+
+        let plan = Plan::new(&program, PlanParts::default()).expect("plan");
+        let sigs = UnitSignatures::builder(&program).finish();
+        let methods = Vec::new();
+        let facts = UnitFacts {
+            program: &program,
+            plan: &plan,
+            sigs: &sigs,
+            unit: UnitId(0),
+            methods: &methods,
+            lift_other: &|_| None,
+        };
+        let ret = JType::class(str_ty);
+        let scope = Scope::new(&facts, cls_ty)
+            .with_method(to_string_id, false)
+            .with_return(&ret);
+
+        let public_view = MethodView {
+            id: to_string_id,
+            kind: dexrs_ast::MethodKind::Instance,
+            is_private: false,
+            params: &[],
+            kotlin: None,
+            hidden: false,
+        };
+        let mut cx_pub = Cx::new(&scope, &[], &[], 10_000);
+        cx_pub.method = Some(public_view);
+        assert_eq!(
+            cx_pub.return_type().expect("public toString ret").null,
+            Null::NotNull,
+            "non-private JVM toString() overrides Any.toString(): String"
+        );
+
+        let private_view = MethodView {
+            is_private: true,
+            ..public_view
+        };
+        let mut cx_priv = Cx::new(&scope, &[], &[], 10_000);
+        cx_priv.method = Some(private_view);
+        assert_eq!(
+            cx_priv.return_type().expect("private toString ret").null,
+            Null::Nullable,
+            "private JVM toString() does NOT override Any.toString() and prints `: String?`"
         );
     }
 }

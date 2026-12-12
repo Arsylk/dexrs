@@ -9,6 +9,7 @@
 //! quietly with 0.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout)]
 
 use std::ffi::OsString;
 use std::io::{self, BufWriter, Write};
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
             run(|out| dexrs::commands::decompile(&options, out).map(|_| ()))
         }
         Command::Plugins => run(|out| dexrs::plugins::list(out)),
+        Command::Eval(options) => run(|out| dexrs::commands::eval(&options, out).map(|_| ())),
         Command::Export(options) => run(|out| {
             dexrs::commands::export(&options, out).and_then(|r| {
                 verdict(r.first_error().map(|e| match e {

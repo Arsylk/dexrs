@@ -545,20 +545,20 @@ impl Cleaner<'_, '_> {
         t: &TableRef<'_>,
         fuel: &mut Fuel,
     ) -> crate::refusal::EvalResult<crate::value::EvalValue> {
-        let root = if let Some(v) = self.ev.statics.get(&t.field) {
+        let root = if let Some(v) = self.ev.cached_static(t.field) {
             v.clone()
         } else {
             let units = crate::value::wire_units(t.root) as u64;
             fuel.consume(units).map_err(Refusal::from)?;
             let v = self.ev.import(t.root, Origin::Static(t.field))?;
-            self.ev.statics.insert(t.field, v.clone());
+            self.ev.cache_static(t.field, v.clone());
             v
         };
         let mut cur = root;
         for &k in &t.path {
             let arr = self
                 .ev
-                .heap
+                .heap()
                 .array_of(&cur)?
                 .ok_or(Refusal::new(Reason::Unmodelled, "table path"))?;
             let k =

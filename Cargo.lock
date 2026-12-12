@@ -78,12 +78,15 @@ dependencies = [
  "dexrs-format",
  "dexrs-idioms",
  "dexrs-insn",
+ "dexrs-ir",
+ "dexrs-lift",
  "dexrs-model",
  "dexrs-naming",
  "dexrs-plugin",
  "dexrs-server",
  "dexrs-smali",
  "dexrs-testkit",
+ "dexrs-vm",
  "miniz_oxide",
  "sha2",
 ]
@@ -158,8 +161,8 @@ dependencies = [
  "dexrs-model",
  "dexrs-plugin",
  "dexrs-testkit",
+ "dexrs-vm",
  "rayon",
- "sha2",
 ]
 
 [[package]]
@@ -376,6 +379,22 @@ dependencies = [
  "dexrs-testkit",
  "dexrs-types",
  "miniz_oxide",
+]
+
+[[package]]
+name = "dexrs-vm"
+version = "0.3.2"
+dependencies = [
+ "dexrs-container",
+ "dexrs-decompile",
+ "dexrs-format",
+ "dexrs-insn",
+ "dexrs-ir",
+ "dexrs-lift",
+ "dexrs-model",
+ "dexrs-plugin",
+ "dexrs-testkit",
+ "sha2",
 ]
 
 [[package]]

@@ -112,57 +112,64 @@ pub struct DecompileSummary {
 /// The artifact or the class set cannot be read, a DEX file cannot be opened or joined to
 /// the program, `--class` names no class of the artifact, or the output cannot be written.
 pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileSummary> {
-    with_program(&args.path, &args.framework, |program| {
-        let opts = DecompileOptions {
-            plugins: args.plugins.clone(),
-            rename_short: args.rename_short,
-            keep_stage_irs: args.keep_stage_irs,
-            tidy: args.tidy,
-            target: args.target,
-            kotlin_libraries: args.kotlin_libraries.clone(),
-            compose_plain: args.compose_plain,
-            kotlin_stripped: args.kotlin_stripped,
-            verify: args.verify,
-            ..DecompileOptions::default()
-        };
-        // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).
-        let helper = start_helper(&opts.plugins, &args.jdk);
-        // The hooks of the enabled plugins under their options (already checked when the
-        // command line was read; a refusal is still a usage error), with the helper.
-        let hooks = with_helper(crate::plugins::hooks(&opts.plugins)?, helper.as_ref());
-        let plan = dexrs_decompile::plan(program, &opts, &hooks);
-        let units: Vec<dexrs_idioms::UnitId> = match &args.class {
-            Some(name) => {
-                let c = find_class(program, name).ok_or_else(|| Error::ClassNotFound {
-                    class: name.clone(),
-                })?;
-                vec![plan.unit_of(c).ok_or_else(|| Error::ClassNotFound {
-                    class: name.clone(),
-                })?]
-            }
-            None => plan.unit_ids().collect(),
-        };
-        let mut summary = DecompileSummary::default();
-        dexrs_decompile::decompile_units(program, &plan, &units, &opts, &hooks, |unit| {
-            if args.class.is_none() {
-                writeln!(out, "// {}", unit.path)?;
-            }
-            out.write_all(unit.text.as_bytes())?;
-            if args.class.is_none() {
-                writeln!(out)?;
-            }
-            for m in unit
-                .methods
-                .iter()
-                .filter(|m| m.has_code && m.hidden.is_none())
-            {
-                summary.tiers.add(m.tier);
-            }
-            summary.units += 1;
-            Ok::<(), Error>(())
-        })?;
-        Ok(summary)
-    })
+    with_program_sha256(
+        &args.path,
+        &args.framework,
+        false,
+        |program, artifact, _| {
+            let mut plugins = args.plugins.clone();
+            apply_manifest_min_sdk(&mut plugins, artifact);
+            let opts = DecompileOptions {
+                plugins,
+                rename_short: args.rename_short,
+                keep_stage_irs: args.keep_stage_irs,
+                tidy: args.tidy,
+                target: args.target,
+                kotlin_libraries: args.kotlin_libraries.clone(),
+                compose_plain: args.compose_plain,
+                kotlin_stripped: args.kotlin_stripped,
+                verify: args.verify,
+                ..DecompileOptions::default()
+            };
+            // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).
+            let helper = start_helper(&opts.plugins, &args.jdk);
+            // The hooks of the enabled plugins under their options (already checked when the
+            // command line was read; a refusal is still a usage error), with the helper.
+            let hooks = with_helper(crate::plugins::hooks(&opts.plugins)?, helper.as_ref());
+            let plan = dexrs_decompile::plan(program, &opts, &hooks);
+            let units: Vec<dexrs_idioms::UnitId> = match &args.class {
+                Some(name) => {
+                    let c = find_class(program, name).ok_or_else(|| Error::ClassNotFound {
+                        class: name.clone(),
+                    })?;
+                    vec![plan.unit_of(c).ok_or_else(|| Error::ClassNotFound {
+                        class: name.clone(),
+                    })?]
+                }
+                None => plan.unit_ids().collect(),
+            };
+            let mut summary = DecompileSummary::default();
+            dexrs_decompile::decompile_units(program, &plan, &units, &opts, &hooks, |unit| {
+                if args.class.is_none() {
+                    writeln!(out, "// {}", unit.path)?;
+                }
+                out.write_all(unit.text.as_bytes())?;
+                if args.class.is_none() {
+                    writeln!(out)?;
+                }
+                for m in unit
+                    .methods
+                    .iter()
+                    .filter(|m| m.has_code && m.hidden.is_none())
+                {
+                    summary.tiers.add(m.tier);
+                }
+                summary.units += 1;
+                Ok::<(), Error>(())
+            })?;
+            Ok(summary)
+        },
+    )
 }
 
 /// The JVM helper of a run with `plugins` (`docs/DEOBF.md` §3.4): started only when
@@ -178,6 +185,94 @@ pub fn with_helper<'h>(mut hooks: Hooks<'h>, helper: Option<&'h JdkHelper>) -> H
     hooks
 }
 
+/// Maximum `AndroidManifest.xml` byte size read when probing `minSdkVersion` (4 MiB).
+#[cfg(all(feature = "string-decrypt", feature = "server"))]
+const MAX_MANIFEST_PROBE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// When `string-decrypt` is enabled and the caller did not explicitly set
+/// `-P string-decrypt.min-sdk=...`, probes the artifact's binary `AndroidManifest.xml`
+/// for `<uses-sdk android:minSdkVersion>` (`1..=1000`) and updates `plugins` in place.
+///
+/// Raw `.dex` inputs, archives without `AndroidManifest.xml`, manifests without
+/// `<uses-sdk>`, or malformed manifests leave `plugins` unchanged with zero error.
+#[cfg(all(feature = "string-decrypt", feature = "server"))]
+pub(crate) fn apply_manifest_min_sdk(plugins: &mut PluginOptions, artifact: &Artifact) {
+    if !plugins.is_enabled("string-decrypt") || plugins.is_explicit("string-decrypt", "min-sdk") {
+        return;
+    }
+    let Some(sdk) = probe_manifest_min_sdk(artifact) else {
+        return;
+    };
+    let _ = plugins.set_default(&dexrs_deobf::PLUGIN, "min-sdk", &sdk.to_string());
+}
+
+/// No-op when either `string-decrypt` or `server` is disabled at compile time.
+#[cfg(not(all(feature = "string-decrypt", feature = "server")))]
+pub(crate) fn apply_manifest_min_sdk(_plugins: &mut PluginOptions, _artifact: &Artifact) {}
+
+/// Extracts `<uses-sdk android:minSdkVersion>` (within `1..=1000`) from an archive
+/// artifact's top-level `AndroidManifest.xml` using a bounded read (`<= 4 MiB`).
+///
+/// Falls back to reading raw stored binary AXML directly from the entry's Local File Header
+/// when `ZipEntry::read_within` fails (e.g., NP-Manager / tampered APKs that stamp bogus
+/// compression methods and compressed sizes on uncompressed `AndroidManifest.xml`, which
+/// Android's `libziparchive` still reads as stored).
+#[cfg(all(feature = "string-decrypt", feature = "server"))]
+fn probe_manifest_min_sdk(artifact: &Artifact) -> Option<u32> {
+    let zip = artifact.zip()?;
+    let entry = zip.find(b"AndroidManifest.xml").ok()??;
+    let mut budget = MAX_MANIFEST_PROBE_BYTES;
+    let data = match entry.read_within(&mut budget) {
+        Ok(data) => data,
+        Err(_) => std::borrow::Cow::Borrowed(fallback_stored_axml(
+            artifact.bytes(),
+            zip.central_directory().start,
+            &entry,
+        )?),
+    };
+    let manifest = dexrs_server::axml::parse_axml(&data).ok()?;
+    manifest.min_sdk.filter(|sdk| (1..=1000).contains(sdk))
+}
+
+/// Bounded fallback for tampered APKs (such as NP-Manager samples) whose `AndroidManifest.xml`
+/// entry declares a bogus compression method or compressed size while storing raw uncompressed
+/// binary AXML (`RES_XML_TYPE` = `0x03 0x00 0x08 0x00`) immediately after its Local File Header.
+#[cfg(all(feature = "string-decrypt", feature = "server"))]
+fn fallback_stored_axml<'a>(
+    bytes: &'a [u8],
+    cd_offset: u64,
+    entry: &dexrs_container::ZipEntry<'a>,
+) -> Option<&'a [u8]> {
+    const LOCAL_HEADER_SIG: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
+    const LOCAL_HEADER_LEN: usize = 30;
+    const AXML_HEADER_PREFIX: [u8; 4] = [0x03, 0x00, 0x08, 0x00];
+
+    let uncompressed = entry.uncompressed_size();
+    if !(8..=MAX_MANIFEST_PROBE_BYTES).contains(&uncompressed) {
+        return None;
+    }
+    let uncompressed_len = usize::try_from(uncompressed).ok()?;
+    let lfh_off = usize::try_from(entry.local_header_offset()).ok()?;
+    let lfh_end = lfh_off.checked_add(LOCAL_HEADER_LEN)?;
+    let lfh = bytes.get(lfh_off..lfh_end)?;
+    if !lfh.starts_with(&LOCAL_HEADER_SIG) {
+        return None;
+    }
+    let name_len = usize::from(u16::from_le_bytes([*lfh.get(26)?, *lfh.get(27)?]));
+    let extra_len = usize::from(u16::from_le_bytes([*lfh.get(28)?, *lfh.get(29)?]));
+    let data_off = lfh_end.checked_add(name_len)?.checked_add(extra_len)?;
+    let data_end = data_off.checked_add(uncompressed_len)?;
+    if u64::try_from(data_end).ok()? > cd_offset {
+        return None;
+    }
+    let raw = bytes.get(data_off..data_end)?;
+    if raw.len() >= 8 && raw.starts_with(&AXML_HEADER_PREFIX) {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
 /// Builds the program of the artifact at `path` joined to `framework`, with its
 /// reverse-reference index, and runs `f` on it.
 ///
@@ -190,16 +285,17 @@ pub fn with_program<T>(
     framework: &FrameworkChoice,
     f: impl FnOnce(&Program<'_>) -> Result<T>,
 ) -> Result<T> {
-    with_program_sha256(path, framework, false, |program, _| f(program))
+    with_program_sha256(path, framework, false, |program, _, _| f(program))
 }
 
-/// Like [`with_program`], also passing the artifact's lowercase hex SHA-256 when
-/// `compute_sha256` is true (skipped otherwise, so non-`--nav` runs do not hash the input).
+/// Like [`with_program`], also passing the opened [`Artifact`] and the artifact's lowercase
+/// hex SHA-256 when `compute_sha256` is true (skipped otherwise, so non-`--nav` runs do not
+/// hash the input).
 pub(crate) fn with_program_sha256<T>(
     path: &Path,
     framework: &FrameworkChoice,
     compute_sha256: bool,
-    f: impl FnOnce(&Program<'_>, Option<String>) -> Result<T>,
+    f: impl FnOnce(&Program<'_>, &Artifact, Option<String>) -> Result<T>,
 ) -> Result<T> {
     let set: Option<ClassSet> =
         match framework {
@@ -236,7 +332,7 @@ pub(crate) fn with_program_sha256<T>(
         .finish()
         .map_err(|e| model_error(path.display().to_string(), e))?;
     program.build_xrefs();
-    f(&program, sha256)
+    f(&program, &artifact, sha256)
 }
 
 /// The class a descriptor (`Lcom/foo/Bar;`) or dotted binary name (`com.foo.Bar$In`)

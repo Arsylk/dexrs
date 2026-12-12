@@ -46,6 +46,54 @@ use std::collections::{BTreeMap, BTreeSet};
 use dexrs_model::{CodeUnit, FieldId, MethodId, TypeId};
 use dexrs_plugin::{StageFacts, WireValue};
 
+/// A sound closed interval and known-bit mask for a static `int` field whose initial value
+/// and every write in the program are proven constants (even if written multiple times, e.g.
+/// obfuscator decoy writes in opaque branches).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StaticIntRange {
+    /// The field's declaring class (checked against `<clinit>` / `during(D)`).
+    pub class: TypeId,
+    /// Minimum possible signed 32-bit value across all writes.
+    pub min: i32,
+    /// Maximum possible signed 32-bit value across all writes.
+    pub max: i32,
+    /// Bits proven to be `0` in every possible value.
+    pub known_zeros: u32,
+    /// Bits proven to be `1` in every possible value.
+    pub known_ones: u32,
+}
+
+impl StaticIntRange {
+    /// Builds a sound range and known-bits summary over all possible constant values `values`.
+    /// Returns `None` when `values` is empty.
+    #[must_use]
+    pub fn from_values(class: TypeId, values: impl IntoIterator<Item = i32>) -> Option<Self> {
+        let mut iter = values.into_iter();
+        let first = iter.next()?;
+        let mut min = first;
+        let mut max = first;
+        let mut known_zeros = !(first as u32);
+        let mut known_ones = first as u32;
+        for v in iter {
+            if v < min {
+                min = v;
+            }
+            if v > max {
+                max = v;
+            }
+            known_zeros &= !(v as u32);
+            known_ones &= v as u32;
+        }
+        Some(Self {
+            class,
+            min,
+            max,
+            known_zeros,
+            known_ones,
+        })
+    }
+}
+
 /// A static the junk-static scan of §4.8 classified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StaticKind {
@@ -346,6 +394,9 @@ struct FactsDiagnostics {
 pub struct EvalFacts {
     classes: BTreeMap<TypeId, ClassFacts>,
     statics: BTreeMap<FieldId, StaticFact>,
+    static_int_ranges: BTreeMap<FieldId, StaticIntRange>,
+    int_helper_ranges: BTreeMap<MethodId, StaticIntRange>,
+    hashcode_proxies: BTreeSet<MethodId>,
     instance_strings: BTreeMap<FieldId, Box<[u16]>>,
     kinds: BTreeMap<FieldId, StaticKind>,
     kind_rests: BTreeMap<FieldId, TrustRule>,
@@ -380,6 +431,9 @@ impl EvalFacts {
     pub fn is_empty(&self) -> bool {
         self.classes.is_empty()
             && self.statics.is_empty()
+            && self.static_int_ranges.is_empty()
+            && self.int_helper_ranges.is_empty()
+            && self.hashcode_proxies.is_empty()
             && self.instance_strings.is_empty()
             && self.kinds.is_empty()
             && self.singletons.is_empty()
@@ -402,6 +456,63 @@ impl EvalFacts {
     /// [`ClassFacts`], which the caller records with [`set_class`](Self::set_class).
     pub fn insert_static(&mut self, field: FieldId, class: TypeId, value: WireValue) {
         self.statics.insert(field, StaticFact { class, value });
+    }
+
+    /// Records a sound constant-set interval & known-bits summary for static `int` field `field`.
+    pub fn insert_static_int_range(&mut self, field: FieldId, range: StaticIntRange) {
+        self.static_int_ranges.insert(field, range);
+    }
+
+    /// Returns the sound constant-set interval for static `int` field `field` at `site`, or
+    /// `None` if `site` may run during `field`'s declaring class initialisation.
+    #[must_use]
+    pub fn static_int_range(&self, field: FieldId, site: MethodId) -> Option<StaticIntRange> {
+        let r = *self.static_int_ranges.get(&field)?;
+        if self.may_run_during_init(r.class, site) {
+            return None;
+        }
+        Some(r)
+    }
+
+    /// All recorded static `int` constant-set ranges.
+    #[must_use]
+    pub fn static_int_ranges(&self) -> &BTreeMap<FieldId, StaticIntRange> {
+        &self.static_int_ranges
+    }
+
+    /// Records a sound constant-set interval & known-bits summary for a pure 0-arg static `()I`
+    /// helper method `method`.
+    pub fn insert_int_helper_range(&mut self, method: MethodId, range: StaticIntRange) {
+        self.int_helper_ranges.insert(method, range);
+    }
+
+    /// Returns the sound constant-set interval for pure 0-arg static `()I` helper `method` at
+    /// `site`, or `None` if `site` may run during the underlying static's declaring class init.
+    #[must_use]
+    pub fn int_helper_range(&self, method: MethodId, site: MethodId) -> Option<StaticIntRange> {
+        let r = *self.int_helper_ranges.get(&method)?;
+        if self.may_run_during_init(r.class, site) {
+            return None;
+        }
+        Some(r)
+    }
+
+    /// All recorded pure 0-arg static `()I` helper ranges.
+    #[must_use]
+    pub fn int_helper_ranges(&self) -> &BTreeMap<MethodId, StaticIntRange> {
+        &self.int_helper_ranges
+    }
+
+    /// Records a pure 1-arg static proxy method `m(Object|String) -> int` whose body returns
+    /// `arg.hashCode()`.
+    pub fn insert_hashcode_proxy(&mut self, method: MethodId) {
+        self.hashcode_proxies.insert(method);
+    }
+
+    /// Whether `method` is a recorded pure 1-arg `hashCode()` proxy.
+    #[must_use]
+    pub fn is_hashcode_proxy(&self, method: MethodId) -> bool {
+        self.hashcode_proxies.contains(&method)
     }
 
     /// Records the constant of the final instance `String` field `field` (§4.7).

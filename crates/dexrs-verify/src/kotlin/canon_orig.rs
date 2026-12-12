@@ -2353,10 +2353,12 @@ fn rebuild_pruned_compose_ir(
                         || symbols.get_method(cm).is_some_and(|ms| {
                             symbols.get_proto(ms.proto).is_some_and(|pr| {
                                 pr.params.iter().any(|t| composers_set.contains(t))
-                            }) || (symbols
+                            }) || ((symbols
                                 .type_desc(ms.class)
                                 .starts_with("Lkotlin/jvm/functions/Function")
                                 && symbols.get_string(ms.name) == Some("invoke"))
+                                || kp.runtime().role_of_type(ms.class)
+                                    == Some(RuntimeRole::FunctionFamily))
                         }));
                 if let (true, Some(cpos)) = (is_composable_call, comp_arg_pos) {
                     let n_changed = cpos.saturating_sub(1) / 10 + 1;

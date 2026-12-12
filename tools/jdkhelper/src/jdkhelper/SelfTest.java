@@ -68,6 +68,7 @@ final class SelfTest {
                 });
             }
             caps(full);
+            sessions(full);
         } catch (Throwable t) {
             if (t instanceof VirtualMachineError) {
                 throw (VirtualMachineError) t;
@@ -190,8 +191,11 @@ final class SelfTest {
         check(badUtf8.containsKey("error"), "framing: malformed UTF-8 is an error reply");
         Map<String, Object> hello = Server.handle("{\"id\":0,\"op\":\"hello\"}".getBytes(StandardCharsets.US_ASCII));
         check(Long.valueOf(0).equals(hello.get("id")) && "dexrs-jdkhelper".equals(hello.get("helper"))
-                && Main.VERSION.equals(hello.get("version")) && hello.get("vendor") instanceof String,
-                "framing: hello names the helper, its version and the JDK");
+                && Main.VERSION.equals(hello.get("version"))
+                && Long.valueOf(Main.PROTOCOL).equals(hello.get("protocol"))
+                && Long.valueOf(Main.SESSION_PROTOCOL).equals(hello.get("session_protocol"))
+                && hello.get("vendor") instanceof String,
+                "framing: hello names the helper, its version, protocols, and the JDK");
         Map<String, Object> op = Server.handle("{\"id\":4,\"op\":\"other\"}".getBytes(StandardCharsets.US_ASCII));
         check(refused(op, "unknown op"), "framing: an unknown op is refused");
         check(Long.valueOf(42).equals(Server.leadingId(ascii("{\"id\":42,\"op\":\"call\"}")))
@@ -651,5 +655,370 @@ final class SelfTest {
         Map<String, Object> wide = Server.handle(ascii(frame.toString()));
         check(Long.valueOf(9).equals(wide.get("id")) && refused(wide, "JSON values"),
                 "a frame past the reader's values is refused with its id: " + wide.get("reason"));
+    }
+
+    private static Map<String, Object> sessionOpen(SessionStore store) {
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("id", 11L);
+        f.put("op", "session_open");
+        Map<String, Object> api = new LinkedHashMap<>();
+        api.put("min", 21L);
+        api.put("max", 37L);
+        f.put("api", api);
+        return Server.handle(Json.write(f).getBytes(StandardCharsets.US_ASCII), store);
+    }
+
+    private static Map<String, Object> sessionCall(
+            SessionStore store, long session, String member, Object receiver, Object... args) {
+        int arrow = member.indexOf("->");
+        int paren = member.indexOf('(');
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("id", 12L);
+        f.put("op", "session_call");
+        f.put("session", session);
+        f.putAll(member(member.substring(0, arrow), member.substring(arrow + 2, paren), member.substring(paren)));
+        f.put("receiver", receiver);
+        List<Object> a = new ArrayList<>();
+        for (Object x : args) {
+            a.add(x);
+        }
+        f.put("args", a);
+        return Server.handle(Json.write(f).getBytes(StandardCharsets.US_ASCII), store);
+    }
+
+    private static Map<String, Object> sessionClose(SessionStore store, long session) {
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("id", 13L);
+        f.put("op", "session_close");
+        f.put("session", session);
+        return Server.handle(Json.write(f).getBytes(StandardCharsets.US_ASCII), store);
+    }
+
+    private static void sessions(boolean full) {
+        // Session-only rows remain refused in Protocol v1 calls.
+        check(refused(call("Ljava/io/ByteArrayOutputStream;-><init>()V", null), "Protocol v2"),
+                "session-only member is refused in Protocol v1 call");
+
+        SessionStore store = new SessionStore();
+        try {
+            Map<String, Object> opened = sessionOpen(store);
+            check(opened.get("session") instanceof Long, "session_open allocates a session id: " + opened);
+            long sid = (Long) opened.get("session");
+
+            // Stateful GZIPOutputStream -> ByteArrayOutputStream -> GZIPInputStream round-trip.
+            byte[] payload = "dexrs Protocol v2 stateful GZIP round-trip!".getBytes(StandardCharsets.UTF_8);
+            Map<String, Object> payloadWire = Wire.primArray("[B", payload);
+
+            Object baos = valueOf(sessionCall(store, sid, "Ljava/io/ByteArrayOutputStream;-><init>()V", null));
+            check(baos instanceof Map && "handle".equals(((Map<?, ?>) baos).get("t")),
+                    "session ByteArrayOutputStream returns a handle: " + baos);
+            Object gzos = valueOf(sessionCall(store, sid,
+                    "Ljava/util/zip/GZIPOutputStream;-><init>(Ljava/io/OutputStream;)V", null, baos));
+            check(gzos instanceof Map && "handle".equals(((Map<?, ?>) gzos).get("t")),
+                    "session GZIPOutputStream returns a handle: " + gzos);
+            Map<String, Object> wrote = sessionCall(store, sid,
+                    "Ljava/util/zip/GZIPOutputStream;->write([B)V", gzos, payloadWire);
+            check("void".equals(wrote.get("reply")), "session GZIPOutputStream.write returns void: " + wrote);
+            Map<String, Object> closedGzos = sessionCall(store, sid,
+                    "Ljava/util/zip/GZIPOutputStream;->close()V", gzos);
+            check("void".equals(closedGzos.get("reply")), "session GZIPOutputStream.close returns void");
+            Object compressed = valueOf(sessionCall(store, sid,
+                    "Ljava/io/ByteArrayOutputStream;->toByteArray()[B", baos));
+            check(compressed instanceof Map && "[B".equals(((Map<?, ?>) compressed).get("t")),
+                    "session ByteArrayOutputStream.toByteArray returns byte[]: " + compressed);
+
+            Object bais = valueOf(sessionCall(store, sid,
+                    "Ljava/io/ByteArrayInputStream;-><init>([B)V", null, compressed));
+            Object gzis = valueOf(sessionCall(store, sid,
+                    "Ljava/util/zip/GZIPInputStream;-><init>(Ljava/io/InputStream;)V", null, bais));
+            Object roundTrip = valueOf(sessionCall(store, sid,
+                    "Ljava/util/zip/GZIPInputStream;->readAllBytes()[B", gzis));
+            check(Json.write(payloadWire).equals(Json.write(roundTrip)),
+                    "session GZIP round-trip recovers exact bytes: " + roundTrip);
+
+            // Stateful HashMap + interface call round-trip.
+            Object map = valueOf(sessionCall(store, sid, "Ljava/util/HashMap;-><init>()V", null));
+            sessionCall(store, sid,
+                    "Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    map, str("k"), str("v"));
+            Object got = valueOf(sessionCall(store, sid,
+                    "Ljava/util/Map;->get(Ljava/lang/Object;)Ljava/lang/Object;", map, str("k")));
+            check(Json.write(str("v")).equals(Json.write(got)), "session Map.get returns stored value: " + got);
+
+            // Stateful SecretKeyFactory (PBKDF2) + SecretKey interface call.
+            Object pbeSpec = valueOf(sessionCall(store, sid,
+                    "Ljavax/crypto/spec/PBEKeySpec;-><init>([C[BII)V", null,
+                    Wire.primArray("[C", "pass".toCharArray()),
+                    Wire.primArray("[B", new byte[] {1, 2, 3, 4}), i(10), i(128)));
+            Object skf = valueOf(sessionCall(store, sid,
+                    "Ljavax/crypto/SecretKeyFactory;->getInstance(Ljava/lang/String;)Ljavax/crypto/SecretKeyFactory;",
+                    null, str("PBKDF2WithHmacSHA256")));
+            Object sk = valueOf(sessionCall(store, sid,
+                    "Ljavax/crypto/SecretKeyFactory;->generateSecret(Ljava/security/spec/KeySpec;)Ljavax/crypto/SecretKey;",
+                    skf, pbeSpec));
+            check(sk instanceof Map && "Ljavax/crypto/SecretKey;".equals(((Map<?, ?>) sk).get("class")),
+                    "session SecretKeyFactory returns SecretKey handle: " + sk);
+            Object skBytes = valueOf(sessionCall(store, sid, "Ljavax/crypto/SecretKey;->getEncoded()[B", sk));
+            check(skBytes instanceof Map && "[B".equals(((Map<?, ?>) skBytes).get("t")),
+                    "session SecretKey.getEncoded returns byte[]: " + skBytes);
+
+            // Exception propagation with message.
+            Map<String, Object> threw = sessionCall(store, sid,
+                    "Ljava/io/ByteArrayOutputStream;-><init>(I)V", null, i(-1));
+            check("threw".equals(threw.get("reply"))
+                    && "Ljava/lang/IllegalArgumentException;".equals(threw.get("class"))
+                    && threw.get("message") instanceof String,
+                    "session threw reply includes class and message: " + threw);
+
+            // Resource caps: oversized buffer and excessive PBE iterations refused cleanly.
+            check(refused(sessionCall(store, sid,
+                    "Ljava/io/ByteArrayOutputStream;-><init>(I)V", null, i(32 << 20)), "cap"),
+                    "session refuses oversized ByteArrayOutputStream");
+            check(refused(sessionCall(store, sid,
+                    "Ljavax/crypto/spec/PBEKeySpec;-><init>([C[BII)V", null,
+                    Wire.primArray("[C", "x".toCharArray()),
+                    Wire.primArray("[B", new byte[] {1}), i(SessionStore.MAX_PBE_ITERATIONS + 1), i(128)),
+                    "iteration"), "session refuses excessive PBE iterations");
+
+            // C1: ByteArrayOutputStream.writeTo self-write and byte-cap refusal.
+            check(refused(sessionCall(store, sid,
+                    "Ljava/io/ByteArrayOutputStream;->writeTo(Ljava/io/OutputStream;)V", baos, baos),
+                    "itself"), "session refuses ByteArrayOutputStream.writeTo self-write");
+            {
+                long wtSid = (Long) sessionOpen(store).get("session");
+                Object src = valueOf(sessionCall(store, wtSid, "Ljava/io/ByteArrayOutputStream;-><init>()V", null));
+                Object dst = valueOf(sessionCall(store, wtSid, "Ljava/io/ByteArrayOutputStream;-><init>()V", null));
+                byte[] block = new byte[1 << 14]; // 16 KiB
+                sessionCall(store, wtSid, "Ljava/io/ByteArrayOutputStream;->write([B)V", src,
+                        Wire.primArray("[B", block));
+                // Consume almost all remaining bytes with StringWriter pre-allocation, then writeTo must refuse.
+                for (int k = 0; k < 4; k++) {
+                    sessionCall(store, wtSid, "Ljava/io/StringWriter;-><init>(I)V", null, i(2_095_000));
+                }
+                check(refused(sessionCall(store, wtSid,
+                        "Ljava/io/ByteArrayOutputStream;->writeTo(Ljava/io/OutputStream;)V", src, dst),
+                        "session byte cap"), "session refuses ByteArrayOutputStream.writeTo past byte cap");
+                // StringWriter / BufferedReader / BufferedReader.mark pre-allocation refusal.
+                check(refused(sessionCall(store, wtSid,
+                        "Ljava/io/StringWriter;-><init>(I)V", null, i(1 << 16)), "cap"),
+                        "session refuses StringWriter(n) exceeding remaining byte cap");
+                Object sr = valueOf(sessionCall(store, wtSid,
+                        "Ljava/io/StringReader;-><init>(Ljava/lang/String;)V", null, str("abc")));
+                check(refused(sessionCall(store, wtSid,
+                        "Ljava/io/BufferedReader;-><init>(Ljava/io/Reader;I)V", null, sr, i(1 << 16)), "cap"),
+                        "session refuses BufferedReader(r, n) exceeding remaining byte cap");
+                Object br = valueOf(sessionCall(store, wtSid,
+                        "Ljava/io/BufferedReader;-><init>(Ljava/io/Reader;)V", null, sr));
+                check(refused(sessionCall(store, wtSid,
+                        "Ljava/io/BufferedReader;->mark(I)V", br, i(1 << 16)), "cap"),
+                        "session refuses BufferedReader.mark(limit) exceeding remaining byte cap");
+                sessionClose(store, wtSid);
+            }
+
+            // C2: ZipInputStream.closeEntry() / getNextEntry() zip-bomb refusal (bounded even in quick mode).
+            try {
+                ByteArrayOutputStream zipBytes = new ByteArrayOutputStream();
+                try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(zipBytes)) {
+                    zos.putNextEntry(new java.util.zip.ZipEntry("bomb.bin"));
+                    byte[] zeros = new byte[8192];
+                    for (int k = 0; k < 32; k++) { // 256 KiB uncompressed, ~300 bytes compressed
+                        zos.write(zeros);
+                    }
+                    zos.closeEntry();
+                }
+                long zSid = (Long) sessionOpen(store).get("session");
+                // Leave ~64 KiB of session byte budget.
+                for (int k = 0; k < 4; k++) {
+                    sessionCall(store, zSid, "Ljava/io/StringWriter;-><init>(I)V", null, i(2_088_000));
+                }
+                Object zBais = valueOf(sessionCall(store, zSid,
+                        "Ljava/io/ByteArrayInputStream;-><init>([B)V", null,
+                        Wire.primArray("[B", zipBytes.toByteArray())));
+                Object zis = valueOf(sessionCall(store, zSid,
+                        "Ljava/util/zip/ZipInputStream;-><init>(Ljava/io/InputStream;)V", null, zBais));
+                Object entry = valueOf(sessionCall(store, zSid,
+                        "Ljava/util/zip/ZipInputStream;->getNextEntry()Ljava/util/zip/ZipEntry;", zis));
+                check(entry instanceof Map && "handle".equals(((Map<?, ?>) entry).get("t")),
+                        "ZipInputStream.getNextEntry opens entry: " + entry);
+                check(refused(sessionCall(store, zSid,
+                        "Ljava/util/zip/ZipInputStream;->closeEntry()V", zis), "session byte cap"),
+                        "session refuses ZipInputStream.closeEntry zip-bomb drain past byte cap");
+                // Repeated skip() after cap is exhausted must also refuse immediately.
+                check(refused(sessionCall(store, zSid,
+                        "Ljava/util/zip/ZipInputStream;->skip(J)J", zis, Wire.prim("J", 4096L)),
+                        "session byte cap"), "session refuses ZipInputStream.skip after byte cap hit");
+                sessionClose(store, zSid);
+            } catch (IOException e) {
+                check(false, "ZipInputStream closeEntry test setup failed: " + e);
+            }
+
+            // C3/M1: BitSet.valueOf huge array refusal, collection weight & Cipher.updateAAD charging.
+            check(refused(sessionCall(store, sid,
+                    "Ljava/util/BitSet;->valueOf([J)Ljava/util/BitSet;", null,
+                    Wire.primArray("[J", new long[(SessionStore.MAX_BITSET_BITS / 64) + 1])),
+                    "BitSet"), "session refuses BitSet.valueOf(long[]) past MAX_BITSET_BITS");
+            {
+                long cSid = (Long) sessionOpen(store).get("session");
+                for (int k = 0; k < 4; k++) {
+                    sessionCall(store, cSid, "Ljava/io/StringWriter;-><init>(I)V", null, i(2_095_000));
+                }
+                Object list = valueOf(sessionCall(store, cSid, "Ljava/util/ArrayList;-><init>()V", null));
+                check(refused(sessionCall(store, cSid,
+                        "Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z", list,
+                        Wire.primArray("[B", new byte[32768])), "session byte cap"),
+                        "session charges byte weight on collection add");
+                Object gcm = valueOf(sessionCall(store, cSid,
+                        "Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;",
+                        null, str("AES/GCM/NoPadding")));
+                Object key = valueOf(sessionCall(store, cSid,
+                        "Ljavax/crypto/spec/SecretKeySpec;-><init>([BLjava/lang/String;)V", null,
+                        Wire.primArray("[B", new byte[16]), str("AES")));
+                Object gcmSpec = valueOf(sessionCall(store, cSid,
+                        "Ljavax/crypto/spec/GCMParameterSpec;-><init>(I[B)V", null,
+                        i(128), Wire.primArray("[B", new byte[12])));
+                sessionCall(store, cSid,
+                        "Ljavax/crypto/Cipher;->init(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V",
+                        gcm, i(2), key, gcmSpec);
+                check(refused(sessionCall(store, cSid,
+                        "Ljavax/crypto/Cipher;->updateAAD([B)V", gcm,
+                        Wire.primArray("[B", new byte[32768])), "session byte cap"),
+                        "session charges Cipher.updateAAD before invoking");
+                sessionClose(store, cSid);
+            }
+
+            // M2: TreeMap.put(null, ...) returns Threw without crashing, and cyclic list StackOverflowError is Refused.
+            {
+                Object tm = valueOf(sessionCall(store, sid, "Ljava/util/TreeMap;-><init>()V", null));
+                Map<String, Object> tmThrew = sessionCall(store, sid,
+                        "Ljava/util/TreeMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                        tm, Wire.nullOf("Ljava/lang/Object;"), str("v"));
+                check("threw".equals(tmThrew.get("reply"))
+                        && "Ljava/lang/NullPointerException;".equals(tmThrew.get("class")),
+                        "TreeMap.put(null, v) returns Threw(NPE) without crashing: " + tmThrew);
+                Object cyc = valueOf(sessionCall(store, sid, "Ljava/util/ArrayList;-><init>()V", null));
+                sessionCall(store, sid, "Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z", cyc, cyc);
+                Object hs = valueOf(sessionCall(store, sid, "Ljava/util/HashSet;-><init>()V", null));
+                Map<String, Object> soe = sessionCall(store, sid,
+                        "Ljava/util/HashSet;->add(Ljava/lang/Object;)Z", hs, cyc);
+                check(refused(soe, "stack overflow"),
+                        "cyclic collection StackOverflowError returns refused cleanly: " + soe);
+            }
+
+            // M3: Handle cap checked before constructing native zlib objects.
+            {
+                long hSid = (Long) sessionOpen(store).get("session");
+                for (int k = 0; k < SessionStore.MAX_HANDLES_PER_SESSION; k++) {
+                    Object o = valueOf(sessionCall(store, hSid, "Ljava/util/ArrayList;-><init>()V", null));
+                    if (!(o instanceof Map)) {
+                        check(false, "failed to allocate handle " + k);
+                        break;
+                    }
+                }
+                check(refused(sessionCall(store, hSid, "Ljava/util/zip/Inflater;-><init>()V", null),
+                        "handle cap"), "session refuses Inflater construction at handle cap");
+                sessionClose(store, hSid);
+            }
+
+            if (full) {
+                // Zip-bomb cap: a tiny GZIP payload that expands past MAX_SESSION_BYTES is refused without OOM.
+                try {
+                    ByteArrayOutputStream bombOut = new ByteArrayOutputStream();
+                    try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(bombOut)) {
+                        byte[] zeros = new byte[65536];
+                        for (int k = 0; k < 270; k++) { // ~17.7 MiB uncompressed
+                            gz.write(zeros);
+                        }
+                    }
+                    Map<String, Object> bombOpen = sessionOpen(store);
+                    long bombSid = (Long) bombOpen.get("session");
+                    Object bombIn = valueOf(sessionCall(store, bombSid,
+                            "Ljava/io/ByteArrayInputStream;-><init>([B)V", null,
+                            Wire.primArray("[B", bombOut.toByteArray())));
+                    Object bombGz = valueOf(sessionCall(store, bombSid,
+                            "Ljava/util/zip/GZIPInputStream;-><init>(Ljava/io/InputStream;)V", null, bombIn));
+                    check(refused(sessionCall(store, bombSid,
+                            "Ljava/util/zip/GZIPInputStream;->readAllBytes()[B", bombGz), "2^22"),
+                            "session refuses GZIP bomb readAllBytes past 2^22");
+                    Object bombIn2 = valueOf(sessionCall(store, bombSid,
+                            "Ljava/io/ByteArrayInputStream;-><init>([B)V", null,
+                            Wire.primArray("[B", bombOut.toByteArray())));
+                    Object bombGz2 = valueOf(sessionCall(store, bombSid,
+                            "Ljava/util/zip/GZIPInputStream;-><init>(Ljava/io/InputStream;)V", null, bombIn2));
+                    Object bombSink = valueOf(sessionCall(store, bombSid,
+                            "Ljava/io/ByteArrayOutputStream;-><init>()V", null));
+                    check(refused(sessionCall(store, bombSid,
+                            "Ljava/util/zip/GZIPInputStream;->transferTo(Ljava/io/OutputStream;)J",
+                            bombGz2, bombSink), "session byte cap"),
+                            "session refuses GZIP bomb transferTo past MAX_SESSION_BYTES");
+                    sessionClose(store, bombSid);
+
+                    // Full 17.7 MiB ZipInputStream zip-bomb on closeEntry and getNextEntry.
+                    ByteArrayOutputStream fullZip = new ByteArrayOutputStream();
+                    try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(fullZip)) {
+                        zos.putNextEntry(new java.util.zip.ZipEntry("bomb1.bin"));
+                        byte[] zeros = new byte[65536];
+                        for (int k = 0; k < 270; k++) {
+                            zos.write(zeros);
+                        }
+                        zos.closeEntry();
+                        zos.putNextEntry(new java.util.zip.ZipEntry("second.bin"));
+                        zos.write(new byte[] {1, 2, 3});
+                        zos.closeEntry();
+                    }
+                    long zbSid = (Long) sessionOpen(store).get("session");
+                    Object zbIn = valueOf(sessionCall(store, zbSid,
+                            "Ljava/io/ByteArrayInputStream;-><init>([B)V", null,
+                            Wire.primArray("[B", fullZip.toByteArray())));
+                    Object zbZis = valueOf(sessionCall(store, zbSid,
+                            "Ljava/util/zip/ZipInputStream;-><init>(Ljava/io/InputStream;)V", null, zbIn));
+                    sessionCall(store, zbSid,
+                            "Ljava/util/zip/ZipInputStream;->getNextEntry()Ljava/util/zip/ZipEntry;", zbZis);
+                    check(refused(sessionCall(store, zbSid,
+                            "Ljava/util/zip/ZipInputStream;->getNextEntry()Ljava/util/zip/ZipEntry;", zbZis),
+                            "session byte cap"), "session refuses full ZipInputStream bomb on getNextEntry");
+                    sessionClose(store, zbSid);
+                    check(refused(sessionCall(store, sid,
+                            "Ljava/util/BitSet;->valueOf([B)Ljava/util/BitSet;", null,
+                            Wire.primArray("[B", new byte[(SessionStore.MAX_BITSET_BITS / 8) + 1])),
+                            "BitSet"), "session refuses BitSet.valueOf(byte[]) past MAX_BITSET_BITS");
+                } catch (IOException e) {
+                    check(false, "zip bomb test setup failed: " + e);
+                }
+            }
+
+            // Security boundary: forbidden classes are always refused.
+            check(refused(sessionCall(store, sid, "Ljava/io/File;-><init>(Ljava/lang/String;)V", null, str("/etc/passwd")),
+                    "whitelist"), "session refuses java.io.File");
+            check(refused(sessionCall(store, sid, "Ljava/lang/Runtime;->getRuntime()Ljava/lang/Runtime;", null),
+                    "whitelist"), "session refuses java.lang.Runtime");
+            check(refused(sessionCall(store, sid, "Ljava/lang/ProcessBuilder;-><init>([Ljava/lang/String;)V", null,
+                    Wire.kind("[Ljava/lang/String;", "v", List.of(str("id")))), "whitelist"),
+                    "session refuses ProcessBuilder");
+            check(refused(sessionCall(store, sid, "Ljava/net/URL;-><init>(Ljava/lang/String;)V", null, str("http://localhost")),
+                    "whitelist"), "session refuses java.net.URL");
+
+            // MAX_SESSIONS enforcement.
+            List<Long> extra = new ArrayList<>();
+            for (int k = 1; k < SessionStore.MAX_SESSIONS; k++) {
+                Map<String, Object> o = sessionOpen(store);
+                check(o.get("session") instanceof Long, "session_open up to MAX_SESSIONS succeeds");
+                if (o.get("session") instanceof Long) {
+                    extra.add((Long) o.get("session"));
+                }
+            }
+            check(refused(sessionOpen(store), "too many open sessions"),
+                    "session_open past MAX_SESSIONS is refused");
+            for (long es : extra) {
+                sessionClose(store, es);
+            }
+
+            // session_close cleans up handles and rejects subsequent calls on the closed session.
+            Map<String, Object> closed = sessionClose(store, sid);
+            check(Boolean.TRUE.equals(closed.get("closed")), "session_close returns closed=true: " + closed);
+            check(refused(sessionCall(store, sid, "Ljava/io/ByteArrayOutputStream;->size()I", baos), "closed session"),
+                    "session_call on closed session is refused");
+        } finally {
+            store.closeAll();
+        }
     }
 }

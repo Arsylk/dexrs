@@ -790,6 +790,9 @@ fn every_helper_row_is_a_member_of_the_helper_whitelist() {
     }
     assert!(whitelist.len() > 150, "{}", whitelist.len());
     for ((class, name, desc), (use_, since)) in &whitelist {
+        if use_ == "S" {
+            continue; // Protocol v2 sandbox session-only row (docs/VM.md §4)
+        }
         if class == "Ljava/util/Locale;" {
             continue; // the evaluator models the Locale constants itself (§3.5)
         }

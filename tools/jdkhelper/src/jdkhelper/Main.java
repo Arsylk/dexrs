@@ -28,6 +28,8 @@ public final class Main {
     static final String VERSION = "1";
     /** The protocol of the frames ({@code HELPER_PROTOCOL} in dexrs). */
     static final int PROTOCOL = 1;
+    /** The Protocol v2 stateful session version ({@code HELPER_SESSION_PROTOCOL} in dexrs). */
+    static final int SESSION_PROTOCOL = 2;
 
     /** The handshake's answer: what the helper is and the JDK it runs on. */
     static Map<String, Object> hello() {
@@ -35,6 +37,7 @@ public final class Main {
         m.put("helper", "dexrs-jdkhelper");
         m.put("version", VERSION);
         m.put("protocol", (long) PROTOCOL);
+        m.put("session_protocol", (long) SESSION_PROTOCOL);
         m.put("vendor", System.getProperty("java.vendor"));
         m.put("jdk", System.getProperty("java.version"));
         m.put("unicode", Unicode.jdkUnicode());
@@ -125,6 +128,7 @@ public final class Main {
             m.put("family", r.family.name());
             m.put("call", (r.use & Whitelist.CALL) != 0);
             m.put("build", (r.use & Whitelist.BUILD) != 0);
+            m.put("session", (r.use & Whitelist.SESSION) != 0);
             m.put("since", (long) r.since);
             rows.add(m);
         }

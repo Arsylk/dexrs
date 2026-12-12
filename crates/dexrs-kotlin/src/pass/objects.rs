@@ -1702,6 +1702,7 @@ fn collect_placeable_static_fields(
             }
             if fname == "$ENTRIES"
                 || fdesc == "Lkotlin/enums/EnumEntries;"
+                || kp.runtime().enum_entries_type() == Some(fsym.ty)
                 || is_enum_entries_field(&idx, ir, f.id, enum_values)
             {
                 placeable.insert(f.id);

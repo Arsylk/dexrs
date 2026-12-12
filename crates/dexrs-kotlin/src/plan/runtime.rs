@@ -414,6 +414,10 @@ pub struct RuntimeMap {
     get_or_throw_refs: Vec<MethodId>,
     /// `Composer.shouldExecute(boolean, int)Z` (Compose 1.8+, including R8-reordered `(int, boolean)Z`), sorted.
     should_execute: Vec<MethodId>,
+    /// `kotlin.enums.EnumEntries` interface type (by name/reference or R8 shape), if present.
+    enum_entries_ty: Option<TypeId>,
+    /// `kotlin.enums.EnumEntriesKt.enumEntries([Ljava/lang/Enum;)L<EnumEntries>;` (by name/reference or R8 shape), if present.
+    enum_entries_fn: Option<MethodId>,
 }
 
 /// The kotlinx `suspendCancellableCoroutine` roles (`docs/KOTLIN.md` §4.2 K4-8 row), resolved
@@ -451,6 +455,8 @@ impl Default for RuntimeMap {
             probe_refs: Vec::new(),
             get_or_throw_refs: Vec::new(),
             should_execute: Vec::new(),
+            enum_entries_ty: None,
+            enum_entries_fn: None,
         }
     }
 }
@@ -637,6 +643,19 @@ impl RuntimeMap {
     #[must_use]
     pub fn should_execute(&self) -> &[MethodId] {
         &self.should_execute
+    }
+
+    /// `kotlin.enums.EnumEntries` interface type (by name/reference or R8 shape), if present.
+    #[must_use]
+    pub fn enum_entries_type(&self) -> Option<TypeId> {
+        self.enum_entries_ty
+    }
+
+    /// `kotlin.enums.EnumEntriesKt.enumEntries([Ljava/lang/Enum;)Lkotlin/enums/EnumEntries;`
+    /// (by name/reference or R8 shape), if present.
+    #[must_use]
+    pub fn enum_entries_fn(&self) -> Option<MethodId> {
+        self.enum_entries_fn
     }
 
     /// The report rows, in [`RuntimeRole::ALL`] order.
@@ -4690,6 +4709,7 @@ pub(crate) fn resolve(
     );
     shape_one!(R::DebugMetadata, debug_metadata(&mut cx, &map.bases));
     resolve_coroutine_helpers(&mut cx, lib, &mut map);
+    resolve_enum_entries(&mut cx, lib, &mut map);
     if unresolved(&map, R::FunctionReferenceImpl) {
         let mut refs = function_reference_impl(&mut cx);
         refs.sort_unstable();
@@ -5543,6 +5563,219 @@ fn cancellable_sites(
         }
     }
     out
+}
+
+/// Resolves `kotlin.enums.EnumEntries` and `kotlin.enums.EnumEntriesKt.enumEntries` by
+/// name/reference first, then by name-free shape for R8-renamed stdlib (`Lwq/a;`, `Lwq/b;->a`).
+fn resolve_enum_entries(cx: &mut Cx<'_, '_, '_>, lib: &LibraryMetadata, map: &mut RuntimeMap) {
+    let p = cx.program;
+    let s = p.symbols();
+
+    if let Some((RoleMember::Type(t), _)) = lookup(p, lib, T("Lkotlin/enums/EnumEntries;")) {
+        map.enum_entries_ty = Some(t);
+        if let Some((RoleMember::Method(m), _)) = lookup(
+            p,
+            lib,
+            M(
+                "Lkotlin/enums/EnumEntriesKt;",
+                "enumEntries",
+                "([Ljava/lang/Enum;)Lkotlin/enums/EnumEntries;",
+            ),
+        ) {
+            map.enum_entries_fn = Some(m);
+        }
+        return;
+    }
+
+    let (Some(enum_arr_ty), Some(list_ty)) = (
+        s.lookup_type("[Ljava/lang/Enum;"),
+        s.lookup_type("Ljava/util/List;"),
+    ) else {
+        return;
+    };
+    let rand_acc_ty = s.lookup_type("Ljava/util/RandomAccess;");
+    let serializable_ty = s.lookup_type("Ljava/io/Serializable;");
+    let void_ty = s.lookup_type("V");
+
+    let is_enum_entries_iface = |ty: TypeId| -> bool {
+        let Some(def) = p.class(ty) else {
+            return false;
+        };
+        def.access.is_interface()
+            && def.fields.is_empty()
+            && def.methods.is_empty()
+            && def.interfaces.contains(&list_ty)
+    };
+
+    let is_enum_entries_impl = |impl_ty: TypeId, iface_ty: TypeId, strict_markers: bool| -> bool {
+        let Some(def) = p.class(impl_ty) else {
+            return false;
+        };
+        if def.access.is_interface() || def.access.is_abstract() {
+            return false;
+        }
+        if !def.interfaces.contains(&iface_ty) {
+            return false;
+        }
+        if strict_markers {
+            let has_rand = rand_acc_ty.is_some_and(|t| def.interfaces.contains(&t));
+            let has_ser = serializable_ty.is_some_and(|t| def.interfaces.contains(&t));
+            if !has_rand || !has_ser {
+                return false;
+            }
+        }
+        let mut instance_fields = def.fields.iter().filter(|f| !f.is_static);
+        let has_single_enum_arr_field = matches!(
+            (instance_fields.next(), instance_fields.next()),
+            (Some(f), None) if s.field(f.id).ty == enum_arr_ty
+        );
+        if !has_single_enum_arr_field {
+            return false;
+        }
+        def.methods.iter().any(|m| {
+            shape::name(p, m.id) == "<init>"
+                && shape::signature(p, m.id)
+                    .is_some_and(|(ps, ret)| ps == [enum_arr_ty] && Some(ret) == void_ty)
+        })
+    };
+
+    // 1. Find static factory `([Ljava/lang/Enum;)L<EnumEntries>;` constructing and returning
+    //    `EnumEntriesList(entries)`.
+    let mut candidate_methods: Vec<(MethodId, TypeId)> = Vec::new();
+    for (&proto, methods) in &cx.scan.statics {
+        let Some(pr) = s.get_proto(proto) else {
+            continue;
+        };
+        if *pr.params != [enum_arr_ty] || !is_enum_entries_iface(pr.ret) {
+            continue;
+        }
+        for &m in methods {
+            let small = shape::method_def(p, m)
+                .and_then(|(c, d)| shape::code_units(p, d, c))
+                .is_some_and(|n| n <= SMALL);
+            if small {
+                candidate_methods.push((m, pr.ret));
+            }
+        }
+    }
+    candidate_methods.sort_unstable();
+
+    let mut matched: Vec<(MethodId, TypeId)> = Vec::new();
+    for (m, ret_ty) in candidate_methods {
+        let Some(ir) = cx.lift(m) else {
+            continue;
+        };
+        if enum_entries_factory_body_matches(p, &ir, |impl_ty| {
+            is_enum_entries_impl(impl_ty, ret_ty, false)
+        }) {
+            matched.push((m, ret_ty));
+        }
+    }
+
+    if !matched.is_empty() {
+        let ifaces: BTreeSet<TypeId> = matched.iter().map(|&(_, t)| t).collect();
+        if ifaces.len() == 1 {
+            if let Some(&iface_ty) = ifaces.iter().next() {
+                map.enum_entries_ty = Some(iface_ty);
+            }
+            if let [(m, _)] = matched.as_slice() {
+                map.enum_entries_fn = Some(*m);
+            }
+        }
+        return;
+    }
+
+    // 2. Fallback when R8 inlined `EnumEntriesKt.enumEntries` completely: find a unique
+    //    `EnumEntries` interface with a unique `EnumEntriesList` implementation.
+    let mut iface_candidates: Vec<TypeId> = Vec::new();
+    for &cid in p.implementers(list_ty) {
+        let Some(def) = p.get_class_by_id(cid) else {
+            continue;
+        };
+        if !is_enum_entries_iface(def.ty) {
+            continue;
+        }
+        let impls: Vec<TypeId> = p
+            .implementers(def.ty)
+            .iter()
+            .filter_map(|&icid| p.get_class_by_id(icid).map(|d| d.ty))
+            .filter(|&ity| is_enum_entries_impl(ity, def.ty, true))
+            .collect();
+        if impls.len() == 1 {
+            iface_candidates.push(def.ty);
+        }
+    }
+    iface_candidates.sort_unstable();
+    iface_candidates.dedup();
+    if let [iface_ty] = iface_candidates.as_slice() {
+        map.enum_entries_ty = Some(*iface_ty);
+    }
+}
+
+/// Whether `ir` (a static 1-param method taking `[Ljava/lang/Enum;`) allocates a single
+/// `EnumEntriesList` instance, invokes its `<init>([Ljava/lang/Enum;)V` passing `param 0`, and
+/// returns that instance (optionally preceded by a null check on `param 0`).
+fn enum_entries_factory_body_matches(
+    p: &Program<'_>,
+    ir: &MethodIr,
+    impl_ok: impl Fn(TypeId) -> bool,
+) -> bool {
+    if ir.blocks.len() != 1 || ir.params.len() != 1 {
+        return false;
+    }
+    let Some(&p0) = ir.params.first() else {
+        return false;
+    };
+    let Some(blk) = ir.block(ir.entry) else {
+        return false;
+    };
+    let Terminator::Return(Some(ret_v)) = blk.term else {
+        return false;
+    };
+    let mut new_val: Option<(ValueId, TypeId)> = None;
+    let mut ctor_ok = false;
+    for &ii in &blk.insts {
+        let Some(inst) = ir.inst(ii) else {
+            return false;
+        };
+        match inst.op {
+            Op::Const { .. } => {}
+            Op::NewInstance { dst, ty } => {
+                if new_val.is_some() || !impl_ok(ty) {
+                    return false;
+                }
+                new_val = Some((dst, ty));
+            }
+            Op::Invoke {
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(cm),
+                args,
+                dst: None,
+            } => {
+                let Some((nv, nty)) = new_val else {
+                    return false;
+                };
+                if ctor_ok
+                    || p.symbols().method(cm).class != nty
+                    || shape::name(p, cm) != "<init>"
+                    || ir.operands_of(args) != [nv, p0]
+                {
+                    return false;
+                }
+                ctor_ok = true;
+            }
+            Op::Invoke {
+                kind: InvokeKind::Static,
+                args,
+                dst: None,
+                ..
+            } if !ctor_ok && new_val.is_none() && ir.operands_of(args).contains(&p0) => {
+                // Optional `checkNotNullParameter(entries, "entries")` before `new EnumEntriesList`.
+            }
+            _ => return false,
+        }
+    }
+    ctor_ok && new_val.is_some_and(|(nv, _)| nv == ret_v)
 }
 
 #[cfg(test)]

@@ -64,22 +64,24 @@ final class Exec {
         }
     }
 
-    /** The member threw: the exception's class, a descriptor. */
+    /** The member threw: the exception's class (a descriptor) and optional message. */
     static final class Threw extends Exception {
         private static final long serialVersionUID = 1L;
         final String cls;
+        final String message;
 
         Threw(Throwable t) {
             super(null, null, false, false);
             this.cls = "L" + t.getClass().getName().replace('.', '/') + ";";
+            this.message = t.getMessage();
         }
     }
 
     /** The result of a {@code void} member. */
-    private static final Object VOID = new Object();
+    static final Object VOID = new Object();
 
     /** What one request has used so far. */
-    private static final class Budget {
+    static final class Budget {
         int steps;
     }
 
@@ -135,7 +137,7 @@ final class Exec {
         }
     }
 
-    private static Api api(Object v) throws Wire.Refusal {
+    static Api api(Object v) throws Wire.Refusal {
         if (!(v instanceof Map)) {
             throw new Wire.Refusal("malformed request: no API range");
         }
@@ -224,7 +226,7 @@ final class Exec {
     }
 
     /** The object recipe {@code r} builds, every step a whitelisted build step. */
-    private static Object build(Wire.Recipe r, Api api, Budget b) throws Wire.Refusal, Threw {
+    static Object build(Wire.Recipe r, Api api, Budget b) throws Wire.Refusal, Threw {
         if (r.steps.isEmpty()) {
             throw new Wire.Refusal("an object recipe without steps");
         }
@@ -268,7 +270,7 @@ final class Exec {
     // The families
 
     /** Applies {@code row} to {@code target} and {@code args} under its family's guards. */
-    private static Object apply(Whitelist.Row row, Object target, Object[] args, Api api)
+    static Object apply(Whitelist.Row row, Object target, Object[] args, Api api)
             throws Wire.Refusal, Threw {
         switch (row.family) {
             case CIPHER:
@@ -331,7 +333,7 @@ final class Exec {
     }
 
     /** Calls a whitelisted member through reflection; never {@code setAccessible}. */
-    private static Object reflect(Whitelist.Row row, Object target, Object[] args) throws Wire.Refusal, Threw {
+    static Object reflect(Whitelist.Row row, Object target, Object[] args) throws Wire.Refusal, Threw {
         Member m = row.member();
         Object r;
         try {

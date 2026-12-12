@@ -221,14 +221,23 @@ fn binary_exit_code_2_for_bad_plugin_flags() {
     }
 }
 
-#[cfg(all(feature = "smart-naming", feature = "string-decrypt"))]
+#[cfg(all(
+    feature = "cfg-deobf",
+    feature = "smart-naming",
+    feature = "string-decrypt"
+))]
 #[test]
 fn binary_lists_the_plugins_of_its_build() {
     let run = dexrs(["plugins"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     assert!(
-        run.stdout.starts_with("smart-naming 1.1.2\n"),
+        run.stdout.starts_with("cfg-deobf 0.1.0\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("\nsmart-naming 1.1.2\n"),
         "{}",
         run.stdout
     );
@@ -254,7 +263,7 @@ fn binary_lists_the_plugins_of_its_build() {
         "--class",
         "fx.java.arith.Arith",
         "--plugins",
-        "smart-naming,string-decrypt",
+        "cfg-deobf,smart-naming,string-decrypt",
         "-P",
         "string-decrypt.min-sdk=21",
         "--rename-short",
@@ -330,11 +339,17 @@ fn binary_export_records_its_plugins_and_renames_short_names() {
 }
 
 /// A build without a plugin's feature refuses to enable it, and lists it as left out.
-#[cfg(not(all(feature = "smart-naming", feature = "string-decrypt")))]
+#[cfg(not(all(
+    feature = "cfg-deobf",
+    feature = "smart-naming",
+    feature = "string-decrypt"
+)))]
 #[test]
 fn binary_refuses_a_plugin_its_build_leaves_out() {
     let dex = fixture("java-arith.dex");
-    let left_out = if cfg!(feature = "string-decrypt") {
+    let left_out = if !cfg!(feature = "cfg-deobf") {
+        "cfg-deobf"
+    } else if !cfg!(feature = "smart-naming") {
         "smart-naming"
     } else {
         "string-decrypt"

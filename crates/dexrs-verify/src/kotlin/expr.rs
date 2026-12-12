@@ -1199,10 +1199,7 @@ pub(crate) fn expr_is_kotlin_non_null(
         }
         ExprKind::KCall(kc) => {
             if let Some(ms) = symbols.get_method(kc.target) {
-                let cdesc = symbols.type_desc(ms.class);
-                if cdesc.starts_with("Lkotlin/jvm/functions/Function")
-                    && symbols.get_string(ms.name) == Some("invoke")
-                {
+                if is_function_family_type(symbols, Some(kp), ms.class) {
                     if let Some(Expr {
                         kind: ExprKind::Local(id),
                         ..
@@ -1249,9 +1246,7 @@ pub(crate) fn expr_is_kotlin_non_null(
         } => {
             if let Some(ms) = symbols.get_method(*mid) {
                 let cdesc = symbols.type_desc(ms.class);
-                if cdesc.starts_with("Lkotlin/jvm/functions/Function")
-                    && symbols.get_string(ms.name) == Some("invoke")
-                {
+                if is_function_family_type(symbols, Some(kp), ms.class) {
                     if let Some(Expr {
                         kind: ExprKind::Local(id),
                         ..
@@ -3085,10 +3080,11 @@ fn lower_kcall_with_recv<'a>(
         // Note: a `@Composable` lambda call `content()` (`FunctionN.invoke`) is `Interface`, not
         // a static extension function!
         let is_func_invoke = symbols.get_method(target_mid).is_some_and(|ms| {
-            symbols
-                .type_desc(ms.class)
-                .starts_with("Lkotlin/jvm/functions/Function")
-                && symbols.get_string(ms.name) == Some("invoke")
+            is_function_family_type(symbols, low.cx.kotlin, ms.class)
+                && (symbols.get_string(ms.name) == Some("invoke")
+                    || low.cx.kotlin.is_some_and(|kp| {
+                        kp.runtime().role_of_type(ms.class) == Some(RuntimeRole::FunctionFamily)
+                    }))
         });
         if !is_func_invoke {
             invoke_kind = InvokeKind::Static;
@@ -3455,27 +3451,10 @@ fn lower_knew<'a>(
         argv.push(null_m);
     } else if cursor + kn.args.len() < proto_params.len() {
         // Kotlin `KNew` with omitted default args where `kn.default` was not populated:
-        // find synthetic `<init>(P..., int..., DefaultConstructorMarker)V`.
+        // find synthetic `<init>(P..., int..., DefaultConstructorMarker)V` (R8-aware!).
         let prefix_len = proto_params.len();
-        let synth_ctor = low.cx.program.class(tid).and_then(|cdef| {
-            cdef.methods.iter().find_map(|md| {
-                let ms = symbols.get_method(md.id)?;
-                if symbols.get_string(ms.name) != Some("<init>") {
-                    return None;
-                }
-                let pr = symbols.get_proto(ms.proto)?;
-                if pr.params.len() >= prefix_len + 2
-                    && pr.params[..prefix_len] == proto_params[..]
-                    && pr.params.last().is_some_and(|&last| {
-                        symbols.type_desc(last) == "Lkotlin/jvm/internal/DefaultConstructorMarker;"
-                    })
-                {
-                    Some((md.id, pr.params.len() - prefix_len - 1))
-                } else {
-                    None
-                }
-            })
-        });
+        let synth_ctor =
+            find_default_ctor_stub(low.cx.program, low.cx.kotlin, tid, kn.ctor, &proto_params);
         if let Some((def_mid, n_masks)) = synth_ctor {
             ctor_mid = def_mid;
             let n_kparams = prefix_len.saturating_sub(cursor);
@@ -3848,41 +3827,46 @@ fn lower_klambda<'a>(
                             )
                             .map_err(ssa_to_unverified)?;
                         if !low.ssa.is_zero_const(fv) {
-                            let elem_desc = match symbols.type_desc(pt) {
-                                "Lkotlin/jvm/internal/Ref$BooleanRef;" => "Z",
-                                "Lkotlin/jvm/internal/Ref$ByteRef;" => "B",
-                                "Lkotlin/jvm/internal/Ref$CharRef;" => "C",
-                                "Lkotlin/jvm/internal/Ref$ShortRef;" => "S",
-                                "Lkotlin/jvm/internal/Ref$IntRef;" => "I",
-                                "Lkotlin/jvm/internal/Ref$LongRef;" => "J",
-                                "Lkotlin/jvm/internal/Ref$FloatRef;" => "F",
-                                "Lkotlin/jvm/internal/Ref$DoubleRef;" => "D",
-                                _ => "Ljava/lang/Object;",
-                            };
-                            let ek = match elem_desc {
-                                "Z" => ElemKind::Boolean,
-                                "B" => ElemKind::Byte,
-                                "C" => ElemKind::Char,
-                                "S" => ElemKind::Short,
-                                "I" | "F" => ElemKind::Int,
-                                "J" | "D" => ElemKind::Wide,
-                                _ => ElemKind::Object,
-                            };
-                            if let Some(elem_ty) = symbols.lookup_type(elem_desc) {
-                                if let Some(fid) = symbols.lookup_field(pt, "element", elem_ty) {
-                                    low.ssa
-                                        .emit(
-                                            DraftOp::InstancePut {
-                                                kind: ek,
-                                                obj: ref_obj,
-                                                field: fid,
-                                                value: fv,
-                                            },
-                                            prov,
-                                            fuel,
-                                        )
-                                        .map_err(ssa_to_unverified)?;
-                                }
+                            let ref_field = low
+                                .cx
+                                .program
+                                .class(pt)
+                                .and_then(|cdef| {
+                                    let mut inst_fields =
+                                        cdef.fields.iter().filter(|f| !f.access.is_static());
+                                    let first = inst_fields.next()?;
+                                    inst_fields.next().is_none().then_some(first.id)
+                                })
+                                .or_else(|| {
+                                    let elem_desc = match symbols.type_desc(pt) {
+                                        "Lkotlin/jvm/internal/Ref$BooleanRef;" => "Z",
+                                        "Lkotlin/jvm/internal/Ref$ByteRef;" => "B",
+                                        "Lkotlin/jvm/internal/Ref$CharRef;" => "C",
+                                        "Lkotlin/jvm/internal/Ref$ShortRef;" => "S",
+                                        "Lkotlin/jvm/internal/Ref$IntRef;" => "I",
+                                        "Lkotlin/jvm/internal/Ref$LongRef;" => "J",
+                                        "Lkotlin/jvm/internal/Ref$FloatRef;" => "F",
+                                        "Lkotlin/jvm/internal/Ref$DoubleRef;" => "D",
+                                        _ => "Ljava/lang/Object;",
+                                    };
+                                    symbols.lookup_type(elem_desc).and_then(|elem_ty| {
+                                        symbols.lookup_field(pt, "element", elem_ty)
+                                    })
+                                });
+                            if let Some(fid) = ref_field {
+                                let ek = field_elem_kind(symbols, fid);
+                                low.ssa
+                                    .emit(
+                                        DraftOp::InstancePut {
+                                            kind: ek,
+                                            obj: ref_obj,
+                                            field: fid,
+                                            value: fv,
+                                        },
+                                        prov,
+                                        fuel,
+                                    )
+                                    .map_err(ssa_to_unverified)?;
                             }
                         }
                         argv.push(ref_obj);
@@ -5041,7 +5025,78 @@ fn lower_is_initialized<'a>(
     low.ssa.read_var(res_vk, fuel).map_err(ssa_to_unverified)
 }
 
-fn invoke_kind_for(
+pub(crate) fn is_function_family_type(
+    symbols: &dexrs_model::Symbols,
+    kp: Option<&KotlinProgram>,
+    ty: TypeId,
+) -> bool {
+    symbols
+        .type_desc(ty)
+        .starts_with("Lkotlin/jvm/functions/Function")
+        || kp.is_some_and(|k| k.runtime().role_of_type(ty) == Some(RuntimeRole::FunctionFamily))
+}
+
+pub(crate) fn is_default_ctor_marker(
+    symbols: &dexrs_model::Symbols,
+    kp: Option<&KotlinProgram>,
+    ty: TypeId,
+) -> bool {
+    symbols.type_desc(ty) == "Lkotlin/jvm/internal/DefaultConstructorMarker;"
+        || kp.is_some_and(|k| {
+            k.runtime().role_of_type(ty) == Some(RuntimeRole::DefaultConstructorMarker)
+        })
+}
+
+/// Finds a synthetic `$default` constructor `<init>(prefix_params..., int..., DefaultConstructorMarker)V`
+/// on `class_ty`, consulting both `kp.facts().default_stub` and R8-aware `DefaultConstructorMarker`
+/// role matching. Returns `(stub_method_id, mask_count)`.
+pub(crate) fn find_default_ctor_stub(
+    program: &dexrs_model::Program<'_>,
+    kp: Option<&KotlinProgram>,
+    class_ty: TypeId,
+    target_ctor: MethodId,
+    prefix_params: &[TypeId],
+) -> Option<(MethodId, usize)> {
+    let symbols = program.symbols();
+    let prefix_len = prefix_params.len();
+    let int_ty = symbols.lookup_type("I");
+    program.class(class_ty).and_then(|cdef| {
+        cdef.methods.iter().find_map(|md| {
+            if let Some(ds) = kp.and_then(|k| k.facts().default_stub(md.id)) {
+                if ds.kind == dexrs_kotlin::DefaultStubKind::Constructor && ds.target == target_ctor
+                {
+                    return Some((md.id, ds.mask_count as usize));
+                }
+            }
+            let ms = symbols.get_method(md.id)?;
+            if symbols.get_string(ms.name) != Some("<init>") {
+                return None;
+            }
+            let pr = symbols.get_proto(ms.proto)?;
+            if pr.params.len() >= prefix_len + 2
+                && pr.params.get(..prefix_len) == Some(prefix_params)
+                && pr
+                    .params
+                    .get(prefix_len..pr.params.len() - 1)
+                    .is_some_and(|ms_slice| {
+                        ms_slice
+                            .iter()
+                            .all(|&t| Some(t) == int_ty || symbols.type_desc(t) == "I")
+                    })
+                && pr
+                    .params
+                    .last()
+                    .is_some_and(|&last| is_default_ctor_marker(symbols, kp, last))
+            {
+                Some((md.id, pr.params.len() - prefix_len - 1))
+            } else {
+                None
+            }
+        })
+    })
+}
+
+pub(crate) fn invoke_kind_for(
     program: &dexrs_model::Program<'_>,
     kp: Option<&KotlinProgram>,
     mid: MethodId,
@@ -5067,6 +5122,14 @@ fn invoke_kind_for(
             return InvokeKind::Interface;
         }
         if let Some(kp) = kp {
+            if matches!(
+                kp.runtime().role_of_type(ms.class),
+                Some(
+                    RuntimeRole::FunctionFamily | RuntimeRole::Continuation | RuntimeRole::Composer
+                )
+            ) {
+                return InvokeKind::Interface;
+            }
             if let Some(meta) = kp.library().metadata(ms.class) {
                 if let dexrs_kotlin::KotlinMetadata::Class(kmc) = &meta.metadata {
                     if kmc.flags.kind() == Some(dexrs_kotlin::KmClassKind::Interface) {
@@ -6920,7 +6983,11 @@ fn lower_coroutine_builder<'a>(
                 args: vec![cont],
             })
             .map_err(ssa_to_unverified)?;
-        let sc_ctor = lookup_ctor(symbols, sc_ty, &["Lkotlin/coroutines/Continuation;"])
+        let sc_ctor = runtime
+            .types(RuntimeRole::Continuation)
+            .into_iter()
+            .find_map(|ct| lookup_ctor(symbols, sc_ty, &[symbols.type_desc(ct)]))
+            .or_else(|| lookup_ctor(symbols, sc_ty, &["Lkotlin/coroutines/Continuation;"]))
             .map_or_else(
                 || {
                     let em = low.ssa.add_extern(ExternMethod {

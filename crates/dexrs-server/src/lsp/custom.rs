@@ -15,6 +15,9 @@ use dexrs_verify::Verdict;
 
 use crate::axml::AndroidManifest;
 use crate::edits::CommentKind;
+use crate::eval_json::{
+    eval_response_to_json, parse_eval_args, parse_eval_caller, parse_eval_mocks,
+};
 use crate::filter::{BUILTIN_PRESETS, PackageFilterStats, SavedPreset};
 use crate::index::StringMatchMode;
 use crate::index_ext::{
@@ -37,8 +40,9 @@ use crate::lsp::session::{
 };
 use crate::mappings::{DEFAULT_MAX_MAPPING_BYTES, MappingFormat, MappingImportOptions};
 use crate::project::{
-    BufferDecompileOverrides, CursorTarget, DisasmFormat, FallbackScope, FilterState, ProjectId,
-    ProjectInputKind, XrefDirection,
+    BufferDecompileOverrides, CursorTarget, DEFAULT_EVAL_MAX_DEPTH, DEFAULT_EVAL_MAX_FUEL,
+    DisasmFormat, EvalMethodParams, EvalMethodTarget, FallbackScope, FilterState, MAX_EVAL_DEPTH,
+    MAX_EVAL_FUEL, ProjectId, ProjectInputKind, XrefDirection,
 };
 use crate::rpc::{INTERNAL_ERROR, RpcErrorObject};
 use crate::uri::path_to_uri;
@@ -2664,6 +2668,196 @@ fn handle_cursor_info<W: Write + Send>(
         ("verdict", verdict_json.unwrap_or(JsonValue::Null)),
         ("folds", JsonValue::Array(folds_json)),
     ]))
+}
+
+// ---------------------------------------------------------------------------
+// dexrs/eval (interactive sandbox evaluation, `docs/VM.md` §3)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn handle_eval<W: Write + Send>(
+    ctx: &Arc<LspContext<W>>,
+    params: Option<&JsonValue>,
+    cancel: &AtomicBool,
+) -> Result<JsonValue, RpcErrorObject> {
+    let params = params.ok_or_else(|| invalid_params("missing `dexrs/eval` parameters"))?;
+    if !matches!(params, JsonValue::Object(_)) {
+        return Err(invalid_params(
+            "`dexrs/eval` parameters must be a JSON object",
+        ));
+    }
+    let explicit_pid = strict_eval_string_aliases(params, &["projectId", "project_id", "project"])?
+        .map(ProjectId::parse)
+        .transpose()
+        .map_err(|e| project_err_to_rpc(&e))?;
+    let pid = ctx
+        .manager
+        .resolve_default_project(explicit_pid.as_ref())
+        .map_err(|e| project_err_to_rpc(&e))?;
+
+    let method = strict_eval_opt_string(params, "method")?.filter(|s| !s.trim().is_empty());
+    let class = strict_eval_opt_string(params, "class")?.filter(|s| !s.trim().is_empty());
+    let name = strict_eval_opt_string(params, "name")?.filter(|s| !s.trim().is_empty());
+    let descriptor = strict_eval_opt_string(params, "descriptor")?.filter(|s| !s.trim().is_empty());
+
+    let target = match (method, class, name) {
+        (Some(m), None, None) if descriptor.is_none() => EvalMethodTarget::FullDescriptor(m),
+        (Some(_), _, _) => {
+            return Err(invalid_params(
+                "`dexrs/eval`: provide either `method` OR `class` + `name` (with optional `descriptor`), not both",
+            ));
+        }
+        (None, Some(cls), Some(n)) => EvalMethodTarget::ByClassAndName {
+            class: cls,
+            name: n,
+            descriptor,
+        },
+        (None, _, _) => {
+            return Err(invalid_params(
+                "`dexrs/eval` requires either `method` (full DEX descriptor `La/b;->name(desc)ret`) or both `class` and `name`",
+            ));
+        }
+    };
+
+    let eval_args = match params.get("args") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_args(v).map_err(invalid_params)?,
+    };
+    let mocks = match params.get("mocks") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
+    };
+    let max_fuel = match strict_eval_int_aliases(params, &["maxFuel", "max_fuel"])? {
+        None => DEFAULT_EVAL_MAX_FUEL,
+        Some(n) => {
+            if n < 1 {
+                return Err(invalid_params(format!("`maxFuel` must be >= 1, got {n}")));
+            }
+            (n as u64).min(MAX_EVAL_FUEL)
+        }
+    };
+    let max_depth = match strict_eval_int_aliases(params, &["maxDepth", "max_depth"])? {
+        None => DEFAULT_EVAL_MAX_DEPTH,
+        Some(n) => {
+            if n < 1 {
+                return Err(invalid_params(format!("`maxDepth` must be >= 1, got {n}")));
+            }
+            usize::try_from(n)
+                .unwrap_or(MAX_EVAL_DEPTH)
+                .min(MAX_EVAL_DEPTH)
+        }
+    };
+    let use_jdk_helper =
+        strict_eval_bool_aliases(params, &["useJdkHelper", "use_jdk_helper"])?.unwrap_or(false);
+    let trace_calls =
+        strict_eval_bool_aliases(params, &["traceCalls", "trace_calls"])?.unwrap_or(false);
+    let caller = match params.get("caller") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(parse_eval_caller(v).map_err(invalid_params)?),
+    };
+
+    let eval_params = EvalMethodParams {
+        target,
+        args: eval_args,
+        mocks,
+        max_fuel,
+        max_depth,
+        use_jdk_helper,
+        trace_calls,
+        caller,
+    };
+
+    let resp = ctx
+        .manager
+        .eval_method(&pid, eval_params, cancel)
+        .map_err(|e| project_err_to_rpc(&e))?;
+
+    let mut payload = eval_response_to_json(&resp);
+    if let JsonValue::Object(ref mut members) = payload {
+        members.insert(0, ("projectId".to_owned(), JsonValue::str(pid.as_str())));
+    }
+    Ok(payload)
+}
+
+fn strict_eval_opt_string(obj: &JsonValue, key: &str) -> Result<Option<String>, RpcErrorObject> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(v) => v
+            .as_string()
+            .map(Some)
+            .ok_or_else(|| invalid_params(format!("`{key}` must be a string"))),
+    }
+}
+
+fn strict_eval_string_aliases(
+    obj: &JsonValue,
+    keys: &[&str],
+) -> Result<Option<String>, RpcErrorObject> {
+    let mut chosen: Option<(&str, String)> = None;
+    for &key in keys {
+        if let Some(val) = strict_eval_opt_string(obj, key)? {
+            match &chosen {
+                Some((prev_key, prev_val)) if prev_val != &val => {
+                    return Err(invalid_params(format!(
+                        "conflicting values for `{prev_key}` and `{key}`"
+                    )));
+                }
+                Some(_) => {}
+                None => chosen = Some((key, val)),
+            }
+        }
+    }
+    Ok(chosen.map(|(_, v)| v))
+}
+
+fn strict_eval_bool_aliases(
+    obj: &JsonValue,
+    keys: &[&str],
+) -> Result<Option<bool>, RpcErrorObject> {
+    let mut chosen: Option<(&str, bool)> = None;
+    for &key in keys {
+        match obj.get(key) {
+            None | Some(JsonValue::Null) => {}
+            Some(v) => {
+                let b = v
+                    .as_bool()
+                    .ok_or_else(|| invalid_params(format!("`{key}` must be a boolean")))?;
+                match chosen {
+                    Some((prev_key, prev_val)) if prev_val != b => {
+                        return Err(invalid_params(format!(
+                            "conflicting values for `{prev_key}` and `{key}`"
+                        )));
+                    }
+                    Some(_) => {}
+                    None => chosen = Some((key, b)),
+                }
+            }
+        }
+    }
+    Ok(chosen.map(|(_, b)| b))
+}
+
+fn strict_eval_int_aliases(obj: &JsonValue, keys: &[&str]) -> Result<Option<i64>, RpcErrorObject> {
+    let mut chosen: Option<(&str, i64)> = None;
+    for &key in keys {
+        match obj.get(key) {
+            None | Some(JsonValue::Null) => {}
+            Some(v) => {
+                let n = v
+                    .as_i64()
+                    .ok_or_else(|| invalid_params(format!("`{key}` must be a positive integer")))?;
+                match chosen {
+                    Some((prev_key, prev_val)) if prev_val != n => {
+                        return Err(invalid_params(format!(
+                            "conflicting values for `{prev_key}` and `{key}`"
+                        )));
+                    }
+                    Some(_) => {}
+                    None => chosen = Some((key, n)),
+                }
+            }
+        }
+    }
+    Ok(chosen.map(|(_, n)| n))
 }
 
 // ---------------------------------------------------------------------------

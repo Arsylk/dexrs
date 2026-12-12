@@ -34,11 +34,13 @@ mod boxes;
 mod charset;
 mod digest;
 mod floats;
+pub(crate) mod io;
 mod math;
 mod nio;
 mod objects;
 mod random;
 pub mod ranges;
+pub(crate) mod stack;
 mod strings;
 mod table;
 
@@ -53,6 +55,10 @@ use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::value::{ArrData, BoxKind, CharsetKind, EvalValue, Heap, Obj, ObjId};
 
 pub use charset::charset_by_name;
+pub use stack::{
+    classify_jdk_throw, format_throwable, is_exception_class, is_jdk_exception_subtype,
+    is_modelled_throwable,
+};
 pub use strings::java_hash;
 
 /// The largest size-driving argument a JDK call accepts (`MAX_SIZE_ARG` of
@@ -210,6 +216,21 @@ pub trait Host {
         let _ = (obj, other);
         refuse(Reason::HelperAbsent, "equals of a helper object")
     }
+    /// Whether the host is running in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) (as
+    /// opposed to strict [`EvalMode::PureFold`](crate::EvalMode::PureFold)).
+    fn is_sandbox(&self) -> bool {
+        false
+    }
+    /// Whether synthetic stack traces may be returned by `Thread.getStackTrace()` and
+    /// `Throwable.getStackTrace()` (`docs/VM.md` §2).
+    fn allow_stack_trace(&self) -> bool {
+        false
+    }
+    /// Captures the active synthetic call stack (innermost frame first) for
+    /// `Throwable.<init>` / `Thread.getStackTrace()`.
+    fn capture_stack(&self) -> Vec<crate::stack::StackFrame> {
+        Vec::new()
+    }
 }
 
 /// The rows by (class, name, descriptor).
@@ -307,7 +328,9 @@ pub fn jdk_supertypes(class: &str) -> &'static [&'static str] {
         | "Ljava/math/BigInteger;"
         | "Ljava/math/BigDecimal;" => &[NUM, SERIAL, CMP],
         "Ljava/lang/Boolean;" | "Ljava/lang/Character;" => &[SERIAL, CMP],
-        "Ljava/util/Random;" => &[SERIAL],
+        "Ljava/util/Random;" | "Ljava/lang/StackTraceElement;" | "Ljava/lang/Throwable;" => {
+            &[SERIAL]
+        }
         // `java.lang.Class` implements these from API 1 (`Constable` and the
         // `TypeDescriptor`s only in recent releases, so they are not listed).
         "Ljava/lang/Class;" => &[
@@ -341,14 +364,40 @@ pub fn jdk_supertypes(class: &str) -> &'static [&'static str] {
             "Ljava/lang/reflect/Member;",
             "Ljava/lang/reflect/AnnotatedElement;",
         ],
+        "Ljava/lang/Thread;" => &["Ljava/lang/Runnable;"],
+        "Ljava/io/InputStream;" => &["Ljava/io/Closeable;", "Ljava/lang/AutoCloseable;"],
+        "Ljava/io/ByteArrayInputStream;" => &[
+            "Ljava/io/InputStream;",
+            "Ljava/io/Closeable;",
+            "Ljava/lang/AutoCloseable;",
+        ],
+        "Ljava/io/OutputStream;" => &[
+            "Ljava/io/Closeable;",
+            "Ljava/io/Flushable;",
+            "Ljava/lang/AutoCloseable;",
+        ],
+        "Ljava/io/ByteArrayOutputStream;" => &[
+            "Ljava/io/OutputStream;",
+            "Ljava/io/Closeable;",
+            "Ljava/io/Flushable;",
+            "Ljava/lang/AutoCloseable;",
+        ],
+        "Ljava/lang/Exception;" | "Ljava/lang/Error;" => &["Ljava/lang/Throwable;", SERIAL],
+        "Ljava/lang/RuntimeException;" => {
+            &["Ljava/lang/Exception;", "Ljava/lang/Throwable;", SERIAL]
+        }
+        c if stack::is_exception_class(c) => &["Ljava/lang/Throwable;", SERIAL],
         _ => &[],
     }
 }
 
-/// Whether `sup` is `Object` or one of [`jdk_supertypes`] of `class`.
+/// Whether `sup` is `Object` or one of [`jdk_supertypes`] of `class` (including standard JDK
+/// exception inheritance).
 #[must_use]
 pub fn is_jdk_supertype(class: &str, sup: &str) -> bool {
-    sup == "Ljava/lang/Object;" || jdk_supertypes(class).contains(&sup)
+    sup == "Ljava/lang/Object;"
+        || jdk_supertypes(class).contains(&sup)
+        || stack::is_jdk_exception_subtype(class, sup)
 }
 
 /// The citation of key `key`.
@@ -656,6 +705,22 @@ pub fn to_string(host: &mut dyn Host, v: &EvalValue) -> EvalResult<Rc<[u16]>> {
                 Some(Obj::Boxed(k, bits)) => boxes::box_to_string(*k, *bits),
                 Some(Obj::Scratch(_)) => host.program_to_string(id),
                 Some(Obj::Recipe { .. }) => host.recipe_to_string(id),
+                Some(Obj::Exception {
+                    class,
+                    message,
+                    message_known,
+                    ..
+                }) => {
+                    if !*message_known && !host.is_sandbox() {
+                        return refuse(
+                            Reason::Unmodelled,
+                            "runtime exception message varies across ART versions",
+                        );
+                    }
+                    let s = stack::format_throwable(class, message.as_deref());
+                    Ok(utf16(&s))
+                }
+                Some(Obj::StackTraceElement(f)) => Ok(utf16(&f.to_string())),
                 Some(Obj::Locale(_)) => refuse(Reason::Unmodelled, "Locale.toString"),
                 _ => refuse(Reason::Identity, "toString"),
             }
@@ -680,6 +745,7 @@ pub fn hash_code(host: &mut dyn Host, v: &EvalValue) -> EvalResult<i32> {
                 Some(Obj::Str(s)) => Ok(java_hash(s)),
                 Some(Obj::Boxed(k, bits)) => Ok(boxes::box_hash(*k, *bits)),
                 Some(Obj::Charset(c)) => Ok(java_hash(&utf16(c.name()))),
+                Some(Obj::StackTraceElement(f)) => Ok(stack::stack_frame_hash(f)),
                 Some(Obj::Scratch(_)) => host.program_hash_code(id),
                 _ => refuse(Reason::Identity, "hashCode"),
             }
@@ -699,12 +765,15 @@ enum EqualsBy {
     Charset(CharsetKind),
     /// A `Locale`: by language and country (`Locale.equals` is specified by content).
     Locale(Rc<str>),
+    /// A `StackTraceElement`: by content.
+    StackTraceElement(crate::stack::StackFrame),
     /// A scratch object: its class's override, or identity.
     Scratch,
     /// A JDK object of the helper: the helper's `equals`.
     Recipe,
     /// `Object.equals`, identity, which is sound only for objects the original allocates
-    /// afresh as the evaluator does: builders, arrays, `Random`, `MessageDigest`.
+    /// afresh as the evaluator does: builders, arrays, `Random`, `MessageDigest`, exceptions,
+    /// byte-array streams.
     Identity,
 }
 
@@ -735,18 +804,26 @@ pub fn equals(host: &mut dyn Host, a: &EvalValue, b: &EvalValue) -> EvalResult<b
         Some(Obj::Boxed(k, bits)) => EqualsBy::Boxed(*k, *bits),
         Some(Obj::Charset(c)) => EqualsBy::Charset(*c),
         Some(Obj::Locale(l)) => EqualsBy::Locale(Rc::clone(l)),
+        Some(Obj::StackTraceElement(f)) => EqualsBy::StackTraceElement(f.clone()),
         Some(Obj::Scratch(_)) => EqualsBy::Scratch,
         Some(Obj::Recipe { .. }) => EqualsBy::Recipe,
-        Some(Obj::Builder { .. } | Obj::Array(_) | Obj::Random(_) | Obj::Digest { .. }) => {
-            EqualsBy::Identity
-        }
+        Some(
+            Obj::Builder { .. }
+            | Obj::Array(_)
+            | Obj::Random(_)
+            | Obj::Digest { .. }
+            | Obj::Exception { .. }
+            | Obj::ByteArrayStream { .. },
+        ) => EqualsBy::Identity,
         Some(
             Obj::B64Encoder { .. }
             | Obj::B64Decoder(_)
             | Obj::ByteBuffer { .. }
             | Obj::CharView { .. }
             | Obj::Member { .. }
-            | Obj::Uninit(_),
+            | Obj::Uninit(_)
+            | Obj::Thread
+            | Obj::Remote { .. },
         ) => {
             return refuse(
                 Reason::Identity,
@@ -777,6 +854,7 @@ pub fn equals(host: &mut dyn Host, a: &EvalValue, b: &EvalValue) -> EvalResult<b
         }
         (EqualsBy::Charset(c), Obj::Charset(d)) => c == *d,
         (EqualsBy::Locale(l), Obj::Locale(m)) => l == *m,
+        (EqualsBy::StackTraceElement(f), Obj::StackTraceElement(g)) => f == *g,
         (EqualsBy::Identity, _) => other == id,
         _ => false,
     })

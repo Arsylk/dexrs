@@ -82,10 +82,13 @@ mod worlds;
 /// The modelled reference types no program class can extend (§4.2), which the stage's
 /// dead-handler rule reads too.
 pub(crate) use method::MODELLED_FINAL;
+/// Modified UTF-8 to UTF-16 code-unit decoder, shared with `cfg::opaque` for constant string
+/// `hashCode()` folding.
+pub(crate) use sim::mutf8_units;
 
 use std::sync::Arc;
 
-use dexrs_ir::Fuel;
+use dexrs_ir::{Fuel, InstId};
 use dexrs_model::{ClassId, CodeUnit, FieldId, InvokeKind, MethodId, Program, StringId, TypeId};
 use dexrs_plugin::{ClassScan, StageCx, WireValue};
 
@@ -209,6 +212,15 @@ pub(crate) struct MethodScan {
     /// Its instance calls and the instance array fields whose contents it may write or leak
     /// (§10.6).
     pub escape: escape::EscapeScan,
+    /// Non-trusted constant `i32` writes to resolved static `int` fields (`Op::StaticPut`
+    /// whose stored operand is `Op::Const { value: ConstValue::I32(k) }`): `(field, value, inst)`.
+    pub static_int_const_writes: Vec<(FieldId, i32, InstId)>,
+    /// Resolved static `int` fields that received a non-trusted non-constant `Op::StaticPut`
+    /// in this method.
+    pub static_int_nonconst_writes: Vec<FieldId>,
+    /// Whether this method is a pure single-block 1-arg static `hashCode()` proxy
+    /// (`m(Object|String) -> int` returning `arg.hashCode()`).
+    pub is_hashcode_proxy: bool,
 }
 
 /// The `<clinit>` simulation of a class (§4.5, §10.4).
@@ -363,6 +375,41 @@ pub(crate) struct CtorScan {
     pub establishes: Vec<(FieldId, Establish)>,
 }
 
+/// Maximum number of instructions recorded for a pure 0-arg static `()I` helper method.
+pub(crate) const MAX_INT_HELPER_INSTS: usize = 12;
+
+/// Compact instruction inside a pure single-block 0-arg static `()I` helper method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IntHelperInst {
+    /// Load a 32-bit integer constant.
+    Const(i32),
+    /// Read a resolved static integral field.
+    StaticGet(FieldId),
+    /// Apply a 32-bit unary operation to slot `src`.
+    Unary { op: dexrs_ir::UnOp, src: u8 },
+    /// Apply a 32-bit binary operation to slots `lhs` and `rhs`.
+    Binary {
+        op: dexrs_ir::BinOp,
+        lhs: u8,
+        rhs: u8,
+    },
+}
+
+/// Summary of a pure single-block 0-arg static `()I` helper method (e.g. `return K ^ C.flag`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IntHelperSummary {
+    /// The helper method id.
+    pub method: MethodId,
+    /// Declaring class whose `<clinit>` / `during(D)` guards call sites (the read static
+    /// field's declaring class when a static field is read, else the helper's own class).
+    pub class: TypeId,
+    /// Linear sequence of at most [`MAX_INT_HELPER_INSTS`] pure 32-bit integer instructions;
+    /// instruction `k` writes slot `k as u8`.
+    pub insts: Vec<IntHelperInst>,
+    /// Slot index returned by `Terminator::Return(Some(v))`.
+    pub ret: u8,
+}
+
 /// What the scan of one class found: the value behind its [`ClassScan`].
 #[derive(Clone, Debug)]
 pub(crate) struct ClassData {
@@ -382,6 +429,10 @@ pub(crate) struct ClassData {
     pub sim: Option<SimScan>,
     /// Its constructors (§4.7).
     pub ctors: Vec<CtorScan>,
+    /// Pure single-block 0-arg static `()I` helper summaries declared on this class.
+    pub int_helpers: Vec<IntHelperSummary>,
+    /// Pure single-block 1-arg static `hashCode()` proxies declared on this class.
+    pub(crate) hashcode_proxies: Vec<MethodId>,
 }
 
 impl MethodScan {
@@ -413,6 +464,9 @@ impl MethodScan {
             loader: false,
             junk: junk::JunkScan::default(),
             escape: escape::EscapeScan::default(),
+            static_int_const_writes: Vec::new(),
+            static_int_nonconst_writes: Vec::new(),
+            is_hashcode_proxy: false,
         }
     }
 }
@@ -429,6 +483,8 @@ impl ClassData {
             clinit: None,
             sim: None,
             ctors: Vec::new(),
+            int_helpers: Vec::new(),
+            hashcode_proxies: Vec::new(),
         }
     }
 }
@@ -444,7 +500,16 @@ pub fn scan_class(
     cx: &StageCx<'_>,
     fuel: &mut Fuel,
 ) -> ClassScan {
-    ClassScan(Box::new(sim::scan(program, class, cx, fuel)))
+    let mut data = sim::scan(program, class, cx, fuel);
+    if data.primary {
+        data.hashcode_proxies = data
+            .methods
+            .iter()
+            .filter(|ms| ms.is_hashcode_proxy)
+            .map(|ms| ms.id)
+            .collect();
+    }
+    ClassScan(Box::new(data))
 }
 
 /// Merges the scans of every class, in `ClassId` order, into the facts (§1.3, §1.5). A merge

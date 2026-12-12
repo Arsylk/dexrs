@@ -138,6 +138,6 @@ impl From<dexrs_ir::FuelExhausted> for Refusal {
 pub type EvalResult<T> = Result<T, Refusal>;
 
 /// Shorthand for `Err(Refusal::new(reason, detail))`.
-pub(crate) const fn refuse<T>(reason: Reason, detail: &'static str) -> EvalResult<T> {
+pub const fn refuse<T>(reason: Reason, detail: &'static str) -> EvalResult<T> {
     Err(Refusal::new(reason, detail))
 }

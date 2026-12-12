@@ -1297,37 +1297,40 @@ fn handle_initialize<W: Write + Send>(
         }
     }
 
-    // 3. Auto-discover from workspaceFolders, rootUri, rootPath.
-    let mut candidate_paths: Vec<PathBuf> = Vec::new();
-    if let Some(folders) = params.and_then(|p| p.get("workspaceFolders")) {
-        for folder in folders.items() {
-            if let Some(uri) = folder.get("uri").and_then(JsonValue::as_string) {
-                if let Ok(p) = uri_to_path(&uri) {
-                    candidate_paths.push(p);
+    // 3. Auto-discover from workspaceFolders, rootUri, rootPath only when neither
+    // `initial_spec` nor `initializationOptions` opened an explicit project.
+    if plan_ids.is_empty() {
+        let mut candidate_paths: Vec<PathBuf> = Vec::new();
+        if let Some(folders) = params.and_then(|p| p.get("workspaceFolders")) {
+            for folder in folders.items() {
+                if let Some(uri) = folder.get("uri").and_then(JsonValue::as_string) {
+                    if let Ok(p) = uri_to_path(&uri) {
+                        candidate_paths.push(p);
+                    }
                 }
             }
         }
-    }
-    if let Some(root_uri) = params
-        .and_then(|p| p.get("rootUri"))
-        .and_then(JsonValue::as_string)
-    {
-        if let Ok(p) = uri_to_path(&root_uri) {
-            candidate_paths.push(p);
+        if let Some(root_uri) = params
+            .and_then(|p| p.get("rootUri"))
+            .and_then(JsonValue::as_string)
+        {
+            if let Ok(p) = uri_to_path(&root_uri) {
+                candidate_paths.push(p);
+            }
         }
-    }
-    if let Some(root_path) = params
-        .and_then(|p| p.get("rootPath"))
-        .and_then(JsonValue::as_string)
-    {
-        if !root_path.is_empty() {
-            candidate_paths.push(PathBuf::from(root_path));
+        if let Some(root_path) = params
+            .and_then(|p| p.get("rootPath"))
+            .and_then(JsonValue::as_string)
+        {
+            if !root_path.is_empty() {
+                candidate_paths.push(PathBuf::from(root_path));
+            }
         }
-    }
 
-    for path in candidate_paths {
-        if let Ok(Some(summary)) = ctx.manager.discover_for_path(&path) {
-            plan_ids.push(summary.id);
+        for path in candidate_paths {
+            if let Ok(Some(summary)) = ctx.manager.discover_for_path(&path) {
+                plan_ids.push(summary.id);
+            }
         }
     }
 
@@ -1538,6 +1541,7 @@ fn dispatch_request<W: Write + Send>(
         "dexrs/searchConstants" => custom::handle_search_constants(ctx, params, cancel),
         "dexrs/findCalls" => custom::handle_find_calls(ctx, params, cancel),
         "dexrs/findCallPath" => custom::handle_find_call_path(ctx, params, cancel),
+        "dexrs/eval" => custom::handle_eval(ctx, params, cancel),
 
         _ => Err(RpcErrorObject::new(
             METHOD_NOT_FOUND,

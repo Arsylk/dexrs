@@ -4,6 +4,7 @@
 use dexrs_json::JsonValue;
 
 use crate::index_ext::{MAX_CALL_PATH_DEPTH, MAX_CALL_PATH_MAX_PATHS, MAX_CALL_PATH_VISITED};
+use crate::project::{MAX_EVAL_DEPTH, MAX_EVAL_FUEL};
 use crate::rpc::{INVALID_PARAMS, RpcErrorObject};
 
 /// Default pagination page size for list and search tools.
@@ -42,7 +43,7 @@ pub(crate) const DEFAULT_HIERARCHY_MAX_NODES: usize = 200;
 /// Maximum nodes per direction returned by `get_type_hierarchy`.
 pub(crate) const MAX_HIERARCHY_MAX_NODES: usize = 500;
 
-/// Builds the full MCP `tools/list` catalog (all 28 tools with JSON Schemas and
+/// Builds the full MCP `tools/list` catalog (all 29 tools with JSON Schemas and
 /// MCP `2025-03-26` tool annotations).
 #[must_use]
 pub(crate) fn tool_definitions() -> Vec<JsonValue> {
@@ -984,6 +985,157 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
             ),
             annotations_readonly(),
         ),
+        tool_def(
+            "eval_method",
+            "Evaluate a DEX method in an isolated, fuel-bounded sandbox with optional typed arguments, member mocks, caller frame override, read-only APK manifest/resources/assets context, and optional allowlisted JVM helper delegation.",
+            schema_obj(
+                vec![
+                    ("project_id", prop_project_id()),
+                    (
+                        "project",
+                        prop_str("Optional alias for `project_id` (16-hex project identifier)."),
+                    ),
+                    (
+                        "method",
+                        prop_str(
+                            "Full DEX method descriptor (e.g. `La/b/Foo;->decrypt(Ljava/lang/String;)Ljava/lang/String;`). Provide either `method` or `class` + `name`.",
+                        ),
+                    ),
+                    (
+                        "class",
+                        prop_str(
+                            "Target class DEX descriptor (`La/b/Foo;`) or dotted Java name (`a.b.Foo`) when resolving by `class` + `name`.",
+                        ),
+                    ),
+                    (
+                        "name",
+                        prop_str(
+                            "Target method name (e.g. `decrypt`) when resolving by `class` + `name`.",
+                        ),
+                    ),
+                    (
+                        "descriptor",
+                        prop_str(
+                            "Optional method prototype descriptor (e.g. `(Ljava/lang/String;)Ljava/lang/String;`) to disambiguate overloaded methods when using `class` + `name`.",
+                        ),
+                    ),
+                    (
+                        "args",
+                        JsonValue::object([
+                            ("type", JsonValue::str("array")),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Method arguments in declaration order (receiver first for instance methods; max 64). Supports JSON primitives (`null`, bool, int/long/double number, string), typed scalar objects (`{\"type\":\"null\",\"class\":\"L...;\"}`, `{\"type\":\"boolean\"|\"byte\"|\"short\"|\"char\"|\"int\"|\"long\"|\"float\"|\"double\"|\"string\"|\"class\",\"value\":...}` plus JVM descriptor aliases `Z`/`B`/`S`/`C`/`I`/`J`/`F`/`D`/`String`/`Class` and `\"bits\"` signed/unsigned integer or `0x...` hex bit patterns for `float`/`double`), typed array objects (`{\"type\":\"byte[]\",\"base64\"|\"hex\"|\"values\":...}`, `{\"type\":\"char[]\",\"value\":\"...\"|\"values\":[...]}`, and `boolean[]`/`short[]`/`int[]`/`long[]`/`float[]`/`double[]`/`String[]` or JVM array descriptors `[L...;`/`[[...` with `\"values\"`), and canonical `dexrs-plugin` scalar/array wire objects (`{\"t\":...}`; `object` recipes are rejected).",
+                                ),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "mocks",
+                        JsonValue::object([
+                            ("type", JsonValue::str("array")),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Optional member mocks (`{\"class\":\"L...;\",\"name\":\"...\",\"descriptor\":\"...\",\"return\":<arg>}`).",
+                                ),
+                            ),
+                            (
+                                "items",
+                                JsonValue::object([
+                                    ("type", JsonValue::str("object")),
+                                    (
+                                        "properties",
+                                        JsonValue::object([
+                                            (
+                                                "class",
+                                                prop_str("Declaring class descriptor (`L...;`)."),
+                                            ),
+                                            ("name", prop_str("Method or field name.")),
+                                            (
+                                                "descriptor",
+                                                prop_str(
+                                                    "Method prototype descriptor (`(...)...`) or field type descriptor.",
+                                                ),
+                                            ),
+                                            (
+                                                "return",
+                                                JsonValue::object([(
+                                                    "description",
+                                                    JsonValue::str(
+                                                        "Mock return/field value using the same argument encoding as `args`.",
+                                                    ),
+                                                )]),
+                                            ),
+                                        ]),
+                                    ),
+                                    (
+                                        "required",
+                                        JsonValue::strs(["class", "name", "descriptor", "return"]),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "max_fuel",
+                        prop_int_range(
+                            "Maximum execution fuel budget (default: 100000, max: 10000000).",
+                            1,
+                            MAX_EVAL_FUEL as i64,
+                        ),
+                    ),
+                    (
+                        "max_depth",
+                        prop_int_range(
+                            "Maximum call-stack depth (default: 32, max: 64).",
+                            1,
+                            MAX_EVAL_DEPTH as i64,
+                        ),
+                    ),
+                    (
+                        "use_jdk_helper",
+                        prop_bool(
+                            "Allow delegating allowlisted pure JDK calls to the sandboxed JVM helper (default: false).",
+                        ),
+                    ),
+                    (
+                        "trace_calls",
+                        prop_bool(
+                            "Record an execution call trace in the response (default: false).",
+                        ),
+                    ),
+                    (
+                        "caller",
+                        JsonValue::object([
+                            ("type", JsonValue::str("object")),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Optional synthetic caller frame (`{\"class\":\"com.example.Main\",\"method\":\"onCreate\",\"file\":\"Main.java\",\"line\":1}`).",
+                                ),
+                            ),
+                            (
+                                "properties",
+                                JsonValue::object([
+                                    ("class", prop_str("Binary caller class name.")),
+                                    ("method", prop_str("Caller method name.")),
+                                    ("file", prop_str("Optional source file name.")),
+                                    (
+                                        "line",
+                                        prop_int_min("Optional 1-based line number (or -1).", -1),
+                                    ),
+                                ]),
+                            ),
+                            ("required", JsonValue::strs(["class", "method"])),
+                        ]),
+                    ),
+                ],
+                &[],
+            ),
+            annotations_readonly_non_idempotent(),
+        ),
     ]
 }
 
@@ -1006,6 +1158,15 @@ fn annotations_readonly() -> JsonValue {
         ("readOnlyHint", JsonValue::Bool(true)),
         ("destructiveHint", JsonValue::Bool(false)),
         ("idempotentHint", JsonValue::Bool(true)),
+        ("openWorldHint", JsonValue::Bool(false)),
+    ])
+}
+
+fn annotations_readonly_non_idempotent() -> JsonValue {
+    JsonValue::object([
+        ("readOnlyHint", JsonValue::Bool(true)),
+        ("destructiveHint", JsonValue::Bool(false)),
+        ("idempotentHint", JsonValue::Bool(false)),
         ("openWorldHint", JsonValue::Bool(false)),
     ])
 }
@@ -1219,6 +1380,29 @@ pub(crate) fn opt_usize_clamped(
     match opt_usize_min(args, key, min)? {
         None => Ok(default),
         Some(v) => Ok(v.min(max)),
+    }
+}
+
+pub(crate) fn opt_u64_clamped(
+    args: &JsonValue,
+    key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, RpcErrorObject> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(v) => {
+            let n = v
+                .as_i64()
+                .ok_or_else(|| invalid_params(format!("argument `{key}` must be an integer")))?;
+            if n < 0 || (n as u64) < min {
+                return Err(invalid_params(format!(
+                    "argument `{key}` must be >= {min}, got {n}"
+                )));
+            }
+            Ok((n as u64).min(max))
+        }
     }
 }
 
@@ -1585,6 +1769,21 @@ pub(crate) fn allowed_tool_keys(name: &str) -> Option<&'static [&'static str]> {
             "limit",
             "cursor",
         ]),
+        "eval_method" => Some(&[
+            "project_id",
+            "project",
+            "method",
+            "class",
+            "name",
+            "descriptor",
+            "args",
+            "mocks",
+            "max_fuel",
+            "max_depth",
+            "use_jdk_helper",
+            "trace_calls",
+            "caller",
+        ]),
         _ => None,
     }
 }
@@ -1621,7 +1820,7 @@ mod tests {
     #[test]
     fn allowed_tool_keys_match_input_schema_properties() {
         let defs = tool_definitions();
-        assert_eq!(defs.len(), 28);
+        assert_eq!(defs.len(), 29);
         for def in &defs {
             let name = def.get("name").and_then(JsonValue::as_string).unwrap();
             let allowed = allowed_tool_keys(&name)

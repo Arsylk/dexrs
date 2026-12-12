@@ -1217,12 +1217,20 @@ fn extract_class_constants(program: &Program<'_>, def: &ClassDef) -> ClassConstE
 /// (`"63 7c 77 7b"`), and comma/colon/hyphen-separated `0x`-prefixed byte lists
 /// (`"0x63, 0x7c, 0x77, 0x7b"`).
 pub fn parse_hex_bytes(s: &str) -> Result<Vec<u8>, String> {
+    parse_hex_bytes_bounded(s, usize::MAX / 2)
+}
+
+/// Parses a hex byte pattern into raw bytes, verifying the hex nibble count (`<= max_bytes * 2`)
+/// and decoded byte count (`<= max_bytes`) **before** allocating the output buffer.
+pub fn parse_hex_bytes_bounded(s: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return Err("hex byte pattern is empty".to_owned());
     }
 
-    let mut out = Vec::new();
+    let max_nibbles = max_bytes.saturating_mul(2);
+    let mut total_nibbles = 0usize;
+    let mut total_bytes = 0usize;
     for raw_tok in
         trimmed.split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';' | ':' | '-'))
     {
@@ -1240,17 +1248,47 @@ pub fn parse_hex_bytes(s: &str) -> Result<Vec<u8>, String> {
         if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("invalid hex digits in token `{raw_tok}`"));
         }
+        let tok_bytes = if hex.len() == 1 && had_prefix {
+            1
+        } else {
+            if hex.len() % 2 != 0 {
+                return Err(format!(
+                    "odd number of hex digits ({}) in token `{raw_tok}`",
+                    hex.len()
+                ));
+            }
+            hex.len() / 2
+        };
+        total_nibbles = total_nibbles.saturating_add(hex.len());
+        total_bytes = total_bytes.saturating_add(tok_bytes);
+        if total_nibbles > max_nibbles || total_bytes > max_bytes {
+            return Err(format!(
+                "hex byte payload exceeds limit of {max_bytes} bytes"
+            ));
+        }
+    }
+
+    if total_bytes == 0 {
+        return Err("hex byte pattern is empty".to_owned());
+    }
+
+    let mut out = Vec::with_capacity(total_bytes);
+    for raw_tok in
+        trimmed.split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';' | ':' | '-'))
+    {
+        if raw_tok.is_empty() {
+            continue;
+        }
+        let had_prefix = raw_tok.starts_with("0x") || raw_tok.starts_with("0X");
+        let hex = raw_tok
+            .strip_prefix("0x")
+            .or_else(|| raw_tok.strip_prefix("0X"))
+            .unwrap_or(raw_tok);
         if hex.len() == 1 && had_prefix {
             let b =
                 u8::from_str_radix(hex, 16).map_err(|_| format!("invalid hex byte `{raw_tok}`"))?;
             out.push(b);
             continue;
-        }
-        if hex.len() % 2 != 0 {
-            return Err(format!(
-                "odd number of hex digits ({}) in token `{raw_tok}`",
-                hex.len()
-            ));
         }
         let mut idx = 0usize;
         while idx < hex.len() {
@@ -1264,9 +1302,6 @@ pub fn parse_hex_bytes(s: &str) -> Result<Vec<u8>, String> {
         }
     }
 
-    if out.is_empty() {
-        return Err("hex byte pattern is empty".to_owned());
-    }
     Ok(out)
 }
 

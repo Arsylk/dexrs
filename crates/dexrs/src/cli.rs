@@ -13,6 +13,10 @@ use crate::commands::classset::{ClassSetOptions, release_letter};
 use crate::commands::decompile::{DecompileArgs, FrameworkChoice};
 use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
+use crate::commands::eval::{
+    DEFAULT_DEPTH, DEFAULT_FUEL, EvalArgs, MAX_DEPTH, MAX_FUEL, parse_caller_spec, parse_mock_spec,
+    validate_cli_arg,
+};
 use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
 use crate::jdkhelper::JdkChoice;
@@ -33,6 +37,8 @@ commands:
                  Java or Kotlin source of every class, or of one with --class
   export <file> -o <dir>
                  Java or Kotlin source of every class as files, with source maps
+  eval <file> --method <ref>
+                 evaluate a DEX method in the fuel-bounded sandbox
   plugins        the plugins compiled into this build, with their options
   lsp [options]  LSP 3.17 language server (stdio or --connect)
   mcp [options]  MCP 2025-03-26 server (stdio, --http, or --connect)
@@ -258,6 +264,38 @@ options:
                            (only `json` is supported)
   --no-progress            disable the interactive terminal progress line on
                            stderr
+  -h, --help               this text";
+
+/// The usage text of `eval`.
+pub const EVAL_USAGE: &str = "\
+usage: dexrs eval [options] <file> --method <Lcls;->name(desc)ret>
+   or: dexrs eval [options] <file> --class <name> --name <method> [--sig <proto>]
+
+Evaluates a single DEX method in the fuel-bounded interactive sandbox
+(`docs/VM.md` §2-§3), with lazy per-run mutable statics, full `try/catch`
+unwinding, optional read-only APK assets/resources context, user mocks,
+synthetic caller frames, and optional Protocol v2 stateful JVM helper calls.
+
+options:
+  --method <ref>           full DEX method ref (`La/b;->foo(I)Ljava/lang/String;`)
+  --class <name>           target class descriptor (`La/b;`) or dotted name (`a.b`)
+  --name <method>          target method name (requires `--class`)
+  --sig <proto>            method prototype descriptor (e.g. `(I)Ljava/lang/String;`)
+  --arg <val>              argument value in declaration order (repeatable): bare
+                           literal (`true`, `false`, `null`, `\"...\"`, `<int>`) or
+                           typed prefix (`null`, `z:`, `b:`, `s:`, `c:`, `i:`, `j:`,
+                           `f:`, `d:`, `str:`, `bytes:hex:`, `bytes:b64:`, `ints:`)
+  --mock <member>=<val>    stub a method or static field (`Lcls;->m(I)I=42`; repeatable)
+  --fuel <N>               fuel budget (default: 500000, max: 10000000)
+  --depth <N>              maximum call-stack depth (default: 16, max: 64)
+  --trace                  record and print the call trace
+  --json                   emit JSON matching `EvalResponse`
+  --jdk <path>             JDK 17+ home or java executable for stateful JVM calls
+  --no-jdk-helper          run without the JVM helper
+  --min-sdk <N>            minimum Android API level (1..=1000) for the JVM helper
+  --caller <cls:method[:line]>
+                           synthetic caller frame for `getStackTrace()` inspection
+  --ignore-checksum        accept a DEX file whose checksum does not match
   -h, --help               this text";
 
 /// The usage text of `plugins`.
@@ -492,6 +530,8 @@ pub enum Command {
     Decompile(DecompileArgs),
     /// Run `export`.
     Export(ExportArgs),
+    /// Run `eval`.
+    Eval(EvalArgs),
     /// List the plugins of this build.
     Plugins,
     /// Run the LSP 3.17 server (`dexrs lsp`).
@@ -521,6 +561,7 @@ where
         "classset" => parse_classset(rest),
         "decompile" => parse_decompile(rest),
         "export" => parse_export(rest),
+        "eval" => parse_eval(rest),
         "plugins" => parse_plugins(rest),
         "lsp" => parse_lsp(rest),
         "mcp" => parse_mcp(rest),
@@ -1019,6 +1060,193 @@ fn parse_export(args: &[String]) -> Result<Command> {
     options.kotlin_stripped = plugins.kotlin_stripped.unwrap_or_default();
     options.verify = plugins.verify;
     Ok(Command::Export(options))
+}
+
+fn parse_eval(args: &[String]) -> Result<Command> {
+    let mut path = None;
+    let mut method: Option<String> = None;
+    let mut class: Option<String> = None;
+    let mut method_name: Option<String> = None;
+    let mut sig: Option<String> = None;
+    let mut raw_args: Vec<String> = Vec::new();
+    let mut mocks = Vec::new();
+    let mut fuel: Option<u64> = None;
+    let mut depth: Option<usize> = None;
+    let mut trace = false;
+    let mut json = false;
+    let mut jdk: Option<JdkChoice> = None;
+    let mut min_sdk: Option<u32> = None;
+    let mut caller = None;
+    let mut ignore_checksum = false;
+    let mut positional_only = false;
+    let mut rest = args.iter().map(String::as_str);
+
+    while let Some(arg) = rest.next() {
+        if positional_only || !is_option(arg) {
+            set_path(&mut path, arg)?;
+            continue;
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "--" => positional_only = true,
+            "-h" | "--help" => return Ok(Command::Help(EVAL_USAGE)),
+            "--method" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--method needs a non-empty DEX method reference"));
+                }
+                if method.replace(v.to_owned()).is_some() {
+                    return Err(usage("give `--method` once"));
+                }
+            }
+            "--class" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--class needs a non-empty class name"));
+                }
+                if class.replace(v.to_owned()).is_some() {
+                    return Err(usage("give `--class` once"));
+                }
+            }
+            "--name" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--name needs a non-empty method name"));
+                }
+                if method_name.replace(v.to_owned()).is_some() {
+                    return Err(usage("give `--name` once"));
+                }
+            }
+            "--sig" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--sig needs a non-empty method descriptor"));
+                }
+                if sig.replace(v.to_owned()).is_some() {
+                    return Err(usage("give `--sig` once"));
+                }
+            }
+            "--arg" => {
+                let v = take_value(name, inline, &mut rest)?;
+                validate_cli_arg(v)?;
+                raw_args.push(v.to_owned());
+            }
+            "--mock" => {
+                let v = take_value(name, inline, &mut rest)?;
+                mocks.push(parse_mock_spec(v)?);
+            }
+            "--fuel" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let n: u64 =
+                    v.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
+                        usage(format!("--fuel needs a positive integer, not `{v}`"))
+                    })?;
+                if fuel.replace(n.min(MAX_FUEL)).is_some() {
+                    return Err(usage("give `--fuel` once"));
+                }
+            }
+            "--depth" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let n: usize =
+                    v.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
+                        usage(format!("--depth needs a positive integer, not `{v}`"))
+                    })?;
+                if depth.replace(n.min(MAX_DEPTH)).is_some() {
+                    return Err(usage("give `--depth` once"));
+                }
+            }
+            "--trace" => {
+                no_value(name, inline)?;
+                trace = true;
+            }
+            "--json" => {
+                no_value(name, inline)?;
+                json = true;
+            }
+            "--jdk" | "--no-jdk-helper" => {
+                let choice = if name == "--jdk" {
+                    let v = take_value(name, inline, &mut rest)?;
+                    if v.is_empty() {
+                        return Err(usage("--jdk needs the path of a JDK"));
+                    }
+                    JdkChoice::Jdk(PathBuf::from(v))
+                } else {
+                    no_value(name, inline)?;
+                    JdkChoice::Off
+                };
+                if jdk.is_some() {
+                    return Err(usage("give one of --jdk and --no-jdk-helper, once"));
+                }
+                jdk = Some(choice);
+            }
+            "--min-sdk" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let n: u32 = v
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=1000).contains(n))
+                    .ok_or_else(|| {
+                        usage(format!(
+                            "--min-sdk needs an integer from 1 to 1000, not `{v}`"
+                        ))
+                    })?;
+                if min_sdk.replace(n).is_some() {
+                    return Err(usage("give `--min-sdk` once"));
+                }
+            }
+            "--caller" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let parsed = parse_caller_spec(v)?;
+                if caller.replace(parsed).is_some() {
+                    return Err(usage("give `--caller` once"));
+                }
+            }
+            "--ignore-checksum" => {
+                no_value(name, inline)?;
+                ignore_checksum = true;
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for eval"))),
+        }
+    }
+
+    let path = path.ok_or_else(|| usage("eval needs a file"))?;
+    if method.is_some() && (class.is_some() || method_name.is_some() || sig.is_some()) {
+        return Err(usage(
+            "cannot combine `--method` with `--class`, `--name`, or `--sig`",
+        ));
+    }
+    if method.is_none() {
+        match (&class, &method_name) {
+            (Some(_), Some(_)) => {}
+            (Some(_), None) => {
+                return Err(usage("eval with `--class` also needs `--name <method>`"));
+            }
+            (None, Some(_)) => return Err(usage("eval with `--name` also needs `--class <name>`")),
+            (None, None) => {
+                return Err(usage(
+                    "eval needs `--method <ref>` or `--class <name> --name <method>`",
+                ));
+            }
+        }
+    }
+
+    Ok(Command::Eval(EvalArgs {
+        path,
+        method,
+        class,
+        name: method_name,
+        sig,
+        args: raw_args,
+        mocks,
+        fuel: fuel.unwrap_or(DEFAULT_FUEL),
+        depth: depth.unwrap_or(DEFAULT_DEPTH),
+        trace,
+        json,
+        jdk: jdk.unwrap_or_default(),
+        min_sdk,
+        caller,
+        ignore_checksum,
+    }))
 }
 
 fn parse_plugins(args: &[String]) -> Result<Command> {
@@ -2451,6 +2679,147 @@ mod tests {
         assert!(
             parse_err(&["mcp", "-P", "smart-naming.impl-naming=false"])
                 .contains("which is not enabled")
+        );
+    }
+
+    #[test]
+    fn eval_arguments() {
+        assert_eq!(parse_ok(&["eval", "--help"]), Command::Help(EVAL_USAGE));
+        assert_eq!(parse_ok(&["eval", "-h"]), Command::Help(EVAL_USAGE));
+        assert!(USAGE.contains("eval <file> --method <ref>"));
+
+        let Command::Eval(e) = parse_ok(&[
+            "eval",
+            "app.apk",
+            "--method",
+            "La/b;->foo(I)Ljava/lang/String;",
+            "--arg",
+            "42",
+            "--arg=str:hi",
+            "--mock",
+            "La/b;->key()I=7",
+            "--fuel",
+            "999999999",
+            "--depth=128",
+            "--trace",
+            "--json",
+            "--no-jdk-helper",
+            "--min-sdk",
+            "26",
+            "--caller",
+            "com.example.Main:onCreate:19",
+            "--ignore-checksum",
+        ]) else {
+            panic!("eval");
+        };
+        assert_eq!(e.path, PathBuf::from("app.apk"));
+        assert_eq!(e.method.as_deref(), Some("La/b;->foo(I)Ljava/lang/String;"));
+        assert_eq!(e.args, vec!["42", "str:hi"]);
+        assert_eq!(e.mocks.len(), 1);
+        assert_eq!(e.fuel, MAX_FUEL);
+        assert_eq!(e.depth, MAX_DEPTH);
+        assert!(e.trace && e.json && e.ignore_checksum);
+        assert_eq!(e.jdk, JdkChoice::Off);
+        assert_eq!(e.min_sdk, Some(26));
+        assert_eq!(e.caller.as_ref().unwrap().line_number, 19);
+
+        let Command::Eval(bare_typed) = parse_ok(&[
+            "eval",
+            "app.dex",
+            "--method",
+            "La/b;->f(FJC)V",
+            "--arg",
+            "1.5",
+            "--arg",
+            "3000000000",
+            "--arg",
+            "'A'",
+        ]) else {
+            panic!("eval bare typed args");
+        };
+        assert_eq!(bare_typed.args, vec!["1.5", "3000000000", "'A'"]);
+
+        let Command::Eval(shorthand) = parse_ok(&[
+            "eval", "app.dex", "--class", "a.b", "--name", "foo", "--sig", "(I)I",
+        ]) else {
+            panic!("eval shorthand");
+        };
+        assert!(shorthand.method.is_none());
+        assert_eq!(shorthand.class.as_deref(), Some("a.b"));
+        assert_eq!(shorthand.name.as_deref(), Some("foo"));
+        assert_eq!(shorthand.sig.as_deref(), Some("(I)I"));
+        assert_eq!(shorthand.fuel, DEFAULT_FUEL);
+        assert_eq!(shorthand.depth, DEFAULT_DEPTH);
+
+        assert_eq!(parse_err(&["eval"]), "eval needs a file");
+        assert_eq!(
+            parse_err(&["eval", "a.dex"]),
+            "eval needs `--method <ref>` or `--class <name> --name <method>`"
+        );
+        assert_eq!(
+            parse_err(&["eval", "a.dex", "--class", "a.B"]),
+            "eval with `--class` also needs `--name <method>`"
+        );
+        assert_eq!(
+            parse_err(&["eval", "a.dex", "--name", "foo"]),
+            "eval with `--name` also needs `--class <name>`"
+        );
+        assert_eq!(
+            parse_err(&[
+                "eval",
+                "a.dex",
+                "--method",
+                "La/B;->foo()V",
+                "--class",
+                "a.B"
+            ]),
+            "cannot combine `--method` with `--class`, `--name`, or `--sig`"
+        );
+        assert!(
+            parse_err(&["eval", "a.dex", "--method", "La/B;->f()V", "--fuel", "0"])
+                .contains("--fuel")
+        );
+        assert!(
+            parse_err(&["eval", "a.dex", "--method", "La/B;->f()V", "--depth", "0"])
+                .contains("--depth")
+        );
+        assert!(
+            parse_err(&[
+                "eval",
+                "a.dex",
+                "--method",
+                "La/B;->f()V",
+                "--arg",
+                "bad_literal"
+            ])
+            .contains("cannot parse value")
+        );
+        assert!(
+            parse_err(&["eval", "a.dex", "--method", "La/B;->f()V", "--mock", "bad"])
+                .contains("--mock")
+        );
+        assert!(
+            parse_err(&[
+                "eval",
+                "a.dex",
+                "--method",
+                "La/B;->f()V",
+                "--caller",
+                "bad"
+            ])
+            .contains("--caller")
+        );
+        assert_eq!(
+            parse_err(&[
+                "eval",
+                "a.dex",
+                "--method",
+                "La/B;->f()V",
+                "--jdk",
+                "/a",
+                "--no-jdk-helper"
+            ]),
+            "give one of --jdk and --no-jdk-helper, once"
         );
     }
 }

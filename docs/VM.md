@@ -1,0 +1,79 @@
+# `dexrs-vm` — Fuel-Bounded DEX Execution Kernel & Deobfuscation Sandbox
+
+This document is the architectural contract for `crates/dexrs-vm`, its `dexrs-plugin` host traits, `tools/jdkhelper` Protocol v2, the `cfg-deobf` IR stage, `dexrs eval`, and `dexrs-server`'s `eval_method` / `dexrs/eval` integrations.
+
+## 1. Crate Boundaries & Dependency Rules
+
+`dexrs-vm` lives strictly between `dexrs-plugin` and the plugin/CLI crates (`docs/ARCHITECTURE.md` §2):
+
+```text
+dexrs (bin)          CLI (`dexrs eval`), `jdkhelper` process host (Protocol v1 + v2),
+                     wires `EvalService` into `dexrs-server` hooks
+  ├── dexrs-server   optional feature `server`: MCP `eval_method` + LSP `dexrs/eval`
+  │                  via `dexrs_plugin::EvalService` (NO dep on `dexrs-vm` or `dexrs-deobf`)
+  ├── dexrs-deobf    optional features `string-decrypt` / `cfg-deobf`:
+  │                  `string-decrypt` & `cfg-deobf` IrStages over `dexrs-vm` (`PureFold`)
+  └── dexrs-vm       pure-Rust fuel-bounded SSA DEX execution kernel
+                     Deps: `dexrs-model`, `dexrs-ir`, `dexrs-plugin`, `sha2` ONLY
+```
+
+Hard invariants:
+- `#![forbid(unsafe_code)]`, `#![deny(clippy::print_stdout)]`, MSRV 1.85, zero new external crates.
+- `dexrs-vm` **never** spawns processes, reads the filesystem, opens sockets, or depends on `dexrs-decompile`, `dexrs-lift`, or `dexrs-server`.
+- `--no-default-features` strips `dexrs-vm`, `dexrs-deobf`, `dexrs-naming`, and `dexrs-server` completely with `192/192` fixture neutrality preserved.
+
+## 2. Two-Mode Execution Policy (`EvalMode`)
+
+`dexrs-vm` enforces a hard policy split between automatic decompilation folding and interactive user-invoked evaluation:
+
+| Aspect | `EvalMode::PureFold` | `EvalMode::Sandbox` |
+|---|---|---|
+| Consumers | `dexrs-deobf` (`string-decrypt`, `cfg-deobf`) | `dexrs eval`, MCP `eval_method`, LSP `dexrs/eval` |
+| Soundness | Strict: every folded result must agree with Android `[min-sdk, max-sdk]` | Interactive RE: user args, mocks, APK metadata permitted |
+| Exceptions / `try-catch` | Deterministic in-DEX throws & deterministic JDK exceptions (`NPE`, `AIOOBE`, `CCE`, `IAE`, `NFE`, `NegativeArraySize`, `ArithmeticException`, `StringIndexOutOfBounds`); API-divergent throws refuse | Full unwinding into matching `ir.try_ranges` handlers via `Program::is_subtype`, returning uncaught exception class/message/stack trace |
+| `getStackTrace()` | Sandbox-only (`allow_synthetic_stack_trace: false` in `PureFold`; `Thread.getStackTrace()` / `Throwable.getStackTrace()` refuse unless an explicit caller frame is supplied) | Full synthetic call stack with optional `EvalRequest::caller` override |
+| Static fields / `<clinit>` | `StaticStore::ImmutableFacts` (pre-scanned pure facts + `<clinit>` simulation overlay) | `StaticStore::LazyMutable` (JVMS lazy `<clinit>` on first access, isolated per sandbox run) |
+| JVM delegate | Protocol v1 (`JdkOracle`, stateless, pure, reply-cached) | Protocol v2 (`JdkSession`, session-scoped `RemoteObj(u64)` handles, dropped on close) |
+| APK context & mocks | Existing `platform.rs` / `min-sdk` pure constants only | Optional read-only `EvalApkContext` (`package_name`, `version_code`, `string_resource`, `read_asset`) + user `--mock` stubs |
+
+## 3. `dexrs-plugin` Host Traits (Additive, Backward-Compatible)
+
+All existing `JdkOracle` (Protocol v1) types remain unchanged. `dexrs-plugin` adds:
+
+1. **Protocol v2 session delegate (`JdkSession`)**:
+   - `SessionValue`: `Wire(WireValue)` or `Handle { id: u64, class: Box<str> }`.
+   - `SessionCall { member: MemberRef, receiver: Option<SessionValue>, args: Vec<SessionValue> }`.
+   - `SessionReply`: `Value(SessionValue)` | `Void` | `Threw { class: Box<str>, message: Option<Box<str>> }` | `Refused(Box<str>)`.
+   - `JdkSession`: `open_session()`, `call(session, &SessionCall)`, `close_session(session)`.
+2. **Server-neutral evaluation bridge (`EvalService`)**:
+   - `EvalRequest { method, args, mocks, max_fuel, max_depth, use_jdk_helper, trace_calls, caller }` (`max_depth` bounded by `MAX_EVAL_DEPTH = 64` / `dexrs_vm::MAX_SANDBOX_DEPTH = 64`).
+   - `EvalApkContext` trait methods: `package_name(&self) -> Option<&str>`, `version_code(&self) -> Option<i64>`, `string_resource(&self, res_id: u32) -> Option<String>`, `read_asset(&self, path: &str) -> Option<Vec<u8>>`.
+   - `EvalResponse { status, value, threw_class, threw_message, stack_trace, refusal, trace, mutated_statics, fuel_used }`.
+   - `EvalService::eval_method(program, lift, apk_ctx, &EvalRequest) -> EvalResponse`.
+   - `dexrs-server::HookFactory::eval_service(&self) -> Option<&dyn EvalService>` (defaulting to `None`).
+   - Synthetic `Thread.getStackTrace()` / `Throwable.getStackTrace()` frames are Sandbox-only (enabled via `EvalMode::Sandbox`, with optional `EvalRequest::caller` frame prepended).
+
+## 4. `tools/jdkhelper` Protocol v2 & Security Boundary
+
+Protocol v1 (`hello`, `self-test`, `call`) is unchanged. Protocol v2 adds three framed JSON operations:
+- `{"id": n, "op": "session_open", "api": {"min": .., "max": ..}}` → `{"id": n, "session": s}`
+- `{"id": n, "op": "session_call", "session": s, "class": .., "name": .., "descriptor": .., "receiver": <SessionValue|null>, "args": [<SessionValue>, ..]}` → `{"id": n, ...SessionReply}`
+- `{"id": n, "op": "session_close", "session": s}` → `{"id": n, "closed": true}`
+
+Hard security boundary enforced inside `Whitelist.java`:
+- **Never allowed**: `java.io.File`, `java.nio.file.*`, `java.net.*`, `java.lang.Runtime`/`Process*`, `java.lang.ClassLoader`/`MethodHandles`, `javax.script.*`, `setAccessible(true)`, arbitrary reflection.
+- **Additional pure in-memory families for v2** (all public members of public classes, checked in `Whitelist.java`):
+  - `IO_MEM`: `ByteArrayInputStream`, `ByteArrayOutputStream`, `DataInputStream`, `DataOutputStream`, `InputStreamReader`, `OutputStreamWriter`, `BufferedReader`, `StringReader`, `StringWriter`
+  - `ZIP`: `Inflater`, `Deflater`, `GZIPInputStream`, `GZIPOutputStream`, `InflaterInputStream`, `DeflaterOutputStream`, `ZipInputStream`, `CRC32`, `Adler32`
+  - `CRYPTO_EXT`: stateful `Cipher` (`init`/`update`/`doFinal`), `Mac`, `MessageDigest`, `SecretKeyFactory`, `KeyFactory`, `PBEKeySpec`, `GCMParameterSpec`, `X509EncodedKeySpec`, `PKCS8EncodedKeySpec`
+  - `COLLECTIONS`: `ArrayList`, `LinkedList`, `HashMap`, `LinkedHashMap`, `TreeMap`, `HashSet`, `LinkedHashSet`, `BitSet`, `ArrayDeque`
+- **Hard helper caps**: `MAX_SESSIONS = 4`, `MAX_HANDLES_PER_SESSION = 256`, `MAX_SESSION_BYTES = 16 MiB`, per-call deadline `5 s`, fixed `-Xmx` heap.
+
+## 5. `cfg-deobf` IR Stage (`dexrs-deobf::cfg`)
+
+Opt-in plugin `cfg-deobf` (Cargo feature `cfg-deobf` in `default`, sharing `dexrs-deobf`):
+- **Standalone**: `--plugins cfg-deobf` runs control-flow deobfuscation alone.
+- **Composable**: `--plugins string-decrypt,cfg-deobf` runs `cfg-deobf` + `string-decrypt` + post-pass `cfg-deobf` inside a single `IrStage` (preserving `HookSet`'s single-`IrStage` contract).
+- **Passes (fuel-bounded, deterministic, verified by `dexrs-verify`)**:
+  1. **Opaque predicate & constant-branch folding**: folds constant / algebraically tautological `If` and `Switch` terminators (e.g., `(x * (x + 1)) % 2 == 0`, `(x & 1) == 2`, `x ^ x == 0`, constant-folded pure expressions via `dexrs-vm`) into unconditional `Goto`s, pruning unreachable blocks and trimming phi predecessors cleanly.
+  2. **Switch-dispatcher state-machine unflattening**: detects OLLVM/DexGuard-style flattened dispatcher loops (a single loop-header `Switch` over a state variable updated to constant state IDs at the end of each case block), rewrites direct constant-state transitions to jump directly to the target case block, and contracts dead dispatcher blocks while preserving exception handlers and SSA invariants (`ir::verify()` always passes).

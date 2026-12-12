@@ -15,10 +15,15 @@
 //! frame repeats the `id`:
 //!
 //! - `{"id": n, "op": "hello"}`: `{"id": n, "helper": "dexrs-jdkhelper", "version": ..,
-//!   "protocol": 1, "vendor": <java.vendor>, "jdk": <java.version>, "unicode": ..}`;
+//!   "protocol": 1, "session_protocol": 2, "vendor": <java.vendor>, "jdk": <java.version>,
+//!   "unicode": ..}`;
 //! - `{"id": n, "op": "self-test"}`: `{"id": n, "passed": <count>, "failed": [<text>, ..]}`;
 //! - `{"id": n, "op": "call", "api": {"min": .., "max": ..}, <a JdkRequest's members>}`: the
-//!   members of a `JdkReply` with the `id`.
+//!   members of a `JdkReply` with the `id`;
+//! - `{"id": n, "op": "session_open", "api": {"min": .., "max": ..}}`: `{"id": n, "session": s}`;
+//! - `{"id": n, "op": "session_call", "session": s, <a SessionCall's members>}`: the members of
+//!   a `SessionReply` with the `id`;
+//! - `{"id": n, "op": "session_close", "session": s}`: `{"id": n, "closed": true}`.
 //!
 //! A call frame carries the run's [`ApiRange`] (`string-decrypt.min-sdk` to the class set's
 //! level, [`api_range`]), which the helper's API-dependent rules read; it is fixed for a
@@ -31,9 +36,9 @@ mod setup;
 mod sources;
 
 pub use client::{
-    ApiRange, HELPER_PROTOCOL, HELPER_VERSION, HelperLaunch, HelperLog, HelperOptions, HelperStats,
-    JdkHelper, MAX_RECIPE_STEPS, MAX_REQUEST_ELEMENTS, MAX_REQUEST_VALUES, MAX_VALUE_ELEMENTS,
-    NoHelper, REQUEST_DEADLINE, RETRIES, quiet_log,
+    ApiRange, HELPER_PROTOCOL, HELPER_SESSION_PROTOCOL, HELPER_VERSION, HelperLaunch, HelperLog,
+    HelperOptions, HelperStats, JdkHelper, MAX_RECIPE_STEPS, MAX_REQUEST_ELEMENTS,
+    MAX_REQUEST_VALUES, MAX_VALUE_ELEMENTS, NoHelper, REQUEST_DEADLINE, RETRIES, quiet_log,
 };
 pub use frame::MAX_FRAME;
 pub use setup::{

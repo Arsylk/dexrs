@@ -37,11 +37,11 @@ fn build(
         }
     }
     let tmp = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let dir = tmp.join(format!("dexrs-deobf-unit-{pkg}-{}", std::process::id()));
+    let dir = tmp.join(format!("dexrs-vm-unit-{pkg}-{}", std::process::id()));
     let classes = dir.join("classes");
     std::fs::create_dir_all(&classes).unwrap();
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/helper")
+        .join("../dexrs-deobf/tests/data/helper")
         .join(pkg);
     let out = Command::new("javac")
         .args(["--release", "17", "-encoding", "UTF-8", "-d"])
@@ -286,9 +286,8 @@ fn reflective_checks_agree_with_the_jvm() {
                 (Err(r), None) => {
                     let want = match name {
                         "unresolved" => Reason::Reflection,
-                        // The target throws (check (4)); the evaluation stops where it builds
-                        // the exception, a framework object it does not model.
-                        "throwing" => Reason::Unmodelled,
+                        // Every other failure (including `throwing`, which now constructs and
+                        // throws `IllegalStateException`) stops with `Reason::Throws`.
                         _ => Reason::Throws,
                     };
                     assert_eq!(r.reason, want, "{name}: {r}");

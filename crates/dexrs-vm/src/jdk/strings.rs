@@ -5,13 +5,14 @@
 use std::rc::Rc;
 
 use super::{
-    Host, JdkMember, arg, begin_end, char_seq, char_seq_arg, chars, check_len, int, long,
-    new_array, new_string, ok_bool, ok_int, range_of, size_arg, string, to_string, utf16,
+    Host, JdkMember, arg, begin_end, char_seq, char_seq_arg, chars, check_len, hash_code, int,
+    locale_language, long, new_array, new_string, ok_bool, ok_int, range_of, size_arg, string,
+    to_string, utf16,
 };
 use crate::jdk::boxes::{int_to_string, long_to_string};
 use crate::jdk::charset::{decode, encode};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
-use crate::value::{ArrData, CharsetKind, EvalValue, Obj};
+use crate::value::{ArrData, BoxKind, CharsetKind, EvalValue, Obj, ObjId};
 
 type R = EvalResult<Option<EvalValue>>;
 
@@ -552,6 +553,7 @@ pub(crate) fn string_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValu
             new_string(host, s.repeat(n as usize))
         }
         "toUpperCase" | "toLowerCase" => case_convert(host, m, args),
+        "format" => string_format(host, m, args),
         _ => refuse(Reason::Unmodelled, "String member"),
     }
 }
@@ -834,6 +836,854 @@ fn case_convert(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
     if *out == *s {
         return Ok(Some(arg(args, 0)?.clone()));
     }
+    new_string(host, out)
+}
+
+/// Maximum field width `String.format` accepts before refusing with [`Reason::Size`].
+const MAX_FORMAT_WIDTH: usize = 4096;
+
+/// Locale classification for `String.format`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FmtLocale {
+    /// Explicit `null`, `Locale.ROOT`, `Locale.ENGLISH`, `Locale.US`, `Locale.UK`, or
+    /// `Locale.CANADA`: ASCII digits for `%d` and ASCII uppercase (including `'i' -> 'I'`)
+    /// for `%S`/`%C`.
+    KnownAscii,
+    /// Two-argument `String.format(fmt, args)` using `Locale.getDefault()`: only strictly
+    /// locale-independent conversions fold (`%%`, `%n`, `%s`, `%b`, `%B`, `%h`, `%H`, `%c`,
+    /// `%x`, `%X`, `%o`, and `%S`/`%C` on ASCII without `'i'`). Decimal `%d` refuses with
+    /// [`Reason::Locale`] because `Locale.getDefault()` may localize digits (e.g. Arabic or
+    /// Persian digits).
+    Default,
+    /// Three-argument `String.format(locale, fmt, args)` with an unmodelled/opaque/non-ASCII
+    /// locale: same strictly locale-independent subset as [`Self::Default`].
+    Other,
+}
+
+/// The varargs `Object[]` passed to `String.format`.
+enum FmtArgs {
+    Null,
+    Opaque,
+    Slice(Vec<EvalValue>),
+}
+
+/// Parsed flags of a `java.util.Formatter` format specifier.
+#[derive(Clone, Copy, Default)]
+struct FmtFlags {
+    left_justify: bool,
+    alternate: bool,
+    plus: bool,
+    leading_space: bool,
+    zero_pad: bool,
+    group: bool,
+    parentheses: bool,
+    previous: bool,
+}
+
+impl FmtFlags {
+    fn any(self) -> bool {
+        self.left_justify
+            || self.alternate
+            || self.plus
+            || self.leading_space
+            || self.zero_pad
+            || self.group
+            || self.parentheses
+            || self.previous
+    }
+
+    fn any_except_left(self) -> bool {
+        self.alternate
+            || self.plus
+            || self.leading_space
+            || self.zero_pad
+            || self.group
+            || self.parentheses
+            || self.previous
+    }
+
+    fn any_general_illegal(self) -> bool {
+        self.plus || self.leading_space || self.zero_pad || self.group || self.parentheses
+    }
+
+    fn parse_one(&mut self, c: u16) -> EvalResult<bool> {
+        let slot = match c {
+            0x2D => &mut self.left_justify,  // '-'
+            0x23 => &mut self.alternate,     // '#'
+            0x2B => &mut self.plus,          // '+'
+            0x20 => &mut self.leading_space, // ' '
+            0x30 => &mut self.zero_pad,      // '0'
+            0x2C => &mut self.group,         // ','
+            0x28 => &mut self.parentheses,   // '('
+            0x3C => &mut self.previous,      // '<'
+            _ => return Ok(false),
+        };
+        if *slot {
+            return refuse(Reason::Throws, "duplicate format flag");
+        }
+        *slot = true;
+        Ok(true)
+    }
+}
+
+/// Classifies the `Locale` argument of `String.format(Locale, String, Object[])`.
+fn classify_format_locale(host: &dyn Host, v: &EvalValue) -> EvalResult<FmtLocale> {
+    if v.is_null() {
+        return Ok(FmtLocale::KnownAscii);
+    }
+    match v {
+        EvalValue::Opaque(_) => Ok(FmtLocale::Other),
+        EvalValue::Ref(id) => match host.heap().get(*id) {
+            Some(Obj::Locale(tag)) => {
+                let lang = locale_language(tag);
+                if lang.is_empty() || lang == "en" {
+                    Ok(FmtLocale::KnownAscii)
+                } else {
+                    Ok(FmtLocale::Other)
+                }
+            }
+            Some(Obj::Recipe { ty, .. }) if &**ty == "Ljava/util/Locale;" => Ok(FmtLocale::Other),
+            Some(Obj::Remote { class, .. }) if &**class == "Ljava/util/Locale;" => {
+                Ok(FmtLocale::Other)
+            }
+            _ => refuse(Reason::Unmodelled, "format locale"),
+        },
+        _ => refuse(Reason::Unmodelled, "format locale"),
+    }
+}
+
+/// Parses an optional `argument_index$` (1-based) starting at `*i`.
+fn parse_format_arg_index(fmt: &[u16], i: &mut usize) -> EvalResult<Option<usize>> {
+    let mut j = *i;
+    while let Some(&c) = fmt.get(j) {
+        if (0x30..=0x39).contains(&c) {
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    if j > *i && fmt.get(j) == Some(&u16::from(b'$')) {
+        let mut idx: u32 = 0;
+        for &c in fmt.get(*i..j).unwrap_or(&[]) {
+            let d = u32::from(c - 0x30);
+            idx = idx
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(d))
+                .ok_or(Refusal::new(Reason::Throws, "format argument index"))?;
+        }
+        if idx == 0 || idx > i32::MAX as u32 {
+            return refuse(Reason::Throws, "format argument index");
+        }
+        *i = j + 1;
+        return Ok(Some(idx as usize));
+    }
+    Ok(None)
+}
+
+/// Parses an optional field width starting at `*i`, refusing widths above [`MAX_FORMAT_WIDTH`].
+fn parse_format_width(fmt: &[u16], i: &mut usize) -> EvalResult<Option<usize>> {
+    let start = *i;
+    let mut w: usize = 0;
+    while let Some(&c) = fmt.get(*i) {
+        if (0x30..=0x39).contains(&c) {
+            let d = usize::from(c - 0x30);
+            w = w.saturating_mul(10).saturating_add(d);
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+    if *i == start {
+        return Ok(None);
+    }
+    if w > MAX_FORMAT_WIDTH {
+        return refuse(Reason::Size, "format width");
+    }
+    Ok(Some(w))
+}
+
+/// Parses an optional `.precision` starting at `*i`.
+fn parse_format_precision(fmt: &[u16], i: &mut usize) -> EvalResult<Option<usize>> {
+    if fmt.get(*i) != Some(&u16::from(b'.')) {
+        return Ok(None);
+    }
+    *i += 1;
+    let start = *i;
+    let mut p: u32 = 0;
+    while let Some(&c) = fmt.get(*i) {
+        if (0x30..=0x39).contains(&c) {
+            let d = u32::from(c - 0x30);
+            p = p
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(d))
+                .ok_or(Refusal::new(Reason::Throws, "format precision"))?;
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+    if *i == start || p > i32::MAX as u32 {
+        return refuse(Reason::Throws, "format precision");
+    }
+    Ok(Some(p as usize))
+}
+
+/// Resolves the argument for one format specifier, updating sequential/previous index state.
+fn resolve_format_arg(
+    varargs: &FmtArgs,
+    arg_index: Option<usize>,
+    previous: bool,
+    last_ordinary: &mut usize,
+    last_index: &mut Option<usize>,
+) -> EvalResult<EvalValue> {
+    let idx = if previous {
+        let Some(prev) = *last_index else {
+            return refuse(Reason::Throws, "missing format argument");
+        };
+        prev
+    } else if let Some(explicit) = arg_index {
+        *last_index = Some(explicit);
+        explicit
+    } else {
+        *last_ordinary = last_ordinary
+            .checked_add(1)
+            .ok_or(Refusal::new(Reason::Throws, "format argument index"))?;
+        *last_index = Some(*last_ordinary);
+        *last_ordinary
+    };
+    match varargs {
+        FmtArgs::Null => Ok(EvalValue::Null),
+        FmtArgs::Opaque => refuse(Reason::Opaque, "opaque format args"),
+        FmtArgs::Slice(items) => items
+            .get(idx - 1)
+            .cloned()
+            .ok_or(Refusal::new(Reason::Throws, "missing format argument")),
+    }
+}
+
+/// Uppercases ASCII UTF-16 code units for `%S` and `%C`, refusing non-ASCII or locale-sensitive
+/// `'i'` when the locale is not known to map ASCII by the root/English rules.
+fn uppercase_format_units(units: &[u16], locale: FmtLocale) -> EvalResult<Vec<u16>> {
+    let mut out = Vec::with_capacity(units.len());
+    for &c in units {
+        if c >= 0x80 {
+            return refuse(Reason::Locale, "non-ASCII uppercase format");
+        }
+        if locale != FmtLocale::KnownAscii && c == u16::from(b'i') {
+            return refuse(Reason::Locale, "locale-dependent uppercase of i");
+        }
+        out.push(u16::from((c as u8).to_ascii_uppercase()));
+    }
+    Ok(out)
+}
+
+/// Appends raw UTF-16 code units to `out`, enforcing size caps and fuel charges beforehand.
+fn push_format_units(host: &mut dyn Host, out: &mut Vec<u16>, units: &[u16]) -> EvalResult<()> {
+    let new_len = out
+        .len()
+        .checked_add(units.len())
+        .ok_or(Refusal::new(Reason::Size, "format result"))?;
+    check_len(host, new_len)?;
+    host.charge(units.len() as u64)?;
+    out.extend_from_slice(units);
+    Ok(())
+}
+
+/// Appends space-padded UTF-16 code units to `out`, enforcing size caps and fuel charges first.
+fn push_format_padded(
+    host: &mut dyn Host,
+    out: &mut Vec<u16>,
+    units: &[u16],
+    width: Option<usize>,
+    left_justify: bool,
+) -> EvalResult<()> {
+    let pad = width.map_or(0, |w| w.saturating_sub(units.len()));
+    let total = units
+        .len()
+        .checked_add(pad)
+        .ok_or(Refusal::new(Reason::Size, "format result"))?;
+    let new_len = out
+        .len()
+        .checked_add(total)
+        .ok_or(Refusal::new(Reason::Size, "format result"))?;
+    check_len(host, new_len)?;
+    host.charge(total as u64)?;
+    if left_justify {
+        out.extend_from_slice(units);
+        out.resize(out.len() + pad, u16::from(b' '));
+    } else {
+        out.resize(out.len() + pad, u16::from(b' '));
+        out.extend_from_slice(units);
+    }
+    Ok(())
+}
+
+/// Appends a formatted integer with prefix, optional zero/space padding, and width/fuel caps.
+fn push_format_number(
+    host: &mut dyn Host,
+    out: &mut Vec<u16>,
+    prefix: &str,
+    digits: &str,
+    width: Option<usize>,
+    flags: FmtFlags,
+) -> EvalResult<()> {
+    let content_len = prefix.len() + digits.len();
+    let pad = width.map_or(0, |w| w.saturating_sub(content_len));
+    let total = content_len
+        .checked_add(pad)
+        .ok_or(Refusal::new(Reason::Size, "format result"))?;
+    let new_len = out
+        .len()
+        .checked_add(total)
+        .ok_or(Refusal::new(Reason::Size, "format result"))?;
+    check_len(host, new_len)?;
+    host.charge(total as u64)?;
+    if flags.zero_pad {
+        for b in prefix.bytes() {
+            out.push(u16::from(b));
+        }
+        out.resize(out.len() + pad, u16::from(b'0'));
+        for b in digits.bytes() {
+            out.push(u16::from(b));
+        }
+    } else if flags.left_justify {
+        for b in prefix.bytes() {
+            out.push(u16::from(b));
+        }
+        for b in digits.bytes() {
+            out.push(u16::from(b));
+        }
+        out.resize(out.len() + pad, u16::from(b' '));
+    } else {
+        out.resize(out.len() + pad, u16::from(b' '));
+        for b in prefix.bytes() {
+            out.push(u16::from(b));
+        }
+        for b in digits.bytes() {
+            out.push(u16::from(b));
+        }
+    }
+    Ok(())
+}
+
+/// Formatting options for a single `%s` / `%S` specifier on an `Obj::Builder`.
+#[derive(Clone, Copy)]
+struct FmtBuilderSpec {
+    width: Option<usize>,
+    precision: Option<usize>,
+    left_justify: bool,
+    upper: bool,
+    locale: FmtLocale,
+}
+
+/// Formats an `Obj::Builder` for `%s` / `%S` by slicing its UTF-16 buffer directly (capped
+/// to `precision`), enforcing size bounds and fuel charges before reading or copying.
+fn push_format_builder(
+    host: &mut dyn Host,
+    out: &mut Vec<u16>,
+    id: ObjId,
+    spec: FmtBuilderSpec,
+) -> EvalResult<()> {
+    let take = match host.heap().get(id) {
+        Some(Obj::Builder { text, .. }) => spec.precision.map_or(text.len(), |p| text.len().min(p)),
+        _ => return refuse(Reason::Unmodelled, "format builder"),
+    };
+    let pad = spec.width.map_or(0, |w| w.saturating_sub(take));
+    let total = take
+        .checked_add(pad)
+        .ok_or(Refusal::new(Reason::Size, "format result"))?;
+    let new_len = out
+        .len()
+        .checked_add(total)
+        .ok_or(Refusal::new(Reason::Size, "format result"))?;
+    check_len(host, new_len)?;
+    host.charge(total as u64)?;
+    let Some(Obj::Builder { text, .. }) = host.heap().get(id) else {
+        return refuse(Reason::Unmodelled, "format builder");
+    };
+    let slice = text.get(..take).unwrap_or(&[]);
+    if spec.upper {
+        let up = uppercase_format_units(slice, spec.locale)?;
+        if spec.left_justify {
+            out.extend_from_slice(&up);
+            out.resize(out.len() + pad, u16::from(b' '));
+        } else {
+            out.resize(out.len() + pad, u16::from(b' '));
+            out.extend_from_slice(&up);
+        }
+    } else if spec.left_justify {
+        out.extend_from_slice(slice);
+        out.resize(out.len() + pad, u16::from(b' '));
+    } else {
+        out.resize(out.len() + pad, u16::from(b' '));
+        out.extend_from_slice(slice);
+    }
+    Ok(())
+}
+
+/// Deterministic, locale-independent `String.format(String, Object[])` and
+/// `String.format(Locale, String, Object[])`.
+fn string_format(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
+    let (fmt_idx, varargs_idx, has_locale) = if m.descriptor.starts_with("(Ljava/util/Locale;") {
+        (1, 2, true)
+    } else {
+        (0, 1, false)
+    };
+    let fmt = string(host, args, fmt_idx)?;
+    let locale = if has_locale {
+        classify_format_locale(host, arg(args, 0)?)?
+    } else {
+        FmtLocale::Default
+    };
+    let varargs = match arg(args, varargs_idx)? {
+        v if v.is_null() => FmtArgs::Null,
+        EvalValue::Opaque(_) => FmtArgs::Opaque,
+        v => match host.heap().array_of(v)? {
+            Some(a) => match &a.data {
+                ArrData::L(items) => FmtArgs::Slice(items.clone()),
+                _ => return refuse(Reason::Unmodelled, "format args not Object[]"),
+            },
+            None => FmtArgs::Null,
+        },
+    };
+
+    host.charge(fmt.len() as u64)?;
+    let mut out: Vec<u16> = Vec::with_capacity(fmt.len().min(MAX_FORMAT_WIDTH));
+    let mut last_ordinary: usize = 0;
+    let mut last_index: Option<usize> = None;
+    let mut i: usize = 0;
+
+    while i < fmt.len() {
+        let start = i;
+        while let Some(&c) = fmt.get(i) {
+            if c == u16::from(b'%') {
+                break;
+            }
+            i += 1;
+        }
+        if i > start {
+            let lit = fmt.get(start..i).unwrap_or(&[]);
+            push_format_units(host, &mut out, lit)?;
+        }
+        if i >= fmt.len() {
+            break;
+        }
+        // Consume '%'.
+        i += 1;
+        host.charge(1)?;
+        if i >= fmt.len() {
+            return refuse(Reason::Throws, "format trailing percent");
+        }
+
+        let arg_index = parse_format_arg_index(&fmt, &mut i)?;
+        let mut flags = FmtFlags::default();
+        while let Some(&c) = fmt.get(i) {
+            if flags.parse_one(c)? {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let width = parse_format_width(&fmt, &mut i)?;
+        let precision = parse_format_precision(&fmt, &mut i)?;
+        let Some(&conv) = fmt.get(i) else {
+            return refuse(Reason::Throws, "format missing conversion");
+        };
+        i += 1;
+
+        match conv {
+            0x25 => {
+                // '%%'
+                if flags.any_except_left() {
+                    return refuse(Reason::Throws, "illegal format flags");
+                }
+                if flags.left_justify && width.is_none() {
+                    return refuse(Reason::Throws, "missing format width");
+                }
+                if precision.is_some() {
+                    return refuse(Reason::Throws, "illegal format precision");
+                }
+                push_format_padded(
+                    host,
+                    &mut out,
+                    &[u16::from(b'%')],
+                    width,
+                    flags.left_justify,
+                )?;
+            }
+            0x6E => {
+                // '%n' (System.lineSeparator() is always "\n" on Android)
+                if flags.any() {
+                    return refuse(Reason::Throws, "illegal format flags");
+                }
+                if width.is_some() {
+                    return refuse(Reason::Throws, "illegal format width");
+                }
+                if precision.is_some() {
+                    return refuse(Reason::Throws, "illegal format precision");
+                }
+                push_format_units(host, &mut out, &[u16::from(b'\n')])?;
+            }
+            0x73 | 0x53 => {
+                // '%s' / '%S'
+                let upper = conv == 0x53;
+                if flags.any_general_illegal() {
+                    return refuse(Reason::Throws, "format flags mismatch");
+                }
+                if flags.left_justify && width.is_none() {
+                    return refuse(Reason::Throws, "missing format width");
+                }
+                let val = resolve_format_arg(
+                    &varargs,
+                    arg_index,
+                    flags.previous,
+                    &mut last_ordinary,
+                    &mut last_index,
+                )?;
+                if flags.alternate {
+                    return match &val {
+                        EvalValue::Opaque(_) => refuse(Reason::Opaque, "opaque Formattable"),
+                        EvalValue::Ref(id)
+                            if matches!(
+                                host.heap().get(*id),
+                                Some(Obj::Scratch(_) | Obj::Recipe { .. } | Obj::Remote { .. })
+                            ) =>
+                        {
+                            refuse(Reason::Unmodelled, "format Formattable")
+                        }
+                        _ => refuse(Reason::Throws, "format flags mismatch"),
+                    };
+                }
+                if let EvalValue::Ref(id) = &val {
+                    match host.heap().get(*id) {
+                        Some(Obj::Scratch(_) | Obj::Recipe { .. } | Obj::Remote { .. }) => {
+                            // `java.util.Formatter` checks `arg instanceof Formattable` even
+                            // without `#` and invokes `formatTo` instead of `toString`.
+                            return refuse(Reason::Unmodelled, "format Formattable");
+                        }
+                        Some(Obj::Builder { .. }) => {
+                            push_format_builder(
+                                host,
+                                &mut out,
+                                *id,
+                                FmtBuilderSpec {
+                                    width,
+                                    precision,
+                                    left_justify: flags.left_justify,
+                                    upper,
+                                    locale,
+                                },
+                            )?;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                let raw = if val.is_null() {
+                    utf16("null")
+                } else {
+                    host.charge(super::content_len(host.heap(), &val) as u64)?;
+                    to_string(host, &val)?
+                };
+                let truncated = match precision {
+                    Some(p) if p < raw.len() => raw.get(..p).unwrap_or(&[]),
+                    _ => &raw,
+                };
+                if upper {
+                    let up = uppercase_format_units(truncated, locale)?;
+                    push_format_padded(host, &mut out, &up, width, flags.left_justify)?;
+                } else {
+                    push_format_padded(host, &mut out, truncated, width, flags.left_justify)?;
+                }
+            }
+            0x62 | 0x42 => {
+                // '%b' / '%B'
+                let upper = conv == 0x42;
+                if flags.alternate || flags.any_general_illegal() {
+                    return refuse(Reason::Throws, "format flags mismatch");
+                }
+                if flags.left_justify && width.is_none() {
+                    return refuse(Reason::Throws, "missing format width");
+                }
+                let val = resolve_format_arg(
+                    &varargs,
+                    arg_index,
+                    flags.previous,
+                    &mut last_ordinary,
+                    &mut last_index,
+                )?;
+                let b = if val.is_null() {
+                    false
+                } else {
+                    match val {
+                        EvalValue::Opaque(_) => {
+                            return refuse(Reason::Opaque, "opaque boolean format");
+                        }
+                        EvalValue::Ref(id) => match host.heap().get(id) {
+                            Some(Obj::Boxed(BoxKind::Boolean, bits)) => *bits != 0,
+                            Some(Obj::Remote { .. } | Obj::Recipe { .. }) => {
+                                return refuse(Reason::Unmodelled, "format boolean");
+                            }
+                            _ => true,
+                        },
+                        _ => true,
+                    }
+                };
+                let text = match (b, upper) {
+                    (true, false) => "true",
+                    (false, false) => "false",
+                    (true, true) => "TRUE",
+                    (false, true) => "FALSE",
+                };
+                let raw = utf16(text);
+                let truncated = match precision {
+                    Some(p) if p < raw.len() => raw.get(..p).unwrap_or(&[]),
+                    _ => &raw,
+                };
+                push_format_padded(host, &mut out, truncated, width, flags.left_justify)?;
+            }
+            0x68 | 0x48 => {
+                // '%h' / '%H'
+                let upper = conv == 0x48;
+                if flags.alternate || flags.any_general_illegal() {
+                    return refuse(Reason::Throws, "format flags mismatch");
+                }
+                if flags.left_justify && width.is_none() {
+                    return refuse(Reason::Throws, "missing format width");
+                }
+                let val = resolve_format_arg(
+                    &varargs,
+                    arg_index,
+                    flags.previous,
+                    &mut last_ordinary,
+                    &mut last_index,
+                )?;
+                let text = if val.is_null() {
+                    if upper {
+                        "NULL".to_owned()
+                    } else {
+                        "null".to_owned()
+                    }
+                } else {
+                    host.charge(super::content_len(host.heap(), &val) as u64)?;
+                    let h = hash_code(host, &val)? as u32;
+                    if upper {
+                        format!("{h:X}")
+                    } else {
+                        format!("{h:x}")
+                    }
+                };
+                let raw = utf16(&text);
+                let truncated = match precision {
+                    Some(p) if p < raw.len() => raw.get(..p).unwrap_or(&[]),
+                    _ => &raw,
+                };
+                push_format_padded(host, &mut out, truncated, width, flags.left_justify)?;
+            }
+            0x63 | 0x43 => {
+                // '%c' / '%C'
+                let upper = conv == 0x43;
+                if flags.alternate || flags.any_general_illegal() {
+                    return refuse(Reason::Throws, "format flags mismatch");
+                }
+                if flags.left_justify && width.is_none() {
+                    return refuse(Reason::Throws, "missing format width");
+                }
+                if precision.is_some() {
+                    return refuse(Reason::Throws, "illegal format precision");
+                }
+                let val = resolve_format_arg(
+                    &varargs,
+                    arg_index,
+                    flags.previous,
+                    &mut last_ordinary,
+                    &mut last_index,
+                )?;
+                if val.is_null() {
+                    let s = if upper { "NULL" } else { "null" };
+                    push_format_padded(host, &mut out, &utf16(s), width, flags.left_justify)?;
+                } else {
+                    let cp = match val {
+                        EvalValue::Opaque(_) => {
+                            return refuse(Reason::Opaque, "opaque char format");
+                        }
+                        EvalValue::Ref(id) => match host.heap().get(id) {
+                            Some(Obj::Boxed(BoxKind::Char, bits)) => i32::from(*bits as u16),
+                            Some(Obj::Boxed(BoxKind::Byte, bits)) => i32::from(*bits as i8),
+                            Some(Obj::Boxed(BoxKind::Short, bits)) => i32::from(*bits as i16),
+                            Some(Obj::Boxed(BoxKind::Int, bits)) => *bits as i32,
+                            _ => return refuse(Reason::Throws, "format conversion mismatch"),
+                        },
+                        _ => return refuse(Reason::Throws, "format conversion mismatch"),
+                    };
+                    let Some(units) = code_point_units(cp) else {
+                        return refuse(Reason::Throws, "illegal format code point");
+                    };
+                    if upper {
+                        let up = uppercase_format_units(&units, locale)?;
+                        push_format_padded(host, &mut out, &up, width, flags.left_justify)?;
+                    } else {
+                        push_format_padded(host, &mut out, &units, width, flags.left_justify)?;
+                    }
+                }
+            }
+            0x64 => {
+                // '%d'
+                if flags.group || flags.parentheses {
+                    return refuse(Reason::Unmodelled, "format grouping or parentheses flag");
+                }
+                if flags.alternate {
+                    return refuse(Reason::Throws, "format flags mismatch");
+                }
+                if precision.is_some() {
+                    return refuse(Reason::Throws, "illegal format precision");
+                }
+                if flags.plus && flags.leading_space {
+                    return refuse(Reason::Throws, "illegal format flags");
+                }
+                if flags.left_justify && flags.zero_pad {
+                    return refuse(Reason::Throws, "illegal format flags");
+                }
+                if (flags.left_justify || flags.zero_pad) && width.is_none() {
+                    return refuse(Reason::Throws, "missing format width");
+                }
+                let val = resolve_format_arg(
+                    &varargs,
+                    arg_index,
+                    flags.previous,
+                    &mut last_ordinary,
+                    &mut last_index,
+                )?;
+                if val.is_null() {
+                    push_format_padded(host, &mut out, &utf16("null"), width, flags.left_justify)?;
+                } else {
+                    let v = match val {
+                        EvalValue::Opaque(_) => {
+                            return refuse(Reason::Opaque, "opaque int format");
+                        }
+                        EvalValue::Ref(id) => match host.heap().get(id) {
+                            Some(Obj::Boxed(BoxKind::Byte, bits)) => i64::from(*bits as i8),
+                            Some(Obj::Boxed(BoxKind::Short, bits)) => i64::from(*bits as i16),
+                            Some(Obj::Boxed(BoxKind::Int, bits)) => i64::from(*bits as i32),
+                            Some(Obj::Boxed(BoxKind::Long, bits)) => *bits,
+                            Some(Obj::Recipe { .. } | Obj::Remote { .. } | Obj::Scratch(_)) => {
+                                return refuse(Reason::Unmodelled, "format BigInteger");
+                            }
+                            _ => return refuse(Reason::Throws, "format conversion mismatch"),
+                        },
+                        _ => return refuse(Reason::Throws, "format conversion mismatch"),
+                    };
+                    if locale != FmtLocale::KnownAscii {
+                        return refuse(
+                            Reason::Locale,
+                            "format decimal requires explicit ASCII locale",
+                        );
+                    }
+                    let prefix = if v < 0 {
+                        "-"
+                    } else if flags.plus {
+                        "+"
+                    } else if flags.leading_space {
+                        " "
+                    } else {
+                        ""
+                    };
+                    let digits = v.unsigned_abs().to_string();
+                    push_format_number(host, &mut out, prefix, &digits, width, flags)?;
+                }
+            }
+            0x6F | 0x78 | 0x58 => {
+                // '%o' / '%x' / '%X'
+                if flags.group {
+                    return refuse(Reason::Throws, "format flags mismatch");
+                }
+                if flags.parentheses {
+                    return refuse(Reason::Unmodelled, "format parentheses flag");
+                }
+                if precision.is_some() {
+                    return refuse(Reason::Throws, "illegal format precision");
+                }
+                if flags.plus && flags.leading_space {
+                    return refuse(Reason::Throws, "illegal format flags");
+                }
+                if flags.left_justify && flags.zero_pad {
+                    return refuse(Reason::Throws, "illegal format flags");
+                }
+                if (flags.left_justify || flags.zero_pad) && width.is_none() {
+                    return refuse(Reason::Throws, "missing format width");
+                }
+                let val = resolve_format_arg(
+                    &varargs,
+                    arg_index,
+                    flags.previous,
+                    &mut last_ordinary,
+                    &mut last_index,
+                )?;
+                if val.is_null() {
+                    let s = if conv == 0x58 { "NULL" } else { "null" };
+                    push_format_padded(host, &mut out, &utf16(s), width, flags.left_justify)?;
+                } else {
+                    let u = match val {
+                        EvalValue::Opaque(_) => {
+                            return refuse(Reason::Opaque, "opaque int format");
+                        }
+                        EvalValue::Ref(id) => match host.heap().get(id) {
+                            Some(Obj::Boxed(BoxKind::Byte, bits)) => {
+                                if flags.plus || flags.leading_space {
+                                    return refuse(Reason::Throws, "format flags mismatch");
+                                }
+                                u64::from(*bits as u8)
+                            }
+                            Some(Obj::Boxed(BoxKind::Short, bits)) => {
+                                if flags.plus || flags.leading_space {
+                                    return refuse(Reason::Throws, "format flags mismatch");
+                                }
+                                u64::from(*bits as u16)
+                            }
+                            Some(Obj::Boxed(BoxKind::Int, bits)) => {
+                                if flags.plus || flags.leading_space {
+                                    return refuse(Reason::Throws, "format flags mismatch");
+                                }
+                                u64::from(*bits as u32)
+                            }
+                            Some(Obj::Boxed(BoxKind::Long, bits)) => {
+                                if flags.plus || flags.leading_space {
+                                    return refuse(Reason::Throws, "format flags mismatch");
+                                }
+                                *bits as u64
+                            }
+                            Some(Obj::Recipe { .. } | Obj::Remote { .. } | Obj::Scratch(_)) => {
+                                return refuse(Reason::Unmodelled, "format BigInteger");
+                            }
+                            _ => return refuse(Reason::Throws, "format conversion mismatch"),
+                        },
+                        _ => return refuse(Reason::Throws, "format conversion mismatch"),
+                    };
+                    let (prefix, digits) = if conv == 0x6F {
+                        (if flags.alternate { "0" } else { "" }, format!("{u:o}"))
+                    } else if conv == 0x58 {
+                        (if flags.alternate { "0X" } else { "" }, format!("{u:X}"))
+                    } else {
+                        (if flags.alternate { "0x" } else { "" }, format!("{u:x}"))
+                    };
+                    push_format_number(host, &mut out, prefix, &digits, width, flags)?;
+                }
+            }
+            0x66 | 0x65 | 0x45 | 0x67 | 0x47 | 0x61 | 0x41 => {
+                // Floating-point conversions: 'f', 'e', 'E', 'g', 'G', 'a', 'A'
+                return refuse(Reason::Unmodelled, "format floating-point conversion");
+            }
+            0x74 | 0x54 => {
+                // Date/time conversions: 't', 'T' (require a second suffix character)
+                if i >= fmt.len() {
+                    return refuse(Reason::Throws, "unknown format conversion");
+                }
+                return refuse(Reason::Unmodelled, "format date/time conversion");
+            }
+            _ => return refuse(Reason::Throws, "unknown format conversion"),
+        }
+    }
+
     new_string(host, out)
 }
 

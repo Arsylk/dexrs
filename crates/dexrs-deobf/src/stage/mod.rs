@@ -160,20 +160,117 @@ impl IrStage for StringDecrypt {
         let opts = DeobfOptions::from_plugin(cx.opts);
         let empty = EvalFacts::new();
         let facts = facts.as_any().downcast_ref::<EvalFacts>().unwrap_or(&empty);
-        clean_method_hooked(
-            program,
-            facts,
-            ir,
-            &opts,
-            cx.lift,
-            cx.jdk,
-            cx.pipelines,
-            fuel,
-        )
+        if !cx.opts.is_enabled(crate::CFG_ID) {
+            return clean_method_hooked(
+                program,
+                facts,
+                ir,
+                &opts,
+                cx.lift,
+                cx.jdk,
+                cx.pipelines,
+                fuel,
+            );
+        }
+        // Composed mode (`--plugins string-decrypt,cfg-deobf`): run up to 2 composed rounds
+        // (`pre cfg` -> `string-decrypt` -> `post cfg`; if `post cfg` made changes and fuel
+        // remains, run one more `string-decrypt` + `post cfg` pass so newly unflattened or
+        // dead-branch-pruned code gets its strings decrypted immediately).
+        let cfg_opts = crate::cfg::CfgDeobfOptions::from_plugin(cx.opts);
+        let mut pre = crate::cfg::clean_method(program, Some(facts), ir, &cfg_opts, fuel);
+        let mut current_ir: Option<MethodIr> = pre.ir.take();
+        let mut combined_record = MethodDeobf::default();
+        let mut extra_cfg: Vec<crate::cfg::CfgOutcome> = Vec::new();
+        let mut sd_refused: Option<&'static str> = None;
+
+        for round in 0..2 {
+            let working = current_ir.as_ref().unwrap_or(ir);
+            let mid = clean_method_hooked(
+                program,
+                facts,
+                working,
+                &opts,
+                cx.lift,
+                cx.jdk,
+                cx.pipelines,
+                fuel,
+            );
+            match mid {
+                StageOutcome::Fatal(f) => return StageOutcome::Fatal(f),
+                StageOutcome::Cleaned { ir: mid_ir, record } => {
+                    merge_method_records(&mut combined_record, record);
+                    current_ir = Some(mid_ir);
+                }
+                StageOutcome::Unchanged { record } => {
+                    merge_method_records(&mut combined_record, record);
+                    break;
+                }
+                StageOutcome::Refused { reason, record } => {
+                    merge_method_records(&mut combined_record, record);
+                    if current_ir.is_none() {
+                        sd_refused = Some(reason);
+                    }
+                    break;
+                }
+            }
+
+            if fuel.is_exhausted() {
+                break;
+            }
+            let post_src = current_ir.as_ref().unwrap_or(ir);
+            let mut post =
+                crate::cfg::clean_method(program, Some(facts), post_src, &cfg_opts, fuel);
+            let post_changed = if let Some(post_ir) = post.ir.take() {
+                current_ir = Some(post_ir);
+                true
+            } else {
+                false
+            };
+            extra_cfg.push(post);
+            if round == 0 && post_changed && !fuel.is_exhausted() {
+                continue;
+            }
+            break;
+        }
+
+        if let Some(final_ir) = current_ir {
+            let mut posts = extra_cfg.iter();
+            crate::cfg::merge_into_record(&mut combined_record, &pre, posts.next());
+            for p in posts {
+                crate::cfg::merge_into_record(&mut combined_record, p, None);
+            }
+            StageOutcome::Cleaned {
+                ir: final_ir,
+                record: combined_record,
+            }
+        } else if let Some(reason) = sd_refused {
+            StageOutcome::Refused {
+                reason,
+                record: combined_record,
+            }
+        } else if pre.fuel_exhausted && fuel.is_exhausted() {
+            combined_record.refuse("budget");
+            StageOutcome::Refused {
+                reason: "budget",
+                record: combined_record,
+            }
+        } else {
+            if pre.fuel_exhausted {
+                combined_record.refuse("budget-share");
+            }
+            StageOutcome::Unchanged {
+                record: combined_record,
+            }
+        }
     }
 
     fn notes(&self, record: &MethodDeobf, opts: &PluginOptions) -> Vec<Box<str>> {
-        method_notes(record, &DeobfOptions::from_plugin(opts))
+        let deobf_opts = DeobfOptions::from_plugin(opts);
+        let notes = method_notes(record, &deobf_opts);
+        if notes.is_empty() && deobf_opts.comments && opts.is_enabled(crate::CFG_ID) {
+            return crate::CFG_PLUGIN.notes(record, opts);
+        }
+        notes
     }
 
     fn report(
@@ -186,6 +283,19 @@ impl IrStage for StringDecrypt {
         let empty = EvalFacts::new();
         let facts = facts.as_any().downcast_ref::<EvalFacts>().unwrap_or(&empty);
         stage_report(program, facts, methods, &DeobfOptions::from_plugin(cx.opts))
+    }
+}
+
+/// Merges one `string-decrypt` round's [`MethodDeobf`] record into `dst`: keeps `folds`
+/// additive across rounds, preserves non-empty `notes` from earlier rounds when a later
+/// round returns empty `notes`, and replaces `refusals` and `would_fold` with the latest
+/// round's values so surviving sites are not double-counted.
+fn merge_method_records(dst: &mut MethodDeobf, src: MethodDeobf) {
+    dst.folds.extend(src.folds);
+    dst.refusals = src.refusals;
+    dst.would_fold = src.would_fold;
+    if !src.notes.is_empty() {
+        dst.notes = src.notes;
     }
 }
 
@@ -715,6 +825,10 @@ pub(crate) struct Cleaner<'a, 'p> {
     /// The calls whose evaluation refused because the original throws there
     /// ([`Reason::Throws`]): never removed as pure queries.
     pub threw: BTreeSet<InstId>,
+    /// Values returned by pure helper calls whose provenance is a static/foreign array
+    /// (`Provenance::Foreign`): never folded directly as fresh arrays, but callers passing them
+    /// as arguments replay through `replay_value` just like `Known::Table`.
+    pub foreign_arrays: BTreeSet<ValueId>,
 }
 
 impl<'a, 'p> Cleaner<'a, 'p> {
@@ -792,6 +906,7 @@ impl<'a, 'p> Cleaner<'a, 'p> {
             taint: vec![None; ir.values.len()],
             pending_ranges: None,
             threw: BTreeSet::new(),
+            foreign_arrays: BTreeSet::new(),
         }
     }
 
