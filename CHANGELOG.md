@@ -2,6 +2,28 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.4.0] - 2026-12-12
+
+Wave 9A verifier accuracy push, extracted pure-Rust SSA sandbox (`dexrs-vm`), control-flow deobfuscation plugin (`cfg-deobf`), `jdkhelper` Protocol v2 sessions, interactive `dexrs eval` (CLI / MCP #29 / LSP `dexrs/eval`), manifest-driven `min-sdk`, and real-world [`examples/`](examples/README.md) showcase.
+
+### Highlights
+
+- **Wave 9A — Verifier-driven fallback & accuracy push (`dexrs-verify`, `dexrs-decompile`, `dexrs-idioms`, `dexrs-kotlin`)**
+  - On 151 MiB `mobywatel` (`--target kotlin --verify enforce`): Tier-1 verified methods increased `257,854 → 270,679` (**`+12,825`**), `relower:*` rejections dropped `29,281 → 13,360` (**`-54.4%`**), `relower: catch` **`-92.0%`**, `class-level fallback: enum` `1,006 → 180` (**`-82.1%`**), wall time `85.7 s → 81.4 s`; `hink` Java Tier-1 rejections dropped `8.15% → 5.33%`.
+  - Fixed `dexrs$sneaky` try-catch unwrapping, generic return/field erasure + bridge entry casts, catch-free diamond `NewInstance`/`CheckCast` sinking, constructor prologue Rule 4, synchronized/`<clinit>`-safe linear accessor inlining, Kotlin `$default` constructor `this` + `InvokeKind::Direct`, Kotlin `object` backing fields & delegated getters, R8-aware `DefaultConstructorMarker`, bytecode-only non-null proofs, and R8 Kotlin 1.9/2.0 `$ENTRIES` recovery (`1,272` sites on `mobywatel`).
+- **Pure-Rust SSA VM (`dexrs-vm`) & `jdkhelper` Protocol v2**
+  - Extracted `crates/dexrs-vm` with strict two-mode policy separation (`EvalMode::PureFold` for sound deterministic deobfuscation vs `EvalMode::Sandbox` for interactive execution), try/catch unwinding, iterative fueled `<clinit>`, ART-safe `Throwable.getStackTrace()`, and deterministic locale-independent `String.format`.
+  - Added backward-compatible `jdkhelper` Protocol v2 (`session_open`/`session_call`/`session_close` with `IO_MEM`/`ZIP`/`CRYPTO_EXT`/`COLLECTIONS` allowlist rows, zip-bomb draining, pre-invocation byte charging, and fail-closed restart handling).
+- **Control-flow deobfuscation plugin (`cfg-deobf 0.1.0`) & `string-decrypt` upgrades**
+  - Added `cfg-deobf` (standalone `--plugins cfg-deobf` or composed `--plugins string-decrypt,cfg-deobf`): 32-bit wrapping-sound `KnownBits32` (with `mul`/`div`/`rem` interval bounds), whole-program `StaticIntRange` + strict-vs-trusting dead-write static promotion, 0-arg `()I` helper ranges, 1-arg `hashCode()` state-ID proxy folding, post-promotion `<clinit>` `fill-array-data` table recovery, and Braun SSA switch-dispatcher unflattening gated by Hecht-Ullman CFG reducibility (`is_reducible`) and `dexrs_ir::verify`.
+  - CLI `dexrs decompile` and `dexrs export` now auto-default `string-decrypt.min-sdk` from binary `AndroidManifest.xml` (including bounded stored-AXML fallback for tampered-ZIP APKs) whenever not explicitly set via `-P` (`PluginOptions::is_explicit`).
+- **Interactive sandbox evaluation (`dexrs eval`, MCP #29 `eval_method`, LSP `dexrs/eval`)**
+  - Added `dexrs eval` CLI with typed/bare args, `--mock`, `--caller`, `--trace`, and `--json`, plus server-side `EvalService` wiring and MCP/LSP endpoints (`docs/VM.md`).
+  - Fixed `dexrs lsp` `handle_initialize` to skip workspace auto-discovery when `initial_spec` or `initializationOptions` already supplied a project spec.
+- **Examples & verification**
+  - Added [`examples/`](examples/README.md) with 6 real-world before/after showcases (SHA-256 indexed, no binaries/links) and trimmed root `README.md`.
+  - Verified with full `./scripts/check.sh --apk`: `54/54` preflight, `clippy -D warnings`, `rustdoc`, `192/192` `--no-default-features` neutrality, `3,261/3,261` dev tests, `252/252` release oracle/deobf tests, and `63/63` real-APK tests.
+
 ## [0.3.2] - 2026-12-12
 
 Wave 8 performance release & Stage D5 benchmark harness: **30.1% faster** verified Kotlin batch export (`1.43×`), **39.9% lower** verification overhead (`1.66×`), **21.9% faster** unverified Kotlin export (`1.28×`), and zero-dependency `cargo bench` suites for both batch pipeline and interactive server workloads.
