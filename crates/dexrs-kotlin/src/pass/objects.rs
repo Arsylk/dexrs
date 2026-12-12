@@ -15,20 +15,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    ClassAst, Expr, ExprKind, HideKind, JClassKind, JType, JUnOp, JvmAnnotation, KClassKind, KInit,
-    KLog, KModifiers, KType, KVisibility, KotlinClassDecl, KotlinHide, Literal, MemberAst,
-    MemberKey, MethodAst, MethodKind, PrimaryCtor, PropRef, PropertyAst, Stmt, Tier, UnitAst,
+    ClassAst, ElvisDefault, Expr, ExprKind, HiddenReason, HideKind, JBinOp, JClassKind,
+    JRefQualifier, JType, JUnOp, JavaFold, JvmAnnotation, KBlock, KClassKind, KFlags, KInit, KLog,
+    KModifiers, KType, KVisibility, KotlinClassDecl, KotlinHide, LambdaBody, Literal, LocalId,
+    MemberAst, MemberKey, MethodAst, MethodKind, Modality, PrimaryCtor, PropRef, PropertyAst, Stmt,
+    TemplatePart, Tier, UnitAst, WhenCond,
 };
-use dexrs_idioms::{IdiomTarget, Pass, RefKey, UnitFacts, hide, walk};
+use dexrs_idioms::{
+    IdiomTarget, Pass, PrintedRefs, RefKey, UnitFacts, hide, printed_refs_without, walk,
+};
 use dexrs_ir::{
     BlockId, FieldTarget, Fuel, InvokeKind, InvokeTarget, MethodIr, Op, Terminator, ValueId,
 };
-use dexrs_model::{AccessFlags, ClassDef, ClassId, FieldId, MethodId, Program, TypeId};
+use dexrs_model::{AccessFlags, ClassDef, ClassId, FieldDef, FieldId, MethodId, Program, TypeId};
 
 use super::metadata::km_ast::{
     class_km_properties, ensure_class_kotlin, expr_uses_only_locals, find_property_slot, hidden_by,
     ir_has_handlers, merge_locals, planned_of, prop_id, remap_expr_locals, remap_stmts_locals,
-    rewrite_all_unit_exprs_fuel, specialise_raw_collection_init,
+    rewrite_all_unit_exprs_fuel, specialise_raw_collection_init, substitute_local_in_expr,
 };
 use super::{KotlinRow, RowScope};
 use crate::cx::{KotlinRefusal, PlanCx};
@@ -83,7 +87,8 @@ pub(crate) fn clinit_plan_check(cx: &PlanCx<'_>, class: ClassId) -> Option<Kotli
     // Determine whether `class` is an object, a companion itself (e.g. interface companion),
     // or the outer class of a companion in the same unit.
     let is_object = kp.facts().objects().contains(&class)
-        || kp.index().class_kind(class) == Some(KmClassKind::Object);
+        || kp.index().class_kind(class) == Some(KmClassKind::Object)
+        || is_stripped_ctorless_object(program, kp, def);
     let is_companion_self = kp.facts().companions().contains_key(&class)
         || (kp.options().stripped != StrippedKotlinMode::Off
             && kp.facts().structural_companions().contains_key(&class))
@@ -1298,6 +1303,295 @@ struct PlaceableFields {
     is_enum: bool,
 }
 
+/// Checks whether `def` is a metadata-stripped Kotlin `object` whose empty `private <init>()V`
+/// was inlined/removed by R8 (leaving 0 `<init>` methods, 0 instance fields, `superclass == Object`,
+/// and a single `static final Self` singleton field written only in `<clinit>`).
+///
+/// Always `false` under `StrippedKotlinMode::Off`.
+pub(crate) fn is_stripped_ctorless_object(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    def: &ClassDef,
+) -> bool {
+    if kp.options().stripped == StrippedKotlinMode::Off {
+        return false;
+    }
+    let cid = def.id;
+    let facts = kp.facts();
+    if kp.is_kotlin_class(cid)
+        || kp.metadata_error(cid).is_some()
+        || facts.objects().contains(&cid)
+        || facts.companions().contains_key(&cid)
+        || facts.structural_companions().contains_key(&cid)
+        || facts.is_structural_facade(cid)
+        || facts.is_lambda_class(cid)
+        || facts.machine(cid).is_some()
+        || facts.is_mapping_class(cid)
+        || facts.is_singleton_holder(cid)
+    {
+        return false;
+    }
+    if !def.access.is_final()
+        || def.access.is_interface()
+        || def.access.is_enum()
+        || def.access.is_annotation()
+        || def.access.is_synthetic()
+        || def.superclass != Some(program.object_type())
+    {
+        return false;
+    }
+    if def.fields.iter().any(|f| !f.is_static) {
+        return false;
+    }
+    let mut clinit_id = None;
+    for m in &def.methods {
+        let name = shape::name(program, m.id);
+        if !m.access.is_static() && name == "<init>" {
+            return false;
+        }
+        if m.access.is_static() && name == "<clinit>" {
+            clinit_id = Some(m.id);
+        }
+    }
+    let Some(clinit) = clinit_id else {
+        return false;
+    };
+    let s = program.symbols();
+    let mut singleton: Option<&FieldDef> = None;
+    for f in &def.fields {
+        if f.is_static && f.access.is_final() && s.field(f.id).ty == def.ty {
+            if singleton.is_some() {
+                return false;
+            }
+            singleton = Some(f);
+        }
+    }
+    let Some(sf) = singleton else {
+        return false;
+    };
+    if !sf.access.is_public() && !sf.access.is_protected() && !sf.access.is_private() {
+        return false;
+    }
+    let mut saw_write = false;
+    for site in program.field_writes(sf.id) {
+        if site.method != clinit {
+            return false;
+        }
+        saw_write = true;
+    }
+    saw_write
+}
+
+/// Checks whether static field `f` on `def` is a `@Parcelize` / `Parcelable` `CREATOR` field
+/// placeable by `InitPass::fold_parcelable_creators` (`companion object { @JvmField val CREATOR }`).
+pub(crate) fn is_parcelable_creator_field_plan(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    def: &ClassDef,
+    f: &FieldDef,
+) -> bool {
+    if !f.is_static || !f.access.is_public() || !f.access.is_final() {
+        return false;
+    }
+    let s = program.symbols();
+    let fsym = s.field(f.id);
+    if s.get_string(fsym.name) != Some("CREATOR")
+        || kp.decl_of_field(f.id).is_some()
+        || !is_parcelable_creator_owner(program, kp, def)
+        || !is_parcelable_creator_type(program, fsym.ty)
+    {
+        return false;
+    }
+    let clinit_id = def
+        .methods
+        .iter()
+        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+        .map(|m| m.id);
+    match clinit_id {
+        Some(cl) => field_written_only_in(program, None, f.id, cl),
+        None => program.field_writes(f.id).next().is_none(),
+    }
+}
+
+/// Checks whether static field `f` on metadata-less stripped class `def` qualifies as a Compose
+/// `$stable` field that `InitPass::fold_stripped_compose_stable` will strip and hide (under
+/// `stripped != Off`, `!compose_plain`, and resolved `Composer`).
+pub(crate) fn is_stripped_compose_stable_field_plan(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    def: &ClassDef,
+    f: &FieldDef,
+    lift_other: crate::plan::LiftOther<'_>,
+    fuel: &mut Fuel,
+) -> bool {
+    if kp.options().stripped == StrippedKotlinMode::Off
+        || kp.options().compose_plain
+        || kp.is_kotlin_class(def.id)
+        || kp.runtime().types(RuntimeRole::Composer).is_empty()
+    {
+        return false;
+    }
+    if !f.is_static || !f.access.is_public() || !f.access.is_final() {
+        return false;
+    }
+    let s = program.symbols();
+    let fsym = s.field(f.id);
+    let int_ty = s.lookup_type("I");
+    if int_ty != Some(fsym.ty) || kp.decl_of_field(f.id).is_some() {
+        return false;
+    }
+    let fname = s.get_string(fsym.name).unwrap_or("");
+    let clinit_id = def
+        .methods
+        .iter()
+        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+        .map(|m| m.id);
+    let writes_ok = match clinit_id {
+        Some(cl) => field_written_only_in(program, None, f.id, cl),
+        None => program.field_writes(f.id).next().is_none(),
+    };
+    if !writes_ok {
+        return false;
+    }
+    let strict_mask = fname != "$stable";
+    if strict_mask {
+        if clinit_id.is_none() {
+            return false;
+        }
+        let reads_ok = program.field_reads(f.id).all(|site| {
+            shape::name(program, site.method) == "<clinit>"
+                || kp.facts().is_composable(site.method)
+                || kp.facts().composable_callers().contains(&site.method)
+        });
+        if !reads_ok {
+            return false;
+        }
+    }
+    let Some(cl_id) = clinit_id else {
+        // `$stable` with no `<clinit>` (ConstantValue attribute only).
+        return true;
+    };
+    let Some(ir) = lift_other(cl_id) else {
+        let _ = fuel.consume(8);
+        return false;
+    };
+    let cost = (ir.insts.len() as u64).max(1);
+    if fuel.consume(cost).is_err() {
+        return false;
+    }
+    let mut static_puts: BTreeMap<FieldId, Vec<ValueId>> = BTreeMap::new();
+    for inst in &ir.insts {
+        if let Op::StaticPut { field, value, .. } = inst.op {
+            static_puts.entry(field).or_default().push(value);
+        }
+    }
+    let Some(puts) = static_puts.get(&f.id) else {
+        // `$stable` initialized via ConstantValue while `<clinit>` initializes other fields.
+        return !strict_mask;
+    };
+    let &[value] = puts.as_slice() else {
+        return false;
+    };
+    let mut memo: BTreeMap<(ValueId, bool), bool> = BTreeMap::new();
+    is_stability_value_with_fuel(
+        kp,
+        program,
+        &ir,
+        value,
+        int_ty,
+        strict_mask,
+        0,
+        &mut memo,
+        fuel,
+    )
+    .unwrap_or(false)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "memoized Compose $stable expression validator for check_kotlin_form"
+)]
+fn is_stability_value_with_fuel(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    ir: &MethodIr,
+    v: ValueId,
+    int_ty: Option<TypeId>,
+    strict_mask: bool,
+    depth: usize,
+    memo: &mut BTreeMap<(ValueId, bool), bool>,
+    fuel: &mut Fuel,
+) -> Option<bool> {
+    if let Some(&cached) = memo.get(&(v, strict_mask)) {
+        return Some(cached);
+    }
+    if fuel.consume(1).is_err() {
+        return None;
+    }
+    if depth >= 16 {
+        return Some(false);
+    }
+    let res = match shape::def_op(ir, v) {
+        Some(Op::Const {
+            value: dexrs_ir::ConstValue::I32(0 | 8),
+            ..
+        }) => true,
+        Some(Op::Const { .. }) => !strict_mask,
+        Some(Op::StaticGet {
+            field: FieldTarget::Field(f),
+            ..
+        }) => {
+            let fsym = program.symbols().field(*f);
+            if Some(fsym.ty) != int_ty {
+                false
+            } else if !strict_mask {
+                true
+            } else {
+                kp.decl_of_field(*f).is_none()
+                    && program.class(fsym.class).is_none_or(|c| {
+                        c.fields.iter().any(|fd| {
+                            fd.id == *f
+                                && fd.is_static
+                                && fd.access.is_public()
+                                && fd.access.is_final()
+                        })
+                    })
+            }
+        }
+        Some(Op::Binary {
+            op: dexrs_ir::BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        }) => {
+            is_stability_value_with_fuel(
+                kp,
+                program,
+                ir,
+                *lhs,
+                int_ty,
+                strict_mask,
+                depth + 1,
+                memo,
+                fuel,
+            )? && is_stability_value_with_fuel(
+                kp,
+                program,
+                ir,
+                *rhs,
+                int_ty,
+                strict_mask,
+                depth + 1,
+                memo,
+                fuel,
+            )?
+        }
+        _ => false,
+    };
+    memo.insert((v, strict_mask), res);
+    Some(res)
+}
+
 /// Checks whether `def` implements `android.os.Parcelable` (directly or via a supertype) and is
 /// eligible to host a `companion object { @JvmField val CREATOR = ... }`.
 fn is_parcelable_creator_owner(program: &Program<'_>, kp: &KotlinProgram, def: &ClassDef) -> bool {
@@ -1375,6 +1669,21 @@ fn collect_placeable_static_fields(
 
         // 1. Backing field of a KmProperty of this class (or facade), including `$delegate`.
         if kp.decl_of_field(f.id).is_some_and(|d| d.class == def.id) {
+            placeable.insert(f.id);
+            continue;
+        }
+
+        // 1b. Stripped structural facade (`FileFacade` whose `@Metadata` was stripped by R8):
+        //     top-level `val`/`var` static fields with valid Kotlin visibility written once in
+        //     `<clinit>` (folded into `f.init` by `FieldInit` or `InitPass`).
+        if kp.options().stripped != StrippedKotlinMode::Off
+            && kp.facts().is_structural_facade(def.id)
+            && (f.access.is_public()
+                || f.access.is_protected()
+                || f.access.is_private()
+                || f.access.is_synthetic())
+            && idx.static_puts.get(&f.id).is_some_and(|vs| vs.len() == 1)
+        {
             placeable.insert(f.id);
             continue;
         }
@@ -1773,7 +2082,10 @@ impl Pass for ObjectPass {
                 return changed;
             }
             let is_obj = kp.facts().objects().contains(&cid)
-                || kp.index().class_kind(cid) == Some(KmClassKind::Object);
+                || kp.index().class_kind(cid) == Some(KmClassKind::Object)
+                || program
+                    .get_class_by_id(cid)
+                    .is_some_and(|d| is_stripped_ctorless_object(program, kp, d));
             if !is_obj {
                 continue;
             }
@@ -1835,7 +2147,7 @@ impl Pass for ObjectPass {
             };
 
             if let Some(c) = unit.class_mut(cid) {
-                let kd = ensure_class_kotlin(program, kp, c, KClassKind::Object);
+                let kd = ensure_class_kotlin_preserving_jvm(program, kp, c, KClassKind::Object);
                 kd.kind = KClassKind::Object;
                 if let Some((ctor, args)) = delegation {
                     kd.primary = Some(PrimaryCtor {
@@ -2375,9 +2687,14 @@ fn rewrite_object_instance_reads(
             }
             return false;
         };
-        if !kp.facts().objects().contains(&cid)
-            && kp.index().class_kind(cid) != Some(KmClassKind::Object)
-        {
+        let is_std_obj = kp.facts().objects().contains(&cid)
+            || kp.index().class_kind(cid) == Some(KmClassKind::Object);
+        let is_ctorless_named_instance = !is_std_obj
+            && s.get_string(fsym.name) == Some("INSTANCE")
+            && program
+                .get_class_by_id(cid)
+                .is_some_and(|d| is_stripped_ctorless_object(program, kp, d));
+        if !is_std_obj && !is_ctorless_named_instance {
             return false;
         }
         let in_this_unit = facts.in_unit(cid);
@@ -2649,7 +2966,12 @@ impl Pass for CompanionPass {
 
             // Mark companion class and attach to outer.
             if let Some(comp) = unit.class_mut(comp_id) {
-                let kd = ensure_class_kotlin(program, kp, comp, KClassKind::Companion(None));
+                let kd = ensure_class_kotlin_preserving_jvm(
+                    program,
+                    kp,
+                    comp,
+                    KClassKind::Companion(None),
+                );
                 kd.kind = KClassKind::Companion(opt_name);
                 if let Some(inf) = comp_inst_field {
                     for m in &mut comp.members {
@@ -2664,7 +2986,7 @@ impl Pass for CompanionPass {
                 changed = true;
             }
             if let Some(outer) = unit.class_mut(outer_id) {
-                let kd = ensure_class_kotlin(program, kp, outer, KClassKind::Class);
+                let kd = ensure_class_kotlin_preserving_jvm(program, kp, outer, KClassKind::Class);
                 kd.companion = Some(comp_id);
                 if let Some(cf) = outer_comp_field {
                     for m in &mut outer.members {
@@ -3588,6 +3910,15 @@ impl Pass for InitPass {
         // R8 dead-store-eliminated `$ENTRIES`.
         changed |= strip_dead_enum_class_inits(unit, program, &class_ids, fuel);
 
+        // 0b. Strip and hide verified Compose `$stable` fields on metadata-less stripped classes
+        // (`StabilityFieldPass` in `compose/passes.rs` only runs on metadata-bearing classes).
+        changed |= fold_stripped_compose_stable(unit, program, kp, &class_ids, fuel);
+
+        // 0c. Fold remaining straight-line `<clinit>` stores of stripped structural facades into
+        // `f.init` + `JavaFold::FieldInit` (e.g. `final` primitive/String constants or calls
+        // throwing checked exceptions that Java's `FieldInit` skipped) and hide emptied `<clinit>`.
+        changed |= fold_structural_facade_clinit(unit, program, kp, &class_ids, fuel);
+
         for &cid in &class_ids {
             if fuel.consume(1).is_err() {
                 return changed;
@@ -4020,6 +4351,1047 @@ fn strip_dead_enum_class_inits(
     changed
 }
 
+/// Checks whether AST expression `e` is a valid Compose `$stable` expression: `0`/`8` (or any
+/// `Int` literal when `!strict_mask`), a `public static final int` static field read, or a bitwise
+/// OR (`|`) of such expressions.
+fn is_ast_stability_expr(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    e: &Expr,
+    strict_mask: bool,
+    depth: usize,
+) -> bool {
+    if depth >= 16 {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Lit(Literal::Int(0 | 8)) => true,
+        ExprKind::Lit(Literal::Int(_)) => !strict_mask,
+        ExprKind::Field { obj: None, field } => {
+            let s = program.symbols();
+            let fsym = s.field(*field);
+            if s.lookup_type("I") != Some(fsym.ty) {
+                return false;
+            }
+            if !strict_mask {
+                return true;
+            }
+            kp.decl_of_field(*field).is_none()
+                && program.class(fsym.class).is_none_or(|c| {
+                    c.fields.iter().any(|fd| {
+                        fd.id == *field
+                            && fd.is_static
+                            && fd.access.is_public()
+                            && fd.access.is_final()
+                    })
+                })
+        }
+        ExprKind::Binary {
+            op: JBinOp::Or,
+            l,
+            r,
+        } => {
+            is_ast_stability_expr(program, kp, l, strict_mask, depth + 1)
+                && is_ast_stability_expr(program, kp, r, strict_mask, depth + 1)
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `<clinit>` statements reference `fid` anywhere other than the LHS target of
+/// its single static field store `fid = <expr>`.
+fn clinit_reads_or_reuses_field(stmts: &[Stmt], fid: FieldId) -> bool {
+    let mut used_elsewhere = false;
+    for st in stmts {
+        if let Some((store_fid, rhs)) = extract_static_field_store(st) {
+            if store_fid == fid {
+                let w = walk::for_each_expr_in(&rhs, &mut |e| {
+                    if matches!(e.kind, ExprKind::Field { field, .. } if field == fid) {
+                        used_elsewhere = true;
+                    }
+                });
+                if w.truncated || used_elsewhere {
+                    return true;
+                }
+                continue;
+            }
+        }
+        let w = walk::for_each_expr(std::slice::from_ref(st), &mut |e| {
+            if matches!(e.kind, ExprKind::Field { field, .. } if field == fid) {
+                used_elsewhere = true;
+            }
+        });
+        if w.truncated || used_elsewhere {
+            return true;
+        }
+    }
+    false
+}
+
+/// Strips and hides verified Compose `$stable` fields (literal `"$stable"` or R8-renamed
+/// `public static final int` stability masks) on metadata-less stripped classes when Compose
+/// elision is active (`stripped != Off`, `!compose_plain`, resolved `Composer`).
+fn fold_stripped_compose_stable(
+    unit: &mut UnitAst,
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    class_ids: &[ClassId],
+    fuel: &mut Fuel,
+) -> bool {
+    if kp.options().stripped == StrippedKotlinMode::Off
+        || kp.options().compose_plain
+        || kp.runtime().types(RuntimeRole::Composer).is_empty()
+    {
+        return false;
+    }
+    let s = program.symbols();
+    let int_ty = s.lookup_type("I");
+    let mut changed = false;
+
+    for &cid in class_ids {
+        if fuel.consume(1).is_err() {
+            return changed;
+        }
+        if kp.is_kotlin_class(cid) {
+            continue;
+        }
+        let Some(def) = program.get_class_by_id(cid) else {
+            continue;
+        };
+        let clinit_id = def
+            .methods
+            .iter()
+            .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+            .map(|m| m.id);
+
+        let (non_hidden_clinit_id, candidates): (Option<MethodId>, Vec<(FieldId, bool)>) = {
+            let Some(c) = unit.class(cid) else {
+                continue;
+            };
+            let non_hidden_clinit = c.methods().find(|m| {
+                m.kind == MethodKind::StaticInit && m.hidden.is_none() && m.tier <= Tier::Statement
+            });
+            let mut out = Vec::new();
+            for f in c.fields() {
+                if f.hidden.is_some()
+                    || !f.access.is_static()
+                    || !f.access.is_public()
+                    || !f.access.is_final()
+                    || f.ty != JType::INT
+                    || kp.decl_of_field(f.id).is_some()
+                    || Some(s.field(f.id).ty) != int_ty
+                {
+                    continue;
+                }
+                let fname = s.get_string(s.field(f.id).name).unwrap_or("");
+                let strict_mask = fname != "$stable";
+                let writes_ok = match clinit_id {
+                    Some(cl) => field_written_only_in(program, None, f.id, cl),
+                    None => program.field_writes(f.id).next().is_none(),
+                };
+                if !writes_ok {
+                    continue;
+                }
+                if strict_mask {
+                    if clinit_id.is_none() {
+                        continue;
+                    }
+                    let reads_ok = program.field_reads(f.id).all(|site| {
+                        shape::name(program, site.method) == "<clinit>"
+                            || kp.facts().is_composable(site.method)
+                            || kp.facts().composable_callers().contains(&site.method)
+                    });
+                    if !reads_ok {
+                        continue;
+                    }
+                }
+                let has_init = f.init.is_some();
+                let init_ok = if let Some(init_e) = &f.init {
+                    is_ast_stability_expr(program, kp, init_e, strict_mask, 0)
+                } else if let Some(cl) = non_hidden_clinit {
+                    if count_field_writes_in_stmts(&cl.body.stmts, f.id) == 1 {
+                        !clinit_reads_or_reuses_field(&cl.body.stmts, f.id)
+                            && cl.body.stmts.iter().any(|st| {
+                                extract_static_field_store(st).is_some_and(|(fid, rhs)| {
+                                    fid == f.id
+                                        && is_ast_stability_expr(program, kp, &rhs, strict_mask, 0)
+                                })
+                            })
+                    } else {
+                        !strict_mask && count_field_writes_in_stmts(&cl.body.stmts, f.id) == 0
+                    }
+                } else {
+                    !strict_mask
+                };
+                if init_ok {
+                    out.push((f.id, has_init));
+                }
+            }
+            (non_hidden_clinit.map(|m| m.id), out)
+        };
+
+        if candidates.is_empty() {
+            continue;
+        }
+        // Before hiding any candidate field, verify via `printed_refs_without` that NO remaining
+        // printed AST in this unit still references it (so legitimate user constants like
+        // `public static final int MODE = 8` read inside a composable are never silently deleted).
+        let ref_cost = (unit.classes.len() as u64).max(1);
+        let mut refs_without_clinit: Option<PrintedRefs> = None;
+        let mut verified_fields: Vec<FieldId> = Vec::with_capacity(candidates.len());
+        for (fid, has_init) in candidates {
+            let still_referenced = if let Some(cl_id) = non_hidden_clinit_id.filter(|_| !has_init) {
+                if refs_without_clinit.is_none() {
+                    if fuel.consume(ref_cost).is_err() {
+                        return changed;
+                    }
+                    refs_without_clinit =
+                        Some(printed_refs_without(unit, s, MemberKey::Method(cl_id)));
+                }
+                refs_without_clinit
+                    .as_ref()
+                    .is_none_or(|r| r.truncated || r.fields.contains(&fid))
+            } else {
+                if fuel.consume(ref_cost).is_err() {
+                    return changed;
+                }
+                let r = printed_refs_without(unit, s, MemberKey::Field(fid));
+                r.truncated || r.fields.contains(&fid)
+            };
+            if !still_referenced {
+                verified_fields.push(fid);
+            }
+        }
+        if verified_fields.is_empty() {
+            continue;
+        }
+        let verified_set: BTreeSet<FieldId> = verified_fields.iter().copied().collect();
+        let mut hide_clinit: Option<(MethodId, bool)> = None;
+        if let Some(c) = unit.class_mut(cid) {
+            let has_other_field_inits = |cl_id: MethodId| -> bool {
+                c.folds.iter().any(|fold| {
+                    matches!(fold, JavaFold::FieldInit { field, into }
+                        if into.contains(&cl_id) && !verified_set.contains(field))
+                })
+            };
+            for mem in &mut c.members {
+                let MemberAst::Method(m) = mem else {
+                    continue;
+                };
+                if m.kind != MethodKind::StaticInit || m.hidden.is_some() {
+                    continue;
+                }
+                let before = m.body.stmts.len();
+                m.body.stmts.retain(|st| {
+                    !extract_static_field_store(st)
+                        .is_some_and(|(fid, _)| verified_set.contains(&fid))
+                });
+                if m.body.stmts.len() != before {
+                    changed = true;
+                    let empty = m
+                        .body
+                        .stmts
+                        .iter()
+                        .all(|st| matches!(st, Stmt::Comment(_) | Stmt::Return(None)));
+                    if empty {
+                        hide_clinit = Some((m.id, has_other_field_inits(m.id)));
+                    }
+                }
+            }
+            c.kotlin_log.push(("stability field", KLog::Rewrite));
+        }
+
+        for fid in verified_fields {
+            changed |= hide::hide(
+                unit,
+                MemberKey::Field(fid),
+                hidden_by(
+                    HideKind::Kotlin(KotlinHide::ComposeStability),
+                    MemberKey::Class(cid),
+                ),
+            );
+        }
+        if let Some((cl_id, has_other_folds)) = hide_clinit {
+            let why = if has_other_folds {
+                HideKind::Pass("static block")
+            } else {
+                HideKind::Kotlin(KotlinHide::ComposeStability)
+            };
+            changed |= hide::hide(
+                unit,
+                MemberKey::Method(cl_id),
+                hidden_by(why, MemberKey::Class(cid)),
+            );
+        }
+    }
+
+    changed
+}
+
+/// Like [`ensure_class_kotlin`], except when `class` carries no `KotlinMetadata::Class`
+/// (metadata-stripped classes), populates `modifiers` (visibility/modality) and `supertypes`
+/// (`superclass` other than `java.lang.Object` + `interfaces`) from the JVM `ClassAst` so
+/// supertypes like `: Parcelable` or `: MyInterface` are never dropped.
+fn ensure_class_kotlin_preserving_jvm<'a>(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    class: &'a mut ClassAst,
+    fallback_kind: KClassKind,
+) -> &'a mut KotlinClassDecl {
+    let needs_jvm_fill = class.kotlin.is_none()
+        && !matches!(
+            kp.metadata(class.id).map(|m| &m.metadata),
+            Some(KotlinMetadata::Class(_))
+        );
+    let obj_ty = program.object_type();
+    let jvm_fill = if needs_jvm_fill {
+        let visibility = if class.access.is_private() {
+            KVisibility::Private
+        } else if class.access.is_protected() {
+            KVisibility::Protected
+        } else {
+            KVisibility::Public
+        };
+        let is_object_kind = matches!(
+            fallback_kind,
+            KClassKind::Object | KClassKind::DataObject | KClassKind::Companion(_)
+        );
+        let modality = if is_object_kind || class.access.is_final() {
+            Modality::Final
+        } else if class.access.is_abstract() && !class.access.is_interface() {
+            Modality::Abstract
+        } else {
+            Modality::Open
+        };
+        let mut supertypes = Vec::new();
+        if let Some(sup) = &class.superclass {
+            if sup.class_id() != Some(obj_ty) {
+                supertypes.push(KType::not_null(sup.clone()));
+            }
+        }
+        for iface in &class.interfaces {
+            supertypes.push(KType::not_null(iface.clone()));
+        }
+        Some((visibility, modality, supertypes))
+    } else {
+        None
+    };
+    let kd = ensure_class_kotlin(program, kp, class, fallback_kind);
+    if let Some((visibility, modality, supertypes)) = jvm_fill {
+        kd.modifiers = KModifiers {
+            visibility,
+            modality,
+            flags: KFlags::NONE,
+            jvm: Vec::new(),
+        };
+        kd.supertypes = supertypes;
+    }
+    kd
+}
+
+/// Whether `e` is guaranteed pure (no observable side effects, no exceptions, no `<clinit>`
+/// trigger, no heap/static reads) so moving its evaluation past a side-effecting subexpression
+/// cannot change program semantics.
+fn is_pure_facade_temp(e: &Expr, depth: usize) -> bool {
+    if depth >= 32 {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Lit(_)
+        | ExprKind::Local(_)
+        | ExprKind::This
+        | ExprKind::OuterThis(_)
+        | ExprKind::Super
+        | ExprKind::OuterSuper(_)
+        | ExprKind::ClassLit(_)
+        | ExprKind::Lambda { .. }
+        | ExprKind::KLambda(_) => true,
+        ExprKind::MethodRef { qualifier, .. } => match qualifier {
+            JRefQualifier::Expr(q) => matches!(q.kind, ExprKind::This | ExprKind::OuterThis(_)),
+            JRefQualifier::Type(_) | JRefQualifier::Super | JRefQualifier::IfaceSuper(_) => true,
+        },
+        ExprKind::CallableRef { recv, .. } => recv
+            .as_deref()
+            .is_none_or(|r| matches!(r.kind, ExprKind::This | ExprKind::OuterThis(_))),
+        ExprKind::Unary { op, e: inner } if !op.is_increment() => {
+            is_pure_facade_temp(inner, depth + 1)
+        }
+        ExprKind::Binary { op, l, r }
+            if e.ty.is_primitive()
+                && !matches!(op, JBinOp::Div | JBinOp::Rem | JBinOp::And | JBinOp::Or) =>
+        {
+            is_pure_facade_temp(l, depth + 1) && is_pure_facade_temp(r, depth + 1)
+        }
+        ExprKind::InstanceOf { e: inner, .. }
+        | ExprKind::SafeCast { e: inner, .. }
+        | ExprKind::Spread(inner) => is_pure_facade_temp(inner, depth + 1),
+        _ => false,
+    }
+}
+
+struct FacadeTempInlineChecker<'a> {
+    temps: &'a BTreeMap<LocalId, Expr>,
+    used: Vec<LocalId>,
+    saw_impure_other: bool,
+    ok: bool,
+}
+
+impl FacadeTempInlineChecker<'_> {
+    fn check_kblock_conditional(&mut self, kb: &KBlock, depth: usize, fuel: &mut Fuel) {
+        self.check_stmts_conditional(&kb.stmts, fuel);
+        if let Some(v) = &kb.value {
+            self.visit_expr(v, true, depth + 1, fuel);
+        }
+    }
+
+    fn check_stmts_conditional(&mut self, stmts: &[Stmt], fuel: &mut Fuel) {
+        if !self.ok {
+            return;
+        }
+        let mut budget_hit = false;
+        let w = walk::for_each_expr(stmts, &mut |e| {
+            if !self.ok || budget_hit {
+                return;
+            }
+            if fuel.consume(1).is_err() {
+                budget_hit = true;
+                self.ok = false;
+                return;
+            }
+            if let ExprKind::Local(id) = &e.kind {
+                if self.temps.contains_key(id) {
+                    self.ok = false;
+                }
+            }
+        });
+        if w.truncated || budget_hit {
+            self.ok = false;
+        }
+    }
+
+    fn visit_expr(&mut self, e: &Expr, in_conditional: bool, depth: usize, fuel: &mut Fuel) {
+        if !self.ok {
+            return;
+        }
+        if depth >= 64 || fuel.consume(1).is_err() {
+            self.ok = false;
+            return;
+        }
+        match &e.kind {
+            ExprKind::Local(id) => {
+                if let Some(init_e) = self.temps.get(id) {
+                    if in_conditional || (self.saw_impure_other && !is_pure_facade_temp(init_e, 0))
+                    {
+                        self.ok = false;
+                        return;
+                    }
+                    self.used.push(*id);
+                }
+            }
+            ExprKind::Lit(_)
+            | ExprKind::This
+            | ExprKind::Super
+            | ExprKind::OuterThis(_)
+            | ExprKind::OuterSuper(_)
+            | ExprKind::ClassLit(_)
+            | ExprKind::MethodHandleConst(_)
+            | ExprKind::MethodTypeConst(_)
+            | ExprKind::CoroutineContext
+            | ExprKind::BackingField => {}
+            ExprKind::ExternField { .. } | ExprKind::ObjectRef(_) => {
+                self.saw_impure_other = true;
+            }
+            ExprKind::Unary { op, e: inner } => {
+                self.visit_expr(inner, in_conditional, depth + 1, fuel);
+                if op.is_increment() {
+                    self.saw_impure_other = true;
+                }
+            }
+            ExprKind::InstanceOf { e: inner, .. }
+            | ExprKind::SafeCast { e: inner, .. }
+            | ExprKind::Spread(inner) => {
+                self.visit_expr(inner, in_conditional, depth + 1, fuel);
+            }
+            ExprKind::Binary {
+                op: JBinOp::And | JBinOp::Or,
+                l,
+                r,
+            } => {
+                self.visit_expr(l, in_conditional, depth + 1, fuel);
+                self.visit_expr(r, true, depth + 1, fuel);
+            }
+            ExprKind::Binary { op, l, r } => {
+                self.visit_expr(l, in_conditional, depth + 1, fuel);
+                self.visit_expr(r, in_conditional, depth + 1, fuel);
+                if !e.ty.is_primitive() || matches!(op, JBinOp::Div | JBinOp::Rem) {
+                    self.saw_impure_other = true;
+                }
+            }
+            ExprKind::StructEq { l, r, .. } => {
+                self.visit_expr(l, in_conditional, depth + 1, fuel);
+                self.visit_expr(r, in_conditional, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+            ExprKind::Field { obj, .. }
+            | ExprKind::PropertyRead { recv: obj, .. }
+            | ExprKind::IsInitialized { recv: obj, .. } => {
+                if let Some(o) = obj {
+                    self.visit_expr(o, in_conditional, depth + 1, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::ArrayIndex { arr, idx } => {
+                self.visit_expr(arr, in_conditional, depth + 1, fuel);
+                self.visit_expr(idx, in_conditional, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+            ExprKind::ArrayLength(a)
+            | ExprKind::Cast { e: a, .. }
+            | ExprKind::NotNull(a)
+            | ExprKind::NotNullCast { e: a, .. }
+            | ExprKind::LocalDelegate(a)
+            | ExprKind::ComposeConsume { local: a, .. } => {
+                self.visit_expr(a, in_conditional, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+            ExprKind::Call { recv, args, .. }
+            | ExprKind::SynthCall { recv, args, .. }
+            | ExprKind::ExternCall { recv, args, .. } => {
+                if let Some(r) = recv {
+                    self.visit_expr(r, in_conditional, depth + 1, fuel);
+                }
+                for a in args {
+                    self.visit_expr(a, in_conditional, depth + 1, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::KCall(c) => {
+                if let Some(r) = &c.recv {
+                    self.visit_expr(r, in_conditional, depth + 1, fuel);
+                }
+                for a in &c.args {
+                    self.visit_expr(&a.value, in_conditional, depth + 1, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::New { outer, args, .. } => {
+                if let Some(o) = outer {
+                    self.visit_expr(o, in_conditional, depth + 1, fuel);
+                }
+                for a in args {
+                    self.visit_expr(a, in_conditional, depth + 1, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::KNew(n) => {
+                if let Some(o) = &n.outer {
+                    self.visit_expr(o, in_conditional, depth + 1, fuel);
+                }
+                for a in &n.args {
+                    self.visit_expr(&a.value, in_conditional, depth + 1, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::NewArray { dims, init, .. } => {
+                for d in dims {
+                    self.visit_expr(d, in_conditional, depth + 1, fuel);
+                }
+                if let Some(elems) = init {
+                    for el in elems {
+                        self.visit_expr(el, in_conditional, depth + 1, fuel);
+                    }
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::ArrayLit(elems) | ExprKind::CallSite { args: elems, .. } => {
+                for el in elems {
+                    self.visit_expr(el, in_conditional, depth + 1, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::Assign { target, value, .. } => {
+                self.visit_expr(target, in_conditional, depth + 1, fuel);
+                self.visit_expr(value, in_conditional, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+            ExprKind::Cond { c, t, e: el } => {
+                self.visit_expr(c, in_conditional, depth + 1, fuel);
+                self.visit_expr(t, true, depth + 1, fuel);
+                self.visit_expr(el, true, depth + 1, fuel);
+            }
+            ExprKind::SafeCall { recv, call } => {
+                self.visit_expr(recv, in_conditional, depth + 1, fuel);
+                self.visit_expr(call, true, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+            ExprKind::Elvis { value, default } => {
+                self.visit_expr(value, in_conditional, depth + 1, fuel);
+                match &**default {
+                    ElvisDefault::Expr(d)
+                    | ElvisDefault::Throw(d)
+                    | ElvisDefault::Return(Some(d)) => {
+                        self.visit_expr(d, true, depth + 1, fuel);
+                    }
+                    ElvisDefault::Return(None)
+                    | ElvisDefault::Break(_)
+                    | ElvisDefault::Continue(_) => {}
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::StringTemplate(parts) => {
+                for p in parts {
+                    if let TemplatePart::Expr(pe) = p {
+                        self.visit_expr(pe, in_conditional, depth + 1, fuel);
+                    }
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::Range { from, to, step, .. } => {
+                self.visit_expr(from, in_conditional, depth + 1, fuel);
+                self.visit_expr(to, in_conditional, depth + 1, fuel);
+                if let Some(s) = step {
+                    self.visit_expr(s, in_conditional, depth + 1, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::In { e: lhs, range, .. } => {
+                self.visit_expr(lhs, in_conditional, depth + 1, fuel);
+                self.visit_expr(range, in_conditional, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+            ExprKind::MethodRef { qualifier, .. } => {
+                if let JRefQualifier::Expr(q) = qualifier {
+                    self.visit_expr(q, in_conditional, depth + 1, fuel);
+                    if !matches!(q.kind, ExprKind::This | ExprKind::OuterThis(_)) {
+                        self.saw_impure_other = true;
+                    }
+                }
+            }
+            ExprKind::CallableRef { recv, .. } => {
+                if let Some(r) = recv {
+                    self.visit_expr(r, in_conditional, depth + 1, fuel);
+                    if !matches!(r.kind, ExprKind::This | ExprKind::OuterThis(_)) {
+                        self.saw_impure_other = true;
+                    }
+                }
+            }
+            ExprKind::Lambda { body, .. } => {
+                let saved = self.saw_impure_other;
+                match body {
+                    LambdaBody::Expr(le) => self.visit_expr(le, true, depth + 1, fuel),
+                    LambdaBody::Block(stmts) => self.check_stmts_conditional(stmts, fuel),
+                }
+                self.saw_impure_other = saved;
+            }
+            ExprKind::KLambda(kl) => {
+                let saved = self.saw_impure_other;
+                self.check_kblock_conditional(&kl.body, depth + 1, fuel);
+                self.saw_impure_other = saved;
+            }
+            ExprKind::IfExpr { cond, then, else_ } => {
+                self.visit_expr(cond, in_conditional, depth + 1, fuel);
+                self.check_kblock_conditional(then, depth + 1, fuel);
+                self.check_kblock_conditional(else_, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+            ExprKind::When(w) => {
+                if let Some(s) = &w.subject {
+                    self.visit_expr(&s.e, in_conditional, depth + 1, fuel);
+                }
+                for arm in &w.arms {
+                    for c in &arm.conds {
+                        match c {
+                            WhenCond::Value(ce) | WhenCond::In { range: ce, .. } => {
+                                self.visit_expr(ce, true, depth + 1, fuel);
+                            }
+                            WhenCond::Null | WhenCond::Is { .. } => {}
+                        }
+                    }
+                    self.check_kblock_conditional(&arm.body, depth + 1, fuel);
+                }
+                if let Some(el) = &w.else_ {
+                    self.check_kblock_conditional(el, depth + 1, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::TryExpr {
+                body,
+                catches,
+                finally,
+            } => {
+                self.check_kblock_conditional(body, depth + 1, fuel);
+                for c in catches {
+                    self.check_kblock_conditional(&c.body, depth + 1, fuel);
+                }
+                if let Some(fin) = finally {
+                    self.check_stmts_conditional(fin, fuel);
+                }
+                self.saw_impure_other = true;
+            }
+            ExprKind::Run(kb) => {
+                self.check_kblock_conditional(kb, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+            ExprKind::Remember { keys, calc } => {
+                for k in keys {
+                    self.visit_expr(k, in_conditional, depth + 1, fuel);
+                }
+                self.check_kblock_conditional(calc, depth + 1, fuel);
+                self.saw_impure_other = true;
+            }
+        }
+    }
+}
+
+/// Collects references to `pending_temps` in `rhs` in strict left-to-right evaluation order,
+/// returning `None` if any pending temp appears inside a conditional/short-circuiting/deferred
+/// branch, if a side-effecting subexpression precedes a non-pure pending temp in evaluation order,
+/// or if recursion depth / `fuel` is exhausted.
+fn collect_safe_pending_temps_in_expr(
+    rhs: &Expr,
+    pending_temps: &BTreeMap<LocalId, Expr>,
+    fuel: &mut Fuel,
+) -> Option<Vec<LocalId>> {
+    let mut checker = FacadeTempInlineChecker {
+        temps: pending_temps,
+        used: Vec::new(),
+        saw_impure_other: false,
+        ok: true,
+    };
+    checker.visit_expr(rhs, false, 0, fuel);
+    checker.ok.then_some(checker.used)
+}
+
+/// Folds remaining straight-line `<clinit>` static field stores of a stripped structural facade
+/// into `f.init` + `JavaFold::FieldInit` (e.g. `final` primitive/String constants, calls raising
+/// checked exceptions, or single-use temp local bindings `var x = e; f = C(x);` that Java's
+/// `FieldInit` skipped) and hides `<clinit>` with `HideKind::Pass("field initialisers")` so V2
+/// lowers and verifies every store in order.
+fn fold_structural_facade_clinit(
+    unit: &mut UnitAst,
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    class_ids: &[ClassId],
+    fuel: &mut Fuel,
+) -> bool {
+    type FacadeClinitPlan = (MethodId, Vec<(FieldId, Expr)>, Vec<dexrs_ast::LocalDecl>);
+    if kp.options().stripped == StrippedKotlinMode::Off {
+        return false;
+    }
+    let Some(facade_cid) = unit
+        .kotlin
+        .as_ref()
+        .and_then(|ku| ku.facade.as_ref())
+        .map(|f| f.class)
+    else {
+        return false;
+    };
+    if !class_ids.contains(&facade_cid) || !kp.facts().is_structural_facade(facade_cid) {
+        return false;
+    }
+    if fuel.consume(1).is_err() {
+        return false;
+    }
+
+    let empty_allowed: BTreeSet<LocalId> = BTreeSet::new();
+    let plan: Option<FacadeClinitPlan> = {
+        let Some(c) = unit.class(facade_cid) else {
+            return false;
+        };
+        let Some(clinit) = c.methods().find(|m| {
+            m.kind == MethodKind::StaticInit && m.hidden.is_none() && m.tier <= Tier::Statement
+        }) else {
+            return false;
+        };
+        let mut eligible: BTreeMap<FieldId, JType> = BTreeMap::new();
+        for f in c.fields() {
+            if fuel.consume(1).is_err() {
+                return false;
+            }
+            if f.hidden.is_none() && f.access.is_static() && f.init.is_none() {
+                eligible.insert(f.id, f.ty.clone());
+            }
+        }
+        // Count writes and reads of each local in `<clinit>` to support `T x = e; f = g(x);`.
+        let mut local_writes: BTreeMap<LocalId, usize> = BTreeMap::new();
+        let mut local_reads: BTreeMap<LocalId, usize> = BTreeMap::new();
+        let mut budget_hit = false;
+        let w = walk::for_each_stmt(&clinit.body.stmts, &mut |st| {
+            if budget_hit || fuel.consume(1).is_err() {
+                budget_hit = true;
+                return;
+            }
+            if let Stmt::Declare { local, init } = st {
+                if init.is_some() {
+                    *local_writes.entry(*local).or_insert(0) += 1;
+                }
+            }
+        });
+        let w2 = walk::for_each_expr(&clinit.body.stmts, &mut |e| {
+            if budget_hit || fuel.consume(1).is_err() {
+                budget_hit = true;
+                return;
+            }
+            match &e.kind {
+                ExprKind::Assign { target, .. } => {
+                    if let ExprKind::Local(id) = &target.kind {
+                        *local_writes.entry(*id).or_insert(0) += 1;
+                    }
+                }
+                ExprKind::Local(id) => {
+                    *local_reads.entry(*id).or_insert(0) += 1;
+                }
+                _ => {}
+            }
+        });
+        if budget_hit || w.truncated || w2.truncated {
+            return false;
+        }
+
+        let stmts = &clinit.body.stmts;
+        let mut folds: Vec<(FieldId, Expr)> = Vec::new();
+        let mut seen: BTreeSet<FieldId> = BTreeSet::new();
+        let mut aliases: BTreeMap<LocalId, Expr> = BTreeMap::new();
+        let mut pending_order: Vec<LocalId> = Vec::new();
+        let mut pending_temps: BTreeMap<LocalId, Expr> = BTreeMap::new();
+        let mut all_ok = true;
+
+        for st in stmts {
+            if fuel.consume(1).is_err() {
+                all_ok = false;
+                break;
+            }
+            if matches!(st, Stmt::Comment(_) | Stmt::Return(None)) {
+                continue;
+            }
+            if let Stmt::Declare {
+                local: x,
+                init: Some(init_e),
+            } = st
+            {
+                if local_writes.get(x) != Some(&1) || pending_temps.contains_key(x) {
+                    all_ok = false;
+                    break;
+                }
+                let mut rhs = init_e.clone();
+                for (&lx, replacement) in &aliases {
+                    if fuel.consume(1).is_err() {
+                        all_ok = false;
+                        break;
+                    }
+                    substitute_local_in_expr(&mut rhs, lx, replacement);
+                }
+                if !all_ok {
+                    break;
+                }
+                // Consume any preceding single-use pending temps referenced in exact declaration
+                // order inside `rhs` (e.g. `var t1 = a(); var t2 = b(t1); f = c(t2);`), verifying
+                // no temp is in a conditional/deferred branch or preceded by a side effect.
+                if !pending_temps.is_empty() {
+                    let Some(used_in_rhs) =
+                        collect_safe_pending_temps_in_expr(&rhs, &pending_temps, fuel)
+                    else {
+                        all_ok = false;
+                        break;
+                    };
+                    if !used_in_rhs.is_empty() {
+                        // Must match a suffix of `pending_order` in exact order, each with 1 read.
+                        let k = used_in_rhs.len();
+                        let suffix_matches = pending_order.len() >= k
+                            && pending_order
+                                .get(pending_order.len() - k..)
+                                .is_some_and(|suf| suf == used_in_rhs.as_slice())
+                            && used_in_rhs.iter().all(|id| local_reads.get(id) == Some(&1));
+                        if !suffix_matches {
+                            all_ok = false;
+                            break;
+                        }
+                        pending_order.truncate(pending_order.len() - k);
+                        for id in used_in_rhs {
+                            if fuel.consume(1).is_err() {
+                                all_ok = false;
+                                break;
+                            }
+                            if let Some(te) = pending_temps.remove(&id) {
+                                substitute_local_in_expr(&mut rhs, id, &te);
+                            }
+                        }
+                        if !all_ok {
+                            break;
+                        }
+                    }
+                }
+                if !expr_uses_only_locals(&rhs, &empty_allowed) {
+                    all_ok = false;
+                    break;
+                }
+                pending_order.push(*x);
+                pending_temps.insert(*x, rhs);
+                continue;
+            }
+
+            let Some((fid, mut rhs)) = extract_static_field_store(st) else {
+                all_ok = false;
+                break;
+            };
+            let Some(fty) = eligible.get(&fid).cloned() else {
+                all_ok = false;
+                break;
+            };
+            if !seen.insert(fid) {
+                all_ok = false;
+                break;
+            }
+            for (&lx, replacement) in &aliases {
+                if fuel.consume(1).is_err() {
+                    all_ok = false;
+                    break;
+                }
+                substitute_local_in_expr(&mut rhs, lx, replacement);
+            }
+            if !all_ok {
+                break;
+            }
+
+            // Special case: `var x = e; f = x;` where `x` may be read again in later stores.
+            if let ExprKind::Local(x) = &rhs.kind {
+                if pending_order.as_slice() == [*x] {
+                    if let Some(init_e) = pending_temps.remove(x) {
+                        let x_id = *x;
+                        pending_order.clear();
+                        rhs = init_e;
+                        let reads = local_reads.get(&x_id).copied().unwrap_or(0);
+                        if reads > 1 {
+                            if field_written_only_in(program, None, fid, clinit.id) {
+                                aliases.insert(
+                                    x_id,
+                                    Expr::synth(
+                                        ExprKind::Field {
+                                            obj: None,
+                                            field: fid,
+                                        },
+                                        fty,
+                                    ),
+                                );
+                            } else {
+                                all_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // General case: substitute every pending single-use temp into `rhs` in exact
+            // left-to-right declaration order, verifying no temp sits inside a conditional or
+            // deferred branch and no side-effecting subexpression precedes a non-pure temp.
+            if !pending_order.is_empty() {
+                let Some(used_in_rhs) =
+                    collect_safe_pending_temps_in_expr(&rhs, &pending_temps, fuel)
+                else {
+                    all_ok = false;
+                    break;
+                };
+                if used_in_rhs != pending_order
+                    || !used_in_rhs.iter().all(|id| local_reads.get(id) == Some(&1))
+                {
+                    all_ok = false;
+                    break;
+                }
+                for id in std::mem::take(&mut pending_order) {
+                    if fuel.consume(1).is_err() {
+                        all_ok = false;
+                        break;
+                    }
+                    if let Some(te) = pending_temps.remove(&id) {
+                        substitute_local_in_expr(&mut rhs, id, &te);
+                    }
+                }
+                if !all_ok {
+                    break;
+                }
+            }
+
+            if !expr_uses_only_locals(&rhs, &empty_allowed) {
+                all_ok = false;
+                break;
+            }
+            folds.push((fid, rhs));
+        }
+
+        if !pending_order.is_empty() {
+            all_ok = false;
+        }
+        all_ok.then(|| (clinit.id, folds, clinit.body.locals.clone()))
+    };
+
+    let Some((clinit_id, folds, clinit_locals)) = plan else {
+        return false;
+    };
+
+    // Charge fuel for all member operations upfront so `c.members` is never half-mutated.
+    let member_cost = unit
+        .class(facade_cid)
+        .map_or(0usize, |c| c.members.len())
+        .saturating_add(folds.len()) as u64;
+    if fuel.consume(member_cost.max(1)).is_err() {
+        return false;
+    }
+
+    if let Some(c) = unit.class_mut(facade_cid) {
+        // Set `f.init`, copy needed locals, record `JavaFold::FieldInit`, and position newly
+        // folded fields in exact `<clinit>` store order right after the last already-initialised
+        // static field (in a single linear pass over `c.members`).
+        let fold_set: BTreeSet<FieldId> = folds.iter().map(|(fid, _)| *fid).collect();
+        let mut extracted: BTreeMap<FieldId, MemberAst> = BTreeMap::new();
+        let mut kept: Vec<MemberAst> = Vec::with_capacity(c.members.len());
+        for mem in std::mem::take(&mut c.members) {
+            if let MemberAst::Field(ref f) = mem {
+                if fold_set.contains(&f.id) {
+                    extracted.insert(f.id, mem);
+                    continue;
+                }
+            }
+            kept.push(mem);
+        }
+        let mut ordered_folded: Vec<MemberAst> = Vec::with_capacity(folds.len());
+        for (fid, mut rhs) in folds {
+            if let Some(mut mem) = extracted.remove(&fid) {
+                if let MemberAst::Field(f) = &mut mem {
+                    let map = merge_locals(&mut f.locals, &clinit_locals);
+                    remap_expr_locals(&mut rhs, &map);
+                    f.init = Some(rhs);
+                }
+                ordered_folded.push(mem);
+                c.folds.push(JavaFold::FieldInit {
+                    field: fid,
+                    into: vec![clinit_id],
+                });
+            }
+        }
+        let insert_at = kept
+            .iter()
+            .rposition(
+                |m| matches!(m, MemberAst::Field(f) if f.access.is_static() && f.init.is_some()),
+            )
+            .map_or(0, |p| p + 1);
+        kept.splice(insert_at..insert_at, ordered_folded);
+        c.members = kept;
+        for mem in &mut c.members {
+            if let MemberAst::Method(m) = mem {
+                if m.id == clinit_id {
+                    m.body.stmts.clear();
+                    m.hidden = Some(HiddenReason::new(HideKind::Pass("field initialisers")));
+                    break;
+                }
+            }
+        }
+        c.kotlin_log.push(("init", KLog::Rewrite));
+    }
+
+    true
+}
+
 fn find_parcelable_creator_field(
     program: &Program<'_>,
     kp: &KotlinProgram,
@@ -4111,8 +5483,9 @@ fn fold_parcelable_creators(
             continue;
         }
 
-        // Objects/companions and classes with a real companion are handled inline in exact
-        // statement order by `InitPass::run`'s main `<clinit>` walk.
+        // Objects/companions are handled inline by `InitPass::run`'s main `<clinit>` walk.
+        // Classes with a real companion are also handled inline when `<clinit>` is still visible,
+        // or below when `FieldInit` already folded `CREATOR` into `f.init` and hid `<clinit>`.
         let placement = unit.class(cid).map(|c| {
             let is_obj = c.kotlin.as_deref().is_some_and(|kd| {
                 matches!(
@@ -4128,7 +5501,7 @@ fn fold_parcelable_creators(
         let Some((is_obj, has_real_comp, existing_comp)) = placement else {
             continue;
         };
-        if is_obj || has_real_comp {
+        if is_obj {
             continue;
         }
 
@@ -4139,12 +5512,45 @@ fn fold_parcelable_creators(
             continue;
         };
 
-        // Require `<clinit>` to contain ONLY the single closed `CREATOR = rhs` store (plus
-        // optional comments / bare `return;`) so `<clinit>` is completely emptied and hidden.
-        let clinit_match = unit.class(cid).and_then(|c| {
-            let clinit = c.methods().find(|m| {
+        // Match either:
+        // (a) `CREATOR` already folded into `f.init` by `FieldInit` with `<clinit>` absent or
+        //     already hidden (preserving `f.init` + `HideKind::Pass("field initialisers")` so V2
+        //     still re-lowers and verifies `<clinit>` cleanly); or
+        // (b) non-hidden `<clinit>` containing ONLY the single closed `CREATOR = rhs` store (when
+        //     `!has_real_comp`).
+        let match_info = unit.class(cid).and_then(|c| {
+            let visible_clinit = c.methods().find(|m| {
                 m.kind == MethodKind::StaticInit && m.hidden.is_none() && m.tier <= Tier::Statement
-            })?;
+            });
+            if visible_clinit.is_none() {
+                let any_visible_clinit = c
+                    .methods()
+                    .any(|m| m.kind == MethodKind::StaticInit && m.hidden.is_none());
+                if any_visible_clinit {
+                    return None;
+                }
+                let fa = c.fields().find(|f| f.id == creator_fid)?;
+                let init_e = fa.init.as_ref()?.clone();
+                if !expr_uses_only_locals(&init_e, &allowed_empty) {
+                    return None;
+                }
+                let cl_id = c
+                    .methods()
+                    .find(|m| m.kind == MethodKind::StaticInit)
+                    .map(|m| m.id);
+                let writes_ok = match cl_id {
+                    Some(cl) => field_written_only_in(program, None, creator_fid, cl),
+                    None => program.field_writes(creator_fid).next().is_none(),
+                };
+                if !writes_ok {
+                    return None;
+                }
+                return Some((None, init_e, fa.locals.clone(), c.ty));
+            }
+            if has_real_comp {
+                return None;
+            }
+            let clinit = visible_clinit?;
             if !field_written_only_in(program, None, creator_fid, clinit.id) {
                 return None;
             }
@@ -4167,21 +5573,28 @@ fn fold_parcelable_creators(
                 }
             }
             let (stmt_idx, rhs) = found?;
-            Some((clinit.id, stmt_idx, rhs, clinit.body.locals.clone(), c.ty))
+            Some((
+                Some((clinit.id, stmt_idx)),
+                rhs,
+                clinit.body.locals.clone(),
+                c.ty,
+            ))
         });
-        let Some((clinit_id, stmt_idx, mut rhs, clinit_locals, owner_ty)) = clinit_match else {
+        let Some((clinit_remove, mut rhs, clinit_locals, owner_ty)) = match_info else {
             continue;
         };
 
-        // Remove `CREATOR = rhs` from `<clinit>` (guaranteed to leave only comments/returns).
-        if let Some(c) = unit.class_mut(cid) {
-            for mem in &mut c.members {
-                if let MemberAst::Method(m) = mem {
-                    if m.id == clinit_id {
-                        if stmt_idx < m.body.stmts.len() {
-                            m.body.stmts.remove(stmt_idx);
+        // Remove `CREATOR = rhs` from `<clinit>` when matched from a visible `<clinit>`.
+        if let Some((clinit_id, stmt_idx)) = clinit_remove {
+            if let Some(c) = unit.class_mut(cid) {
+                for mem in &mut c.members {
+                    if let MemberAst::Method(m) = mem {
+                        if m.id == clinit_id {
+                            if stmt_idx < m.body.stmts.len() {
+                                m.body.stmts.remove(stmt_idx);
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
             }
@@ -4220,7 +5633,7 @@ fn fold_parcelable_creators(
             unit.classes.push(comp_cls);
 
             if let Some(c) = unit.class_mut(cid) {
-                let kd = ensure_class_kotlin(program, kp, c, KClassKind::Class);
+                let kd = ensure_class_kotlin_preserving_jvm(program, kp, c, KClassKind::Class);
                 kd.companion = Some(synth_cid);
                 c.members.push(MemberAst::Class(synth_cid));
             }
@@ -4234,11 +5647,13 @@ fn fold_parcelable_creators(
                 MemberKey::Class(cid),
             ),
         );
-        let _ = hide::hide(
-            unit,
-            MemberKey::Method(clinit_id),
-            hidden_by(HideKind::Pass("static block"), MemberKey::Class(cid)),
-        );
+        if let Some((clinit_id, _)) = clinit_remove {
+            let _ = hide::hide(
+                unit,
+                MemberKey::Method(clinit_id),
+                hidden_by(HideKind::Pass("static block"), MemberKey::Class(cid)),
+            );
+        }
         if let Some(c) = unit.class_mut(cid) {
             c.kotlin_log.push(("init", KLog::Rewrite));
         }
@@ -4456,5 +5871,190 @@ fn find_first_throw_expr(stmts: &[Stmt]) -> Option<Expr> {
 fn log_once(log: &mut Vec<(&'static str, KLog)>, pass: &'static str, entry: KLog) {
     if !log.iter().any(|(p, e)| *p == pass && *e == entry) {
         log.push((pass, entry));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dexrs_ast::{KBlock, WhenArm, WhenExpr, WhenOrigin};
+    use dexrs_model::{MethodId, TypeId};
+
+    fn dummy_call(args: Vec<Expr>) -> Expr {
+        Expr::synth(
+            ExprKind::Call {
+                recv: None,
+                target: InvokeTarget::Method(MethodId(0)),
+                kind: InvokeKind::Static,
+                type_args: Vec::new(),
+                args,
+            },
+            JType::INT,
+        )
+    }
+
+    #[test]
+    fn facade_temp_inline_rejects_conditional_branches_and_side_effect_reordering() {
+        let t1 = LocalId(1);
+        let t2 = LocalId(2);
+        let impure = dummy_call(vec![]);
+        let pure = Expr::lit(Literal::Int(42), JType::INT);
+
+        let mut temps = BTreeMap::new();
+        temps.insert(t1, impure.clone());
+
+        // 1. Conditional / short-circuiting / deferred branches must be rejected even for pure temps.
+        let mut pure_temps = BTreeMap::new();
+        pure_temps.insert(t1, pure.clone());
+        let rhs_and = Expr::synth(
+            ExprKind::Binary {
+                op: JBinOp::And,
+                l: Box::new(Expr::lit(Literal::Bool(true), JType::BOOLEAN)),
+                r: Box::new(Expr::local(t1, JType::BOOLEAN)),
+            },
+            JType::BOOLEAN,
+        );
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_and, &pure_temps, &mut Fuel::new(100)),
+            None,
+            "temp on RHS of && must be rejected"
+        );
+
+        let rhs_cond = Expr::synth(
+            ExprKind::Cond {
+                c: Box::new(Expr::lit(Literal::Bool(true), JType::BOOLEAN)),
+                t: Box::new(Expr::local(t1, JType::INT)),
+                e: Box::new(Expr::lit(Literal::Int(0), JType::INT)),
+            },
+            JType::INT,
+        );
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_cond, &temps, &mut Fuel::new(100)),
+            None,
+            "temp inside ternary branch must be rejected"
+        );
+
+        let rhs_if = Expr::synth(
+            ExprKind::IfExpr {
+                cond: Box::new(Expr::lit(Literal::Bool(true), JType::BOOLEAN)),
+                then: Box::new(KBlock {
+                    stmts: Vec::new(),
+                    value: Some(Box::new(Expr::local(t1, JType::INT))),
+                }),
+                else_: Box::new(KBlock {
+                    stmts: Vec::new(),
+                    value: Some(Box::new(Expr::lit(Literal::Int(0), JType::INT))),
+                }),
+            },
+            JType::INT,
+        );
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_if, &temps, &mut Fuel::new(100)),
+            None,
+            "temp inside IfExpr branch must be rejected"
+        );
+
+        let rhs_when = Expr::synth(
+            ExprKind::When(Box::new(WhenExpr {
+                subject: None,
+                arms: vec![WhenArm {
+                    conds: vec![WhenCond::Value(Expr::lit(
+                        Literal::Bool(true),
+                        JType::BOOLEAN,
+                    ))],
+                    body: KBlock {
+                        stmts: Vec::new(),
+                        value: Some(Box::new(Expr::local(t1, JType::INT))),
+                    },
+                }],
+                else_: None,
+                origin: WhenOrigin::Chain,
+                exhaustive: None,
+            })),
+            JType::INT,
+        );
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_when, &temps, &mut Fuel::new(100)),
+            None,
+            "temp inside When arm must be rejected"
+        );
+
+        let rhs_try = Expr::synth(
+            ExprKind::TryExpr {
+                body: Box::new(KBlock {
+                    stmts: Vec::new(),
+                    value: Some(Box::new(Expr::local(t1, JType::INT))),
+                }),
+                catches: Vec::new(),
+                finally: None,
+            },
+            JType::INT,
+        );
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_try, &temps, &mut Fuel::new(100)),
+            None,
+            "temp inside TryExpr body must be rejected"
+        );
+
+        let rhs_lambda = Expr::synth(
+            ExprKind::Lambda {
+                params: Vec::new(),
+                typed_params: false,
+                body: LambdaBody::Expr(Box::new(Expr::local(t1, JType::INT))),
+                origin: dexrs_ast::LambdaOrigin::Impl(MethodId(0)),
+            },
+            JType::class(TypeId(0)),
+        );
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_lambda, &temps, &mut Fuel::new(100)),
+            None,
+            "temp inside lambda body must be rejected"
+        );
+
+        // 2. Side-effecting subexpression preceding non-pure temp must be rejected,
+        //    whereas a pure temp after a side effect is allowed.
+        let rhs_after_side_effect =
+            dummy_call(vec![dummy_call(vec![]), Expr::local(t1, JType::INT)]);
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_after_side_effect, &temps, &mut Fuel::new(100)),
+            None,
+            "non-pure temp preceded by side-effecting call must be rejected"
+        );
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(
+                &rhs_after_side_effect,
+                &pure_temps,
+                &mut Fuel::new(100)
+            ),
+            Some(vec![t1]),
+            "pure temp preceded by side-effecting call is allowed"
+        );
+
+        // 3. Multiple non-pure temps in direct argument positions preserve order,
+        //    but wrapping the first in a call makes the second follow a side effect.
+        temps.insert(t2, impure);
+        let rhs_pair_ok = dummy_call(vec![
+            Expr::local(t1, JType::INT),
+            Expr::local(t2, JType::INT),
+        ]);
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_pair_ok, &temps, &mut Fuel::new(100)),
+            Some(vec![t1, t2])
+        );
+        let rhs_pair_reordered = dummy_call(vec![
+            dummy_call(vec![Expr::local(t1, JType::INT)]),
+            Expr::local(t2, JType::INT),
+        ]);
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_pair_reordered, &temps, &mut Fuel::new(100)),
+            None,
+            "nested call on t1 before non-pure t2 changes side-effect order and must be rejected"
+        );
+
+        // 4. Exhausted fuel must cleanly refuse.
+        assert_eq!(
+            collect_safe_pending_temps_in_expr(&rhs_pair_ok, &temps, &mut Fuel::new(1)),
+            None
+        );
     }
 }

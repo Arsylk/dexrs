@@ -68,6 +68,7 @@ impl Pass for KotlinLegalise {
             folded_or_kotlin_methods(unit),
             jvm_nullable_fields(unit),
             class_captured_locals(unit, fuel),
+            unit_ctor_param_jtypes(unit),
         );
         for class in &mut unit.classes {
             if fuel.remaining() == 0 {
@@ -657,6 +658,10 @@ fn legalise_body(
         changed = true;
         let _ = fill_locals(body, method, scope, fuel);
     }
+    if crate::pass::stdlib::run_stdlib_rewrites(body, method, scope, fuel) {
+        changed = true;
+        let _ = fill_locals(body, method, scope, fuel);
+    }
 
     if fuel.remaining() == 0 {
         return changed;
@@ -768,6 +773,12 @@ fn legalise_body(
         }
     }
     let _ = cx.charge_to(fuel);
+    if crate::pass::stdlib::rewrite_deprecated_case_calls(body, scope, fuel) {
+        changed = true;
+    }
+    if crate::pass::stdlib::rewrite_jvm_name_facade_calls(body, scope, fuel) {
+        changed = true;
+    }
 
     changed
 }
@@ -2233,14 +2244,17 @@ fn rewrite_kotlin_calls_expr(
     }
 
     // 0b. Rewrite `@JvmName`-mangled Kotlin stdlib facade extensions whose JVM name is not a
-    //     valid Kotlin identifier in `kotlin.collections` (e.g. `CollectionsKt.sumOfInt(xs)` ->
-    //     `xs.sum()`, `sumOfLong`, `sumOfFloat`, `sumOfDouble`).
+    //     valid Kotlin identifier in `kotlin.collections` / `kotlin.sequences` (e.g.
+    //     `CollectionsKt.sumOfInt(xs)` / `SequencesKt.sumOfInt(seq)` -> `xs.sum()`).
     if args.len() == 1
         && matches!(
             mname,
             "sumOfInt" | "sumOfLong" | "sumOfFloat" | "sumOfDouble" | "sumOfByte" | "sumOfShort"
         )
-        && s.type_desc(msym.class) == "Lkotlin/collections/CollectionsKt;"
+        && matches!(
+            s.type_desc(msym.class),
+            "Lkotlin/collections/CollectionsKt;" | "Lkotlin/sequences/SequencesKt;"
+        )
     {
         let recv = args.remove(0);
         e.kind = ExprKind::SynthCall {
@@ -2526,7 +2540,7 @@ fn rewrite_kotlin_calls_expr(
                     default: None,
                 }));
                 cx.clear_memo();
-                changed = true;
+                return true;
             }
         }
     }
@@ -2564,6 +2578,84 @@ fn rewrite_stdlib_default_call(
     };
     let mask = *mask;
     let value_count = args.len() - 3; // excluding receiver, mask, handler
+
+    // Special case: `Pair.copy$default(p, a, b, mask, null)` and
+    // `Triple.copy$default(t, a, b, c, mask, null)` -> `p.copy(...)` / `t.copy(...)`,
+    // substituting `p.first` / `p.second` / `t.third` for omitted components when `p` is a
+    // local and every kept argument is pure (so evaluation order is 100% identical).
+    if base_name == "copy"
+        && matches!(
+            (owner_desc, value_count),
+            ("Lkotlin/Pair;", 2) | ("Lkotlin/Triple;", 3)
+        )
+        && args
+            .first()
+            .is_some_and(|r| matches!(r.kind, ExprKind::Local(_)))
+    {
+        let comp_getters: &[&str] = if value_count == 2 {
+            &["getFirst", "getSecond"]
+        } else {
+            &["getFirst", "getSecond", "getThird"]
+        };
+        let all_ok = (0..value_count).all(|i| {
+            let bit = 1i32 << i;
+            if (mask & bit) != 0 {
+                args.get(1 + i).is_some_and(|a| {
+                    matches!(
+                        a.kind,
+                        ExprKind::Lit(Literal::Null | Literal::Int(0) | Literal::Bool(false))
+                    )
+                })
+            } else {
+                args.get(1 + i).is_some_and(is_pure_sibling_arg)
+            }
+        });
+        if all_ok {
+            let getter_mids: Option<Vec<MethodId>> =
+                s.lookup_proto_desc("()Ljava/lang/Object;").and_then(|pr| {
+                    comp_getters
+                        .iter()
+                        .map(|g| s.lookup_method(owner_ty, g, pr))
+                        .collect()
+                });
+            if let Some(mids) = getter_mids {
+                let mut taken = std::mem::take(args);
+                taken.truncate(1 + value_count);
+                let recv = taken.remove(0);
+                let mut out_args = Vec::with_capacity(value_count);
+                for (i, arg) in taken.into_iter().enumerate() {
+                    if (mask & (1i32 << i)) != 0 {
+                        let Some(&getter_m) = mids.get(i) else {
+                            return false;
+                        };
+                        let prop_read = Expr::new(
+                            ExprKind::PropertyRead {
+                                recv: Some(Box::new(recv.clone())),
+                                prop: PropRef::JavaGetter {
+                                    get: getter_m,
+                                    set: None,
+                                },
+                            },
+                            JType::class(cx.known.object),
+                            e.prov,
+                        );
+                        out_args.push(prop_read);
+                    } else {
+                        out_args.push(arg);
+                    }
+                }
+                e.kind = ExprKind::SynthCall {
+                    class: owner_ty,
+                    recv: Some(Box::new(recv)),
+                    name: "copy".into(),
+                    type_args: Vec::new(),
+                    args: out_args,
+                };
+                cx.clear_memo();
+                return true;
+            }
+        }
+    }
 
     // Special case: `Iterable.joinToString(separator=", ", prefix="", postfix="", limit=-1, truncated="...", transform=null)`
     if base_name == "joinToString" && value_count == 6 {
@@ -3970,6 +4062,34 @@ std::thread_local! {
         const { std::cell::RefCell::new(BTreeSet::new()) };
     static CLASS_CAPTURED_LOCALS: std::cell::RefCell<Option<BTreeMap<ClassId, BTreeSet<LocalId>>>> =
         const { std::cell::RefCell::new(None) };
+    static CTOR_PARAM_JTYPES: std::cell::RefCell<BTreeMap<MethodId, Vec<JType>>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+fn unit_ctor_param_jtypes(unit: &UnitAst) -> BTreeMap<MethodId, Vec<JType>> {
+    let mut out = BTreeMap::new();
+    for c in &unit.classes {
+        for member in &c.members {
+            let MemberAst::Method(m) = member else {
+                continue;
+            };
+            if m.kind != MethodKind::Constructor || m.params.is_empty() {
+                continue;
+            }
+            let tys: Vec<JType> = m
+                .params
+                .iter()
+                .map(|p| m.body.local(p.local).map_or(JType::Null, |d| d.ty.clone()))
+                .collect();
+            if tys
+                .iter()
+                .any(|t| matches!(t, JType::Class { args, .. } if !args.is_empty()))
+            {
+                out.insert(m.id, tys);
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn is_static_jvm_method(m: MethodId) -> bool {
@@ -3993,6 +4113,7 @@ struct NonNullHelpers {
     folded_or_kotlin: BTreeSet<MethodId>,
     nullable_fields: BTreeSet<FieldId>,
     captured: Option<BTreeMap<ClassId, BTreeSet<LocalId>>>,
+    ctor_params: BTreeMap<MethodId, Vec<JType>>,
 }
 
 impl NonNullHelpers {
@@ -4002,6 +4123,7 @@ impl NonNullHelpers {
         folded_or_kotlin: BTreeSet<MethodId>,
         nullable_fields: BTreeSet<FieldId>,
         captured: Option<BTreeMap<ClassId, BTreeSet<LocalId>>>,
+        ctor_params: BTreeMap<MethodId, Vec<JType>>,
     ) -> Self {
         let helpers = NON_NULL_HELPERS.with(|h| std::mem::replace(&mut *h.borrow_mut(), helpers));
         let static_jvm =
@@ -4012,12 +4134,15 @@ impl NonNullHelpers {
             JVM_NULLABLE_FIELDS.with(|f| std::mem::replace(&mut *f.borrow_mut(), nullable_fields));
         let captured =
             CLASS_CAPTURED_LOCALS.with(|c| std::mem::replace(&mut *c.borrow_mut(), captured));
+        let ctor_params =
+            CTOR_PARAM_JTYPES.with(|c| std::mem::replace(&mut *c.borrow_mut(), ctor_params));
         Self {
             helpers,
             static_jvm,
             folded_or_kotlin,
             nullable_fields,
             captured,
+            ctor_params,
         }
     }
 }
@@ -4029,11 +4154,13 @@ impl Drop for NonNullHelpers {
         let folded_or_kotlin = std::mem::take(&mut self.folded_or_kotlin);
         let nullable_fields = std::mem::take(&mut self.nullable_fields);
         let captured = self.captured.take();
+        let ctor_params = std::mem::take(&mut self.ctor_params);
         NON_NULL_HELPERS.with(|h| *h.borrow_mut() = helpers);
         STATIC_JVM_METHODS.with(|s| *s.borrow_mut() = static_jvm);
         FOLDED_OR_KOTLIN_METHODS.with(|m| *m.borrow_mut() = folded_or_kotlin);
         JVM_NULLABLE_FIELDS.with(|f| *f.borrow_mut() = nullable_fields);
         CLASS_CAPTURED_LOCALS.with(|c| *c.borrow_mut() = captured);
+        CTOR_PARAM_JTYPES.with(|c| *c.borrow_mut() = ctor_params);
     }
 }
 
@@ -7262,6 +7389,7 @@ fn specialise_local_generics(
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum CandKind {
         Collection1(dexrs_model::TypeId),
+        Map2(dexrs_model::TypeId),
         Channel,
         Empty1,
         Empty2,
@@ -7270,6 +7398,16 @@ fn specialise_local_generics(
     enum ElemConstraint {
         Known(JType),
         Conflict,
+    }
+    fn strip_casts_nn(mut e: &Expr) -> &Expr {
+        loop {
+            match &e.kind {
+                ExprKind::Cast { e: inner, .. }
+                | ExprKind::NotNullCast { e: inner, .. }
+                | ExprKind::NotNull(inner) => e = inner,
+                _ => return e,
+            }
+        }
     }
     fn unwrap_casts_mut(mut e: &mut Expr) -> &mut Expr {
         loop {
@@ -7319,9 +7457,21 @@ fn specialise_local_generics(
                             | "Ljava/util/HashSet;"
                             | "Ljava/util/LinkedHashSet;"
                             | "Ljava/util/TreeSet;"
+                            | "Lkotlin/jvm/internal/Ref$ObjectRef;"
                     ) =>
                 {
                     cands.insert(*local, CandKind::Collection1(*ty));
+                }
+                ExprKind::New {
+                    ty: JType::Class { ty, args, .. },
+                    ..
+                } if args.is_empty()
+                    && matches!(
+                        s.type_desc(*ty),
+                        "Ljava/util/LinkedHashMap;" | "Ljava/util/HashMap;"
+                    ) =>
+                {
+                    cands.insert(*local, CandKind::Map2(*ty));
                 }
                 ExprKind::SynthCall {
                     name, type_args, ..
@@ -7544,15 +7694,80 @@ fn specialise_local_generics(
     let conflict = |constraints: &mut BTreeMap<LocalId, ElemConstraint>, l: LocalId| {
         constraints.insert(l, ElemConstraint::Conflict);
     };
-    // A `null` element conflicts with any non-null element type; an element of unknown or
-    // `Any` type gives no evidence (a specialised type that rejects it fails to compile; it
-    // never changes behaviour, type arguments being erased).
+    // A `null` or Kotlin-nullable element (e.g. `Throwable.getMessage()` -> `String?`, `?.`,
+    // `as?`, nullable cast without `!!`) conflicts with any non-null element type; an element of
+    // unknown or `Any` type gives no evidence (a specialised type that rejects it fails to
+    // compile; it never changes behaviour, type arguments being erased).
+    let elem_might_be_null = |a: &Expr| -> bool {
+        if matches!(a.ty, JType::Null)
+            || matches!(
+                a.kind,
+                ExprKind::Lit(Literal::Null)
+                    | ExprKind::SafeCall { .. }
+                    | ExprKind::SafeCast { .. }
+            )
+        {
+            return true;
+        }
+        if let ExprKind::Cast { e: inner, .. } = &a.kind {
+            if !cast_prints_non_null(inner) {
+                return true;
+            }
+        }
+        if let ExprKind::Local(l) = a.kind {
+            if body
+                .locals
+                .get(l.index())
+                .and_then(|d| d.kotlin.as_ref())
+                .is_some_and(|kl| kl.ty.nullable)
+            {
+                return true;
+            }
+        }
+        if let ExprKind::Call {
+            target: InvokeTarget::Method(mid),
+            ..
+        } = &a.kind
+        {
+            if let Some(ms) = s.get_method(*mid) {
+                // `Throwable.getMessage` / `Throwable.getLocalizedMessage` map to nullable `String?` in Kotlin.
+                if matches!(
+                    s.get_string(ms.name),
+                    Some("getMessage" | "getLocalizedMessage")
+                ) && program.is_subtype(ms.class, program.throwable_type()) == Subtype::Yes
+                {
+                    return true;
+                }
+            }
+            if scope
+                .sigs()
+                .kotlin_method(*mid)
+                .is_some_and(|d| d.ret.nullability == Nullability::Nullable)
+            {
+                return true;
+            }
+        }
+        if let ExprKind::KCall(kc) = &a.kind {
+            if scope
+                .sigs()
+                .kotlin_method(kc.target)
+                .is_some_and(|d| d.ret.nullability == Nullability::Nullable)
+            {
+                return true;
+            }
+        }
+        false
+    };
     let elem_evidence =
         |constraints: &mut BTreeMap<LocalId, ElemConstraint>, l: LocalId, a: &Expr| {
             if matches!(a.ty, JType::Null) || matches!(a.kind, ExprKind::Lit(Literal::Null)) {
                 constraints.insert(l, ElemConstraint::Conflict);
             } else if let Some(t) = infer_elem_expr(a) {
-                record(constraints, l, t);
+                if matches!(t, JType::Class { .. }) && elem_might_be_null(a) {
+                    constraints.insert(l, ElemConstraint::Conflict);
+                } else {
+                    record(constraints, l, t);
+                }
             }
         };
     let is_mutator = |name: &str| {
@@ -7708,6 +7923,34 @@ fn specialise_local_generics(
                     }
                 }
             }
+            ExprKind::New {
+                ctor: Some(cmid),
+                args,
+                ..
+            } => {
+                CTOR_PARAM_JTYPES.with(|map| {
+                    if let Some(ptys) = map.borrow().get(cmid) {
+                        for (a, pt) in args.iter().zip(ptys) {
+                            if let ExprKind::Local(l) = dexrs_idioms::walk::strip_casts(a).kind {
+                                if let Some(CandKind::Collection1(cand_ty)) = cands.get(&l) {
+                                    if let JType::Class {
+                                        ty: p_cls,
+                                        args: p_args,
+                                        ..
+                                    } = pt
+                                    {
+                                        if p_cls == cand_ty {
+                                            if let [JTypeArg::Type(inner)] = p_args.as_slice() {
+                                                record(&mut constraints, l, inner.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
             _ => {}
         }
     });
@@ -7789,6 +8032,488 @@ fn specialise_local_generics(
         }
         hit
     });
+
+    // 4. Specialise `groupBy`-style raw `LinkedHashMap()` / `HashMap()` whose every `put(_, v)`
+    //    stores a `List`/`ArrayList` and whose retrieved values are cast to `List<*>` for `.add(...)`:
+    //    type the map as `LinkedHashMap<Any?, MutableList<Any?>>()`, type derived value locals as
+    //    `MutableList<Any?>`, and strip the read-only `as List<*>` cast at mutator receivers.
+    let map2_cands: Vec<(LocalId, dexrs_model::TypeId)> = cands
+        .iter()
+        .filter_map(|(&l, &k)| match k {
+            CandKind::Map2(ty) => Some((l, ty)),
+            _ => None,
+        })
+        .collect();
+    if !map2_cands.is_empty() {
+        if let Some(list_ty) = s.lookup_type("Ljava/util/List;") {
+            let is_list_expr = |e: &Expr| -> bool {
+                e.ty.class_id().is_some_and(|tid| {
+                    tid == list_ty || program.is_subtype(tid, list_ty) == Subtype::Yes
+                })
+            };
+            let is_map_get_of = |e: &Expr, m: LocalId| -> bool {
+                matches!(
+                    &dexrs_idioms::walk::strip_casts(e).kind,
+                    ExprKind::Call {
+                        recv: Some(r),
+                        target: InvokeTarget::Method(mid),
+                        args,
+                        ..
+                    } if args.len() == 1
+                        && matches!(dexrs_idioms::walk::strip_casts(r).kind, ExprKind::Local(rl) if rl == m)
+                        && s.get_method(*mid).and_then(|ms| s.get_string(ms.name)) == Some("get")
+                )
+            };
+            // Track locals that are actually read anywhere (excluding plain `op: None`
+            // assignment targets) so dead debug-info alias locals (`var map3 = map2`,
+            // `var byCity = map2`, `map4 = map2`) do not count as escaping aliases.
+            let mut read_locals: BTreeSet<LocalId> = BTreeSet::new();
+            let mut total_local_refs: BTreeMap<LocalId, usize> = BTreeMap::new();
+            let mut plain_assign_targets: BTreeMap<LocalId, usize> = BTreeMap::new();
+            let w_reads = dexrs_idioms::walk::for_each_expr(&body.stmts, &mut |e| match &e.kind {
+                ExprKind::Local(l) => {
+                    *total_local_refs.entry(*l).or_insert(0) += 1;
+                }
+                ExprKind::Assign {
+                    target, op: None, ..
+                } => {
+                    if let ExprKind::Local(l) = target.kind {
+                        *plain_assign_targets.entry(l).or_insert(0) += 1;
+                    }
+                }
+                _ => {}
+            });
+            if !w_reads.truncated {
+                for (l, total) in total_local_refs {
+                    let writes = plain_assign_targets.get(&l).copied().unwrap_or(0);
+                    if total > writes {
+                        read_locals.insert(l);
+                    }
+                }
+            }
+            let mut specialised_maps: BTreeMap<LocalId, dexrs_model::TypeId> = BTreeMap::new();
+            let mut mut_list_locals: BTreeSet<LocalId> = BTreeSet::new();
+            let mut nullable_map_gets: BTreeSet<LocalId> = BTreeSet::new();
+
+            for (m_local, m_ty) in map2_cands {
+                if w_reads.truncated || fuel.consume(1).is_err() {
+                    break;
+                }
+                // Reject if `m_local` is redeclared or escapes (used as call arg, field store,
+                // return value, read local alias, or reassigned).
+                let mut decl_count = 0usize;
+                let mut dead_decl_aliases = 0usize;
+                let w_decl = dexrs_idioms::walk::for_each_stmt(&body.stmts, &mut |st| {
+                    if let Stmt::Declare { local, init } = st {
+                        if *local == m_local {
+                            decl_count += 1;
+                        } else if !read_locals.contains(local)
+                            && init.as_ref().is_some_and(|e| {
+                                matches!(strip_casts_nn(e).kind, ExprKind::Local(l) if l == m_local)
+                            })
+                        {
+                            dead_decl_aliases += 1;
+                        }
+                    }
+                });
+                if w_decl.truncated || decl_count != 1 {
+                    continue;
+                }
+                let mut m_total = 0usize;
+                let mut m_safe = dead_decl_aliases;
+                let w_esc = dexrs_idioms::walk::for_each_expr(&body.stmts, &mut |e| {
+                    match &e.kind {
+                        ExprKind::Local(l) if *l == m_local => {
+                            m_total += 1;
+                        }
+                        ExprKind::Assign {
+                            target,
+                            op: None,
+                            value,
+                        } if matches!(target.kind, ExprKind::Local(alias) if alias != m_local && !read_locals.contains(&alias))
+                            && matches!(strip_casts_nn(value).kind, ExprKind::Local(l) if l == m_local) =>
+                        {
+                            m_safe += 1;
+                        }
+                        ExprKind::Call {
+                            recv,
+                            target: InvokeTarget::Method(mid),
+                            args,
+                            ..
+                        } => {
+                            if recv.as_deref().is_some_and(|r| {
+                                matches!(strip_casts_nn(r).kind, ExprKind::Local(l) if l == m_local)
+                            }) {
+                                m_safe += 1;
+                            }
+                            // Pure read-only stringification (`StringBuilder.append(Object)`,
+                            // `StringBuffer.append(Object)`, `String.valueOf(Object)`) does not
+                            // escape or mutate the map.
+                            let is_readonly_format = args.len() == 1
+                                && s.get_method(*mid).is_some_and(|ms| {
+                                    matches!(
+                                        (s.type_desc(ms.class), s.get_string(ms.name)),
+                                        (
+                                            "Ljava/lang/StringBuilder;"
+                                                | "Ljava/lang/StringBuffer;",
+                                            Some("append")
+                                        ) | ("Ljava/lang/String;", Some("valueOf"))
+                                    )
+                                });
+                            if is_readonly_format
+                                && args.first().is_some_and(|a| {
+                                    matches!(strip_casts_nn(a).kind, ExprKind::Local(l) if l == m_local)
+                                })
+                            {
+                                m_safe += 1;
+                            }
+                        }
+                        ExprKind::SynthCall { recv: Some(r), .. }
+                        | ExprKind::ExternCall { recv: Some(r), .. }
+                        | ExprKind::PropertyRead { recv: Some(r), .. }
+                            if matches!(strip_casts_nn(r).kind, ExprKind::Local(l) if l == m_local) =>
+                        {
+                            m_safe += 1;
+                        }
+                        ExprKind::KCall(kc)
+                            if kc.recv.as_ref().is_some_and(|r| {
+                                matches!(strip_casts_nn(r).kind, ExprKind::Local(l) if l == m_local)
+                            }) =>
+                        {
+                            m_safe += 1;
+                        }
+                        ExprKind::StringTemplate(parts) => {
+                            for p in parts {
+                                if let dexrs_ast::TemplatePart::Expr(pe) = p {
+                                    if matches!(
+                                        strip_casts_nn(pe).kind,
+                                        ExprKind::Local(l) if l == m_local
+                                    ) {
+                                        m_safe += 1;
+                                    }
+                                }
+                            }
+                        }
+                        ExprKind::Binary {
+                            op: dexrs_ast::JBinOp::Add,
+                            l,
+                            r,
+                        } if e
+                            .ty
+                            .class_id()
+                            .is_some_and(|t| s.type_desc(t) == "Ljava/lang/String;") =>
+                        {
+                            if matches!(strip_casts_nn(l).kind, ExprKind::Local(loc) if loc == m_local)
+                            {
+                                m_safe += 1;
+                            }
+                            if matches!(strip_casts_nn(r).kind, ExprKind::Local(loc) if loc == m_local)
+                            {
+                                m_safe += 1;
+                            }
+                        }
+                        ExprKind::Binary {
+                            op: dexrs_ast::JBinOp::Eq | dexrs_ast::JBinOp::Ne,
+                            l,
+                            r,
+                        } if (matches!(r.kind, ExprKind::Lit(Literal::Null))
+                            && matches!(strip_casts_nn(l).kind, ExprKind::Local(loc) if loc == m_local))
+                            || (matches!(l.kind, ExprKind::Lit(Literal::Null))
+                                && matches!(strip_casts_nn(r).kind, ExprKind::Local(loc) if loc == m_local)) =>
+                        {
+                            m_safe += 1;
+                        }
+                        _ => {}
+                    }
+                });
+                if w_esc.truncated || m_total != m_safe {
+                    continue;
+                }
+
+                let mut local_rhs_all_list_or_get: BTreeMap<LocalId, bool> = BTreeMap::new();
+                let mut local_has_map_get: BTreeSet<LocalId> = BTreeSet::new();
+                let mut map_get_locals: BTreeSet<LocalId> = BTreeSet::new();
+                let w1 = dexrs_idioms::walk::for_each_stmt(&body.stmts, &mut |st| {
+                    if let Stmt::Declare {
+                        local,
+                        init: Some(init),
+                    } = st
+                    {
+                        if is_map_get_of(init, m_local) {
+                            map_get_locals.insert(*local);
+                            local_has_map_get.insert(*local);
+                        }
+                    }
+                });
+                let w2 = dexrs_idioms::walk::for_each_expr(&body.stmts, &mut |e| {
+                    if let ExprKind::Assign {
+                        target,
+                        op: None,
+                        value,
+                    } = &e.kind
+                    {
+                        if let ExprKind::Local(l) = target.kind {
+                            if is_map_get_of(value, m_local) {
+                                map_get_locals.insert(l);
+                                local_has_map_get.insert(l);
+                            }
+                        }
+                    }
+                });
+                if w1.truncated || w2.truncated {
+                    continue;
+                }
+                let rhs_ok = |rhs: &Expr| -> bool {
+                    is_list_expr(rhs)
+                        || is_map_get_of(rhs, m_local)
+                        || matches!(
+                            dexrs_idioms::walk::strip_casts(rhs).kind,
+                            ExprKind::Local(l2) if map_get_locals.contains(&l2)
+                        )
+                };
+                let w3 = dexrs_idioms::walk::for_each_stmt(&body.stmts, &mut |st| {
+                    if let Stmt::Declare {
+                        local,
+                        init: Some(init),
+                    } = st
+                    {
+                        let ok = rhs_ok(init);
+                        let entry = local_rhs_all_list_or_get.entry(*local).or_insert(true);
+                        if !ok {
+                            *entry = false;
+                        }
+                        if matches!(
+                            dexrs_idioms::walk::strip_casts(init).kind,
+                            ExprKind::Local(l2) if map_get_locals.contains(&l2)
+                        ) {
+                            local_has_map_get.insert(*local);
+                        }
+                    }
+                });
+                let w4 = dexrs_idioms::walk::for_each_expr(&body.stmts, &mut |e| {
+                    if let ExprKind::Assign {
+                        target,
+                        op: None,
+                        value,
+                    } = &e.kind
+                    {
+                        if let ExprKind::Local(l) = target.kind {
+                            let ok = rhs_ok(value);
+                            let entry = local_rhs_all_list_or_get.entry(l).or_insert(true);
+                            if !ok {
+                                *entry = false;
+                            }
+                            if matches!(
+                                dexrs_idioms::walk::strip_casts(value).kind,
+                                ExprKind::Local(l2) if map_get_locals.contains(&l2)
+                            ) {
+                                local_has_map_get.insert(l);
+                            }
+                        }
+                    }
+                });
+                if w3.truncated || w4.truncated {
+                    continue;
+                }
+
+                let mut put_ok = true;
+                let mut put_count = 0usize;
+                let mut need_list_mut_cast = false;
+                let w_m = dexrs_idioms::walk::for_each_expr(&body.stmts, &mut |e| {
+                    if let ExprKind::Call {
+                        recv: Some(r),
+                        target: InvokeTarget::Method(mid),
+                        args,
+                        ..
+                    } = &e.kind
+                    {
+                        let mname = s
+                            .get_method(*mid)
+                            .and_then(|ms| s.get_string(ms.name))
+                            .unwrap_or("");
+                        if matches!(dexrs_idioms::walk::strip_casts(r).kind, ExprKind::Local(rl) if rl == m_local)
+                        {
+                            if mname == "put" && args.len() == 2 {
+                                put_count += 1;
+                                let Some(val) = args.get(1) else {
+                                    put_ok = false;
+                                    return;
+                                };
+                                let val_is_list = is_list_expr(val)
+                                    || matches!(
+                                        dexrs_idioms::walk::strip_casts(val).kind,
+                                        ExprKind::Local(vl)
+                                            if local_rhs_all_list_or_get.get(&vl) == Some(&true)
+                                    );
+                                if !val_is_list {
+                                    put_ok = false;
+                                }
+                            } else if is_mutator(mname) {
+                                put_ok = false;
+                            }
+                        }
+                        if matches!(mname, "add" | "addAll" | "remove" | "set" | "clear") {
+                            let inner_r = match &r.kind {
+                                ExprKind::NotNull(x) => x.as_ref(),
+                                _ => r.as_ref(),
+                            };
+                            if let ExprKind::Cast { ty, e: ce }
+                            | ExprKind::NotNullCast { ty, e: ce } = &inner_r.kind
+                            {
+                                if ty.class_id() == Some(list_ty) {
+                                    if let ExprKind::Local(vl) = ce.kind {
+                                        if local_has_map_get.contains(&vl)
+                                            && local_rhs_all_list_or_get.get(&vl) == Some(&true)
+                                        {
+                                            need_list_mut_cast = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                if !w_m.truncated && put_ok && put_count > 0 && need_list_mut_cast {
+                    specialised_maps.insert(m_local, m_ty);
+                    for l in local_has_map_get {
+                        if local_rhs_all_list_or_get.get(&l) == Some(&true) {
+                            mut_list_locals.insert(l);
+                            if map_get_locals.contains(&l) {
+                                nullable_map_gets.insert(l);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !specialised_maps.is_empty() {
+                let any_nullable = JType::Wildcard(Box::new(JTypeArg::Any));
+                let mut_list_jty = JType::Class {
+                    ty: list_ty,
+                    args: vec![JTypeArg::Type(any_nullable.clone())],
+                    outer: None,
+                };
+                let _ = dexrs_idioms::walk::rewrite_stmt_lists(&mut body.stmts, |list| {
+                    let mut hit = false;
+                    for st in list.iter_mut() {
+                        if let Stmt::Declare {
+                            local,
+                            init: Some(init),
+                        } = st
+                        {
+                            if let Some(&m_ty) = specialised_maps.get(local) {
+                                let target_init = unwrap_casts_mut(init);
+                                if let ExprKind::New {
+                                    ty: JType::Class { ty, args, .. },
+                                    ..
+                                } = &mut target_init.kind
+                                {
+                                    if *ty == m_ty && args.is_empty() {
+                                        *args = vec![
+                                            JTypeArg::Type(any_nullable.clone()),
+                                            JTypeArg::Type(mut_list_jty.clone()),
+                                        ];
+                                        target_init.ty = JType::Class {
+                                            ty: *ty,
+                                            args: args.clone(),
+                                            outer: None,
+                                        };
+                                        changed = true;
+                                        hit = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    hit
+                });
+
+                for &vl in &mut_list_locals {
+                    if let Some(d) = body.locals.get_mut(vl.index()) {
+                        let is_nullable = nullable_map_gets.contains(&vl)
+                            || d.kotlin.as_ref().is_some_and(|kl| kl.ty.nullable);
+                        let explicit = d.kotlin.as_ref().is_some_and(|kl| kl.explicit_type);
+                        d.ty = mut_list_jty.clone();
+                        d.kotlin = Some(KLocal {
+                            ty: KType {
+                                ty: mut_list_jty.clone(),
+                                args: vec![dexrs_ast::KTypeArg::Type(KType::nullable(
+                                    JType::class(known.object),
+                                ))],
+                                nullable: is_nullable,
+                                flexible: false,
+                                mutable: true,
+                                fun_type: None,
+                            },
+                            null: if is_nullable {
+                                KNull::Nullable
+                            } else {
+                                KNull::NotNull
+                            },
+                            explicit_type: explicit,
+                        });
+                    }
+                }
+
+                let _ = dexrs_idioms::walk::rewrite_exprs(&mut body.stmts, |e| {
+                    if let ExprKind::Call {
+                        recv: Some(r),
+                        target: InvokeTarget::Method(mid),
+                        args,
+                        ..
+                    } = &mut e.kind
+                    {
+                        let mname = s
+                            .get_method(*mid)
+                            .and_then(|ms| s.get_string(ms.name))
+                            .unwrap_or("");
+                        // Update `map.get(k)`'s `e.ty` to `MutableList<Any?>` so `dexrs-verify`
+                        // emits `check-cast List` matching the `Map<Any?, MutableList<Any?>>` return.
+                        if mname == "get"
+                            && args.len() == 1
+                            && matches!(
+                                dexrs_idioms::walk::strip_casts(r).kind,
+                                ExprKind::Local(ml) if specialised_maps.contains_key(&ml)
+                            )
+                            && e.ty != mut_list_jty
+                        {
+                            e.ty = mut_list_jty.clone();
+                            changed = true;
+                        }
+                        if matches!(mname, "add" | "addAll" | "remove" | "set" | "clear") {
+                            let target_slot: &mut Expr = match &mut r.kind {
+                                ExprKind::NotNull(x) => x.as_mut(),
+                                _ => r.as_mut(),
+                            };
+                            let unwrap_local = match &target_slot.kind {
+                                ExprKind::Cast { ty, e: ce }
+                                | ExprKind::NotNullCast { ty, e: ce }
+                                    if ty.class_id() == Some(list_ty) =>
+                                {
+                                    match ce.kind {
+                                        ExprKind::Local(vl) if mut_list_locals.contains(&vl) => {
+                                            Some(vl)
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                                _ => None,
+                            };
+                            if let Some(vl) = unwrap_local {
+                                let prov = target_slot.prov;
+                                *target_slot =
+                                    Expr::new(ExprKind::Local(vl), mut_list_jty.clone(), prov);
+                                changed = true;
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                });
+            }
+        }
+    }
+
     changed
 }
 
@@ -11687,6 +12412,254 @@ fn refine_private_r8_helpers(
         }
     }
 
+    // --- 2b. Private static helpers returning a non-null `CharSequence` (e.g.
+    //         R8 `joinToString` transform lambda `chains$lmb$11` returning a `StringTemplate`).
+    //         Only refine when EVERY xref to `m.id` is inside `class` (including folded lambdas
+    //         exclusively referenced from `class`), not an unfolded sibling class like `ConcatKt$0`
+    //         whose calls wouldn't see the `$lmb$` rename. ---
+    let has_complete_xrefs_2b = program.has_xrefs()
+        && program
+            .xref_stats()
+            .is_some_and(|st| st.skipped_definitions == 0);
+    let mut visible_callees_in_class: BTreeSet<MethodId> = BTreeSet::new();
+    let mut allowed_callers_2b: BTreeSet<MethodId> = BTreeSet::new();
+    let mut folded_origins_2b: Vec<(Option<dexrs_model::ClassId>, MethodId)> = Vec::new();
+    let mut scan_2b_truncated = false;
+    for member in &class.members {
+        if let MemberAst::Method(m) = member {
+            if m.hidden.is_none() {
+                allowed_callers_2b.insert(m.id);
+                let w = dexrs_idioms::walk::for_each_expr(&m.body.stmts, &mut |e| match &e.kind {
+                    ExprKind::Call {
+                        target: InvokeTarget::Method(cm),
+                        ..
+                    } => {
+                        visible_callees_in_class.insert(*cm);
+                    }
+                    ExprKind::KLambda(kl) => match kl.origin {
+                        dexrs_ast::LambdaOrigin::D8Class {
+                            class: lcid,
+                            forwarder: Some(fwd),
+                        } => {
+                            folded_origins_2b.push((Some(lcid), fwd));
+                        }
+                        dexrs_ast::LambdaOrigin::D8Class {
+                            class: lcid,
+                            forwarder: None,
+                        }
+                        | dexrs_ast::LambdaOrigin::KotlinClass(lcid)
+                        | dexrs_ast::LambdaOrigin::SuspendClass(lcid) => {
+                            if let Some(cdef) = program.get_class_by_id(lcid) {
+                                for md in &cdef.methods {
+                                    if s.get_string(s.method(md.id).name) == Some("invoke") {
+                                        folded_origins_2b.push((Some(lcid), md.id));
+                                    }
+                                }
+                            }
+                        }
+                        dexrs_ast::LambdaOrigin::R8Group {
+                            class: lcid,
+                            forwarder,
+                            ..
+                        } => {
+                            folded_origins_2b.push((Some(lcid), forwarder));
+                        }
+                        dexrs_ast::LambdaOrigin::Impl(origin_m) => {
+                            folded_origins_2b.push((None, origin_m));
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                });
+                if w.truncated {
+                    scan_2b_truncated = true;
+                }
+            }
+        }
+    }
+    if has_complete_xrefs_2b && !scan_2b_truncated {
+        for (lcid_opt, origin_m) in folded_origins_2b {
+            if let Some(lcid) = lcid_opt {
+                if let Some(cdef) = program.get_class_by_id(lcid) {
+                    let all_in_class = program.xrefs_to_type(cdef.ty).iter().all(|site| {
+                        s.method(site.method).class == cdef.ty
+                            || allowed_callers_2b.contains(&site.method)
+                    });
+                    if all_in_class {
+                        allowed_callers_2b.insert(origin_m);
+                        for md in &cdef.methods {
+                            allowed_callers_2b.insert(md.id);
+                        }
+                    }
+                }
+            } else if program
+                .xrefs_to_method(origin_m)
+                .iter()
+                .all(|site| allowed_callers_2b.contains(&site.method))
+            {
+                allowed_callers_2b.insert(origin_m);
+            }
+        }
+    }
+    if has_complete_xrefs_2b && !scan_2b_truncated {
+        for member in &mut class.members {
+            let MemberAst::Method(m) = member else {
+                continue;
+            };
+            if m.hidden.is_some()
+                || m.kotlin.is_some()
+                || !m.access.is_static()
+                || !m.access.is_private()
+                || m.has_no_body()
+                || !visible_callees_in_class.contains(&m.id)
+                || !program.handle_refs_to_method(m.id).is_empty()
+                || program.xrefs_to_method(m.id).iter().any(|site| {
+                    s.method(site.method).class != class.ty
+                        && !allowed_callers_2b.contains(&site.method)
+                })
+                || fuel.consume(1).is_err()
+            {
+                continue;
+            }
+            let JType::Class {
+                ty: ret_ty, args, ..
+            } = &m.ret
+            else {
+                continue;
+            };
+            if !args.is_empty() || s.type_desc(*ret_ty) != "Ljava/lang/CharSequence;" {
+                continue;
+            }
+            let mut any_ret = false;
+            let mut all_non_null = true;
+            let w = dexrs_idioms::walk::for_each_stmt(&m.body.stmts, &mut |st| {
+                if let Stmt::Return(val) = st {
+                    match val {
+                        Some(e) => {
+                            let non_null = matches!(
+                                e.kind,
+                                ExprKind::StringTemplate(_)
+                                    | ExprKind::Lit(Literal::Str(_))
+                                    | ExprKind::New { .. }
+                                    | ExprKind::KNew(_)
+                            );
+                            if non_null {
+                                any_ret = true;
+                            } else {
+                                all_non_null = false;
+                            }
+                        }
+                        None => all_non_null = false,
+                    }
+                }
+            });
+            if !w.truncated && any_ret && all_non_null {
+                let ret_kty = KType::not_null(m.ret.clone());
+                m.kotlin = Some(Box::new(synth_static_helper_decl(m, aliases, s, ret_kty)));
+                changed = true;
+            }
+        }
+    }
+
+    // Rewrite calls inside `class` to any private static helper whose synthesised `m.kotlin.name`
+    // replaced `$lambda$` with `$lmb$` (`env.rs` only records `kotlin_method_rename` when
+    // `m.kotlin.is_none()`, so setting `m.kotlin` otherwise leaves call sites printing `$lambda$`).
+    let mut lmb_renames: BTreeMap<MethodId, Box<str>> = BTreeMap::new();
+    for member in &class.members {
+        if let MemberAst::Method(m) = member {
+            if m.hidden.is_none() && m.access.is_static() && m.access.is_private() {
+                if let Some(kf) = m.kotlin.as_deref() {
+                    let raw = aliases.method_name(s, m.id);
+                    if raw.contains("$lambda$") && kf.name.as_ref() != raw {
+                        lmb_renames.insert(m.id, kf.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    if !lmb_renames.is_empty() {
+        let cls_ty = class.ty;
+        let mut rewrite_lmb_expr = |e: &mut Expr| {
+            let hit = match &e.kind {
+                ExprKind::Call {
+                    recv: None,
+                    target: InvokeTarget::Method(mid),
+                    kind: InvokeKind::Static,
+                    ..
+                } => lmb_renames.get(mid).cloned(),
+                _ => None,
+            };
+            if let Some(new_name) = hit {
+                if let ExprKind::Call { args, .. } = &mut e.kind {
+                    let taken = std::mem::take(args);
+                    e.kind = ExprKind::SynthCall {
+                        class: cls_ty,
+                        recv: None,
+                        name: new_name,
+                        type_args: Vec::new(),
+                        args: taken,
+                    };
+                    changed = true;
+                }
+            }
+        };
+        for member in &mut class.members {
+            match member {
+                MemberAst::Method(m) if m.hidden.is_none() => {
+                    let _ = dexrs_idioms::walk::rewrite_exprs(&mut m.body.stmts, |e| {
+                        rewrite_lmb_expr(e);
+                        false
+                    });
+                }
+                MemberAst::Field(f) if f.hidden.is_none() => {
+                    if let Some(init) = &mut f.init {
+                        let _ = dexrs_idioms::walk::rewrite_expr_tree(init, |e| {
+                            rewrite_lmb_expr(e);
+                            false
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(kcls) = class.kotlin.as_deref_mut() {
+            for prop in &mut kcls.properties {
+                if let Some(init) = &mut prop.init {
+                    let _ = dexrs_idioms::walk::rewrite_expr_tree(init, |e| {
+                        rewrite_lmb_expr(e);
+                        false
+                    });
+                }
+                if let Some(del) = &mut prop.delegate {
+                    let _ = dexrs_idioms::walk::rewrite_expr_tree(del, |e| {
+                        rewrite_lmb_expr(e);
+                        false
+                    });
+                }
+                if let Some(gb) = &mut prop.get_body {
+                    let _ = dexrs_idioms::walk::rewrite_exprs(&mut gb.stmts, |e| {
+                        rewrite_lmb_expr(e);
+                        false
+                    });
+                }
+                if let Some(sb) = &mut prop.set_body {
+                    let _ = dexrs_idioms::walk::rewrite_exprs(&mut sb.stmts, |e| {
+                        rewrite_lmb_expr(e);
+                        false
+                    });
+                }
+            }
+            for item in &mut kcls.init_order {
+                if let dexrs_ast::KInit::Block(stmts) = item {
+                    let _ = dexrs_idioms::walk::rewrite_exprs(stmts, |e| {
+                        rewrite_lmb_expr(e);
+                        false
+                    });
+                }
+            }
+        }
+    }
+
     // --- 3. Private static helpers with raw `FunctionN` params (`compose$lmb$0`) ---
     // Require complete xrefs so we can verify every call site is within the scanned bodies.
     if !program.has_xrefs()
@@ -11780,10 +12753,11 @@ fn refine_private_r8_helpers(
             } => {
                 folded_lambda_origins.push((Some(lcid), fwd));
             }
-            dexrs_ast::LambdaOrigin::Impl(impl_m) => {
-                folded_lambda_origins.push((None, impl_m));
+            dexrs_ast::LambdaOrigin::D8Class {
+                class: lcid,
+                forwarder: None,
             }
-            dexrs_ast::LambdaOrigin::KotlinClass(lcid)
+            | dexrs_ast::LambdaOrigin::KotlinClass(lcid)
             | dexrs_ast::LambdaOrigin::SuspendClass(lcid) => {
                 if let Some(cdef) = program.get_class_by_id(lcid) {
                     for md in &cdef.methods {
@@ -11792,6 +12766,16 @@ fn refine_private_r8_helpers(
                         }
                     }
                 }
+            }
+            dexrs_ast::LambdaOrigin::R8Group {
+                class: lcid,
+                forwarder,
+                ..
+            } => {
+                folded_lambda_origins.push((Some(lcid), forwarder));
+            }
+            dexrs_ast::LambdaOrigin::Impl(impl_m) => {
+                folded_lambda_origins.push((None, impl_m));
             }
             _ => {}
         },
@@ -11803,7 +12787,7 @@ fn refine_private_r8_helpers(
             if let Some(raw_ps) = raw_fn_helpers.get(mid) {
                 for &(pi, expected_fn_ty) in raw_ps {
                     let inferred = args.get(pi).and_then(|a| {
-                        let ExprKind::Local(l) = a.kind else {
+                        let ExprKind::Local(l) = dexrs_idioms::walk::strip_casts(a).kind else {
                             return None;
                         };
                         let kty = caller_params
@@ -11956,6 +12940,9 @@ fn refine_private_r8_helpers(
                 });
                 if all_in_scanned {
                     scanned_methods.insert(origin_m);
+                    for md in &cdef.methods {
+                        scanned_methods.insert(md.id);
+                    }
                 }
             }
         } else {
@@ -12039,10 +13026,16 @@ fn synth_static_helper_decl(
         });
     }
     let raw_name = aliases.method_name(s, m.id);
-    let name: Box<str> = if m.access.is_private() && raw_name.contains("$lambda$") {
+    let renamed_lmb = m.access.is_private() && raw_name.contains("$lambda$");
+    let name: Box<str> = if renamed_lmb {
         raw_name.replace("$lambda$", "$lmb$").into_boxed_str()
     } else {
         raw_name.into()
+    };
+    let jvm = if renamed_lmb {
+        vec![dexrs_ast::JvmAnnotation::Name(name.clone())]
+    } else {
+        Vec::new()
     };
     dexrs_ast::KotlinFunDecl {
         name,
@@ -12050,7 +13043,7 @@ fn synth_static_helper_decl(
             visibility,
             modality: dexrs_ast::Modality::Final,
             flags: dexrs_ast::KFlags::NONE,
-            jvm: Vec::new(),
+            jvm,
         },
         type_params: Vec::new(),
         receiver: None,
@@ -12132,6 +13125,7 @@ mod tests {
                 BTreeSet::new(),
                 BTreeSet::new(),
                 None,
+                BTreeMap::new(),
             );
             let mut fuel = Fuel::new(1000);
             assert!(
@@ -12148,6 +13142,7 @@ mod tests {
                 BTreeSet::new(),
                 BTreeSet::new(),
                 Some(BTreeMap::new()),
+                BTreeMap::new(),
             );
             let mut fuel = Fuel::new(1000);
             assert!(
@@ -12165,6 +13160,7 @@ mod tests {
                     BTreeSet::new(),
                     BTreeSet::new(),
                     Some(map),
+                    BTreeMap::new(),
                 );
                 let mut fuel = Fuel::new(1000);
                 assert!(

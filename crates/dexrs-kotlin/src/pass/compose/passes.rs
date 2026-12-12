@@ -17,7 +17,7 @@ use dexrs_model::{
 
 use super::analysis::{
     AnalyzedCompose, ComposableCallSite, ConsumeSite, MovableGroupSite, ParamSlotKind,
-    RememberKeySpec, RememberSite, analyze_method,
+    RememberKeySpec, RememberSite, analyze_method, function_interface_arity,
 };
 use super::holders::{find_block_impl_method, translate_block_method_to_klambda};
 use super::roles::ComposeRoles;
@@ -229,6 +229,11 @@ fn apply_composable_fun_decl(
         if kd.params.len() > expected_value_params {
             kd.params.truncate(expected_value_params);
         }
+        for p in &mut kd.params {
+            if let Some(jvm_ty) = m.body.local(p.local).and_then(|d| d.ty.class_id()) {
+                upgrade_composable_fun_type(&mut p.ty, jvm_ty, facts.program, &kp.program);
+            }
+        }
         return;
     }
 
@@ -242,6 +247,30 @@ fn apply_composable_fun_decl(
         build_fun_decl_from_jvm(m, class_id, class_ty, real_count, is_ovr, facts, kp)
     };
     m.kotlin = Some(Box::new(kdecl));
+}
+
+/// Restores `KFunType::composable = true` when R8 stripped `@Composable` from `KmType::annotations`,
+/// proven by the exact Compose JVM `FunctionN` arity expansion `n == k + 1 + ceil(k / 10).max(1)`.
+fn upgrade_composable_fun_type(
+    kty: &mut KType,
+    jvm_ty: TypeId,
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+) {
+    let Some(ft) = kty.fun_type.as_deref_mut() else {
+        return;
+    };
+    if ft.composable || ft.suspend {
+        return;
+    }
+    let Some(jvm_n) = function_interface_arity(program, kp, jvm_ty) else {
+        return;
+    };
+    let k = ft.params.len() + usize::from(ft.receiver.is_some());
+    let expected = k + 1 + k.div_ceil(10).max(1);
+    if jvm_n == expected {
+        ft.composable = true;
+    }
 }
 
 /// Synthesizes a [`KotlinFunDecl`] for a metadata-stripped `@Composable` function from its JVM
@@ -548,7 +577,10 @@ fn build_fun_decl_from_km(
         let Some(jp) = m.params.get(ast_idx) else {
             break;
         };
-        let kty = km_type_to_ktype(&vp.type_, facts.program, &tp_scope);
+        let mut kty = km_type_to_ktype(&vp.type_, facts.program, &tp_scope);
+        if let Some(jvm_ty) = m.body.local(jp.local).and_then(|d| d.ty.class_id()) {
+            upgrade_composable_fun_type(&mut kty, jvm_ty, facts.program, &kp.program);
+        }
         params.push(KParam {
             local: jp.local,
             name: vp.name.clone().into_boxed_str(),
@@ -875,18 +907,211 @@ fn run_restart_group(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel)
         }
     }
 
+    let mut seen_tails: BTreeSet<(ClassId, Option<MethodId>)> = BTreeSet::new();
+    let mut ext_restart_cache: BTreeMap<(ClassId, MethodId), bool> = BTreeMap::new();
     for (cid, imp) in tails_to_hide {
+        if !seen_tails.insert((cid, imp)) {
+            continue;
+        }
         let reason = HiddenReason::new(HideKind::Kotlin(KotlinHide::ComposeRestart));
-        if hide::hide(unit, MemberKey::Class(cid), reason.clone()) {
+        let can_hide_class =
+            can_hide_restart_class(unit, facts, kp, cid, fuel, &mut ext_restart_cache);
+        if can_hide_class && hide::hide(unit, MemberKey::Class(cid), reason.clone()) {
             changed = true;
         }
         if let Some(mid) = imp {
-            if hide::hide(unit, MemberKey::Method(mid), reason) {
+            let refs = printed_refs_without(unit, facts.symbols(), MemberKey::Method(mid));
+            if !refs.truncated
+                && !refs.refers_to(unit, MemberKey::Method(mid))
+                && hide::hide(unit, MemberKey::Method(mid), reason)
+            {
                 changed = true;
             }
         }
     }
     changed
+}
+
+/// Checks whether restart lambda class `cid` residing in `unit` can be safely hidden.
+///
+/// Same-unit references are verified directly on the transformed AST via `printed_refs_without`.
+/// Every cross-unit reference (from another unit `B`, across type, method, and field xrefs) must
+/// belong to a Kotlin composable whose verified Compose analysis owns `cid` in `elision.restart`
+/// and leaves no surviving reference to `cid` outside its deleted Compose scaffolding.
+fn can_hide_restart_class(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    kp: &KotlinPlanned,
+    cid: ClassId,
+    fuel: &mut Fuel,
+    ext_cache: &mut BTreeMap<(ClassId, MethodId), bool>,
+) -> bool {
+    let Some(c) = unit.class(cid) else {
+        return false;
+    };
+    let Some(def) = facts.program.get_class_by_id(cid) else {
+        return false;
+    };
+    let tail_methods: BTreeSet<MethodId> = def.methods.iter().map(|m| m.id).collect();
+    let mut ext_methods: BTreeSet<MethodId> = BTreeSet::new();
+    for site in facts.program.xrefs_to_type(c.ty) {
+        if !tail_methods.contains(&site.method) {
+            ext_methods.insert(site.method);
+        }
+    }
+    for &tm in &tail_methods {
+        for site in facts.program.xrefs_to_method(tm) {
+            if !tail_methods.contains(&site.method) {
+                ext_methods.insert(site.method);
+            }
+        }
+    }
+    for f in &def.fields {
+        for site in facts.program.xrefs_to_field(f.id) {
+            if !tail_methods.contains(&site.method) {
+                ext_methods.insert(site.method);
+            }
+        }
+    }
+
+    for ext_m in ext_methods {
+        let Some((rc, _)) = facts.program.method_def(ext_m) else {
+            return false;
+        };
+        let Some(ru) = facts.plan.unit_of(rc.id) else {
+            return false;
+        };
+        if ru == facts.unit {
+            // Same-unit references are checked below via `printed_refs_without`.
+            continue;
+        }
+        let verified = if let Some(&cached) = ext_cache.get(&(cid, ext_m)) {
+            cached
+        } else {
+            let ok = verify_external_restart_owner(facts, kp, cid, c.ty, ru, ext_m, fuel);
+            ext_cache.insert((cid, ext_m), ok);
+            ok
+        };
+        if !verified {
+            return false;
+        }
+    }
+
+    let refs = printed_refs_without(unit, facts.symbols(), MemberKey::Class(cid));
+    !refs.truncated && !refs.refers_to(unit, MemberKey::Class(cid))
+}
+
+fn verify_external_restart_owner(
+    facts: &UnitFacts<'_>,
+    kp: &KotlinPlanned,
+    cid: ClassId,
+    class_ty: TypeId,
+    ext_unit: dexrs_idioms::UnitId,
+    ext_m: MethodId,
+    fuel: &mut Fuel,
+) -> bool {
+    if !kp.units.is_kotlin_unit(ext_unit)
+        || !kp.program.facts().is_composable(ext_m)
+        || kp.program.options().compose_plain
+    {
+        return false;
+    }
+    if fuel.consume(1).is_err() {
+        return false;
+    }
+    let Some(ext_ir) = (facts.lift_other)(ext_m) else {
+        return false;
+    };
+    let lang_fn = |u| kp.units.is_kotlin_unit(u);
+    let unit_of = |c| facts.plan.unit_of(c);
+    let added = facts.plan.stage().map(dexrs_idioms::StagePlan::added_refs);
+    let start_rem = fuel.remaining();
+    let cx = PlanCx::new(
+        facts.program,
+        &kp.program,
+        &lang_fn,
+        &unit_of,
+        added,
+        facts.lift_other,
+        Fuel::new(start_rem),
+    );
+    let res = analyze_method(&cx, ext_m, &ext_ir);
+    let spent = start_rem.saturating_sub(cx.fuel_left());
+    let _ = fuel.consume(spent);
+    let Ok(ext_analyzed) = res else {
+        return false;
+    };
+    if !ext_analyzed.elision.restart.iter().any(|t| t.class == cid) {
+        return false;
+    }
+    let del_bbs: BTreeSet<dexrs_ir::BlockId> = ext_analyzed
+        .elision
+        .deleted_blocks
+        .iter()
+        .copied()
+        .collect();
+    let del_iis: BTreeSet<dexrs_ir::InstId> = ext_analyzed
+        .elision
+        .deleted_insts
+        .iter()
+        .map(|&(ii, _)| ii)
+        .collect();
+    for (bi, blk) in ext_ir.blocks.iter().enumerate() {
+        let bid = dexrs_ir::BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
+        if del_bbs.contains(&bid) {
+            continue;
+        }
+        for &ii in &blk.insts {
+            if del_iis.contains(&ii) {
+                continue;
+            }
+            if inst_references_type(facts.program, &ext_ir, ii, class_ty) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn inst_references_type(
+    program: &Program<'_>,
+    ir: &dexrs_ir::MethodIr,
+    ii: dexrs_ir::InstId,
+    target_ty: TypeId,
+) -> bool {
+    let Some(inst) = ir.inst(ii) else {
+        return false;
+    };
+    let s = program.symbols();
+    let matches_ty = |ty: TypeId| -> bool {
+        ty == target_ty || s.type_desc(ty).trim_start_matches('[') == s.type_desc(target_ty)
+    };
+    match inst.op {
+        dexrs_ir::Op::Const {
+            value: dexrs_ir::ConstValue::Class(ty),
+            ..
+        }
+        | dexrs_ir::Op::InstanceOf { ty, .. }
+        | dexrs_ir::Op::CheckCast { ty, .. }
+        | dexrs_ir::Op::NewInstance { ty, .. }
+        | dexrs_ir::Op::NewArray { ty, .. }
+        | dexrs_ir::Op::FilledNewArray { ty, .. } => matches_ty(ty),
+        dexrs_ir::Op::StaticGet {
+            field: dexrs_ir::FieldTarget::Field(f),
+            ..
+        }
+        | dexrs_ir::Op::StaticPut { field: f, .. }
+        | dexrs_ir::Op::InstanceGet { field: f, .. }
+        | dexrs_ir::Op::InstancePut { field: f, .. } => {
+            let fs = s.field(f);
+            matches_ty(fs.class) || matches_ty(fs.ty)
+        }
+        dexrs_ir::Op::Invoke {
+            target: InvokeTarget::Method(m),
+            ..
+        } => matches_ty(s.method(m).class),
+        _ => false,
+    }
 }
 
 fn remove_restart_stmts(
@@ -1742,6 +1967,8 @@ fn is_skip_only_or_mask_branch(branch: &[Stmt], analyzed: &AnalyzedCompose) -> b
                 saw_skip = true;
             }
             Stmt::Expr(e) if matches!(e.kind, ExprKind::Assign { .. }) => {}
+            Stmt::Declare { init: Some(e), .. }
+                if expr_has_role(e, analyzed, &[ComposeRole::Mask, ComposeRole::Const]) => {}
             _ => return false,
         }
     }

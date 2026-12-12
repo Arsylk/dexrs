@@ -136,7 +136,7 @@ fn plan_inner(
     if is_cancelled() {
         return None;
     }
-    let memberships = units::memberships(program, &decl_refs);
+    let memberships = units::memberships(program, &decl_refs, kotlin_program.as_ref());
     let bridges = bridges::Bridges::compute(program, &opts.erase_class);
     if is_cancelled() {
         return None;
@@ -249,7 +249,7 @@ pub fn replan_aliases(
     let run = StageRun::of(base_plan);
     let irs = StageIrs::new(run, opts, hooks);
     let kotlin_program = crate::kotlin_plan::of(base_plan).map(|kp| &kp.program);
-    let memberships = units::memberships(program, decl_refs);
+    let memberships = units::memberships(program, decl_refs, kotlin_program);
     let bridges = bridges::Bridges::compute(program, &opts.erase_class);
     let aliases = aliases::compute(
         program,
@@ -288,7 +288,7 @@ pub fn plan_units(program: &Program<'_>, decl_refs: &DeclRefs) -> Vec<UnitParts>
 /// table, which no caller reaches since every unit and the export refuse the plan
 /// (`docs/PLUGINS.md` §3.2).
 fn fatal_plan(program: &Program<'_>, decl_refs: &DeclRefs, run: StageRun) -> Plan {
-    let memberships = units::memberships(program, decl_refs);
+    let memberships = units::memberships(program, decl_refs, None);
     let parts = PlanParts {
         units: units::to_parts(&memberships),
         framework: framework_info(program),

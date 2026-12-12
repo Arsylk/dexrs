@@ -30,6 +30,7 @@ pub(crate) mod nullsafe;
 pub(crate) mod objects;
 pub(crate) mod properties;
 pub(crate) mod r8;
+pub(crate) mod stdlib;
 pub(crate) mod templates;
 pub(crate) mod when_;
 

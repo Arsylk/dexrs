@@ -411,6 +411,8 @@ pub struct RuntimeMap {
     intercepted_refs: Vec<MethodId>,
     probe_refs: Vec<MethodId>,
     get_or_throw_refs: Vec<MethodId>,
+    /// `Composer.shouldExecute(boolean, int)Z` (Compose 1.8+, including R8-reordered `(int, boolean)Z`), sorted.
+    should_execute: Vec<MethodId>,
 }
 
 /// The kotlinx `suspendCancellableCoroutine` roles (`docs/KOTLIN.md` §4.2 K4-8 row), resolved
@@ -447,6 +449,7 @@ impl Default for RuntimeMap {
             intercepted_refs: Vec::new(),
             probe_refs: Vec::new(),
             get_or_throw_refs: Vec::new(),
+            should_execute: Vec::new(),
         }
     }
 }
@@ -626,6 +629,13 @@ impl RuntimeMap {
     #[must_use]
     pub fn is_safe_continuation_get_or_throw(&self, m: MethodId) -> bool {
         self.get_or_throw_refs.binary_search(&m).is_ok()
+    }
+
+    /// `Composer.shouldExecute(boolean, int)Z` (Compose 1.8+, including R8-reordered `(int, boolean)Z`),
+    /// sorted.
+    #[must_use]
+    pub fn should_execute(&self) -> &[MethodId] {
+        &self.should_execute
     }
 
     /// The report rows, in [`RuntimeRole::ALL`] order.
@@ -2601,6 +2611,12 @@ fn reified_marker(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
 /// `check-cast`) taking an `int` constant and returning X or that implementer.
 fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut RuntimeMap) {
     const MIN: usize = 16;
+    struct ComposeCand {
+        ty: TypeId,
+        confirmed: Vec<MethodId>,
+        starts: BTreeSet<MethodId>,
+        all: Vec<MethodId>,
+    }
     let p = cx.program;
     let s = p.symbols();
     let Some(int) = s.lookup_type("I") else {
@@ -2627,7 +2643,7 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
             }
         }
     }
-    let mut found: Vec<(TypeId, Vec<MethodId>, BTreeSet<MethodId>)> = Vec::new();
+    let mut found: Vec<ComposeCand> = Vec::new();
     for (x, ms) in by_x {
         if ms.len() < MIN {
             continue;
@@ -2649,21 +2665,29 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
             }
         }
         if confirmed.len() >= MIN {
-            found.push((x, confirmed, start_methods));
+            found.push(ComposeCand {
+                ty: x,
+                confirmed,
+                starts: start_methods,
+                all: ms,
+            });
         }
     }
-    let [(x, composables, start_methods)] = found.as_slice() else {
+    let [cand] = found.as_slice() else {
         if found.len() > 1 {
             out.set(
                 R::Composer,
-                RoleResolution::Ambiguous(
-                    found.iter().map(|(t, _, _)| RoleMember::Type(*t)).collect(),
-                ),
+                RoleResolution::Ambiguous(found.iter().map(|c| RoleMember::Type(c.ty)).collect()),
             );
         }
         return;
     };
-    let (x, composables, start_methods) = (*x, composables.clone(), start_methods.clone());
+    let (x, composables, start_methods, all_x_ms) = (
+        cand.ty,
+        cand.confirmed.clone(),
+        cand.starts.clone(),
+        cand.all.clone(),
+    );
     out.set(
         R::Composer,
         RoleResolution::Resolved {
@@ -2707,6 +2731,7 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
     let mut restart_lambdas: BTreeSet<TypeId> = BTreeSet::new();
     let mut get_skippings: BTreeSet<MethodId> = BTreeSet::new();
     let mut skip_to_ends: BTreeSet<MethodId> = BTreeSet::new();
+    let mut should_executes: BTreeSet<MethodId> = BTreeSet::new();
     let mut changed_obj: BTreeSet<MethodId> = BTreeSet::new();
     let mut changed_inst: BTreeSet<MethodId> = BTreeSet::new();
     let mut changed_prims: BTreeMap<&str, BTreeSet<MethodId>> = BTreeMap::new();
@@ -2801,7 +2826,8 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
             }
         }
 
-        // `getSkipping()` -> branch calling only `skipToGroupEnd()`.
+        // `getSkipping()` / `shouldExecute(ZI)Z` (or R8-reordered `(IZ)Z`) -> branch calling only
+        // `skipToGroupEnd()`.
         for b in &ir.blocks {
             let Terminator::If {
                 cond,
@@ -2820,14 +2846,30 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
             else {
                 continue;
             };
-            if !is_composer_method(*gs) || shape::proto_desc(p, *gs) != "()Z" {
+            if !is_composer_method(*gs) {
                 continue;
             }
-            let skip_bb = match cond {
-                Cond::Ne => then_,
-                Cond::Eq => else_,
-                _ => continue,
+            let pdesc = shape::proto_desc(p, *gs);
+            let is_should_exec = pdesc == "(ZI)Z" || pdesc == "(IZ)Z";
+            if pdesc != "()Z" && !is_should_exec {
+                continue;
+            }
+            let skip_bb = if is_should_exec {
+                match cond {
+                    Cond::Eq => then_,
+                    Cond::Ne => else_,
+                    _ => continue,
+                }
+            } else {
+                match cond {
+                    Cond::Ne => then_,
+                    Cond::Eq => else_,
+                    _ => continue,
+                }
             };
+            if is_should_exec {
+                should_executes.insert(*gs);
+            }
             if let Some(sb) = ir.block(skip_bb) {
                 let calls_in_sb: Vec<MethodId> = sb
                     .insts
@@ -2842,7 +2884,9 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
                     .collect();
                 if let [only] = calls_in_sb.as_slice() {
                     if is_composer_method(*only) && shape::proto_desc(p, *only) == "()V" {
-                        get_skippings.insert(*gs);
+                        if !is_should_exec {
+                            get_skippings.insert(*gs);
+                        }
                         skip_to_ends.insert(*only);
                     }
                 }
@@ -2992,6 +3036,8 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
         R::UpdateScope,
         scopes.into_iter().map(RoleMember::Method).collect(),
     );
+    let get_skipping_set = get_skippings.clone();
+    let skip_to_end_set = skip_to_ends.clone();
     set(
         R::GetSkipping,
         if get_skippings.is_empty() {
@@ -3066,6 +3112,10 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
         ] {
             set(role, on_x(desc));
         }
+    }
+
+    if !should_executes.is_empty() {
+        out.should_execute = should_executes.into_iter().collect();
     }
 
     if !out.get(R::Changed).is_resolved() {
@@ -3241,6 +3291,19 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
     set(R::ComposableLambda, factories(&["X", "I", "Z", OBJ]));
     set(R::ComposableLambdaInstance, factories(&["I", "Z", OBJ]));
 
+    // Disambiguate `traceEventEnd`, `getDefaultsInvalid`, `startDefaults`, `endDefaults`,
+    // `endReplaceGroup`, and `endMovableGroup` from CFG context when descriptor-only lookup was
+    // ambiguous (e.g. obfuscated Compose 1.7+/1.8+ APKs like mobywatel and chatgpt).
+    resolve_compose_context_roles(
+        cx,
+        x,
+        &composables,
+        &all_x_ms,
+        &get_skipping_set,
+        &skip_to_end_set,
+        out,
+    );
+
     if !out.get(R::RememberComposableLambda).is_resolved()
         || !out.get(R::ComposableLambda).is_resolved()
     {
@@ -3254,6 +3317,468 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
             out,
         );
     }
+}
+
+/// Disambiguates obfuscated Compose sub-roles (`traceEventEnd`, `getDefaultsInvalid`,
+/// `startDefaults`, `endDefaults`, `endReplaceGroup`, `endMovableGroup`) from CFG context across
+/// sampled composables when descriptor-only lookup on `Composer` was ambiguous.
+fn resolve_compose_context_roles(
+    cx: &mut Cx<'_, '_, '_>,
+    composer_iface: TypeId,
+    composables: &[MethodId],
+    all_x_ms: &[MethodId],
+    get_skippings: &BTreeSet<MethodId>,
+    skip_to_ends: &BTreeSet<MethodId>,
+    out: &mut RuntimeMap,
+) {
+    let p = cx.program;
+    let s = p.symbols();
+    // Only promote interface methods on `composer_iface` into `RuntimeMap` roles that R8 may
+    // otherwise inline into differently-named `ComposerImpl` internals (e.g. `endReplaceGroup` ->
+    // `ComposerImpl.end()`); per-method `ComposeRoles::disambiguate_from_ir` handles those.
+    let is_on_iface = |m: MethodId| s.method(m).class == composer_iface;
+
+    // 1. `traceEventEnd()V`: sole static `()V` call inside `if (isTraceInProgress()) { ... }`.
+    let trace_in_prog: BTreeSet<MethodId> = out.methods(R::IsTraceInProgress).into_iter().collect();
+    let trace_start: BTreeSet<MethodId> = out.methods(R::TraceEventStart).into_iter().collect();
+    if !out.get(R::TraceEventEnd).is_resolved() && !trace_in_prog.is_empty() {
+        let mut te_ends: BTreeSet<MethodId> = BTreeSet::new();
+        for &m in composables {
+            let Some(ir) = cx.lift(m) else { continue };
+            for b in &ir.blocks {
+                let Terminator::If {
+                    cond,
+                    lhs,
+                    rhs: None,
+                    then_,
+                    else_,
+                } = b.term
+                else {
+                    continue;
+                };
+                let Some(Op::Invoke {
+                    target: InvokeTarget::Method(tm),
+                    ..
+                }) = shape::def_op(&ir, lhs)
+                else {
+                    continue;
+                };
+                if !trace_in_prog.contains(tm) {
+                    continue;
+                }
+                let taken = match cond {
+                    Cond::Ne => then_,
+                    Cond::Eq => else_,
+                    _ => continue,
+                };
+                if let Some(tb) = ir.block(taken) {
+                    let calls: Vec<MethodId> = tb
+                        .insts
+                        .iter()
+                        .filter_map(|&ii| match ir.inst(ii)?.op {
+                            Op::Invoke {
+                                kind: InvokeKind::Static,
+                                target: InvokeTarget::Method(cm),
+                                ..
+                            } => Some(cm),
+                            _ => None,
+                        })
+                        .collect();
+                    if let [only] = calls.as_slice() {
+                        if shape::proto_desc(p, *only) == "()V" && !trace_start.contains(only) {
+                            te_ends.insert(*only);
+                        }
+                    }
+                }
+            }
+        }
+        if !te_ends.is_empty() {
+            let res = one(te_ends.into_iter().map(RoleMember::Method).collect());
+            if res.is_resolved() {
+                out.set(R::TraceEventEnd, res);
+            }
+        }
+    }
+
+    // 2. `getDefaultsInvalid()Z`, `startDefaults()V`, `endDefaults()V` from defaulted composables.
+    if !skip_to_ends.is_empty()
+        && (!out.get(R::GetDefaultsInvalid).is_resolved()
+            || !out.get(R::StartDefaults).is_resolved()
+            || !out.get(R::EndDefaults).is_resolved())
+    {
+        let int_ty = s.lookup_type("I");
+        let defaulted_ms: Vec<MethodId> = all_x_ms
+            .iter()
+            .copied()
+            .filter(|&m| {
+                int_ty.is_some_and(|it| {
+                    shape::signature(p, m).is_some_and(|(ps, _)| {
+                        ps.iter().rev().take_while(|&&t| t == it).count() >= 2
+                    })
+                })
+            })
+            .take(32)
+            .collect();
+        let mut gdi_cands: BTreeSet<MethodId> = BTreeSet::new();
+        let mut sd_cands: BTreeSet<MethodId> = BTreeSet::new();
+        let mut ed_cands: BTreeSet<MethodId> = BTreeSet::new();
+
+        for m in defaulted_ms {
+            let Some(ir) = cx.lift(m) else { continue };
+            let mut local_gdi: BTreeSet<MethodId> = BTreeSet::new();
+            let mut gdi_blocks: BTreeSet<dexrs_ir::BlockId> = BTreeSet::new();
+            for (bi, b) in ir.blocks.iter().enumerate() {
+                let Terminator::If {
+                    cond,
+                    lhs,
+                    rhs: None,
+                    then_,
+                    else_,
+                } = b.term
+                else {
+                    continue;
+                };
+                let Some(Op::Invoke {
+                    target: InvokeTarget::Method(cm),
+                    ..
+                }) = shape::def_op(&ir, lhs)
+                else {
+                    continue;
+                };
+                if !is_on_iface(*cm)
+                    || shape::proto_desc(p, *cm) != "()Z"
+                    || get_skippings.contains(cm)
+                {
+                    continue;
+                }
+                let false_bb = match cond {
+                    Cond::Eq => then_,
+                    Cond::Ne => else_,
+                    _ => continue,
+                };
+                let calls_skip_with_masks = ir.block(false_bb).is_some_and(|sb| {
+                    let mut saw_skip = false;
+                    for &ii in &sb.insts {
+                        let Some(inst) = ir.inst(ii) else {
+                            return false;
+                        };
+                        match inst.op {
+                            Op::Invoke {
+                                target: InvokeTarget::Method(sm),
+                                ..
+                            } if skip_to_ends.contains(&sm) => {
+                                if saw_skip {
+                                    return false;
+                                }
+                                saw_skip = true;
+                            }
+                            Op::Const { .. }
+                            | Op::Phi { .. }
+                            | Op::Binary {
+                                op: BinOp::And | BinOp::Or | BinOp::Shl | BinOp::Shr | BinOp::Ushr,
+                                ..
+                            } => {}
+                            _ => return false,
+                        }
+                    }
+                    saw_skip
+                });
+                if calls_skip_with_masks {
+                    local_gdi.insert(*cm);
+                    gdi_cands.insert(*cm);
+                    if let Ok(idx) = u32::try_from(bi) {
+                        gdi_blocks.insert(dexrs_ir::BlockId(idx));
+                    }
+                }
+            }
+            if local_gdi.is_empty() {
+                continue;
+            }
+            // Find `startDefaults()V`: `()V` call on composer right before `($changed & 1) == 0`
+            // whose non-zero edge goes to a `gdi_blocks` block.
+            let mut local_sd: BTreeSet<MethodId> = BTreeSet::new();
+            for b in &ir.blocks {
+                let Terminator::If {
+                    lhs, then_, else_, ..
+                } = b.term
+                else {
+                    continue;
+                };
+                let goes_to_gdi = gdi_blocks.contains(&then_) || gdi_blocks.contains(&else_);
+                if !goes_to_gdi {
+                    continue;
+                }
+                let tests_bit1 = matches!(
+                    shape::def_op(&ir, lhs),
+                    Some(Op::Binary { op: BinOp::And, lhs: al, rhs: ar, .. })
+                        if matches!(
+                            shape::def_op(&ir, *ar),
+                            Some(Op::Const { value: ConstValue::I32(1), .. })
+                        ) || matches!(
+                            shape::def_op(&ir, *al),
+                            Some(Op::Const { value: ConstValue::I32(1), .. })
+                        )
+                );
+                if !tests_bit1 {
+                    continue;
+                }
+                for &ii in b.insts.iter().rev() {
+                    if let Some(Op::Invoke {
+                        target: InvokeTarget::Method(cm),
+                        ..
+                    }) = ir.inst(ii).map(|i| i.op)
+                    {
+                        if is_on_iface(cm)
+                            && shape::proto_desc(p, cm) == "()V"
+                            && !skip_to_ends.contains(&cm)
+                        {
+                            local_sd.insert(cm);
+                            sd_cands.insert(cm);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Find `endDefaults()V`: `()V` call on composer directly before `isTraceInProgress()`
+            // whose taken branch calls `traceEventStart` (not `traceEventEnd`, avoiding false
+            // matches on `endReplaceGroup()` before the trailing `traceEventEnd()`).
+            if !local_sd.is_empty() && !trace_in_prog.is_empty() {
+                for b in &ir.blocks {
+                    let Terminator::If {
+                        cond: t_cond @ (Cond::Eq | Cond::Ne),
+                        lhs: t_lhs,
+                        rhs: None,
+                        then_: t_then,
+                        else_: t_else,
+                    } = b.term
+                    else {
+                        continue;
+                    };
+                    let taken_bb = match t_cond {
+                        Cond::Ne => t_then,
+                        Cond::Eq => t_else,
+                        _ => continue,
+                    };
+                    let taken_calls_start = ir.block(taken_bb).is_some_and(|tb| {
+                        tb.insts.iter().any(|&ii| {
+                            matches!(
+                                ir.inst(ii).map(|i| i.op),
+                                Some(Op::Invoke { target: InvokeTarget::Method(cm), .. })
+                                    if trace_start.contains(&cm)
+                            )
+                        })
+                    });
+                    if !taken_calls_start {
+                        continue;
+                    }
+                    let mut last_void: Option<MethodId> = None;
+                    for &ii in &b.insts {
+                        if let Some(Op::Invoke {
+                            dst,
+                            target: InvokeTarget::Method(cm),
+                            ..
+                        }) = ir.inst(ii).map(|i| i.op)
+                        {
+                            if trace_in_prog.contains(&cm) && dst == Some(t_lhs) {
+                                if let Some(ed) = last_void {
+                                    ed_cands.insert(ed);
+                                }
+                                break;
+                            }
+                            if is_on_iface(cm)
+                                && shape::proto_desc(p, cm) == "()V"
+                                && !skip_to_ends.contains(&cm)
+                                && !local_sd.contains(&cm)
+                            {
+                                last_void = Some(cm);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !out.get(R::GetDefaultsInvalid).is_resolved() && !gdi_cands.is_empty() {
+            let res = one(gdi_cands.into_iter().map(RoleMember::Method).collect());
+            if res.is_resolved() {
+                out.set(R::GetDefaultsInvalid, res);
+            }
+        }
+        if !out.get(R::StartDefaults).is_resolved() && !sd_cands.is_empty() {
+            let res = one(sd_cands.into_iter().map(RoleMember::Method).collect());
+            if res.is_resolved() {
+                out.set(R::StartDefaults, res);
+            }
+        }
+        if !out.get(R::EndDefaults).is_resolved() && !ed_cands.is_empty() {
+            let res = one(ed_cands.into_iter().map(RoleMember::Method).collect());
+            if res.is_resolved() {
+                out.set(R::EndDefaults, res);
+            }
+        }
+    }
+
+    // 3. `endReplaceGroup()V` and `endMovableGroup()V` via CFG nesting balance.
+    let mut excluded_voids: BTreeSet<MethodId> = skip_to_ends.clone();
+    excluded_voids.extend(out.methods(R::StartDefaults));
+    excluded_voids.extend(out.methods(R::EndDefaults));
+
+    for (start_role, end_role) in [
+        (R::StartReplaceGroup, R::EndReplaceGroup),
+        (R::StartMovableGroup, R::EndMovableGroup),
+    ] {
+        if out.get(end_role).is_resolved() {
+            continue;
+        }
+        let starts: BTreeSet<MethodId> = out.methods(start_role).into_iter().collect();
+        if starts.is_empty() {
+            continue;
+        }
+        let mut sample_ms: Vec<MethodId> = Vec::new();
+        for &sm in &starts {
+            for site in p.xrefs_to_method(sm).iter().take(24) {
+                if !sample_ms.contains(&site.method) {
+                    sample_ms.push(site.method);
+                    if sample_ms.len() >= 24 {
+                        break;
+                    }
+                }
+            }
+            if sample_ms.len() >= 24 {
+                break;
+            }
+        }
+        let start_xref_total: usize = starts.iter().map(|&sm| p.xrefs_to_method(sm).len()).sum();
+        let mut balanced_cands: BTreeSet<MethodId> = BTreeSet::new();
+        for m in sample_ms {
+            let Some(ir) = cx.lift(m) else { continue };
+            let mut voids: BTreeSet<MethodId> = BTreeSet::new();
+            for (_, c, _, _) in shape::calls(&ir) {
+                if is_on_iface(c)
+                    && shape::proto_desc(p, c) == "()V"
+                    && !excluded_voids.contains(&c)
+                {
+                    // Guard against unrelated high-frequency Composer methods (e.g.
+                    // `startReusableNode` on chatgpt) accidentally matching a single call count:
+                    // a true group-end method cannot vastly outnumber its start method, and its
+                    // callers outside `Composer`/`ComposerImpl` must also call `starts`.
+                    let c_xrefs = p.xrefs_to_method(c);
+                    if c_xrefs.len() > start_xref_total.saturating_mul(3).saturating_add(4) {
+                        continue;
+                    }
+                    let all_sampled_callers_call_start = c_xrefs.iter().take(16).all(|site| {
+                        let caller_cls = s.method(site.method).class;
+                        caller_cls == composer_iface
+                            || p.callees(site.method)
+                                .any(|(_, cal, _)| starts.contains(&cal))
+                    });
+                    if all_sampled_callers_call_start {
+                        voids.insert(c);
+                    }
+                }
+            }
+            let matching: Vec<MethodId> = voids
+                .into_iter()
+                .filter(|&cand| balances_group_in_ir(&ir, &starts, cand))
+                .collect();
+            if let [only] = matching.as_slice() {
+                balanced_cands.insert(*only);
+            }
+        }
+        if !balanced_cands.is_empty() {
+            let res = one(balanced_cands.into_iter().map(RoleMember::Method).collect());
+            if res.is_resolved() {
+                excluded_voids.extend(res.members().iter().filter_map(|m| match m {
+                    RoleMember::Method(id) => Some(*id),
+                    _ => None,
+                }));
+                out.set(end_role, res);
+            }
+        }
+    }
+}
+
+/// Checks whether `end_m` balances every call to a method in `starts` across `ir`'s CFG
+/// (nesting depth never goes negative and returns to 0 on every `Return`).
+fn balances_group_in_ir(ir: &MethodIr, starts: &BTreeSet<MethodId>, end_m: MethodId) -> bool {
+    let mut entry_depth: BTreeMap<dexrs_ir::BlockId, usize> = BTreeMap::new();
+    let mut queue = std::collections::VecDeque::new();
+    entry_depth.insert(ir.entry, 0);
+    queue.push_back(ir.entry);
+    let mut saw_end = false;
+
+    while let Some(bid) = queue.pop_front() {
+        let Some(&d0) = entry_depth.get(&bid) else {
+            continue;
+        };
+        let mut depth = d0;
+        let Some(blk) = ir.block(bid) else {
+            return false;
+        };
+        for &ii in &blk.insts {
+            if let Some(Op::Invoke {
+                target: InvokeTarget::Method(m),
+                ..
+            }) = ir.inst(ii).map(|i| i.op)
+            {
+                if starts.contains(&m) {
+                    depth = depth.saturating_add(1);
+                } else if m == end_m {
+                    let Some(d) = depth.checked_sub(1) else {
+                        return false;
+                    };
+                    depth = d;
+                    saw_end = true;
+                }
+            }
+        }
+        match blk.term {
+            Terminator::Return(_) => {
+                if depth != 0 {
+                    return false;
+                }
+            }
+            Terminator::Throw(_) | Terminator::Unreachable => {}
+            Terminator::Goto(t) => {
+                if let Some(&prev) = entry_depth.get(&t) {
+                    if prev != depth {
+                        return false;
+                    }
+                } else {
+                    entry_depth.insert(t, depth);
+                    queue.push_back(t);
+                }
+            }
+            Terminator::If { then_, else_, .. } => {
+                for t in [then_, else_] {
+                    if let Some(&prev) = entry_depth.get(&t) {
+                        if prev != depth {
+                            return false;
+                        }
+                    } else {
+                        entry_depth.insert(t, depth);
+                        queue.push_back(t);
+                    }
+                }
+            }
+            Terminator::Switch { table, default, .. } => {
+                let mut succs = vec![default];
+                if let Some(st) = ir.switch_tables.get(table.index()) {
+                    succs.extend(st.cases.iter().map(|c| c.target));
+                }
+                for t in succs {
+                    if let Some(&prev) = entry_depth.get(&t) {
+                        if prev != depth {
+                            return false;
+                        }
+                    } else {
+                        entry_depth.insert(t, depth);
+                        queue.push_back(t);
+                    }
+                }
+            }
+        }
+    }
+    saw_end
 }
 
 /// Resolves `Composer.consume(CompositionLocal)Object` strictly on the `Composer` interface `x`
@@ -4008,6 +4533,22 @@ pub(crate) fn resolve(
             .or_else(|| family_member(program, &map, 2));
         compose(&mut cx, function2, &mut map);
     } else if let Some(x) = map.types(R::Composer).first().copied() {
+        let sym = program.symbols();
+        let mut se_ms: Vec<MethodId> = Vec::new();
+        for desc in ["(ZI)Z", "(IZ)Z"] {
+            if let Some(proto) = sym.lookup_proto_desc(desc) {
+                if let Some(m) = sym.lookup_method(x, "shouldExecute", proto) {
+                    if !program.is_defined(x) || program.method_def(m).is_some() {
+                        se_ms.push(m);
+                    }
+                }
+            }
+        }
+        if !se_ms.is_empty() {
+            se_ms.sort_unstable();
+            se_ms.dedup();
+            map.should_execute = se_ms;
+        }
         if program.is_defined(x) {
             if unresolved(&map, R::Consume) {
                 map.set(R::Consume, one(resolve_consume(program, x)));

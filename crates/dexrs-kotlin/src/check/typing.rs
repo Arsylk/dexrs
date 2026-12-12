@@ -802,6 +802,59 @@ impl<'s, 'a> Cx<'s, 'a> {
 
     /// Recovers the reference return type of `FunctionN<P1..PN, Ret>.invoke(...)` when the
     /// receiver's Kotlin metadata type is a concrete `kotlin/FunctionN<..., Ret>` whose return
+    /// Specialises `Map.get(key)` return type from a parameterised map receiver `Map<K, V>`
+    /// (e.g. `LinkedHashMap<Any?, MutableList<Any?>>.get(k)` -> `MutableList<Any?>?`).
+    fn map_get_return_type(
+        &self,
+        mid: MethodId,
+        recv_e: &Expr,
+        env: &Env,
+        depth: usize,
+    ) -> Option<KTy> {
+        let s = self.program().symbols();
+        let msym = s.get_method(mid)?;
+        if s.get_string(msym.name) != Some("get") {
+            return None;
+        }
+        let owner_desc = s.type_desc(msym.class);
+        if !matches!(
+            owner_desc,
+            "Ljava/util/Map;"
+                | "Ljava/util/HashMap;"
+                | "Ljava/util/LinkedHashMap;"
+                | "Ljava/util/AbstractMap;"
+        ) {
+            return None;
+        }
+        let pr = s.get_proto(msym.proto)?;
+        if pr.params.len() != 1 || s.type_desc(pr.ret) != "Ljava/lang/Object;" {
+            return None;
+        }
+        let recv_kty = self.ty_at(recv_e, env, depth);
+        let JType::Class {
+            ty: recv_ty, args, ..
+        } = &recv_kty.ty
+        else {
+            return None;
+        };
+        if !matches!(
+            s.type_desc(*recv_ty),
+            "Ljava/util/Map;"
+                | "Ljava/util/HashMap;"
+                | "Ljava/util/LinkedHashMap;"
+                | "Ljava/util/AbstractMap;"
+        ) {
+            return None;
+        }
+        let [_, dexrs_ast::JTypeArg::Type(val_ty)] = args.as_slice() else {
+            return None;
+        };
+        if matches!(val_ty, JType::Wildcard(_)) || val_ty.class_id() == Some(self.known.object) {
+            return None;
+        }
+        Some(of_jtype(&self.known, val_ty, Null::Nullable))
+    }
+
     /// type `Ret` is a non-`Any` reference class (e.g. `curried(1).invoke(2)` -> `(Int) -> Int`).
     /// This lets `strip_redundant_casts` drop erased `(Function1<*, *>?)` casts that would
     /// otherwise cause `MEMBER_PROJECTED_OUT`.
@@ -1004,6 +1057,9 @@ impl<'s, 'a> Cx<'s, 'a> {
                 };
                 if let (Some(mid), Some(recv_e)) = (method, recv.as_deref()) {
                     if let Some(kty) = self.function_invoke_return_type(mid, recv_e) {
+                        return kty;
+                    }
+                    if let Some(kty) = self.map_get_return_type(mid, recv_e, env, next) {
                         return kty;
                     }
                 }

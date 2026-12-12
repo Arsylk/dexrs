@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_idioms::{DeclRefs, RefKey, UnitParts, referring_classes};
+use dexrs_kotlin::{KotlinProgram, RuntimeRole, StrippedKotlinMode};
 use dexrs_model::{ClassId, Enclosing, MethodId, Program, TypeId};
 use rayon::prelude::*;
 
@@ -48,7 +49,7 @@ pub(crate) struct Units {
 
 /// Computes the units, sorted by top-level class, each listing its classes in id order.
 pub(crate) fn compute(program: &Program<'_>, decl_refs: &DeclRefs) -> Vec<UnitParts> {
-    let u = memberships(program, decl_refs);
+    let u = memberships(program, decl_refs, None);
     to_parts(&u)
 }
 
@@ -125,7 +126,17 @@ fn created_only_by(program: &Program<'_>, def: &dexrs_model::ClassDef, enum_ty: 
 }
 
 /// Computes each class's membership and top-level class.
-pub(crate) fn memberships(program: &Program<'_>, decl_refs: &DeclRefs) -> Units {
+///
+/// When `kotlin` is `Some(kp)` with `kp.options().stripped != StrippedKotlinMode::Off`, rule (2)
+/// also admits metadata-stripped Kotlin coroutine state-machine classes, single-use Kotlin lambda
+/// classes, and same-package single-owner companion classes whose `ACC_SYNTHETIC` / enclosing
+/// annotations were stripped by R8. Under `--target java` (`kotlin == None`) and default
+/// `--kotlin-stripped=off`, unit memberships are completely unchanged.
+pub(crate) fn memberships(
+    program: &Program<'_>,
+    decl_refs: &DeclRefs,
+    kotlin: Option<&KotlinProgram>,
+) -> Units {
     let n = program.class_count();
     let ids: Vec<ClassId> = (0..n).filter_map(class_id).collect();
     // Rule (1): parents through the enclosing annotations, else, for a constant body
@@ -147,11 +158,24 @@ pub(crate) fn memberships(program: &Program<'_>, decl_refs: &DeclRefs) -> Units 
     let top1: Vec<ClassId> = roots(&parent);
     let parent_of = |c: ClassId| parent.get(c.index()).copied().flatten();
     let top1_of = |c: ClassId| top1.get(c.index()).copied().unwrap_or(c);
-    // Rule (2): candidates are synthetic tops without an enclosing annotation.
+    let stripped_kotlin = kotlin.filter(|kp| kp.options().stripped != StrippedKotlinMode::Off);
+    let has_strong_runtime = stripped_kotlin.is_some_and(|kp| {
+        let rt = kp.runtime();
+        rt.get(RuntimeRole::Unit).is_resolved()
+            || rt.get(RuntimeRole::FunctionFamily).is_resolved()
+            || rt.get(RuntimeRole::Continuation).is_resolved()
+            || rt.get(RuntimeRole::Composer).is_resolved()
+    });
+    // Rule (2): candidates are synthetic tops without an enclosing annotation (plus stripped
+    // Kotlin state-machine / lambda / same-package companion tops under `--kotlin-stripped`).
     let candidates: Vec<ClassId> = ids
         .iter()
         .copied()
-        .filter(|&c| parent_of(c).is_none() && top1_of(c) == c && is_rule2(program, c))
+        .filter(|&c| {
+            parent_of(c).is_none()
+                && top1_of(c) == c
+                && is_rule2(program, stripped_kotlin, has_strong_runtime, c)
+        })
         .collect();
     let referrers: Vec<Vec<ClassId>> = candidates
         .par_iter()
@@ -270,17 +294,54 @@ fn find(link: &mut [Option<ClassId>], t: ClassId) -> ClassId {
     root
 }
 
-/// Whether class `c` is a candidate of rule (2): synthetic, with no enclosing annotation.
-fn is_rule2(program: &Program<'_>, c: ClassId) -> bool {
+/// Whether class `c` is a candidate of rule (2): synthetic with no enclosing annotation, or
+/// (under `--kotlin-stripped=auto|all`) an enclosing-stripped Kotlin coroutine state-machine
+/// class, single-use Kotlin lambda class, or same-package companion class.
+fn is_rule2(
+    program: &Program<'_>,
+    stripped_kotlin: Option<&KotlinProgram>,
+    has_strong_runtime: bool,
+    c: ClassId,
+) -> bool {
     let def = program.class_by_id(c);
+    let no_enclosing = program
+        .class_decl(def.ty)
+        .is_none_or(|d| matches!(d.enclosing, Enclosing::None));
+    if !no_enclosing {
+        return false;
+    }
     let synthetic = def.access.is_synthetic()
         || program
             .class_decl(def.ty)
             .is_some_and(|d| d.class_access.is_synthetic());
-    synthetic
-        && program
-            .class_decl(def.ty)
-            .is_none_or(|d| matches!(d.enclosing, Enclosing::None))
+    if synthetic {
+        return true;
+    }
+    let Some(kp) = stripped_kotlin else {
+        return false;
+    };
+    let facts = kp.facts();
+    if facts.machine(c).is_some() {
+        return true;
+    }
+    if has_strong_runtime && facts.is_lambda_class(c) {
+        return true;
+    }
+    if let Some(&outer) = facts
+        .companions()
+        .get(&c)
+        .or_else(|| facts.structural_companions().get(&c))
+    {
+        if let Some(outer_def) = program.get_class_by_id(outer) {
+            let s = program.symbols();
+            let c_pkg = s.type_desc(def.ty).rsplit_once('/').map(|(p, _)| p);
+            let o_pkg = s.type_desc(outer_def.ty).rsplit_once('/').map(|(p, _)| p);
+            if c_pkg == o_pkg {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Cuts every cycle of the parent relation at its smallest class.
@@ -394,5 +455,312 @@ mod tests {
         let mut self_loop = vec![Some(ClassId(0))];
         cut_cycles(&mut self_loop);
         assert_eq!(self_loop[0], None);
+    }
+
+    #[test]
+    fn stripped_suspend_lambda_joins_sole_creator_only_under_stripped_mode() {
+        use dexrs_format::Dex;
+        use dexrs_format::bytes::encode_uleb128;
+        use dexrs_format::header::adler32;
+        use dexrs_ir::Fuel;
+        use dexrs_kotlin::{KotlinOptions, plan as kotlin_plan};
+        use dexrs_model::Role;
+
+        // Build a minimal DEX with:
+        // - `Lkotlin/coroutines/Continuation;` (interface)
+        // - `Lkotlin/coroutines/jvm/internal/SuspendLambda;` (abstract class implementing Continuation)
+        // - `Lp/SingleSL;` (non-synthetic, no EnclosingMethod, extends SuspendLambda, referenced only by `Lp/Owner;`)
+        // - `Lp/MultiSL;` (non-synthetic, no EnclosingMethod, extends SuspendLambda, referenced by BOTH `Lp/Owner;` and `Lp/Other;`)
+        // - `Lp/Owner;` (references SingleSL and MultiSL)
+        // - `Lp/Other;` (references MultiSL)
+        struct Cls<'a> {
+            desc: &'a str,
+            sup: &'a str,
+            access: u32,
+            methods: Vec<(&'a str, u32, Vec<u16>)>,
+        }
+        let strings: Vec<&str> = vec![
+            "()V",
+            "<init>",
+            "Ljava/lang/Object;",
+            "Lkotlin/coroutines/Continuation;",
+            "Lkotlin/coroutines/jvm/internal/SuspendLambda;",
+            "Lp/MultiSL;",
+            "Lp/Other;",
+            "Lp/Owner;",
+            "Lp/SingleSL;",
+            "V",
+            "use",
+        ];
+        let str_idx = |s: &str| strings.binary_search(&s).unwrap() as u32;
+        let types: Vec<&str> = vec![
+            "Ljava/lang/Object;",
+            "Lkotlin/coroutines/Continuation;",
+            "Lkotlin/coroutines/jvm/internal/SuspendLambda;",
+            "Lp/MultiSL;",
+            "Lp/Other;",
+            "Lp/Owner;",
+            "Lp/SingleSL;",
+            "V",
+        ];
+        let type_idx = |t: &str| types.binary_search(&t).unwrap() as u32;
+        // Single proto: ()V
+        let methods: Vec<(&str, &str)> = vec![
+            ("Lp/MultiSL;", "<init>"),
+            ("Lp/Other;", "use"),
+            ("Lp/Owner;", "use"),
+            ("Lp/SingleSL;", "<init>"),
+        ];
+        let method_idx = |c: &str, n: &str| {
+            methods
+                .iter()
+                .position(|&(cc, nn)| cc == c && nn == n)
+                .unwrap() as u32
+        };
+
+        let classes = vec![
+            Cls {
+                desc: "Lkotlin/coroutines/Continuation;",
+                sup: "Ljava/lang/Object;",
+                access: 0x0601,
+                methods: Vec::new(),
+            },
+            Cls {
+                desc: "Lkotlin/coroutines/jvm/internal/SuspendLambda;",
+                sup: "Ljava/lang/Object;",
+                access: 0x0401,
+                methods: Vec::new(),
+            },
+            Cls {
+                desc: "Lp/SingleSL;",
+                sup: "Lkotlin/coroutines/jvm/internal/SuspendLambda;",
+                access: 0x0011,
+                methods: vec![("<init>", 0x10001, vec![0x000e])],
+            },
+            Cls {
+                desc: "Lp/MultiSL;",
+                sup: "Lkotlin/coroutines/jvm/internal/SuspendLambda;",
+                access: 0x0011,
+                methods: vec![("<init>", 0x10001, vec![0x000e])],
+            },
+            Cls {
+                desc: "Lp/Owner;",
+                sup: "Ljava/lang/Object;",
+                access: 0x0011,
+                methods: vec![(
+                    "use",
+                    0x0009,
+                    // new-instance v0, SingleSL; invoke-direct {v0}, SingleSL.<init>()V
+                    // new-instance v0, MultiSL;  invoke-direct {v0}, MultiSL.<init>()V; return-void
+                    vec![
+                        0x0022,
+                        type_idx("Lp/SingleSL;") as u16,
+                        0x1070,
+                        method_idx("Lp/SingleSL;", "<init>") as u16,
+                        0x0000,
+                        0x0022,
+                        type_idx("Lp/MultiSL;") as u16,
+                        0x1070,
+                        method_idx("Lp/MultiSL;", "<init>") as u16,
+                        0x0000,
+                        0x000e,
+                    ],
+                )],
+            },
+            Cls {
+                desc: "Lp/Other;",
+                sup: "Ljava/lang/Object;",
+                access: 0x0011,
+                methods: vec![(
+                    "use",
+                    0x0009,
+                    vec![
+                        0x0022,
+                        type_idx("Lp/MultiSL;") as u16,
+                        0x1070,
+                        method_idx("Lp/MultiSL;", "<init>") as u16,
+                        0x0000,
+                        0x000e,
+                    ],
+                )],
+            },
+        ];
+
+        let string_ids_off = 0x70usize;
+        let type_ids_off = string_ids_off + 4 * strings.len();
+        let proto_ids_off = type_ids_off + 4 * types.len();
+        let method_ids_off = proto_ids_off + 12;
+        let class_defs_off = method_ids_off + 8 * methods.len();
+        let data_base = class_defs_off + 32 * classes.len();
+
+        let mut data: Vec<u8> = Vec::new();
+        let align4 = |d: &mut Vec<u8>| {
+            while d.len() % 4 != 0 {
+                d.push(0);
+            }
+        };
+        let mut str_offs = Vec::new();
+        for s in &strings {
+            str_offs.push((data_base + data.len()) as u32);
+            encode_uleb128(s.len() as u32, &mut data);
+            data.extend_from_slice(s.as_bytes());
+            data.push(0);
+        }
+        let mut cd_offs = Vec::new();
+        for c in &classes {
+            if c.methods.is_empty() {
+                cd_offs.push(0u32);
+                continue;
+            }
+            let mut dm = Vec::new();
+            for (mname, acc, insns) in &c.methods {
+                align4(&mut data);
+                let coff = (data_base + data.len()) as u32;
+                let regs: u16 = 1;
+                let ins: u16 = u16::from(*acc & 0x0008 == 0);
+                let outs: u16 = 1;
+                data.extend(regs.to_le_bytes());
+                data.extend(ins.to_le_bytes());
+                data.extend(outs.to_le_bytes());
+                data.extend(0u16.to_le_bytes());
+                data.extend(0u32.to_le_bytes());
+                data.extend((insns.len() as u32).to_le_bytes());
+                for w in insns {
+                    data.extend(w.to_le_bytes());
+                }
+                dm.push((method_idx(c.desc, mname), *acc, coff));
+            }
+            dm.sort_by_key(|&(id, _, _)| id);
+            let off = (data_base + data.len()) as u32;
+            encode_uleb128(0, &mut data);
+            encode_uleb128(0, &mut data);
+            encode_uleb128(dm.len() as u32, &mut data);
+            encode_uleb128(0, &mut data);
+            let mut prev = 0u32;
+            for (mid, acc, coff) in dm {
+                encode_uleb128(mid - prev, &mut data);
+                encode_uleb128(acc, &mut data);
+                encode_uleb128(coff, &mut data);
+                prev = mid;
+            }
+            cd_offs.push(off);
+        }
+        align4(&mut data);
+        let map_off = (data_base + data.len()) as u32;
+        let map: &[(u16, usize, usize)] = &[
+            (0x0000, 1, 0),
+            (0x0001, strings.len(), string_ids_off),
+            (0x0002, types.len(), type_ids_off),
+            (0x0003, 1, proto_ids_off),
+            (0x0005, methods.len(), method_ids_off),
+            (0x0006, classes.len(), class_defs_off),
+            (0x1000, 1, map_off as usize),
+        ];
+        data.extend((map.len() as u32).to_le_bytes());
+        for &(kind, count, at) in map {
+            data.extend(kind.to_le_bytes());
+            data.extend([0u8, 0]);
+            data.extend((count as u32).to_le_bytes());
+            data.extend((at as u32).to_le_bytes());
+        }
+
+        let mut out = vec![0u8; data_base];
+        let u32_at = |buf: &mut [u8], at: usize, v: u32| {
+            buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        let u16_at = |buf: &mut [u8], at: usize, v: u16| {
+            buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        };
+        out[..8].copy_from_slice(b"dex\n035\0");
+        u32_at(&mut out, 32, (data_base + data.len()) as u32);
+        u32_at(&mut out, 36, 0x70);
+        u32_at(&mut out, 40, 0x1234_5678);
+        u32_at(&mut out, 52, map_off);
+        u32_at(&mut out, 56, strings.len() as u32);
+        u32_at(&mut out, 60, string_ids_off as u32);
+        u32_at(&mut out, 64, types.len() as u32);
+        u32_at(&mut out, 68, type_ids_off as u32);
+        u32_at(&mut out, 72, 1);
+        u32_at(&mut out, 76, proto_ids_off as u32);
+        u32_at(&mut out, 88, methods.len() as u32);
+        u32_at(&mut out, 92, method_ids_off as u32);
+        u32_at(&mut out, 96, classes.len() as u32);
+        u32_at(&mut out, 100, class_defs_off as u32);
+        u32_at(&mut out, 104, data.len() as u32);
+        u32_at(&mut out, 108, data_base as u32);
+        for (i, &off) in str_offs.iter().enumerate() {
+            u32_at(&mut out, string_ids_off + 4 * i, off);
+        }
+        for (i, t) in types.iter().enumerate() {
+            u32_at(&mut out, type_ids_off + 4 * i, str_idx(t));
+        }
+        u32_at(&mut out, proto_ids_off, str_idx("V"));
+        u32_at(&mut out, proto_ids_off + 4, type_idx("V"));
+        u32_at(&mut out, proto_ids_off + 8, 0);
+        for (i, &(c, n)) in methods.iter().enumerate() {
+            let at = method_ids_off + 8 * i;
+            u16_at(&mut out, at, type_idx(c) as u16);
+            u16_at(&mut out, at + 2, 0);
+            u32_at(&mut out, at + 4, str_idx(n));
+        }
+        for (i, (c, &cd_off)) in classes.iter().zip(&cd_offs).enumerate() {
+            let at = class_defs_off + 32 * i;
+            u32_at(&mut out, at, type_idx(c.desc));
+            u32_at(&mut out, at + 4, c.access);
+            u32_at(&mut out, at + 8, type_idx(c.sup));
+            u32_at(&mut out, at + 16, u32::MAX);
+            u32_at(&mut out, at + 24, cd_off);
+        }
+        out.extend(data);
+        let csum = adler32(&out[12..]);
+        u32_at(&mut out, 8, csum);
+
+        let dex = Dex::open(&out).unwrap();
+        let mut program = Program::new();
+        program.add_dex("classes.dex", dex, Role::Primary).unwrap();
+        program.finish().unwrap();
+        program.build_xrefs();
+        let decl_refs = crate::plan::refs::collect(&program);
+        let cid = |d: &str| {
+            program
+                .class_id(program.symbols().lookup_type(d).unwrap())
+                .unwrap()
+        };
+        let single_sl = cid("Lp/SingleSL;");
+        let multi_sl = cid("Lp/MultiSL;");
+        let owner = cid("Lp/Owner;");
+
+        // 1. `--target java` (`kotlin = None`): both stay their own singleton units.
+        let u_java = memberships(&program, &decl_refs, None);
+        assert_eq!(u_java.top[single_sl.index()], single_sl);
+        assert_eq!(u_java.top[multi_sl.index()], multi_sl);
+
+        // 2. `--kotlin-stripped=off`: identical to Java!
+        let lift = |_: MethodId| None;
+        let opts_off = KotlinOptions::default();
+        let mut fuel = Fuel::new(opts_off.budgets.plan);
+        let kp_off = kotlin_plan(&program, &opts_off, &lift, &mut fuel);
+        let u_off = memberships(&program, &decl_refs, Some(&kp_off));
+        assert_eq!(u_off.top[single_sl.index()], single_sl);
+        assert_eq!(u_off.top[multi_sl.index()], multi_sl);
+
+        // 3. `--kotlin-stripped=auto`: `SingleSL` joins `Owner`; `MultiSL` stays its own unit!
+        let opts_auto = KotlinOptions {
+            stripped: StrippedKotlinMode::Auto,
+            ..KotlinOptions::default()
+        };
+        let mut fuel = Fuel::new(opts_auto.budgets.plan);
+        let kp_auto = kotlin_plan(&program, &opts_auto, &lift, &mut fuel);
+        let u_auto = memberships(&program, &decl_refs, Some(&kp_auto));
+        assert_eq!(
+            u_auto.top[single_sl.index()],
+            owner,
+            "single-creator stripped SuspendLambda must join Owner under Auto"
+        );
+        assert_eq!(
+            u_auto.top[multi_sl.index()],
+            multi_sl,
+            "multi-creator stripped SuspendLambda must stay its own unit"
+        );
     }
 }

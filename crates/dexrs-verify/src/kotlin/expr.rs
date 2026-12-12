@@ -5430,6 +5430,31 @@ fn emit_result_companion_get(
     Ok(())
 }
 
+/// Active collection-builder receivers (`buildList` / `buildMap` / `buildSet`) during
+/// `lower_kotlin_synth_call` so receiverless calls (`add`, `put`, `addAll`, ...) inside the
+/// builder lambda lower directly to interface invokes on the builder instance.
+struct BuilderRecvGuard;
+
+thread_local! {
+    static BUILDER_RECV_STACK: std::cell::RefCell<Vec<(TypeId, DraftVal)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl BuilderRecvGuard {
+    fn push(iface_ty: TypeId, val: DraftVal) -> Self {
+        BUILDER_RECV_STACK.with(|st| st.borrow_mut().push((iface_ty, val)));
+        Self
+    }
+}
+
+impl Drop for BuilderRecvGuard {
+    fn drop(&mut self) {
+        BUILDER_RECV_STACK.with(|st| {
+            let _ = st.borrow_mut().pop();
+        });
+    }
+}
+
 /// Lowers Kotlin legalise's `ExprKind::SynthCall` rewrites (stdlib `$default` facades, `Result.success`,
 /// `toString(radix)`, coroutine builders, `launch`, etc.) back to the underlying JVM method call.
 #[allow(clippy::too_many_arguments)]
@@ -5467,6 +5492,173 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
         ) = (low.cx.kotlin, args.first())
         {
             return lower_coroutine_builder(low, kp, name, lam, ret_jty, prov, fuel);
+        }
+    }
+
+    // 0a2. Collection builders (`buildList` / `buildMap` / `buildSet`) — lower back to
+    //      `create{List,Map,Set}Builder([cap])`, inline lambda statements with implicit builder
+    //      receiver, and `{Collections,Maps,Sets}Kt.build(b)`.
+    if recv.is_none()
+        && matches!(
+            name,
+            "kotlin.collections.buildList"
+                | "kotlin.collections.buildMap"
+                | "kotlin.collections.buildSet"
+        )
+        && matches!(args.len(), 1 | 2)
+    {
+        if let Some(Expr {
+            kind: ExprKind::KLambda(lam),
+            ..
+        }) = args.last()
+        {
+            let (facade_desc, create_name, iface_desc) = match name {
+                "kotlin.collections.buildList" => (
+                    "Lkotlin/collections/CollectionsKt;",
+                    "createListBuilder",
+                    "Ljava/util/List;",
+                ),
+                "kotlin.collections.buildMap" => (
+                    "Lkotlin/collections/MapsKt;",
+                    "createMapBuilder",
+                    "Ljava/util/Map;",
+                ),
+                _ => (
+                    "Lkotlin/collections/SetsKt;",
+                    "createSetBuilder",
+                    "Ljava/util/Set;",
+                ),
+            };
+            let cap_arg = (args.len() == 2).then(|| &args[0]);
+            let create_proto = if cap_arg.is_some() {
+                format!("(I){iface_desc}")
+            } else {
+                format!("(){iface_desc}")
+            };
+            let build_proto = format!("({iface_desc}){iface_desc}");
+            if let (Some(f_ty), Some(iface_ty)) = (
+                symbols.lookup_type(facade_desc),
+                symbols.lookup_type(iface_desc),
+            ) {
+                let create_m = symbols
+                    .lookup_proto_desc(&create_proto)
+                    .and_then(|p| symbols.lookup_method(f_ty, create_name, p));
+                let build_m = symbols
+                    .lookup_proto_desc(&build_proto)
+                    .and_then(|p| symbols.lookup_method(f_ty, "build", p));
+                if let (Some(cm), Some(bm)) = (create_m, build_m) {
+                    let mut cargs = Vec::new();
+                    if let Some(ca) = cap_arg {
+                        cargs.push(lower_expr_to_type(low, ca, &JType::INT, fuel)?);
+                    }
+                    let b_val = low
+                        .ssa
+                        .emit_val(
+                            TypeHint::Exact(iface_ty),
+                            Some(iface_ty),
+                            prov,
+                            fuel,
+                            |dst| DraftOp::Invoke {
+                                dst: Some(dst),
+                                kind: InvokeKind::Static,
+                                target: InvokeTarget::Method(cm),
+                                args: cargs,
+                            },
+                        )
+                        .map_err(ssa_to_unverified)?;
+                    {
+                        let _guard = BuilderRecvGuard::push(iface_ty, b_val);
+                        low.lower_stmts(&lam.body.stmts, fuel)?;
+                        if let Some(v) = &lam.body.value {
+                            let _ = lower_expr(low, v, false, fuel)?;
+                        }
+                    }
+                    return emit_invoke_result(
+                        low,
+                        InvokeKind::Static,
+                        InvokeTarget::Method(bm),
+                        vec![b_val],
+                        ret_jty,
+                        prov,
+                        need_val,
+                        fuel,
+                    );
+                }
+            }
+        }
+    }
+
+    // 0a3. Implicit-receiver collection-builder calls (`add`, `addAll`, `removeAt`, `put`, ...)
+    //      inside an active `buildList` / `buildMap` / `buildSet` lambda. Only intercept
+    //      unqualified builder-receiver calls (`!name.contains('.')` and `class` is the builder
+    //      interface or the enclosing class — never an external `@JvmName` program facade class).
+    if recv.is_none() && !name.contains('.') {
+        let active_builder = BUILDER_RECV_STACK.with(|st| st.borrow().last().copied());
+        if let Some((iface_ty, b_val)) = active_builder {
+            if class == iface_ty || class == low.class.ty {
+                let iface_desc = symbols.type_desc(iface_ty);
+                let target_spec: Option<(&str, &str)> = match (iface_desc, name, args.len()) {
+                    ("Ljava/util/List;" | "Ljava/util/Set;", "add", 1) => {
+                        Some(("add", "(Ljava/lang/Object;)Z"))
+                    }
+                    ("Ljava/util/List;" | "Ljava/util/Set;", "remove", 1) => {
+                        Some(("remove", "(Ljava/lang/Object;)Z"))
+                    }
+                    ("Ljava/util/List;", "removeAt", 1) => {
+                        Some(("remove", "(I)Ljava/lang/Object;"))
+                    }
+                    ("Ljava/util/List;", "add", 2) => Some(("add", "(ILjava/lang/Object;)V")),
+                    (
+                        "Ljava/util/List;" | "Ljava/util/Set;",
+                        "addAll" | "removeAll" | "retainAll",
+                        1,
+                    ) => Some((name, "(Ljava/util/Collection;)Z")),
+                    ("Ljava/util/List;", "addAll", 2) => {
+                        Some(("addAll", "(ILjava/util/Collection;)Z"))
+                    }
+                    ("Ljava/util/List;" | "Ljava/util/Map;" | "Ljava/util/Set;", "clear", 0) => {
+                        Some(("clear", "()V"))
+                    }
+                    ("Ljava/util/List;", "set", 2) => {
+                        Some(("set", "(ILjava/lang/Object;)Ljava/lang/Object;"))
+                    }
+                    ("Ljava/util/Map;", "put", 2) => Some((
+                        "put",
+                        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    )),
+                    ("Ljava/util/Map;", "putAll", 1) => Some(("putAll", "(Ljava/util/Map;)V")),
+                    ("Ljava/util/Map;", "remove", 1) => {
+                        Some(("remove", "(Ljava/lang/Object;)Ljava/lang/Object;"))
+                    }
+                    _ => None,
+                };
+                if let Some((jvm_name, desc)) = target_spec {
+                    if let Some(t) =
+                        jdk_invoke_target(low.cx, &mut low.ssa, iface_desc, jvm_name, desc)
+                    {
+                        let obj_jty = JType::class(low.cx.program.object_type());
+                        let mut argv = vec![b_val];
+                        for (idx, a) in args.iter().enumerate() {
+                            let v = if idx == 0 && desc.starts_with("(I") {
+                                lower_expr_to_type(low, a, &JType::INT, fuel)?
+                            } else {
+                                lower_expr_to_type(low, a, &obj_jty, fuel)?
+                            };
+                            argv.push(v);
+                        }
+                        return emit_invoke_result(
+                            low,
+                            InvokeKind::Interface,
+                            t,
+                            argv,
+                            ret_jty,
+                            prov,
+                            need_val,
+                            fuel,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -5707,18 +5899,165 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
             }
         }
     }
+    if name == "exceptionOrNull" && recv.is_some() && args.is_empty() {
+        if let (Some(r_expr), Some(res_ty)) = (recv, symbols.lookup_type("Lkotlin/Result;")) {
+            if let Some(pr) = symbols.lookup_proto_desc("(Ljava/lang/Object;)Ljava/lang/Throwable;")
+            {
+                if let Some(exc_m) = symbols.lookup_method(res_ty, "exceptionOrNull-impl", pr) {
+                    let rv = lower_expr(low, r_expr, true, fuel)?;
+                    return emit_invoke_result(
+                        low,
+                        InvokeKind::Static,
+                        InvokeTarget::Method(exc_m),
+                        vec![rv],
+                        ret_jty,
+                        prov,
+                        need_val,
+                        fuel,
+                    );
+                }
+            }
+        }
+    }
+    if matches!(name, "getOrNull" | "getOrDefault")
+        && recv.is_some()
+        && args.len() == usize::from(name == "getOrDefault")
+    {
+        if let (Some(r_expr), Some(res_ty)) = (recv, symbols.lookup_type("Lkotlin/Result;")) {
+            if let Some(pr) = symbols.lookup_proto_desc("(Ljava/lang/Object;)Z") {
+                if let Some(fail_m) = symbols.lookup_method(res_ty, "isFailure-impl", pr) {
+                    let rv = lower_expr(low, r_expr, true, fuel)?;
+                    let obj_ty = low.cx.program.object_type();
+                    // Evaluate `defaultValue` eagerly BEFORE `isFailure-impl` (matching Kotlin's
+                    // call-by-value semantics for `Result.getOrDefault(defaultValue)`).
+                    // Use the local's current `LocalDecl.ty` when `args[0]` is a local, since
+                    // legalise's boxing pass may have unboxed the local's `LocalDecl.ty` to a
+                    // primitive while `args[0].ty` retained the boxed class type.
+                    let eager_def = if name == "getOrDefault" {
+                        let obj_jty = JType::class(obj_ty);
+                        let raw_def = lower_expr(low, &args[0], true, fuel)?;
+                        let actual_ty = match args[0].kind {
+                            ExprKind::Local(l) => low
+                                .local_decl(l)
+                                .map_or_else(|| args[0].ty.clone(), |d| d.ty.clone()),
+                            _ => args[0].ty.clone(),
+                        };
+                        Some(convert_value(
+                            low,
+                            raw_def,
+                            &actual_ty,
+                            &obj_jty,
+                            args[0].prov,
+                            fuel,
+                        )?)
+                    } else {
+                        None
+                    };
+                    let is_fail = low
+                        .ssa
+                        .emit_val(
+                            TypeHint::Int32,
+                            symbols.lookup_type("Z"),
+                            prov,
+                            fuel,
+                            |dst| DraftOp::Invoke {
+                                dst: Some(dst),
+                                kind: InvokeKind::Static,
+                                target: InvokeTarget::Method(fail_m),
+                                args: vec![rv],
+                            },
+                        )
+                        .map_err(ssa_to_unverified)?;
+                    let fail_b = low.ssa.new_block(fuel).map_err(ssa_to_unverified)?;
+                    let merge_b = low.ssa.new_block(fuel).map_err(ssa_to_unverified)?;
+                    let tmp_var = low.ssa.fresh_var(TypeHint::Exact(obj_ty), Some(obj_ty));
+                    low.ssa.write_var(tmp_var, rv);
+                    low.ssa
+                        .terminate_if(Cond::Eq, is_fail, None, merge_b, fail_b, prov)
+                        .map_err(ssa_to_unverified)?;
+                    low.ssa
+                        .seal_block(fail_b, fuel)
+                        .map_err(ssa_to_unverified)?;
 
-    // 1b. `xs.sum()` -> `CollectionsKt.sumOfInt` / `sumOfDouble` / `sumOfLong` / `sumOfFloat`.
+                    low.ssa.switch_to(fail_b);
+                    let def_v = if let Some(dv) = eager_def {
+                        dv
+                    } else {
+                        low.ssa
+                            .emit_const(ConstValue::I32(0), TypeHint::Null, None, prov, fuel)
+                            .map_err(ssa_to_unverified)?
+                    };
+                    low.ssa.write_var(tmp_var, def_v);
+                    low.ssa
+                        .terminate_goto(merge_b, prov)
+                        .map_err(ssa_to_unverified)?;
+
+                    low.ssa
+                        .seal_block(merge_b, fuel)
+                        .map_err(ssa_to_unverified)?;
+                    low.ssa.switch_to(merge_b);
+                    return low.ssa.read_var(tmp_var, fuel).map_err(ssa_to_unverified);
+                }
+            }
+        }
+    }
+
+    // 1a2. `kotlin.ArithmeticException(msg)` -> `new ArithmeticException(msg)` (when the ctor
+    //      is not in the DEX method table, `stdlib.rs` emits this `SynthCall` so `<init>` is
+    //      always lowered via `jdk_invoke_target`).
+    if name == "kotlin.ArithmeticException" && recv.is_none() && args.len() == 1 {
+        if let Some(ae_ty) = symbols.lookup_type("Ljava/lang/ArithmeticException;") {
+            if let Some(init_t) = jdk_invoke_target(
+                low.cx,
+                &mut low.ssa,
+                "Ljava/lang/ArithmeticException;",
+                "<init>",
+                "(Ljava/lang/String;)V",
+            ) {
+                let obj = low
+                    .ssa
+                    .emit_val(TypeHint::Exact(ae_ty), Some(ae_ty), prov, fuel, |dst| {
+                        DraftOp::NewInstance { dst, ty: ae_ty }
+                    })
+                    .map_err(ssa_to_unverified)?;
+                let msg_v = lower_expr(low, &args[0], true, fuel)?;
+                low.ssa
+                    .emit(
+                        DraftOp::Invoke {
+                            dst: None,
+                            kind: InvokeKind::Direct,
+                            target: init_t,
+                            args: vec![obj, msg_v],
+                        },
+                        prov,
+                        fuel,
+                    )
+                    .map_err(ssa_to_unverified)?;
+                return Ok(obj);
+            }
+        }
+    }
+
+    // 1b. `xs.sum()` -> `CollectionsKt.sumOfInt` / `SequencesKt.sumOfInt` etc.
     if name == "sum" && recv.is_some() && args.is_empty() {
         let mapped_name = match ret_jty {
             JType::Prim(Prim::Int) => Some("sumOfInt"),
             JType::Prim(Prim::Double) => Some("sumOfDouble"),
             JType::Prim(Prim::Long) => Some("sumOfLong"),
             JType::Prim(Prim::Float) => Some("sumOfFloat"),
+            JType::Prim(Prim::Byte) => Some("sumOfByte"),
+            JType::Prim(Prim::Short) => Some("sumOfShort"),
             _ => None,
         };
         if let (Some(mn), Some(r_expr)) = (mapped_name, recv) {
-            if let Some(ck) = symbols.lookup_type("Lkotlin/collections/CollectionsKt;") {
+            let is_seq = erase_jtype(symbols, &r_expr.ty)
+                .is_some_and(|rt| symbols.type_desc(rt) == "Lkotlin/sequences/Sequence;");
+            let facade_desc = if is_seq {
+                "Lkotlin/sequences/SequencesKt;"
+            } else {
+                "Lkotlin/collections/CollectionsKt;"
+            };
+            if let Some(ck) = symbols.lookup_type(facade_desc) {
                 for mid_idx in 0..symbols.method_count() {
                     let mid = MethodId(mid_idx as u32);
                     if let Some(ms) = symbols.get_method(mid) {
@@ -5735,6 +6074,184 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
                                 fuel,
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // 1b2. `kotlin.arrayOf<E>(e0, e1, ...)` -> `NewArray` + `ArrayPut` (matching `ArrayLit`).
+    if name == "kotlin.arrayOf" && recv.is_none() {
+        if let Some(arr_tid) = erase_jtype(symbols, ret_jty) {
+            let elem_jty = match ret_jty {
+                JType::Array(inner) => inner.as_ref().clone(),
+                _ => JType::class(low.cx.program.object_type()),
+            };
+            let elem_kind = erase_jtype(symbols, &elem_jty)
+                .map_or(ElemKind::Object, |et| elem_kind_of_type_id(symbols, et));
+            let len_v = low
+                .ssa
+                .emit_const(
+                    ConstValue::I32(i32::try_from(args.len()).unwrap_or(0)),
+                    TypeHint::Int32,
+                    symbols.lookup_type("I"),
+                    prov,
+                    fuel,
+                )
+                .map_err(ssa_to_unverified)?;
+            let arr_v = low
+                .ssa
+                .emit_val(TypeHint::Exact(arr_tid), Some(arr_tid), prov, fuel, |dst| {
+                    DraftOp::NewArray {
+                        dst,
+                        ty: arr_tid,
+                        len: len_v,
+                    }
+                })
+                .map_err(ssa_to_unverified)?;
+            for (idx, a) in args.iter().enumerate() {
+                let idx_v = low
+                    .ssa
+                    .emit_const(
+                        ConstValue::I32(i32::try_from(idx).unwrap_or(0)),
+                        TypeHint::Int32,
+                        symbols.lookup_type("I"),
+                        prov,
+                        fuel,
+                    )
+                    .map_err(ssa_to_unverified)?;
+                let val_v = lower_expr_to_type(low, a, &elem_jty, fuel)?;
+                low.ssa
+                    .emit(
+                        DraftOp::ArrayPut {
+                            array: arr_v,
+                            index: idx_v,
+                            value: val_v,
+                            kind: elem_kind,
+                        },
+                        prov,
+                        fuel,
+                    )
+                    .map_err(ssa_to_unverified)?;
+            }
+            return Ok(arr_v);
+        }
+    }
+
+    // 1b3. `s.uppercase(locale)` / `s.lowercase(locale)` -> `String.toUpperCase(Locale)` / `toLowerCase(Locale)`.
+    if matches!(name, "uppercase" | "lowercase") && recv.is_some() && args.len() == 1 {
+        if let Some(r_expr) = recv {
+            let jvm_name = if name == "uppercase" {
+                "toUpperCase"
+            } else {
+                "toLowerCase"
+            };
+            if let Some(t) = jdk_invoke_target(
+                low.cx,
+                &mut low.ssa,
+                "Ljava/lang/String;",
+                jvm_name,
+                "(Ljava/util/Locale;)Ljava/lang/String;",
+            ) {
+                let rv = lower_expr(low, r_expr, true, fuel)?;
+                let lv = lower_expr(low, &args[0], true, fuel)?;
+                return emit_invoke_result(
+                    low,
+                    InvokeKind::Virtual,
+                    t,
+                    vec![rv, lv],
+                    ret_jty,
+                    prov,
+                    need_val,
+                    fuel,
+                );
+            }
+        }
+    }
+
+    // 1b4. `p.copy(...)` on `kotlin.Pair` / `kotlin.Triple` -> `Pair.copy$default` / `Triple.copy$default`.
+    if name == "copy" && recv.is_some() && matches!(args.len(), 2 | 3) {
+        let cdesc = symbols.type_desc(class);
+        if matches!(
+            (cdesc, args.len()),
+            ("Lkotlin/Pair;", 2) | ("Lkotlin/Triple;", 3)
+        ) {
+            if let Some(r_expr) = recv {
+                let expected_getters: &[&str] = if args.len() == 2 {
+                    &["getFirst", "getSecond"]
+                } else {
+                    &["getFirst", "getSecond", "getThird"]
+                };
+                let def_desc = if args.len() == 2 {
+                    "(Lkotlin/Pair;Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)Lkotlin/Pair;"
+                } else {
+                    "(Lkotlin/Triple;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)Lkotlin/Triple;"
+                };
+                if let Some(def_mid) = symbols
+                    .lookup_proto_desc(def_desc)
+                    .and_then(|pr| symbols.lookup_method(class, "copy$default", pr))
+                {
+                    let proto_params: Vec<TypeId> = symbols
+                        .get_method(def_mid)
+                        .and_then(|ms| symbols.get_proto(ms.proto))
+                        .map_or_else(Vec::new, |p| p.params.to_vec());
+                    if proto_params.len() == args.len() + 3 {
+                        let rv = lower_expr_to_type_id(low, r_expr, proto_params[0], fuel)?;
+                        let mut argv = vec![rv];
+                        let mut mask = 0i32;
+                        for (i, a) in args.iter().enumerate() {
+                            let is_self_prop = matches!(
+                                (&r_expr.kind, &a.kind),
+                                (
+                                    ExprKind::Local(rl),
+                                    ExprKind::PropertyRead {
+                                        recv: Some(pr_r),
+                                        prop: PropRef::JavaGetter { get, .. },
+                                    }
+                                ) if matches!(pr_r.kind, ExprKind::Local(l2) if l2 == *rl)
+                                    && symbols.get_method(*get).is_some_and(|ms| {
+                                        ms.class == class
+                                            && symbols.get_string(ms.name) == Some(expected_getters[i])
+                                    })
+                            );
+                            if is_self_prop {
+                                mask |= 1i32 << i;
+                                argv.push(zero_for_type_id(low, proto_params[1 + i], prov, fuel)?);
+                            } else {
+                                argv.push(lower_expr_to_type_id(
+                                    low,
+                                    a,
+                                    proto_params[1 + i],
+                                    fuel,
+                                )?);
+                            }
+                        }
+                        let mask_v = low
+                            .ssa
+                            .emit_const(
+                                ConstValue::I32(mask),
+                                TypeHint::Int32,
+                                symbols.lookup_type("I"),
+                                prov,
+                                fuel,
+                            )
+                            .map_err(ssa_to_unverified)?;
+                        let null_v = low
+                            .ssa
+                            .emit_const(ConstValue::I32(0), TypeHint::Null, None, prov, fuel)
+                            .map_err(ssa_to_unverified)?;
+                        argv.push(mask_v);
+                        argv.push(null_v);
+                        return emit_invoke_result(
+                            low,
+                            InvokeKind::Static,
+                            InvokeTarget::Method(def_mid),
+                            argv,
+                            ret_jty,
+                            prov,
+                            need_val,
+                            fuel,
+                        );
                     }
                 }
             }
@@ -5833,8 +6350,13 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
     }
 
     // 3. Stdlib extension `$default` / direct facade calls (`joinToString`, `startsWith`,
-    //    `contains`, `trimMargin`, `indexOf`, `sum`, `count`, `toList`, etc.).
-    let def_name = format!("{name}$default");
+    //    `contains`, `trimMargin`, `indexOf`, `sum`, `count`, `toList`, etc.), plus `@JvmName`
+    //    program facade calls (e.g. `long(...)` -> `ConcatKt.long`, `sum(...)` -> `SpecialKt.sumInts`).
+    let simple_name = name.rsplit_once('.').map_or(name, |(_, s)| s);
+    let alt_lambda_name = simple_name
+        .contains("$lmb$")
+        .then(|| simple_name.replace("$lmb$", "$lambda$"));
+    let def_name = format!("{simple_name}$default");
     let mut best_default: Option<MethodId> = None;
     let mut best_direct: Option<MethodId> = None;
     for mid_idx in 0..symbols.method_count() {
@@ -5851,7 +6373,9 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
         };
         if mname == def_name {
             best_default.get_or_insert(mid);
-        } else if mname == name {
+        } else if mname == simple_name
+            || (ms.class == class && alt_lambda_name.as_deref().is_some_and(|alt| mname == alt))
+        {
             if let Some(pr) = symbols.get_proto(ms.proto) {
                 let expected_arity = args.len() + usize::from(recv.is_some());
                 if pr.params.len() == expected_arity {
@@ -5860,6 +6384,46 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
                     if ret_ok {
                         best_direct = Some(mid);
                         break;
+                    }
+                }
+            }
+        }
+    }
+    if best_direct.is_none() && recv.is_none() {
+        if let Some(kp) = low.cx.kotlin {
+            if let Some(cid) = low.cx.program.class_id(class) {
+                if let Some(cdef) = low.cx.program.get_class_by_id(cid) {
+                    let expected_ret = erase_jtype(symbols, ret_jty);
+                    let mut matches: Vec<MethodId> = Vec::new();
+                    for md in &cdef.methods {
+                        if !md.access.is_static() {
+                            continue;
+                        }
+                        let Some(kf) = kp
+                            .decl_of_method(md.id)
+                            .and_then(|d| kp.index().function(d))
+                        else {
+                            continue;
+                        };
+                        if kf.name != simple_name || kf.receiver_parameter_type.is_some() {
+                            continue;
+                        }
+                        let Some(pr) = symbols
+                            .get_method(md.id)
+                            .and_then(|ms| symbols.get_proto(ms.proto))
+                        else {
+                            continue;
+                        };
+                        if pr.params.len() != args.len() {
+                            continue;
+                        }
+                        if expected_ret.is_some_and(|rt| pr.ret != rt) {
+                            continue;
+                        }
+                        matches.push(md.id);
+                    }
+                    if matches.len() == 1 {
+                        best_direct = Some(matches[0]);
                     }
                 }
             }

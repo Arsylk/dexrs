@@ -108,6 +108,11 @@ impl ComposeRoles {
             .extend(runtime.methods(RuntimeRole::GetSkipping));
         r.skip_to_group_end
             .extend(runtime.methods(RuntimeRole::SkipToGroupEnd));
+        r.should_execute
+            .extend(runtime.should_execute().iter().copied());
+        for &m in &r.should_execute {
+            r.composer_types.insert(s.method(m).class);
+        }
         r.changed.extend(runtime.methods(RuntimeRole::Changed));
         r.changed_instance
             .extend(runtime.methods(RuntimeRole::ChangedInstance));
@@ -374,7 +379,8 @@ impl ComposeRoles {
             if !is_call_on_c(test_m, ops) {
                 continue;
             }
-            if s.proto_descriptor(s.method(test_m).proto) == "(ZI)Z" {
+            let se_desc = s.proto_descriptor(s.method(test_m).proto);
+            if se_desc == "(ZI)Z" || se_desc == "(IZ)Z" {
                 self.should_execute.insert(test_m);
                 let skip_bb = match cond {
                     Cond::Eq => then_,
@@ -459,14 +465,14 @@ impl ComposeRoles {
                     }
                 }
             } else if has_defaults {
-                if let Some(only_void) = single_composer_void_call(
+                if let Some(only_void) = single_composer_void_call_with_masks(
                     ir,
                     non_skip_bb,
                     &composer_vals,
                     program,
                     &self.composer_types,
                 ) {
-                    // `if (getDefaultsInvalid()) { defaults } else { skipToGroupEnd() }`!
+                    // `if (getDefaultsInvalid()) { defaults } else { skipToGroupEnd(); [dirty &= ~mask] }`!
                     // Exclude inlined `Layout`'s `if (getInserting()) { createNode(fn) } else { useNode() }`
                     // by checking `skip_ok(only_void)` and ensuring `skip_bb` is not a single
                     // Composer call (`createNode`).
@@ -795,29 +801,213 @@ impl ComposeRoles {
         // If `start_defaults` was found, find `end_defaults` as the first `()V` call on composer
         // directly before `isTraceInProgress()` (or right after the defaults skip branch merges).
         if !self.start_defaults.is_empty() && self.end_defaults.is_empty() {
-            for b in &ir.blocks {
-                let mut last_void: Option<MethodId> = None;
-                for &ii in &b.insts {
-                    if let Some(Op::Invoke {
-                        target: InvokeTarget::Method(m),
+            if !self.is_trace_in_progress.is_empty() {
+                for b in &ir.blocks {
+                    let mut last_void: Option<MethodId> = None;
+                    for &ii in &b.insts {
+                        if let Some(Op::Invoke {
+                            target: InvokeTarget::Method(m),
+                            args,
+                            ..
+                        }) = ir.inst(ii).map(|i| i.op)
+                        {
+                            if self.is_trace_in_progress.contains(&m) {
+                                if let Some(ed) = last_void {
+                                    self.end_defaults.insert(ed);
+                                }
+                                break;
+                            }
+                            let ops = ir.operands_of(args);
+                            if ops.first().is_some_and(|v| composer_vals.contains(v))
+                                && self.composer_types.contains(&s.method(m).class)
+                                && s.proto_descriptor(s.method(m).proto) == "()V"
+                                && !self.skip_to_group_end.contains(&m)
+                                && !self.start_defaults.contains(&m)
+                            {
+                                last_void = Some(m);
+                            }
+                        }
+                    }
+                }
+            }
+            // Fallback when R8 stripped `isTraceInProgress` (e.g. chatgpt): follow the
+            // `getDefaultsInvalid() == false` skip arm through mask-clearing blocks to the
+            // merge block with the defaults arm; its first Composer call must be an unambiguous
+            // `endDefaults()V` that balances `startDefaults()V`, with no unrecognized non-void or
+            // node-emission `Composer` calls (e.g. inlined `Layout` `getApplier`/`getInserting`/
+            // `createNode`) in the merge block or composable.
+            if self.end_defaults.is_empty() && !self.get_defaults_invalid.is_empty() {
+                const EXCLUDED_NON_END_DEFAULTS_NAMES: &[&str] = &[
+                    "startReusableNode",
+                    "startNode",
+                    "useNode",
+                    "endNode",
+                    "endReusableGroup",
+                    "endProvider",
+                    "disableReusing",
+                    "enableReusing",
+                    "collectParameterInformation",
+                    "sourceInformationMarkerEnd",
+                    "deactivateToEndGroup",
+                    "recordUsed",
+                    "endToMarker",
+                ];
+                let is_unrecognized_non_void_or_layout = |cm: MethodId| -> bool {
+                    if self.is_known_composer_method(cm) {
+                        return false;
+                    }
+                    let desc = s.proto_descriptor(s.method(cm).proto);
+                    !matches!(
+                        desc.as_str(),
+                        "()V"
+                            | "(I)V"
+                            | "(Z)Z"
+                            | "(B)Z"
+                            | "(C)Z"
+                            | "(S)Z"
+                            | "(I)Z"
+                            | "(J)Z"
+                            | "(F)Z"
+                            | "(D)Z"
+                            | "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
+                    )
+                };
+                let ir_has_unrecognized_layout_call = ir.insts.iter().any(|inst| {
+                    let Op::Invoke {
+                        target: InvokeTarget::Method(cm),
                         args,
                         ..
-                    }) = ir.inst(ii).map(|i| i.op)
-                    {
-                        if self.is_trace_in_progress.contains(&m) {
-                            if let Some(ed) = last_void {
-                                self.end_defaults.insert(ed);
-                            }
-                            break;
+                    } = inst.op
+                    else {
+                        return false;
+                    };
+                    ir.operands_of(args)
+                        .first()
+                        .is_some_and(|v| composer_vals.contains(v))
+                        && self.composer_types.contains(&s.method(cm).class)
+                        && is_unrecognized_non_void_or_layout(cm)
+                });
+                if !ir_has_unrecognized_layout_call {
+                    for b in &ir.blocks {
+                        let Terminator::If {
+                            cond: cond @ (Cond::Eq | Cond::Ne),
+                            lhs,
+                            rhs: None,
+                            then_,
+                            else_,
+                        } = b.term
+                        else {
+                            continue;
+                        };
+                        let is_gdi = ir
+                            .value(lhs)
+                            .and_then(|v| v.def.inst())
+                            .and_then(|ii| ir.inst(ii))
+                            .is_some_and(|i| {
+                                matches!(
+                                    i.op,
+                                    Op::Invoke { target: InvokeTarget::Method(m), .. }
+                                        if self.get_defaults_invalid.contains(&m)
+                                )
+                            });
+                        if !is_gdi {
+                            continue;
                         }
-                        let ops = ir.operands_of(args);
-                        if ops.first().is_some_and(|v| composer_vals.contains(v))
-                            && self.composer_types.contains(&s.method(m).class)
-                            && s.proto_descriptor(s.method(m).proto) == "()V"
-                            && !self.skip_to_group_end.contains(&m)
-                            && !self.start_defaults.contains(&m)
-                        {
-                            last_void = Some(m);
+                        let (skip_bb, keep_bb) = match cond {
+                            Cond::Eq => (then_, else_),
+                            Cond::Ne => (else_, then_),
+                            _ => continue,
+                        };
+                        let mut from_keep = BTreeSet::new();
+                        let mut q = std::collections::VecDeque::new();
+                        from_keep.insert(keep_bb);
+                        q.push_back(keep_bb);
+                        while let Some(bid) = q.pop_front() {
+                            if let Some(blk) = ir.block(bid) {
+                                match blk.term {
+                                    Terminator::Goto(t) => {
+                                        if from_keep.insert(t) {
+                                            q.push_back(t);
+                                        }
+                                    }
+                                    Terminator::If { then_, else_, .. } => {
+                                        for t in [then_, else_] {
+                                            if from_keep.insert(t) {
+                                                q.push_back(t);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        let mut seen = BTreeSet::new();
+                        let mut sq = std::collections::VecDeque::new();
+                        seen.insert(skip_bb);
+                        sq.push_back(skip_bb);
+                        while let Some(bid) = sq.pop_front() {
+                            if from_keep.contains(&bid) {
+                                if let Some(mblk) = ir.block(bid) {
+                                    // `endDefaults()` must be the VERY FIRST `Composer` call in
+                                    // the defaults merge block, must not be a known Layout/node
+                                    // method, and must balance `startDefaults()` across the CFG.
+                                    for &ii in &mblk.insts {
+                                        if let Some(Op::Invoke {
+                                            target: InvokeTarget::Method(cm),
+                                            args,
+                                            ..
+                                        }) = ir.inst(ii).map(|i| i.op)
+                                        {
+                                            let ops = ir.operands_of(args);
+                                            if ops
+                                                .first()
+                                                .is_some_and(|v| composer_vals.contains(v))
+                                                && self.composer_types.contains(&s.method(cm).class)
+                                            {
+                                                let excluded_name = s
+                                                    .get_string(s.method(cm).name)
+                                                    .is_some_and(|name| {
+                                                        EXCLUDED_NON_END_DEFAULTS_NAMES
+                                                            .contains(&name)
+                                                    });
+                                                if s.proto_descriptor(s.method(cm).proto) == "()V"
+                                                    && !excluded_name
+                                                    && !self.skip_to_group_end.contains(&cm)
+                                                    && !self.start_defaults.contains(&cm)
+                                                    && !self.end_replace_group.contains(&cm)
+                                                    && !self.end_movable_group.contains(&cm)
+                                                    && method_balances_group(
+                                                        ir,
+                                                        &self.start_defaults,
+                                                        cm,
+                                                    )
+                                                {
+                                                    self.end_defaults.insert(cm);
+                                                }
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            if let Some(blk) = ir.block(bid) {
+                                match blk.term {
+                                    Terminator::Goto(t) => {
+                                        if seen.insert(t) {
+                                            sq.push_back(t);
+                                        }
+                                    }
+                                    Terminator::If { then_, else_, .. } => {
+                                        for t in [then_, else_] {
+                                            if seen.insert(t) {
+                                                sq.push_back(t);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                     }
                 }
@@ -1178,6 +1368,54 @@ fn single_composer_void_call_follow(
         }
     }
     None
+}
+
+fn single_composer_void_call_with_masks(
+    ir: &MethodIr,
+    bb: dexrs_ir::BlockId,
+    composer_vals: &BTreeSet<ValueId>,
+    program: &Program<'_>,
+    composer_types: &BTreeSet<TypeId>,
+) -> Option<MethodId> {
+    let blk = ir.block(bb)?;
+    let s = program.symbols();
+    let mut found: Option<MethodId> = None;
+    for &ii in &blk.insts {
+        let inst = ir.inst(ii)?;
+        match inst.op {
+            Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } => {
+                let ops = ir.operands_of(args);
+                if ops.first().is_some_and(|v| composer_vals.contains(v))
+                    && composer_types.contains(&s.method(m).class)
+                    && s.proto_descriptor(s.method(m).proto) == "()V"
+                {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(m);
+                } else {
+                    return None;
+                }
+            }
+            Op::Phi { .. }
+            | Op::Const { .. }
+            | Op::Binary {
+                op:
+                    dexrs_ir::BinOp::And
+                    | dexrs_ir::BinOp::Or
+                    | dexrs_ir::BinOp::Shl
+                    | dexrs_ir::BinOp::Shr
+                    | dexrs_ir::BinOp::Ushr,
+                ..
+            } => {}
+            _ => return None,
+        }
+    }
+    found
 }
 
 fn single_composer_void_call(

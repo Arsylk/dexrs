@@ -692,6 +692,7 @@ fn eval_round0_unit(
             uid,
             class_to_unit,
             unit_mod,
+            lift_other,
             &mut local_rem,
         ) {
             push_reason(&mut unit_reasons, r);
@@ -1184,6 +1185,7 @@ fn check_kotlin_form(
     uid: UnitId,
     class_to_unit: &ClassUnitMap,
     unit_module: &str,
+    lift_other: LiftOther<'_>,
     fuel: &mut Fuel,
 ) -> Option<KotlinRefusal> {
     let facts = kp.facts();
@@ -1296,10 +1298,13 @@ fn check_kotlin_form(
 
     let is_structural_comp = stripped_mode && facts.structural_companions().contains_key(&cid);
     let is_structural_fac = stripped_mode && cid == unit_top && facts.is_structural_facade(cid);
+    let is_stripped_ctorless_obj =
+        stripped_mode && crate::pass::objects::is_stripped_ctorless_object(program, kp, def);
     let is_object_or_facade = facts.objects().contains(&cid)
         || facts.companions().contains_key(&cid)
         || is_structural_comp
         || is_structural_fac
+        || is_stripped_ctorless_obj
         || matches!(
             kp.metadata(cid).map(|m| &m.metadata),
             Some(KotlinMetadata::FileFacade(_) | KotlinMetadata::MultiFileClassPart { .. })
@@ -1314,7 +1319,8 @@ fn check_kotlin_form(
             }
             let comp_ty = s.field(f.id).ty;
             let comp_cid = program.class_id(comp_ty)?;
-            if facts.structural_companions().get(&comp_cid) == Some(&cid)
+            if (facts.companions().get(&comp_cid) == Some(&cid)
+                || facts.structural_companions().get(&comp_cid) == Some(&cid))
                 && class_to_unit.get(comp_cid) == Some(uid)
             {
                 crate::pass::objects::find_singleton_field(program, def, comp_ty)
@@ -1350,7 +1356,15 @@ fn check_kotlin_form(
             )));
         }
         if f.is_static && !is_object_or_facade {
-            if Some(f.id) == outer_comp_field || (is_stripped_enum && f.access.is_enum()) {
+            if Some(f.id) == outer_comp_field
+                || (is_stripped_enum && f.access.is_enum())
+                || (stripped_mode
+                    && (crate::pass::objects::is_stripped_compose_stable_field_plan(
+                        program, kp, def, f, lift_other, fuel,
+                    ) || crate::pass::objects::is_parcelable_creator_field_plan(
+                        program, kp, def, f,
+                    )))
+            {
                 continue;
             }
             return Some(KotlinRefusal::new(format!(

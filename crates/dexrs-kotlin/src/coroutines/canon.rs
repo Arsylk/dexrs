@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dexrs_format::EncodedValue;
 use dexrs_ir::{
-    BlockId, Cond, ConstValue, EdgeKind, FieldTarget, Inst, InvokeKind, InvokeTarget, MethodIr, Op,
-    Terminator, ValueId,
+    BinOp, BlockId, Cond, ConstValue, EdgeKind, FieldTarget, Inst, InvokeKind, InvokeTarget,
+    MethodIr, Op, Terminator, ValueId,
 };
-use dexrs_model::{ClassId, FieldId, MethodId, Program, TypeId};
+use dexrs_model::{ClassId, FieldId, MethodId, Program, StringId, TypeId};
 
 use crate::plan::{ProgramFacts, RuntimeMap, RuntimeRole, shape};
 
@@ -22,6 +22,15 @@ const MAX_CHAIN_STEPS: usize = 256;
 // Work meter: charges the whole-IR passes of one inversion (`docs/KOTLIN.md` §2.1)
 // ---------------------------------------------------------------------------
 
+/// Classification of a tiny R8 1-arg `IllegalStateException(String)` outline helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rbi1ArgKind {
+    /// `static void helper(String msg) { throw new IllegalStateException(msg); }`
+    Throws,
+    /// `static IllegalStateException helper(String msg) { return new IllegalStateException(msg); }`
+    ReturnsIse,
+}
+
 /// The work of the active [`WorkScope`]: (units used, units allowed), and the per-scope
 /// memo of alias sets keyed by (IR address, method, instruction count, seed).
 struct WorkState {
@@ -30,6 +39,7 @@ struct WorkState {
     active: bool,
     aliases: BTreeMap<(usize, MethodId, usize, ValueId), std::rc::Rc<BTreeSet<ValueId>>>,
     sentinels: BTreeMap<(usize, MethodId, usize), std::rc::Rc<BTreeSet<ValueId>>>,
+    rbi_1arg: BTreeMap<(usize, MethodId), Option<Rbi1ArgKind>>,
 }
 
 thread_local! {
@@ -40,6 +50,7 @@ thread_local! {
             active: false,
             aliases: BTreeMap::new(),
             sentinels: BTreeMap::new(),
+            rbi_1arg: BTreeMap::new(),
         })
     };
 }
@@ -65,6 +76,7 @@ impl WorkScope {
             w.limit = limit;
             w.aliases.clear();
             w.sentinels.clear();
+            w.rbi_1arg.clear();
             Self { outer: true }
         })
     }
@@ -92,6 +104,7 @@ impl Drop for WorkScope {
                 w.active = false;
                 w.aliases.clear();
                 w.sentinels.clear();
+                w.rbi_1arg.clear();
             });
         }
     }
@@ -844,10 +857,252 @@ fn extract_if_chain_dispatch(
     None
 }
 
+/// Maximum code units of a 1-arg R8 `IllegalStateException(String)` outline helper.
+const MAX_RBI_1ARG_CODE_UNITS: usize = 16;
+
+/// Returns whether `v` evaluates to `rbi_str` (either defined in `rbi_vals` in the default block,
+/// or defined by `ConstValue::String(rbi_str)` in a dominating block before the dispatch switch,
+/// tracing through `CheckCast` and constant-only `Phi` nodes).
+fn is_rbi_string_val(
+    ir: &MethodIr,
+    v: ValueId,
+    rbi_str: Option<StringId>,
+    rbi_vals: &BTreeSet<ValueId>,
+) -> bool {
+    let Some(want) = rbi_str else {
+        return false;
+    };
+    if rbi_vals.contains(&v) {
+        return true;
+    }
+    let base = unwrap_cast(ir, v);
+    if rbi_vals.contains(&base) {
+        return true;
+    }
+    match def_op_any(ir, base) {
+        Some(Op::Const {
+            value: ConstValue::String(sid),
+            ..
+        }) => *sid == want,
+        Some(Op::Phi { .. }) => {
+            let mut seen = BTreeSet::new();
+            let mut stack = vec![base];
+            let mut saw_const = false;
+            let mut steps = 0usize;
+            while let Some(cur) = stack.pop() {
+                steps += 1;
+                if steps > 32 {
+                    return false;
+                }
+                let u = unwrap_cast(ir, cur);
+                if !seen.insert(u) {
+                    continue;
+                }
+                if rbi_vals.contains(&u) {
+                    saw_const = true;
+                    continue;
+                }
+                match def_op_any(ir, u) {
+                    Some(Op::Const {
+                        value: ConstValue::String(sid),
+                        ..
+                    }) if *sid == want => {
+                        saw_const = true;
+                    }
+                    Some(Op::Phi { args, .. }) => {
+                        for &arg in ir.operands_of(*args) {
+                            if arg != u {
+                                stack.push(arg);
+                            }
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            saw_const
+        }
+        _ => false,
+    }
+}
+
+/// Checks whether `m` is a tiny R8 1-arg `IllegalStateException(String)` outline helper:
+/// - `static void helper(String msg) { throw new IllegalStateException(msg); }` -> `Some(Throws)`
+/// - `static IllegalStateException helper(String msg) { return new IllegalStateException(msg); }`
+///   -> `Some(ReturnsIse)`
+///
+/// Decodes `m`'s raw DEX code (`<= 16` code units, zero try/catch, straight-line) directly
+/// without lifting IR, memoised in the active [`WorkScope`].
+fn classify_rbi_1arg_ise_helper(program: &Program<'_>, m: MethodId) -> Option<Rbi1ArgKind> {
+    let key = (std::ptr::from_ref(program) as usize, m);
+    if let Some(cached) = WORK.with(|w| {
+        let w = w.borrow();
+        if w.active {
+            w.rbi_1arg.get(&key).copied()
+        } else {
+            None
+        }
+    }) {
+        return cached;
+    }
+    let res = classify_rbi_1arg_ise_helper_uncached(program, m);
+    WORK.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.active {
+            w.rbi_1arg.insert(key, res);
+        }
+    });
+    res
+}
+
+fn classify_rbi_1arg_ise_helper_uncached(
+    program: &Program<'_>,
+    m: MethodId,
+) -> Option<Rbi1ArgKind> {
+    use dexrs_format::{MethodIdx, TypeIdx};
+    use dexrs_insn::{Opcode as O, RefKind};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RegRole {
+        Msg,
+        RawIse,
+        InitedIse,
+    }
+
+    let (class, def) = shape::method_def(program, m)?;
+    if !def.access.is_static() {
+        return None;
+    }
+    let (ps, ret) = shape::signature(program, m)?;
+    let s = program.symbols();
+    let [p0_ty] = ps else {
+        return None;
+    };
+    if !matches!(
+        s.type_desc(*p0_ty),
+        "Ljava/lang/String;" | "Ljava/lang/Object;"
+    ) {
+        return None;
+    }
+    let ret_is_void = s.type_desc(ret) == "V";
+    let dex = program.get_dex(class.dex)?;
+    let code = dex.code(def.code?).ok()?;
+    if code.tries_size() != 0
+        || code.ins_size != 1
+        || code.insns.len() / 2 > MAX_RBI_1ARG_CODE_UNITS
+    {
+        return None;
+    }
+    let p0_reg = code.registers_size.checked_sub(1)?;
+
+    let mut roles: BTreeMap<u16, RegRole> = BTreeMap::new();
+    roles.insert(p0_reg, RegRole::Msg);
+    let mut created_ise = false;
+    let mut insns = dexrs_insn::real_insns(code.insns);
+
+    while let Some(res) = insns.next() {
+        let insn = res.ok()?;
+        match insn.opcode() {
+            O::Nop => {}
+            O::MoveObject | O::MoveObjectFrom16 | O::MoveObject16 => {
+                let dst = insn.va();
+                let src = insn.vb();
+                if let Some(&r) = roles.get(&src) {
+                    roles.insert(dst, r);
+                } else {
+                    roles.remove(&dst);
+                }
+            }
+            O::CheckCast => {
+                let reg = insn.va();
+                let Some((RefKind::Type, idx)) = insn.index() else {
+                    return None;
+                };
+                if dex.type_desc(TypeIdx(idx)).ok()? == "Ljava/lang/String;"
+                    && roles.get(&reg) == Some(&RegRole::Msg)
+                {
+                    // Casting `Object` msg param to `String` preserves `Msg`.
+                } else {
+                    return None;
+                }
+            }
+            O::NewInstance => {
+                if created_ise {
+                    return None;
+                }
+                let Some((RefKind::Type, idx)) = insn.index() else {
+                    return None;
+                };
+                if dex.type_desc(TypeIdx(idx)).ok()? != "Ljava/lang/IllegalStateException;" {
+                    return None;
+                }
+                created_ise = true;
+                roles.insert(insn.va(), RegRole::RawIse);
+            }
+            O::InvokeDirect | O::InvokeDirectRange => {
+                let Some((RefKind::Method, idx)) = insn.index() else {
+                    return None;
+                };
+                let m_item = dex.method(MethodIdx(idx)).ok()?;
+                if dex.type_desc(m_item.class).ok()? != "Ljava/lang/IllegalStateException;" {
+                    return None;
+                }
+                if dex.string(m_item.name).ok()? != "<init>" {
+                    return None;
+                }
+                let proto = dex.proto(m_item.proto).ok()?;
+                if dex.type_desc(proto.return_type).ok()? != "V" || proto.params.len() != 1 {
+                    return None;
+                }
+                let param0_idx = proto.params.get(0)?;
+                if dex.type_desc(param0_idx).ok()? != "Ljava/lang/String;" {
+                    return None;
+                }
+                let mut args = insn.arg_regs();
+                let recv = args.next()?;
+                let msg = args.next()?;
+                if args.next().is_some() {
+                    return None;
+                }
+                if roles.get(&recv) != Some(&RegRole::RawIse)
+                    || roles.get(&msg) != Some(&RegRole::Msg)
+                {
+                    return None;
+                }
+                // Single `NewInstance` guarantees every `RawIse` register aliases `recv`.
+                for role in roles.values_mut() {
+                    if *role == RegRole::RawIse {
+                        *role = RegRole::InitedIse;
+                    }
+                }
+            }
+            O::Throw => {
+                let reg = insn.va();
+                if insns.next().is_some() || roles.get(&reg) != Some(&RegRole::InitedIse) {
+                    return None;
+                }
+                return Some(Rbi1ArgKind::Throws);
+            }
+            O::ReturnObject => {
+                let reg = insn.va();
+                if ret_is_void
+                    || insns.next().is_some()
+                    || roles.get(&reg) != Some(&RegRole::InitedIse)
+                {
+                    return None;
+                }
+                return Some(Rbi1ArgKind::ReturnsIse);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Verifies that starting from `start`, control reaches a `Throw` of
-/// `IllegalStateException("call to 'resume' before 'invoke' with coroutine")` (directly or via an
-/// R8 outline helper in `facts.resume_before_invoke_outlines()`), with no other observable side
-/// effects along the way.
+/// `IllegalStateException("call to 'resume' before 'invoke' with coroutine")` (directly, via a
+/// 0-arg R8 outline helper in `facts.resume_before_invoke_outlines()`, or via a 1-arg R8
+/// `IllegalStateException(String)` outline helper called with the RBI string), with no other
+/// observable side effects along the way.
 #[must_use]
 pub(crate) fn is_rbi_default_block(
     ir: &MethodIr,
@@ -888,6 +1143,14 @@ pub(crate) fn is_rbi_default_block(
                     }
                 }
                 Op::Const { .. } | Op::Phi { .. } => {}
+                Op::CheckCast { dst, obj, .. } => {
+                    if rbi_vals.contains(&obj) {
+                        rbi_vals.insert(dst);
+                    }
+                    if inited_ise.contains(&obj) {
+                        inited_ise.insert(dst);
+                    }
+                }
                 Op::NewInstance { dst, ty } if Some(ty) == ise_ty => {
                     created_ise.insert(dst);
                 }
@@ -905,11 +1168,7 @@ pub(crate) fn is_rbi_default_block(
                     let (Some(&recv), Some(&msg)) = (ops.first(), ops.get(1)) else {
                         return false;
                     };
-                    let msg_is_rbi = rbi_vals.contains(&msg)
-                        || matches!(
-                            shape::def_op(ir, msg),
-                            Some(Op::Const { value: ConstValue::String(sid), .. }) if Some(*sid) == rbi_str
-                        );
+                    let msg_is_rbi = is_rbi_string_val(ir, msg, rbi_str, &rbi_vals);
                     if created_ise.contains(&recv) && msg_is_rbi {
                         inited_ise.insert(recv);
                     } else {
@@ -919,21 +1178,424 @@ pub(crate) fn is_rbi_default_block(
                 Op::Invoke {
                     kind: InvokeKind::Static,
                     target: InvokeTarget::Method(m),
+                    args,
                     dst,
                     ..
-                } if outlines.contains(&m) => {
-                    called_rbi_outline = true;
-                    if let Some(d) = dst {
-                        inited_ise.insert(d);
+                } => {
+                    if outlines.contains(&m) {
+                        if blk.catches.is_empty()
+                            && s.type_desc(s.proto(s.method(m).proto).ret) == "V"
+                        {
+                            // Unconditional void-throwing 0-arg RBI outline: any trailing dead
+                            // instructions (e.g. `const 0; return` or `goto :shared_ret`) never execute.
+                            return true;
+                        }
+                        called_rbi_outline = true;
+                        if let Some(d) = dst {
+                            inited_ise.insert(d);
+                        }
+                    } else if ise_ty.is_some() {
+                        let ops = ir.operands_of(args);
+                        let [msg] = ops else {
+                            return false;
+                        };
+                        if !is_rbi_string_val(ir, *msg, rbi_str, &rbi_vals) {
+                            return false;
+                        }
+                        match classify_rbi_1arg_ise_helper(program, m) {
+                            Some(Rbi1ArgKind::Throws) => {
+                                if blk.catches.is_empty() {
+                                    // Unconditional throwing 1-arg RBI outline: execution throws
+                                    // `IllegalStateException(RBI)` immediately with no side effects.
+                                    return true;
+                                }
+                                called_rbi_outline = true;
+                            }
+                            Some(Rbi1ArgKind::ReturnsIse) => {
+                                let Some(d) = dst else {
+                                    return false;
+                                };
+                                inited_ise.insert(d);
+                            }
+                            None => return false,
+                        }
+                    } else {
+                        return false;
                     }
                 }
                 _ => return false,
             }
         }
         match blk.term {
-            Terminator::Throw(v) => return inited_ise.contains(&v) || called_rbi_outline,
+            Terminator::Throw(v) => {
+                return inited_ise.contains(&unwrap_cast(ir, v)) || called_rbi_outline;
+            }
             Terminator::Goto(next) => cur = next,
             Terminator::Return(_) if called_rbi_outline => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Extended single-owner `ContinuationImpl.invokeSuspend` callback extractor for non-merged
+/// continuations where `merged::extract_continuation_callback_owner` returns `None`:
+///
+/// 1. `Nothing`-returning owner (`this.result = p1; this.label |= MIN_VALUE; owner(..., this);
+///    return COROUTINE_SUSPENDED`), where R8 replaced `move-result-object` with `COROUTINE_SUSPENDED`;
+/// 2. Value-class / `kotlin.Result` boxing tail:
+///    `this.result = p1; this.label |= MIN_VALUE; r = owner(..., this);`
+///    `if (r == COROUTINE_SUSPENDED) return r/S; else return box(r)`
+///    where `box(r)` is `BoxClass.boxMethod(cast(r))`, `new BoxClass(cast(r))`, or
+///    nullable R8-inlined `if (r == null) return null else return new BoxClass(cast(r))`.
+#[must_use]
+pub(crate) fn extract_continuation_callback_owner_ext(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    class_ty: TypeId,
+    ir: &MethodIr,
+    arm_start: BlockId,
+) -> Option<MethodId> {
+    let this_val = shape::param(ir, 0)?;
+    let p1_val = shape::param(ir, 1)?;
+    let runtime = kp.runtime();
+    let cont_types: BTreeSet<TypeId> = runtime
+        .types(RuntimeRole::Continuation)
+        .into_iter()
+        .collect();
+    let bases = runtime.machine_bases();
+
+    let mut cur = arm_start;
+    let mut visited = BTreeSet::new();
+    let mut saw_result_put = false;
+    let mut saw_label_or = false;
+    let mut label_or_vals: BTreeSet<ValueId> = BTreeSet::new();
+    let mut label_reads: BTreeSet<ValueId> = BTreeSet::new();
+    let mut callback: Option<(MethodId, Option<ValueId>)> = None;
+
+    for _ in 0..16 {
+        if !visited.insert(cur) {
+            return None;
+        }
+        let blk = ir.block(cur)?;
+        if !blk.catches.is_empty() {
+            return None;
+        }
+        for &ii in &blk.insts {
+            let inst = ir.inst(ii)?;
+            match inst.op {
+                Op::Const { .. } | Op::Phi { .. } | Op::CheckCast { .. } => {}
+                Op::InstanceGet {
+                    dst, obj, field, ..
+                } if unwrap_cast(ir, obj) == this_val
+                    && program.symbols().field(field).class == class_ty =>
+                {
+                    if program
+                        .symbols()
+                        .type_desc(program.symbols().field(field).ty)
+                        == "I"
+                    {
+                        label_reads.insert(dst);
+                    }
+                }
+                Op::Binary {
+                    dst,
+                    op: BinOp::Or,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    let is_min = const_i32(ir, lhs) == Some(i32::MIN)
+                        || const_i32(ir, rhs) == Some(i32::MIN);
+                    let uses_label = label_reads.contains(&lhs) || label_reads.contains(&rhs);
+                    if is_min && uses_label {
+                        label_or_vals.insert(dst);
+                    } else {
+                        return None;
+                    }
+                }
+                Op::InstancePut {
+                    obj, field, value, ..
+                } if unwrap_cast(ir, obj) == this_val
+                    && program.symbols().field(field).class == class_ty =>
+                {
+                    if value == p1_val {
+                        saw_result_put = true;
+                    } else if label_or_vals.contains(&value) {
+                        saw_label_or = true;
+                    } else {
+                        return None;
+                    }
+                }
+                // Sentinel load after the callback (used by either the `Nothing` return or the
+                // `if (r == COROUTINE_SUSPENDED)` boxing check).
+                ref op if callback.is_some() && is_sentinel_op(op, program, runtime) => {}
+                Op::Invoke {
+                    target: InvokeTarget::Method(callee),
+                    args,
+                    dst,
+                    ..
+                } if callback.is_none() => {
+                    let ops = ir.operands_of(args);
+                    let last = ops.last().copied()?;
+                    if unwrap_cast(ir, last) != this_val {
+                        return None;
+                    }
+                    let (ps, ret) = shape::signature(program, callee)?;
+                    if !is_suspend_return_type(program, kp, ret) {
+                        return None;
+                    }
+                    let last_ty = ps.last().copied()?;
+                    if !cont_types.contains(&last_ty)
+                        && !bases.contains(&last_ty)
+                        && last_ty != class_ty
+                    {
+                        return None;
+                    }
+                    callback = Some((callee, dst));
+                }
+                _ => return None,
+            }
+        }
+        match blk.term {
+            Terminator::Goto(next) => cur = next,
+            Terminator::Return(Some(v)) => {
+                let (callee, dst_opt) = callback?;
+                if !saw_result_put || !saw_label_or {
+                    return None;
+                }
+                if dst_opt == Some(v) || is_sentinel_val(ir, v, program, runtime) {
+                    return Some(callee);
+                }
+                return None;
+            }
+            Terminator::If {
+                cond: cond @ (Cond::Eq | Cond::Ne),
+                lhs,
+                rhs: Some(rhs),
+                then_,
+                else_,
+            } => {
+                let Some((callee, Some(call_dst))) = callback else {
+                    return None;
+                };
+                if !saw_result_put || !saw_label_or {
+                    return None;
+                }
+                let lhs_s = is_sentinel_val(ir, lhs, program, runtime);
+                let rhs_s = is_sentinel_val(ir, rhs, program, runtime);
+                if !(lhs_s ^ rhs_s) {
+                    return None;
+                }
+                let r_val = if rhs_s { lhs } else { rhs };
+                if unwrap_cast(ir, r_val) != call_dst {
+                    return None;
+                }
+                let (eq_t, ne_t) = if cond == Cond::Eq {
+                    (then_, else_)
+                } else {
+                    (else_, then_)
+                };
+                if !is_pure_sentinel_return(ir, eq_t, call_dst, program, runtime) {
+                    return None;
+                }
+                if is_pure_value_class_box_return(ir, ne_t, call_dst, program) {
+                    return Some(callee);
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Checks that `start` reaches `Return(Some(v))` returning `call_dst` or `COROUTINE_SUSPENDED`
+/// with no side effects or catches.
+fn is_pure_sentinel_return(
+    ir: &MethodIr,
+    start: BlockId,
+    call_dst: ValueId,
+    program: &Program<'_>,
+    runtime: &RuntimeMap,
+) -> bool {
+    let mut cur = start;
+    let mut visited = BTreeSet::new();
+    for _ in 0..8 {
+        if !visited.insert(cur) {
+            return false;
+        }
+        let Some(blk) = ir.block(cur) else {
+            return false;
+        };
+        if !blk.catches.is_empty() {
+            return false;
+        }
+        for &ii in &blk.insts {
+            let Some(inst) = ir.inst(ii) else {
+                return false;
+            };
+            if !matches!(inst.op, Op::Const { .. } | Op::CheckCast { .. }) {
+                return false;
+            }
+        }
+        match blk.term {
+            Terminator::Goto(next) => cur = next,
+            Terminator::Return(Some(v)) => {
+                let u = unwrap_cast(ir, v);
+                return u == call_dst || is_sentinel_val(ir, v, program, runtime);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Checks that `start` is a pure value-class boxing return of `call_dst`:
+/// - `return BoxClass.boxMethod(cast(call_dst))`, OR
+/// - `return new BoxClass(cast(call_dst))`, OR
+/// - `if (cast(call_dst) == null) return null; else return new BoxClass(cast(call_dst))` (or
+///   `BoxClass.boxMethod(cast(call_dst))`).
+fn is_pure_value_class_box_return(
+    ir: &MethodIr,
+    start: BlockId,
+    call_dst: ValueId,
+    program: &Program<'_>,
+) -> bool {
+    let mut cur = start;
+    let mut visited = BTreeSet::new();
+    let mut val_aliases: BTreeSet<ValueId> = BTreeSet::from([call_dst]);
+    let mut boxed_val: Option<ValueId> = None;
+    let mut new_obj: Option<(ValueId, TypeId)> = None;
+
+    for _ in 0..8 {
+        if !visited.insert(cur) {
+            return false;
+        }
+        let Some(blk) = ir.block(cur) else {
+            return false;
+        };
+        if !blk.catches.is_empty() {
+            return false;
+        }
+        for &ii in &blk.insts {
+            let Some(inst) = ir.inst(ii) else {
+                return false;
+            };
+            match inst.op {
+                Op::Const { .. } => {}
+                Op::CheckCast { dst, obj, .. } => {
+                    if val_aliases.contains(&obj) {
+                        val_aliases.insert(dst);
+                    } else if boxed_val == Some(obj) {
+                        boxed_val = Some(dst);
+                    } else {
+                        return false;
+                    }
+                }
+                Op::NewInstance { dst, ty } if new_obj.is_none() && boxed_val.is_none() => {
+                    new_obj = Some((dst, ty));
+                }
+                Op::Invoke {
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(m),
+                    args,
+                    dst: None,
+                } if boxed_val.is_none() => {
+                    let Some((obj_v, obj_ty)) = new_obj else {
+                        return false;
+                    };
+                    if program.symbols().method(m).class != obj_ty
+                        || shape::name(program, m) != "<init>"
+                    {
+                        return false;
+                    }
+                    let ops = ir.operands_of(args);
+                    let [recv, arg] = ops else {
+                        return false;
+                    };
+                    if *recv != obj_v || !val_aliases.contains(arg) {
+                        return false;
+                    }
+                    boxed_val = Some(obj_v);
+                }
+                Op::Invoke {
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(m),
+                    args,
+                    dst: Some(d),
+                } if new_obj.is_none() && boxed_val.is_none() => {
+                    let ops = ir.operands_of(args);
+                    let [arg] = ops else {
+                        return false;
+                    };
+                    if !val_aliases.contains(arg) {
+                        return false;
+                    }
+                    let Some((_, ret_ty)) = shape::signature(program, m) else {
+                        return false;
+                    };
+                    if program.symbols().method(m).class != ret_ty {
+                        return false;
+                    }
+                    boxed_val = Some(d);
+                }
+                _ => return false,
+            }
+        }
+        match blk.term {
+            Terminator::Goto(next) => cur = next,
+            Terminator::Return(Some(v)) => {
+                return boxed_val.is_some_and(|b| unwrap_cast(ir, v) == b);
+            }
+            Terminator::If {
+                cond: cond @ (Cond::Eq | Cond::Ne),
+                lhs,
+                rhs: None,
+                then_,
+                else_,
+            } if boxed_val.is_none() && new_obj.is_none() && val_aliases.contains(&lhs) => {
+                let (null_t, non_null_t) = if cond == Cond::Eq {
+                    (then_, else_)
+                } else {
+                    (else_, then_)
+                };
+                if !is_pure_null_return(ir, null_t) {
+                    return false;
+                }
+                cur = non_null_t;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Checks that `start` reaches `Return(Some(null))` with no side effects or catches.
+fn is_pure_null_return(ir: &MethodIr, start: BlockId) -> bool {
+    let mut cur = start;
+    let mut visited = BTreeSet::new();
+    for _ in 0..8 {
+        if !visited.insert(cur) {
+            return false;
+        }
+        let Some(blk) = ir.block(cur) else {
+            return false;
+        };
+        if !blk.catches.is_empty() {
+            return false;
+        }
+        for &ii in &blk.insts {
+            let Some(inst) = ir.inst(ii) else {
+                return false;
+            };
+            if !matches!(inst.op, Op::Const { .. } | Op::CheckCast { .. }) {
+                return false;
+            }
+        }
+        match blk.term {
+            Terminator::Goto(next) => cur = next,
+            Terminator::Return(Some(v)) => return const_i32(ir, v) == Some(0),
             _ => return false,
         }
     }
@@ -1514,9 +2176,30 @@ fn is_suspend_function_direct(
     false
 }
 
-/// Whether `m` has JVM signature `(..., Continuation)Object` (excluding `<init>` / `<clinit>`),
-/// allowing R8-narrowed continuation parameter types (e.g. `ContinuationImpl` or a concrete
-/// subtype of `Continuation`).
+/// Whether `ret` is a valid JVM return type for a Kotlin `suspend` function: `Ljava/lang/Object;`,
+/// `CoroutineSingletons` (`Nothing`-returning), or an R8-narrowed supertype of `CoroutineSingletons`
+/// (`Ljava/lang/Enum;`, `Ljava/io/Serializable;`, `Ljava/lang/Comparable;`).
+#[must_use]
+pub(crate) fn is_suspend_return_type(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    ret: TypeId,
+) -> bool {
+    if ret == program.object_type() {
+        return true;
+    }
+    if kp.runtime().role_of_type(ret) == Some(RuntimeRole::CoroutineSingletons) {
+        return true;
+    }
+    matches!(
+        program.symbols().type_desc(ret),
+        "Ljava/lang/Enum;" | "Ljava/io/Serializable;" | "Ljava/lang/Comparable;"
+    )
+}
+
+/// Whether `m` has JVM signature `(..., Continuation)<Object|Enum|Serializable|Comparable>`
+/// (excluding `<init>` / `<clinit>`), allowing R8-narrowed continuation parameter types (e.g.
+/// `ContinuationImpl` or a concrete subtype of `Continuation`) and R8-narrowed return types.
 #[must_use]
 pub(crate) fn has_suspend_jvm_signature(
     program: &Program<'_>,
@@ -1530,7 +2213,7 @@ pub(crate) fn has_suspend_jvm_signature(
     let Some((ps, ret)) = shape::signature(program, m) else {
         return false;
     };
-    if ret != program.object_type() {
+    if !is_suspend_return_type(program, kp, ret) {
         return false;
     }
     ps.last().is_some_and(|&t| {

@@ -253,6 +253,11 @@ fn run_named_suspend_functions(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: 
                 super::merged::extract_continuation_callback_owner(
                     program, kp, def.ty, &ir, ir.entry, false, false,
                 )
+                .or_else(|| {
+                    super::canon::extract_continuation_callback_owner_ext(
+                        program, kp, def.ty, &ir, ir.entry,
+                    )
+                })
             });
             let owner = raw_owner.map(|o| {
                 let lift = ir_memo.lift_with(facts, fuel);
@@ -3821,8 +3826,15 @@ fn build_suspend_fun_decl_jvm_fallback(
     let is_unit_ret = !m.has_no_body()
         && all_returns_unit(&m.body.stmts, program, runtime, &mut saw_return, 0)
         && saw_return;
+    let is_coroutine_singletons_ret = m.ret.class_id().is_some_and(|tid| {
+        runtime
+            .types(RuntimeRole::CoroutineSingletons)
+            .contains(&tid)
+    });
     let ret = if is_unit_ret {
         KType::not_null(JType::Prim(Prim::Void))
+    } else if !m.ret.is_primitive() && !is_coroutine_singletons_ret {
+        KType::nullable(m.ret.clone())
     } else {
         KType::nullable(JType::class(program.object_type()))
     };

@@ -14,11 +14,11 @@ use dexrs_model::{ClassId, FieldId, MethodId, Program, TypeId};
 use super::builders::{BuilderRow, check_machineless_builder};
 use super::canon::{
     DispatchSwitch, WorkScope, charge_work, compute_sentinel_vals, compute_value_aliases,
-    const_i32, def_op_any, edge_key, extract_dispatch_switch, find_invoke_suspend,
-    follow_empty_gotos, has_suspend_jvm_signature, ir_pass_cost, is_kotlin_library_runtime_class,
-    is_label_or_id_field_type, is_library_suspend_function, is_rbi_default_block, is_sentinel_op,
-    is_sentinel_val, is_suspend_function_with, is_val_alias, null_out_spill_call,
-    throw_on_failure_arg, unwrap_cast,
+    const_i32, def_op_any, edge_key, extract_continuation_callback_owner_ext,
+    extract_dispatch_switch, find_invoke_suspend, follow_empty_gotos, has_suspend_jvm_signature,
+    ir_pass_cost, is_kotlin_library_runtime_class, is_label_or_id_field_type,
+    is_library_suspend_function, is_rbi_default_block, is_sentinel_op, is_sentinel_val,
+    is_suspend_function_with, is_val_alias, null_out_spill_call, throw_on_failure_arg, unwrap_cast,
 };
 use super::merged::{MergedMachineKind, extract_continuation_callback_owner, merged_machine_info};
 use crate::cx::{KotlinRefusal, PlanCx};
@@ -431,6 +431,9 @@ fn find_single_continuation_owner(
         false,
         false,
     )
+    .or_else(|| {
+        extract_continuation_callback_owner_ext(program, cx.kotlin(), def.ty, &ir, ir.entry)
+    })
     .ok_or_else(|| KotlinRefusal::new("coroutine: non-canonical continuation invokeSuspend"))?;
     Ok(unwrap_synthetic_suspend_forwarder(cx, raw_owner))
 }
@@ -676,6 +679,9 @@ struct NamedPrologue {
     /// Prologue blocks strictly before `join_block` (skipped in `kir_of`, instructions marked
     /// `DeletedRole::Prologue` in `Inversion`).
     pre_join_blocks: BTreeSet<BlockId>,
+    /// Non-prologue instructions hoisted by R8 into `ir.entry` before `instanceof C` (e.g.
+    /// `v0 = p0.field`), which must stay alive in both `kir_of` and V2's pruned original IR.
+    entry_hoisted_insts: BTreeSet<InstId>,
     /// Prologue instructions inside `join_block` itself (e.g., `K = phi(...)`).
     join_prologue_insts: BTreeSet<InstId>,
 }
@@ -699,7 +705,7 @@ fn match_named_prologue(
     };
 
     // Find `instanceof C` on `completion_val` in `ir.entry`, where `C` is a continuation class.
-    let mut inst_of: Option<(ValueId, ClassId, TypeId)> = None;
+    let mut inst_of: Option<(InstId, ValueId, ClassId, TypeId)> = None;
     for &ii in &entry_blk.insts {
         let Some(inst) = ir.inst(ii) else { continue };
         if let Op::InstanceOf { dst, obj, ty } = inst.op {
@@ -710,16 +716,95 @@ fn match_named_prologue(
                         .machine(cid)
                         .is_some_and(|m| m.kind.is_continuation())
                     {
-                        inst_of = Some((dst, cid, ty));
+                        inst_of = Some((ii, dst, cid, ty));
                         break;
                     }
                 }
             }
         }
     }
-    let Some((inst_of_dst, cont_class, cont_ty)) = inst_of else {
+    let Some((inst_of_ii, inst_of_dst, cont_class, cont_ty)) = inst_of else {
         return Ok(None);
     };
+
+    // Identify any non-prologue instructions hoisted by R8 into `ir.entry` before `instanceof C`
+    // (such as `iget` of a parameter's field used throughout the method body).
+    let mut entry_hoisted_insts: BTreeSet<InstId> = BTreeSet::new();
+    if entry_blk.catches.is_empty() {
+        // Collect the `CheckCast` chain on `completion_val` feeding `inst_of_ii` (prologue-only).
+        let mut prologue_entry_insts: BTreeSet<InstId> = BTreeSet::from([inst_of_ii]);
+        if let Some(Op::InstanceOf { mut obj, .. }) = ir.inst(inst_of_ii).map(|i| i.op) {
+            for _ in 0..8 {
+                if obj == completion_val {
+                    break;
+                }
+                if let Some(di) = ir.value(obj).and_then(|v| v.def.inst()) {
+                    if let Some(Op::CheckCast { obj: inner, .. }) = ir.inst(di).map(|i| i.op) {
+                        prologue_entry_insts.insert(di);
+                        obj = inner;
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+        // Track all prologue-derived values transitively across `entry_blk.insts` so no hoisted
+        // instruction can ever reference a deleted prologue value.
+        let mut prologue_vals: BTreeSet<ValueId> = BTreeSet::from([completion_val, inst_of_dst]);
+        for &pii in &prologue_entry_insts {
+            if let Some(d) = ir.inst(pii).and_then(|i| i.op.dst()) {
+                prologue_vals.insert(d);
+            }
+        }
+        let mut hoisted_vals: BTreeSet<ValueId> = BTreeSet::new();
+        for &ii in &entry_blk.insts {
+            let Some(inst) = ir.inst(ii) else { continue };
+            if prologue_entry_insts.contains(&ii) {
+                if let Some(d) = inst.op.dst() {
+                    prologue_vals.insert(d);
+                }
+                continue;
+            }
+            if matches!(inst.op, Op::Const { .. }) {
+                continue;
+            }
+            let touches_prologue = ir
+                .uses_of(inst)
+                .any(|u| prologue_vals.contains(&u) || unwrap_cast(ir, u) == completion_val);
+            if touches_prologue {
+                if let Some(d) = inst.op.dst() {
+                    prologue_vals.insert(d);
+                }
+            } else {
+                entry_hoisted_insts.insert(ii);
+                if let Some(d) = inst.op.dst() {
+                    hoisted_vals.insert(d);
+                }
+            }
+        }
+        // Any `Const` in `ir.entry` consumed by a hoisted instruction must stay alive with it.
+        if !entry_hoisted_insts.is_empty() {
+            let mut needed_consts: BTreeSet<ValueId> = BTreeSet::new();
+            for &ii in &entry_hoisted_insts {
+                if let Some(inst) = ir.inst(ii) {
+                    for u in ir.uses_of(inst) {
+                        if !hoisted_vals.contains(&u) {
+                            needed_consts.insert(u);
+                        }
+                    }
+                }
+            }
+            for &ii in &entry_blk.insts {
+                if let Some(inst) = ir.inst(ii) {
+                    if let Op::Const { dst, .. } = inst.op {
+                        if needed_consts.contains(&dst) {
+                            entry_hoisted_insts.insert(ii);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Entry must branch on `inst_of_dst == 0` / `!= 0`.
     let Terminator::If {
@@ -1116,6 +1201,7 @@ fn match_named_prologue(
         class_id,
         join_block,
         pre_join_blocks,
+        entry_hoisted_insts,
         join_prologue_insts,
     }))
 }
@@ -1384,7 +1470,9 @@ fn invert_named_machine(
     let deleted_blocks = compute_unreachable_without(ir, ir.entry, &deleted_edges)?;
 
     // Check E2: every non-0 dispatch target and default must be in `deleted_blocks`.
-    verify_e2_dispatch_unreachable(&arm.dispatch, &deleted_blocks)?;
+    if let Some(disp) = &arm.dispatch {
+        verify_e2_dispatch_unreachable(disp, &deleted_blocks)?;
+    }
 
     // Build `deleted_insts` over remaining blocks (not in `deleted_blocks`).
     let mut del_map: BTreeMap<InstId, DeletedRole> = BTreeMap::new();
@@ -1394,6 +1482,9 @@ fn invert_named_machine(
         }
         if let Some(blk) = ir.block(b) {
             for &ii in &blk.insts {
+                if b == ir.entry && prologue.entry_hoisted_insts.contains(&ii) {
+                    continue;
+                }
                 del_map.insert(ii, DeletedRole::Prologue);
             }
         }
@@ -1429,7 +1520,11 @@ fn invert_named_machine(
 
     let mut term_overrides: BTreeMap<BlockId, Terminator> = BTreeMap::new();
     // Replace the dispatch chain's first block terminator with `Goto(b_start)`.
-    if let Some(&first_disp) = arm.dispatch.chain_blocks.first() {
+    if let Some(first_disp) = arm
+        .dispatch
+        .as_ref()
+        .and_then(|d| d.chain_blocks.first().copied())
+    {
         term_overrides.insert(first_disp, Terminator::Goto(arm.start_block));
     }
     for pt in &arm.matched_points {
@@ -1930,7 +2025,9 @@ fn invert_suspend_lambda(
     deleted_edges.dedup();
 
     let deleted_blocks = compute_unreachable_without(ir, ir.entry, &deleted_edges)?;
-    verify_e2_dispatch_unreachable(&arm.dispatch, &deleted_blocks)?;
+    if let Some(disp) = &arm.dispatch {
+        verify_e2_dispatch_unreachable(disp, &deleted_blocks)?;
+    }
 
     let mut del_map: BTreeMap<InstId, DeletedRole> = BTreeMap::new();
     for (ii, role) in arm.deleted_insts {
@@ -1952,7 +2049,11 @@ fn invert_suspend_lambda(
     )?;
 
     let mut term_overrides: BTreeMap<BlockId, Terminator> = BTreeMap::new();
-    if let Some(&first_disp) = arm.dispatch.chain_blocks.first() {
+    if let Some(first_disp) = arm
+        .dispatch
+        .as_ref()
+        .and_then(|d| d.chain_blocks.first().copied())
+    {
         term_overrides.insert(first_disp, Terminator::Goto(arm.start_block));
     }
     for pt in &arm.matched_points {
@@ -2088,14 +2189,16 @@ fn invert_merged_suspend_lambda(
 
         all_deleted_edges.extend(arm.deleted_edges);
         all_deleted_insts.extend(arm.deleted_insts);
-        if let Some(&first_disp) = arm.dispatch.chain_blocks.first() {
-            term_overrides.insert(first_disp, Terminator::Goto(arm.start_block));
+        if let Some(disp) = arm.dispatch {
+            if let Some(&first_disp) = disp.chain_blocks.first() {
+                term_overrides.insert(first_disp, Terminator::Goto(arm.start_block));
+            }
+            all_dispatches.push(disp);
         }
         for pt in &arm.matched_points {
             term_overrides.insert(pt.if_block, Terminator::Goto(pt.fallthrough));
         }
         all_points.extend(arm.matched_points);
-        all_dispatches.push(arm.dispatch);
     }
 
     all_deleted_edges.sort_by_key(|(b, _)| *b);
@@ -2306,9 +2409,11 @@ fn is_nested_lambda_body(
     let Some(md) = def.methods.get(md_idx).filter(|m| m.id == member) else {
         return false;
     };
+    let mname = shape::name(program, member);
+    let is_lambda_helper = md.access.is_synthetic() || mname.starts_with("$r8$lambda$");
     if !md.access.is_static()
-        || !md.access.is_synthetic()
-        || matches!(shape::name(program, member), "<init>" | "<clinit>")
+        || !is_lambda_helper
+        || matches!(mname, "<init>" | "<clinit>")
         || method_sig_mentions_class(program, member, def.ty)
     {
         return false;
@@ -2571,11 +2676,104 @@ struct MatchedPoint {
 }
 
 struct AnalyzedArm {
-    dispatch: DispatchSwitch,
+    dispatch: Option<DispatchSwitch>,
     start_block: BlockId,
     deleted_edges: Vec<(BlockId, EdgeKind)>,
     deleted_insts: Vec<(InstId, DeletedRole)>,
     matched_points: Vec<MatchedPoint>,
+}
+
+/// Fallback for R8 0-suspension-point `SuspendLambda` arms where R8 dead-code-eliminated the
+/// `label` field and `if (label != 0) throw RBI` dispatch completely, leaving `throwOnFailure(p1)`
+/// (and optional dead `COROUTINE_SUSPENDED` load) followed by a pure non-suspending body.
+fn analyze_labelless_zero_point_lambda_arm(
+    ctx: &MachineAnalyzeCtx<'_>,
+    dispatch_entry: BlockId,
+    stop_blocks: Option<&BTreeSet<BlockId>>,
+    deleted_insts: Vec<(InstId, DeletedRole)>,
+) -> Result<AnalyzedArm, KotlinRefusal> {
+    let ir = ctx.ir;
+    let program = ctx.cx.program();
+    let runtime = ctx.cx.kotlin().runtime();
+
+    let has_tof = deleted_insts
+        .iter()
+        .any(|(_, role)| *role == DeletedRole::ThrowOnFailure);
+    if !has_tof {
+        return Err(KotlinRefusal::new("coroutine: no dispatch label read"));
+    }
+
+    let _entry_blk = ir
+        .block(dispatch_entry)
+        .ok_or_else(|| KotlinRefusal::new("coroutine: missing dispatch block"))?;
+
+    // Walk reachable blocks of this arm and verify there are NO suspension exit tests, NO
+    // writes to fields of `ctx.cont_ty`, and NO unexpected reads of non-param/non-capture fields
+    // of `ctx.cont_ty` (e.g. sunken `this.label` or spill reads in successor blocks).
+    let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+    let mut queue: VecDeque<BlockId> = VecDeque::new();
+    queue.push_back(dispatch_entry);
+    let mut steps = 0usize;
+    while let Some(b) = queue.pop_front() {
+        steps += 1;
+        if steps > MAX_CFG_STEPS {
+            return Err(KotlinRefusal::new("budget"));
+        }
+        if (b != dispatch_entry && stop_blocks.is_some_and(|s| s.contains(&b)))
+            || !visited.insert(b)
+        {
+            continue;
+        }
+        let Some(blk) = ir.block(b) else { continue };
+        if let Terminator::If {
+            cond: Cond::Eq | Cond::Ne,
+            lhs,
+            rhs: Some(rhs),
+            ..
+        } = blk.term
+        {
+            if is_sentinel_val(ir, lhs, program, runtime)
+                || is_sentinel_val(ir, rhs, program, runtime)
+            {
+                return Err(KotlinRefusal::new("coroutine: no dispatch label read"));
+            }
+        }
+        for &ii in &blk.insts {
+            let Some(inst) = ir.inst(ii) else { continue };
+            match inst.op {
+                Op::InstancePut { obj, field, .. }
+                    if is_val_alias(ir, obj, ctx.cont_val)
+                        && program.symbols().field(field).class == ctx.cont_ty =>
+                {
+                    return Err(KotlinRefusal::new("coroutine: no dispatch label read"));
+                }
+                Op::InstanceGet { obj, field, .. }
+                    if is_val_alias(ir, obj, ctx.cont_val)
+                        && program.symbols().field(field).class == ctx.cont_ty
+                        && !ctx.param_fields.contains(&field)
+                        && !ctx.capture_fields.contains(&field) =>
+                {
+                    return Err(KotlinRefusal::new(
+                        "coroutine: unexpected pre-dispatch field read",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        for succ in &blk.succs {
+            if !stop_blocks.is_some_and(|s| s.contains(&succ.block)) {
+                queue.push_back(succ.block);
+            }
+        }
+    }
+
+    Ok(AnalyzedArm {
+        dispatch: None,
+        start_block: dispatch_entry,
+        deleted_edges: Vec::new(),
+        deleted_insts,
+        matched_points: Vec::new(),
+    })
 }
 
 fn analyze_machine_arm(
@@ -2632,6 +2830,14 @@ fn analyze_machine_arm(
     }
 
     let Some((label_read_ii, label_val, label_field)) = label_candidate else {
+        if ctx.is_lambda {
+            return analyze_labelless_zero_point_lambda_arm(
+                ctx,
+                dispatch_entry,
+                stop_blocks,
+                deleted_insts,
+            );
+        }
         return Err(KotlinRefusal::new("coroutine: no dispatch label read"));
     };
     ctx.expected_label_field = Some(label_field);
@@ -2871,7 +3077,7 @@ fn analyze_machine_arm(
     }
 
     Ok(AnalyzedArm {
-        dispatch,
+        dispatch: Some(dispatch),
         start_block,
         deleted_edges,
         deleted_insts,
@@ -4937,11 +5143,24 @@ fn build_inverted_ir(
         }
     }
 
+    // Check if any non-prologue instruction from `ir.entry` survived deletion (R8-hoisted into
+    // `ir.entry` before `instanceof C`). Whenever present, always emit a dedicated catch-free
+    // `synthetic_entry` block so hoisted instructions never move into a catch-bearing
+    // `new_kir_entry` and always execute strictly before `kir_entry`'s instructions regardless
+    // of `InstId` ordering.
+    let has_hoisted_entry = skipped_prologue_blocks.contains(&ir.entry)
+        && ir
+            .block(ir.entry)
+            .is_some_and(|blk| blk.insts.iter().any(|ii| !del_map.contains_key(ii)));
+
+    let has_synthetic_code = has_hoisted_entry || !hoisted_prologue_consts.is_empty();
+    let need_synthetic_entry = entry_has_preds || has_synthetic_code;
+
     // 2. Initialize `IrBuilder` and copy auxiliary tables (`texts`, `externs`, `extern_fields`,
     //    `array_data`).
     let mut builder = IrBuilder::new(ir.method, ir.meta.clone());
     builder.reserve(
-        kir_reachable.len() + usize::from(entry_has_preds),
+        kir_reachable.len() + usize::from(need_synthetic_entry),
         ir.insts.len(),
         ir.values.len(),
     );
@@ -4963,8 +5182,28 @@ fn build_inverted_ir(
     let kir_entry_start = ir
         .block(kir_entry)
         .map_or(dexrs_model::CodeUnit(0), |b| b.start);
-    let synthetic_entry = if entry_has_preds {
-        Some(builder.new_block(kir_entry_start))
+    let synthetic_entry = if need_synthetic_entry {
+        let syn_start = if has_synthetic_code {
+            let kir_starts: BTreeSet<dexrs_model::CodeUnit> = kir_reachable
+                .iter()
+                .filter_map(|&b| ir.block(b).map(|blk| blk.start))
+                .collect();
+            let entry_start = ir
+                .block(ir.entry)
+                .map(|b| b.start)
+                .filter(|s| skipped_prologue_blocks.contains(&ir.entry) && !kir_starts.contains(s));
+            entry_start
+                .or_else(|| {
+                    skipped_prologue_blocks
+                        .iter()
+                        .filter_map(|&pb| ir.block(pb).map(|b| b.start))
+                        .find(|s| !kir_starts.contains(s))
+                })
+                .unwrap_or(kir_entry_start)
+        } else {
+            kir_entry_start
+        };
+        Some(builder.new_block(syn_start))
     } else {
         None
     };
@@ -5010,8 +5249,12 @@ fn build_inverted_ir(
     let mut surviving_phis: Vec<(InstId, InstId, BlockId, BlockId)> = Vec::new();
     for (i, inst) in ir.insts.iter().enumerate() {
         let old_ii = InstId(u32::try_from(i).unwrap_or(u32::MAX));
+        let hoisted_entry = skipped_prologue_blocks.contains(&inst.block)
+            && inst.block == ir.entry
+            && !del_map.contains_key(&old_ii);
         let hoisted_const = hoisted_prologue_consts.contains(&old_ii);
-        let alive = hoisted_const
+        let alive = hoisted_entry
+            || hoisted_const
             || (kir_reachable.contains(&inst.block) && !del_map.contains_key(&old_ii));
 
         if !alive {
@@ -5033,12 +5276,12 @@ fn build_inverted_ir(
             continue;
         }
 
-        let target_block = if hoisted_const {
-            new_kir_entry
+        let target_block = if hoisted_entry || hoisted_const {
+            synthetic_entry.unwrap_or(new_kir_entry)
         } else {
             old_to_new.get(&inst.block).copied().unwrap_or(dummy_block)
         };
-        let at = if hoisted_const {
+        let at = if hoisted_const && !hoisted_entry {
             kir_entry_start
         } else {
             inst.at

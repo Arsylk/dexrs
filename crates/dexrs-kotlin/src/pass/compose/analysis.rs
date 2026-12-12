@@ -51,6 +51,8 @@ pub(crate) struct ParamSlot {
     /// Whether metadata declares a default value for this parameter (refused for intrinsic
     /// `remember`, `docs/KOTLIN.md` §4.4).
     pub has_default: bool,
+    /// Whether metadata (or receiver semantics) guarantees this parameter is non-null.
+    pub non_null: bool,
 }
 
 /// One key of a `remember(...) { calc }` expression recovered from `ir`.
@@ -467,7 +469,7 @@ fn build_param_slots(
             let mut slot_idx = 0u32;
             let mut jvm_idx = 0usize;
 
-            for ci in 0..ctx_n {
+            for (ci, cp) in km_fn.context_parameters.iter().enumerate() {
                 let v = *ir
                     .params
                     .get(this_offset + jvm_idx)
@@ -478,6 +480,7 @@ fn build_param_slots(
                     ast_param_index: Some(jvm_idx),
                     kind: ParamSlotKind::Context(ci),
                     has_default: false,
+                    non_null: km_type_is_guaranteed_non_null(&cp.type_),
                 });
                 slot_idx += 1;
                 jvm_idx += 1;
@@ -493,6 +496,10 @@ fn build_param_slots(
                     ast_param_index: Some(jvm_idx),
                     kind: ParamSlotKind::ExtensionReceiver,
                     has_default: false,
+                    non_null: km_fn
+                        .receiver_parameter_type
+                        .as_ref()
+                        .is_some_and(km_type_is_guaranteed_non_null),
                 });
                 slot_idx += 1;
                 jvm_idx += 1;
@@ -508,6 +515,7 @@ fn build_param_slots(
                     ast_param_index: Some(jvm_idx),
                     kind: ParamSlotKind::ValueParam(vi),
                     has_default: vp.flags.declares_default_value(),
+                    non_null: km_type_is_guaranteed_non_null(&vp.type_),
                 });
                 slot_idx += 1;
                 jvm_idx += 1;
@@ -523,6 +531,7 @@ fn build_param_slots(
                     ast_param_index: None,
                     kind: ParamSlotKind::DispatchReceiver,
                     has_default: false,
+                    non_null: true,
                 });
             }
             return Ok((slots, changed_count, default_count, false));
@@ -553,7 +562,17 @@ fn build_param_slots(
         let mdef = cls.methods.get(midx);
         let s = cx.program().symbols();
         let mname = s.get_string(s.method(m).name).unwrap_or("");
-        is_static && (mname.contains("$lambda") || mdef.is_some_and(|d| d.access.is_synthetic()))
+        let unit_types = kp.runtime().types(RuntimeRole::Unit);
+        let ret_is_unit = s
+            .get_proto(s.method(m).proto)
+            .is_some_and(|p| unit_types.contains(&p.ret) || s.type_desc(p.ret) == "Lkotlin/Unit;");
+        // Kotlin 2.0+ static composable lambda blocks (`F$lambda$n`) return `kotlin.Unit` (never
+        // `void`) and have no `KmFunction` in their enclosing `@Metadata`-annotated class; R8 may
+        // rename them and strip `ACC_SYNTHETIC`.
+        is_static
+            && (mname.contains("$lambda")
+                || mdef.is_some_and(|d| d.access.is_synthetic())
+                || (kp.metadata(cls.id).is_some() && ret_is_unit))
     });
     let is_lambda_block = !has_start_restart && is_lambda_method;
 
@@ -624,6 +643,7 @@ fn build_param_slots(
             ast_param_index: Some(i),
             kind,
             has_default: defaulted_indices.contains(&i),
+            non_null: false,
         });
     }
     if !is_static {
@@ -634,10 +654,18 @@ fn build_param_slots(
                 ast_param_index: None,
                 kind: ParamSlotKind::DispatchReceiver,
                 has_default: false,
+                non_null: true,
             });
         }
     }
     Ok((slots, changed_count, default_count, is_lambda_block))
+}
+
+fn km_type_is_guaranteed_non_null(ty: &crate::KmType) -> bool {
+    if ty.is_nullable() || ty.flexible_type_upper_bound.is_some() {
+        return false;
+    }
+    ty.flags.is_definitely_non_null() || matches!(ty.classifier, crate::KmClassifier::Class(_))
 }
 
 /// Checks whether `ir` calls `Composer.startRestartGroup(int)Composer` (either resolved in
@@ -942,6 +970,9 @@ struct AnalysisState<'a, 'p> {
     allowed_default_and_insts: BTreeSet<InstId>,
     /// Blocks testing `($default & bit)` solely for `$dirty` updates (scaffolding tests).
     dirty_default_test_bbs: BTreeSet<BlockId>,
+    /// `Enum.ordinal()` adapter instructions marked as `ComposeRole::Mask` (refused if placed
+    /// inside a deleted block `B_d`, where V2 `canon_orig.rs` Check 1b forbids non-Compose calls).
+    enum_ordinal_insts: BTreeSet<InstId>,
     /// Remember sites.
     remembers: Vec<RememberSite>,
     /// Code units of instructions belonging to `remember` invalidation tests.
@@ -1019,6 +1050,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             mask_vals,
             allowed_default_and_insts: BTreeSet::new(),
             dirty_default_test_bbs: BTreeSet::new(),
+            enum_ordinal_insts: BTreeSet::new(),
             remembers: Vec::new(),
             remember_scaffolding_ats: BTreeSet::new(),
             calls: Vec::new(),
@@ -1403,7 +1435,15 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                     Op::Const { .. } => {
                         self.mark_inst(ii, ComposeRole::Const);
                     }
-                    Op::Phi { .. } => {
+                    Op::Phi { dst, args } => {
+                        if self
+                            .ir
+                            .operands_of(args)
+                            .iter()
+                            .any(|o| scope_aliases.contains(o))
+                        {
+                            scope_aliases.insert(dst);
+                        }
                         self.mark_inst(ii, ComposeRole::Mask);
                     }
                     _ => {
@@ -1481,8 +1521,11 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         }
 
         // Map `tail_cid`'s capture fields to their `<init>` capture argument index (and thus
-        // to the `ValueId` in `self.ir` passed to `new Tail(ctor_args...)`).
+        // to the `ValueId` in `self.ir` passed to `new Tail(ctor_args...)`), plus any constant
+        // `i32` field values (such as R8 `$r8$classId` stored either from a ctor arg or directly
+        // as a constant inside an overloaded `<init>`).
         let mut field_to_capture: BTreeMap<dexrs_model::FieldId, ValueId> = BTreeMap::new();
+        let mut field_const_i32: BTreeMap<dexrs_model::FieldId, i32> = BTreeMap::new();
         if let Some(cm) = ctor_id {
             if let Some(ctor_ir) = self.cx.lift(cm) {
                 for inst in &ctor_ir.insts {
@@ -1496,7 +1539,12 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                             {
                                 if let Some(&cap_v) = ctor_args.get(pos) {
                                     field_to_capture.insert(field, cap_v);
+                                    if let Some(k) = ir_const_i32(self.ir, cap_v) {
+                                        field_const_i32.insert(field, k);
+                                    }
                                 }
+                            } else if let Some(k) = ir_const_i32(&ctor_ir, value) {
+                                field_const_i32.insert(field, k);
                             }
                         }
                     }
@@ -1527,16 +1575,57 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             }
         })?;
 
-        // Check whether `tail_cid` is an R8 merged lambda group (`switch (this.classId)`).
-        let is_lambda_group = inv_ir
-            .blocks
-            .iter()
-            .any(|b| matches!(b.term, Terminator::Switch { .. }));
+        // Check whether `tail_cid` is an R8 merged lambda group (`switch (this.classId)` or
+        // 2-case / if-chain `if (this.classId == k)`), inspecting `inv_ir.entry` and every
+        // intermediate dispatch block so no side-effecting prologue instruction is skipped.
+        let group_case_blocks =
+            Self::extract_group_case_blocks(&inv_ir, &field_const_i32, &field_to_capture)?;
+        let is_lambda_group = group_case_blocks.is_some()
+            || inv_ir
+                .blocks
+                .iter()
+                .any(|b| matches!(b.term, Terminator::Switch { .. }));
 
         // Exclusive `xrefs` check (`docs/VERIFY.md` §6.3 check 5): for a dedicated restart lambda
         // class (non-group), nothing outside `self.method` and `tail_cid`'s own methods may name it.
+        // For an R8 merged lambda group residing in `self.method`'s own unit, every external caller
+        // must reside in a Kotlin unit and be a composable (and `passes.rs` additionally verifies
+        // that every cross-unit reference is owned by a verified restart tail before hiding).
         let tail_methods: BTreeSet<MethodId> = def.methods.iter().map(|m| m.id).collect();
-        if !is_lambda_group {
+        if is_lambda_group {
+            let my_unit = program
+                .class_id(my_class)
+                .and_then(|cid| self.cx.unit_of(cid));
+            let tail_unit = self.cx.unit_of(tail_cid);
+            if my_unit.is_some() && my_unit == tail_unit {
+                let ref_ok = |m: MethodId| -> bool {
+                    if m == self.method || tail_methods.contains(&m) {
+                        return true;
+                    }
+                    let ref_is_kt = program
+                        .method_def(m)
+                        .and_then(|(c, _)| self.cx.unit_of(c.id))
+                        .is_some_and(|u| self.cx.is_kotlin(u));
+                    ref_is_kt && self.cx.kotlin().facts().is_composable(m)
+                };
+                for site in program.xrefs_to_type(def.ty) {
+                    if !ref_ok(site.method) {
+                        return Err(KotlinRefusal::new(
+                            "compose: restart lambda referenced outside composable",
+                        ));
+                    }
+                }
+                for &tm in &tail_methods {
+                    for site in program.xrefs_to_method(tm) {
+                        if !ref_ok(site.method) {
+                            return Err(KotlinRefusal::new(
+                                "compose: restart lambda method referenced outside composable",
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
             for site in program.xrefs_to_type(def.ty) {
                 if site.method != self.method && !tail_methods.contains(&site.method) {
                     return Err(KotlinRefusal::new(
@@ -1620,8 +1709,8 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             }
 
             // If this is an R8 lambda group, restrict inspection to the case matching `ctor_args`.
-            let case_blocks = if hop == 0 && is_lambda_group {
-                self.extract_group_case_blocks(&cur_ir, &field_to_capture)
+            let case_blocks = if hop == 0 {
+                group_case_blocks.as_ref()
             } else {
                 None
             };
@@ -1632,7 +1721,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
 
             for (bi, blk) in cur_ir.blocks.iter().enumerate() {
                 let bid = BlockId(u32::try_from(bi).unwrap_or(u32::MAX));
-                if let Some(ref allowed_bbs) = case_blocks {
+                if let Some(allowed_bbs) = case_blocks {
                     if !allowed_bbs.contains(&bid) {
                         continue;
                     }
@@ -1680,6 +1769,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                             }
                         }
                         Op::Invoke {
+                            dst,
                             target: InvokeTarget::Method(cm),
                             args,
                             ..
@@ -1687,8 +1777,11 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                             let ops = cur_ir.operands_of(args).to_vec();
                             if self.roles.update_changed_flags.contains(&cm) {
                                 saw_ucf = true;
-                            } else if is_box_or_unbox(s, cm) {
-                                // Allowed boxing/unboxing of bridge params.
+                            } else if is_box_or_unbox(s, cm)
+                                || is_r8_param_null_check_get_class(s, &cur_ir, dst, cm, &ops)
+                            {
+                                // Allowed boxing/unboxing of bridge params or R8 implicit
+                                // `((Integer) p2).getClass()` null-check on unused `$changed`.
                             } else if is_target_composable(cm) {
                                 if target_call.is_some() {
                                     return Err(KotlinRefusal::new(
@@ -1924,64 +2017,163 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         expected_param: ValueId,
         allow_default_phi: bool,
     ) -> bool {
-        let mut cur = v;
-        for _ in 0..4 {
+        let mut work = vec![v];
+        let mut seen = BTreeSet::new();
+        while let Some(cur) = work.pop() {
+            if !seen.insert(cur) || seen.len() > 16 {
+                continue;
+            }
             if cur == expected_param {
                 return true;
             }
             match ir_def_op(self.ir, cur) {
-                Some(Op::CheckCast { obj, .. }) => cur = *obj,
+                Some(Op::CheckCast { obj, .. }) => work.push(*obj),
                 Some(Op::Phi { args, .. }) if allow_default_phi => {
-                    return self.ir.operands_of(*args).contains(&expected_param);
+                    work.extend(self.ir.operands_of(*args).iter().copied());
                 }
-                _ => return false,
+                _ => {}
             }
         }
         false
     }
 
     fn extract_group_case_blocks(
-        &self,
         inv_ir: &MethodIr,
+        field_const_i32: &BTreeMap<dexrs_model::FieldId, i32>,
         field_to_capture: &BTreeMap<dexrs_model::FieldId, ValueId>,
-    ) -> Option<BTreeSet<BlockId>> {
-        // Find the `Switch` on a field of `this` whose captured value is a constant `k`.
-        for blk in &inv_ir.blocks {
-            let Terminator::Switch {
-                key,
-                table,
-                default,
-            } = blk.term
-            else {
-                continue;
-            };
-            let Some(Op::InstanceGet { obj, field, .. }) = ir_def_op(inv_ir, key) else {
-                continue;
+    ) -> Result<Option<BTreeSet<BlockId>>, KotlinRefusal> {
+        if field_const_i32.is_empty() {
+            return Ok(None);
+        }
+        let field_const_of = |v: ValueId| -> Option<i32> {
+            let Some(Op::InstanceGet { obj, field, .. }) = ir_def_op(inv_ir, v) else {
+                return None;
             };
             if inv_ir.params.first() != Some(obj) {
-                continue;
+                return None;
             }
-            let &cap_v = field_to_capture.get(field)?;
-            let k = ir_const_i32(self.ir, cap_v)?;
-            let target = inv_ir
-                .switch_tables
-                .get(table.index())
-                .and_then(|st| st.cases.iter().find(|c| c.key == k).map(|c| c.target))
-                .unwrap_or(default);
-            let mut reachable = BTreeSet::new();
-            let mut q = VecDeque::new();
-            reachable.insert(target);
-            q.push_back(target);
-            while let Some(bid) = q.pop_front() {
-                for (_, succ) in block_edges(inv_ir, bid) {
-                    if reachable.insert(succ) {
-                        q.push_back(succ);
+            field_const_i32.get(field).copied()
+        };
+
+        // Follow `Goto`, `Switch`, and `If` dispatch chains on `this.<classId>` from `inv_ir.entry`,
+        // recording every dispatch block traversed so its prologue instructions are validated too.
+        let mut cur = inv_ir.entry;
+        let mut seen = BTreeSet::new();
+        let mut dispatch_blocks: Vec<BlockId> = Vec::new();
+        let mut matched = false;
+        for _ in 0..16 {
+            if !seen.insert(cur) {
+                break;
+            }
+            let Some(blk) = inv_ir.block(cur) else {
+                return Ok(None);
+            };
+            match blk.term {
+                Terminator::Goto(next) => {
+                    dispatch_blocks.push(cur);
+                    cur = next;
+                }
+                Terminator::Switch {
+                    key,
+                    table,
+                    default,
+                } => {
+                    let Some(k) = field_const_of(key) else {
+                        break;
+                    };
+                    let target = inv_ir
+                        .switch_tables
+                        .get(table.index())
+                        .and_then(|st| st.cases.iter().find(|c| c.key == k).map(|c| c.target))
+                        .unwrap_or(default);
+                    dispatch_blocks.push(cur);
+                    matched = true;
+                    cur = target;
+                }
+                Terminator::If {
+                    cond,
+                    lhs,
+                    rhs,
+                    then_,
+                    else_,
+                } => {
+                    let cmp_vals = if let Some(lk) = field_const_of(lhs) {
+                        let rk = match rhs {
+                            None => Some(0),
+                            Some(rv) => ir_const_i32(inv_ir, rv),
+                        };
+                        rk.map(|r| (lk, r))
+                    } else if let Some(rv) = rhs {
+                        ir_const_i32(inv_ir, lhs).zip(field_const_of(rv))
+                    } else {
+                        None
+                    };
+                    let Some((lv, rv)) = cmp_vals else {
+                        break;
+                    };
+                    let take_then = match cond {
+                        Cond::Eq => lv == rv,
+                        Cond::Ne => lv != rv,
+                        Cond::Lt => lv < rv,
+                        Cond::Le => lv <= rv,
+                        Cond::Gt => lv > rv,
+                        Cond::Ge => lv >= rv,
+                    };
+                    dispatch_blocks.push(cur);
+                    matched = true;
+                    cur = if take_then { then_ } else { else_ };
+                }
+                _ => break,
+            }
+        }
+        if !matched {
+            return Ok(None);
+        }
+        // Validate `inv_ir.entry` and every intermediate dispatch block along the path to `cur`
+        // so no side-effecting call, store, or field write in the dispatch prologue is skipped.
+        for bid in dispatch_blocks {
+            let Some(blk) = inv_ir.block(bid) else {
+                return Err(KotlinRefusal::new(
+                    "compose: restart lambda has invalid dispatch block",
+                ));
+            };
+            if !blk.catches.is_empty() {
+                return Err(KotlinRefusal::new(
+                    "compose: restart lambda dispatch has catch handler",
+                ));
+            }
+            for &ii in &blk.insts {
+                let Some(inst) = inv_ir.inst(ii) else {
+                    continue;
+                };
+                let ok = match inst.op {
+                    Op::Const { .. } | Op::Phi { .. } | Op::CheckCast { .. } => true,
+                    Op::InstanceGet { obj, field, .. } => {
+                        inv_ir.params.first() == Some(&obj)
+                            && (field_const_i32.contains_key(&field)
+                                || field_to_capture.contains_key(&field))
                     }
+                    _ => false,
+                };
+                if !ok {
+                    return Err(KotlinRefusal::new(
+                        "compose: restart lambda has side effect",
+                    ));
                 }
             }
-            return Some(reachable);
         }
-        None
+        let mut reachable = BTreeSet::new();
+        let mut q = VecDeque::new();
+        reachable.insert(cur);
+        q.push_back(cur);
+        while let Some(bid) = q.pop_front() {
+            for (_, succ) in block_edges(inv_ir, bid) {
+                if reachable.insert(succ) {
+                    q.push_back(succ);
+                }
+            }
+        }
+        Ok(Some(reachable))
     }
 
     fn analyze_dirty_and_skip(&mut self) -> Result<(), KotlinRefusal> {
@@ -2012,6 +2204,25 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                         .is_some_and(|v| self.composer_vals.contains(v)) =>
                 {
                     self.mark_inst(ii, ComposeRole::Changed);
+                    // Compose 1.8+ checks enum parameters in `$dirty` via `c.changed(p.ordinal())`:
+                    // mark a single-use same-block `java.lang.Enum.ordinal()I` on a guaranteed
+                    // non-null real parameter as `Mask` so the `$dirty` branch collapses cleanly
+                    // (refused in `finalize_and_verify` if its block lands in deleted `B_d`).
+                    if let Some(&arg1) = self.ir.operands_of(args).get(1) {
+                        if let Some(&ch_bb) = self.inst_block.get(ii.index()) {
+                            if let Some(ad_ii) = self.slots.iter().find_map(|ps| {
+                                self.check_changed_adapter_inst(arg1, ps, ch_bb, ii, true)
+                            }) {
+                                if matches!(
+                                    self.ir.inst(ad_ii).map(|i| i.op),
+                                    Some(Op::Invoke { .. })
+                                ) {
+                                    self.enum_ordinal_insts.insert(ad_ii);
+                                }
+                                self.mark_inst(ad_ii, ComposeRole::Mask);
+                            }
+                        }
+                    }
                     if self.mask_vals.insert(dst) {
                         work.push(dst);
                     }
@@ -2525,15 +2736,15 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         skip_bb: BlockId,
     ) -> Result<bool, KotlinRefusal> {
         let (branch_bbs, merge_bbs) = self.blocks_exclusive_to_taken(taken_bb, skip_bb)?;
-        if branch_bbs.is_empty() {
-            // `taken_bb` is also reachable from `skip_bb` (e.g. `($default & 4) == 0 && c.changed(p) ? 256 : 128`
-            // where both `($default & 4) != 0` and `!c.changed(p)` jump to the `Const(128)` block
-            // feeding a deleted `Phi(256, 128)`). Check whether `taken_bb` itself only loads
-            // constants/masks feeding `deleted_insts`, or directly holds only deleted Phis!
-            if let Some(tblk) = self.ir.block(taken_bb) {
+        let merge_is_dirty_only = |targets: &BTreeSet<BlockId>| -> bool {
+            let mut saw_dirty_target = false;
+            for &mb in targets {
+                let Some(mblk) = self.ir.block(mb) else {
+                    return false;
+                };
                 let mut saw_deleted_or_const = false;
                 let mut all_ok = true;
-                for &ii in &tblk.insts {
+                for &ii in &mblk.insts {
                     if self.deleted_insts.contains_key(&ii) {
                         saw_deleted_or_const = true;
                     } else if let Some(Op::Const { dst, .. }) = self.ir.inst(ii).map(|i| i.op) {
@@ -2554,24 +2765,32 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                     }
                 }
                 if all_ok && saw_deleted_or_const {
-                    return Ok(true);
+                    saw_dirty_target = true;
+                    continue;
                 }
-            }
-            let mut saw_deleted_phi = false;
-            for mb in &merge_bbs {
-                if let Some(mblk) = self.ir.block(*mb) {
-                    for &ii in &mblk.insts {
-                        if matches!(self.ir.inst(ii).map(|i| i.op), Some(Op::Phi { .. })) {
-                            if self.deleted_insts.contains_key(&ii) {
-                                saw_deleted_phi = true;
-                            } else {
-                                return Ok(false);
-                            }
+                let mut saw_deleted_phi = false;
+                for &ii in &mblk.insts {
+                    if matches!(self.ir.inst(ii).map(|i| i.op), Some(Op::Phi { .. })) {
+                        if self.deleted_insts.contains_key(&ii) {
+                            saw_deleted_phi = true;
+                        } else {
+                            return false;
                         }
                     }
                 }
+                if saw_deleted_phi {
+                    saw_dirty_target = true;
+                } else {
+                    return false;
+                }
             }
-            return Ok(saw_deleted_phi);
+            saw_dirty_target
+        };
+        if branch_bbs.is_empty() {
+            // `taken_bb` is also reachable from `skip_bb` (e.g. `($default & 4) == 0 && c.changed(p) ? 256 : 128`
+            // where both `($default & 4) != 0` and `!c.changed(p)` jump to the `Const(128)` block
+            // feeding a deleted `Phi(256, 128)`).
+            return Ok(merge_is_dirty_only(&merge_bbs));
         }
         let mut saw_deleted = false;
         let mut const_defs = Vec::new();
@@ -2597,15 +2816,19 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         if saw_deleted {
             return Ok(true);
         }
+        // Empty forwarding `Goto` block(s) into a shared `$dirty`-only `Const`/`Phi` merge block
+        // (e.g. `if ((default & 1) != 0) goto B4 else B2; B4: goto B5; B5: Const(2) -> Phi(4, 2)`).
+        if const_defs.is_empty() {
+            return Ok(merge_is_dirty_only(&merge_bbs));
+        }
         // If the branch only loads constants (e.g., `256` in `($default & 4) == 0 && changed(p) ? 512 : 256`),
         // it is a `$dirty`-only branch iff every loaded constant feeds ONLY deleted instructions!
-        let all_feed_deleted = !const_defs.is_empty()
-            && const_defs.iter().all(|d| {
-                !self.term_uses.contains_key(d)
-                    && self.value_uses.get(d).is_some_and(|us| {
-                        !us.is_empty() && us.iter().all(|u| self.deleted_insts.contains_key(u))
-                    })
-            });
+        let all_feed_deleted = const_defs.iter().all(|d| {
+            !self.term_uses.contains_key(d)
+                && self.value_uses.get(d).is_some_and(|us| {
+                    !us.is_empty() && us.iter().all(|u| self.deleted_insts.contains_key(u))
+                })
+        });
         Ok(all_feed_deleted)
     }
 
@@ -2647,12 +2870,20 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                 allowed_vals.insert(ps.value);
             }
         }
-        // Also allow values produced by earlier default phis for earlier parameters.
-        for inst in &self.ir.insts {
-            if let Op::Phi { dst, args } = inst.op {
-                let ops = self.ir.operands_of(args);
-                if ops.iter().any(|o| allowed_vals.contains(o)) {
-                    allowed_vals.insert(dst);
+        // Also allow values produced by earlier default phis for earlier parameters using a linear
+        // worklist over `self.value_uses` (handles chained default Phis regardless of InstId order
+        // in O(N) time and fuel-charged).
+        let mut allowed_work: Vec<ValueId> = allowed_vals.iter().copied().collect();
+        while let Some(v) = allowed_work.pop() {
+            self.charge(1)?;
+            let Some(uses) = self.value_uses.get(&v) else {
+                continue;
+            };
+            for &ii in uses {
+                if let Some(Op::Phi { dst, .. }) = self.ir.inst(ii).map(|i| i.op) {
+                    if allowed_vals.insert(dst) {
+                        allowed_work.push(dst);
+                    }
                 }
             }
         }
@@ -2669,18 +2900,35 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             }
         }
 
+        // Pre-collect all SSA values defined within `branch_bbs` (and newly allocated objects) so
+        // asymmetric internal diamonds (e.g. `if (cond) a() else { x(); b() }` merging at a Phi)
+        // are not falsely rejected by BFS block-visit order.
+        let mut local_defs: BTreeSet<ValueId> = BTreeSet::new();
+        let mut local_new_objs: BTreeSet<ValueId> = BTreeSet::new();
+        for &bid in &branch_bbs {
+            let Some(blk) = self.ir.block(bid) else {
+                continue;
+            };
+            for &ii in &blk.insts {
+                if let Some(inst) = self.ir.inst(ii) {
+                    if let Some(d) = inst.op.dst() {
+                        local_defs.insert(d);
+                    }
+                    if let Op::NewInstance { dst, .. } = inst.op {
+                        local_new_objs.insert(dst);
+                    }
+                }
+            }
+        }
+
         let kp = self.cx.kotlin();
         let s = self.cx.program().symbols();
-        let mut local_defs: BTreeSet<ValueId> = BTreeSet::new();
         for &bid in &branch_bbs {
             let Some(blk) = self.ir.block(bid) else {
                 continue;
             };
             for &ii in &blk.insts {
                 if self.deleted_insts.contains_key(&ii) {
-                    if let Some(d) = self.ir.inst(ii).and_then(|i| i.op.dst()) {
-                        local_defs.insert(d);
-                    }
                     continue;
                 }
                 let Some(inst) = self.ir.inst(ii) else {
@@ -2699,7 +2947,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                     Op::InstancePut { obj, .. } => {
                         // Only allow storing into a newly allocated object created inside this
                         // default expression (never mutating an external/captured object).
-                        if !local_defs.contains(&obj) {
+                        if !local_new_objs.contains(&obj) {
                             return Err(KotlinRefusal::new(
                                 "compose: default expression mutates external object",
                             ));
@@ -2709,17 +2957,39 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                         dst,
                         target: InvokeTarget::Method(callee),
                         kind,
-                        ..
+                        args,
                     } => {
                         // A void non-constructor, non-composable call inside a default branch is
                         // a side-effecting statement (e.g. `if (($default & 1) != 0) sideEffect()`),
                         // not a value-producing default expression (`docs/KOTLIN.md` §6.2(d))!
+                        // Allow Compose scaffolding calls (`startReplaceGroup`/`endReplaceGroup`/
+                        // `updateRememberedValue`/`traceEvent*`) that are analysed in later phases,
+                        // and `StringBuilder.append` on a locally-allocated `StringBuilder`.
                         let is_ctor = kind == InvokeKind::Direct
                             && s.get_string(s.method(callee).name) == Some("<init>");
                         let is_comp_callee = kp.facts().is_composable(callee)
                             || kp.library().method(callee).is_some()
                             || self.roles.is_composable_lambda_factory(callee);
-                        if dst.is_none() && !is_ctor && !is_comp_callee {
+                        let is_compose_scaffolding =
+                            self.roles.start_replace_group.contains(&callee)
+                                || self.roles.end_replace_group.contains(&callee)
+                                || self.roles.update_remembered_value.contains(&callee)
+                                || self.roles.trace_event_start.contains(&callee)
+                                || self.roles.trace_event_end.contains(&callee);
+                        let is_local_sb_append = s.type_desc(s.method(callee).class)
+                            == "Ljava/lang/StringBuilder;"
+                            && s.get_string(s.method(callee).name) == Some("append")
+                            && self
+                                .ir
+                                .operands_of(args)
+                                .first()
+                                .is_some_and(|obj| local_new_objs.contains(obj));
+                        if dst.is_none()
+                            && !is_ctor
+                            && !is_comp_callee
+                            && !is_compose_scaffolding
+                            && !is_local_sb_append
+                        {
                             return Err(KotlinRefusal::new(
                                 "compose: default branch contains non-default statement",
                             ));
@@ -2892,12 +3162,44 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                         ..
                     } if self.roles.trace_event_start.contains(&cm) => {
                         let ops = self.ir.operands_of(args);
-                        let key = ops
-                            .first()
-                            .and_then(|&v| ir_const_i32(self.ir, v))
-                            .ok_or_else(|| {
-                                KotlinRefusal::new("compose: non-constant traceEventStart key")
-                            })?;
+                        let key_v = *ops.first().ok_or_else(|| {
+                            KotlinRefusal::new("compose: non-constant traceEventStart key")
+                        })?;
+                        let key = if let Some(k) = ir_const_i32(self.ir, key_v) {
+                            k
+                        } else if let Some(phi_ii) = self.ir.value(key_v).and_then(|v| v.def.inst())
+                        {
+                            if let Some(Op::Phi { args: phi_args, .. }) =
+                                self.ir.inst(phi_ii).map(|i| i.op)
+                            {
+                                let phi_ops = self.ir.operands_of(phi_args);
+                                let first_k =
+                                    phi_ops.first().and_then(|&o| ir_const_i32(self.ir, o));
+                                if let Some(k) = first_k {
+                                    if phi_ops.iter().all(|&o| ir_const_i32(self.ir, o) == Some(k))
+                                    {
+                                        self.mark_inst(phi_ii, ComposeRole::Const);
+                                        k
+                                    } else {
+                                        return Err(KotlinRefusal::new(
+                                            "compose: non-constant traceEventStart key",
+                                        ));
+                                    }
+                                } else {
+                                    return Err(KotlinRefusal::new(
+                                        "compose: non-constant traceEventStart key",
+                                    ));
+                                }
+                            } else {
+                                return Err(KotlinRefusal::new(
+                                    "compose: non-constant traceEventStart key",
+                                ));
+                            }
+                        } else {
+                            return Err(KotlinRefusal::new(
+                                "compose: non-constant traceEventStart key",
+                            ));
+                        };
                         if let Some(rk) = self.restart_key {
                             if key != rk {
                                 return Err(KotlinRefusal::new("compose: trace key mismatch"));
@@ -3102,23 +3404,29 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         let Terminator::If { then_, else_, .. } = b.term else {
             return false;
         };
-        // If either branch ONLY contains a `BinOp::Or` with a mask value, it's `$dirty` update.
+        // If either branch ONLY contains a `BinOp::Or` with a mask value (plus optional constants),
+        // it's a `$dirty` update — NEVER treat a constant-only default block (`p = const`) as a
+        // `$dirty` update!
         let is_dirty_update_block = |bid: BlockId| -> bool {
             self.ir.block(bid).is_some_and(|blk| {
-                !blk.insts.is_empty()
-                    && blk
-                        .insts
-                        .iter()
-                        .all(|&ii| match self.ir.inst(ii).map(|i| i.op) {
-                            Some(Op::Binary {
-                                op: BinOp::Or,
-                                lhs,
-                                rhs,
-                                ..
-                            }) => self.mask_vals.contains(&lhs) || self.mask_vals.contains(&rhs),
-                            Some(Op::Const { .. }) => true,
-                            _ => false,
-                        })
+                let mut saw_or = false;
+                let all_ok = blk
+                    .insts
+                    .iter()
+                    .all(|&ii| match self.ir.inst(ii).map(|i| i.op) {
+                        Some(Op::Binary {
+                            op: BinOp::Or,
+                            lhs,
+                            rhs,
+                            ..
+                        }) if self.mask_vals.contains(&lhs) || self.mask_vals.contains(&rhs) => {
+                            saw_or = true;
+                            true
+                        }
+                        Some(Op::Const { .. }) => true,
+                        _ => false,
+                    });
+                all_ok && saw_or
             })
         };
         is_dirty_update_block(then_) || is_dirty_update_block(else_)
@@ -4358,6 +4666,9 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         self.record_remember_at(and2_ii);
         self.record_remember_at(changed_ii);
         if let Some(ad_ii) = adapter_inst {
+            if matches!(self.ir.inst(ad_ii).map(|i| i.op), Some(Op::Invoke { .. })) {
+                self.enum_ordinal_insts.insert(ad_ii);
+            }
             self.deleted_insts.insert(ad_ii, ComposeRole::Mask);
             self.record_remember_at(ad_ii);
         }
@@ -4777,6 +5088,9 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         self.record_remember_at(and2_ii);
         self.record_remember_at(changed_ii);
         if let Some(ad_ii) = adapter_inst {
+            if matches!(self.ir.inst(ad_ii).map(|i| i.op), Some(Op::Invoke { .. })) {
+                self.enum_ordinal_insts.insert(ad_ii);
+            }
             self.deleted_insts.insert(ad_ii, ComposeRole::Mask);
             self.record_remember_at(ad_ii);
         }
@@ -4792,7 +5106,9 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
     /// - For `CheckCast`: requires `program.is_subtype(param_ty, ty) == Subtype::Yes` so the cast
     ///   cannot throw `ClassCastException`.
     /// - For `ordinal()I`: requires `program.is_subtype(method_class, java.lang.Enum) == Subtype::Yes`
-    ///   so a user class's side-effecting `ordinal()` is never deleted.
+    ///   so a user class's side-effecting `ordinal()` is never deleted, AND requires `param_slot`
+    ///   to be guaranteed non-null (by metadata `KmValueParameter` non-null type or proven
+    ///   non-null in IR) so deleting `p.ordinal()` cannot elide a `NullPointerException`.
     fn check_changed_adapter_inst(
         &self,
         ch_arg: ValueId,
@@ -4839,10 +5155,107 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                     && enum_ty.is_some_and(|et| {
                         program.is_subtype(s.method(om).class, et) == dexrs_model::Subtype::Yes
                     })
+                    && self.is_param_non_null_at(param_slot, changed_bb, ad_ii)
             }
             _ => false,
         };
         ok.then_some(ad_ii)
+    }
+
+    /// Returns `true` iff `param_slot.value` is guaranteed non-null at `use_ii` inside `use_bb`:
+    /// either declared non-null in Kotlin metadata / receiver semantics (`param_slot.non_null`),
+    /// or proven non-null in IR by an entry/same-block null check (`checkNotNullParameter`,
+    /// `Object.getClass()`, `Objects.requireNonNull`) before `use_ii`, or by every incoming
+    /// predecessor edge of `use_bb` branching on `param != null`.
+    fn is_param_non_null_at(
+        &self,
+        param_slot: &ParamSlot,
+        use_bb: BlockId,
+        use_ii: InstId,
+    ) -> bool {
+        if param_slot.non_null {
+            return true;
+        }
+        let target_v = param_slot.value;
+        let runtime = self.cx.kotlin().runtime();
+        let s = self.cx.program().symbols();
+        let inst_null_checks = |ii: InstId| -> bool {
+            let Some(Op::Invoke {
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            }) = self.ir.inst(ii).map(|i| i.op)
+            else {
+                return false;
+            };
+            let ops = self.ir.operands_of(args);
+            if ops.first() != Some(&target_v) {
+                return false;
+            }
+            if runtime.is(m, RuntimeRole::CheckNotNullParameter) {
+                return true;
+            }
+            let sym = s.method(m);
+            let cls = s.type_desc(sym.class);
+            let name = s.get_string(sym.name);
+            (cls == "Ljava/lang/Object;"
+                && name == Some("getClass")
+                && s.proto_descriptor(sym.proto) == "()Ljava/lang/Class;")
+                || (cls == "Ljava/util/Objects;" && name == Some("requireNonNull"))
+        };
+        // Entry block dominates every block: a null check before `use_ii` (or anywhere in entry
+        // when `use_bb != entry`) proves `target_v` is non-null.
+        if let Some(entry_blk) = self.ir.block(self.ir.entry) {
+            for &ii in &entry_blk.insts {
+                if ii == use_ii {
+                    break;
+                }
+                if inst_null_checks(ii) {
+                    return true;
+                }
+            }
+        }
+        if use_bb != self.ir.entry {
+            if let Some(blk) = self.ir.block(use_bb) {
+                for &ii in &blk.insts {
+                    if ii == use_ii {
+                        break;
+                    }
+                    if inst_null_checks(ii) {
+                        return true;
+                    }
+                }
+                if !blk.preds.is_empty()
+                    && blk.preds.iter().all(|pred| {
+                        self.ir.block(pred.block).is_some_and(|pb| {
+                            matches!(
+                                (pb.term, pred.edge),
+                                (
+                                    Terminator::If {
+                                        cond: Cond::Ne,
+                                        lhs,
+                                        rhs: None,
+                                        ..
+                                    },
+                                    EdgeKind::IfTrue
+                                ) | (
+                                    Terminator::If {
+                                        cond: Cond::Eq,
+                                        lhs,
+                                        rhs: None,
+                                        ..
+                                    },
+                                    EdgeKind::IfFalse
+                                ) if lhs == target_v
+                            )
+                        })
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn find_and_mark_update_remembered(
@@ -4993,7 +5406,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                     }
                     // Verify the receiver has a `@Composable` function type by metadata
                     // (`docs/KOTLIN.md` §4.4, §6.2(b)).
-                    if !self.value_has_composable_function_type(recv_arg) {
+                    if !self.value_has_composable_function_type(recv_arg, sym.class) {
                         return Err(KotlinRefusal::new(
                             "compose: invoke on non-composable function value",
                         ));
@@ -5159,18 +5572,27 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
     }
 
     /// Returns whether `v` is proven by Kotlin metadata (or composable-lambda/singleton origin)
-    /// to hold a `@Composable` function type (`androidx/compose/runtime/Composable`).
-    fn value_has_composable_function_type(&self, root: ValueId) -> bool {
+    /// to hold a `@Composable` function type (`androidx/compose/runtime/Composable`, or Kotlin vs
+    /// JVM `FunctionN` arity delta when R8 stripped `@Composable` from `KmType::annotations`).
+    fn value_has_composable_function_type(&self, root: ValueId, expected_jvm_ty: TypeId) -> bool {
         let kp = self.cx.kotlin();
         let program = self.cx.program();
-        let mut work = vec![root];
-        let mut seen = BTreeSet::new();
-        while let Some(v) = work.pop() {
+        let s = program.symbols();
+        let mut work: Vec<(ValueId, TypeId)> = vec![(root, expected_jvm_ty)];
+        let mut seen: BTreeSet<ValueId> = BTreeSet::new();
+        while let Some((v, want_ty)) = work.pop() {
             if !seen.insert(v) || seen.len() > 32 {
                 return false;
             }
-            // 1. Parameter of `self.method`: check `KmFunction` parameter type annotations.
-            if let Some(ps) = self.slots.iter().find(|s| s.value == v) {
+            // 1. Parameter of `self.method`: check `KmFunction` parameter type (or static
+            //    composable lambda block capture param, mirroring `InstanceGet` capture fields).
+            if let Some(ps) = self.slots.iter().find(|sl| sl.value == v) {
+                if self.is_lambda_block
+                    && kp.decl_of_method(self.method).is_none()
+                    && matches!(ps.kind, ParamSlotKind::LambdaParam(_))
+                {
+                    continue;
+                }
                 if let Some(decl) = kp.decl_of_method(self.method) {
                     if let Some(km_fn) = kp.index().function(decl) {
                         let km_ty = match ps.kind {
@@ -5185,7 +5607,18 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                             }
                             ParamSlotKind::DispatchReceiver | ParamSlotKind::LambdaParam(_) => None,
                         };
-                        if km_ty.is_some_and(km_type_is_composable) {
+                        let jvm_param_ty = ps
+                            .ast_param_index
+                            .and_then(|idx| {
+                                s.get_proto(s.method(self.method).proto)?
+                                    .params
+                                    .get(idx)
+                                    .copied()
+                            })
+                            .unwrap_or(want_ty);
+                        if km_ty.is_some_and(|kt| {
+                            km_type_is_composable_for_jvm(kt, jvm_param_ty, program, kp)
+                        }) {
                             continue;
                         }
                     }
@@ -5200,8 +5633,13 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                 return false;
             };
             match inst.op {
-                Op::CheckCast { obj, .. } => {
-                    work.push(obj);
+                Op::CheckCast { obj, ty, .. } => {
+                    let next_ty = if function_interface_arity(program, kp, ty).is_some() {
+                        ty
+                    } else {
+                        want_ty
+                    };
+                    work.push((obj, next_ty));
                 }
                 Op::Phi { args, .. } => {
                     let ops = self.ir.operands_of(args);
@@ -5209,11 +5647,12 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                         return false;
                     }
                     for &o in ops {
-                        work.push(o);
+                        work.push((o, want_ty));
                     }
                 }
                 Op::Invoke {
                     target: InvokeTarget::Method(m),
+                    args,
                     ..
                 } => {
                     if self.roles.is_composable_lambda_factory(m)
@@ -5221,6 +5660,7 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                     {
                         continue;
                     }
+                    let jvm_ret_ty = s.get_proto(s.method(m).proto).map_or(want_ty, |p| p.ret);
                     // Check return type of callee in program or library metadata.
                     let ret_is_comp = kp
                         .decl_of_method(m)
@@ -5238,27 +5678,85 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                                     .or_else(|| kp.library().property(d).map(|p| &p.return_type))
                             })
                         })
-                        .is_some_and(km_type_is_composable);
-                    if !ret_is_comp {
-                        return false;
+                        .is_some_and(|kt| {
+                            km_type_is_composable_for_jvm(kt, jvm_ret_ty, program, kp)
+                        });
+                    if ret_is_comp {
+                        continue;
                     }
+                    // Handle generic container accessors returning `Object` cast to `FunctionN`:
+                    // - `State<@Composable ...>.getValue()` (`ops.len() == 1`, 1 type arg `T`)
+                    // - `List<@Composable ...>.get(int)` (`ops.len() == 2`, 1 type arg `T`)
+                    // - `Map<K, @Composable ...>.get(Object)` (`ops.len() == 2`, 2 type args `[K, V]`)
+                    let ops = self.ir.operands_of(args);
+                    if jvm_ret_ty == program.object_type() {
+                        if let Some(&recv) = ops.first() {
+                            if let Some(recv_km) = self.km_type_of_value(recv) {
+                                let mname = s.get_string(s.method(m).name).unwrap_or("");
+                                let inner_km =
+                                    match (ops.len(), mname, recv_km.arguments.as_slice()) {
+                                        (
+                                            1,
+                                            _,
+                                            [
+                                                crate::KmTypeProjection::Type {
+                                                    type_: inner, ..
+                                                },
+                                            ],
+                                        )
+                                        | (
+                                            2,
+                                            "get",
+                                            [
+                                                crate::KmTypeProjection::Type {
+                                                    type_: inner, ..
+                                                },
+                                            ]
+                                            | [
+                                                _,
+                                                crate::KmTypeProjection::Type {
+                                                    type_: inner, ..
+                                                },
+                                            ],
+                                        ) => Some(inner),
+                                        _ => None,
+                                    };
+                                if inner_km.is_some_and(|inner| {
+                                    km_type_is_composable_for_jvm(inner, want_ty, program, kp)
+                                }) {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    return false;
                 }
                 Op::InstanceGet { field, .. }
                 | Op::StaticGet {
                     field: FieldTarget::Field(field),
                     ..
                 } => {
+                    let field_jvm_ty = s.field(field).ty;
                     // Check property metadata for backing field, OR capture field of a composable
                     // lambda class (whose enclosing method's metadata is checked when folding).
                     let field_is_comp = kp
                         .decl_of_field(field)
                         .and_then(|d| kp.index().property(d))
-                        .is_some_and(|p| km_type_is_composable(&p.return_type))
+                        .is_some_and(|p| {
+                            km_type_is_composable_for_jvm(&p.return_type, field_jvm_ty, program, kp)
+                        })
                         || kp
                             .library()
                             .field(field)
                             .and_then(|d| kp.library().property(d))
-                            .is_some_and(|p| km_type_is_composable(&p.return_type))
+                            .is_some_and(|p| {
+                                km_type_is_composable_for_jvm(
+                                    &p.return_type,
+                                    field_jvm_ty,
+                                    program,
+                                    kp,
+                                )
+                            })
                         || (self.is_lambda_block
                             && program.method_def(self.method).is_some_and(|(c, _)| {
                                 c.ty == program.symbols().field(field).class
@@ -5271,6 +5769,58 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             }
         }
         true
+    }
+
+    /// Looks up the `KmType` of `v` from parameter, field/property, or callee return metadata.
+    fn km_type_of_value(&self, v: ValueId) -> Option<&crate::KmType> {
+        let kp = self.cx.kotlin();
+        if let Some(ps) = self.slots.iter().find(|sl| sl.value == v) {
+            let decl = kp.decl_of_method(self.method)?;
+            let km_fn = kp.index().function(decl)?;
+            return match ps.kind {
+                ParamSlotKind::Context(ci) => km_fn.context_parameters.get(ci).map(|p| &p.type_),
+                ParamSlotKind::ExtensionReceiver => km_fn.receiver_parameter_type.as_ref(),
+                ParamSlotKind::ValueParam(vi) => km_fn.value_parameters.get(vi).map(|p| &p.type_),
+                ParamSlotKind::DispatchReceiver | ParamSlotKind::LambdaParam(_) => None,
+            };
+        }
+        let op = ir_def_op(self.ir, v)?;
+        match *op {
+            Op::InstanceGet { field, .. }
+            | Op::StaticGet {
+                field: FieldTarget::Field(field),
+                ..
+            } => kp
+                .decl_of_field(field)
+                .and_then(|d| kp.index().property(d))
+                .map(|p| &p.return_type)
+                .or_else(|| {
+                    kp.library()
+                        .field(field)
+                        .and_then(|d| kp.library().property(d))
+                        .map(|p| &p.return_type)
+                }),
+            Op::Invoke {
+                target: InvokeTarget::Method(m),
+                ..
+            } => kp
+                .decl_of_method(m)
+                .and_then(|d| {
+                    kp.index()
+                        .function(d)
+                        .map(|f| &f.return_type)
+                        .or_else(|| kp.index().property(d).map(|p| &p.return_type))
+                })
+                .or_else(|| {
+                    kp.library().method(m).and_then(|d| {
+                        kp.library()
+                            .function(d)
+                            .map(|f| &f.return_type)
+                            .or_else(|| kp.library().property(d).map(|p| &p.return_type))
+                    })
+                }),
+            _ => None,
+        }
     }
 
     fn analyze_replace_groups(&mut self) -> Result<(), KotlinRefusal> {
@@ -5711,6 +6261,14 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         for &bid in &deleted_blocks {
             if let Some(blk) = self.ir.block(bid) {
                 for &ii in &blk.insts {
+                    // V2 `canon_orig.rs` Check 1b forbids non-Compose invokes (including
+                    // `Enum.ordinal()`) inside deleted blocks `B_d`: refuse here so `plan_check`
+                    // and V2 agree 100%.
+                    if self.enum_ordinal_insts.contains(&ii) {
+                        return Err(KotlinRefusal::new(
+                            "compose: deleted block holds enum ordinal call",
+                        ));
+                    }
                     if self.deleted_insts.contains_key(&ii) {
                         continue;
                     }
@@ -6028,6 +6586,115 @@ fn km_type_is_composable(ty: &crate::KmType) -> bool {
     ty.annotations
         .iter()
         .any(|a| a.class_name == "androidx/compose/runtime/Composable")
+}
+
+/// Returns the JVM `FunctionN` arity of `ty` when `ty` is in `RuntimeRole::FunctionFamily` (or
+/// named `Lkotlin/jvm/functions/FunctionN;`).
+pub(crate) fn function_interface_arity(
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+    ty: TypeId,
+) -> Option<usize> {
+    let s = program.symbols();
+    let desc = s.type_desc(ty);
+    if let Some(rest) = desc
+        .strip_prefix("Lkotlin/jvm/functions/Function")
+        .and_then(|r| r.strip_suffix(';'))
+    {
+        if let Ok(n) = rest.parse::<usize>() {
+            return Some(n);
+        }
+    }
+    if !kp
+        .runtime()
+        .types(RuntimeRole::FunctionFamily)
+        .contains(&ty)
+    {
+        return None;
+    }
+    let def = program.class(ty)?;
+    if !def.access.is_interface() || def.methods.len() != 1 {
+        return None;
+    }
+    let only = def.methods.first()?;
+    let proto = s.get_proto(s.method(only.id).proto)?;
+    if proto.params.iter().all(|&pt| s.is_reference(pt)) {
+        Some(proto.params.len())
+    } else {
+        None
+    }
+}
+
+/// Whether `km` is a `@Composable` function type for JVM type `jvm_ty`: either explicitly
+/// annotated `androidx/compose/runtime/Composable`, OR a non-suspend `kotlin/Function{k}` whose
+/// JVM `Function{n}` interface has the exact Compose plugin arity expansion
+/// `n == k + 1 + ceil(k / 10).max(1)` (when R8 stripped `@Composable` from `KmType::annotations`).
+pub(crate) fn km_type_is_composable_for_jvm(
+    km: &crate::KmType,
+    jvm_ty: TypeId,
+    program: &Program<'_>,
+    kp: &crate::plan::KotlinProgram,
+) -> bool {
+    if km_type_is_composable(km) {
+        return true;
+    }
+    let crate::KmClassifier::Class(name) = &km.classifier else {
+        return false;
+    };
+    let Some(arity_s) = name.strip_prefix("kotlin/Function") else {
+        return false;
+    };
+    let Ok(k) = arity_s.parse::<usize>() else {
+        return false;
+    };
+    let Some(jvm_n) = function_interface_arity(program, kp, jvm_ty) else {
+        return false;
+    };
+    let expected = k + 1 + k.div_ceil(10).max(1);
+    jvm_n == expected
+}
+
+/// Recognises R8's discarded implicit null-check `((Integer) p2).getClass()` emitted inside a
+/// restart lambda `Function2.invoke(Object composer, Object changed)` in place of an unused
+/// `((Number) p2).intValue()`.
+fn is_r8_param_null_check_get_class(
+    s: &dexrs_model::Symbols,
+    ir: &MethodIr,
+    dst: Option<ValueId>,
+    m: MethodId,
+    ops: &[ValueId],
+) -> bool {
+    let sym = s.method(m);
+    if s.type_desc(sym.class) != "Ljava/lang/Object;"
+        || s.get_string(sym.name) != Some("getClass")
+        || s.proto_descriptor(sym.proto) != "()Ljava/lang/Class;"
+    {
+        return false;
+    }
+    if let Some(d) = dst {
+        let used_in_inst = ir.insts.iter().any(|i| ir.uses_of(i).any(|u| u == d));
+        let used_in_term = ir
+            .blocks
+            .iter()
+            .any(|b| b.term.uses().into_iter().flatten().any(|u| u == d));
+        if used_in_inst || used_in_term {
+            return false;
+        }
+    }
+    ops.first().is_some_and(|&arg0| {
+        let mut cur = arg0;
+        for _ in 0..4 {
+            if ir.params.get(1) == Some(&cur) || ir.params.get(2) == Some(&cur) {
+                return true;
+            }
+            if let Some(Op::CheckCast { obj, .. }) = ir_def_op(ir, cur) {
+                cur = *obj;
+            } else {
+                break;
+            }
+        }
+        false
+    })
 }
 
 fn is_box_or_unbox(s: &dexrs_model::Symbols, m: MethodId) -> bool {

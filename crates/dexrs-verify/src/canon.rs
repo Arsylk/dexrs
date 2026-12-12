@@ -4918,6 +4918,1600 @@ fn canonicalise_kotlin_roles(
         replace_uses_map(c, &copy_of_aliases, fuel)?;
     }
 
+    if canonicalise_kotlin_stdlib_inlines(c, ctx, kp, cache, fuel)? {
+        changed = true;
+    }
+
+    Some(changed)
+}
+
+/// Removes all outgoing normal (non-catch) predecessor edges from `bi` in every successor block's
+/// `preds` and `phis`.
+fn remove_outgoing_normal_edges(c: &mut CanonIr, bi: usize) {
+    let from = CanonBlockId(bi as u32);
+    let mut succs: Vec<CanonBlockId> = Vec::new();
+    if let Some(blk) = c.blocks.get(bi) {
+        blk.term.for_each_target(|t| succs.push(t));
+    }
+    succs.sort();
+    succs.dedup();
+    for s_bid in succs {
+        if let Some(sblk) = c.blocks.get_mut(s_bid.index()) {
+            let mut idx = 0;
+            while let Some(pred) = sblk.preds.get(idx).copied() {
+                if pred.block == from && !pred.is_catch {
+                    sblk.preds.remove(idx);
+                    for phi in &mut sblk.phis {
+                        if idx < phi.args.len() {
+                            phi.args.remove(idx);
+                        }
+                    }
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Splits block `bi` at instruction index `i`, removing instruction `i` itself and moving
+/// `insts[i + 1..]` + `term` into a newly allocated continuation block `cont_bid`.
+/// Normal predecessor edges from `bi` to its old successors are updated to point from `cont_bid`,
+/// and catch handler edges from `bi` are duplicated for `cont_bid` if `bi` has catches.
+fn split_block_removing_inst(
+    c: &mut CanonIr,
+    bi: usize,
+    i: usize,
+) -> (CanonBlockId, Vec<CanonCatch>, CanonProv) {
+    let from = CanonBlockId(bi as u32);
+    let cont_bid = CanonBlockId(c.blocks.len() as u32);
+    let (tail_insts, old_term, term_prov, old_catches) = if let Some(blk) = c.blocks.get_mut(bi) {
+        let mut tail = blk.insts.split_off(i);
+        if !tail.is_empty() {
+            tail.remove(0);
+        }
+        let term = std::mem::replace(&mut blk.term, CanonTerm::Goto(cont_bid));
+        let tp = blk.term_prov;
+        let catches = blk.catches.clone();
+        (tail, term, tp, catches)
+    } else {
+        return (cont_bid, Vec::new(), CanonProv::Empty);
+    };
+    let mut succs: Vec<CanonBlockId> = Vec::new();
+    old_term.for_each_target(|t| succs.push(t));
+    succs.sort();
+    succs.dedup();
+    for s_bid in succs {
+        if let Some(sblk) = c.blocks.get_mut(s_bid.index()) {
+            let mut moved = false;
+            for p in &mut sblk.preds {
+                if p.block == from && !p.is_catch {
+                    p.block = cont_bid;
+                    moved = true;
+                }
+            }
+            // Keep `sblk.preds` (and matching `sblk.phis` columns) in ascending predecessor
+            // block-id order (matching `rebuild_indices_fueled`), preserving relative order of
+            // duplicate edges (e.g. `If { then_ == else_ }` keeps `then_` before `else_`).
+            if moved && sblk.preds.len() > 1 {
+                let mut order: Vec<usize> = (0..sblk.preds.len()).collect();
+                order.sort_by_key(|&idx| {
+                    sblk.preds
+                        .get(idx)
+                        .map_or((u32::MAX, true), |p| (p.block.0, p.is_catch))
+                });
+                let new_preds: Vec<CanonPredEdge> = order
+                    .iter()
+                    .filter_map(|&idx| sblk.preds.get(idx).copied())
+                    .collect();
+                sblk.preds = new_preds;
+                for phi in &mut sblk.phis {
+                    if phi.args.len() == order.len() {
+                        let new_args: Vec<CanonOperand> = order
+                            .iter()
+                            .filter_map(|&idx| phi.args.get(idx).cloned())
+                            .collect();
+                        phi.args = new_args;
+                    }
+                }
+            }
+        }
+    }
+    let has_catches = !old_catches.is_empty();
+    c.blocks.push(CanonBlock {
+        preds: Vec::new(),
+        phis: Vec::new(),
+        exception: None,
+        insts: tail_insts,
+        term: old_term,
+        term_prov,
+        catches: old_catches.clone(),
+    });
+    if has_catches {
+        add_catch_pred_clone(c, from, cont_bid, &old_catches);
+    }
+    (cont_bid, old_catches, term_prov)
+}
+
+/// Duplicates `from`'s catch-edge entries in each handler's `preds` / `phis` for newly created
+/// throwing block `new_blk`.
+fn add_catch_pred_clone(
+    c: &mut CanonIr,
+    from: CanonBlockId,
+    new_blk: CanonBlockId,
+    catches: &[CanonCatch],
+) {
+    let mut handlers: Vec<CanonBlockId> = catches.iter().map(|ca| ca.handler).collect();
+    handlers.sort();
+    handlers.dedup();
+    for h_bid in handlers {
+        if let Some(hblk) = c.blocks.get_mut(h_bid.index()) {
+            if let Some(pos) = hblk
+                .preds
+                .iter()
+                .position(|p| p.block == from && p.is_catch)
+            {
+                hblk.preds.push(CanonPredEdge {
+                    block: new_blk,
+                    is_catch: true,
+                });
+                for phi in &mut hblk.phis {
+                    if let Some(arg) = phi.args.get(pos).cloned() {
+                        phi.args.push(arg);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Checks whether `target` resolves to a Kotlin method whose Kotlin metadata return type is
+/// `kotlin/Nothing`. Returns `Some(is_final_or_static)` when true, where `is_final_or_static`
+/// indicates the callee cannot be overridden to return normally.
+fn is_kotlin_nothing_method(
+    kp: &dexrs_kotlin::KotlinProgram,
+    ctx: &CanonCtx<'_>,
+    kind: CanonInvokeKind,
+    target: &CanonMethod,
+) -> Option<bool> {
+    let (CanonMethod::Defined(mid) | CanonMethod::Raw(mid)) = *target else {
+        return None;
+    };
+    let kf = kp
+        .decl_of_method(mid)
+        .and_then(|d| kp.index().function(d))
+        .or_else(|| {
+            kp.library()
+                .method(mid)
+                .and_then(|d| kp.library().function(d))
+        })?;
+    if !matches!(
+        &kf.return_type.classifier,
+        dexrs_kotlin::KmClassifier::Class(name) if name == "kotlin/Nothing"
+    ) {
+        return None;
+    }
+    let is_final_or_static = matches!(kind, CanonInvokeKind::Static | CanonInvokeKind::Direct)
+        || kf.flags.modality() == dexrs_kotlin::KmModality::Final
+        || ctx.program.symbols().get_method(mid).is_some_and(|ms| {
+            ctx.program
+                .class_decl(ms.class)
+                .is_some_and(|cd| cd.access.is_final())
+        });
+    Some(is_final_or_static)
+}
+
+/// Returns `true` iff the suffix after a `kotlin/Nothing`-returning invoke at `blk.insts[i]` is
+/// strictly either:
+/// 1. the `new KotlinNothingValueException(); <init>(); throw` sequence deleted by `stdlib.rs`, OR
+/// 2. an unreachable synthetic fallthrough tail immediately after a `final`/`static` `Nothing`
+///    call (`return` / `return 0` / `return Unit.INSTANCE` emitted when kotlinc/lowering omits
+///    `throw KotlinNothingValueException()`).
+///
+/// Never truncates arbitrary post-call instructions or custom throws.
+fn can_truncate_nothing_tail(
+    blk: &CanonBlock,
+    i: usize,
+    is_final_or_static: bool,
+    knve_ty: Option<TypeId>,
+    unit_ty: Option<TypeId>,
+    symbols: &dexrs_model::Symbols,
+) -> bool {
+    let Some(rest) = blk.insts.get((i + 1)..) else {
+        return false;
+    };
+    if rest.is_empty() && blk.term == CanonTerm::Throw(CanonOperand::Const(CanonConst::I32(0))) {
+        return false;
+    }
+    if let (Some(knve), [i0, i1]) = (knve_ty, rest) {
+        if let (
+            CanonOp::NewInstance { dst: exc_v, ty },
+            CanonOp::Invoke {
+                dst: None,
+                kind: CanonInvokeKind::Direct,
+                target: ctor,
+                args,
+            },
+        ) = (&i0.op, &i1.op)
+        {
+            if *ty == knve
+                && args.as_slice() == [CanonOperand::Val(*exc_v)]
+                && method_matches_ty(symbols, ctor, knve, "<init>", Some("()V"))
+                && blk.term == CanonTerm::Throw(CanonOperand::Val(*exc_v))
+            {
+                return true;
+            }
+        }
+    }
+    if !is_final_or_static {
+        return false;
+    }
+    if rest.is_empty() {
+        return matches!(
+            &blk.term,
+            CanonTerm::Return(
+                None | Some(CanonOperand::Const(CanonConst::I32(0) | CanonConst::I64(0)))
+            )
+        );
+    }
+    if let (Some(ut), [only]) = (unit_ty, rest) {
+        if let CanonOp::StaticGet { dst, field, .. } = &only.op {
+            let is_unit_inst = match field {
+                CanonField::Defined(fid) | CanonField::Raw(fid) => {
+                    symbols.get_field(*fid).is_some_and(|fs| {
+                        fs.class == ut && symbols.get_string(fs.name) == Some("INSTANCE")
+                    })
+                }
+                CanonField::External { class, name, .. } => *class == ut && &**name == "INSTANCE",
+            };
+            if is_unit_inst && blk.term == CanonTerm::Return(Some(CanonOperand::Val(*dst))) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Exact canonicalisations for `@PublishedApi internal` Kotlin stdlib helpers that cannot be
+/// called directly from user Kotlin code (`throwIndexOverflow`, `throwCountOverflow`,
+/// `MapsKt.mapCapacity`, `ProgressionUtilKt.getProgressionLastElement`, and unreachable code
+/// following `Nothing`-returning calls).
+#[allow(
+    clippy::indexing_slicing,
+    clippy::items_after_statements,
+    reason = "bounds-checked block and operand indexing inside stdlib canonicalisation"
+)]
+fn canonicalise_kotlin_stdlib_inlines(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    kp: &dexrs_kotlin::KotlinProgram,
+    cache: &CanonCache,
+    fuel: &mut Fuel,
+) -> Option<bool> {
+    let symbols = ctx.program.symbols();
+    let ck_ty = cache.collections_kt_ty;
+    let knve_ty = symbols.lookup_type("Lkotlin/KotlinNothingValueException;");
+    let unit_ty = cache.unit_ty;
+    let maps_kt_ty = symbols.lookup_type("Lkotlin/collections/MapsKt;");
+    let prog_util_ty = symbols.lookup_type("Lkotlin/internal/ProgressionUtilKt;");
+    let close_kt_ty = symbols.lookup_type("Lkotlin/io/CloseableKt;");
+    let closeable_ty = symbols.lookup_type("Ljava/io/Closeable;");
+    let result_ty = cache.result_ty;
+    let result_kt_ty = symbols.lookup_type("Lkotlin/ResultKt;");
+    let str_ty = symbols.lookup_type("Ljava/lang/String;");
+    let sb_ty = cache.sb_ty;
+    let throwable_ty = ctx.program.throwable_type();
+    let ae_ty = symbols.lookup_type("Ljava/lang/ArithmeticException;");
+    let math_ty = symbols.lookup_type("Ljava/lang/Math;");
+    let int_ty = symbols.lookup_type("I");
+    let float_ty = symbols.lookup_type("F");
+
+    let mut result_ctor_aliases: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
+
+    let mut changed = false;
+    let mut bi = 0usize;
+    while bi < c.blocks.len() {
+        let mut i = 0usize;
+        while i < c.blocks.get(bi).map_or(0, |b| b.insts.len()) {
+            fuel.consume(1).ok()?;
+            let inst_prov = c.blocks[bi].insts[i].prov;
+            enum Action {
+                None,
+                OverflowThrow(&'static str),
+                NothingTruncate,
+                MapCapacity {
+                    dst: CanonValueId,
+                    arg: CanonOperand,
+                },
+                ProgLast {
+                    dst: CanonValueId,
+                    start: CanonOperand,
+                    end: CanonOperand,
+                    step: i32,
+                },
+                CloseFinally {
+                    closeable: CanonOperand,
+                    cause: CanonOperand,
+                },
+                ResultCtorId {
+                    dst: CanonValueId,
+                    arg: CanonOperand,
+                },
+                ResultPred {
+                    dst: CanonValueId,
+                    arg: CanonOperand,
+                    is_success: bool,
+                },
+                StringConcat {
+                    dst: CanonValueId,
+                    a: CanonOperand,
+                    b: CanonOperand,
+                },
+            }
+            let act = match &c.blocks[bi].insts[i].op {
+                CanonOp::Invoke {
+                    dst: None,
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    args,
+                } if args.is_empty()
+                    && ck_ty.is_some_and(|ckt| {
+                        method_matches_ty(symbols, target, ckt, "throwIndexOverflow", Some("()V"))
+                            || method_matches_ty(
+                                symbols,
+                                target,
+                                ckt,
+                                "throwCountOverflow",
+                                Some("()V"),
+                            )
+                    }) =>
+                {
+                    if let Some(ckt) = ck_ty {
+                        if method_matches_ty(
+                            symbols,
+                            target,
+                            ckt,
+                            "throwIndexOverflow",
+                            Some("()V"),
+                        ) {
+                            Action::OverflowThrow("Index overflow has happened.")
+                        } else {
+                            Action::OverflowThrow("Count overflow has happened.")
+                        }
+                    } else {
+                        Action::None
+                    }
+                }
+                CanonOp::Invoke { kind, target, .. }
+                    if is_kotlin_nothing_method(kp, ctx, *kind, target).is_some_and(
+                        |is_final_or_static| {
+                            can_truncate_nothing_tail(
+                                &c.blocks[bi],
+                                i,
+                                is_final_or_static,
+                                knve_ty,
+                                unit_ty,
+                                symbols,
+                            )
+                        },
+                    ) =>
+                {
+                    Action::NothingTruncate
+                }
+                CanonOp::Invoke {
+                    dst: Some(dst),
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    args,
+                } if args.len() == 1
+                    && maps_kt_ty.is_some_and(|mt| {
+                        method_matches_ty(symbols, target, mt, "mapCapacity", Some("(I)I"))
+                    }) =>
+                {
+                    Action::MapCapacity {
+                        dst: *dst,
+                        arg: args[0].clone(),
+                    }
+                }
+                CanonOp::Invoke {
+                    dst: Some(dst),
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    args,
+                } if args.len() == 3
+                    && math_ty.is_some()
+                    && prog_util_ty.is_some_and(|pt| {
+                        method_matches_ty(
+                            symbols,
+                            target,
+                            pt,
+                            "getProgressionLastElement",
+                            Some("(III)I"),
+                        )
+                    }) =>
+                {
+                    if let CanonOperand::Const(CanonConst::I32(step)) = args[2] {
+                        if step != 0 && step != i32::MIN {
+                            Action::ProgLast {
+                                dst: *dst,
+                                start: args[0].clone(),
+                                end: args[1].clone(),
+                                step,
+                            }
+                        } else {
+                            Action::None
+                        }
+                    } else {
+                        Action::None
+                    }
+                }
+                CanonOp::Invoke {
+                    dst: None,
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    args,
+                } if args.len() == 2
+                    && closeable_ty.is_some()
+                    && close_kt_ty.is_some_and(|ct| {
+                        method_matches_ty(
+                            symbols,
+                            target,
+                            ct,
+                            "closeFinally",
+                            Some("(Ljava/io/Closeable;Ljava/lang/Throwable;)V"),
+                        )
+                    }) =>
+                {
+                    Action::CloseFinally {
+                        closeable: args[0].clone(),
+                        cause: args[1].clone(),
+                    }
+                }
+                CanonOp::Invoke {
+                    dst: Some(dst),
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    args,
+                } if args.len() == 1
+                    && result_ty.is_some_and(|rt| {
+                        method_matches_ty(
+                            symbols,
+                            target,
+                            rt,
+                            "constructor-impl",
+                            Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
+                        )
+                    }) =>
+                {
+                    Action::ResultCtorId {
+                        dst: *dst,
+                        arg: args[0].clone(),
+                    }
+                }
+                CanonOp::Invoke {
+                    dst: Some(dst),
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    args,
+                } if args.len() == 1
+                    && result_ty.is_some_and(|rt| {
+                        method_matches_ty(
+                            symbols,
+                            target,
+                            rt,
+                            "isSuccess-impl",
+                            Some("(Ljava/lang/Object;)Z"),
+                        ) || method_matches_ty(
+                            symbols,
+                            target,
+                            rt,
+                            "isFailure-impl",
+                            Some("(Ljava/lang/Object;)Z"),
+                        )
+                    }) =>
+                {
+                    let is_success = result_ty.is_some_and(|rt| {
+                        method_matches_ty(
+                            symbols,
+                            target,
+                            rt,
+                            "isSuccess-impl",
+                            Some("(Ljava/lang/Object;)Z"),
+                        )
+                    });
+                    Action::ResultPred {
+                        dst: *dst,
+                        arg: args[0].clone(),
+                        is_success,
+                    }
+                }
+                CanonOp::Invoke {
+                    dst: Some(dst),
+                    kind: CanonInvokeKind::Virtual,
+                    target,
+                    args,
+                } if args.len() == 2
+                    && sb_ty.is_some()
+                    && str_ty.is_some_and(|st| {
+                        method_matches_ty(
+                            symbols,
+                            target,
+                            st,
+                            "concat",
+                            Some("(Ljava/lang/String;)Ljava/lang/String;"),
+                        )
+                    }) =>
+                {
+                    Action::StringConcat {
+                        dst: *dst,
+                        a: args[0].clone(),
+                        b: args[1].clone(),
+                    }
+                }
+                _ => Action::None,
+            };
+
+            match act {
+                Action::None => {
+                    i += 1;
+                }
+                Action::OverflowThrow(msg) => {
+                    let Some(aet) = ae_ty else {
+                        i += 1;
+                        continue;
+                    };
+                    let ae_v = c.alloc_val(Some(aet));
+                    let units: Box<[u16]> = msg.encode_utf16().collect();
+                    let init_target = CanonMethod::External {
+                        class: aet,
+                        name: Rc::from("<init>"),
+                        desc: Rc::from("(Ljava/lang/String;)V"),
+                        is_std_box_value_of: false,
+                    };
+                    remove_outgoing_normal_edges(c, bi);
+                    let blk = &mut c.blocks[bi];
+                    blk.insts.truncate(i);
+                    blk.insts.push(CanonInst {
+                        op: CanonOp::NewInstance { dst: ae_v, ty: aet },
+                        prov: inst_prov,
+                    });
+                    blk.insts.push(CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Direct,
+                            target: init_target,
+                            args: vec![
+                                CanonOperand::Val(ae_v),
+                                CanonOperand::Const(CanonConst::Str(units)),
+                            ],
+                        },
+                        prov: inst_prov,
+                    });
+                    blk.term = CanonTerm::Throw(CanonOperand::Val(ae_v));
+                    changed = true;
+                    break;
+                }
+                Action::NothingTruncate => {
+                    let already_canon = i + 1 == c.blocks[bi].insts.len()
+                        && c.blocks[bi].term
+                            == CanonTerm::Throw(CanonOperand::Const(CanonConst::I32(0)));
+                    if !already_canon {
+                        remove_outgoing_normal_edges(c, bi);
+                        let blk = &mut c.blocks[bi];
+                        blk.insts.truncate(i + 1);
+                        blk.term = CanonTerm::Throw(CanonOperand::Const(CanonConst::I32(0)));
+                        changed = true;
+                    }
+                    break;
+                }
+                Action::MapCapacity { dst, arg } => {
+                    // Expand `MapsKt.mapCapacity(arg)` to exact 4-branch CFG:
+                    //   if (arg < 0) arg
+                    //   else if (arg < 3) arg + 1
+                    //   else if (arg < 1073741824) ((arg.toFloat() / 0.75f) + 1.0f).toInt()
+                    //   else Int.MAX_VALUE
+                    let (cont_bid, _catches, term_prov) = split_block_removing_inst(c, bi, i);
+                    let b_neg = CanonBlockId(c.blocks.len() as u32);
+                    let b_chk3 = CanonBlockId(c.blocks.len() as u32 + 1);
+                    let b_lt3 = CanonBlockId(c.blocks.len() as u32 + 2);
+                    let b_chk_pow = CanonBlockId(c.blocks.len() as u32 + 3);
+                    let b_scale = CanonBlockId(c.blocks.len() as u32 + 4);
+                    let b_max = CanonBlockId(c.blocks.len() as u32 + 5);
+
+                    let v_p1 = c.alloc_val(int_ty);
+                    let v_f = c.alloc_val(float_ty);
+                    let v_div = c.alloc_val(float_ty);
+                    let v_addf = c.alloc_val(float_ty);
+                    let v_scaled = c.alloc_val(int_ty);
+
+                    // Head `bi`: `if (arg < 0) goto b_neg else goto b_chk3`
+                    c.blocks[bi].term = CanonTerm::If {
+                        pred: CanonPred::Int(Cond::Lt),
+                        lhs: arg.clone(),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_: b_neg,
+                        else_: b_chk3,
+                    };
+
+                    // b_neg -> cont
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: CanonBlockId(bi as u32),
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: Vec::new(),
+                        term: CanonTerm::Goto(cont_bid),
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+
+                    // b_chk3: `if (arg < 3) goto b_lt3 else goto b_chk_pow`
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: CanonBlockId(bi as u32),
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: Vec::new(),
+                        term: CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Lt),
+                            lhs: arg.clone(),
+                            rhs: CanonOperand::Const(CanonConst::I32(3)),
+                            then_: b_lt3,
+                            else_: b_chk_pow,
+                        },
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+
+                    // b_lt3: `v_p1 = arg + 1; goto cont`
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: b_chk3,
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: vec![CanonInst {
+                            op: CanonOp::Binary {
+                                dst: v_p1,
+                                op: BinOp::Add,
+                                kind: NumKind::Int,
+                                lhs: arg.clone(),
+                                rhs: CanonOperand::Const(CanonConst::I32(1)),
+                            },
+                            prov: inst_prov,
+                        }],
+                        term: CanonTerm::Goto(cont_bid),
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+
+                    // b_chk_pow: `if (arg < 1073741824) goto b_scale else goto b_max`
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: b_chk3,
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: Vec::new(),
+                        term: CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Lt),
+                            lhs: arg.clone(),
+                            rhs: CanonOperand::Const(CanonConst::I32(1 << 30)),
+                            then_: b_scale,
+                            else_: b_max,
+                        },
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+
+                    // b_scale: `((arg.toFloat() / 0.75f) + 1.0f).toInt(); goto cont`
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: b_chk_pow,
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: vec![
+                            CanonInst {
+                                op: CanonOp::Unary {
+                                    dst: v_f,
+                                    op: UnOp::IntToFloat,
+                                    src: arg.clone(),
+                                },
+                                prov: inst_prov,
+                            },
+                            CanonInst {
+                                op: CanonOp::Binary {
+                                    dst: v_div,
+                                    op: BinOp::Div,
+                                    kind: NumKind::Float,
+                                    lhs: CanonOperand::Val(v_f),
+                                    rhs: CanonOperand::Const(CanonConst::I32(
+                                        0.75f32.to_bits() as i32
+                                    )),
+                                },
+                                prov: inst_prov,
+                            },
+                            CanonInst {
+                                op: CanonOp::Binary {
+                                    dst: v_addf,
+                                    op: BinOp::Add,
+                                    kind: NumKind::Float,
+                                    lhs: CanonOperand::Val(v_div),
+                                    rhs: CanonOperand::Const(CanonConst::I32(
+                                        1.0f32.to_bits() as i32
+                                    )),
+                                },
+                                prov: inst_prov,
+                            },
+                            CanonInst {
+                                op: CanonOp::Unary {
+                                    dst: v_scaled,
+                                    op: UnOp::FloatToInt,
+                                    src: CanonOperand::Val(v_addf),
+                                },
+                                prov: inst_prov,
+                            },
+                        ],
+                        term: CanonTerm::Goto(cont_bid),
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+
+                    // b_max -> cont
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: b_chk_pow,
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: Vec::new(),
+                        term: CanonTerm::Goto(cont_bid),
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+
+                    // Continuation block joins all 4 arms with phi for `dst`.
+                    let cblk = &mut c.blocks[cont_bid.index()];
+                    cblk.preds = vec![
+                        CanonPredEdge {
+                            block: b_neg,
+                            is_catch: false,
+                        },
+                        CanonPredEdge {
+                            block: b_lt3,
+                            is_catch: false,
+                        },
+                        CanonPredEdge {
+                            block: b_scale,
+                            is_catch: false,
+                        },
+                        CanonPredEdge {
+                            block: b_max,
+                            is_catch: false,
+                        },
+                    ];
+                    cblk.phis.push(CanonPhi {
+                        dst,
+                        args: vec![
+                            arg,
+                            CanonOperand::Val(v_p1),
+                            CanonOperand::Val(v_scaled),
+                            CanonOperand::Const(CanonConst::I32(i32::MAX)),
+                        ],
+                    });
+                    changed = true;
+                    break;
+                }
+                Action::ProgLast {
+                    dst,
+                    start,
+                    end,
+                    step,
+                } => {
+                    let Some(m_ty) = math_ty else {
+                        i += 1;
+                        continue;
+                    };
+                    let (cont_bid, old_catches, term_prov) = split_block_removing_inst(c, bi, i);
+                    let b_empty = CanonBlockId(c.blocks.len() as u32);
+                    let b_calc = CanonBlockId(c.blocks.len() as u32 + 1);
+
+                    let (cond, c_val, combine_op, diff_lhs, diff_rhs) = if step > 0 {
+                        (Cond::Ge, step, BinOp::Sub, end.clone(), start.clone())
+                    } else {
+                        (
+                            Cond::Le,
+                            step.wrapping_neg(),
+                            BinOp::Add,
+                            start.clone(),
+                            end.clone(),
+                        )
+                    };
+                    let floor_mod_target = CanonMethod::External {
+                        class: m_ty,
+                        name: Rc::from("floorMod"),
+                        desc: Rc::from("(II)I"),
+                        is_std_box_value_of: false,
+                    };
+                    let c_op = CanonOperand::Const(CanonConst::I32(c_val));
+                    let v_ma = c.alloc_val(int_ty);
+                    let v_mb = c.alloc_val(int_ty);
+                    let v_diff = c.alloc_val(int_ty);
+                    let v_dm = c.alloc_val(int_ty);
+                    let v_res = c.alloc_val(int_ty);
+
+                    c.blocks[bi].term = CanonTerm::If {
+                        pred: CanonPred::Int(cond),
+                        lhs: start,
+                        rhs: end.clone(),
+                        then_: b_empty,
+                        else_: b_calc,
+                    };
+
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: CanonBlockId(bi as u32),
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: Vec::new(),
+                        term: CanonTerm::Goto(cont_bid),
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: CanonBlockId(bi as u32),
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: vec![
+                            CanonInst {
+                                op: CanonOp::Invoke {
+                                    dst: Some(v_ma),
+                                    kind: CanonInvokeKind::Static,
+                                    target: floor_mod_target.clone(),
+                                    args: vec![diff_lhs, c_op.clone()],
+                                },
+                                prov: inst_prov,
+                            },
+                            CanonInst {
+                                op: CanonOp::Invoke {
+                                    dst: Some(v_mb),
+                                    kind: CanonInvokeKind::Static,
+                                    target: floor_mod_target.clone(),
+                                    args: vec![diff_rhs, c_op.clone()],
+                                },
+                                prov: inst_prov,
+                            },
+                            CanonInst {
+                                op: CanonOp::Binary {
+                                    dst: v_diff,
+                                    op: BinOp::Sub,
+                                    kind: NumKind::Int,
+                                    lhs: CanonOperand::Val(v_ma),
+                                    rhs: CanonOperand::Val(v_mb),
+                                },
+                                prov: inst_prov,
+                            },
+                            CanonInst {
+                                op: CanonOp::Invoke {
+                                    dst: Some(v_dm),
+                                    kind: CanonInvokeKind::Static,
+                                    target: floor_mod_target,
+                                    args: vec![CanonOperand::Val(v_diff), c_op],
+                                },
+                                prov: inst_prov,
+                            },
+                            CanonInst {
+                                op: CanonOp::Binary {
+                                    dst: v_res,
+                                    op: combine_op,
+                                    kind: NumKind::Int,
+                                    lhs: end.clone(),
+                                    rhs: CanonOperand::Val(v_dm),
+                                },
+                                prov: inst_prov,
+                            },
+                        ],
+                        term: CanonTerm::Goto(cont_bid),
+                        term_prov,
+                        catches: old_catches.clone(),
+                    });
+                    if !old_catches.is_empty() {
+                        add_catch_pred_clone(c, CanonBlockId(bi as u32), b_calc, &old_catches);
+                    }
+
+                    let cblk = &mut c.blocks[cont_bid.index()];
+                    cblk.preds = vec![
+                        CanonPredEdge {
+                            block: b_empty,
+                            is_catch: false,
+                        },
+                        CanonPredEdge {
+                            block: b_calc,
+                            is_catch: false,
+                        },
+                    ];
+                    cblk.phis.push(CanonPhi {
+                        dst,
+                        args: vec![end, CanonOperand::Val(v_res)],
+                    });
+                    changed = true;
+                    break;
+                }
+                Action::CloseFinally { closeable, cause } => {
+                    let Some(c_ty) = closeable_ty else {
+                        i += 1;
+                        continue;
+                    };
+                    let (cont_bid, old_catches, term_prov) = split_block_removing_inst(c, bi, i);
+                    let close_target = CanonMethod::External {
+                        class: c_ty,
+                        name: Rc::from("close"),
+                        desc: Rc::from("()V"),
+                        is_std_box_value_of: false,
+                    };
+                    if matches!(cause, CanonOperand::Const(CanonConst::I32(0))) {
+                        // `if (closeable != null) { closeable.close(); }`
+                        let b_close = CanonBlockId(c.blocks.len() as u32);
+                        c.blocks[bi].term = CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Ne),
+                            lhs: closeable.clone(),
+                            rhs: CanonOperand::Const(CanonConst::I32(0)),
+                            then_: b_close,
+                            else_: cont_bid,
+                        };
+                        c.blocks.push(CanonBlock {
+                            preds: vec![CanonPredEdge {
+                                block: CanonBlockId(bi as u32),
+                                is_catch: false,
+                            }],
+                            phis: Vec::new(),
+                            exception: None,
+                            insts: vec![CanonInst {
+                                op: CanonOp::Invoke {
+                                    dst: None,
+                                    kind: CanonInvokeKind::Interface,
+                                    target: close_target,
+                                    args: vec![closeable],
+                                },
+                                prov: inst_prov,
+                            }],
+                            term: CanonTerm::Goto(cont_bid),
+                            term_prov,
+                            catches: old_catches.clone(),
+                        });
+                        if !old_catches.is_empty() {
+                            add_catch_pred_clone(c, CanonBlockId(bi as u32), b_close, &old_catches);
+                        }
+                        c.blocks[cont_bid.index()].preds = vec![
+                            CanonPredEdge {
+                                block: CanonBlockId(bi as u32),
+                                is_catch: false,
+                            },
+                            CanonPredEdge {
+                                block: b_close,
+                                is_catch: false,
+                            },
+                        ];
+                    } else {
+                        // `if (c != null) { if (th == null) { c.close() } else { try { c.close() } catch (ex) { if (th != ex) th.addSuppressed(ex) } } }`
+                        let b_non_null = CanonBlockId(c.blocks.len() as u32);
+                        let b_close_plain = CanonBlockId(c.blocks.len() as u32 + 1);
+                        let b_close_try = CanonBlockId(c.blocks.len() as u32 + 2);
+                        let b_catch = CanonBlockId(c.blocks.len() as u32 + 3);
+                        let b_add_supp = CanonBlockId(c.blocks.len() as u32 + 4);
+                        let ex_v = c.alloc_val(Some(throwable_ty));
+                        let add_supp_target = CanonMethod::External {
+                            class: throwable_ty,
+                            name: Rc::from("addSuppressed"),
+                            desc: Rc::from("(Ljava/lang/Throwable;)V"),
+                            is_std_box_value_of: false,
+                        };
+
+                        c.blocks[bi].term = CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Ne),
+                            lhs: closeable.clone(),
+                            rhs: CanonOperand::Const(CanonConst::I32(0)),
+                            then_: b_non_null,
+                            else_: cont_bid,
+                        };
+
+                        // b_non_null: `if (cause == null) goto b_close_plain else goto b_close_try`
+                        c.blocks.push(CanonBlock {
+                            preds: vec![CanonPredEdge {
+                                block: CanonBlockId(bi as u32),
+                                is_catch: false,
+                            }],
+                            phis: Vec::new(),
+                            exception: None,
+                            insts: Vec::new(),
+                            term: CanonTerm::If {
+                                pred: CanonPred::Int(Cond::Eq),
+                                lhs: cause.clone(),
+                                rhs: CanonOperand::Const(CanonConst::I32(0)),
+                                then_: b_close_plain,
+                                else_: b_close_try,
+                            },
+                            term_prov,
+                            catches: Vec::new(),
+                        });
+
+                        // b_close_plain: `c.close(); goto cont_bid`
+                        c.blocks.push(CanonBlock {
+                            preds: vec![CanonPredEdge {
+                                block: b_non_null,
+                                is_catch: false,
+                            }],
+                            phis: Vec::new(),
+                            exception: None,
+                            insts: vec![CanonInst {
+                                op: CanonOp::Invoke {
+                                    dst: None,
+                                    kind: CanonInvokeKind::Interface,
+                                    target: close_target.clone(),
+                                    args: vec![closeable.clone()],
+                                },
+                                prov: inst_prov,
+                            }],
+                            term: CanonTerm::Goto(cont_bid),
+                            term_prov,
+                            catches: old_catches.clone(),
+                        });
+                        if !old_catches.is_empty() {
+                            add_catch_pred_clone(
+                                c,
+                                CanonBlockId(bi as u32),
+                                b_close_plain,
+                                &old_catches,
+                            );
+                        }
+
+                        // b_close_try: `try { c.close(); goto cont_bid } catch (Throwable) -> b_catch`
+                        let mut try_catches = vec![CanonCatch {
+                            ty: None,
+                            handler: b_catch,
+                        }];
+                        try_catches.extend(old_catches.iter().copied());
+                        c.blocks.push(CanonBlock {
+                            preds: vec![CanonPredEdge {
+                                block: b_non_null,
+                                is_catch: false,
+                            }],
+                            phis: Vec::new(),
+                            exception: None,
+                            insts: vec![CanonInst {
+                                op: CanonOp::Invoke {
+                                    dst: None,
+                                    kind: CanonInvokeKind::Interface,
+                                    target: close_target,
+                                    args: vec![closeable],
+                                },
+                                prov: inst_prov,
+                            }],
+                            term: CanonTerm::Goto(cont_bid),
+                            term_prov,
+                            catches: try_catches,
+                        });
+                        if !old_catches.is_empty() {
+                            add_catch_pred_clone(
+                                c,
+                                CanonBlockId(bi as u32),
+                                b_close_try,
+                                &old_catches,
+                            );
+                        }
+
+                        // b_catch: `if (cause != ex_v) goto b_add_supp else goto cont_bid`
+                        c.blocks.push(CanonBlock {
+                            preds: vec![CanonPredEdge {
+                                block: b_close_try,
+                                is_catch: true,
+                            }],
+                            phis: Vec::new(),
+                            exception: Some(ex_v),
+                            insts: Vec::new(),
+                            term: CanonTerm::If {
+                                pred: CanonPred::Int(Cond::Ne),
+                                lhs: cause.clone(),
+                                rhs: CanonOperand::Val(ex_v),
+                                then_: b_add_supp,
+                                else_: cont_bid,
+                            },
+                            term_prov,
+                            catches: Vec::new(),
+                        });
+
+                        // b_add_supp: `cause.addSuppressed(ex_v); goto cont_bid`
+                        c.blocks.push(CanonBlock {
+                            preds: vec![CanonPredEdge {
+                                block: b_catch,
+                                is_catch: false,
+                            }],
+                            phis: Vec::new(),
+                            exception: None,
+                            insts: vec![CanonInst {
+                                op: CanonOp::Invoke {
+                                    dst: None,
+                                    kind: CanonInvokeKind::Virtual,
+                                    target: add_supp_target,
+                                    args: vec![cause, CanonOperand::Val(ex_v)],
+                                },
+                                prov: inst_prov,
+                            }],
+                            term: CanonTerm::Goto(cont_bid),
+                            term_prov,
+                            catches: old_catches.clone(),
+                        });
+                        if !old_catches.is_empty() {
+                            add_catch_pred_clone(
+                                c,
+                                CanonBlockId(bi as u32),
+                                b_add_supp,
+                                &old_catches,
+                            );
+                        }
+
+                        c.blocks[cont_bid.index()].preds = vec![
+                            CanonPredEdge {
+                                block: CanonBlockId(bi as u32),
+                                is_catch: false,
+                            },
+                            CanonPredEdge {
+                                block: b_close_plain,
+                                is_catch: false,
+                            },
+                            CanonPredEdge {
+                                block: b_close_try,
+                                is_catch: false,
+                            },
+                            CanonPredEdge {
+                                block: b_catch,
+                                is_catch: false,
+                            },
+                            CanonPredEdge {
+                                block: b_add_supp,
+                                is_catch: false,
+                            },
+                        ];
+                    }
+                    changed = true;
+                    break;
+                }
+                Action::ResultCtorId { dst, arg } => {
+                    c.blocks[bi].insts.remove(i);
+                    result_ctor_aliases.insert(dst, arg);
+                    changed = true;
+                }
+                Action::ResultPred {
+                    dst,
+                    arg,
+                    is_success,
+                } => {
+                    let Some(rt) = result_ty else {
+                        i += 1;
+                        continue;
+                    };
+                    let (cont_bid, _catches, term_prov) = split_block_removing_inst(c, bi, i);
+                    let b_true = CanonBlockId(c.blocks.len() as u32);
+                    let b_false = CanonBlockId(c.blocks.len() as u32 + 1);
+                    let ex_v = c.alloc_val(Some(throwable_ty));
+                    let exc_target = CanonMethod::External {
+                        class: rt,
+                        name: Rc::from("exceptionOrNull-impl"),
+                        desc: Rc::from("(Ljava/lang/Object;)Ljava/lang/Throwable;"),
+                        is_std_box_value_of: false,
+                    };
+                    c.blocks[bi].insts.push(CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: Some(ex_v),
+                            kind: CanonInvokeKind::Static,
+                            target: exc_target,
+                            args: vec![arg],
+                        },
+                        prov: inst_prov,
+                    });
+                    c.blocks[bi].term = CanonTerm::If {
+                        pred: CanonPred::Int(if is_success { Cond::Eq } else { Cond::Ne }),
+                        lhs: CanonOperand::Val(ex_v),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_: b_true,
+                        else_: b_false,
+                    };
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: CanonBlockId(bi as u32),
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: Vec::new(),
+                        term: CanonTerm::Goto(cont_bid),
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+                    c.blocks.push(CanonBlock {
+                        preds: vec![CanonPredEdge {
+                            block: CanonBlockId(bi as u32),
+                            is_catch: false,
+                        }],
+                        phis: Vec::new(),
+                        exception: None,
+                        insts: Vec::new(),
+                        term: CanonTerm::Goto(cont_bid),
+                        term_prov,
+                        catches: Vec::new(),
+                    });
+                    let cblk = &mut c.blocks[cont_bid.index()];
+                    cblk.preds = vec![
+                        CanonPredEdge {
+                            block: b_true,
+                            is_catch: false,
+                        },
+                        CanonPredEdge {
+                            block: b_false,
+                            is_catch: false,
+                        },
+                    ];
+                    cblk.phis.push(CanonPhi {
+                        dst,
+                        args: vec![
+                            CanonOperand::Const(CanonConst::I32(1)),
+                            CanonOperand::Const(CanonConst::I32(0)),
+                        ],
+                    });
+                    changed = true;
+                    break;
+                }
+                Action::StringConcat { dst, a, b } => {
+                    let Some(sb_t) = sb_ty else {
+                        i += 1;
+                        continue;
+                    };
+                    let sb_v = c.alloc_val(Some(sb_t));
+                    let sb_op = CanonOperand::Val(sb_v);
+                    let init_target = cache
+                        .sb_init_def(ctx.program)
+                        .map_or_else(|| cache.sb_ext_init_empty(sb_t), CanonMethod::Defined);
+                    let app_str = cache.sb_ext_app_str(sb_t);
+                    let to_str = cache.sb_ext_to_str(sb_t);
+                    let seq = vec![
+                        CanonInst {
+                            op: CanonOp::NullCheck { obj: a.clone() },
+                            prov: inst_prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::NullCheck { obj: b.clone() },
+                            prov: inst_prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::NewInstance {
+                                dst: sb_v,
+                                ty: sb_t,
+                            },
+                            prov: inst_prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Direct,
+                                target: init_target,
+                                args: vec![sb_op.clone()],
+                            },
+                            prov: inst_prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Virtual,
+                                target: app_str.clone(),
+                                args: vec![sb_op.clone(), a],
+                            },
+                            prov: inst_prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Virtual,
+                                target: app_str,
+                                args: vec![sb_op.clone(), b],
+                            },
+                            prov: inst_prov,
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: Some(dst),
+                                kind: CanonInvokeKind::Virtual,
+                                target: to_str,
+                                args: vec![sb_op],
+                            },
+                            prov: inst_prov,
+                        },
+                    ];
+                    let n_new = seq.len();
+                    c.blocks[bi].insts.splice(i..=i, seq);
+                    changed = true;
+                    i += n_new;
+                }
+            }
+        }
+        bi += 1;
+    }
+
+    if !result_ctor_aliases.is_empty() {
+        replace_uses_map(c, &result_ctor_aliases, fuel)?;
+    }
+
+    // Drop `ResultKt.throwOnFailure(r)` in a block whose sole normal predecessor branched on
+    // `Result.exceptionOrNull-impl(r) == null` into this block (guaranteed no-op).
+    if let (Some(rt), Some(rkt)) = (result_ty, result_kt_ty) {
+        let mut exc_def_of: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
+        for blk in &c.blocks {
+            fuel.consume(1).ok()?;
+            for inst in &blk.insts {
+                fuel.consume(1).ok()?;
+                if let CanonOp::Invoke {
+                    dst: Some(dst),
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    args,
+                } = &inst.op
+                {
+                    if args.len() == 1
+                        && method_matches_ty(
+                            symbols,
+                            target,
+                            rt,
+                            "exceptionOrNull-impl",
+                            Some("(Ljava/lang/Object;)Ljava/lang/Throwable;"),
+                        )
+                    {
+                        exc_def_of.insert(*dst, args[0].clone());
+                    }
+                }
+            }
+        }
+        if !exc_def_of.is_empty() {
+            for blk_idx in 0..c.blocks.len() {
+                fuel.consume(1).ok()?;
+                if c.blocks[blk_idx].preds.len() != 1 || c.blocks[blk_idx].preds[0].is_catch {
+                    continue;
+                }
+                let pred_idx = c.blocks[blk_idx].preds[0].block.index();
+                let Some(pred_blk) = c.blocks.get(pred_idx) else {
+                    continue;
+                };
+                let proven_ok: Option<CanonOperand> = match &pred_blk.term {
+                    CanonTerm::If {
+                        pred: CanonPred::Int(cond),
+                        lhs: CanonOperand::Val(v),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_,
+                        else_,
+                    } => {
+                        let is_eq_path = (*cond == Cond::Eq && then_.index() == blk_idx)
+                            || (*cond == Cond::Ne && else_.index() == blk_idx);
+                        if is_eq_path {
+                            exc_def_of.get(v).cloned()
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let Some(ok_res) = proven_ok else {
+                    continue;
+                };
+                let mut idx = 0usize;
+                while idx < c.blocks[blk_idx].insts.len() {
+                    fuel.consume(1).ok()?;
+                    let drop_it = match &c.blocks[blk_idx].insts[idx].op {
+                        CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Static,
+                            target,
+                            args,
+                        } => {
+                            args.len() == 1
+                                && args[0] == ok_res
+                                && method_matches_ty(
+                                    symbols,
+                                    target,
+                                    rkt,
+                                    "throwOnFailure",
+                                    Some("(Ljava/lang/Object;)V"),
+                                )
+                        }
+                        _ => false,
+                    };
+                    if drop_it {
+                        c.blocks[blk_idx].insts.remove(idx);
+                        changed = true;
+                        continue;
+                    }
+                    idx += 1;
+                }
+            }
+        }
+    }
+
+    // Hoist `v_cast = CheckCast(phi [arm_nn: v1, arm_sub: v_sub], T)` across a null-check
+    // diamond `B_head: if (v1 ==/!= null) ...` (e.g. `groupBy` `map.get(k)` vs `new ArrayList()`)
+    // when `v_sub` already has static type `<= T`, `arm_nn` is `B_head` (or an empty
+    // pass-through from `B_head`), `B_head != M`, and neither `M` nor `B_head` has catch handlers.
+    {
+        struct CastHoistPlan {
+            mi: usize,
+            b_head: usize,
+            phi_idx: usize,
+            nn_arm: usize,
+            v1: CanonValueId,
+            cast_dst: CanonValueId,
+            cast_ty: TypeId,
+            phi_v_idx: usize,
+        }
+        let mut hoist_plan: Option<CastHoistPlan> = None;
+        for mi in 0..c.blocks.len() {
+            fuel.consume(1).ok()?;
+            let Some(mblk) = c.blocks.get(mi) else {
+                continue;
+            };
+            if mblk.preds.len() != 2
+                || mblk.preds.iter().any(|p| p.is_catch)
+                || !mblk.catches.is_empty()
+                || mblk.phis.is_empty()
+            {
+                continue;
+            }
+            let Some(first_inst) = mblk.insts.first() else {
+                continue;
+            };
+            let CanonOp::CheckCast {
+                dst: cast_dst,
+                obj: CanonOperand::Val(phi_v),
+                ty: cast_ty,
+            } = first_inst.op
+            else {
+                continue;
+            };
+            let Some(phi_idx) = mblk.phis.iter().position(|p| p.dst == phi_v) else {
+                continue;
+            };
+            let phi = &mblk.phis[phi_idx];
+            if phi.args.len() != 2 {
+                continue;
+            }
+            for nn_arm in 0..2 {
+                let sub_arm = 1 - nn_arm;
+                let (CanonOperand::Val(v1), CanonOperand::Val(v_sub)) =
+                    (&phi.args[nn_arm], &phi.args[sub_arm])
+                else {
+                    continue;
+                };
+                let sub_ok = c
+                    .value_types
+                    .get(v_sub.index())
+                    .copied()
+                    .flatten()
+                    .is_some_and(|st| {
+                        st == cast_ty || ctx.program.is_subtype(st, cast_ty) == Subtype::Yes
+                    });
+                if !sub_ok {
+                    continue;
+                }
+                let p_nn = mblk.preds[nn_arm].block.index();
+                let (b_head, checked_arm_target) = if c.blocks.get(p_nn).is_some_and(|b| {
+                    b.insts.is_empty()
+                        && b.phis.is_empty()
+                        && b.preds.len() == 1
+                        && !b.preds[0].is_catch
+                        && matches!(b.term, CanonTerm::Goto(t) if t.index() == mi)
+                }) {
+                    (c.blocks[p_nn].preds[0].block.index(), p_nn)
+                } else {
+                    (p_nn, mi)
+                };
+                if b_head == mi {
+                    continue;
+                }
+                let Some(hblk) = c.blocks.get(b_head) else {
+                    continue;
+                };
+                if !hblk.catches.is_empty() {
+                    continue;
+                }
+                let branch_ok = match &hblk.term {
+                    CanonTerm::If {
+                        pred: CanonPred::Int(Cond::Ne),
+                        lhs: CanonOperand::Val(lv),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_,
+                        else_,
+                    } => {
+                        *lv == *v1
+                            && then_.index() == checked_arm_target
+                            && else_.index() != checked_arm_target
+                    }
+                    CanonTerm::If {
+                        pred: CanonPred::Int(Cond::Eq),
+                        lhs: CanonOperand::Val(lv),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_,
+                        else_,
+                    } => {
+                        *lv == *v1
+                            && else_.index() == checked_arm_target
+                            && then_.index() != checked_arm_target
+                    }
+                    _ => false,
+                };
+                if !branch_ok {
+                    continue;
+                }
+                hoist_plan = Some(CastHoistPlan {
+                    mi,
+                    b_head,
+                    phi_idx,
+                    nn_arm,
+                    v1: *v1,
+                    cast_dst,
+                    cast_ty,
+                    phi_v_idx: phi_v.index(),
+                });
+                break;
+            }
+            if hoist_plan.is_some() {
+                break;
+            }
+        }
+        if let Some(CastHoistPlan {
+            mi,
+            b_head,
+            phi_idx,
+            nn_arm,
+            v1,
+            cast_dst,
+            cast_ty,
+            phi_v_idx,
+        }) = hoist_plan
+        {
+            let cast_prov = c.blocks[mi].insts[0].prov;
+            let v_checked = c.alloc_val(Some(cast_ty));
+            c.blocks[b_head].insts.push(CanonInst {
+                op: CanonOp::CheckCast {
+                    dst: v_checked,
+                    obj: CanonOperand::Val(v1),
+                    ty: cast_ty,
+                },
+                prov: cast_prov,
+            });
+            if let CanonTerm::If { lhs, .. } = &mut c.blocks[b_head].term {
+                if *lhs == CanonOperand::Val(v1) {
+                    *lhs = CanonOperand::Val(v_checked);
+                }
+            }
+            c.blocks[mi].phis[phi_idx].args[nn_arm] = CanonOperand::Val(v_checked);
+            c.blocks[mi].insts.remove(0);
+            let mut repl = BTreeMap::new();
+            repl.insert(cast_dst, CanonOperand::Val(CanonValueId(phi_v_idx as u32)));
+            replace_uses_map(c, &repl, fuel)?;
+            changed = true;
+        }
+    }
+
     Some(changed)
 }
 
@@ -8691,6 +10285,58 @@ fn canonicalise_field_accesses(
         }
     }
 
+    // 1b. In non-constructor instance methods, CSE duplicate `InstanceGet`s of `this.<final
+    //     synthetic field>` within the same block (e.g. `f.invoke(f.invoke(p1))` on a captured
+    //     `crossinline` parameter vs R8's cached local `var tmp = this.$f; tmp.invoke(tmp.invoke(p1))`).
+    if !is_ctor && ctx.is_instance_method {
+        if let (Some(&tv), Some(cls_ty)) = (c.params.first(), ctx.calling_class) {
+            let mut repl_map: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
+            for blk in &mut c.blocks {
+                let mut seen: BTreeMap<FieldId, CanonValueId> = BTreeMap::new();
+                let mut i = 0usize;
+                while let Some(cur_op) = blk.insts.get(i).map(|x| &x.op) {
+                    fuel.consume(1).ok()?;
+                    if let CanonOp::InstanceGet {
+                        dst,
+                        obj: CanonOperand::Val(ov),
+                        field: CanonField::Defined(fid),
+                        ..
+                    } = cur_op
+                    {
+                        if *ov == tv && symbols.get_field(*fid).map(|fs| fs.class) == Some(cls_ty) {
+                            let is_final_synth = ctx
+                                .program
+                                .field_def(*fid)
+                                .and_then(|(cls, idx)| cls.fields.get(idx))
+                                .is_some_and(|fd| {
+                                    fd.access.is_final()
+                                        && (fd.access.is_synthetic()
+                                            || symbols
+                                                .get_field(*fid)
+                                                .and_then(|fs| symbols.get_string(fs.name))
+                                                .is_some_and(|n| n.starts_with('$')))
+                                        && !fd.access.is_volatile()
+                                });
+                            if is_final_synth {
+                                if let Some(&prev_v) = seen.get(fid) {
+                                    repl_map.insert(*dst, CanonOperand::Val(prev_v));
+                                    blk.insts.remove(i);
+                                    changed = true;
+                                    continue;
+                                }
+                                seen.insert(*fid, *dst);
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            if !repl_map.is_empty() {
+                replace_uses_map(c, &repl_map, fuel)?;
+            }
+        }
+    }
+
     // 2. Inside `<clinit>`, forward `StaticPut(f, v)` directly to an immediately following
     //    `StaticGet(f)` on the calling class's own field (no intervening calls/writes).
     if ctx.is_clinit {
@@ -11635,5 +13281,152 @@ mod tests {
         assert_eq!(checked_arg_index(&syms, m_reversed), 1);
         assert_eq!(checked_arg_index(&syms, m_single), 0);
         assert_eq!(checked_arg_index(&syms, m_non_void), 0);
+    }
+
+    #[test]
+    fn nothing_truncate_only_accepts_knve_or_final_synthetic_tail() {
+        let mut syms = dexrs_model::Symbols::new();
+        let knve_ty = syms
+            .intern_type("Lkotlin/KotlinNothingValueException;")
+            .unwrap();
+        let custom_ty = syms
+            .intern_type("Ljava/lang/IllegalStateException;")
+            .unwrap();
+        let void_ty = syms.intern_type("V").unwrap();
+        let init_name = syms.intern_string("<init>").unwrap();
+        let void_proto = syms.intern_proto(void_ty, &[]).unwrap();
+        let knve_ctor = syms.intern_method(knve_ty, init_name, void_proto).unwrap();
+        let custom_ctor = syms
+            .intern_method(custom_ty, init_name, void_proto)
+            .unwrap();
+        let call_stub = CanonInst {
+            op: CanonOp::Invoke {
+                dst: None,
+                kind: CanonInvokeKind::Static,
+                target: CanonMethod::Raw(knve_ctor),
+                args: vec![],
+            },
+            prov: "nothing_call".into(),
+        };
+
+        // 1. Exact `new KotlinNothingValueException(); <init>(); throw` -> allowed.
+        let knve_blk = CanonBlock {
+            preds: vec![],
+            exception: None,
+            phis: vec![],
+            insts: vec![
+                call_stub.clone(),
+                CanonInst {
+                    op: CanonOp::NewInstance {
+                        dst: CanonValueId(1),
+                        ty: knve_ty,
+                    },
+                    prov: "new".into(),
+                },
+                CanonInst {
+                    op: CanonOp::Invoke {
+                        dst: None,
+                        kind: CanonInvokeKind::Direct,
+                        target: CanonMethod::Raw(knve_ctor),
+                        args: vec![CanonOperand::Val(CanonValueId(1))],
+                    },
+                    prov: "init".into(),
+                },
+            ],
+            term: CanonTerm::Throw(CanonOperand::Val(CanonValueId(1))),
+            term_prov: "throw".into(),
+            catches: vec![],
+        };
+        assert!(can_truncate_nothing_tail(
+            &knve_blk,
+            0,
+            false,
+            Some(knve_ty),
+            None,
+            &syms
+        ));
+
+        // 2. `fail(); throw CustomException()` -> MUST NOT truncate!
+        let custom_blk = CanonBlock {
+            preds: vec![],
+            exception: None,
+            phis: vec![],
+            insts: vec![
+                call_stub.clone(),
+                CanonInst {
+                    op: CanonOp::NewInstance {
+                        dst: CanonValueId(1),
+                        ty: custom_ty,
+                    },
+                    prov: "new".into(),
+                },
+                CanonInst {
+                    op: CanonOp::Invoke {
+                        dst: None,
+                        kind: CanonInvokeKind::Direct,
+                        target: CanonMethod::Raw(custom_ctor),
+                        args: vec![CanonOperand::Val(CanonValueId(1))],
+                    },
+                    prov: "init".into(),
+                },
+            ],
+            term: CanonTerm::Throw(CanonOperand::Val(CanonValueId(1))),
+            term_prov: "throw".into(),
+            catches: vec![],
+        };
+        assert!(!can_truncate_nothing_tail(
+            &custom_blk,
+            0,
+            true,
+            Some(knve_ty),
+            None,
+            &syms
+        ));
+
+        // 3. `fail(); return 42` -> MUST NOT truncate!
+        let ret42_blk = CanonBlock {
+            preds: vec![],
+            exception: None,
+            phis: vec![],
+            insts: vec![call_stub.clone()],
+            term: CanonTerm::Return(Some(CanonOperand::Const(CanonConst::I32(42)))),
+            term_prov: "ret42".into(),
+            catches: vec![],
+        };
+        assert!(!can_truncate_nothing_tail(
+            &ret42_blk,
+            0,
+            true,
+            Some(knve_ty),
+            None,
+            &syms
+        ));
+
+        // 4. `fail(); return;` -> allowed ONLY when `is_final_or_static`.
+        let void_tail_blk = CanonBlock {
+            preds: vec![],
+            exception: None,
+            phis: vec![],
+            insts: vec![call_stub],
+            term: CanonTerm::Return(None),
+            term_prov: "ret".into(),
+            catches: vec![],
+        };
+        assert!(can_truncate_nothing_tail(
+            &void_tail_blk,
+            0,
+            true,
+            Some(knve_ty),
+            None,
+            &syms
+        ));
+        assert!(!can_truncate_nothing_tail(
+            &void_tail_blk,
+            0,
+            false,
+            Some(knve_ty),
+            None,
+            &syms
+        ));
     }
 }

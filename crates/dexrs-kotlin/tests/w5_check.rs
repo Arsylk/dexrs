@@ -339,7 +339,7 @@ fn unfolded_getter_and_jvm_nullable_field_derefs_get_not_null() {
             gl.body.stmts
         );
         let Stmt::Return(Some(Expr {
-            kind: ExprKind::Call { recv: Some(r), .. },
+            kind: ExprKind::Call { recv: Some(r), .. } | ExprKind::SynthCall { recv: Some(r), .. },
             ..
         })) = &gl.body.stmts[2]
         else {
