@@ -1432,10 +1432,20 @@ pub(crate) fn handle_document_symbol<W: Write + Send>(
     cancel: &AtomicBool,
 ) -> Result<JsonValue, RpcErrorObject> {
     let uri = parse_text_doc_uri(params)?;
-    let file = ctx
+    let file = match ctx
         .manager
         .read_file_for_uri(&uri, ctx.should_materialize_uri(&uri), cancel)
-        .map_err(|e| project_err_to_rpc(&e))?;
+    {
+        Ok(f) => f,
+        Err(
+            ProjectError::SymbolNotFound(_)
+            | ProjectError::NotFound(_)
+            | ProjectError::NoActiveProjects,
+        ) => {
+            return Ok(JsonValue::Array(Vec::new()));
+        }
+        Err(e) => return Err(project_err_to_rpc(&e)),
+    };
     let pid = &file.project_id;
 
     // Cache class outlines for accurate SymbolKind (interface / enum / constant).
@@ -2718,10 +2728,20 @@ pub(crate) fn handle_inlay_hint<W: Write + Send>(
     let req_range = params
         .and_then(|p| p.get("range"))
         .and_then(range_from_json);
-    let file = ctx
+    let file = match ctx
         .manager
         .read_file_for_uri(&uri, ctx.should_materialize_uri(&uri), cancel)
-        .map_err(|e| project_err_to_rpc(&e))?;
+    {
+        Ok(f) => f,
+        Err(
+            ProjectError::SymbolNotFound(_)
+            | ProjectError::NotFound(_)
+            | ProjectError::NoActiveProjects,
+        ) => {
+            return Ok(JsonValue::Array(Vec::new()));
+        }
+        Err(e) => return Err(project_err_to_rpc(&e)),
+    };
 
     let in_range =
         |pos: Position| -> bool { req_range.is_none_or(|r| pos >= r.start && pos <= r.end) };
@@ -3043,10 +3063,20 @@ pub(crate) fn handle_code_lens<W: Write + Send>(
         return Ok(JsonValue::Array(Vec::new()));
     }
     let uri = parse_text_doc_uri(params)?;
-    let file = ctx
+    let file = match ctx
         .manager
         .read_file_for_uri(&uri, ctx.should_materialize_uri(&uri), cancel)
-        .map_err(|e| project_err_to_rpc(&e))?;
+    {
+        Ok(f) => f,
+        Err(
+            ProjectError::SymbolNotFound(_)
+            | ProjectError::NotFound(_)
+            | ProjectError::NoActiveProjects,
+        ) => {
+            return Ok(JsonValue::Array(Vec::new()));
+        }
+        Err(e) => return Err(project_err_to_rpc(&e)),
+    };
     let pid = &file.project_id;
     let doc_uri = ctx.client_uri_for_path(&file.abs_path, &file.uri);
 
@@ -3745,10 +3775,20 @@ pub(crate) fn handle_semantic_tokens_full<W: Write + Send>(
     cancel: &AtomicBool,
 ) -> Result<JsonValue, RpcErrorObject> {
     let uri = parse_text_doc_uri(params)?;
-    let file = ctx
+    let file = match ctx
         .manager
         .read_file_for_uri(&uri, ctx.should_materialize_uri(&uri), cancel)
-        .map_err(|e| project_err_to_rpc(&e))?;
+    {
+        Ok(f) => f,
+        Err(
+            ProjectError::SymbolNotFound(_)
+            | ProjectError::NotFound(_)
+            | ProjectError::NoActiveProjects,
+        ) => {
+            return Ok(JsonValue::object([("data", JsonValue::Array(Vec::new()))]));
+        }
+        Err(e) => return Err(project_err_to_rpc(&e)),
+    };
     let pid = &file.project_id;
 
     let mut class_kind_cache: HashMap<ClassId, u32> = HashMap::new();

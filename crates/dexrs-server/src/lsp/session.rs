@@ -1009,8 +1009,17 @@ fn handle_notification<W: Write + Send>(
         }
         "workspace/didChangeConfiguration" => {
             if let Some(settings_val) = notif.params.as_ref().and_then(|p| p.get("settings")) {
-                if let Ok(mut st) = ctx.state.write() {
+                let enable_export = if let Ok(mut st) = ctx.state.write() {
+                    let before = st.settings.export_all;
                     st.settings.apply_json(settings_val);
+                    !before && st.settings.export_all
+                } else {
+                    false
+                };
+                if enable_export {
+                    for proj in ctx.manager.list_projects() {
+                        let _ = ctx.manager.schedule_export_all(&proj.id);
+                    }
                 }
             }
         }
@@ -1032,7 +1041,11 @@ fn handle_notification<W: Write + Send>(
                     if let Some(uri) = folder.get("uri").and_then(JsonValue::as_string) {
                         if let Ok(path) = uri_to_path(&uri) {
                             if let Ok(Some(summary)) = ctx.manager.discover_for_path(&path) {
-                                let _ = ctx.manager.schedule_plan(&summary.id);
+                                if ctx.opts.export_all || ctx.settings().export_all {
+                                    let _ = ctx.manager.schedule_export_all(&summary.id);
+                                } else {
+                                    let _ = ctx.manager.schedule_plan(&summary.id);
+                                }
                             }
                         }
                     }
@@ -1212,8 +1225,13 @@ fn handle_request_on_reader<W: Write + Send>(
         }
         let (result, plan_ids) = handle_initialize(ctx, req.params.as_ref());
         ctx.send_response(RpcResponse::ok(req.id, result));
+        let want_export_all = ctx.opts.export_all || ctx.settings().export_all;
         for pid in plan_ids {
-            let _ = ctx.manager.schedule_plan(&pid);
+            if want_export_all {
+                let _ = ctx.manager.schedule_export_all(&pid);
+            } else {
+                let _ = ctx.manager.schedule_plan(&pid);
+            }
         }
         return;
     }
@@ -1495,6 +1513,7 @@ fn dispatch_request<W: Write + Send>(
         "dexrs/reloadProject" => custom::handle_reload_project(ctx, params),
         "dexrs/listProjects" => Ok(custom::handle_list_projects(ctx)),
         "dexrs/status" => custom::handle_status(ctx, params),
+        "dexrs/exportAll" => custom::handle_export_all(ctx, params),
         "dexrs/smali" | "dexrs/smaliTarget" => custom::handle_smali(ctx, params, cancel),
         "dexrs/fromSmali" => custom::handle_from_smali(ctx, params, cancel),
         "dexrs/references" => custom::handle_references(ctx, params, false, cancel),

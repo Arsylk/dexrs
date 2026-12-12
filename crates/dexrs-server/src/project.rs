@@ -14,10 +14,12 @@ use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rayon::prelude::*;
 
 use dexrs_ast::{
     AliasTable, ClassAlias, ClassNesting, MemberKey, NameEnv, NavSpan, NavSpans, NavTarget,
@@ -350,12 +352,27 @@ pub struct ProjectSummary {
     pub resident: bool,
     /// Active `.dexrs-project.json` sidecar path.
     pub project_file: PathBuf,
+    /// Directory where decompiled `.java`/`.kt` files are materialized on disk.
+    pub src_root: PathBuf,
     /// Current edits revision counter.
     pub edits_revision: u64,
     /// Number of decompiled files currently cached in RAM.
     pub cached_units: usize,
     /// Total planned units once Level 2 finishes (`None` before planning).
     pub total_units: Option<usize>,
+}
+
+/// Progress snapshot of eager background full-project export (`dexrs/exportAll` / `--export-all`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackgroundExportStatus {
+    /// Whether the background export worker is currently running.
+    pub running: bool,
+    /// Whether all planned files have been exported to `src_root`.
+    pub done: bool,
+    /// Number of files materialized so far in the current/completed export pass.
+    pub exported_files: usize,
+    /// Total planned files to materialize (`0` while Level-2 planning has not completed yet).
+    pub total_files: usize,
 }
 
 /// Detailed status for one project (`dexrs/status`).
@@ -374,6 +391,8 @@ pub struct ProjectStatus {
     /// Monotonic revision counter bumped only on plan-level symbol renames (classes, fields,
     /// methods), not on comment or local-variable edits.
     pub alias_plan_revision: u64,
+    /// Background full-project export status.
+    pub background_export: BackgroundExportStatus,
 }
 
 /// One `ACC_NATIVE` JNI method entry returned in [`ApkInfo`].
@@ -1438,6 +1457,19 @@ impl ProjectManager {
     pub fn schedule_plan(&self, id: &ProjectId) -> Result<(), ProjectError> {
         let actor = self.get_or_activate_actor(id)?;
         actor.schedule_plan()
+    }
+
+    /// Schedules non-blocking background export of every planned class/file into the project's
+    /// materialized source directory (`src_root`).
+    ///
+    /// Runs on a dedicated background worker thread so neither Level-1 fast-lane queries nor
+    /// interactive on-demand decompiles are blocked; aborts promptly on project close or shutdown.
+    pub fn schedule_export_all(
+        &self,
+        id: &ProjectId,
+    ) -> Result<BackgroundExportStatus, ProjectError> {
+        let actor = self.get_or_activate_actor(id)?;
+        actor.schedule_export_all()
     }
 
     /// Waits for Level-2 planning to finish on `id`, checking `cancel` cooperatively.
@@ -2599,6 +2631,8 @@ impl ProjectManager {
 
         let fast_queue = Arc::new(WorkQueue::new());
         let compute_queue = Arc::new(WorkQueue::new());
+        let export_queue = Arc::new(WorkQueue::new());
+        let export_progress = Arc::new(ExportProgress::default());
         let shutdown = Arc::new(AtomicBool::new(false));
         let constant_index_ready = Arc::new(AtomicBool::new(false));
         let resources_ready = Arc::new(AtomicBool::new(false));
@@ -2622,6 +2656,8 @@ impl ProjectManager {
             compute_lane_threads: self.compute_lane_threads,
             fast_queue: Arc::clone(&fast_queue),
             compute_queue: Arc::clone(&compute_queue),
+            export_queue: Arc::clone(&export_queue),
+            export_progress: Arc::clone(&export_progress),
             shutdown: Arc::clone(&shutdown),
             constant_index_ready: Arc::clone(&constant_index_ready),
             resources_ready: Arc::clone(&resources_ready),
@@ -2642,6 +2678,8 @@ impl ProjectManager {
                 Arc::new(ProjectActor {
                     fast_queue,
                     compute_queue,
+                    export_queue,
+                    export_progress,
                     shutdown,
                     constant_index_ready,
                     resources_ready,
@@ -2763,9 +2801,98 @@ impl<T> WorkQueue<T> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ExportState {
+    running: bool,
+    done: bool,
+    exported_files: usize,
+    total_files: usize,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct ExportProgress {
+    state: Mutex<ExportState>,
+}
+
+impl ExportProgress {
+    fn snapshot(&self) -> BackgroundExportStatus {
+        let s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        BackgroundExportStatus {
+            running: s.running,
+            done: s.done,
+            exported_files: s.exported_files,
+            total_files: s.total_files,
+        }
+    }
+
+    fn invalidate(&self) {
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.done = false;
+        s.generation = s.generation.wrapping_add(1);
+    }
+
+    fn begin_run(&self) -> u64 {
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.running = true;
+        s.generation
+    }
+
+    fn set_total(&self, total: usize) {
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.total_files = total;
+        s.exported_files = 0;
+    }
+
+    fn add_exported(&self, delta: usize) {
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.exported_files = s.exported_files.saturating_add(delta);
+    }
+
+    fn finish(&self, completed_ok: bool, expected_gen: u64) {
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.running = false;
+        if completed_ok && s.generation == expected_gen {
+            s.done = true;
+        }
+    }
+}
+
+struct ExportRunningGuard<'a> {
+    progress: &'a ExportProgress,
+    expected_gen: u64,
+    completed_ok: bool,
+}
+
+impl Drop for ExportRunningGuard<'_> {
+    fn drop(&mut self) {
+        self.progress.finish(self.completed_ok, self.expected_gen);
+    }
+}
+
 struct ProjectActor {
     fast_queue: Arc<WorkQueue<ActorJob>>,
     compute_queue: Arc<WorkQueue<ActorJob>>,
+    export_queue: Arc<WorkQueue<()>>,
+    export_progress: Arc<ExportProgress>,
     shutdown: Arc<AtomicBool>,
     constant_index_ready: Arc<AtomicBool>,
     resources_ready: Arc<AtomicBool>,
@@ -2778,6 +2905,7 @@ impl Drop for ProjectActor {
         self.shutdown.store(true, Ordering::SeqCst);
         self.fast_queue.close();
         self.compute_queue.close();
+        self.export_queue.close();
         if let Ok(mut guard) = self.join_handle.lock() {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
@@ -3201,6 +3329,40 @@ impl ProjectActor {
         self.compute_queue
             .push(ActorJob::SchedulePlan)
             .map_err(|_| ProjectError::ActorClosed)
+    }
+
+    fn schedule_export_all(&self) -> Result<BackgroundExportStatus, ProjectError> {
+        if self.shutdown.load(Ordering::Relaxed) {
+            return Err(ProjectError::ActorClosed);
+        }
+        let mut should_push = false;
+        let status = {
+            let mut s = self
+                .export_progress
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !s.done && !s.running {
+                s.running = true;
+                should_push = true;
+            }
+            BackgroundExportStatus {
+                running: s.running,
+                done: s.done,
+                exported_files: s.exported_files,
+                total_files: s.total_files,
+            }
+        };
+        if should_push && self.export_queue.push(()).is_err() {
+            let mut s = self
+                .export_progress
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.running = false;
+            return Err(ProjectError::ActorClosed);
+        }
+        Ok(status)
     }
 
     fn ensure_planned(&self, cancel: &AtomicBool) -> Result<(), ProjectError> {
@@ -3938,6 +4100,8 @@ struct SupervisorInit {
     compute_lane_threads: usize,
     fast_queue: Arc<WorkQueue<ActorJob>>,
     compute_queue: Arc<WorkQueue<ActorJob>>,
+    export_queue: Arc<WorkQueue<()>>,
+    export_progress: Arc<ExportProgress>,
     shutdown: Arc<AtomicBool>,
     constant_index_ready: Arc<AtomicBool>,
     resources_ready: Arc<AtomicBool>,
@@ -4422,6 +4586,7 @@ struct ProjectContext<'a> {
     unit_cache: Mutex<UnitCache>,
     smali_cache: Mutex<SmaliCache>,
     compute_queue: Arc<WorkQueue<ActorJob>>,
+    export_progress: &'a ExportProgress,
     sync_queued: AtomicBool,
     shutdown: &'a AtomicBool,
     max_cached_units: usize,
@@ -4584,6 +4749,7 @@ fn run_project_supervisor(init: SupervisorInit) {
 
     let fast_q = init.fast_queue;
     let compute_q = init.compute_queue;
+    let export_q = init.export_queue;
 
     let ctx = ProjectContext {
         project_id: init.project_id,
@@ -4615,6 +4781,7 @@ fn run_project_supervisor(init: SupervisorInit) {
         unit_cache: Mutex::new(UnitCache::new(init.max_cached_units)),
         smali_cache: Mutex::new(SmaliCache::new(init.max_cached_units)),
         compute_queue: Arc::clone(&compute_q),
+        export_progress: &init.export_progress,
         sync_queued: AtomicBool::new(false),
         shutdown: &init.shutdown,
         max_cached_units: init.max_cached_units,
@@ -4655,10 +4822,25 @@ fn run_project_supervisor(init: SupervisorInit) {
                 Err(err) => last_err = Some(err),
             }
         }
+        let exp_q = Arc::clone(&export_q);
+        let export_spawned = match thread::Builder::new()
+            .name(format!("dexrs-exp-{}", ctx_ref.project_id))
+            .spawn_scoped(s, move || {
+                while exp_q.pop().is_some() {
+                    ctx_ref.run_background_export_all();
+                }
+            }) {
+            Ok(_) => true,
+            Err(err) => {
+                last_err = Some(err);
+                false
+            }
+        };
 
-        if fast_spawned == 0 || compute_spawned == 0 {
+        if fast_spawned == 0 || compute_spawned == 0 || !export_spawned {
             fast_q.close();
             compute_q.close();
+            export_q.close();
             let source = last_err.unwrap_or_else(|| {
                 io::Error::other("failed to spawn project actor worker threads")
             });
@@ -4674,6 +4856,7 @@ fn run_project_supervisor(init: SupervisorInit) {
         if init.ready_tx.send(Ok(initial_summary)).is_err() {
             fast_q.close();
             compute_q.close();
+            export_q.close();
         }
     });
 }
@@ -5488,9 +5671,94 @@ impl ProjectContext<'_> {
             readiness,
             resident: true,
             project_file,
+            src_root: self.src_root.clone(),
             edits_revision,
             cached_units,
             total_units,
+        }
+    }
+
+    fn run_background_export_all(&self) {
+        const MAX_EDIT_RETRIES: usize = 3;
+        let mut guard = ExportRunningGuard {
+            progress: self.export_progress,
+            expected_gen: self.export_progress.begin_run(),
+            completed_ok: false,
+        };
+        if self.shutdown.load(Ordering::Relaxed) {
+            return;
+        }
+        if matches!(self.input_kind, ProjectInputKind::ExportDir { .. }) {
+            guard.completed_ok = true;
+            return;
+        }
+
+        for _attempt in 0..MAX_EDIT_RETRIES {
+            let start_gen = self.export_progress.begin_run();
+            guard.expected_gen = start_gen;
+            let Ok(plans) = self.ensure_planned_inner(self.shutdown) else {
+                return;
+            };
+            if self.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            let files = &plans.file_paths.files;
+            self.export_progress.set_total(files.len());
+
+            let any_stale = AtomicBool::new(false);
+            let any_error = AtomicBool::new(false);
+            for chunk in files.chunks(64) {
+                if self.shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
+                let current_plans = self.current_plans().unwrap_or_else(|| Arc::clone(&plans));
+                if current_plans.alias_plan_revision != plans.alias_plan_revision {
+                    any_stale.store(true, Ordering::Relaxed);
+                    break;
+                }
+                let _ = self.lease.refresh();
+                let chunk_ok = AtomicUsize::new(0);
+                chunk.par_iter().for_each(|entry| {
+                    if self.shutdown.load(Ordering::Relaxed) || any_stale.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match self.decompile_planned_entry_inner(
+                        &plans,
+                        entry,
+                        None,
+                        None,
+                        true,
+                        false,
+                        self.shutdown,
+                    ) {
+                        Ok(_) => {
+                            chunk_ok.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(ProjectError::ContentModified) => {
+                            any_stale.store(true, Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            any_error.store(true, Ordering::Relaxed);
+                        }
+                    }
+                });
+                self.export_progress
+                    .add_exported(chunk_ok.load(Ordering::Relaxed));
+                if any_stale.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+
+            if self.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            if any_stale.load(Ordering::Relaxed) {
+                continue;
+            }
+            if !any_error.load(Ordering::Relaxed) {
+                guard.completed_ok = true;
+            }
+            return;
         }
     }
 
@@ -5529,6 +5797,7 @@ impl ProjectContext<'_> {
             max_cached_units: self.max_cached_units,
             kotlin_units,
             alias_plan_revision,
+            background_export: self.export_progress.snapshot(),
         }
     }
 
@@ -6696,13 +6965,22 @@ impl ProjectContext<'_> {
         if !needs_write {
             return Ok(());
         }
-        self.check_revision_current(plans, active_snapshot)?;
+        // Hold a shared read guard on `active_edits` while writing to `src/` so a concurrent
+        // edit commit (`active_edits.write()`) cannot race with a stale background materialization.
+        let edit_read_guard = self
+            .active_edits
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if edit_read_guard.edits.revision != active_snapshot.edits.revision
+            || edit_read_guard.alias_plan_revision != plans.alias_plan_revision
+        {
+            return Err(ProjectError::ContentModified);
+        }
         let _ = self.cache.materialize_file(
             self.project_id.as_str(),
             &file.rel_path,
             file.text.as_bytes(),
         )?;
-        self.check_revision_current(plans, active_snapshot)?;
         self.unit_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -6717,6 +6995,28 @@ impl ProjectContext<'_> {
         preferred_unit: Option<UnitId>,
         no_tidy_override: Option<bool>,
         materialize: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<MaterializedFile>, ProjectError> {
+        self.decompile_planned_entry_inner(
+            plans,
+            entry,
+            preferred_unit,
+            no_tidy_override,
+            materialize,
+            true,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decompile_planned_entry_inner(
+        &self,
+        plans: &ProjectPlans,
+        entry: &PlannedFileEntry,
+        preferred_unit: Option<UnitId>,
+        no_tidy_override: Option<bool>,
+        materialize: bool,
+        populate_ram_cache: bool,
         cancel: &AtomicBool,
     ) -> Result<Arc<MaterializedFile>, ProjectError> {
         if cancel.load(Ordering::Relaxed) {
@@ -6784,7 +7084,7 @@ impl ProjectContext<'_> {
                 if materialize && use_cache {
                     self.maybe_materialize_checked(plans, &active_snapshot, &merged, &file_hash)?;
                 }
-                if use_cache {
+                if use_cache && populate_ram_cache {
                     self.check_revision_current(plans, &active_snapshot)?;
                     self.unit_cache
                         .lock()
@@ -6837,7 +7137,7 @@ impl ProjectContext<'_> {
                         &split_hash,
                     )?;
                 }
-                if use_cache {
+                if use_cache && populate_ram_cache {
                     self.check_revision_current(plans, &active_snapshot)?;
                     self.unit_cache
                         .lock()
@@ -6909,7 +7209,7 @@ impl ProjectContext<'_> {
             self.maybe_materialize_checked(plans, &active_snapshot, &materialized, &file_hash)?;
         }
 
-        if use_cache {
+        if use_cache && populate_ram_cache {
             self.check_revision_current(plans, &active_snapshot)?;
             self.unit_cache
                 .lock()
@@ -7661,6 +7961,9 @@ impl ProjectContext<'_> {
             active.sidecar_stamp = new_stamp;
             active.alias_plan_revision
         };
+        if changed {
+            self.export_progress.invalidate();
+        }
 
         let Some(old_plans) = self.current_plans() else {
             let result = EditResult {

@@ -289,6 +289,9 @@ options:
                           startup (or paired binary when --export is given)
   --export <dir>          existing `dexrs export` directory to attach at
                           startup
+  --export-all            eagerly export every class into the cache src/ dir
+                          in the background on open (for filesystem browsing
+                          and editor picker previews)
   --target <lang>         java (the default) or kotlin
   --plugins <id,..>       enable these plugins (`dexrs plugins` lists them)
   -P <plugin>.<option>=<value>
@@ -383,6 +386,9 @@ pub struct LspCliOptions {
     pub input: Option<PathBuf>,
     /// `--export <dir>`: existing `dexrs export` directory to attach at startup.
     pub export: Option<PathBuf>,
+    /// `--export-all`: eagerly export all classes into the project's cache `src/` directory in
+    /// the background as soon as a project opens.
+    pub export_all: bool,
     /// `--target java|kotlin`: output language target.
     pub target: OutputTarget,
     /// `--plugins <id,..>`: enabled plugin identifiers.
@@ -1135,6 +1141,10 @@ fn parse_lsp(args: &[String]) -> Result<Command> {
             "-h" | "--help" => return Ok(Command::Help(LSP_USAGE)),
             "--input" => take_path_once(&mut options.input, name, inline, &mut rest)?,
             "--export" => take_path_once(&mut options.export, name, inline, &mut rest)?,
+            "--export-all" => {
+                no_value(name, inline)?;
+                options.export_all = true;
+            }
             "--project-file" => {
                 take_path_once(&mut options.project_file, name, inline, &mut rest)?;
             }
@@ -1149,6 +1159,8 @@ fn parse_lsp(args: &[String]) -> Result<Command> {
             Some("--input")
         } else if options.export.is_some() {
             Some("--export")
+        } else if options.export_all {
+            Some("--export-all")
         } else if options.project_file.is_some() {
             Some("--project-file")
         } else if options.cache_dir.is_some() {
@@ -2099,6 +2111,7 @@ mod tests {
         for (flag, extra) in [
             ("--input", &["--input", "app.apk"][..]),
             ("--export", &["--export", "out-dir"]),
+            ("--export-all", &["--export-all"]),
             ("--target", &["--target", "java"]),
             ("--plugins", &["--plugins", "smart-naming"]),
             ("-P", &["-P", "smart-naming.impl-naming=false"]),
@@ -2145,6 +2158,11 @@ mod tests {
         assert!(LSP_USAGE.contains("--connect <socket>"));
         assert!(LSP_USAGE.contains("transparent byte proxy"));
         assert!(LSP_USAGE.contains("--export <dir>"));
+        assert!(LSP_USAGE.contains("--export-all"));
+        let Command::Lsp(eager) = parse_ok(&["lsp", "--input", "app.apk", "--export-all"]) else {
+            panic!("lsp");
+        };
+        assert!(eager.export_all);
     }
 
     #[test]

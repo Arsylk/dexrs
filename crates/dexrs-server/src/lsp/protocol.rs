@@ -191,6 +191,7 @@ pub(crate) struct LspSettings {
     pub(crate) inlay_hints: bool,
     pub(crate) code_lens: bool,
     pub(crate) diagnostics: bool,
+    pub(crate) export_all: bool,
 }
 
 impl Default for LspSettings {
@@ -200,6 +201,7 @@ impl Default for LspSettings {
             inlay_hints: true,
             code_lens: true,
             diagnostics: true,
+            export_all: false,
         }
     }
 }
@@ -219,6 +221,9 @@ impl LspSettings {
         }
         if let Some(v) = bool_field(obj, &["diagnostics"]) {
             self.diagnostics = v;
+        }
+        if let Some(v) = bool_field(obj, &["exportAll", "export_all"]) {
+            self.export_all = v;
         }
     }
 }
@@ -570,6 +575,7 @@ pub(crate) fn project_summary_to_json(s: &ProjectSummary) -> JsonValue {
             "projectFile",
             JsonValue::str(&s.project_file.to_string_lossy()),
         ),
+        ("srcRoot", JsonValue::str(&s.src_root.to_string_lossy())),
         ("editsRevision", JsonValue::int(s.edits_revision as i64)),
         ("cachedUnits", JsonValue::int(s.cached_units as i64)),
         (
@@ -596,6 +602,21 @@ pub(crate) fn project_status_to_json(st: &ProjectStatus) -> JsonValue {
         (
             "aliasPlanRevision",
             JsonValue::int(st.alias_plan_revision as i64),
+        ),
+        (
+            "export",
+            JsonValue::object([
+                ("running", JsonValue::Bool(st.background_export.running)),
+                ("done", JsonValue::Bool(st.background_export.done)),
+                (
+                    "exportedFiles",
+                    JsonValue::int(st.background_export.exported_files as i64),
+                ),
+                (
+                    "totalFiles",
+                    JsonValue::int(st.background_export.total_files as i64),
+                ),
+            ]),
         ),
     ])
 }

@@ -654,6 +654,84 @@ fn background_schedule_plan_reaches_planned_and_closes_cleanly() {
     assert!(mgr.close_project(&summary.id).unwrap());
 }
 
+#[test]
+fn background_export_all_materializes_every_file_under_src_root() {
+    let tmp = TempDir::new("bg-export-all");
+    let cache_dir = tmp.0.join("cache");
+    let mgr = ProjectManager::with_defaults(&cache_dir).unwrap();
+    let mut spec = ProjectSpec::new(fixture("kotlin-basics.dex"));
+    spec.target = OutputTarget::Kotlin;
+    spec.project_file = Some(tmp.0.join("exp.dexrs-project.json"));
+
+    let summary = mgr.open_project(spec).unwrap();
+    assert!(!summary.src_root.as_os_str().is_empty());
+
+    let _ = mgr.schedule_export_all(&summary.id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let final_exp = loop {
+        let st = mgr.status(&summary.id).unwrap();
+        if st.background_export.done {
+            break st.background_export;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "background export_all did not complete (status: {:?})",
+            st.background_export
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    assert!(!final_exp.running);
+    assert!(final_exp.total_files > 0);
+    assert_eq!(final_exp.exported_files, final_exp.total_files);
+
+    // Verify materialized files actually exist on disk under `summary.src_root`.
+    let mut on_disk = 0usize;
+    let mut stack = vec![summary.src_root.clone()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if matches!(p.extension().and_then(|x| x.to_str()), Some("kt" | "java")) {
+                    on_disk += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        on_disk >= final_exp.total_files,
+        "expected >= {} materialized files under {}, found {}",
+        final_exp.total_files,
+        summary.src_root.display(),
+        on_disk
+    );
+    // Applying a rename invalidates `done` so a subsequent `schedule_export_all` refreshes disk.
+    if let Some((kind, target)) = pick_renamable_target(&mgr, &summary.id) {
+        let _ = mgr
+            .apply_rename(&summary.id, kind, &target, "renamedAfterExport")
+            .unwrap();
+        let after_edit = mgr.status(&summary.id).unwrap().background_export;
+        assert!(!after_edit.done, "edit must invalidate export done state");
+        let _ = mgr.schedule_export_all(&summary.id).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let exp = mgr.status(&summary.id).unwrap().background_export;
+            assert!(
+                !(exp.running && exp.done),
+                "running and done must never overlap"
+            );
+            if exp.done {
+                break;
+            }
+            assert!(Instant::now() < deadline, "post-edit re-export timed out");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert!(mgr.close_project(&summary.id).unwrap());
+}
+
 // ---------------------------------------------------------------------------
 // Ignored real-APK benchmark (`docs/DAEMON.md` §7 & `docs/ROADMAP.md` Stage D5)
 // ---------------------------------------------------------------------------

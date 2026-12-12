@@ -30,6 +30,7 @@ pub fn run(opts: &LspCliOptions) -> Result<i32> {
     let initial_spec = build_initial_spec(opts);
     let lsp_opts = LspOptions {
         initial_spec,
+        export_all: opts.export_all,
         ..LspOptions::default()
     };
 

@@ -50,6 +50,10 @@ pub struct LspOptions {
     /// Background poll interval for detecting external `.dexrs-project.json` edits (default `1s`).
     /// Set to [`Duration::ZERO`] to disable background sidecar polling.
     pub sidecar_poll_interval: Duration,
+    /// Eagerly export every planned class/file into the project's `src/` cache directory in the
+    /// background as soon as a project opens (enabling direct filesystem navigation and instant
+    /// editor picker previews).
+    pub export_all: bool,
 }
 
 impl Default for LspOptions {
@@ -61,6 +65,7 @@ impl Default for LspOptions {
             max_request_ms: DEFAULT_MAX_REQUEST_MS,
             worker_threads: DEFAULT_WORKER_THREADS,
             sidecar_poll_interval: DEFAULT_SIDECAR_POLL_INTERVAL,
+            export_all: false,
         }
     }
 }

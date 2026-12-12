@@ -60,9 +60,41 @@ pub(crate) fn handle_open_project<W: Write + Send>(
         .manager
         .open_project(spec)
         .map_err(|e| project_err_to_rpc(&e))?;
-    let _ = ctx.manager.schedule_plan(&summary.id);
+    let want_export_all = ctx.opts.export_all
+        || ctx.settings().export_all
+        || bool_field(params, &["exportAll", "export_all"]).unwrap_or(false);
+    if want_export_all {
+        let _ = ctx.manager.schedule_export_all(&summary.id);
+    } else {
+        let _ = ctx.manager.schedule_plan(&summary.id);
+    }
     ctx.report_work_done("dexrs", &format!("Indexed {}", summary.name));
     Ok(project_summary_to_json(&summary))
+}
+
+pub(crate) fn handle_export_all<W: Write + Send>(
+    ctx: &Arc<LspContext<W>>,
+    params: Option<&JsonValue>,
+) -> Result<JsonValue, RpcErrorObject> {
+    let pid = resolve_project_id_param(&ctx.manager, params)?;
+    let exp = ctx
+        .manager
+        .schedule_export_all(&pid)
+        .map_err(|e| project_err_to_rpc(&e))?;
+    let src_root = ctx
+        .manager
+        .cache()
+        .project_src_dir(pid.as_str())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(JsonValue::object([
+        ("projectId", JsonValue::str(pid.as_str())),
+        ("srcRoot", JsonValue::str(&src_root)),
+        ("running", JsonValue::Bool(exp.running)),
+        ("done", JsonValue::Bool(exp.done)),
+        ("exportedFiles", JsonValue::int(exp.exported_files as i64)),
+        ("totalFiles", JsonValue::int(exp.total_files as i64)),
+    ]))
 }
 
 pub(crate) fn handle_close_project<W: Write + Send>(
