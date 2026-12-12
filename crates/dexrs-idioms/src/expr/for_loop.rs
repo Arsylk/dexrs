@@ -231,4 +231,13 @@ impl Pass for ForLoops {
             },
         )
     }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
+    }
 }

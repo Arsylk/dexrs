@@ -96,6 +96,15 @@ impl Pass for AdjacentTries {
             },
         )
     }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
+    }
 }
 
 /// Whether `stmts` hold at least two try statements (a walk cut short answers yes).

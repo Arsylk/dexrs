@@ -18,7 +18,7 @@
 //! Declaration narrowing strictly removes a bare `Stmt::Declare { init: None }`; widened
 //! `for` init strictly replaces a `Stmt::While` with a `Stmt::For`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{Expr, ExprKind, LocalId, Stmt, UnitAst};
 use dexrs_ir::Fuel;
@@ -49,6 +49,15 @@ impl Pass for NarrowDecls {
             |m| has_candidate(&m.body.stmts),
             rewrite_body,
         )
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
     }
 }
 
@@ -162,13 +171,29 @@ fn promote_first_assign(body: &mut [Stmt], v: LocalId) -> bool {
 }
 
 /// Tries to narrow `v` (whose entire method uses are `total`) into one direct child body of
-/// `stmt`. Returns `true` if `v = rhs;` was promoted to `T v = rhs;`.
-fn narrow_into_stmt(stmt: &mut Stmt, v: LocalId, total: LocalUses, local_count: usize) -> bool {
-    let try_body = |body: &mut Vec<Stmt>| -> bool {
-        let (u, w) = walk::local_uses_in(body, local_count);
-        if w.truncated {
+/// `stmt` at index `pos` in the enclosing list, caching `local_uses_in` per `(pos, child_slot)`
+/// so many bare declarations targeting the same compound statement scan each child body once.
+/// Returns `true` if `v = rhs;` was promoted to `T v = rhs;`.
+fn narrow_into_stmt(
+    stmt: &mut Stmt,
+    pos: usize,
+    v: LocalId,
+    total: LocalUses,
+    local_count: usize,
+    cache: &mut BTreeMap<(usize, usize), Option<Vec<LocalUses>>>,
+) -> bool {
+    let mut cur = stmt;
+    while let Stmt::Labeled { stmt: inner, .. } = cur {
+        cur = inner;
+    }
+    let mut try_body = |slot: usize, body: &mut Vec<Stmt>| -> bool {
+        let entry = cache.entry((pos, slot)).or_insert_with(|| {
+            let (u, w) = walk::local_uses_in(body, local_count);
+            (!w.truncated).then_some(u)
+        });
+        let Some(u) = entry.as_ref() else {
             return false;
-        }
+        };
         let Some(bu) = u.get(v.index()) else {
             return false;
         };
@@ -177,27 +202,26 @@ fn narrow_into_stmt(stmt: &mut Stmt, v: LocalId, total: LocalUses, local_count: 
         }
         false
     };
-    match stmt {
+    match cur {
         Stmt::While { body, .. }
         | Stmt::DoWhile { body, .. }
         | Stmt::For { body, .. }
         | Stmt::ForEach { body, .. }
         | Stmt::ForIn { body, .. }
         | Stmt::Nested(body)
-        | Stmt::Synchronized { body, .. } => try_body(body),
-        Stmt::If { then, else_, .. } => try_body(then) || try_body(else_),
+        | Stmt::Synchronized { body, .. } => try_body(0, body),
+        Stmt::If { then, else_, .. } => try_body(0, then) || try_body(1, else_),
         Stmt::Try { body, catches, .. } => {
-            if try_body(body) {
+            if try_body(0, body) {
                 return true;
             }
-            for c in catches {
-                if try_body(&mut c.body) {
+            for (ci, c) in catches.iter_mut().enumerate() {
+                if try_body(ci + 1, &mut c.body) {
                     return true;
                 }
             }
             false
         }
-        Stmt::Labeled { stmt, .. } => narrow_into_stmt(stmt, v, total, local_count),
         _ => false,
     }
 }
@@ -212,20 +236,18 @@ fn narrow_list(
     delegated: &BTreeSet<LocalId>,
     local_count: usize,
 ) -> bool {
-    let mut changed = false;
-    let mut d = 0;
-    while d < list.len() {
-        let Some(Stmt::Declare {
+    // Collect eligible bare declarations in `list` first; if none, skip all scans.
+    let mut candidates: Vec<(usize, LocalId, LocalUses)> = Vec::new();
+    for (d, s) in list.iter().enumerate() {
+        let Stmt::Declare {
             local: v,
             init: None,
-        }) = list.get(d)
+        } = s
         else {
-            d += 1;
             continue;
         };
         let v = *v;
         let Some(&total) = uses.get(v.index()) else {
-            d += 1;
             continue;
         };
         let ok = !delegated.contains(&v)
@@ -233,19 +255,67 @@ fn narrow_list(
             && cx.locals.get(v.index()).is_some_and(|dl| !dl.is_final)
             && total.writes >= 1
             && !total.in_lambda;
-        if !ok {
-            d += 1;
-            continue;
+        if ok {
+            candidates.push((d, v, total));
         }
-        // Find the first statement after `d` in `list` that mentions `v`.
-        let Some(rel) = list.get(d + 1..).and_then(|rest| {
-            rest.iter()
-                .position(|s| mentions_in(std::slice::from_ref(s), v))
-        }) else {
-            d += 1;
+    }
+    if candidates.is_empty() {
+        return false;
+    }
+
+    // One linear scan over `list` finds the first statement after each bare declaration `d`
+    // that mentions its local `v` (matching `mentions_in`, including `w.truncated`).
+    let mut decl_pos: Vec<u32> = vec![u32::MAX; local_count];
+    let mut first_use: Vec<u32> = vec![u32::MAX; local_count];
+    let mut min_d = usize::MAX;
+    for &(d, v, _) in &candidates {
+        if let Some(slot) = decl_pos.get_mut(v.index()) {
+            *slot = u32::try_from(d).unwrap_or(u32::MAX);
+        }
+        min_d = min_d.min(d);
+    }
+    let mut remaining = candidates.len();
+    for (idx, s) in list.iter().enumerate().skip(min_d.saturating_add(1)) {
+        if remaining == 0 {
+            break;
+        }
+        let idx_u32 = u32::try_from(idx).unwrap_or(u32::MAX);
+        let w = walk::for_each_expr(std::slice::from_ref(s), &mut |x| {
+            if let Some(l) = walk::as_local(x) {
+                let li = l.index();
+                if let (Some(&dp), Some(fu)) = (decl_pos.get(li), first_use.get_mut(li)) {
+                    if dp < idx_u32 && *fu == u32::MAX {
+                        *fu = idx_u32;
+                        remaining = remaining.saturating_sub(1);
+                    }
+                }
+            }
+        });
+        if w.truncated {
+            for &(d, v, _) in &candidates {
+                if d < idx {
+                    if let Some(fu) = first_use.get_mut(v.index()) {
+                        if *fu == u32::MAX {
+                            *fu = idx_u32;
+                            remaining = remaining.saturating_sub(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut changed = false;
+    let mut removed = vec![false; list.len()];
+    let mut body_uses_cache: BTreeMap<(usize, usize), Option<Vec<LocalUses>>> = BTreeMap::new();
+    for (d, v, total) in candidates {
+        let Some(&fu) = first_use.get(v.index()) else {
             continue;
         };
-        let pos = d + 1 + rel;
+        if fu == u32::MAX {
+            continue;
+        }
+        let pos = fu as usize;
         // Case A: `list[pos]` itself is `v = rhs;` (same-list merge).
         let same_list = matches!(
             list.get(pos),
@@ -265,27 +335,43 @@ fn narrow_list(
                     ..
                 }) = std::mem::replace(slot, Stmt::Break(None))
                 else {
-                    d += 1;
                     continue;
                 };
                 *slot = Stmt::Declare {
                     local: v,
                     init: Some(*value),
                 };
-                list.remove(d);
+                if let Some(r) = removed.get_mut(d) {
+                    *r = true;
+                }
                 changed = true;
                 continue;
             }
         }
         // Case B: ALL uses of `v` in the method lie inside one child body of `list[pos]`.
         if let Some(target_stmt) = list.get_mut(pos) {
-            if narrow_into_stmt(target_stmt, v, total, local_count) {
-                list.remove(d);
+            if narrow_into_stmt(
+                target_stmt,
+                pos,
+                v,
+                total,
+                local_count,
+                &mut body_uses_cache,
+            ) {
+                if let Some(r) = removed.get_mut(d) {
+                    *r = true;
+                }
                 changed = true;
-                continue;
             }
         }
-        d += 1;
+    }
+    if changed {
+        let mut idx = 0usize;
+        list.retain(|_| {
+            let keep = !removed.get(idx).copied().unwrap_or(false);
+            idx += 1;
+            keep
+        });
     }
     changed
 }

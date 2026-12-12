@@ -16,7 +16,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use dexrs_ir::{
     BinOp, Cond, ConstValue, InvokeKind, InvokeTarget, MethodIr, Op, Terminator, ValueId,
 };
-use dexrs_model::{ClassDef, FieldId, MethodId, Program, ProtoId, StringId, TypeId};
+use dexrs_model::{ClassDef, ClassId, FieldId, MethodId, Program, ProtoId, StringId, TypeId};
+use rayon::prelude::*;
 
 use super::library::LibraryMetadata;
 use super::lift::Lifter;
@@ -1074,12 +1075,327 @@ const MAX_SUMMARIES: usize = 1 << 16;
 /// Maximum number of methods visited in a single [`Cx::reach`] call.
 const MAX_REACH_NODES: usize = 64;
 
-/// What the shape recognisers share: the program, the static methods with code by
-/// prototype, the lifter, and compact per-method summaries.
+/// Pre-filtered structural candidates collected in a single parallel sweep over
+/// `program.classes()` (merged in `ClassId` order), replacing 11 separate full-program
+/// class/method scans in [`resolve`]. Performs zero IR lifting and charges zero fuel.
+#[derive(Default)]
+struct ProgramScan {
+    /// Static methods with code grouped by prototype (for `Cx::statics`).
+    statics: HashMap<ProtoId, Vec<MethodId>>,
+    /// Empty interfaces (`function_family` candidates).
+    empty_interfaces: Vec<ClassId>,
+    /// Abstract non-interface classes matching `Lambda`'s field/ctor/getter shape.
+    lambda_cands: Vec<ClassId>,
+    /// `(field_ty, class_ty)` pairs matching `Ref$*Ref`'s structural shape.
+    ref_boxes: Vec<(TypeId, TypeId)>,
+    /// Synthetic `<init>` uses of trailing parameter types (`default_marker` input):
+    /// `(param_ty, class_id, is_sole_param, after_int, after_int_non_leading_int)`.
+    marker_uses: Vec<(TypeId, ClassId, bool, bool, bool)>,
+    /// Two-method interfaces (`continuation` candidates).
+    two_method_interfaces: Vec<ClassId>,
+    /// Annotation classes (`debug_metadata` candidates).
+    annotations: Vec<ClassId>,
+    /// Non-interface non-enum classes with a `FunctionReferenceImpl`-shaped constructor.
+    function_refs: Vec<TypeId>,
+    /// Concrete classes with 1 `<init>`, `>= 1 volatile int`, `>= 2 volatile Object` fields
+    /// (`cancellable_by_shape` candidates).
+    cancellable_cands: Vec<ClassId>,
+    /// Static methods with code whose parameters end in `[X, int+]` (`compose` `by_x` map).
+    compose_by_x: BTreeMap<TypeId, Vec<MethodId>>,
+    /// Static methods returning a class with `(I, Z, Object, X, I)` (`RememberComposableLambda`).
+    factory_remember: Vec<(TypeId, MethodId)>,
+    /// Static methods returning a class with `(X, I, Z, Object)` (`ComposableLambda`).
+    factory_composable: Vec<(TypeId, MethodId)>,
+    /// Static methods returning a class with `(I, Z, Object)` (`ComposableLambdaInstance`).
+    factory_instance: Vec<MethodId>,
+}
+
+/// Chunk-local accumulator for [`ProgramScan::build`].
+#[derive(Default)]
+struct ScanChunk {
+    statics: Vec<(ProtoId, MethodId)>,
+    empty_interfaces: Vec<ClassId>,
+    lambda_cands: Vec<ClassId>,
+    ref_boxes: Vec<(TypeId, TypeId)>,
+    marker_uses: Vec<(TypeId, ClassId, bool, bool, bool)>,
+    two_method_interfaces: Vec<ClassId>,
+    annotations: Vec<ClassId>,
+    function_refs: Vec<TypeId>,
+    cancellable_cands: Vec<ClassId>,
+    compose_by_x: Vec<(TypeId, MethodId)>,
+    factory_remember: Vec<(TypeId, MethodId)>,
+    factory_composable: Vec<(TypeId, MethodId)>,
+    factory_instance: Vec<MethodId>,
+}
+
+impl ProgramScan {
+    fn build(program: &Program<'_>) -> Self {
+        let s = program.symbols();
+        let obj_ty = program.object_type();
+        let int_ty = s.lookup_type("I");
+        let byte_ty = s.lookup_type("B");
+        let short_ty = s.lookup_type("S");
+        let bool_ty = s.lookup_type("Z");
+        let cls_ty = s.lookup_type("Ljava/lang/Class;");
+        let str_ty = s.lookup_type(STR);
+        let init_str = s.lookup_string("<init>");
+        let to_string_str = s.lookup_string("toString");
+        let void_proto = s.lookup_proto_desc("()V");
+        let int_zero_proto = s.lookup_proto_desc("()I");
+        let int_one_void_proto = s.lookup_proto_desc("(I)V");
+        let to_string_proto = s.lookup_proto_desc("()Ljava/lang/String;");
+
+        let classes: Vec<&ClassDef> = program.classes().collect();
+        let chunks: Vec<ScanChunk> = classes
+            .par_chunks(256)
+            .map(|chunk| {
+                let mut acc = ScanChunk::default();
+                for class in chunk {
+                    let is_iface = class.access.is_interface();
+                    let is_abstract = class.access.is_abstract();
+                    let is_final = class.access.is_final();
+                    let is_enum = class.access.is_enum();
+                    if class.access.is_annotation() {
+                        acc.annotations.push(class.id);
+                    }
+                    if is_iface {
+                        if class.methods.is_empty() && class.fields.is_empty() {
+                            acc.empty_interfaces.push(class.id);
+                        } else if class.methods.len() == 2 {
+                            acc.two_method_interfaces.push(class.id);
+                        }
+                    }
+
+                    // Single pass over `class.fields` for `ref_boxes`, `lambda`, and `cancellable`.
+                    let mut static_field_count = 0usize;
+                    let mut inst_field_count = 0usize;
+                    let mut first_inst_field: Option<&dexrs_model::FieldDef> = None;
+                    let mut vol_int = 0usize;
+                    let mut vol_obj = 0usize;
+                    for f in &class.fields {
+                        if f.is_static {
+                            static_field_count += 1;
+                        } else {
+                            if inst_field_count == 0 {
+                                first_inst_field = Some(f);
+                            }
+                            inst_field_count += 1;
+                            if !is_iface && !is_abstract && f.access.is_volatile() {
+                                let fty = s.field(f.id).ty;
+                                if Some(fty) == int_ty {
+                                    vol_int += 1;
+                                } else if fty == obj_ty {
+                                    vol_obj += 1;
+                                }
+                            }
+                        }
+                    }
+
+                    let mut ctor_count = 0usize;
+                    let mut single_ctor_int_void = false;
+                    let mut has_int_getter = false;
+                    let mut ref_box_methods_ok = is_final
+                        && !is_iface
+                        && class.superclass == Some(obj_ty)
+                        && static_field_count == 0
+                        && inst_field_count == 1;
+                    let mut has_fref_ctor = false;
+
+                    for d in &class.methods {
+                        let msym = s.method(d.id);
+                        let is_init = init_str == Some(msym.name);
+                        if d.access.is_static() {
+                            if d.code.is_some() {
+                                acc.statics.push((msym.proto, d.id));
+                                if let Some(int_t) = int_ty {
+                                    if let Some(proto) = s.get_proto(msym.proto) {
+                                        let params = &proto.params;
+                                        let ints = params
+                                            .iter()
+                                            .rev()
+                                            .take_while(|&&t| t == int_t)
+                                            .count();
+                                        if ints > 0 && ints < params.len() {
+                                            if let Some(&x) = params.get(params.len() - ints - 1) {
+                                                if s.is_class(x) {
+                                                    acc.compose_by_x.push((x, d.id));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // Composable-lambda factory patterns (3..=5 params, class return).
+                            if let (Some(int_t), Some(bool_t)) = (int_ty, bool_ty) {
+                                if let Some(proto) = s.get_proto(msym.proto) {
+                                    if s.is_class(proto.ret) {
+                                        match *proto.params {
+                                            [p0, p1, p2]
+                                                if p0 == int_t && p1 == bool_t && p2 == obj_ty =>
+                                            {
+                                                acc.factory_instance.push(d.id);
+                                            }
+                                            [comp_ty, p1, p2, p3]
+                                                if p1 == int_t && p2 == bool_t && p3 == obj_ty =>
+                                            {
+                                                acc.factory_composable.push((comp_ty, d.id));
+                                            }
+                                            [p0, p1, p2, comp_ty, p4]
+                                                if p0 == int_t
+                                                    && p1 == bool_t
+                                                    && p2 == obj_ty
+                                                    && p4 == int_t =>
+                                            {
+                                                acc.factory_remember.push((comp_ty, d.id));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if is_init {
+                            ctor_count += 1;
+                            if ctor_count == 1 && int_one_void_proto == Some(msym.proto) {
+                                single_ctor_int_void = true;
+                            }
+                            if d.access.is_synthetic() {
+                                if let Some(proto) = s.get_proto(msym.proto) {
+                                    let params = &proto.params;
+                                    if let Some(&last) = params.last() {
+                                        let is_sole = params.len() == 1;
+                                        let after_int = !is_sole
+                                            && params
+                                                .get(params.len() - 2)
+                                                .copied()
+                                                == int_ty;
+                                        let after_int_non_lead =
+                                            after_int && params.first().copied() != int_ty;
+                                        acc.marker_uses.push((
+                                            last,
+                                            class.id,
+                                            is_sole,
+                                            after_int,
+                                            after_int_non_lead,
+                                        ));
+                                    }
+                                }
+                            }
+                            if !is_iface && !is_enum && !has_fref_ctor {
+                                if let (Some(c_t), Some(s_t), Some(i_t)) =
+                                    (cls_ty, str_ty, int_ty)
+                                {
+                                    if let Some(proto) = s.get_proto(msym.proto) {
+                                        let ps = &proto.params;
+                                        if let Some(split) = ps.len().checked_sub(4) {
+                                            if ps.len() <= 6 {
+                                                let (head, tail) = ps.split_at(split);
+                                                if tail == [c_t, s_t, s_t, i_t]
+                                                    && (head.is_empty()
+                                                        || matches!(head, [t] if *t == i_t || *t == obj_ty)
+                                                        || matches!(head, [a, b] if *a == i_t && *b == obj_ty))
+                                                {
+                                                    has_fref_ctor = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if is_abstract && !is_iface && int_zero_proto == Some(msym.proto) {
+                            has_int_getter = true;
+                        }
+
+                        if ref_box_methods_ok {
+                            let ok = (is_init
+                                && void_proto == Some(msym.proto)
+                                && d.access.is_public())
+                                || (to_string_str == Some(msym.name)
+                                    && to_string_proto == Some(msym.proto));
+                            if !ok {
+                                ref_box_methods_ok = false;
+                            }
+                        }
+                    }
+
+                    if is_abstract
+                        && !is_iface
+                        && ctor_count == 1
+                        && single_ctor_int_void
+                        && has_int_getter
+                        && inst_field_count == 1
+                    {
+                        if let Some(f) = first_inst_field {
+                            if f.access.is_final() {
+                                let fty = Some(s.field(f.id).ty);
+                                if fty == int_ty || fty == byte_ty || fty == short_ty {
+                                    acc.lambda_cands.push(class.id);
+                                }
+                            }
+                        }
+                    }
+
+                    if ref_box_methods_ok {
+                        if let Some(f) = first_inst_field {
+                            if f.access.is_public() && !f.access.is_final() {
+                                let ty = s.field(f.id).ty;
+                                if s.is_primitive(ty) || ty == obj_ty {
+                                    acc.ref_boxes.push((ty, class.ty));
+                                }
+                            }
+                        }
+                    }
+
+                    if has_fref_ctor {
+                        acc.function_refs.push(class.ty);
+                    }
+
+                    if !is_iface && !is_abstract && ctor_count == 1 && vol_int >= 1 && vol_obj >= 2
+                    {
+                        acc.cancellable_cands.push(class.id);
+                    }
+                }
+                acc
+            })
+            .collect();
+
+        let mut scan = Self::default();
+        for ch in chunks {
+            for (proto, m) in ch.statics {
+                scan.statics.entry(proto).or_default().push(m);
+            }
+            scan.empty_interfaces.extend(ch.empty_interfaces);
+            scan.lambda_cands.extend(ch.lambda_cands);
+            scan.ref_boxes.extend(ch.ref_boxes);
+            scan.marker_uses.extend(ch.marker_uses);
+            scan.two_method_interfaces.extend(ch.two_method_interfaces);
+            scan.annotations.extend(ch.annotations);
+            scan.function_refs.extend(ch.function_refs);
+            scan.cancellable_cands.extend(ch.cancellable_cands);
+            for (x, m) in ch.compose_by_x {
+                scan.compose_by_x.entry(x).or_default().push(m);
+            }
+            scan.factory_remember.extend(ch.factory_remember);
+            scan.factory_composable.extend(ch.factory_composable);
+            scan.factory_instance.extend(ch.factory_instance);
+        }
+        for v in scan.statics.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+        scan
+    }
+}
+
+/// What the shape recognisers share: the program, the pre-scanned structural candidates,
+/// the lifter, and compact per-method summaries.
 struct Cx<'p, 'a, 'l> {
     program: &'p Program<'a>,
     lifter: &'p mut Lifter<'l>,
-    statics: HashMap<ProtoId, Vec<MethodId>>,
+    scan: ProgramScan,
     summaries: HashMap<MethodId, Option<MethodSummary>>,
 }
 
@@ -1094,7 +1410,8 @@ impl Cx<'_, '_, '_> {
         let Some(p) = self.program.symbols().lookup_proto_desc(desc) else {
             return Vec::new();
         };
-        self.statics
+        self.scan
+            .statics
             .get(&p)
             .map(|ms| {
                 ms.iter()
@@ -1678,10 +1995,10 @@ fn is_interface<'p>(program: &'p Program<'_>, t: TypeId) -> Option<&'p ClassDef>
 fn function_family(cx: &mut Cx<'_, '_, '_>) -> Option<(TypeId, Vec<(usize, TypeId)>)> {
     let p = cx.program;
     let mut best: Vec<(TypeId, Vec<(usize, TypeId)>)> = Vec::new();
-    for class in p.classes() {
-        if !class.access.is_interface() || !class.methods.is_empty() || !class.fields.is_empty() {
+    for &cid in &cx.scan.empty_interfaces {
+        let Some(class) = p.get_class_by_id(cid) else {
             continue;
-        }
+        };
         let mut family: BTreeMap<usize, Vec<TypeId>> = BTreeMap::new();
         for &sub in p.implementers(class.ty) {
             let Some(sub) = p.get_class_by_id(sub) else {
@@ -1732,37 +2049,15 @@ fn lambda(cx: &mut Cx<'_, '_, '_>, marker: Option<TypeId>) -> Vec<RoleMember> {
         return Vec::new();
     };
     let p = cx.program;
-    let int = p.symbols().lookup_type("I");
-    let byte = p.symbols().lookup_type("B");
-    let short = p.symbols().lookup_type("S");
     let mut out = Vec::new();
-    for class in p.classes() {
-        if !class.access.is_abstract() || class.access.is_interface() {
+    for &cid in &cx.scan.lambda_cands {
+        let Some(class) = p.get_class_by_id(cid) else {
             continue;
-        }
+        };
         let implements = class.interfaces.iter().any(|&i| {
             i == marker || is_interface(p, i).is_some_and(|c| c.interfaces.contains(&marker))
         });
-        if !implements {
-            continue;
-        }
-        let ctors: Vec<_> = class
-            .methods
-            .iter()
-            .filter(|d| shape::name(p, d.id) == "<init>")
-            .collect();
-        let fields: Vec<_> = class.fields.iter().filter(|f| !f.is_static).collect();
-        // R8 may narrow `Lambda.arity` from `int` (`I`) to `byte` (`B`) or `short` (`S`).
-        let int_field = matches!(fields.as_slice(), [f] if f.access.is_final() && {
-            let fty = Some(p.symbols().field(f.id).ty);
-            fty == int || fty == byte || fty == short
-        });
-        let ctor_ok = matches!(ctors.as_slice(), [c] if shape::proto_desc(p, c.id) == "(I)V");
-        let getter = class
-            .methods
-            .iter()
-            .any(|d| shape::proto_desc(p, d.id) == "()I");
-        if int_field && ctor_ok && getter {
+        if implements {
             out.push(RoleMember::Type(class.ty));
         }
     }
@@ -1771,67 +2066,32 @@ fn lambda(cx: &mut Cx<'_, '_, '_>, marker: Option<TypeId>) -> Vec<RoleMember> {
 
 /// The `Ref` boxes, one slot per element type.
 fn ref_boxes(cx: &mut Cx<'_, '_, '_>) -> Vec<Vec<RoleMember>> {
-    let p = cx.program;
-    let obj = p.object_type();
     let mut by_type: BTreeMap<TypeId, Vec<RoleMember>> = BTreeMap::new();
-    for class in p.classes() {
-        if !class.access.is_final() || class.access.is_interface() || class.superclass != Some(obj)
-        {
-            continue;
-        }
-        if class.fields.iter().any(|f| f.is_static) {
-            continue;
-        }
-        let [field] = &*class.fields else { continue };
-        if !field.access.is_public() || field.access.is_final() {
-            continue;
-        }
-        let ty = p.symbols().field(field.id).ty;
-        if !(p.symbols().is_primitive(ty) || ty == obj) {
-            continue;
-        }
-        let only = class.methods.iter().all(|d| {
-            let (n, desc) = (shape::name(p, d.id), shape::proto_desc(p, d.id));
-            (n == "<init>" && desc == "()V" && d.access.is_public())
-                || (n == "toString" && desc == "()Ljava/lang/String;")
-        });
-        // R8 may strip `Ref$*Ref.<init>()` and invoke `Object.<init>()` directly at allocation sites.
-        if only {
-            by_type
-                .entry(ty)
-                .or_default()
-                .push(RoleMember::Type(class.ty));
-        }
+    for &(ty, class_ty) in &cx.scan.ref_boxes {
+        by_type
+            .entry(ty)
+            .or_default()
+            .push(RoleMember::Type(class_ty));
     }
     by_type.into_values().collect()
 }
 
 fn default_marker(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
     let p = cx.program;
-    let int_ty = p.symbols().lookup_type("I");
     // Track per candidate marker type: (distinct classes using it, used after an `int` mask,
     // used as sole parameter of a 1-arg synthetic `<init>(T)` — Kotlin companion marker ctor).
     let mut used_classes: BTreeMap<TypeId, BTreeSet<dexrs_model::ClassId>> = BTreeMap::new();
     let mut used_after_int: BTreeSet<TypeId> = BTreeSet::new();
     let mut used_after_int_non_leading_int: BTreeSet<TypeId> = BTreeSet::new();
     let mut used_as_sole_ctor_param: BTreeSet<TypeId> = BTreeSet::new();
-    for class in p.classes() {
-        for d in &class.methods {
-            if !d.access.is_synthetic() || shape::name(p, d.id) != "<init>" {
-                continue;
-            }
-            if let Some((params, _)) = shape::signature(p, d.id) {
-                if let Some(&last) = params.last() {
-                    used_classes.entry(last).or_default().insert(class.id);
-                    if params.len() == 1 {
-                        used_as_sole_ctor_param.insert(last);
-                    } else if params.get(params.len() - 2).copied() == int_ty {
-                        used_after_int.insert(last);
-                        if params.first().copied() != int_ty {
-                            used_after_int_non_leading_int.insert(last);
-                        }
-                    }
-                }
+    for &(last, cid, is_sole, after_int, after_int_non_lead) in &cx.scan.marker_uses {
+        used_classes.entry(last).or_default().insert(cid);
+        if is_sole {
+            used_as_sole_ctor_param.insert(last);
+        } else if after_int {
+            used_after_int.insert(last);
+            if after_int_non_lead {
+                used_after_int_non_leading_int.insert(last);
             }
         }
     }
@@ -1928,10 +2188,10 @@ fn continuation(cx: &mut Cx<'_, '_, '_>) -> Coroutines {
     let obj = p.object_type();
     let void = p.symbols().lookup_type("V");
     let mut out = Coroutines::default();
-    for class in p.classes() {
-        if !class.access.is_interface() || class.methods.len() != 2 {
+    for &cid in &cx.scan.two_method_interfaces {
+        let Some(class) = p.get_class_by_id(cid) else {
             continue;
-        }
+        };
         let mut resume_name: Option<&str> = None;
         let mut getter = false;
         for d in &class.methods {
@@ -2488,10 +2748,10 @@ fn debug_metadata(cx: &mut Cx<'_, '_, '_>, bases: &BTreeSet<TypeId>) -> Vec<Role
     let sa = want("[Ljava/lang/String;");
     let ste = want("Ljava/lang/StackTraceElement;");
     let mut out = Vec::new();
-    for class in p.classes() {
-        if !class.access.is_annotation() {
+    for &cid in &cx.scan.annotations {
+        let Some(class) = p.get_class_by_id(cid) else {
             continue;
-        }
+        };
         let mut counts: BTreeMap<TypeId, u32> = BTreeMap::new();
         let mut other = false;
         for d in &class.methods {
@@ -2537,50 +2797,12 @@ fn debug_metadata(cx: &mut Cx<'_, '_, '_>, bases: &BTreeSet<TypeId>) -> Vec<Role
 }
 
 fn function_reference_impl(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
-    let p = cx.program;
-    let s = p.symbols();
-    let (Some(cls_ty), Some(str_ty), Some(int_ty)) = (
-        s.lookup_type("Ljava/lang/Class;"),
-        s.lookup_type(STR),
-        s.lookup_type("I"),
-    ) else {
-        return Vec::new();
-    };
-    let obj_ty = p.object_type();
-    let mut out = Vec::new();
-    for class in p.classes() {
-        if class.access.is_interface() || class.access.is_enum() {
-            continue;
-        }
-        let has_ref_ctor = class.methods.iter().any(|d| {
-            if shape::name(p, d.id) != "<init>" {
-                return false;
-            }
-            let Some((ps, _)) = shape::signature(p, d.id) else {
-                return false;
-            };
-            // FunctionReference / FunctionReferenceImpl / AdaptedFunctionReference /
-            // PropertyReference*Impl constructors end in (Class, String, String, int) with
-            // optional leading (int) and/or (Object) parameters.
-            let Some(split) = ps.len().checked_sub(4) else {
-                return false;
-            };
-            if ps.len() > 6 {
-                return false;
-            }
-            let (head, tail) = ps.split_at(split);
-            if tail != [cls_ty, str_ty, str_ty, int_ty] {
-                return false;
-            }
-            head.is_empty()
-                || matches!(head, [t] if *t == int_ty || *t == obj_ty)
-                || matches!(head, [a, b] if *a == int_ty && *b == obj_ty)
-        });
-        if has_ref_ctor {
-            out.push(RoleMember::Type(class.ty));
-        }
-    }
-    out
+    cx.scan
+        .function_refs
+        .iter()
+        .copied()
+        .map(RoleMember::Type)
+        .collect()
 }
 
 fn reified_marker(cx: &mut Cx<'_, '_, '_>) -> Vec<RoleMember> {
@@ -2622,27 +2844,7 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
     let Some(int) = s.lookup_type("I") else {
         return;
     };
-    let mut by_x: BTreeMap<TypeId, Vec<MethodId>> = BTreeMap::new();
-    for class in p.classes() {
-        for d in &class.methods {
-            if !d.access.is_static() || d.code.is_none() {
-                continue;
-            }
-            let Some((params, _)) = shape::signature(p, d.id) else {
-                continue;
-            };
-            let ints = params.iter().rev().take_while(|&&t| t == int).count();
-            if ints == 0 || ints >= params.len() {
-                continue;
-            }
-            let Some(&x) = params.get(params.len() - ints - 1) else {
-                continue;
-            };
-            if s.is_class(x) {
-                by_x.entry(x).or_default().push(d.id);
-            }
-        }
-    }
+    let by_x = std::mem::take(&mut cx.scan.compose_by_x);
     let mut found: Vec<ComposeCand> = Vec::new();
     for (x, ms) in by_x {
         if ms.len() < MIN {
@@ -3256,40 +3458,31 @@ fn compose(cx: &mut Cx<'_, '_, '_>, function2: Option<TypeId>, out: &mut Runtime
         }
     }
     set(R::GetEmpty, empties);
-    // The composable-lambda factories, by their parameter lists.
-    let factories = |params: &[&str]| -> Vec<RoleMember> {
-        let mut found = Vec::new();
-        for class in p.classes() {
-            for d in &class.methods {
-                if !d.access.is_static() {
-                    continue;
-                }
-                let Some((ps, r)) = shape::signature(p, d.id) else {
-                    continue;
-                };
-                if !s.is_class(r) || ps.len() != params.len() {
-                    continue;
-                }
-                let fits = ps.iter().zip(params).all(|(&t, &want)| {
-                    if want == "X" {
-                        t == x
-                    } else {
-                        s.type_desc(t) == want
-                    }
-                });
-                if fits {
-                    found.push(RoleMember::Method(d.id));
-                }
-            }
-        }
-        found
-    };
-    set(
-        R::RememberComposableLambda,
-        factories(&["I", "Z", OBJ, "X", "I"]),
-    );
-    set(R::ComposableLambda, factories(&["X", "I", "Z", OBJ]));
-    set(R::ComposableLambdaInstance, factories(&["I", "Z", OBJ]));
+    // The composable-lambda factories, by their parameter lists (pre-collected in `ProgramScan`).
+    let remember_factories: Vec<RoleMember> = cx
+        .scan
+        .factory_remember
+        .iter()
+        .filter(|&&(tx, _)| tx == x)
+        .map(|&(_, m)| RoleMember::Method(m))
+        .collect();
+    let composable_factories: Vec<RoleMember> = cx
+        .scan
+        .factory_composable
+        .iter()
+        .filter(|&&(tx, _)| tx == x)
+        .map(|&(_, m)| RoleMember::Method(m))
+        .collect();
+    let instance_factories: Vec<RoleMember> = cx
+        .scan
+        .factory_instance
+        .iter()
+        .copied()
+        .map(RoleMember::Method)
+        .collect();
+    set(R::RememberComposableLambda, remember_factories);
+    set(R::ComposableLambda, composable_factories);
+    set(R::ComposableLambdaInstance, instance_factories);
 
     // Disambiguate `traceEventEnd`, `getDefaultsInvalid`, `startDefaults`, `endDefaults`,
     // `endReplaceGroup`, and `endMovableGroup` from CFG context when descriptor-only lookup was
@@ -4208,25 +4401,11 @@ pub(crate) fn resolve(
             map.set(role, r);
         }
     }
-    let mut statics: HashMap<ProtoId, Vec<MethodId>> = HashMap::new();
-    for class in program.classes() {
-        for d in &class.methods {
-            if d.access.is_static() && d.code.is_some() {
-                statics
-                    .entry(program.symbols().method(d.id).proto)
-                    .or_default()
-                    .push(d.id);
-            }
-        }
-    }
-    for v in statics.values_mut() {
-        v.sort_unstable();
-        v.dedup();
-    }
+    let scan = ProgramScan::build(program);
     let mut cx = Cx {
         program,
         lifter,
-        statics,
+        scan,
         summaries: HashMap::new(),
     };
     let unresolved = |map: &RuntimeMap, r: RuntimeRole| !map.get(r).is_resolved();
@@ -5141,8 +5320,12 @@ fn cancellable_by_shape(
     .iter()
     .filter_map(|d| s.lookup_type(d))
     .collect();
+    let cand_ids: Vec<ClassId> = cx.scan.cancellable_cands.clone();
     let mut found: Vec<KotlinxCancellable> = Vec::new();
-    for def in p.classes() {
+    for cid in cand_ids {
+        let Some(def) = p.get_class_by_id(cid) else {
+            continue;
+        };
         let ctors: Vec<MethodId> = def
             .methods
             .iter()

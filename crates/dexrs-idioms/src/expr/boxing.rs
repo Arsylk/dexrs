@@ -34,7 +34,7 @@ use dexrs_model::{InvokeKind, MethodId, Prim, Subtype, TypeId};
 use crate::driver::Pass;
 use crate::expr::cx::{Cx, rewrite_inits, rewrite_methods};
 use crate::expr::overload::{arg_types, has_rival, resolves_to, searched_class};
-use crate::expr::util::{as_call, method_is, prim_desc, prim_name, prim_of_box, type_desc};
+use crate::expr::util::{as_call, method_is, prim_desc, prim_of_box, type_desc};
 use crate::facts::UnitFacts;
 use crate::typing::{Typed, widens_prim};
 use crate::walk;
@@ -67,6 +67,21 @@ pub(crate) fn box_call<'e>(cx: &Cx<'_>, e: &'e Expr) -> Option<(Prim, &'e Expr)>
     method_is(symbols, m, "valueOf", &[prim_desc(p)], class_desc).then_some((p, x))
 }
 
+/// The unboxing method name for primitive `p` (zero allocation).
+const fn unbox_method_name(p: Prim) -> &'static str {
+    match p {
+        Prim::Boolean => "booleanValue",
+        Prim::Byte => "byteValue",
+        Prim::Short => "shortValue",
+        Prim::Char => "charValue",
+        Prim::Int => "intValue",
+        Prim::Long => "longValue",
+        Prim::Float => "floatValue",
+        Prim::Double => "doubleValue",
+        Prim::Void => "",
+    }
+}
+
 /// The primitive whose unboxing method `m` is: `Box.xValue()` of a box class, or (`widened`)
 /// `Number.xValue()` for one of `Number`'s six, which R8 binds unboxing calls to (member
 /// rebinding) and which dispatches to the box's own method on a box receiver.
@@ -77,21 +92,19 @@ fn unbox_method(cx: &Cx<'_>, m: dexrs_model::MethodId, widened: bool) -> Option<
         Some(p) => p,
         None if widened && class_desc == "Ljava/lang/Number;" => {
             let name = crate::expr::util::method_name(symbols, m)?;
-            [
-                Prim::Byte,
-                Prim::Short,
-                Prim::Int,
-                Prim::Long,
-                Prim::Float,
-                Prim::Double,
-            ]
-            .into_iter()
-            .find(|p| name.strip_suffix("Value") == Some(prim_name(*p)))?
+            match name {
+                "byteValue" => Prim::Byte,
+                "shortValue" => Prim::Short,
+                "intValue" => Prim::Int,
+                "longValue" => Prim::Long,
+                "floatValue" => Prim::Float,
+                "doubleValue" => Prim::Double,
+                _ => return None,
+            }
         }
         None => return None,
     };
-    let name = format!("{}Value", prim_name(p));
-    method_is(symbols, m, &name, &[], prim_desc(p)).then_some(p)
+    method_is(symbols, m, unbox_method_name(p), &[], prim_desc(p)).then_some(p)
 }
 
 /// The primitive and receiver of an unbox call `x.intValue()` on a receiver whose type
@@ -486,6 +499,15 @@ impl Pass for Boxing {
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
         run_boxing(unit, facts, fuel, false)
     }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
+    }
 }
 
 impl Pass for WidenedBoxing {
@@ -495,5 +517,14 @@ impl Pass for WidenedBoxing {
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
         run_boxing(unit, facts, fuel, true)
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
     }
 }

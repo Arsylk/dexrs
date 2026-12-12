@@ -305,6 +305,237 @@ fn collect(unit: &UnitAst, symbols: &Symbols, skip: Option<MemberKey>) -> Printe
     r.out
 }
 
+/// Precomputed per-class and per-method reference index for answering repeated
+/// `only_named_in(id, method)` placement queries in O(classes + methods) graph BFS
+/// instead of O(|locals| * |unit|) full-AST walks.
+#[derive(Debug)]
+pub struct PlacementIndex {
+    top: ClassId,
+    top_visible: bool,
+    classes: BTreeMap<ClassId, ClassNode>,
+}
+
+#[derive(Debug, Default)]
+struct ClassNode {
+    /// Target types referenced in this class outside its non-hidden methods.
+    base_types: BTreeSet<TypeId>,
+    /// Target classes placed in this class outside its non-hidden methods.
+    placed_classes: Vec<ClassId>,
+    /// Whether walking this class outside its non-hidden methods truncated.
+    base_truncated: bool,
+    /// Visible member classes (`MemberAst::Class(k)` with `k.hidden.is_none()`).
+    member_classes: Vec<ClassId>,
+    /// Other classes reached from this class outside its non-hidden methods
+    /// (fields, synths, enum constants, kotlin companion/properties/init).
+    other_edges: Vec<ClassId>,
+    /// Per non-hidden method: `(method_id, target_types, placed_classes, truncated, edges)`.
+    methods: Vec<MethodNode>,
+}
+
+#[derive(Debug)]
+struct MethodNode {
+    id: MethodId,
+    types: BTreeSet<TypeId>,
+    placed_classes: Vec<ClassId>,
+    truncated: bool,
+    edges: Vec<ClassId>,
+}
+
+impl PlacementIndex {
+    /// Builds a placement index for `unit` focusing on references to `targets`.
+    #[must_use]
+    pub fn build(unit: &UnitAst, symbols: &Symbols, targets: &[ClassId]) -> Self {
+        let by_id = classes_by_id(unit);
+        let target_ids: BTreeSet<ClassId> = targets.iter().copied().collect();
+        let target_tys: BTreeSet<TypeId> = targets
+            .iter()
+            .filter_map(|id| by_id.get(id).map(|c| c.ty))
+            .collect();
+        let top_visible = by_id.get(&unit.top).is_some_and(|c| c.hidden.is_none());
+        let mut classes = BTreeMap::new();
+        for (&cid, &c) in &by_id {
+            let mut node = ClassNode::default();
+            // Collect base (non-method) refs using the exact `Collector` logic.
+            let mut r = Collector {
+                symbols,
+                skip: None,
+                out: PrintedRefs::default(),
+            };
+            r.class_without_methods(c);
+            node.base_truncated = r.out.truncated;
+            for t in r.out.types {
+                if target_tys.contains(&t) {
+                    node.base_types.insert(t);
+                }
+            }
+            for placed in r.out.placed {
+                if target_ids.contains(&placed) {
+                    node.placed_classes.push(placed);
+                }
+            }
+            // Collect edges and per-method refs.
+            for m in &c.members {
+                match m {
+                    MemberAst::Class(inner) => {
+                        if by_id.get(inner).is_some_and(|k| k.hidden.is_none()) {
+                            node.member_classes.push(*inner);
+                        }
+                    }
+                    MemberAst::Method(x) if x.hidden.is_none() => {
+                        let mut mr = Collector {
+                            symbols,
+                            skip: None,
+                            out: PrintedRefs::default(),
+                        };
+                        mr.method(x);
+                        let mut edges = Vec::new();
+                        placed_in_body(&x.body, &mut edges);
+                        if let Some(kf) = &x.kotlin {
+                            for p in &kf.params {
+                                if let Some(d) = &p.default {
+                                    placed_in_expr(d, &mut edges);
+                                }
+                            }
+                        }
+                        let types: BTreeSet<TypeId> = mr
+                            .out
+                            .types
+                            .into_iter()
+                            .filter(|t| target_tys.contains(t))
+                            .collect();
+                        let placed_classes: Vec<ClassId> = mr
+                            .out
+                            .placed
+                            .into_iter()
+                            .filter(|p| target_ids.contains(p))
+                            .collect();
+                        node.methods.push(MethodNode {
+                            id: x.id,
+                            types,
+                            placed_classes,
+                            truncated: mr.out.truncated,
+                            edges,
+                        });
+                    }
+                    MemberAst::Synth(s) => placed_in_body(&s.body, &mut node.other_edges),
+                    MemberAst::Field(f) if f.hidden.is_none() => {
+                        if let Some(init) = &f.init {
+                            placed_in_expr(init, &mut node.other_edges);
+                        }
+                    }
+                    MemberAst::Method(_) | MemberAst::Field(_) => {}
+                }
+            }
+            for k in &c.enum_constants {
+                if let Some(b) = k.body {
+                    node.other_edges.push(b);
+                }
+                for a in &k.args {
+                    placed_in_expr(a, &mut node.other_edges);
+                }
+            }
+            if let Some(kd) = &c.kotlin {
+                if let Some(comp) = kd.companion {
+                    if by_id.get(&comp).is_some_and(|k| k.hidden.is_none()) {
+                        node.other_edges.push(comp);
+                    }
+                }
+                if let Some(primary) = &kd.primary {
+                    for p in &primary.params {
+                        if let Some(d) = &p.default {
+                            placed_in_expr(d, &mut node.other_edges);
+                        }
+                    }
+                    if let Some(deleg) = &primary.delegation {
+                        for e in deleg {
+                            placed_in_expr(e, &mut node.other_edges);
+                        }
+                    }
+                }
+                for prop in &kd.properties {
+                    if let Some(e) = &prop.init {
+                        placed_in_expr(e, &mut node.other_edges);
+                    }
+                    if let Some(e) = &prop.delegate {
+                        placed_in_expr(e, &mut node.other_edges);
+                    }
+                    if let Some(b) = &prop.get_body {
+                        placed_in_body(b, &mut node.other_edges);
+                    }
+                    if let Some(b) = &prop.set_body {
+                        placed_in_body(b, &mut node.other_edges);
+                    }
+                }
+                for init in &kd.init_order {
+                    if let KInit::Block(stmts) = init {
+                        placed_in_stmts(stmts, 0, &mut node.other_edges);
+                    }
+                }
+            }
+            classes.insert(cid, node);
+        }
+        Self {
+            top: unit.top,
+            top_visible,
+            classes,
+        }
+    }
+
+    /// Returns whether no printed code reachable from `top` (with class `id` and method `m`
+    /// hidden) refers to `id` (`id_ty`), and no reached part was truncated.
+    /// Equivalent to hiding `m` and calling `printed_refs_without(unit, symbols, Class(id))`.
+    #[must_use]
+    pub fn only_named_in(&self, id: ClassId, id_ty: TypeId, m: MethodId) -> bool {
+        let mut visited: BTreeSet<ClassId> = BTreeSet::new();
+        let mut queue: Vec<ClassId> = Vec::new();
+        if self.top_visible {
+            queue.push(self.top);
+        }
+        while let Some(cid) = queue.pop() {
+            if cid == id || !visited.insert(cid) {
+                continue;
+            }
+            let Some(node) = self.classes.get(&cid) else {
+                continue;
+            };
+            if node.base_truncated
+                || node.base_types.contains(&id_ty)
+                || node.placed_classes.contains(&id)
+            {
+                return false;
+            }
+            queue.extend(node.member_classes.iter().copied());
+            queue.extend(node.other_edges.iter().copied());
+            for mn in &node.methods {
+                if mn.id == m {
+                    continue;
+                }
+                if mn.truncated || mn.types.contains(&id_ty) || mn.placed_classes.contains(&id) {
+                    return false;
+                }
+                queue.extend(mn.edges.iter().copied());
+            }
+        }
+        true
+    }
+
+    /// Updates the index after moving `id` from `MemberAst::Class(id)` into `Stmt::LocalClass(id)`
+    /// inside method `m`.
+    pub fn move_to_local(&mut self, id: ClassId, m: MethodId) {
+        for node in self.classes.values_mut() {
+            node.member_classes.retain(|&k| k != id);
+            for mn in &mut node.methods {
+                if mn.id == m {
+                    mn.edges.push(id);
+                    if !mn.placed_classes.contains(&id) {
+                        mn.placed_classes.push(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct Collector<'s> {
     symbols: &'s Symbols,
     /// A class or member counted as hidden.
@@ -381,6 +612,17 @@ impl Collector<'_> {
     }
 
     fn class(&mut self, c: &ClassAst) {
+        self.class_without_methods(c);
+        for m in &c.members {
+            if let MemberAst::Method(x) = m {
+                if x.hidden.is_none() && self.shown(MemberKey::Method(x.id)) {
+                    self.method(x);
+                }
+            }
+        }
+    }
+
+    fn class_without_methods(&mut self, c: &ClassAst) {
         if let Some(s) = &c.superclass {
             self.ty(s, 0);
         }
@@ -462,11 +704,6 @@ impl Collector<'_> {
             match m {
                 MemberAst::Field(f) if f.hidden.is_none() && self.shown(MemberKey::Field(f.id)) => {
                     self.field(f);
-                }
-                MemberAst::Method(x)
-                    if x.hidden.is_none() && self.shown(MemberKey::Method(x.id)) =>
-                {
-                    self.method(x);
                 }
                 MemberAst::Synth(s) => {
                     for tp in &s.type_params {
@@ -980,5 +1217,74 @@ mod tests {
         }
         assert!(refs.placed.contains(&placed_anon));
         assert!(refs.placed.contains(&placed_local));
+    }
+
+    #[test]
+    fn placement_index_tracks_placed_class_whose_new_ty_is_a_supertype() {
+        let top_id = ClassId(0);
+        let anon_id = ClassId(1);
+        let top_ty = TypeId(0);
+        let anon_ty = TypeId(10);
+        let super_ty = TypeId(20);
+        let m1_id = MethodId(1);
+        let m2_id = MethodId(2);
+
+        // `new SuperType() { /* anon_id */ }` — `New.ty` and `e.ty` name `super_ty`,
+        // never `anon_ty`, so only `placed` (not `types`) detects the reference to `anon_id`.
+        let place_anon = || {
+            Expr::synth(
+                ExprKind::New {
+                    outer: None,
+                    ty: JType::class(super_ty),
+                    ctor: None,
+                    args: vec![],
+                    body: Some(anon_id),
+                },
+                JType::class(super_ty),
+            )
+        };
+
+        let m1 = MethodAst::new(
+            m1_id,
+            dexrs_ast::MethodKind::Instance,
+            dexrs_model::AccessFlags::PUBLIC,
+            JType::VOID,
+        );
+        let mut m2 = MethodAst::new(
+            m2_id,
+            dexrs_ast::MethodKind::Instance,
+            dexrs_model::AccessFlags::PUBLIC,
+            JType::VOID,
+        );
+        m2.body.stmts.push(Stmt::Expr(place_anon()));
+
+        let mut top = ClassAst::new(top_id, top_ty, dexrs_model::AccessFlags::PUBLIC);
+        top.members
+            .extend([MemberAst::Method(m1), MemberAst::Method(m2)]);
+        let anon = ClassAst::new(anon_id, anon_ty, dexrs_model::AccessFlags::FINAL);
+        let unit = UnitAst::new(top_id, vec![top, anon]);
+
+        let symbols = Symbols::default();
+        let refs = printed_refs(&unit, &symbols);
+        assert!(refs.refers_to(&unit, MemberKey::Class(anon_id)));
+        assert!(!refs.types.contains(&anon_ty));
+
+        let pi = PlacementIndex::build(&unit, &symbols, &[anon_id]);
+        // `m2` places `anon_id`, so `anon_id` is NOT only named in `m1`.
+        assert!(!pi.only_named_in(anon_id, anon_ty, m1_id));
+        // Excluding `m2`, nothing else names or places `anon_id`.
+        assert!(pi.only_named_in(anon_id, anon_ty, m2_id));
+
+        // Now also place `anon_id` in a field initialiser (`ClassNode::placed_classes`).
+        let mut unit_field = unit;
+        let mut field = FieldAst::new(
+            FieldId(1),
+            dexrs_model::AccessFlags::PRIVATE,
+            JType::class(super_ty),
+        );
+        field.init = Some(place_anon());
+        unit_field.classes[0].members.push(MemberAst::Field(field));
+        let pi_field = PlacementIndex::build(&unit_field, &symbols, &[anon_id]);
+        assert!(!pi_field.only_named_in(anon_id, anon_ty, m2_id));
     }
 }

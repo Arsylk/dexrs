@@ -44,11 +44,107 @@ mod names;
 mod overload;
 mod typing;
 
+use std::cell::RefCell;
 use std::fmt;
 
 use dexrs_ast::{Body, Expr, KType, Provenance};
 use dexrs_idioms::Scope;
 use dexrs_ir::{Fuel, FuelExhausted};
+
+/// Maximum number of DEX classes retained in the per-thread `OverloadCache::by_class` across
+/// units of the same `Program`/`Plan` (bounds memory to < 1 MiB per worker thread).
+const MAX_CACHED_CLASSES: usize = 2048;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ProgramCacheKey {
+    program_id: u64,
+    program_finished: bool,
+    dex_count: usize,
+    plan_id: u64,
+}
+
+#[derive(Default)]
+struct ThreadCheckCache {
+    program_key: Option<ProgramCacheKey>,
+    known: Option<kty::Known>,
+    overload: RefCell<overload::OverloadCache>,
+}
+
+thread_local! {
+    static CHECK_CACHE: RefCell<Option<ThreadCheckCache>> = const { RefCell::new(None) };
+}
+
+/// RAII lease on the per-thread `Known` + `OverloadCache` (panic-safe and re-entrancy-safe:
+/// nested calls get a fresh local cache instead of double-borrowing).
+pub(crate) struct CacheLease {
+    inner: ThreadCheckCache,
+    known: kty::Known,
+    return_to_tls: bool,
+}
+
+impl CacheLease {
+    fn for_program_plan(program: &dexrs_model::Program<'_>, plan: &dexrs_idioms::Plan) -> Self {
+        let pkey = ProgramCacheKey {
+            program_id: program.instance_id(),
+            program_finished: program.is_finished(),
+            dex_count: program.dex_count(),
+            plan_id: plan.instance_id(),
+        };
+        let mut cache = CHECK_CACHE
+            .with(|cell| cell.try_borrow_mut().ok().and_then(|mut g| g.take()))
+            .unwrap_or_default();
+        let known = if cache.program_key == Some(pkey) {
+            cache.overload.get_mut().reset_for_unit(MAX_CACHED_CLASSES);
+            cache.known.unwrap_or_else(|| {
+                let k = kty::Known::of(program);
+                cache.known = Some(k);
+                k
+            })
+        } else {
+            let k = kty::Known::of(program);
+            cache.known = Some(k);
+            cache.overload.get_mut().clear_all();
+            cache.program_key = Some(pkey);
+            k
+        };
+        Self {
+            inner: cache,
+            known,
+            return_to_tls: true,
+        }
+    }
+
+    pub(crate) fn for_scope(scope: &Scope<'_>) -> Self {
+        Self::for_program_plan(scope.program(), scope.facts().plan)
+    }
+
+    pub(crate) fn for_legalise(facts: &dexrs_idioms::UnitFacts<'_>) -> Self {
+        Self::for_program_plan(facts.program, facts.plan)
+    }
+
+    #[inline]
+    pub(crate) const fn known(&self) -> kty::Known {
+        self.known
+    }
+
+    #[inline]
+    pub(crate) fn overload(&self) -> &RefCell<overload::OverloadCache> {
+        &self.inner.overload
+    }
+}
+
+impl Drop for CacheLease {
+    fn drop(&mut self) {
+        if self.return_to_tls {
+            let cache = std::mem::take(&mut self.inner);
+            CHECK_CACHE.with(|cell| {
+                if let Ok(mut g) = cell.try_borrow_mut() {
+                    *g = Some(cache);
+                }
+            });
+        }
+    }
+}
 
 pub use legalise::legalise;
 pub use names::kotlin_member_name;
@@ -213,7 +309,15 @@ pub fn check_kotlin_with_fuel(
         });
     }
     let scope = scope.with_locals(&body.locals);
-    let cx = typing::Cx::new(&scope, &body.locals, &body.stmts, fuel.remaining());
+    let lease = CacheLease::for_scope(&scope);
+    let cx = typing::Cx::new_with_cache(
+        &scope,
+        &body.locals,
+        &body.stmts,
+        lease.known(),
+        lease.overload(),
+        fuel.remaining(),
+    );
     let r = checker::check_body(&cx, &body.stmts);
     cx.settle(r, fuel)
 }
@@ -251,7 +355,14 @@ pub fn check_kotlin_expr(
     scope: &Scope<'_>,
 ) -> Result<(), KotlinTypeError> {
     let mut fuel = Fuel::new(typing::default_steps(checker::expr_node_count(expr)));
-    let cx = typing::Cx::new(scope, scope.locals(), &[], fuel.remaining());
+    let lease = CacheLease::for_scope(scope);
+    let cx = typing::Cx::with_known_and_cache(
+        scope,
+        scope.locals(),
+        lease.known(),
+        lease.overload(),
+        fuel.remaining(),
+    );
     let r = checker::check_expr(&cx, expr, target);
     cx.settle(r, &mut fuel)
 }

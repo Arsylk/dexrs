@@ -45,6 +45,15 @@ impl Pass for NegatedIfElse {
             |_, stmts| rewrite_lists(stmts, ListKind::Body, &mut |list, _| invert_list(list)).0,
         )
     }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
+    }
 }
 
 /// Whether `s` is an `if` the pass swaps:

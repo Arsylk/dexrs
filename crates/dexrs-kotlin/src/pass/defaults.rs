@@ -2760,8 +2760,17 @@ impl Pass for DefaultCallPass {
         let Some(planned) = kotlin_planned(facts) else {
             return false;
         };
-        // Collect all distinct stub MethodIds referenced in this unit first so we resolve each once.
+        // Collect only distinct candidate `$default` stub MethodIds referenced in this unit.
+        let symbols = facts.symbols();
+        let pf = planned.program.facts();
         let mut called_methods: BTreeSet<MethodId> = BTreeSet::new();
+        let mut maybe_record = |t: MethodId| {
+            if pf.default_stub(t).is_some()
+                || method_name(symbols, t).is_some_and(|n| n.ends_with("$default"))
+            {
+                called_methods.insert(t);
+            }
+        };
         for c in &unit.classes {
             if c.hidden.is_some() || fuel.is_exhausted() {
                 continue;
@@ -2776,7 +2785,7 @@ impl Pass for DefaultCallPass {
                         ..
                     }
                     | ExprKind::New { ctor: Some(t), .. } => {
-                        called_methods.insert(*t);
+                        maybe_record(*t);
                     }
                     _ => {}
                 });
@@ -2785,7 +2794,7 @@ impl Pass for DefaultCallPass {
                         ctor: Some(target), ..
                     } = s
                     {
-                        called_methods.insert(*target);
+                        maybe_record(*target);
                     }
                 }
             }
@@ -2798,7 +2807,7 @@ impl Pass for DefaultCallPass {
                                 ..
                             }
                             | ExprKind::New { ctor: Some(t), .. } => {
-                                called_methods.insert(*t);
+                                maybe_record(*t);
                             }
                             _ => {}
                         });
@@ -2810,7 +2819,7 @@ impl Pass for DefaultCallPass {
                                 ..
                             }
                             | ExprKind::New { ctor: Some(t), .. } => {
-                                called_methods.insert(*t);
+                                maybe_record(*t);
                             }
                             _ => {}
                         });
@@ -2822,7 +2831,7 @@ impl Pass for DefaultCallPass {
                                 ..
                             }
                             | ExprKind::New { ctor: Some(t), .. } => {
-                                called_methods.insert(*t);
+                                maybe_record(*t);
                             }
                             _ => {}
                         });
@@ -2834,7 +2843,7 @@ impl Pass for DefaultCallPass {
                                 ..
                             }
                             | ExprKind::New { ctor: Some(t), .. } => {
-                                called_methods.insert(*t);
+                                maybe_record(*t);
                             }
                             _ => {}
                         });
@@ -2848,7 +2857,7 @@ impl Pass for DefaultCallPass {
                                 ..
                             }
                             | ExprKind::New { ctor: Some(t), .. } => {
-                                called_methods.insert(*t);
+                                maybe_record(*t);
                             }
                             _ => {}
                         });

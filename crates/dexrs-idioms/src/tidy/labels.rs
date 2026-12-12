@@ -58,6 +58,8 @@
 //!
 //! [`DeclaredAfter::may_widen`]: crate::tidy::util::DeclaredAfter::may_widen
 
+use std::collections::HashSet;
+
 use dexrs_ast::{ElvisDefault, Expr, ExprKind, JBinOp, JType, LabelId, LocalId, Stmt, UnitAst};
 use dexrs_ir::Fuel;
 
@@ -68,7 +70,7 @@ use crate::tidy::util::{
     DeclaredAfter, ListAt, ListKind, declares_at_top, is_loop, names_label, own_label,
     rewrite_lists,
 };
-use crate::walk::{self, PartMut, WALK_DEPTH};
+use crate::walk::{self, Part, PartMut, WALK_DEPTH};
 
 /// The most statements a continuation copied to several places may have.
 pub(crate) const MAX_TAIL: usize = 2;
@@ -124,6 +126,15 @@ impl Pass for LabeledBlocks {
             },
             tidy_body,
         )
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
     }
 }
 
@@ -527,11 +538,119 @@ struct Elim<'a> {
     /// The locals declared `final`: a continuation that stores into one is not copied into
     /// a loop.
     finals: Vec<LocalId>,
+    /// Whether the original block contained any expression-level `ElvisDefault::Break` for
+    /// `self.label` (false for all Java code and nearly all Kotlin code, letting `breaks`
+    /// skip walking expressions and leaf statements).
+    has_expr_break: bool,
 }
 
 impl Elim<'_> {
     /// Whether `s` holds a `break` of the block, counting the work.
     fn breaks(&mut self, s: &Stmt) -> Option<bool> {
+        if !self.has_expr_break {
+            // Fast path: no expression in this block (not even a block lambda or Kotlin block
+            // expression) contains `break self.label`, so only statement trees can hold one.
+            fn stmt_only_breaks(
+                s: &Stmt,
+                label: LabelId,
+                nodes: &mut u64,
+                depth: usize,
+            ) -> Option<bool> {
+                if depth > WALK_DEPTH {
+                    return None;
+                }
+                *nodes = nodes.saturating_add(1);
+                match s {
+                    Stmt::Break(Some(l)) => Some(*l == label),
+                    Stmt::Break(None)
+                    | Stmt::Continue(_)
+                    | Stmt::Expr(_)
+                    | Stmt::Declare { .. }
+                    | Stmt::Return(_)
+                    | Stmt::Throw(_)
+                    | Stmt::Assert { .. }
+                    | Stmt::Monitor { .. }
+                    | Stmt::CtorCall { .. }
+                    | Stmt::LocalClass(_)
+                    | Stmt::Comment(_) => Some(false),
+                    Stmt::Labeled { stmt, .. } => stmt_only_breaks(stmt, label, nodes, depth + 1),
+                    Stmt::Nested(xs)
+                    | Stmt::While { body: xs, .. }
+                    | Stmt::DoWhile { body: xs, .. }
+                    | Stmt::ForEach { body: xs, .. }
+                    | Stmt::ForIn { body: xs, .. }
+                    | Stmt::Synchronized { body: xs, .. }
+                    | Stmt::ComposeKey { body: xs, .. } => {
+                        for x in xs {
+                            if stmt_only_breaks(x, label, nodes, depth + 1)? {
+                                return Some(true);
+                            }
+                        }
+                        Some(false)
+                    }
+                    Stmt::If { then, else_, .. } => {
+                        for x in then.iter().chain(else_) {
+                            if stmt_only_breaks(x, label, nodes, depth + 1)? {
+                                return Some(true);
+                            }
+                        }
+                        Some(false)
+                    }
+                    Stmt::For { init, body, .. } => {
+                        for x in init.iter().chain(body) {
+                            if stmt_only_breaks(x, label, nodes, depth + 1)? {
+                                return Some(true);
+                            }
+                        }
+                        Some(false)
+                    }
+                    Stmt::Switch { cases, .. } => {
+                        for c in cases {
+                            for x in &c.body {
+                                if stmt_only_breaks(x, label, nodes, depth + 1)? {
+                                    return Some(true);
+                                }
+                            }
+                        }
+                        Some(false)
+                    }
+                    Stmt::Try {
+                        body,
+                        catches,
+                        finally,
+                        ..
+                    } => {
+                        for x in body {
+                            if stmt_only_breaks(x, label, nodes, depth + 1)? {
+                                return Some(true);
+                            }
+                        }
+                        for c in catches {
+                            for x in &c.body {
+                                if stmt_only_breaks(x, label, nodes, depth + 1)? {
+                                    return Some(true);
+                                }
+                            }
+                        }
+                        if let Some(f) = finally {
+                            for x in f {
+                                if stmt_only_breaks(x, label, nodes, depth + 1)? {
+                                    return Some(true);
+                                }
+                            }
+                        }
+                        Some(false)
+                    }
+                }
+            }
+            let mut nodes = 0u64;
+            let hit = stmt_only_breaks(s, self.label, &mut nodes, 0)?;
+            self.work = self.work.saturating_add(nodes.saturating_add(1));
+            if self.work > MAX_WORK {
+                return None;
+            }
+            return Some(hit);
+        }
         let hit = std::cell::Cell::new(false);
         let label = self.label;
         let w = walk::for_each_node(
@@ -558,6 +677,10 @@ impl Elim<'_> {
 
     /// Whether expression `e` holds a `break` of the block (e.g. via `ElvisDefault::Break`).
     fn expr_breaks(&mut self, e: &Expr) -> Option<bool> {
+        if !self.has_expr_break {
+            self.work = self.work.saturating_add(1);
+            return (self.work <= MAX_WORK).then_some(false);
+        }
         let mut hit = false;
         let label = self.label;
         let w = walk::for_each_expr_in(e, &mut |x| {
@@ -1203,6 +1326,503 @@ pub(crate) fn copyable(stmts: &[Stmt]) -> bool {
     ok_stmts.get() && ok_exprs.get() && !w.truncated && w.nodes <= MAX_TAIL_NODES
 }
 
+/// Raw address of an AST node while the tree is borrowed read-only (never iterated; used
+/// only for O(1) membership lookups in [`BreakIndex`]).
+#[inline]
+fn node_addr<T>(x: &T) -> usize {
+    std::ptr::from_ref(x).addr()
+}
+
+/// One-pass bottom-up index of every statement and expression inside a labeled block that
+/// contains `break label` (or an `ElvisDefault::Break(Some(label))`).
+struct BreakIndex {
+    label: LabelId,
+    stmts: HashSet<usize>,
+    exprs: HashSet<usize>,
+    nodes: usize,
+    truncated: bool,
+}
+
+impl BreakIndex {
+    fn build(body: &[Stmt], label: LabelId) -> Self {
+        let mut ix = Self {
+            label,
+            stmts: HashSet::new(),
+            exprs: HashSet::new(),
+            nodes: 0,
+            truncated: false,
+        };
+        ix.visit_stmts(body, 0);
+        ix
+    }
+
+    fn visit_stmts(&mut self, stmts: &[Stmt], depth: usize) -> bool {
+        if depth > WALK_DEPTH {
+            self.truncated = true;
+            return false;
+        }
+        let mut any = false;
+        for s in stmts {
+            any |= self.visit_stmt(s, depth);
+        }
+        any
+    }
+
+    fn visit_stmt(&mut self, s: &Stmt, depth: usize) -> bool {
+        self.nodes = self.nodes.saturating_add(1);
+        let mut hit = matches!(s, Stmt::Break(Some(l)) if *l == self.label);
+        walk::stmt_parts(s, &mut |p| match p {
+            Part::Stmts(l) => hit |= self.visit_stmts(l, depth + 1),
+            Part::Expr(e) => hit |= self.visit_expr(e, depth + 1),
+        });
+        if hit {
+            self.stmts.insert(node_addr(s));
+        }
+        hit
+    }
+
+    fn visit_expr(&mut self, e: &Expr, depth: usize) -> bool {
+        if depth > WALK_DEPTH {
+            self.truncated = true;
+            return false;
+        }
+        self.nodes = self.nodes.saturating_add(1);
+        let mut hit = matches!(
+            &e.kind,
+            ExprKind::Elvis { default, .. }
+                if matches!(**default, ElvisDefault::Break(Some(l)) if l == self.label)
+        );
+        walk::expr_parts(e, &mut |p| match p {
+            Part::Expr(x) => hit |= self.visit_expr(x, depth + 1),
+            Part::Stmts(l) => hit |= self.visit_stmts(l, depth + 1),
+        });
+        if hit {
+            self.exprs.insert(node_addr(e));
+        }
+        hit
+    }
+
+    #[inline]
+    fn stmt_breaks(&self, s: &Stmt) -> bool {
+        self.stmts.contains(&node_addr(s))
+    }
+
+    #[inline]
+    fn expr_breaks(&self, e: &Expr) -> bool {
+        self.exprs.contains(&node_addr(e))
+    }
+}
+
+/// Zero-clone read-only summary of a continuation during [`precheck_list`].
+struct PreCont {
+    quiet: bool,
+    pure_exit: bool,
+    room: u32,
+    placed: u32,
+}
+
+impl PreCont {
+    fn remaining(&self) -> u32 {
+        self.room.saturating_sub(self.placed)
+    }
+}
+
+/// Whether `r` is a pure control-flow exit allowed at multiple `switch` exit sites (exact
+/// mirror of `Elim::exit_target`).
+fn is_pure_exit(r: &[Stmt], ret: Option<&JType>, locals: &[dexrs_ast::LocalDecl]) -> bool {
+    matches!(r, [Stmt::Return(None) | Stmt::Break(_) | Stmt::Continue(_)])
+        || matches!(
+            r,
+            [Stmt::Return(Some(e))]
+                if matches!(e.kind, ExprKind::Local(_) | ExprKind::Lit(_))
+                    && quiet_stmts(r, ret, locals)
+        )
+}
+
+/// Read-only mirror of [`insert_at_exits`]: counts exit sites in `stmts` and returns `None`
+/// whenever [`insert_at_exits`] is guaranteed to refuse (exit inside `try` body / `finally` /
+/// `synchronized`, or `sites > room`).
+fn count_exit_sites(
+    stmts: &[Stmt],
+    labels: &[LabelId],
+    unlabeled: bool,
+    sites: &mut u32,
+    room: u32,
+    depth: usize,
+) -> Option<()> {
+    if depth > WALK_DEPTH {
+        return None;
+    }
+    let is_exit = |s: &Stmt| match s {
+        Stmt::Break(Some(l)) => labels.contains(l),
+        Stmt::Break(None) => unlabeled,
+        _ => false,
+    };
+    let exits_in = |l: &[Stmt], unl: bool| {
+        labels.iter().any(|x| names_label(l, *x))
+            || (unl
+                && crate::tidy::util::jumps_out(
+                    l,
+                    crate::tidy::util::LoopTarget {
+                        labels: &[],
+                        is_loop: false,
+                    },
+                    false,
+                ))
+    };
+    for s in stmts {
+        if is_exit(s) {
+            if *sites >= room {
+                return None;
+            }
+            *sites = sites.saturating_add(1);
+            continue;
+        }
+        match s {
+            Stmt::If { then, else_, .. } => {
+                count_exit_sites(then, labels, unlabeled, sites, room, depth + 1)?;
+                count_exit_sites(else_, labels, unlabeled, sites, room, depth + 1)?;
+            }
+            Stmt::Nested(body) => {
+                count_exit_sites(body, labels, unlabeled, sites, room, depth + 1)?;
+            }
+            Stmt::Labeled { stmt, .. } => {
+                count_exit_sites(
+                    std::slice::from_ref(stmt),
+                    labels,
+                    unlabeled,
+                    sites,
+                    room,
+                    depth + 1,
+                )?;
+            }
+            Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::ForEach { body, .. }
+            | Stmt::ForIn { body, .. }
+            | Stmt::For { body, .. } => {
+                count_exit_sites(body, labels, false, sites, room, depth + 1)?;
+            }
+            Stmt::Switch { cases, .. } => {
+                for c in cases {
+                    count_exit_sites(&c.body, labels, false, sites, room, depth + 1)?;
+                }
+            }
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+                ..
+            } => {
+                if exits_in(body, unlabeled) {
+                    return None;
+                }
+                if let Some(f) = finally {
+                    if exits_in(f, unlabeled)
+                        || catches.iter().any(|c| exits_in(&c.body, unlabeled))
+                    {
+                        return None;
+                    }
+                } else {
+                    for c in catches {
+                        count_exit_sites(&c.body, labels, unlabeled, sites, room, depth + 1)?;
+                    }
+                }
+            }
+            Stmt::Synchronized { body, .. } if exits_in(body, unlabeled) => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+/// Conservative zero-clone pre-check mirroring [`Elim::process`] / [`Elim::transform`] /
+/// [`Elim::exit_target`]: returns `false` only when [`Elim`] is guaranteed to refuse the block,
+/// avoiding deep AST clones and repeated subtree walks for un-eliminatable blocks.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors Elim::process state without allocating or cloning"
+)]
+fn precheck_list(
+    ix: &BreakIndex,
+    stmts: &[Stmt],
+    cont: Option<usize>,
+    conts: &mut Vec<PreCont>,
+    ret: Option<&JType>,
+    locals: &[dexrs_ast::LocalDecl],
+    base: usize,
+    limit: usize,
+) -> bool {
+    if base > limit {
+        return false;
+    }
+    let mut holders: Vec<usize> = Vec::new();
+    let mut ends_at = None;
+    for (at, s) in stmts.iter().enumerate() {
+        if ix.stmt_breaks(s) {
+            if matches!(s, Stmt::Break(Some(l)) if *l == ix.label) {
+                ends_at = Some(at);
+                break;
+            }
+            holders.push(at);
+        }
+    }
+    let end = ends_at.unwrap_or(stmts.len());
+    let after_last_start = holders.last().map_or(0, |&h| h.saturating_add(1));
+    let after_last = stmts.get(after_last_start..end).unwrap_or(&[]);
+    let tail_completes = dexrs_ast::can_complete_normally(after_last);
+    let mut merged_cont = false;
+    if let (Some(cid), None) = (cont, ends_at) {
+        if tail_completes {
+            let Some(c) = conts.get_mut(cid) else {
+                return false;
+            };
+            if c.remaining() == 0 {
+                return false;
+            }
+            c.placed = c.placed.saturating_add(1);
+            merged_cont = true;
+        }
+    }
+    if holders.is_empty() {
+        return true;
+    }
+
+    let mut rest_nonempty = !after_last.is_empty() || merged_cont;
+    let (mut rest_quiet, mut rest_pure_exit, mut rest_copyable) = if !rest_nonempty {
+        (true, false, true)
+    } else if !merged_cont {
+        (
+            quiet_stmts(after_last, ret, locals),
+            is_pure_exit(after_last, ret, locals),
+            copyable(after_last),
+        )
+    } else {
+        let outer_quiet = cont.and_then(|cid| conts.get(cid)).is_some_and(|c| c.quiet);
+        let outer_pure = cont
+            .and_then(|cid| conts.get(cid))
+            .is_some_and(|c| c.pure_exit);
+        let outer_copyable = cont
+            .and_then(|cid| conts.get(cid))
+            .is_some_and(|c| c.room > 1);
+        (
+            quiet_stmts(after_last, ret, locals) && outer_quiet,
+            after_last.is_empty() && outer_pure,
+            // Conservative: if `after_last` + outer could still fit `MAX_TAIL`, allow `MAX_COPIES`
+            // only if both parts are copyable; otherwise `room = 1` is exact.
+            copyable(after_last) && outer_copyable,
+        )
+    };
+
+    for &h_idx in holders.iter().rev() {
+        let Some(stmt) = stmts.get(h_idx) else {
+            return false;
+        };
+        let k = if rest_nonempty {
+            conts.push(PreCont {
+                quiet: rest_quiet,
+                pure_exit: rest_pure_exit,
+                room: if rest_copyable { MAX_COPIES } else { 1 },
+                placed: 0,
+            });
+            Some(conts.len() - 1)
+        } else {
+            None
+        };
+        if !precheck_stmt(ix, stmt, k, conts, ret, locals, base, limit) {
+            return false;
+        }
+        // Every transformed holder produces a non-empty compound statement (never `quiet_stmts`,
+        // never `pure_exit`), and `If` is the only compound statement that `copyable()` can
+        // accept; for any non-`If` holder `copyable` is guaranteed false (`room = 1`).
+        rest_nonempty = true;
+        rest_quiet = false;
+        rest_pure_exit = false;
+        rest_copyable = matches!(stmt, Stmt::If { .. });
+    }
+    true
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors Elim::transform state without allocating or cloning"
+)]
+fn precheck_stmt(
+    ix: &BreakIndex,
+    s: &Stmt,
+    k: Option<usize>,
+    conts: &mut Vec<PreCont>,
+    ret: Option<&JType>,
+    locals: &[dexrs_ast::LocalDecl],
+    base: usize,
+    limit: usize,
+) -> bool {
+    let inner = base.saturating_add(1);
+    match s {
+        Stmt::If { cond, then, else_ } => {
+            if ix.expr_breaks(cond) {
+                return false;
+            }
+            // Mirror `merge_nested` (read-only) so `inner` depth matches `Elim::transform`.
+            let mut cur_then = then.as_slice();
+            if else_.is_empty() {
+                for _ in 0..WALK_DEPTH {
+                    let [
+                        Stmt::If {
+                            then: sub_then,
+                            else_: sub_else,
+                            ..
+                        },
+                    ] = cur_then
+                    else {
+                        break;
+                    };
+                    if !sub_else.is_empty() || !sub_then.iter().any(|x| ix.stmt_breaks(x)) {
+                        break;
+                    }
+                    cur_then = sub_then.as_slice();
+                }
+            }
+            precheck_list(ix, cur_then, k, conts, ret, locals, inner, limit)
+                && precheck_list(ix, else_, k, conts, ret, locals, inner, limit)
+        }
+        Stmt::Nested(ys) => precheck_list(ix, ys, k, conts, ret, locals, inner, limit),
+        Stmt::Try {
+            resources,
+            body,
+            catches,
+            finally,
+        } => {
+            if finally
+                .as_deref()
+                .is_some_and(|f| f.iter().any(|st| ix.stmt_breaks(st)))
+            {
+                return false;
+            }
+            let body_reaches_k = dexrs_ast::can_complete_normally(body);
+            if let Some(cid) = k {
+                if finally.is_some() || !resources.is_empty() {
+                    return false;
+                }
+                let quiet = conts.get(cid).is_some_and(|c| c.quiet);
+                if !quiet {
+                    if body_reaches_k {
+                        return false;
+                    }
+                    let falling_catches = catches
+                        .iter()
+                        .filter(|cl| dexrs_ast::can_complete_normally(&cl.body))
+                        .count();
+                    if falling_catches > 1 {
+                        return false;
+                    }
+                }
+            }
+            let body_k = if body_reaches_k { k } else { None };
+            if !precheck_list(ix, body, body_k, conts, ret, locals, inner, limit) {
+                return false;
+            }
+            for cl in catches {
+                if !precheck_list(ix, &cl.body, k, conts, ret, locals, inner, limit) {
+                    return false;
+                }
+            }
+            true
+        }
+        Stmt::Synchronized { lock, body } => {
+            if k.is_some() || ix.expr_breaks(lock) {
+                return false;
+            }
+            precheck_list(ix, body, None, conts, ret, locals, inner, limit)
+        }
+        other => {
+            let mut labels = Vec::new();
+            let mut cur = other;
+            for _ in 0..8 {
+                match cur {
+                    Stmt::Labeled { label, stmt } => {
+                        labels.push(*label);
+                        cur = stmt;
+                    }
+                    _ => break,
+                }
+            }
+            labels.extend(own_label(cur));
+            let is_block = matches!(cur, Stmt::Nested(_));
+            let is_switch = matches!(cur, Stmt::Switch { .. });
+            if !is_block && !is_switch && !is_loop(cur) {
+                return false;
+            }
+            if is_block && labels.is_empty() {
+                return false;
+            }
+            if let Some(cid) = k {
+                let Some((room, pure_exit)) = conts.get(cid).map(|c| (c.remaining(), c.pure_exit))
+                else {
+                    return false;
+                };
+                let mut sites = 0u32;
+                if is_block {
+                    let Stmt::Nested(ys) = cur else {
+                        return false;
+                    };
+                    if count_exit_sites(ys, &labels, false, &mut sites, room, 0).is_none() {
+                        return false;
+                    }
+                    if dexrs_ast::can_complete_normally(ys) {
+                        sites = sites.saturating_add(1);
+                    }
+                    if sites > room {
+                        return false;
+                    }
+                } else if is_switch {
+                    let Stmt::Switch { cases, .. } = cur else {
+                        return false;
+                    };
+                    if !cases.iter().any(|c| c.labels.is_empty()) {
+                        return false;
+                    }
+                    for c in cases {
+                        if count_exit_sites(&c.body, &labels, true, &mut sites, room, 0).is_none() {
+                            return false;
+                        }
+                    }
+                    if let Some(last) = cases.last() {
+                        if dexrs_ast::can_complete_normally(&last.body) {
+                            sites = sites.saturating_add(1);
+                        }
+                    }
+                    if sites > room || (sites > 1 && !pure_exit) {
+                        return false;
+                    }
+                } else {
+                    if !infinite(cur) {
+                        return false;
+                    }
+                    let mut ok = true;
+                    walk::stmt_parts(cur, &mut |p| {
+                        if ok {
+                            if let Part::Stmts(l) = p {
+                                ok = count_exit_sites(l, &labels, true, &mut sites, room, 0)
+                                    .is_some();
+                            }
+                        }
+                    });
+                    if !ok || sites > room {
+                        return false;
+                    }
+                }
+                if let Some(c) = conts.get_mut(cid) {
+                    c.placed = c.placed.saturating_add(sites);
+                }
+            }
+            true
+        }
+    }
+}
+
 /// The statements of labeled statement `stmt` (labeled `label`) rewritten without any
 /// `break label`, nesting at most `limit` levels, or `None` when the rewrite is refused.
 fn eliminate(
@@ -1212,14 +1832,31 @@ fn eliminate(
     ret: Option<JType>,
     limit: usize,
 ) -> Option<Vec<Stmt>> {
-    let body = match stmt {
-        Stmt::Nested(b) => b.clone(),
-        other => vec![other.clone()],
+    let body_slice: &[Stmt] = match stmt {
+        Stmt::Nested(b) => b.as_slice(),
+        other => std::slice::from_ref(other),
     };
-    let size = walk::node_count(&body) as u64;
+    let ix = BreakIndex::build(body_slice, label);
+    let size = ix.nodes as u64;
     if !cx.charge(size.saturating_add(1)) {
         return None;
     }
+    let mut pre_conts = Vec::new();
+    if !ix.truncated
+        && !precheck_list(
+            &ix,
+            body_slice,
+            None,
+            &mut pre_conts,
+            ret.as_ref(),
+            &cx.locals,
+            0,
+            limit,
+        )
+    {
+        return None;
+    }
+    let body = body_slice.to_vec();
     let finals = cx
         .locals
         .iter()
@@ -1236,6 +1873,7 @@ fn eliminate(
         conts: Vec::new(),
         work: 0,
         finals,
+        has_expr_break: ix.truncated || !ix.exprs.is_empty(),
     };
     let out = e.process(body, None, 0);
     // The work beyond the one copy charged above.
@@ -1645,6 +2283,7 @@ mod tests {
             conts: Vec::new(),
             work: 0,
             finals: Vec::new(),
+            has_expr_break: true,
         };
         let (out, _) = e.process(body, None, 0)?;
         (e.copies_allowed() && !names_label(&out, LabelId(0))).then_some(out)

@@ -6,14 +6,14 @@
 //! edge of both graphs. Where neither side duplicated blocks, the states form a bijection of
 //! blocks and `M` a bijection of values.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use dexrs_ir::Fuel;
 
 use crate::Rejection;
 use crate::canon::{
     CanonBlockId, CanonConst, CanonIr, CanonOp, CanonOperand, CanonPred, CanonProv, CanonTerm,
-    CanonValueId,
+    CanonValueId, FxBuildHasher,
 };
 
 /// Outcome of [`compare`].
@@ -54,64 +54,58 @@ impl HalfDom {
                 nearest_pure_dom: Vec::new(),
             });
         }
-        let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
-        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
-        for (bi, blk) in ir.blocks.iter().enumerate() {
-            fuel.consume(1).ok()?;
-            let entry_n = bi * 2;
-            let rest_n = bi * 2 + 1;
-            if let Some(s) = succs.get_mut(entry_n) {
-                s.push(rest_n);
-            }
-            if let Some(p) = preds.get_mut(rest_n) {
-                p.push(entry_n);
-            }
-            for catch in &blk.catches {
-                let h = catch.handler.index() * 2;
-                if h < n_nodes {
-                    if let Some(s) = succs.get_mut(entry_n) {
-                        s.push(h);
-                    }
-                    if let Some(p) = preds.get_mut(h) {
-                        p.push(entry_n);
-                    }
-                }
-            }
-            blk.term.for_each_target(|t| {
-                let tn = t.index() * 2;
-                if tn < n_nodes {
-                    if let Some(s) = succs.get_mut(rest_n) {
-                        s.push(tn);
-                    }
-                    if let Some(p) = preds.get_mut(tn) {
-                        p.push(rest_n);
-                    }
-                }
-            });
-        }
+        fuel.consume(n_blocks as u64).ok()?;
 
-        // Iterative DFS to compute RPO from `entry_of(ir.entry)`.
+        // Iterative 2-state DFS to compute RPO from `entry_of(ir.entry)` directly over `ir.blocks`
+        // without allocating per-node `succs` / `preds` vectors.
         let start = ir.entry.index() * 2;
         let mut visited = vec![false; n_nodes];
         let mut post = Vec::with_capacity(n_nodes);
-        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        let mut stack: Vec<(usize, bool)> = Vec::with_capacity(n_nodes.saturating_mul(2));
         if let Some(v) = visited.get_mut(start) {
             *v = true;
+            stack.push((start, false));
         }
-        while let Some((u, idx)) = stack.last_mut() {
+        while let Some((u, expanded)) = stack.pop() {
             fuel.consume(1).ok()?;
-            let next_v = succs.get(*u).and_then(|s| s.get(*idx)).copied();
-            if let Some(v) = next_v {
-                *idx += 1;
-                if visited.get(v).copied() == Some(false) {
-                    if let Some(slot) = visited.get_mut(v) {
+            if expanded {
+                post.push(u);
+                continue;
+            }
+            stack.push((u, true));
+            let bi = u / 2;
+            let Some(blk) = ir.blocks.get(bi) else {
+                continue;
+            };
+            if u % 2 == 0 {
+                // `entry_of(bi)` -> `rest_of(bi)` and catch handler entries.
+                for catch in &blk.catches {
+                    let h = catch.handler.index() * 2;
+                    if visited.get(h).copied() == Some(false) {
+                        if let Some(slot) = visited.get_mut(h) {
+                            *slot = true;
+                        }
+                        stack.push((h, false));
+                    }
+                }
+                let rest_n = u + 1;
+                if visited.get(rest_n).copied() == Some(false) {
+                    if let Some(slot) = visited.get_mut(rest_n) {
                         *slot = true;
                     }
-                    stack.push((v, 0));
+                    stack.push((rest_n, false));
                 }
             } else {
-                post.push(*u);
-                stack.pop();
+                // `rest_of(bi)` -> normal successor entries.
+                blk.term.for_each_target(|t| {
+                    let tn = t.index() * 2;
+                    if visited.get(tn).copied() == Some(false) {
+                        if let Some(slot) = visited.get_mut(tn) {
+                            *slot = true;
+                        }
+                        stack.push((tn, false));
+                    }
+                });
             }
         }
         post.reverse(); // now RPO
@@ -133,30 +127,51 @@ impl HalfDom {
             changed = false;
             for &b in post.iter().skip(1) {
                 fuel.consume(1).ok()?;
-                let mut new_idom: Option<usize> = None;
-                if let Some(ps) = preds.get(b) {
-                    for &p in ps {
-                        if idom.get(p).copied().flatten().is_some() {
-                            new_idom = Some(match new_idom {
-                                None => p,
-                                Some(cur) => {
-                                    let mut b1 = p;
-                                    let mut b2 = cur;
-                                    while b1 != b2 {
-                                        fuel.consume(1).ok()?;
-                                        while rpo(b1) > rpo(b2) {
-                                            b1 = idom.get(b1).copied().flatten().unwrap_or(start);
+                let new_idom = if b % 2 == 1 {
+                    // `rest_of(bi)` has sole predecessor `entry_of(bi)`.
+                    let p = b - 1;
+                    idom.get(p).copied().flatten().map(|_| p)
+                } else {
+                    // `entry_of(bi)` predecessors come directly from `ir.blocks[bi].preds`.
+                    let mut acc: Option<usize> = None;
+                    if let Some(blk) = ir.blocks.get(b / 2) {
+                        for pe in &blk.preds {
+                            let p = if pe.is_catch {
+                                pe.block.index() * 2
+                            } else {
+                                pe.block.index() * 2 + 1
+                            };
+                            if idom.get(p).copied().flatten().is_some() {
+                                acc = Some(match acc {
+                                    None => p,
+                                    Some(cur) => {
+                                        let mut b1 = p;
+                                        let mut b2 = cur;
+                                        while b1 != b2 {
+                                            fuel.consume(1).ok()?;
+                                            while rpo(b1) > rpo(b2) {
+                                                b1 = idom
+                                                    .get(b1)
+                                                    .copied()
+                                                    .flatten()
+                                                    .unwrap_or(start);
+                                            }
+                                            while rpo(b2) > rpo(b1) {
+                                                b2 = idom
+                                                    .get(b2)
+                                                    .copied()
+                                                    .flatten()
+                                                    .unwrap_or(start);
+                                            }
                                         }
-                                        while rpo(b2) > rpo(b1) {
-                                            b2 = idom.get(b2).copied().flatten().unwrap_or(start);
-                                        }
+                                        b1
                                     }
-                                    b1
-                                }
-                            });
+                                });
+                            }
                         }
                     }
-                }
+                    acc
+                };
                 if new_idom.is_some() && idom.get(b).copied().flatten() != new_idom {
                     if let Some(slot) = idom.get_mut(b) {
                         *slot = new_idom;
@@ -166,16 +181,21 @@ impl HalfDom {
             }
         }
 
-        // Build dominator tree children and compute O(1) DFS `tin`/`tout` timestamps and
-        // `nearest_pure_dom` pointers.
-        let mut children: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+        // Build flat singly-linked dominator-tree child list (2 flat Vecs instead of `n_nodes` Vecs)
+        // and compute O(1) DFS `tin`/`tout` timestamps and `nearest_pure_dom` pointers.
+        let mut first_child = vec![usize::MAX; n_nodes];
+        let mut next_sibling = vec![usize::MAX; n_nodes];
         for (node, parent_opt) in idom.iter().enumerate() {
             if node == start {
                 continue;
             }
             if let Some(parent) = *parent_opt {
-                if let Some(ch) = children.get_mut(parent) {
-                    ch.push(node);
+                let prev = first_child.get(parent).copied().unwrap_or(usize::MAX);
+                if let Some(ns) = next_sibling.get_mut(node) {
+                    *ns = prev;
+                }
+                if let Some(fc) = first_child.get_mut(parent) {
+                    *fc = node;
                 }
             }
         }
@@ -183,12 +203,15 @@ impl HalfDom {
         let mut tout = vec![0u32; n_nodes];
         let mut nearest_pure_dom: Vec<Option<usize>> = vec![None; n_nodes];
         let mut timer = 0u32;
-        // Stack entries: `(node, child_idx, nearest_pure_ancestor)`.
-        let mut dfs_stack: Vec<(usize, usize, Option<usize>)> = vec![(start, 0, None)];
-        while let Some((u, ci, nearest_pure)) = dfs_stack.last_mut() {
+        // Stack entries: `(node, next_child_node, nearest_pure_ancestor, entered)`.
+        let start_child = first_child.get(start).copied().unwrap_or(usize::MAX);
+        let mut dfs_stack: Vec<(usize, usize, Option<usize>, bool)> = Vec::with_capacity(n_nodes);
+        dfs_stack.push((start, start_child, None, false));
+        while let Some((u, next_ch, nearest_pure, entered)) = dfs_stack.last_mut() {
             let u = *u;
             let nearest_pure = *nearest_pure;
-            if *ci == 0 {
+            if !*entered {
+                *entered = true;
                 fuel.consume(1).ok()?;
                 timer = timer.saturating_add(1);
                 if let Some(slot) = tin.get_mut(u) {
@@ -198,20 +221,21 @@ impl HalfDom {
                     *slot = nearest_pure;
                 }
             }
-            let next_child = children.get(u).and_then(|ch| ch.get(*ci)).copied();
-            if let Some(v) = next_child {
-                *ci += 1;
+            let v = *next_ch;
+            if v == usize::MAX {
+                if let Some(slot) = tout.get_mut(u) {
+                    *slot = timer;
+                }
+                dfs_stack.pop();
+            } else {
+                *next_ch = next_sibling.get(v).copied().unwrap_or(usize::MAX);
                 let has_pure_here = u % 2 == 1
                     && pure_by_block
                         .get(u / 2)
                         .is_some_and(|insts| !insts.is_empty());
                 let child_nearest = if has_pure_here { Some(u) } else { nearest_pure };
-                dfs_stack.push((v, 0, child_nearest));
-            } else {
-                if let Some(slot) = tout.get_mut(u) {
-                    *slot = timer;
-                }
-                dfs_stack.pop();
+                let v_fc = first_child.get(v).copied().unwrap_or(usize::MAX);
+                dfs_stack.push((v, v_fc, child_nearest, false));
             }
         }
 
@@ -333,58 +357,229 @@ impl StateRel {
 /// maps normal successor edge `i` (in `term.targets()` order) to its index in `target.preds`,
 /// and catch edge `j` (in `catches` order) to its index in `handler.preds`.
 struct EdgeMap {
-    normal_pred_idx: Vec<Vec<usize>>,
-    catch_pred_idx: Vec<Vec<usize>>,
+    normal_pred_idx: Vec<usize>,
+    normal_offsets: Vec<usize>,
+    catch_pred_idx: Vec<usize>,
+    catch_offsets: Vec<usize>,
 }
 
 impl EdgeMap {
     fn build(ir: &CanonIr) -> Self {
         let n = ir.blocks.len();
-        let mut normal_pred_idx = vec![Vec::new(); n];
-        let mut catch_pred_idx = vec![Vec::new(); n];
+        let mut normal_pred_idx = Vec::with_capacity(n.saturating_mul(2));
+        let mut normal_offsets = Vec::with_capacity(n + 1);
+        let mut catch_pred_idx = Vec::new();
+        let mut catch_offsets = Vec::with_capacity(n + 1);
         let mut next_pred_cursor = vec![0usize; n];
-        for (bi, blk) in ir.blocks.iter().enumerate() {
+        for blk in &ir.blocks {
+            normal_offsets.push(normal_pred_idx.len());
             blk.term.for_each_target(|t| {
                 let ti = t.index();
                 let pos = next_pred_cursor.get(ti).copied().unwrap_or(0);
                 if let Some(c) = next_pred_cursor.get_mut(ti) {
                     *c += 1;
                 }
-                if let Some(v) = normal_pred_idx.get_mut(bi) {
-                    v.push(pos);
-                }
+                normal_pred_idx.push(pos);
             });
+            catch_offsets.push(catch_pred_idx.len());
             for catch in &blk.catches {
                 let hi = catch.handler.index();
                 let pos = next_pred_cursor.get(hi).copied().unwrap_or(0);
                 if let Some(c) = next_pred_cursor.get_mut(hi) {
                     *c += 1;
                 }
-                if let Some(v) = catch_pred_idx.get_mut(bi) {
-                    v.push(pos);
-                }
+                catch_pred_idx.push(pos);
             }
         }
+        normal_offsets.push(normal_pred_idx.len());
+        catch_offsets.push(catch_pred_idx.len());
         Self {
             normal_pred_idx,
+            normal_offsets,
             catch_pred_idx,
+            catch_offsets,
         }
     }
 
+    #[inline]
+    fn normal_slot(&self, b: CanonBlockId, idx: usize) -> usize {
+        self.normal_offsets
+            .get(b.index())
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(idx)
+    }
+
+    #[inline]
+    fn catch_slot(&self, b: CanonBlockId, idx: usize) -> usize {
+        self.catch_offsets
+            .get(b.index())
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(idx)
+    }
+
+    #[inline]
     fn normal(&self, b: CanonBlockId, idx: usize) -> usize {
         self.normal_pred_idx
-            .get(b.index())
-            .and_then(|v| v.get(idx))
+            .get(self.normal_slot(b, idx))
             .copied()
             .unwrap_or(0)
     }
 
+    #[inline]
     fn catch(&self, b: CanonBlockId, idx: usize) -> usize {
         self.catch_pred_idx
-            .get(b.index())
-            .and_then(|v| v.get(idx))
+            .get(self.catch_slot(b, idx))
             .copied()
             .unwrap_or(0)
+    }
+}
+
+/// Fast path for single-block methods with no catches, no phis, and `Return`/`Throw` terminators:
+/// skips `HalfDom`, `EdgeMap`, state map, worklist, and reachability allocations completely while
+/// returning bit-for-bit identical verdicts and rejections.
+fn compare_single_block(
+    l: &CanonIr,
+    r: &CanonIr,
+    blk_l: &crate::canon::CanonBlock,
+    blk_r: &crate::canon::CanonBlock,
+    fuel: &mut Fuel,
+) -> SimResult {
+    let bl = l.entry;
+    let br = r.entry;
+    let cost = 1u64.saturating_add(blk_l.insts.len() as u64);
+    if fuel.consume(cost).is_err() {
+        return SimResult::Budget;
+    }
+
+    let mut m_cur = StateRel::default();
+    if !l.params.is_empty() {
+        m_cur.pairs.reserve(l.params.len());
+        for (&pl, &pr) in l.params.iter().zip(&r.params) {
+            m_cur.insert_pair(pl, pr);
+        }
+    }
+
+    match (blk_l.exception, blk_r.exception) {
+        (Some(el), Some(er)) => m_cur.insert_pair(el, er),
+        (None, None) => {}
+        _ => {
+            return SimResult::Rejected(Rejection {
+                kind: "block".into(),
+                original: format!("b{}:{}", br.0, blk_r.term_prov).into(),
+                printed: format!("b{}:{}", bl.0, blk_l.term_prov).into(),
+                coroutine_check: None,
+            });
+        }
+    }
+
+    let mut eff_l: Vec<&crate::canon::CanonInst> = Vec::with_capacity(blk_l.insts.len());
+    let mut pure_l: Vec<&crate::canon::CanonInst> = Vec::new();
+    for inst in &blk_l.insts {
+        if inst.op.is_pure() {
+            pure_l.push(inst);
+        } else {
+            eff_l.push(inst);
+        }
+    }
+    let mut eff_r: Vec<&crate::canon::CanonInst> = Vec::with_capacity(blk_r.insts.len());
+    let mut pure_r: Vec<&crate::canon::CanonInst> = Vec::new();
+    for inst in &blk_r.insts {
+        if inst.op.is_pure() {
+            pure_r.push(inst);
+        } else {
+            eff_r.push(inst);
+        }
+    }
+
+    if eff_l.len() != eff_r.len() {
+        let orig_prov = eff_r
+            .get(eff_l.len())
+            .or_else(|| eff_r.first())
+            .map_or(blk_r.term_prov, |i| i.prov);
+        let print_prov = eff_l
+            .get(eff_r.len())
+            .or_else(|| eff_l.first())
+            .map_or(blk_l.term_prov, |i| i.prov);
+        return SimResult::Rejected(Rejection {
+            kind: "instruction".into(),
+            original: format!("b{}:{orig_prov} len={}", br.0, eff_r.len()).into(),
+            printed: format!("b{}:{print_prov} len={}", bl.0, eff_l.len()).into(),
+            coroutine_check: None,
+        });
+    }
+
+    let pure_ctx = if !pure_l.is_empty() && !pure_r.is_empty() {
+        let Some(ctx) = PureIndex::build(&pure_l, &pure_r, fuel) else {
+            return SimResult::Budget;
+        };
+        if ctx.saturate_initial(&mut m_cur, fuel).is_none() {
+            return SimResult::Budget;
+        }
+        Some(ctx)
+    } else {
+        None
+    };
+
+    for (il, ir) in eff_l.iter().zip(&eff_r) {
+        match match_op(&il.op, &ir.op, &m_cur) {
+            Ok(dst_pair) => {
+                if let Some((dl, dr)) = dst_pair {
+                    m_cur.insert_pair(dl, dr);
+                    if let Some(ctx) = &pure_ctx {
+                        if ctx.saturate_from_pair(dl, dr, &mut m_cur, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                    }
+                }
+            }
+            Err(kind) => {
+                return SimResult::Rejected(Rejection {
+                    kind: kind.into(),
+                    original: format!("b{}:{}", br.0, ir.prov).into(),
+                    printed: format!("b{}:{}", bl.0, il.prov).into(),
+                    coroutine_check: None,
+                });
+            }
+        }
+    }
+
+    match (&blk_l.term, &blk_r.term) {
+        (CanonTerm::Return(vl), CanonTerm::Return(vr)) => match (vl, vr) {
+            (None, None) => SimResult::Accepted,
+            (Some(a), Some(b)) if m_cur.related(a, b) => SimResult::Accepted,
+            (Some(_), Some(_)) => SimResult::Rejected(Rejection {
+                kind: "operand".into(),
+                original: format!("b{}:{}", br.0, blk_r.term_prov).into(),
+                printed: format!("b{}:{}", bl.0, blk_l.term_prov).into(),
+                coroutine_check: None,
+            }),
+            _ => SimResult::Rejected(Rejection {
+                kind: "terminator".into(),
+                original: format!("b{}:{}", br.0, blk_r.term_prov).into(),
+                printed: format!("b{}:{}", bl.0, blk_l.term_prov).into(),
+                coroutine_check: None,
+            }),
+        },
+        (CanonTerm::Throw(vl), CanonTerm::Throw(vr)) => {
+            if m_cur.related(vl, vr) {
+                SimResult::Accepted
+            } else {
+                SimResult::Rejected(Rejection {
+                    kind: "operand".into(),
+                    original: format!("b{}:{}", br.0, blk_r.term_prov).into(),
+                    printed: format!("b{}:{}", bl.0, blk_l.term_prov).into(),
+                    coroutine_check: None,
+                })
+            }
+        }
+        _ => SimResult::Rejected(Rejection {
+            kind: "terminator".into(),
+            original: format!("b{}:{}", br.0, blk_r.term_prov).into(),
+            printed: format!("b{}:{}", bl.0, blk_l.term_prov).into(),
+            coroutine_check: None,
+        }),
     }
 }
 
@@ -406,6 +601,20 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
             printed: format!("params({})", l.params.len()).into(),
             coroutine_check: None,
         });
+    }
+
+    if let ([blk_l], [blk_r]) = (l.blocks.as_slice(), r.blocks.as_slice()) {
+        if l.entry.index() == 0
+            && r.entry.index() == 0
+            && blk_l.catches.is_empty()
+            && blk_r.catches.is_empty()
+            && blk_l.phis.is_empty()
+            && blk_r.phis.is_empty()
+            && matches!(blk_l.term, CanonTerm::Return(_) | CanonTerm::Throw(_))
+            && matches!(blk_r.term, CanonTerm::Return(_) | CanonTerm::Throw(_))
+        {
+            return compare_single_block(l, r, blk_l, blk_r, fuel);
+        }
     }
 
     let mut pure_by_block_l: Vec<Vec<&crate::canon::CanonInst>> =
@@ -440,21 +649,23 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
     }
 
     let start = (l.entry, r.entry);
-    let mut states: BTreeMap<(CanonBlockId, CanonBlockId), StateRel> = BTreeMap::new();
+    let mut states: HashMap<(CanonBlockId, CanonBlockId), StateRel, FxBuildHasher> =
+        HashMap::with_capacity_and_hasher(l.blocks.len().max(r.blocks.len()), FxBuildHasher);
     states.insert(start, init_rel);
     let mut worklist: VecDeque<(CanonBlockId, CanonBlockId)> = VecDeque::new();
     worklist.push_back(start);
 
-    // Paired edges for §4 coverage: `(src_block, outgoing_edge_tag)` where tag distinguishes
-    // normal succ index vs catch index.
-    let mut covered_l_normal: BTreeSet<(CanonBlockId, usize)> = BTreeSet::new();
-    let mut covered_r_normal: BTreeSet<(CanonBlockId, usize)> = BTreeSet::new();
-    let mut covered_l_catch: BTreeSet<(CanonBlockId, usize)> = BTreeSet::new();
-    let mut covered_r_catch: BTreeSet<(CanonBlockId, usize)> = BTreeSet::new();
-    let mut covered_silent_l: BTreeSet<CanonBlockId> = BTreeSet::new();
-    let mut covered_silent_r: BTreeSet<CanonBlockId> = BTreeSet::new();
+    // Paired edges for §4 coverage, stored in flat `Vec<bool>` indexed via `EdgeMap` slots.
+    let mut covered_l_normal: Vec<bool> = vec![false; edges_l.normal_pred_idx.len()];
+    let mut covered_r_normal: Vec<bool> = vec![false; edges_r.normal_pred_idx.len()];
+    let mut covered_l_catch: Vec<bool> = vec![false; edges_l.catch_pred_idx.len()];
+    let mut covered_r_catch: Vec<bool> = vec![false; edges_r.catch_pred_idx.len()];
+    let mut covered_silent_l: Vec<bool> = vec![false; l.blocks.len()];
+    let mut covered_silent_r: Vec<bool> = vec![false; r.blocks.len()];
     let mut eff_l: Vec<&crate::canon::CanonInst> = Vec::new();
     let mut eff_r: Vec<&crate::canon::CanonInst> = Vec::new();
+    let mut pure_l_buf: Vec<&crate::canon::CanonInst> = Vec::new();
+    let mut pure_r_buf: Vec<&crate::canon::CanonInst> = Vec::new();
 
     while let Some((bl, br)) = worklist.pop_front() {
         let Some(entry_rel) = states.get(&(bl, br)).cloned() else {
@@ -519,8 +730,12 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                     coroutine_check: None,
                 });
             }
-            covered_l_catch.insert((bl, ci));
-            covered_r_catch.insert((br, ci));
+            if let Some(s) = covered_l_catch.get_mut(edges_l.catch_slot(bl, ci)) {
+                *s = true;
+            }
+            if let Some(s) = covered_r_catch.get_mut(edges_r.catch_slot(br, ci)) {
+                *s = true;
+            }
             let pl_idx = edges_l.catch(bl, ci);
             let pr_idx = edges_r.catch(br, ci);
             let Some(next_rel) = transfer(
@@ -559,26 +774,42 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
             if !has_eff_l && has_eff_r && b_l.exception.is_none() && b_l.catches.is_empty() {
                 if let CanonTerm::Goto(next_l) = b_l.term {
                     if next_l != cur_bl {
-                        let Some(pl) =
-                            dominating_pure_insts(&pure_by_block_l, &dom_l, cur_bl, fuel)
-                        else {
-                            return SimResult::Budget;
-                        };
-                        let Some(pr) =
-                            dominating_pure_insts(&pure_by_block_r, &dom_r, cur_br, fuel)
-                        else {
-                            return SimResult::Budget;
-                        };
-                        if saturate_pure(&pl, &pr, &mut m_cur, fuel).is_none() {
+                        if dominating_pure_insts_into(
+                            &pure_by_block_l,
+                            &dom_l,
+                            cur_bl,
+                            &mut pure_l_buf,
+                            fuel,
+                        )
+                        .is_none()
+                        {
                             return SimResult::Budget;
                         }
-                        covered_l_normal.insert((cur_bl, 0));
+                        if dominating_pure_insts_into(
+                            &pure_by_block_r,
+                            &dom_r,
+                            cur_br,
+                            &mut pure_r_buf,
+                            fuel,
+                        )
+                        .is_none()
+                        {
+                            return SimResult::Budget;
+                        }
+                        if saturate_pure(&pure_l_buf, &pure_r_buf, &mut m_cur, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                        if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(cur_bl, 0)) {
+                            *s = true;
+                        }
                         let pl_idx = edges_l.normal(cur_bl, 0);
                         if step_phi_l(l, &dom_l, &mut m_cur, next_l, pl_idx, fuel).is_none() {
                             return SimResult::Budget;
                         }
                         cur_bl = next_l;
-                        covered_silent_l.insert(cur_bl);
+                        if let Some(s) = covered_silent_l.get_mut(cur_bl.index()) {
+                            *s = true;
+                        }
                         continue;
                     }
                 }
@@ -586,26 +817,42 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
             if has_eff_l && !has_eff_r && b_r.exception.is_none() && b_r.catches.is_empty() {
                 if let CanonTerm::Goto(next_r) = b_r.term {
                     if next_r != cur_br {
-                        let Some(pl) =
-                            dominating_pure_insts(&pure_by_block_l, &dom_l, cur_bl, fuel)
-                        else {
-                            return SimResult::Budget;
-                        };
-                        let Some(pr) =
-                            dominating_pure_insts(&pure_by_block_r, &dom_r, cur_br, fuel)
-                        else {
-                            return SimResult::Budget;
-                        };
-                        if saturate_pure(&pl, &pr, &mut m_cur, fuel).is_none() {
+                        if dominating_pure_insts_into(
+                            &pure_by_block_l,
+                            &dom_l,
+                            cur_bl,
+                            &mut pure_l_buf,
+                            fuel,
+                        )
+                        .is_none()
+                        {
                             return SimResult::Budget;
                         }
-                        covered_r_normal.insert((cur_br, 0));
+                        if dominating_pure_insts_into(
+                            &pure_by_block_r,
+                            &dom_r,
+                            cur_br,
+                            &mut pure_r_buf,
+                            fuel,
+                        )
+                        .is_none()
+                        {
+                            return SimResult::Budget;
+                        }
+                        if saturate_pure(&pure_l_buf, &pure_r_buf, &mut m_cur, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                        if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(cur_br, 0)) {
+                            *s = true;
+                        }
                         let pr_idx = edges_r.normal(cur_br, 0);
                         if step_phi_r(r, &dom_r, &mut m_cur, next_r, pr_idx, fuel).is_none() {
                             return SimResult::Budget;
                         }
                         cur_br = next_r;
-                        covered_silent_r.insert(cur_br);
+                        if let Some(s) = covered_silent_r.get_mut(cur_br.index()) {
+                            *s = true;
+                        }
                         continue;
                     }
                 }
@@ -651,8 +898,12 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                         coroutine_check: None,
                     });
                 }
-                covered_l_catch.insert((bl, ci));
-                covered_r_catch.insert((br, ci));
+                if let Some(s) = covered_l_catch.get_mut(edges_l.catch_slot(bl, ci)) {
+                    *s = true;
+                }
+                if let Some(s) = covered_r_catch.get_mut(edges_r.catch_slot(br, ci)) {
+                    *s = true;
+                }
                 let pl_idx = edges_l.catch(bl, ci);
                 let pr_idx = edges_r.catch(br, ci);
                 let Some(next_rel) = transfer(
@@ -688,12 +939,14 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
         // pure-expression hoisting/sinking across dominating blocks (e.g. `IntToByte` computed
         // before vs after a diamond) is matched accurately without allowing any reordering of
         // effectful instructions!
-        let Some(pure_l) = dominating_pure_insts(&pure_by_block_l, &dom_l, bl, fuel) else {
+        if dominating_pure_insts_into(&pure_by_block_l, &dom_l, bl, &mut pure_l_buf, fuel).is_none()
+        {
             return SimResult::Budget;
-        };
-        let Some(pure_r) = dominating_pure_insts(&pure_by_block_r, &dom_r, br, fuel) else {
+        }
+        if dominating_pure_insts_into(&pure_by_block_r, &dom_r, br, &mut pure_r_buf, fuel).is_none()
+        {
             return SimResult::Budget;
-        };
+        }
 
         if eff_l.len() != eff_r.len() {
             let orig_prov = eff_r
@@ -712,22 +965,26 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
             });
         }
 
-        let Some(pure_ctx) = PureIndex::build(&pure_l, &pure_r, fuel) else {
-            return SimResult::Budget;
+        let pure_ctx = if !pure_l_buf.is_empty() && !pure_r_buf.is_empty() {
+            let Some(ctx) = PureIndex::build(&pure_l_buf, &pure_r_buf, fuel) else {
+                return SimResult::Budget;
+            };
+            if ctx.saturate_initial(&mut m_cur, fuel).is_none() {
+                return SimResult::Budget;
+            }
+            Some(ctx)
+        } else {
+            None
         };
-        if pure_ctx.saturate_initial(&mut m_cur, fuel).is_none() {
-            return SimResult::Budget;
-        }
         for (il, ir) in eff_l.iter().zip(&eff_r) {
             match match_op(&il.op, &ir.op, &m_cur) {
                 Ok(dst_pair) => {
                     if let Some((dl, dr)) = dst_pair {
                         m_cur.insert_pair(dl, dr);
-                        if pure_ctx
-                            .saturate_from_pair(dl, dr, &mut m_cur, fuel)
-                            .is_none()
-                        {
-                            return SimResult::Budget;
+                        if let Some(ctx) = &pure_ctx {
+                            if ctx.saturate_from_pair(dl, dr, &mut m_cur, fuel).is_none() {
+                                return SimResult::Budget;
+                            }
                         }
                     }
                 }
@@ -764,26 +1021,42 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                     {
                         break;
                     }
-                    covered_l_normal.insert((eff_bl, 0));
+                    if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(eff_bl, 0)) {
+                        *s = true;
+                    }
                     let pl_idx = edges_l.normal(eff_bl, 0);
                     if step_phi_l(l, &dom_l, &mut m_cur, *next_l, pl_idx, fuel).is_none() {
                         return SimResult::Budget;
                     }
-                    let Some(npure_l) =
-                        dominating_pure_insts(&pure_by_block_l, &dom_l, *next_l, fuel)
-                    else {
+                    if dominating_pure_insts_into(
+                        &pure_by_block_l,
+                        &dom_l,
+                        *next_l,
+                        &mut pure_l_buf,
+                        fuel,
+                    )
+                    .is_none()
+                    {
                         return SimResult::Budget;
-                    };
-                    let Some(npure_r) =
-                        dominating_pure_insts(&pure_by_block_r, &dom_r, eff_br, fuel)
-                    else {
+                    }
+                    if dominating_pure_insts_into(
+                        &pure_by_block_r,
+                        &dom_r,
+                        eff_br,
+                        &mut pure_r_buf,
+                        fuel,
+                    )
+                    .is_none()
+                    {
                         return SimResult::Budget;
-                    };
-                    if saturate_pure(&npure_l, &npure_r, &mut m_cur, fuel).is_none() {
+                    }
+                    if saturate_pure(&pure_l_buf, &pure_r_buf, &mut m_cur, fuel).is_none() {
                         return SimResult::Budget;
                     }
                     eff_bl = *next_l;
-                    covered_silent_l.insert(eff_bl);
+                    if let Some(s) = covered_silent_l.get_mut(eff_bl.index()) {
+                        *s = true;
+                    }
                     term_l = &nblk.term;
                 }
                 (other_l, CanonTerm::Goto(next_r)) if !matches!(other_l, CanonTerm::Goto(_)) => {
@@ -796,26 +1069,42 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                     {
                         break;
                     }
-                    covered_r_normal.insert((eff_br, 0));
+                    if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(eff_br, 0)) {
+                        *s = true;
+                    }
                     let pr_idx = edges_r.normal(eff_br, 0);
                     if step_phi_r(r, &dom_r, &mut m_cur, *next_r, pr_idx, fuel).is_none() {
                         return SimResult::Budget;
                     }
-                    let Some(npure_l) =
-                        dominating_pure_insts(&pure_by_block_l, &dom_l, eff_bl, fuel)
-                    else {
+                    if dominating_pure_insts_into(
+                        &pure_by_block_l,
+                        &dom_l,
+                        eff_bl,
+                        &mut pure_l_buf,
+                        fuel,
+                    )
+                    .is_none()
+                    {
                         return SimResult::Budget;
-                    };
-                    let Some(npure_r) =
-                        dominating_pure_insts(&pure_by_block_r, &dom_r, *next_r, fuel)
-                    else {
+                    }
+                    if dominating_pure_insts_into(
+                        &pure_by_block_r,
+                        &dom_r,
+                        *next_r,
+                        &mut pure_r_buf,
+                        fuel,
+                    )
+                    .is_none()
+                    {
                         return SimResult::Budget;
-                    };
-                    if saturate_pure(&npure_l, &npure_r, &mut m_cur, fuel).is_none() {
+                    }
+                    if saturate_pure(&pure_l_buf, &pure_r_buf, &mut m_cur, fuel).is_none() {
                         return SimResult::Budget;
                     }
                     eff_br = *next_r;
-                    covered_silent_r.insert(eff_br);
+                    if let Some(s) = covered_silent_r.get_mut(eff_br.index()) {
+                        *s = true;
+                    }
                     term_r = &nblk.term;
                 }
                 _ => break,
@@ -829,8 +1118,12 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
         };
         match (term_l, term_r) {
             (CanonTerm::Goto(tl), CanonTerm::Goto(tr)) => {
-                covered_l_normal.insert((bl, 0));
-                covered_r_normal.insert((br, 0));
+                if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(bl, 0)) {
+                    *s = true;
+                }
+                if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(br, 0)) {
+                    *s = true;
+                }
                 let pl_idx = edges_l.normal(bl, 0);
                 let pr_idx = edges_r.normal(br, 0);
                 let Some(next_rel) =
@@ -871,10 +1164,18 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                 } else {
                     (0usize, *tr, 1usize, *er)
                 };
-                covered_l_normal.insert((bl, 0));
-                covered_l_normal.insert((bl, 1));
-                covered_r_normal.insert((br, r_then_idx));
-                covered_r_normal.insert((br, r_else_idx));
+                if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(bl, 0)) {
+                    *s = true;
+                }
+                if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(bl, 1)) {
+                    *s = true;
+                }
+                if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(br, r_then_idx)) {
+                    *s = true;
+                }
+                if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(br, r_else_idx)) {
+                    *s = true;
+                }
 
                 let pl0 = edges_l.normal(bl, 0);
                 let pr0 = edges_r.normal(br, r_then_idx);
@@ -929,8 +1230,12 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                     });
                 }
                 for (idx, (&tl, &tr)) in cl.values().zip(cr.values()).enumerate() {
-                    covered_l_normal.insert((bl, idx));
-                    covered_r_normal.insert((br, idx));
+                    if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(bl, idx)) {
+                        *s = true;
+                    }
+                    if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(br, idx)) {
+                        *s = true;
+                    }
                     let pl_i = edges_l.normal(bl, idx);
                     let pr_i = edges_r.normal(br, idx);
                     let Some(rel) =
@@ -943,8 +1248,12 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                     }
                 }
                 let def_idx = cl.len();
-                covered_l_normal.insert((bl, def_idx));
-                covered_r_normal.insert((br, def_idx));
+                if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(bl, def_idx)) {
+                    *s = true;
+                }
+                if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(br, def_idx)) {
+                    *s = true;
+                }
                 let pl_d = edges_l.normal(bl, def_idx);
                 let pr_d = edges_r.normal(br, def_idx);
                 let Some(rel_d) =
@@ -1004,16 +1313,26 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
     let Some(reach_r) = reachable_blocks(r, fuel) else {
         return SimResult::Budget;
     };
-    let mut covered_l_blocks: BTreeSet<CanonBlockId> = states.keys().map(|&(bl, _)| bl).collect();
-    covered_l_blocks.extend(covered_silent_l);
-    let mut covered_r_blocks: BTreeSet<CanonBlockId> = states.keys().map(|&(_, br)| br).collect();
-    covered_r_blocks.extend(covered_silent_r);
+    let mut covered_l_blocks = covered_silent_l;
+    let mut covered_r_blocks = covered_silent_r;
+    for &(bl, br) in states.keys() {
+        if let Some(s) = covered_l_blocks.get_mut(bl.index()) {
+            *s = true;
+        }
+        if let Some(s) = covered_r_blocks.get_mut(br.index()) {
+            *s = true;
+        }
+    }
 
-    for &b in &reach_r {
-        if !covered_r_blocks.contains(&b) {
+    for (bi, &is_reach) in reach_r.iter().enumerate() {
+        if !is_reach {
+            continue;
+        }
+        let b = CanonBlockId(bi as u32);
+        if !covered_r_blocks.get(bi).copied().unwrap_or(false) {
             let prov = r
                 .blocks
-                .get(b.index())
+                .get(bi)
                 .map_or(CanonProv::Empty, |blk| blk.term_prov);
             return SimResult::Rejected(Rejection {
                 kind: "coverage".into(),
@@ -1022,9 +1341,13 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                 coroutine_check: None,
             });
         }
-        if let Some(blk) = r.blocks.get(b.index()) {
+        if let Some(blk) = r.blocks.get(bi) {
             for idx in 0..blk.term.target_count() {
-                if !covered_r_normal.contains(&(b, idx)) {
+                if !covered_r_normal
+                    .get(edges_r.normal_slot(b, idx))
+                    .copied()
+                    .unwrap_or(false)
+                {
                     return SimResult::Rejected(Rejection {
                         kind: "coverage".into(),
                         original: format!("b{}:edge[{idx}]", b.0).into(),
@@ -1034,7 +1357,11 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                 }
             }
             for ci in 0..blk.catches.len() {
-                if !covered_r_catch.contains(&(b, ci)) {
+                if !covered_r_catch
+                    .get(edges_r.catch_slot(b, ci))
+                    .copied()
+                    .unwrap_or(false)
+                {
                     return SimResult::Rejected(Rejection {
                         kind: "coverage".into(),
                         original: format!("b{}:catch[{ci}]", b.0).into(),
@@ -1045,11 +1372,15 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
             }
         }
     }
-    for &b in &reach_l {
-        if !covered_l_blocks.contains(&b) {
+    for (bi, &is_reach) in reach_l.iter().enumerate() {
+        if !is_reach {
+            continue;
+        }
+        let b = CanonBlockId(bi as u32);
+        if !covered_l_blocks.get(bi).copied().unwrap_or(false) {
             let prov = l
                 .blocks
-                .get(b.index())
+                .get(bi)
                 .map_or(CanonProv::Empty, |blk| blk.term_prov);
             return SimResult::Rejected(Rejection {
                 kind: "coverage".into(),
@@ -1058,9 +1389,13 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                 coroutine_check: None,
             });
         }
-        if let Some(blk) = l.blocks.get(b.index()) {
+        if let Some(blk) = l.blocks.get(bi) {
             for idx in 0..blk.term.target_count() {
-                if !covered_l_normal.contains(&(b, idx)) {
+                if !covered_l_normal
+                    .get(edges_l.normal_slot(b, idx))
+                    .copied()
+                    .unwrap_or(false)
+                {
                     return SimResult::Rejected(Rejection {
                         kind: "coverage".into(),
                         original: "extra".into(),
@@ -1070,7 +1405,11 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                 }
             }
             for ci in 0..blk.catches.len() {
-                if !covered_l_catch.contains(&(b, ci)) {
+                if !covered_l_catch
+                    .get(edges_l.catch_slot(b, ci))
+                    .copied()
+                    .unwrap_or(false)
+                {
                     return SimResult::Rejected(Rejection {
                         kind: "coverage".into(),
                         original: "extra".into(),
@@ -1188,19 +1527,20 @@ fn step_phi_r(
 }
 
 /// Collects all pure instructions in `b` and in blocks whose `rest_of` strictly dominates
-/// `entry_of(b)`, walking only dominator blocks that actually contain pure instructions.
-fn dominating_pure_insts<'a>(
+/// `entry_of(b)` into `out`, walking only dominator blocks that actually contain pure instructions.
+fn dominating_pure_insts_into<'a>(
     pure_by_block: &[Vec<&'a crate::canon::CanonInst>],
     dom: &HalfDom,
     b: CanonBlockId,
+    out: &mut Vec<&'a crate::canon::CanonInst>,
     fuel: &mut Fuel,
-) -> Option<Vec<&'a crate::canon::CanonInst>> {
+) -> Option<()> {
+    out.clear();
     let own = pure_by_block.get(b.index()).map_or(&[][..], Vec::as_slice);
     let mut cur = dom.nearest_pure_dom.get(b.index() * 2).copied().flatten();
     if own.is_empty() && cur.is_none() {
-        return Some(Vec::new());
+        return Some(());
     }
-    let mut out = Vec::with_capacity(own.len());
     out.extend_from_slice(own);
     while let Some(node) = cur {
         fuel.consume(1).ok()?;
@@ -1209,7 +1549,7 @@ fn dominating_pure_insts<'a>(
         }
         cur = dom.nearest_pure_dom.get(node).copied().flatten();
     }
-    Some(out)
+    Some(())
 }
 
 #[inline]
@@ -1223,28 +1563,11 @@ const fn pure_op_tag(op: &CanonOp) -> usize {
 }
 
 fn for_each_pure_use(op: &CanonOp, mut f: impl FnMut(CanonValueId)) {
-    match op {
-        CanonOp::Unary {
-            src: CanonOperand::Val(v),
-            ..
-        } => f(*v),
-        CanonOp::Binary { lhs, rhs, .. } | CanonOp::Compare { lhs, rhs, .. } => {
-            if let CanonOperand::Val(v) = lhs {
-                f(*v);
-            }
-            if let CanonOperand::Val(v) = rhs {
-                f(*v);
-            }
+    op.for_each_operand(|o| {
+        if let CanonOperand::Val(v) = o {
+            f(*v);
         }
-        CanonOp::Invoke { args, .. } => {
-            for a in args {
-                if let CanonOperand::Val(v) = a {
-                    f(*v);
-                }
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 /// Pre-indexed pure instructions for fast incremental saturation inside a paired block state.
@@ -1253,8 +1576,8 @@ struct PureIndex<'a> {
     pure_r: &'a [&'a crate::canon::CanonInst],
     buckets_l: [Vec<usize>; 4],
     buckets_r: [Vec<usize>; 4],
-    uses_l: BTreeMap<CanonValueId, Vec<usize>>,
-    uses_r: BTreeMap<CanonValueId, Vec<usize>>,
+    uses_l: HashMap<CanonValueId, Vec<usize>, FxBuildHasher>,
+    uses_r: HashMap<CanonValueId, Vec<usize>, FxBuildHasher>,
 }
 
 impl<'a> PureIndex<'a> {
@@ -1265,8 +1588,10 @@ impl<'a> PureIndex<'a> {
     ) -> Option<Self> {
         let mut buckets_l: [Vec<usize>; 4] = Default::default();
         let mut buckets_r: [Vec<usize>; 4] = Default::default();
-        let mut uses_l: BTreeMap<CanonValueId, Vec<usize>> = BTreeMap::new();
-        let mut uses_r: BTreeMap<CanonValueId, Vec<usize>> = BTreeMap::new();
+        let mut uses_l: HashMap<CanonValueId, Vec<usize>, FxBuildHasher> =
+            HashMap::with_hasher(FxBuildHasher);
+        let mut uses_r: HashMap<CanonValueId, Vec<usize>, FxBuildHasher> =
+            HashMap::with_hasher(FxBuildHasher);
         if !pure_l.is_empty() && !pure_r.is_empty() {
             for (idx, il) in pure_l.iter().enumerate() {
                 fuel.consume(1).ok()?;
@@ -1400,24 +1725,32 @@ fn saturate_pure(
     idx.saturate_initial(m, fuel)
 }
 
-fn reachable_blocks(ir: &CanonIr, fuel: &mut Fuel) -> Option<BTreeSet<CanonBlockId>> {
-    let mut seen = BTreeSet::new();
+fn reachable_blocks(ir: &CanonIr, fuel: &mut Fuel) -> Option<Vec<bool>> {
+    let mut seen = vec![false; ir.blocks.len()];
     let mut q = VecDeque::new();
-    seen.insert(ir.entry);
-    q.push_back(ir.entry);
+    if let Some(s) = seen.get_mut(ir.entry.index()) {
+        *s = true;
+        q.push_back(ir.entry);
+    }
     while let Some(b) = q.pop_front() {
         fuel.consume(1).ok()?;
         let Some(blk) = ir.blocks.get(b.index()) else {
             continue;
         };
         blk.term.for_each_target(|t| {
-            if seen.insert(t) {
-                q.push_back(t);
+            if let Some(s) = seen.get_mut(t.index()) {
+                if !*s {
+                    *s = true;
+                    q.push_back(t);
+                }
             }
         });
         for c in &blk.catches {
-            if seen.insert(c.handler) {
-                q.push_back(c.handler);
+            if let Some(s) = seen.get_mut(c.handler.index()) {
+                if !*s {
+                    *s = true;
+                    q.push_back(c.handler);
+                }
             }
         }
     }
@@ -1448,6 +1781,7 @@ fn transfer(
     )
     .ok()?;
     let mut next = StateRel::default();
+    next.pairs.reserve(m_edge.pairs.len());
     // 1. Keep pairs whose values both strictly dominate the targets (phis/Exception defined at
     //    `c_l`/`c_r` themselves are redefined on entry and must not carry over stale pairs!).
     for &(vl, vr) in &m_edge.pairs {
@@ -1537,7 +1871,7 @@ fn transfer(
 }
 
 fn propagate(
-    states: &mut BTreeMap<(CanonBlockId, CanonBlockId), StateRel>,
+    states: &mut HashMap<(CanonBlockId, CanonBlockId), StateRel, FxBuildHasher>,
     worklist: &mut VecDeque<(CanonBlockId, CanonBlockId)>,
     key: (CanonBlockId, CanonBlockId),
     incoming: StateRel,
@@ -2516,5 +2850,90 @@ mod tests {
 
         let mut ample_fuel = Fuel::new(20_000_000);
         assert_eq!(compare(&ir, &ir, &mut ample_fuel), SimResult::Accepted);
+    }
+
+    #[test]
+    fn pure_index_saturates_continuation_of_after_effectful_def() {
+        // `ContinuationOf` is pure and reads `completion`; when `completion` is produced by an
+        // effectful instruction in the same block, incremental `PureIndex::saturate_from_pair`
+        // must wake up `ContinuationOf` via `for_each_pure_use`.
+        let block = blk(
+            vec![
+                CanonInst {
+                    op: CanonOp::CheckCast {
+                        dst: CanonValueId(1),
+                        obj: CanonOperand::Val(CanonValueId(0)),
+                        ty: dexrs_model::TypeId(1),
+                    },
+                    prov: CanonProv::Static("cast"),
+                },
+                CanonInst {
+                    op: CanonOp::ContinuationOf {
+                        dst: CanonValueId(2),
+                        completion: CanonOperand::Val(CanonValueId(1)),
+                    },
+                    prov: CanonProv::Static("cont"),
+                },
+            ],
+            CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(2)))),
+        );
+        let ir = ir_of(vec![CanonValueId(0)], vec![block], 3);
+        let mut fuel = Fuel::new(100_000);
+        assert_eq!(compare(&ir, &ir, &mut fuel), SimResult::Accepted);
+    }
+
+    #[test]
+    fn single_block_nonzero_entry_matches_general_path() {
+        // Two single-block IRs with different `blocks[0]` returns but out-of-bounds `entry = b1`:
+        // the general path skips the missing entry block, whereas `compare_single_block` would
+        // compare `blocks[0]` directly and disagree with the general path.
+        let mut l1 = ir_of(
+            vec![],
+            vec![blk(
+                vec![],
+                CanonTerm::Return(Some(CanonOperand::Const(CanonConst::I32(1)))),
+            )],
+            0,
+        );
+        let mut r1 = ir_of(
+            vec![],
+            vec![blk(
+                vec![],
+                CanonTerm::Return(Some(CanonOperand::Const(CanonConst::I32(2)))),
+            )],
+            0,
+        );
+        l1.entry = CanonBlockId(1);
+        r1.entry = CanonBlockId(1);
+
+        // Same scenario with an extra unreachable block to force the general path.
+        let mut l2 = ir_of(
+            vec![],
+            vec![
+                blk(
+                    vec![],
+                    CanonTerm::Return(Some(CanonOperand::Const(CanonConst::I32(1)))),
+                ),
+                blk(vec![], CanonTerm::Return(None)),
+            ],
+            0,
+        );
+        let mut r2 = ir_of(
+            vec![],
+            vec![
+                blk(
+                    vec![],
+                    CanonTerm::Return(Some(CanonOperand::Const(CanonConst::I32(2)))),
+                ),
+                blk(vec![], CanonTerm::Return(None)),
+            ],
+            0,
+        );
+        l2.entry = CanonBlockId(2);
+        r2.entry = CanonBlockId(2);
+
+        let mut f1 = Fuel::new(100_000);
+        let mut f2 = Fuel::new(100_000);
+        assert_eq!(compare(&l1, &r1, &mut f1), compare(&l2, &r2, &mut f2));
     }
 }

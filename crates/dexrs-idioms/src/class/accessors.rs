@@ -82,41 +82,70 @@ impl ClassPass for Accessors {
         }
         let mut fired: Vec<(Owner, MethodId)> = Vec::new();
         let mut refused: Vec<(Owner, MethodId, &'static str)> = Vec::new();
-        let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
-            fired.clear();
-            refused.clear();
-            util::rewrite_unit_exprs(unit, &mut |class, owner, e| {
-                let ExprKind::Call {
+        // Fast read-only check before `util::guarded`: avoid cloning the whole `UnitAst` when
+        // `accessors` is empty or no expression calls any accessor outside its own body.
+        let has_call = if accessors.is_empty() {
+            false
+        } else {
+            let mut hit = false;
+            util::for_each_unit_expr(unit, &mut |_, owner, e| {
+                if hit {
+                    return;
+                }
+                if let ExprKind::Call {
                     recv: None,
                     target: InvokeTarget::Method(m),
                     kind: InvokeKind::Static,
-                    args,
                     ..
                 } = &e.kind
-                else {
-                    return false;
-                };
-                let Some(acc) = accessors.get(m) else {
-                    return false;
-                };
-                if owner == Owner::Method(*m) || exclude.contains(&owner.key()) {
-                    return false;
-                }
-                match inline(facts.plan.known(), acc, args, class) {
-                    Ok(new) => {
-                        let id = *m;
-                        walk::replace_expr(e, new);
-                        fired.push((owner, id));
-                        true
-                    }
-                    Err(why) => {
-                        refused.push((owner, *m, why));
-                        false
+                {
+                    if accessors.contains_key(m) && owner != Owner::Method(*m) {
+                        hit = true;
                     }
                 }
+            });
+            hit
+        };
+        let guard = if has_call {
+            util::guarded(unit, facts, fuel, |unit, exclude, _| {
+                fired.clear();
+                refused.clear();
+                util::rewrite_unit_exprs(unit, &mut |class, owner, e| {
+                    let ExprKind::Call {
+                        recv: None,
+                        target: InvokeTarget::Method(m),
+                        kind: InvokeKind::Static,
+                        args,
+                        ..
+                    } = &e.kind
+                    else {
+                        return false;
+                    };
+                    let Some(acc) = accessors.get(m) else {
+                        return false;
+                    };
+                    if owner == Owner::Method(*m) || exclude.contains(&owner.key()) {
+                        return false;
+                    }
+                    match inline(facts.plan.known(), acc, args, class) {
+                        Ok(new) => {
+                            let id = *m;
+                            walk::replace_expr(e, new);
+                            fired.push((owner, id));
+                            true
+                        }
+                        Err(why) => {
+                            refused.push((owner, *m, why));
+                            false
+                        }
+                    }
+                })
+                .0
             })
-            .0
-        });
+        } else {
+            let _ = fuel.consume(util::unit_size(unit));
+            util::Guarded::default()
+        };
         // A run the guard undid folded nothing.
         if guard.gave_up {
             fired.clear();

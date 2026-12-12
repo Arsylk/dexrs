@@ -43,19 +43,20 @@ use std::time::{Duration, Instant};
 
 use dexrs_ast::{
     Body, ClassNesting, Expr, ExprKind, HiddenReason, HideKind, JClassKind, JType, JTypeVarOwner,
-    KInit, KLocal, KNull, KType, KotlinBodyCx, KotlinHide, Literal, LocalDecl, LocalId,
+    KInit, KLambda, KLocal, KNull, KType, KotlinBodyCx, KotlinHide, Literal, LocalDecl, LocalId,
     LocalNavSpan, LocalRole, MemberAst, MemberKey, MethodKind, NameEnv, NameHint, NavSpans,
     PrintContext, PropRef, PropertyId, RESTRICTED_IDENTIFIERS, RefTarget, SourceMap, Stmt, Tier,
     UnitAst, is_java_identifier, print_java, print_kotlin, verify, verify_kotlin,
     verify_kotlin_class, verify_kotlin_method, verify_method,
 };
 use dexrs_idioms::{
-    COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
-    check_synth, check_types_with_fuel, common_passes, hide, printed_classes, printed_refs,
-    printed_refs_without, run_fixpoint, run_legalise, run_legalise_with, target_passes, walk,
+    COMMON_ORDER, FixpointReport, IdiomTarget, Pass, PlacementIndex, Scope, UnitFacts, UnitIndex,
+    check_expr, check_synth, check_types_with_fuel, common_passes, hide, printed_classes,
+    printed_refs, printed_refs_without, run_fixpoint_and_legalise, run_legalise, run_legalise_with,
+    target_passes, walk,
 };
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, MethodIr};
-use dexrs_kotlin::{check_kotlin_expr, check_kotlin_with_fuel};
+use dexrs_kotlin::{KotlinTypeErrorKind, check_kotlin_expr, check_kotlin_with_fuel};
 use dexrs_model::{AccessFlags, ClassId, CodeUnit, Enclosing, FieldId, MethodId};
 use dexrs_plugin::{Hooks, PassScope};
 use dexrs_types::{Type, TypeVar, TypeVarOwner};
@@ -538,7 +539,15 @@ fn whole(
 ) -> (UnitAst, FixpointReport) {
     let mut ast = crate::skeleton::build(cx, states);
     let budget = idiom_budget(cx, &ast, sets.whole.len());
-    let mut report = run_fixpoint(&mut ast, facts, &sets.whole, &mut Fuel::new(budget));
+    let (mut report, legal) = run_fixpoint_and_legalise(
+        &mut ast,
+        facts,
+        &sets.whole,
+        sets.legalise,
+        &mut Fuel::new(budget),
+        &mut Fuel::new(budget),
+        true,
+    );
     if report.budget_exhausted {
         budgets_hit.insert("idioms");
         let changed: Vec<MethodId> = if report.changed.is_empty() {
@@ -566,7 +575,6 @@ fn whole(
             }
         }
     }
-    let legal = sets.run_legalise(&mut ast, facts, &mut Fuel::new(budget));
     if legal.budget_exhausted {
         budgets_hit.insert("legalise");
         for st in states {
@@ -778,9 +786,16 @@ fn rebuild(
     let aside = SetAside::take(&mut ast, rebuilt);
     let budget = idiom_budget(cx, &ast, sets.bodies.len());
     let mut fuel = Fuel::new(budget);
-    let mut report = run_fixpoint(&mut ast, facts, &sets.bodies, &mut fuel);
+    let (mut report, legal) = run_fixpoint_and_legalise(
+        &mut ast,
+        facts,
+        &sets.bodies,
+        sets.legalise,
+        &mut fuel,
+        &mut Fuel::new(budget),
+        false,
+    );
     if !report.budget_exhausted {
-        let legal = sets.run_legalise(&mut ast, facts, &mut Fuel::new(budget));
         report.absorb(legal);
     }
     aside.restore(&mut ast);
@@ -2278,8 +2293,23 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
     // Into their methods, where nothing else names them.
     let mut placed_local = false;
     let mut names: BTreeMap<MethodId, BTreeSet<String>> = BTreeMap::new();
+    let mut pindex = if locals.len() >= 2 {
+        let ids: Vec<ClassId> = locals.iter().map(|&(id, _)| id).collect();
+        Some(PlacementIndex::build(ast, cx.program.symbols(), &ids))
+    } else {
+        None
+    };
     for (id, m) in locals {
-        if !only_named_in(cx, ast, id, m) {
+        let only_here = if let Some(pi) = pindex.as_ref() {
+            let method_ok = ast
+                .method(m)
+                .is_some_and(|(_, method)| method.hidden.is_none() && !method.has_no_body());
+            let id_ty = ast.class(id).map(|c| c.ty);
+            method_ok && id_ty.is_some_and(|ty| pi.only_named_in(id, ty, m))
+        } else {
+            only_named_in(cx, ast, id, m)
+        };
+        if !only_here {
             continue;
         }
         let Some(ty) = ast.class(id).map(|c| c.ty) else {
@@ -2311,6 +2341,9 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
         }
         stmts.insert(at.min(stmts.len()), Stmt::LocalClass(id));
         placed_local = true;
+        if let Some(pi) = pindex.as_mut() {
+            pi.move_to_local(id, m);
+        }
         for c in &mut ast.classes {
             c.members
                 .retain(|x| !matches!(x, MemberAst::Class(k) if *k == id));
@@ -3696,6 +3729,7 @@ fn check_kotlin_class_bodies(
             }
         }
     }
+    let ctor_id = kd.primary.as_ref().map(|p| p.ctor);
     for init in &kd.init_order {
         if let KInit::Block(stmts) = init {
             if stmts.is_empty() {
@@ -3704,21 +3738,501 @@ fn check_kotlin_class_bodies(
             let mut tmp = Body::new();
             tmp.locals.clone_from(&kd.locals);
             tmp.stmts.clone_from(stmts);
-            let mut fuel = Fuel::new(cx.opts.budgets.check);
-            if let Err(err) = check_kotlin_with_fuel(&tmp, &class_scope, &mut fuel) {
-                if let Some(m) = err
-                    .prov
-                    .map(|p| p.method)
-                    .or_else(|| first_stmts_prov(stmts))
-                {
-                    out.push(Failure {
-                        detail: Some(err.to_string()),
-                        ..Failure::new(m, err.fallback_reason(), false)
-                    });
+            let mut seen_methods: BTreeSet<MethodId> = BTreeSet::new();
+            // When an `init` block holds several independent folded lambdas (e.g. coroutine
+            // `launch { .. }` or MVI handler blocks), replacing the specific failing folded
+            // `KLambda`'s body with a `Nothing`-typed `throw` stub lets us discover other
+            // failing folded lambdas in the same round without changing any outer declaration,
+            // assignment, smart-cast stability, or expression type.
+            let throw_ty = cx.known.uoe.unwrap_or_else(|| cx.program.throwable_type());
+            for _ in 0..16 {
+                let mut fuel = Fuel::new(cx.opts.budgets.check);
+                let Err(err) = check_kotlin_with_fuel(&tmp, &class_scope, &mut fuel) else {
+                    break;
+                };
+                let prov_method = err.prov.map(|p| p.method);
+                let Some(report_m) = prov_method.or_else(|| first_stmts_prov(&tmp.stmts)) else {
+                    break;
+                };
+                if !seen_methods.insert(report_m) {
+                    break;
+                }
+                out.push(Failure {
+                    detail: Some(err.to_string()),
+                    ..Failure::new(report_m, err.fallback_reason(), false)
+                });
+                // Never stub on budget exhaustion or missing provenance: only stub a specific
+                // folded lambda whose provenance points to a method distinct from the enclosing
+                // constructor and that writes no outer local.
+                if err.kind == KotlinTypeErrorKind::Budget {
+                    break;
+                }
+                let Some(m) = prov_method else {
+                    break;
+                };
+                if is_enclosing_ctor(c, ctor_id, m) {
+                    break;
+                }
+                if !stub_failing_klambda(&mut tmp.stmts, m, err.stmt, throw_ty) {
+                    break;
                 }
             }
         }
     }
+}
+
+fn is_enclosing_ctor(c: &dexrs_ast::ClassAst, ctor_id: Option<MethodId>, m: MethodId) -> bool {
+    if ctor_id == Some(m) {
+        return true;
+    }
+    c.members.iter().any(|member| match member {
+        MemberAst::Method(x) => {
+            x.id == m && matches!(x.kind, MethodKind::Constructor | MethodKind::StaticInit)
+        }
+        _ => false,
+    })
+}
+
+struct KLambdaCandidate {
+    ordinal: usize,
+    lambda_depth: usize,
+    stmt_before: u32,
+    stmt_after: u32,
+    empty_stmts: bool,
+    has_value: bool,
+    mentions_method: bool,
+    writes_outer_local: bool,
+}
+
+impl KLambdaCandidate {
+    const fn encloses(&self, err_stmt: u32) -> bool {
+        if !self.empty_stmts {
+            err_stmt > self.stmt_before && err_stmt <= self.stmt_after
+        } else if self.has_value {
+            err_stmt >= self.stmt_before && err_stmt <= self.stmt_after
+        } else {
+            false
+        }
+    }
+}
+
+struct KLambdaScanner {
+    method: MethodId,
+    stmt: u32,
+    ordinal: usize,
+    lambda_depth: usize,
+    truncated: bool,
+    out: Vec<KLambdaCandidate>,
+}
+
+impl KLambdaScanner {
+    fn visit_stmts(&mut self, stmts: &[Stmt], depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.truncated = true;
+            return;
+        }
+        for s in stmts {
+            self.stmt = self.stmt.saturating_add(1);
+            self.visit_stmt_one(s, depth + 1);
+        }
+    }
+
+    fn visit_stmt_one(&mut self, s: &Stmt, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.truncated = true;
+            return;
+        }
+        match s {
+            // Matches `dexrs_kotlin::check::checker`: `Labeled` checks its inner statement
+            // without advancing `self.stmt`, and `For` visits `init`, `cond`, `body`, `update`.
+            Stmt::Labeled { stmt, .. } => self.visit_stmt_one(stmt, depth + 1),
+            Stmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                self.visit_stmts(init, depth + 1);
+                if let Some(c) = cond {
+                    self.visit_expr(c, depth + 1);
+                }
+                self.visit_stmts(body, depth + 1);
+                for u in update {
+                    self.visit_expr(u, depth + 1);
+                }
+            }
+            _ => {
+                walk::stmt_parts(s, &mut |p| match p {
+                    walk::Part::Stmts(list) => self.visit_stmts(list, depth + 1),
+                    walk::Part::Expr(e) => self.visit_expr(e, depth + 1),
+                });
+            }
+        }
+    }
+
+    fn visit_expr(&mut self, e: &Expr, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.truncated = true;
+            return;
+        }
+        if let ExprKind::KLambda(kl) = &e.kind {
+            let ordinal = self.ordinal;
+            self.ordinal = self.ordinal.saturating_add(1);
+            let lambda_depth = self.lambda_depth;
+            let stmt_before = self.stmt;
+            self.lambda_depth = self.lambda_depth.saturating_add(1);
+            self.visit_stmts(&kl.body.stmts, depth + 1);
+            if let Some(v) = &kl.body.value {
+                self.visit_expr(v, depth + 1);
+            }
+            self.lambda_depth = lambda_depth;
+            let stmt_after = self.stmt;
+            let mentions_method = stmts_mention_method(&kl.body.stmts, self.method)
+                || kl
+                    .body
+                    .value
+                    .as_deref()
+                    .is_some_and(|v| expr_mentions_method(v, self.method));
+            let writes_outer_local = klambda_writes_outer_local(kl);
+            self.out.push(KLambdaCandidate {
+                ordinal,
+                lambda_depth,
+                stmt_before,
+                stmt_after,
+                empty_stmts: kl.body.stmts.is_empty(),
+                has_value: kl.body.value.is_some(),
+                mentions_method,
+                writes_outer_local,
+            });
+            return;
+        }
+        walk::expr_parts(e, &mut |p| match p {
+            walk::Part::Expr(x) => self.visit_expr(x, depth + 1),
+            walk::Part::Stmts(list) => self.visit_stmts(list, depth + 1),
+        });
+    }
+}
+
+/// Replaces the body of the specific `ExprKind::KLambda` enclosing `err_stmt` for folded lambda
+/// `method` with a `Nothing`-typed `throw <throw_ty>()` stub. Returns `false` (leaving `stmts`
+/// untouched) if no unique innermost enclosing `KLambda` matches `method` and `err_stmt`, or if
+/// that lambda writes any outer local (which would alter `collect_body_stability` smart-cast
+/// stability for subsequent lambdas or the outer `init` block).
+fn stub_failing_klambda(
+    stmts: &mut [Stmt],
+    method: MethodId,
+    err_stmt: u32,
+    throw_ty: dexrs_model::TypeId,
+) -> bool {
+    let mut scanner = KLambdaScanner {
+        method,
+        stmt: 0,
+        ordinal: 0,
+        lambda_depth: 0,
+        truncated: false,
+        out: Vec::new(),
+    };
+    scanner.visit_stmts(stmts, 0);
+    if scanner.truncated {
+        return false;
+    }
+    let enclosing: Vec<&KLambdaCandidate> = scanner
+        .out
+        .iter()
+        .filter(|c| c.mentions_method && c.encloses(err_stmt))
+        .collect();
+    let Some(max_depth) = enclosing.iter().map(|c| c.lambda_depth).max() else {
+        return false;
+    };
+    let mut deepest = enclosing
+        .into_iter()
+        .filter(|c| c.lambda_depth == max_depth);
+    let (Some(target), None) = (deepest.next(), deepest.next()) else {
+        return false;
+    };
+    if target.writes_outer_local {
+        return false;
+    }
+    let target_ordinal = target.ordinal;
+    let mut cur_ordinal = 0usize;
+    stub_klambda_by_ordinal_stmts(stmts, target_ordinal, &mut cur_ordinal, throw_ty, 0)
+}
+
+fn stub_klambda_by_ordinal_stmts(
+    stmts: &mut [Stmt],
+    target: usize,
+    ordinal: &mut usize,
+    throw_ty: dexrs_model::TypeId,
+    depth: usize,
+) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    for s in stmts {
+        if stub_klambda_by_ordinal_stmt_one(s, target, ordinal, throw_ty, depth + 1) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stub_klambda_by_ordinal_stmt_one(
+    s: &mut Stmt,
+    target: usize,
+    ordinal: &mut usize,
+    throw_ty: dexrs_model::TypeId,
+    depth: usize,
+) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    match s {
+        Stmt::Labeled { stmt, .. } => {
+            stub_klambda_by_ordinal_stmt_one(stmt, target, ordinal, throw_ty, depth + 1)
+        }
+        Stmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            if stub_klambda_by_ordinal_stmts(init, target, ordinal, throw_ty, depth + 1) {
+                return true;
+            }
+            if let Some(c) = cond {
+                if stub_klambda_by_ordinal_expr(c, target, ordinal, throw_ty, depth + 1) {
+                    return true;
+                }
+            }
+            if stub_klambda_by_ordinal_stmts(body, target, ordinal, throw_ty, depth + 1) {
+                return true;
+            }
+            for u in update {
+                if stub_klambda_by_ordinal_expr(u, target, ordinal, throw_ty, depth + 1) {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => {
+            let mut hit = false;
+            walk::stmt_parts_mut(s, &mut |p| {
+                if hit {
+                    return;
+                }
+                match p {
+                    walk::PartMut::Stmts(list) => {
+                        hit = stub_klambda_by_ordinal_stmts(
+                            list,
+                            target,
+                            ordinal,
+                            throw_ty,
+                            depth + 1,
+                        );
+                    }
+                    walk::PartMut::Stmt(inner) => {
+                        hit = stub_klambda_by_ordinal_stmt_one(
+                            inner,
+                            target,
+                            ordinal,
+                            throw_ty,
+                            depth + 1,
+                        );
+                    }
+                    walk::PartMut::Expr(e) => {
+                        hit = stub_klambda_by_ordinal_expr(e, target, ordinal, throw_ty, depth + 1);
+                    }
+                }
+            });
+            hit
+        }
+    }
+}
+
+fn stub_klambda_by_ordinal_expr(
+    e: &mut Expr,
+    target: usize,
+    ordinal: &mut usize,
+    throw_ty: dexrs_model::TypeId,
+    depth: usize,
+) -> bool {
+    if depth > walk::WALK_DEPTH {
+        return false;
+    }
+    if let ExprKind::KLambda(kl) = &mut e.kind {
+        let cur = *ordinal;
+        *ordinal = cur.saturating_add(1);
+        if cur == target {
+            let ty = JType::class(throw_ty);
+            kl.body.stmts = vec![Stmt::Throw(Expr::synth(
+                ExprKind::New {
+                    ty: ty.clone(),
+                    ctor: None,
+                    outer: None,
+                    args: Vec::new(),
+                    body: None,
+                },
+                ty,
+            ))];
+            kl.body.value = None;
+            return true;
+        }
+        if stub_klambda_by_ordinal_stmts(&mut kl.body.stmts, target, ordinal, throw_ty, depth + 1) {
+            return true;
+        }
+        if let Some(v) = &mut kl.body.value {
+            if stub_klambda_by_ordinal_expr(v, target, ordinal, throw_ty, depth + 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let mut hit = false;
+    walk::expr_parts_mut(e, &mut |p| {
+        if hit {
+            return;
+        }
+        match p {
+            walk::PartMut::Expr(x) => {
+                hit = stub_klambda_by_ordinal_expr(x, target, ordinal, throw_ty, depth + 1);
+            }
+            walk::PartMut::Stmts(list) => {
+                hit = stub_klambda_by_ordinal_stmts(list, target, ordinal, throw_ty, depth + 1);
+            }
+            walk::PartMut::Stmt(inner) => {
+                hit = stub_klambda_by_ordinal_stmt_one(inner, target, ordinal, throw_ty, depth + 1);
+            }
+        }
+    });
+    hit
+}
+
+/// Returns `true` if `kl` assigns or increments any local not declared inside `kl` (or if
+/// walking `kl` exceeds `walk::WALK_DEPTH`).
+fn klambda_writes_outer_local(kl: &KLambda) -> bool {
+    let mut inner_locals: BTreeSet<LocalId> = kl.params.iter().map(|p| p.local).collect();
+    let mut writes: Vec<LocalId> = Vec::new();
+    let mut truncated = false;
+    collect_stmts_locals_writes(
+        &kl.body.stmts,
+        &mut inner_locals,
+        &mut writes,
+        &mut truncated,
+        0,
+    );
+    if let Some(v) = &kl.body.value {
+        collect_expr_locals_writes(v, &mut inner_locals, &mut writes, &mut truncated, 0);
+    }
+    if truncated {
+        return true;
+    }
+    writes.into_iter().any(|l| !inner_locals.contains(&l))
+}
+
+fn collect_stmts_locals_writes(
+    stmts: &[Stmt],
+    inner_locals: &mut BTreeSet<LocalId>,
+    writes: &mut Vec<LocalId>,
+    truncated: &mut bool,
+    depth: usize,
+) {
+    if depth > walk::WALK_DEPTH {
+        *truncated = true;
+        return;
+    }
+    for s in stmts {
+        match s {
+            Stmt::Declare { local, .. } => {
+                inner_locals.insert(*local);
+            }
+            Stmt::ForEach { var, .. } | Stmt::ForIn { var, .. } => {
+                inner_locals.insert(*var);
+            }
+            Stmt::Try {
+                resources, catches, ..
+            } => {
+                for r in resources {
+                    inner_locals.insert(r.local);
+                }
+                for c in catches {
+                    inner_locals.insert(c.param);
+                }
+            }
+            _ => {}
+        }
+        walk::stmt_parts(s, &mut |p| match p {
+            walk::Part::Stmts(list) => {
+                collect_stmts_locals_writes(list, inner_locals, writes, truncated, depth + 1);
+            }
+            walk::Part::Expr(e) => {
+                collect_expr_locals_writes(e, inner_locals, writes, truncated, depth + 1);
+            }
+        });
+    }
+}
+
+fn collect_expr_locals_writes(
+    e: &Expr,
+    inner_locals: &mut BTreeSet<LocalId>,
+    writes: &mut Vec<LocalId>,
+    truncated: &mut bool,
+    depth: usize,
+) {
+    if depth > walk::WALK_DEPTH {
+        *truncated = true;
+        return;
+    }
+    match &e.kind {
+        ExprKind::Assign { target, .. } => {
+            if let ExprKind::Local(l) = target.kind {
+                writes.push(l);
+            }
+        }
+        ExprKind::Unary { op, e: x } if op.is_increment() => {
+            if let ExprKind::Local(l) = x.kind {
+                writes.push(l);
+            }
+        }
+        ExprKind::Lambda { params, .. } => {
+            inner_locals.extend(params.iter().copied());
+        }
+        ExprKind::KLambda(inner) => {
+            inner_locals.extend(inner.params.iter().map(|p| p.local));
+        }
+        ExprKind::TryExpr { catches, .. } => {
+            inner_locals.extend(catches.iter().map(|c| c.param));
+        }
+        ExprKind::When(w) => {
+            if let Some(binding) = w.subject.as_ref().and_then(|s| s.binding) {
+                inner_locals.insert(binding);
+            }
+        }
+        _ => {}
+    }
+    walk::expr_parts(e, &mut |p| match p {
+        walk::Part::Expr(x) => {
+            collect_expr_locals_writes(x, inner_locals, writes, truncated, depth + 1);
+        }
+        walk::Part::Stmts(list) => {
+            collect_stmts_locals_writes(list, inner_locals, writes, truncated, depth + 1);
+        }
+    });
+}
+
+fn stmts_mention_method(stmts: &[Stmt], method: MethodId) -> bool {
+    walk::any_expr(stmts, |e| e.prov.is_some_and(|p| p.method == method))
+}
+
+fn expr_mentions_method(e: &Expr, method: MethodId) -> bool {
+    let mut hit = false;
+    let _ = walk::for_each_expr_in(e, &mut |x| {
+        if x.prov.is_some_and(|p| p.method == method) {
+            hit = true;
+        }
+    });
+    hit
 }
 
 #[cfg(test)]
@@ -4189,5 +4703,152 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn stub_failing_klambda_targets_enclosing_stmt_and_respects_outer_local_writes() {
+        use dexrs_ast::{
+            Expr, ExprKind, JUnOp, KBlock, KLambda, LambdaOrigin, LambdaParam, Literal, LocalId,
+            Provenance,
+        };
+        use dexrs_model::CodeUnit;
+
+        let m_lam = MethodId(50);
+        let m_inner = MethodId(51);
+        let throw_ty = TypeId(99);
+        let prov = |m: MethodId| Provenance {
+            method: m,
+            at: CodeUnit(0),
+        };
+        let int_lit = |m: MethodId| {
+            let mut e = Expr::lit(Literal::Int(1), JType::INT);
+            e.prov = Some(prov(m));
+            e
+        };
+        let make_klambda = |params: Vec<LambdaParam>, stmts: Vec<Stmt>, m: MethodId| {
+            Expr::synth(
+                ExprKind::KLambda(Box::new(KLambda {
+                    params,
+                    body: KBlock { stmts, value: None },
+                    suspend: false,
+                    composable: false,
+                    receiver: None,
+                    sam_ctor: None,
+                    origin: LambdaOrigin::Impl(m),
+                })),
+                JType::Null,
+            )
+        };
+
+        // Two sibling lambdas mentioning the same method `m_lam`:
+        // Stmt 1 -> L0 (body stmt 2); Stmt 3 -> L1 (body stmt 4).
+        // Failing at err.stmt == 4 must stub ONLY L1, leaving L0 intact.
+        let mut stmts = vec![
+            Stmt::Expr(make_klambda(
+                vec![],
+                vec![Stmt::Expr(int_lit(m_lam))],
+                m_lam,
+            )),
+            Stmt::Expr(make_klambda(
+                vec![],
+                vec![Stmt::Expr(int_lit(m_lam))],
+                m_lam,
+            )),
+        ];
+        // `err.stmt == 1` is on the outer stmt before L0's body stmt (2): must not stub.
+        assert!(!super::stub_failing_klambda(&mut stmts, m_lam, 1, throw_ty));
+        assert!(super::stub_failing_klambda(&mut stmts, m_lam, 4, throw_ty));
+        match &stmts[0] {
+            Stmt::Expr(Expr {
+                kind: ExprKind::KLambda(kl),
+                ..
+            }) => assert!(matches!(kl.body.stmts.first(), Some(Stmt::Expr(_)))),
+            other => panic!("unexpected stmt 0: {other:?}"),
+        }
+        match &stmts[1] {
+            Stmt::Expr(Expr {
+                kind: ExprKind::KLambda(kl),
+                ..
+            }) => assert!(matches!(kl.body.stmts.first(), Some(Stmt::Throw(_)))),
+            other => panic!("unexpected stmt 1: {other:?}"),
+        }
+
+        // A lambda that writes an outer local (`LocalId(0)`) via Assign or Unary++ must NOT be stubbed.
+        let outer_local = LocalId(0);
+        let assign_outer = Expr {
+            kind: ExprKind::Assign {
+                target: Box::new(Expr::local(outer_local, JType::INT)),
+                op: None,
+                value: Box::new(int_lit(m_lam)),
+            },
+            ty: JType::INT,
+            prov: Some(prov(m_lam)),
+        };
+        let mut writes_outer = vec![Stmt::Expr(make_klambda(
+            vec![],
+            vec![Stmt::Expr(assign_outer)],
+            m_lam,
+        ))];
+        assert!(!super::stub_failing_klambda(
+            &mut writes_outer,
+            m_lam,
+            2,
+            throw_ty
+        ));
+
+        let inc_outer = Expr {
+            kind: ExprKind::Unary {
+                op: JUnOp::PostInc,
+                e: Box::new(Expr::local(outer_local, JType::INT)),
+            },
+            ty: JType::INT,
+            prov: Some(prov(m_lam)),
+        };
+        let mut incs_outer = vec![Stmt::Expr(make_klambda(
+            vec![],
+            vec![Stmt::Expr(inc_outer)],
+            m_lam,
+        ))];
+        assert!(!super::stub_failing_klambda(
+            &mut incs_outer,
+            m_lam,
+            2,
+            throw_ty
+        ));
+
+        // A lambda that writes ONLY its own parameter (`LocalId(1)`) or an inner `Declare`
+        // (`LocalId(2)`) IS safe to stub.
+        let param_local = LocalId(1);
+        let inner_local = LocalId(2);
+        let assign_inner = Expr {
+            kind: ExprKind::Assign {
+                target: Box::new(Expr::local(inner_local, JType::INT)),
+                op: None,
+                value: Box::new(int_lit(m_inner)),
+            },
+            ty: JType::INT,
+            prov: Some(prov(m_inner)),
+        };
+        let mut safe_inner = vec![Stmt::Expr(make_klambda(
+            vec![LambdaParam {
+                local: param_local,
+                typed: false,
+                it: false,
+            }],
+            vec![
+                Stmt::Declare {
+                    local: inner_local,
+                    init: Some(Expr::local(param_local, JType::INT)),
+                },
+                Stmt::Expr(assign_inner),
+            ],
+            m_inner,
+        ))];
+        assert!(super::stub_failing_klambda(
+            &mut safe_inner,
+            m_inner,
+            3,
+            throw_ty
+        ));
     }
 }

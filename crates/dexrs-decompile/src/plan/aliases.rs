@@ -29,7 +29,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use dexrs_ast::{
@@ -124,7 +124,10 @@ pub(crate) fn compute(
         apply_user_classes(program, units, kotlin, &ur.classes, &mut t);
     }
     let constants = enum_constant_names(program, opts.lift_budget, irs);
-    let kept = fields(program, units, decl_refs, &constants, short, kotlin, &mut t);
+    let fw_supers = reachable_fw_supers(program);
+    let kept = fields(
+        program, units, decl_refs, &constants, short, kotlin, &fw_supers, &mut t,
+    );
     // The enum constants named like a root package obscure it in their units; the classes
     // under it are renamed instead where that makes them printable.
     let unit_top = |c: ClassId| units.top.get(c.index()).copied().unwrap_or(c);
@@ -147,6 +150,7 @@ pub(crate) fn compute(
             short,
             kotlin,
         },
+        &fw_supers,
         &mut t,
     );
     let mut renamed = kept.renamed;
@@ -170,6 +174,7 @@ pub(crate) fn compute(
             provider: p,
             short,
             kotlin,
+            fw_supers: &fw_supers,
         };
         propose_fields(program, &fields, &kept.derived, &mut hierarchy, &mut t);
     }
@@ -180,6 +185,7 @@ pub(crate) fn compute(
             decl_refs,
             kotlin,
             &ur.fields,
+            &fw_supers,
             &mut hierarchy,
             &mut renamed,
             &mut t,
@@ -204,6 +210,7 @@ pub(crate) fn compute(
         kotlin,
         accessors.as_mut(),
         user_methods,
+        &fw_supers,
         &mut hierarchy,
         &mut t,
     );
@@ -709,18 +716,27 @@ pub(crate) fn last_segment(binary: &str) -> &str {
     binary.rsplit_once('/').map_or(binary, |(_, s)| s)
 }
 
-/// The new name of class `c`: `C` and its id, with `_` and a number appended while the
-/// name is in `taken` (a class of the program may already be called that).
-pub(crate) fn class_rename(c: ClassId, taken: &BTreeSet<String>) -> String {
+/// The new name of class `c`: `C` and its id, with `_` and a number appended while
+/// `is_taken` reports the name is already taken (`len` upper-bounds the taken set's size).
+pub(crate) fn class_rename_with(
+    c: ClassId,
+    len: usize,
+    mut is_taken: impl FnMut(&str) -> bool,
+) -> String {
     let base = format!("C{}", c.0);
-    if !taken.contains(&base) {
+    if !is_taken(&base) {
         return base;
     }
-    // `taken` holds finitely many names, so one of the first `taken.len() + 1` is free.
-    (1..=taken.len().saturating_add(1))
+    // The taken set holds finitely many names, so one of the first `len + 1` is free.
+    (1..=len.saturating_add(1))
         .map(|k| format!("{base}_{k}"))
-        .find(|n| !taken.contains(n))
+        .find(|n| !is_taken(n))
         .unwrap_or(base)
+}
+
+/// The raw package prefix before the last `/` of a binary name, or `""` when unnamed.
+fn raw_package(binary: &str) -> &str {
+    binary.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
 /// Class aliases of the program's classes.
@@ -745,33 +761,78 @@ fn classes(
     let mut derived: Vec<ClassId> = Vec::new();
     let symbols = program.symbols();
     let count = units.membership.len();
+    // Deduplicate package sanitization by raw package slice (hundreds/thousands of unique
+    // packages across 100k+ classes) and intern printed packages to dense integer ids.
+    let mut pkg_names: Vec<Box<str>> = vec![Box::from("")];
+    let mut printed_pkg_to_id: HashMap<Box<str>, usize> = HashMap::from([(Box::from(""), 0)]);
+    let mut raw_pkg_cache: HashMap<&str, (usize, bool)> = HashMap::from([("", (0, false))]);
+    let intern_printed_pkg =
+        |pkg: String, names: &mut Vec<Box<str>>, to_id: &mut HashMap<Box<str>, usize>| -> usize {
+            if let Some(&id) = to_id.get(pkg.as_str()) {
+                return id;
+            }
+            let id = names.len();
+            let boxed: Box<str> = pkg.into_boxed_str();
+            names.push(boxed.clone());
+            to_id.insert(boxed, id);
+            id
+        };
     // Packages of the top-level classes; the unnamed package moves to `defpackage` when a
     // class of a named package refers to one of its classes.
     let mut unnamed_tops = Vec::new();
-    let named_package: Vec<bool> = program
-        .classes()
-        .map(|def| binary_name(symbols, def.ty).contains('/'))
-        .collect();
-    for (def, &named) in program.classes().zip(&named_package) {
-        if units.top.get(def.id.index()) == Some(&def.id) && !named {
-            unnamed_tops.push(def.id);
+    let mut named_package: Vec<bool> = Vec::with_capacity(count);
+    // Unique printed package ids of top-level classes (`units.top[i] == i`), for `prefixes`.
+    let mut top_pkg_seen: Vec<bool> = vec![false];
+    for def in program.classes() {
+        let binary = binary_name(symbols, def.ty);
+        let named = binary.contains('/');
+        named_package.push(named);
+        if units.top.get(def.id.index()) == Some(&def.id) {
+            if named {
+                let raw = raw_package(binary);
+                let (pkg_id, _) = *raw_pkg_cache.entry(raw).or_insert_with(|| {
+                    let (pkg, changed) = java_package_for(binary, kotlin);
+                    let id = intern_printed_pkg(pkg, &mut pkg_names, &mut printed_pkg_to_id);
+                    (id, changed)
+                });
+                if pkg_id >= top_pkg_seen.len() {
+                    top_pkg_seen.resize(pkg_id + 1, false);
+                }
+                if let Some(slot) = top_pkg_seen.get_mut(pkg_id) {
+                    *slot = true;
+                }
+            } else {
+                unnamed_tops.push(def.id);
+            }
         }
     }
-    // Every package prefix of a top-level class: a class whose qualified name is one of
-    // them would clash with the package (JLS §7.1) and is renamed.
-    let mut prefixes: BTreeSet<String> = BTreeSet::new();
-    for c in program.classes() {
-        if units.top.get(c.id.index()) != Some(&c.id) {
+    // Every package prefix of a top-level class, split as `(parent_pkg, segment)`: a valid
+    // type name has no `.`, so `qualify(pkg, name)` is a prefix iff `name` is in
+    // `prefix_segments[pkg]`.
+    let mut prefix_segments: HashMap<Box<str>, HashSet<Box<str>>> = HashMap::new();
+    for (pkg_id, &seen) in top_pkg_seen.iter().enumerate() {
+        if !seen {
             continue;
         }
-        let (pkg, _) = java_package_for(binary_name(symbols, c.ty), kotlin);
-        let mut acc = String::new();
+        let Some(pkg) = pkg_names.get(pkg_id) else {
+            continue;
+        };
+        let mut parent = String::new();
         for seg in pkg.split('.').filter(|s| !s.is_empty()) {
-            if !acc.is_empty() {
-                acc.push('.');
+            let set = if let Some(existing) = prefix_segments.get_mut(parent.as_str()) {
+                existing
+            } else {
+                prefix_segments
+                    .entry(parent.clone().into_boxed_str())
+                    .or_default()
+            };
+            if !set.contains(seg) {
+                set.insert(Box::from(seg));
             }
-            acc.push_str(seg);
-            prefixes.insert(acc.clone());
+            if !parent.is_empty() {
+                parent.push('.');
+            }
+            parent.push_str(seg);
         }
     }
     let to_default = unnamed_tops.iter().any(|&c| {
@@ -780,102 +841,141 @@ fn classes(
             .iter()
             .any(|r| named_package.get(r.index()).copied().unwrap_or(false))
     });
-    // Printed simple names and packages, per class index.
-    let mut simple: Vec<Option<String>> = vec![None; count];
-    let mut package: Vec<String> = vec![String::new(); count];
+    let default_pkg_id = if to_default {
+        intern_printed_pkg(
+            DEFAULT_PACKAGE.to_owned(),
+            &mut pkg_names,
+            &mut printed_pkg_to_id,
+        )
+    } else {
+        0
+    };
+    // Printed simple names and package ids, per class index.
+    let mut simple: Vec<Option<Cow<'_, str>>> = vec![None; count];
+    let mut package_id: Vec<usize> = vec![0; count];
     // Top-level classes: those whose package and name print unchanged first, so that a
     // class whose name had to be made printable is the one renamed on a collision.
-    let mut tops: Vec<(bool, usize)> = Vec::new();
+    // Tuple: `(changed, class_index, effective_pkg_id, pkg_changed)`.
+    let mut tops: Vec<(bool, usize, usize, bool)> = Vec::new();
     for def in program.classes() {
         let i = def.id.index();
         if units.membership.get(i).copied().unwrap_or(Membership::Top) != Membership::Top {
             continue;
         }
         let binary = binary_name(symbols, def.ty);
-        let (_, pkg_changed) = java_package_for(binary, kotlin);
-        let changed = pkg_changed || !binary.contains('/') && to_default;
-        tops.push((changed, i));
+        let raw = raw_package(binary);
+        let (raw_pkg_id, pkg_changed) = *raw_pkg_cache.entry(raw).or_insert_with(|| {
+            let (pkg, changed) = java_package_for(binary, kotlin);
+            let id = intern_printed_pkg(pkg, &mut pkg_names, &mut printed_pkg_to_id);
+            (id, changed)
+        });
+        let unnamed = raw.is_empty();
+        let eff_pkg_id = if unnamed && to_default {
+            default_pkg_id
+        } else {
+            raw_pkg_id
+        };
+        let changed = pkg_changed || (unnamed && to_default);
+        tops.push((changed, i, eff_pkg_id, pkg_changed));
     }
-    tops.sort_unstable();
+    tops.sort_unstable_by_key(|&(changed, i, _, _)| (changed, i));
+    let num_pkgs = pkg_names.len();
+    // Map each interned `pkg_id` to its `prefix_segments` set (O(1) lookup per class).
+    let pkg_prefixes: Vec<Option<&HashSet<Box<str>>>> = pkg_names
+        .iter()
+        .map(|p| prefix_segments.get(p.as_ref()))
+        .collect();
     // The simple names each package's classes have, which `C<id>` avoids.
-    let mut simple_taken: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for &(_, i) in &tops {
+    let mut simple_taken: Vec<HashSet<Cow<'_, str>>> = vec![HashSet::new(); num_pkgs];
+    for &(_, i, eff_pkg_id, _) in &tops {
         let Some(def) = u32::try_from(i)
             .ok()
             .and_then(|i| program.get_class_by_id(ClassId(i)))
         else {
             continue;
         };
-        let binary = binary_name(symbols, def.ty).to_owned();
-        let (mut pkg, _) = java_package_for(&binary, kotlin);
-        if pkg.is_empty() && to_default {
-            DEFAULT_PACKAGE.clone_into(&mut pkg);
-        }
-        let last = last_segment(&binary);
-        let qualify = |name: &str| {
-            if pkg.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{pkg}.{name}")
+        let binary = binary_name(symbols, def.ty);
+        let last = last_segment(binary);
+        let clashes_prefix = pkg_prefixes
+            .get(eff_pkg_id)
+            .and_then(|opt| *opt)
+            .is_some_and(|set| set.contains(last));
+        if is_valid_type_name_for(last, kotlin) && !clashes_prefix {
+            if let Some(taken) = simple_taken.get_mut(eff_pkg_id) {
+                taken.insert(Cow::Borrowed(last));
             }
-        };
-        if is_valid_type_name_for(last, kotlin) && !prefixes.contains(&qualify(last)) {
-            simple_taken.entry(pkg).or_default().insert(last.to_owned());
         }
     }
     // Top-level classes are claimed in `tops` order; a class that loses its name to an
-    // earlier one is renamed.
-    let mut claimed: BTreeSet<String> = BTreeSet::new();
-    for &(_, i) in &tops {
+    // earlier one is renamed. Valid type names and derived `C<id>` names never contain `.`,
+    // so `(eff_pkg_id, simple)` is equivalent to the qualified name.
+    let mut claimed: Vec<HashSet<Cow<'_, str>>> = vec![HashSet::new(); num_pkgs];
+    for &(_, i, eff_pkg_id, pkg_changed) in &tops {
         let Some(id) = u32::try_from(i).ok().map(ClassId) else {
             continue;
         };
         let Some(def) = program.get_class_by_id(id) else {
             continue;
         };
-        let binary = binary_name(symbols, def.ty).to_owned();
-        let last = last_segment(&binary).to_owned();
-        let (mut pkg, pkg_changed) = java_package_for(&binary, kotlin);
-        if pkg.is_empty() && to_default {
-            DEFAULT_PACKAGE.clone_into(&mut pkg);
-        }
-        let qualify = |name: &str| {
-            if pkg.is_empty() {
-                name.to_owned()
+        let binary = binary_name(symbols, def.ty);
+        let last = last_segment(binary);
+        let clashes_prefix = pkg_prefixes
+            .get(eff_pkg_id)
+            .and_then(|opt| *opt)
+            .is_some_and(|set| set.contains(last));
+        let rename = !is_valid_type_name_for(last, kotlin)
+            || clashes_prefix
+            || short.is_some_and(|r| r.class(def, last))
+            || claimed
+                .get_mut(eff_pkg_id)
+                .is_none_or(|set| !set.insert(Cow::Borrowed(last)));
+        let name: Cow<'_, str> = if rename {
+            let n = if let Some(taken) = simple_taken.get_mut(eff_pkg_id) {
+                let n = class_rename_with(id, taken.len(), |cand| taken.contains(cand));
+                taken.insert(Cow::Owned(n.clone()));
+                n
             } else {
-                format!("{pkg}.{name}")
+                format!("C{}", id.0)
+            };
+            if let Some(set) = claimed.get_mut(eff_pkg_id) {
+                set.insert(Cow::Owned(n.clone()));
             }
-        };
-        let qualified = qualify(&last);
-        let rename = !is_valid_type_name_for(&last, kotlin)
-            || prefixes.contains(&qualified)
-            || short.is_some_and(|r| r.class(def, &last))
-            || !claimed.insert(qualified.clone());
-        let name = if rename {
-            let taken = simple_taken.entry(pkg.clone()).or_default();
-            let n = class_rename(id, taken);
-            taken.insert(n.clone());
-            claimed.insert(qualify(&n));
             derived.push(id);
-            n
+            Cow::Owned(n)
         } else {
-            last.clone()
+            Cow::Borrowed(last)
         };
         if rename || pkg_changed || (to_default && !binary.contains('/')) {
-            let mut alias = ClassAlias::top_level(&pkg, &name);
+            let pkg = pkg_names.get(eff_pkg_id).map_or("", Box::as_ref);
+            let mut alias = ClassAlias::top_level(pkg, &name);
             if rename || pkg_changed {
                 alias = alias.renamed(&binary.replace('/', "."));
             }
             table.set_class(def.ty, alias);
         }
-        if let Some(slot) = package.get_mut(i) {
-            *slot = pkg;
+        if let Some(slot) = package_id.get_mut(i) {
+            *slot = eff_pkg_id;
         }
         if let Some(slot) = simple.get_mut(i) {
             *slot = Some(name);
         }
     }
-    let named = named_outside(program, units, decl_refs);
+    // Decode `ClassDecl` once in parallel for every `Membership::Enclosed` class so both
+    // `named_outside` and `nested_alias` reuse it without re-parsing DEX annotations.
+    let enclosed_decls: Vec<Option<dexrs_model::ClassDecl>> = units
+        .membership
+        .par_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            if !matches!(m, Membership::Enclosed(_)) {
+                return None;
+            }
+            let id = ClassId(u32::try_from(i).ok()?);
+            let ty = program.get_class_by_id(id)?.ty;
+            program.class_decl(ty)
+        })
+        .collect();
+    let named = named_outside(program, units, decl_refs, &enclosed_decls);
     // Nested classes, depth first from each top-level class, children in id order.
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
     for (i, m) in units.membership.iter().enumerate() {
@@ -885,63 +985,83 @@ fn classes(
             }
         }
     }
-    // The names of the classes on the walk's path, counted.
-    let mut on_path: BTreeMap<String, usize> = BTreeMap::new();
-    let mut visited = vec![false; count];
-    let mut taken: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-    for &(_, root) in &tops {
-        // Each frame: a class and the index of its next child; entering pushes its name.
-        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
-        if let Some(v) = visited.get_mut(root) {
-            *v = true;
-        }
-        if let Some(Some(nm)) = simple.get(root) {
-            *on_path.entry(nm.clone()).or_default() += 1;
-        }
-        while let Some(&mut (at, ref mut next)) = stack.last_mut() {
-            let child = children.get(at).and_then(|c| c.get(*next)).copied();
-            *next += 1;
-            let Some(child) = child else {
-                if let Some(Some(nm)) = simple.get(at) {
-                    if let Some(n) = on_path.get_mut(nm) {
-                        *n -= 1;
-                        if *n == 0 {
-                            on_path.remove(nm);
+    // Every top-level root with children is an independent tree in the nesting forest:
+    // run each tree's DFS in parallel and merge aliases and derived ids in `tops` order.
+    let roots_with_children: Vec<usize> = tops
+        .iter()
+        .map(|&(_, root, _, _)| root)
+        .filter(|&root| children.get(root).is_some_and(|c| !c.is_empty()))
+        .collect();
+    let short_protected = short.map(|r| &r.protected);
+    let tree_results: Vec<_> = roots_with_children
+        .par_iter()
+        .map(|&root| {
+            let mut aliases_out: Vec<(TypeId, ClassAlias)> = Vec::new();
+            let mut derived_out: Vec<ClassId> = Vec::new();
+            let pkg = package_id
+                .get(root)
+                .and_then(|&pid| pkg_names.get(pid))
+                .map_or("", Box::as_ref);
+            let mut on_path: HashMap<String, usize> = HashMap::new();
+            let mut local_simple: HashMap<usize, String> = HashMap::new();
+            let mut visited: HashSet<usize> = HashSet::from([root]);
+            let mut taken: HashMap<usize, HashSet<Box<str>>> = HashMap::new();
+            let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+            if let Some(Some(nm)) = simple.get(root) {
+                let nm_owned = nm.as_ref().to_owned();
+                local_simple.insert(root, nm_owned.clone());
+                *on_path.entry(nm_owned).or_default() += 1;
+            }
+            while let Some(&mut (at, ref mut next)) = stack.last_mut() {
+                let child = children.get(at).and_then(|c| c.get(*next)).copied();
+                *next += 1;
+                let Some(child) = child else {
+                    if let Some(nm) = local_simple.get(&at) {
+                        if let Some(n) = on_path.get_mut(nm) {
+                            *n -= 1;
+                            if *n == 0 {
+                                on_path.remove(nm);
+                            }
                         }
                     }
+                    stack.pop();
+                    continue;
+                };
+                if !visited.insert(child) {
+                    continue;
                 }
-                stack.pop();
-                continue;
-            };
-            if visited.get(child).copied().unwrap_or(true) {
-                continue;
-            }
-            if let Some(v) = visited.get_mut(child) {
-                *v = true;
-            }
-            if nested_alias(
-                program,
-                units,
-                short,
-                kotlin,
-                &named,
-                child,
-                at,
-                &on_path,
-                &mut taken,
-                &mut simple,
-                &mut package,
-                table,
-            ) {
-                if let Some(c) = u32::try_from(child).ok().map(ClassId) {
-                    derived.push(c);
+                if let Some((ty, alias, child_name, is_derived)) = nested_alias(
+                    program,
+                    units,
+                    &enclosed_decls,
+                    short_protected,
+                    kotlin,
+                    &named,
+                    child,
+                    at,
+                    pkg,
+                    &on_path,
+                    &mut taken,
+                ) {
+                    aliases_out.push((ty, alias));
+                    if is_derived {
+                        if let Some(c) = u32::try_from(child).ok().map(ClassId) {
+                            derived_out.push(c);
+                        }
+                    }
+                    *on_path.entry(child_name.clone()).or_default() += 1;
+                    local_simple.insert(child, child_name);
                 }
+                stack.push((child, 0));
             }
-            if let Some(Some(nm)) = simple.get(child) {
-                *on_path.entry(nm.clone()).or_default() += 1;
-            }
-            stack.push((child, 0));
+            (aliases_out, derived_out)
+        })
+        .collect();
+    for (aliases_out, derived_out) in tree_results {
+        for (ty, alias) in aliases_out {
+            table.set_class(ty, alias);
         }
+        derived.extend(derived_out);
     }
     derived
 }
@@ -957,7 +1077,14 @@ fn classes(
 /// one and finish places it so. A reference is any of [`referring_classes`] (instructions,
 /// method handles and declarations). Computed in parallel over the candidates; each walk
 /// up the nesting is bounded.
-fn named_outside(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs) -> BTreeSet<ClassId> {
+fn named_outside(
+    program: &Program<'_>,
+    units: &Units,
+    decl_refs: &DeclRefs,
+    enclosed_decls: &[Option<dexrs_model::ClassDecl>],
+) -> Vec<bool> {
+    let class_count = units.membership.len();
+    let mut out = vec![false; class_count];
     let candidates: Vec<(ClassId, ClassId)> = units
         .membership
         .iter()
@@ -967,11 +1094,14 @@ fn named_outside(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs) -> 
                 return None;
             };
             let id = ClassId(u32::try_from(i).ok()?);
-            let d = program.class_decl(program.get_class_by_id(id)?.ty)?;
+            let d = enclosed_decls.get(i)?.as_ref()?;
             (d.simple_name.is_none() || matches!(d.enclosing, Enclosing::Method(_)))
                 .then_some((id, outer))
         })
         .collect();
+    if candidates.is_empty() {
+        return out;
+    }
     // Whether class `r` is `outer` or nested in it, by the units' nesting.
     let within = |mut r: ClassId, outer: ClassId| {
         for _ in 0..MAX_NESTING_WALK {
@@ -991,48 +1121,133 @@ fn named_outside(program: &Program<'_>, units: &Units, decl_refs: &DeclRefs) -> 
     // included): a class reading such a field or calling such a method holds a value of
     // the type, which its printed code names (a local's declaration, a cast).
     let s = program.symbols();
-    let index: BTreeMap<TypeId, usize> = candidates
-        .iter()
-        .enumerate()
-        .map(|(k, &(id, _))| (program.class_by_id(id).ty, k))
-        .collect();
-    let candidate_of = |t: TypeId| s.element_type(t).and_then(|e| index.get(&e).copied());
-    let mut carriers: Vec<Vec<RefKey>> = vec![Vec::new(); candidates.len()];
-    for c in program.classes() {
-        for f in &c.fields {
-            if let Some(k) = s.get_field(f.id).and_then(|x| candidate_of(x.ty)) {
-                if let Some(list) = carriers.get_mut(k) {
-                    list.push(RefKey::Field(f.id));
-                }
+    let type_count = s.type_count();
+    let mut cand_of_type: Vec<u32> = vec![u32::MAX; type_count];
+    for (k, &(id, _)) in candidates.iter().enumerate() {
+        if let Ok(k_u32) = u32::try_from(k) {
+            if let Some(slot) = cand_of_type.get_mut(program.class_by_id(id).ty.index()) {
+                *slot = k_u32;
             }
         }
-        for m in &c.methods {
-            let ret = s
-                .get_method(m.id)
-                .and_then(|x| s.get_proto(x.proto))
-                .map(|p| p.ret);
-            if let Some(k) = ret.and_then(candidate_of) {
-                if let Some(list) = carriers.get_mut(k) {
-                    list.push(RefKey::Method(m.id));
+    }
+    let mut elem_to_cand: Vec<u32> = cand_of_type.clone();
+    for (idx, slot) in elem_to_cand.iter_mut().enumerate() {
+        if *slot != u32::MAX {
+            continue;
+        }
+        if let Ok(raw) = u32::try_from(idx) {
+            let ty = TypeId(raw);
+            if s.type_desc(ty).starts_with('[') {
+                if let Some(e) = s.element_type(ty) {
+                    if let Some(&k) = cand_of_type.get(e.index()) {
+                        *slot = k;
+                    }
                 }
             }
         }
     }
-    candidates
+    let mut carriers: Vec<Vec<RefKey>> = vec![Vec::new(); candidates.len()];
+    for c in program.classes() {
+        for f in &c.fields {
+            if let Some(x) = s.get_field(f.id) {
+                if let Some(&k) = elem_to_cand.get(x.ty.index()) {
+                    if k != u32::MAX {
+                        if let Some(list) = carriers.get_mut(k as usize) {
+                            list.push(RefKey::Field(f.id));
+                        }
+                    }
+                }
+            }
+        }
+        for m in &c.methods {
+            if let Some(ret) = s
+                .get_method(m.id)
+                .and_then(|x| s.get_proto(x.proto))
+                .map(|p| p.ret)
+            {
+                if let Some(&k) = elem_to_cand.get(ret.index()) {
+                    if k != u32::MAX {
+                        if let Some(list) = carriers.get_mut(k as usize) {
+                            list.push(RefKey::Method(m.id));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut type_to_class: Vec<u32> = vec![u32::MAX; type_count];
+    for c in program.classes() {
+        if let Some(slot) = type_to_class.get_mut(c.ty.index()) {
+            *slot = c.id.0;
+        }
+    }
+    let hit_ids: Vec<ClassId> = candidates
         .par_iter()
         .zip(carriers.par_iter())
         .filter(|&(&(id, outer), carried)| {
+            let site_outside = |sites: &[dexrs_model::Site]| -> bool {
+                sites.iter().any(|site| {
+                    s.get_method(site.method)
+                        .and_then(|m| type_to_class.get(m.class.index()).copied())
+                        .filter(|&raw| raw != u32::MAX)
+                        .map(ClassId)
+                        .is_some_and(|r| r != id && !within(r, outer))
+                })
+            };
+            let key_outside = |key: RefKey| -> bool {
+                if decl_refs
+                    .of(key)
+                    .iter()
+                    .any(|&r| r != id && !within(r, outer))
+                {
+                    return true;
+                }
+                match key {
+                    RefKey::Method(m) => {
+                        site_outside(program.xrefs_to_method(m))
+                            || site_outside(program.handle_refs_to_method(m))
+                    }
+                    RefKey::Field(f) => {
+                        site_outside(program.xrefs_to_field(f))
+                            || site_outside(program.handle_refs_to_field(f))
+                    }
+                    RefKey::Class(ty) => {
+                        if site_outside(program.xrefs_to_type(ty)) {
+                            return true;
+                        }
+                        if let Some(def) = program.class(ty) {
+                            for m in &def.methods {
+                                if site_outside(program.xrefs_to_method(m.id))
+                                    || site_outside(program.handle_refs_to_method(m.id))
+                                {
+                                    return true;
+                                }
+                            }
+                            for f in &def.fields {
+                                if site_outside(program.xrefs_to_field(f.id))
+                                    || site_outside(program.handle_refs_to_field(f.id))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                        false
+                    }
+                }
+            };
             let ty = program.class_by_id(id).ty;
             std::iter::once(RefKey::Class(ty))
                 .chain(carried.iter().copied())
-                .any(|key| {
-                    referring_classes(program, decl_refs, key)
-                        .into_iter()
-                        .any(|r| r != id && !within(r, outer))
-                })
+                .any(key_outside)
         })
         .map(|(&(id, _), _)| id)
-        .collect()
+        .collect();
+    for id in hit_ids {
+        if let Some(slot) = out.get_mut(id.index()) {
+            *slot = true;
+        }
+    }
+    out
 }
 
 /// How many enclosing classes a walk up the nesting visits at most.
@@ -1040,9 +1255,9 @@ const MAX_NESTING_WALK: usize = 256;
 
 /// The alias of nested class `i`, enclosed in class `outer`, with the names of its
 /// enclosing classes counted in `on_path` and the member names each outer class's members
-/// took in `taken`. Returns whether it gave the class its derived name (`C<id>`) and the
-/// class prints it: an anonymous class's name is never printed, so a name provider is
-/// not asked about it (`docs/PLUGINS.md` §4.3).
+/// took in `taken`. Returns `(ty, alias, simple_name, derived_and_printed)`: an anonymous
+/// class's name is never printed, so a name provider is not asked about it
+/// (`docs/PLUGINS.md` §4.3).
 #[allow(
     clippy::too_many_arguments,
     reason = "the walk's state, shared by every nested class"
@@ -1050,82 +1265,78 @@ const MAX_NESTING_WALK: usize = 256;
 fn nested_alias(
     program: &Program<'_>,
     units: &Units,
-    short: Option<&ShortRule<'_>>,
+    enclosed_decls: &[Option<dexrs_model::ClassDecl>],
+    short_protected: Option<&BTreeSet<ClassId>>,
     kotlin: bool,
-    named: &BTreeSet<ClassId>,
+    named: &[bool],
     i: usize,
     outer: usize,
-    on_path: &BTreeMap<String, usize>,
-    taken: &mut BTreeMap<usize, BTreeSet<String>>,
-    simple: &mut [Option<String>],
-    package: &mut [String],
-    table: &mut AliasTable,
-) -> bool {
+    pkg: &str,
+    on_path: &HashMap<String, usize>,
+    taken: &mut HashMap<usize, HashSet<Box<str>>>,
+) -> Option<(TypeId, ClassAlias, String, bool)> {
     let symbols = program.symbols();
-    let (Some(id), Some(outer_id)) = (
-        u32::try_from(i).ok().map(ClassId),
-        u32::try_from(outer).ok().map(ClassId),
-    ) else {
-        return false;
-    };
-    let Some(def) = program.get_class_by_id(id) else {
-        return false;
-    };
-    let binary = binary_name(symbols, def.ty).to_owned();
-    let last = last_segment(&binary).to_owned();
+    let (id, outer_id) = (
+        ClassId(u32::try_from(i).ok()?),
+        ClassId(u32::try_from(outer).ok()?),
+    );
+    let def = program.get_class_by_id(id)?;
+    let binary = binary_name(symbols, def.ty);
+    let last = last_segment(binary);
     let membership = units.membership.get(i).copied().unwrap_or(Membership::Top);
-    let decl = program.class_decl(def.ty);
-    let outside = named.contains(&id);
-    let (nesting, own) = match (&membership, &decl) {
-        (Membership::Joined(_) | Membership::EnumBody(_), _) | (_, None) => {
-            (ClassNesting::Member, Some(last.clone()))
-        }
-        (_, Some(d)) => {
-            let named = d.simple_name.as_deref().map(str::to_owned);
-            let nesting = match (&d.enclosing, &named) {
-                // A local or anonymous class named outside its enclosing class can only be
-                // named as a member there (finish places it so).
-                (_, None) | (Enclosing::Method(_), Some(_)) if outside => ClassNesting::Member,
-                (_, None) => ClassNesting::Anonymous,
-                (Enclosing::Method(_), Some(_)) => ClassNesting::Local,
-                _ => ClassNesting::Member,
-            };
-            // A class without an `InnerClass` annotation keeps its binary name's last
-            // segment.
-            let named = if d.nested { named } else { Some(last.clone()) };
-            (nesting, named)
-        }
+    let outside = named.get(i).copied().unwrap_or(false);
+    let (nesting, own): (ClassNesting, Option<&str>) = match &membership {
+        Membership::Joined(_) | Membership::EnumBody(_) => (ClassNesting::Member, Some(last)),
+        _ => match enclosed_decls.get(i).and_then(Option::as_ref) {
+            None => (ClassNesting::Member, Some(last)),
+            Some(d) => {
+                let named = d.simple_name.as_deref();
+                let nesting = match (&d.enclosing, named) {
+                    // A local or anonymous class named outside its enclosing class can only be
+                    // named as a member there (finish places it so).
+                    (_, None) | (Enclosing::Method(_), Some(_)) if outside => ClassNesting::Member,
+                    (_, None) => ClassNesting::Anonymous,
+                    (Enclosing::Method(_), Some(_)) => ClassNesting::Local,
+                    _ => ClassNesting::Member,
+                };
+                // A class without an `InnerClass` annotation keeps its binary name's last
+                // segment.
+                let named = if d.nested { named } else { Some(last) };
+                (nesting, named)
+            }
+        },
     };
-    let pkg = package.get(outer).cloned().unwrap_or_default();
     let siblings = taken.entry(outer).or_default();
-    let (name, derived) = match &own {
+    let (name, derived) = match own {
         Some(nm)
             if is_valid_type_name_for(nm, kotlin)
                 && !on_path.contains_key(nm)
                 && (nesting != ClassNesting::Member || !siblings.contains(nm))
-                && !short.is_some_and(|r| r.class(def, nm)) =>
+                && !short_protected
+                    .is_some_and(|p| ShortRule::is_short(nm) && !p.contains(&def.id)) =>
         {
-            (nm.clone(), false)
+            (nm.to_owned(), false)
         }
-        _ => (class_rename(id, siblings), true),
+        _ => (
+            class_rename_with(id, siblings.len(), |cand| siblings.contains(cand)),
+            true,
+        ),
     };
     if nesting == ClassNesting::Member {
-        siblings.insert(name.clone());
+        siblings.insert(name.clone().into_boxed_str());
     }
     let outer_ty = program.class_by_id(outer_id).ty;
-    let mut alias = ClassAlias::member(&pkg, outer_ty, &name);
+    let mut alias = ClassAlias::member(pkg, outer_ty, &name);
     alias.nesting = nesting;
-    if own.as_deref() != Some(name.as_str()) {
+    if own != Some(name.as_str()) {
         alias = alias.renamed(&binary.replace('/', "."));
     }
-    table.set_class(def.ty, alias);
-    if let Some(slot) = package.get_mut(i) {
-        *slot = pkg;
-    }
-    if let Some(slot) = simple.get_mut(i) {
-        *slot = Some(name);
-    }
-    derived && nesting != ClassNesting::Anonymous
+    Some((
+        def.ty,
+        alias,
+        name,
+        derived && nesting != ClassNesting::Anonymous,
+    ))
 }
 
 /// Member class aliases of the framework class set's classes.
@@ -1134,6 +1345,7 @@ fn framework_classes(program: &Program<'_>, kotlin: bool, t: &mut AliasTable) {
         return;
     };
     let s = program.symbols();
+    let mut pkg_cache: HashMap<&str, Box<str>> = HashMap::new();
     for c in set.classes() {
         let Some(ty) = s.lookup_type(c.descriptor()) else {
             continue;
@@ -1150,22 +1362,25 @@ fn framework_classes(program: &Program<'_>, kotlin: bool, t: &mut AliasTable) {
         if !decl.nested {
             continue;
         }
-        let (pkg, _) = java_package_for(binary_name(s, ty), kotlin);
-        t.set_class(ty, ClassAlias::member(&pkg, *outer, name));
+        let binary = binary_name(s, ty);
+        let raw = raw_package(binary);
+        let pkg = pkg_cache
+            .entry(raw)
+            .or_insert_with(|| java_package_for(binary, kotlin).0.into_boxed_str());
+        t.set_class(ty, ClassAlias::member(pkg, *outer, name));
     }
 }
 
 /// The first segments of every package of a defined or framework class: a field named
 /// like one obscures the qualified names that start with it (JLS §6.4.2).
-fn root_packages(program: &Program<'_>) -> BTreeSet<String> {
+fn root_packages<'p>(program: &'p Program<'_>) -> HashSet<&'p str> {
     let s = program.symbols();
-    let mut out: BTreeSet<String> = ["java", "javax", "android", "dalvik", "kotlin"]
+    let mut out: HashSet<&'p str> = ["java", "javax", "android", "dalvik", "kotlin"]
         .into_iter()
-        .map(str::to_owned)
         .collect();
     for c in program.classes() {
         if let Some((root, _)) = binary_name(s, c.ty).split_once('/') {
-            out.insert(root.to_owned());
+            out.insert(root);
         }
     }
     if let Some(set) = program.framework() {
@@ -1173,11 +1388,115 @@ fn root_packages(program: &Program<'_>) -> BTreeSet<String> {
             let d = c.descriptor();
             let d = d.strip_prefix('L').unwrap_or(d);
             if let Some((root, _)) = d.split_once('/') {
-                out.insert(root.to_owned());
+                out.insert(root);
             }
         }
     }
     out
+}
+
+/// Per-class field analysis output before merging into [`AliasTable`].
+#[derive(Default)]
+struct FieldChunk {
+    renames: Vec<(FieldId, String, String)>,
+    by_root: Vec<(FieldId, TypeId, String)>,
+    kept: Vec<(FieldId, ClassId, String)>,
+    derived: Vec<FieldId>,
+}
+
+/// Processes all fields of class `c`, appending renames and deferred root checks to `out`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "per-class field alias helper shared by sequential and parallel paths"
+)]
+fn scan_class_fields(
+    program: &Program<'_>,
+    c: &ClassDef,
+    constants: &BTreeMap<FieldId, String>,
+    roots: &HashSet<&str>,
+    short: Option<&ShortRule<'_>>,
+    kotlin: bool,
+    out: &mut FieldChunk,
+) {
+    if c.fields.is_empty() {
+        return;
+    }
+    let s = program.symbols();
+    // Each declaration once, the first of a repeated id.
+    let mut fields: Vec<&FieldDef> = Vec::with_capacity(c.fields.len());
+    let mut has_dup_id = false;
+    if c.fields.len() <= 8 {
+        for d in &c.fields {
+            if fields.iter().any(|prev| prev.id == d.id) {
+                has_dup_id = true;
+            } else {
+                fields.push(d);
+            }
+        }
+    } else {
+        let mut ids: HashSet<FieldId> = HashSet::with_capacity(c.fields.len());
+        for d in &c.fields {
+            if ids.insert(d.id) {
+                fields.push(d);
+            } else {
+                has_dup_id = true;
+            }
+        }
+    }
+    // The names the class's fields print under, claimed in turn: enum constants with
+    // their creation name first, so that a field R8 gave that name yields it.
+    let mut taken: HashSet<&str> = HashSet::with_capacity(fields.len());
+    let mut claimed: HashMap<FieldId, &str> = HashMap::new();
+    if c.access.is_enum() && !constants.is_empty() {
+        for d in &fields {
+            if let Some(n) = constants.get(&d.id).map(String::as_str) {
+                if is_constant_name(n) && taken.insert(n) {
+                    claimed.insert(d.id, n);
+                }
+            }
+        }
+    }
+    let class_is_enum = c.access.is_enum();
+    for &decl in &fields {
+        let f = decl.id;
+        let Some(sym) = s.get_field(f) else {
+            continue;
+        };
+        let name = s.get_string(sym.name).unwrap_or("");
+        let is_const = || {
+            class_is_enum
+                && ((decl.access.is_static() && decl.access.is_enum())
+                    || (has_dup_id && is_enum_constant(c, f)))
+        };
+        let printed = if let Some(&n) = claimed.get(&f) {
+            if n != name {
+                out.renames.push((f, n.to_owned(), name.to_owned()));
+            }
+            n
+        } else {
+            let duplicate = !taken.insert(name);
+            if duplicate
+                || !is_valid_name_for(name, kotlin)
+                || name == "$assertionsDisabled"
+                || name.starts_with("val$")
+                || short.is_some_and(|r| r.field(program, c, decl, name))
+            {
+                out.renames.push((f, format!("f{}", f.0), name.to_owned()));
+                if !is_const() {
+                    out.derived.push(f);
+                }
+                continue;
+            }
+            name
+        };
+        if roots.contains(printed) {
+            if is_const() {
+                out.kept.push((f, c.id, printed.to_owned()));
+            } else {
+                out.by_root.push((f, c.ty, printed.to_owned()));
+            }
+        }
+    }
 }
 
 /// Field renames at their declarations: an enum constant whose `<clinit>` creates it with
@@ -1190,6 +1509,61 @@ fn root_packages(program: &Program<'_>) -> BTreeSet<String> {
 /// for the obscured-package rule, which renames the classes under the root instead, or
 /// reports that it cannot. [`resolve_renamed_fields`] then renames the ids resolving to the
 /// renamed declarations.
+/// Dense `TypeId`-indexed supertypes `(superclass, interfaces)` for every framework type
+/// reachable from the program's defined classes' superclass/interface edges.
+pub(crate) type FwSuperEntry = Option<(Option<TypeId>, Box<[TypeId]>)>;
+pub(crate) type FwSupers = Vec<FwSuperEntry>;
+
+/// Precomputes supertypes once for only the framework types reachable from defined classes
+/// (typically a few hundred types instead of every type in `Symbols`), avoiding repeated
+/// `Program::class_decl` calls inside hot supertype walks.
+pub(crate) fn reachable_fw_supers(program: &Program<'_>) -> FwSupers {
+    let type_count = program.symbols().type_count();
+    let mut out: FwSupers = vec![None; type_count];
+    if program.framework().is_none() {
+        return out;
+    }
+    let mut seen = vec![false; type_count];
+    let mut stack: Vec<TypeId> = Vec::new();
+    let enqueue = |ty: TypeId, seen: &mut [bool], stack: &mut Vec<TypeId>| {
+        if !program.is_defined(ty) {
+            if let Some(slot) = seen.get_mut(ty.index()) {
+                if !*slot {
+                    *slot = true;
+                    stack.push(ty);
+                }
+            }
+        }
+    };
+    for c in program.classes() {
+        if let Some(sup) = c.superclass {
+            enqueue(sup, &mut seen, &mut stack);
+        }
+        for &i in c.interfaces.iter() {
+            enqueue(i, &mut seen, &mut stack);
+        }
+    }
+    while let Some(ty) = stack.pop() {
+        let Some(d) = program.class_decl(ty) else {
+            continue;
+        };
+        if let Some(sup) = d.superclass {
+            enqueue(sup, &mut seen, &mut stack);
+        }
+        for &i in &d.interfaces {
+            enqueue(i, &mut seen, &mut stack);
+        }
+        if let Some(slot) = out.get_mut(ty.index()) {
+            *slot = Some((d.superclass, d.interfaces));
+        }
+    }
+    out
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "field alias planning shares precomputed framework supertypes with obscured and methods"
+)]
 fn fields(
     program: &Program<'_>,
     units: &Units,
@@ -1197,6 +1571,7 @@ fn fields(
     constants: &BTreeMap<FieldId, String>,
     short: Option<&ShortRule<'_>>,
     kotlin: bool,
+    fw_supers: &FwSupers,
     t: &mut AliasTable,
 ) -> KeptFields {
     let s = program.symbols();
@@ -1206,67 +1581,45 @@ fn fields(
     let mut kept: Vec<(FieldId, ClassId, String)> = Vec::new();
     let mut renamed: BTreeSet<FieldId> = BTreeSet::new();
     let mut derived: Vec<FieldId> = Vec::new();
-    for c in program.classes() {
-        let mut ids: BTreeSet<FieldId> = BTreeSet::new();
-        // Each declaration once, the first of a repeated id.
-        let fields: Vec<&FieldDef> = c.fields.iter().filter(|d| ids.insert(d.id)).collect();
-        // The names the class's fields print under, claimed in turn: enum constants with
-        // their creation name first, so that a field R8 gave that name yields it.
-        let mut taken: BTreeSet<&str> = BTreeSet::new();
-        let mut claimed: BTreeMap<FieldId, &str> = BTreeMap::new();
-        for d in &fields {
-            if let Some(n) = constants.get(&d.id).map(String::as_str) {
-                if is_constant_name(n) && taken.insert(n) {
-                    claimed.insert(d.id, n);
+    if short.is_none() {
+        let all_classes: Vec<&ClassDef> = program.classes().collect();
+        let chunks: Vec<FieldChunk> = all_classes
+            .par_chunks(256)
+            .map(|chunk| {
+                let mut local = FieldChunk::default();
+                for c in chunk {
+                    scan_class_fields(program, c, constants, &roots, None, kotlin, &mut local);
                 }
+                local
+            })
+            .collect();
+        for chunk in chunks {
+            for (f, new_name, orig) in chunk.renames {
+                t.rename_field(f, &new_name, &orig);
+                renamed.insert(f);
             }
+            by_root.extend(chunk.by_root);
+            kept.extend(chunk.kept);
+            derived.extend(chunk.derived);
         }
-        for &decl in &fields {
-            let f = decl.id;
-            let Some(sym) = s.get_field(f) else {
-                continue;
-            };
-            let name = s.get_string(sym.name).unwrap_or("");
-            let printed = if let Some(&n) = claimed.get(&f) {
-                if n != name {
-                    t.rename_field(f, n, name);
-                    renamed.insert(f);
-                }
-                n
-            } else {
-                let duplicate = !taken.insert(name);
-                if duplicate
-                    || !is_valid_name_for(name, kotlin)
-                    || name == "$assertionsDisabled"
-                    || name.starts_with("val$")
-                    || short.is_some_and(|r| r.field(program, c, decl, name))
-                {
-                    t.rename_field(f, &format!("f{}", f.0), name);
-                    renamed.insert(f);
-                    if !is_enum_constant(c, f) {
-                        derived.push(f);
-                    }
-                    continue;
-                }
-                name
-            };
-            if roots.contains(printed) {
-                if is_enum_constant(c, f) {
-                    kept.push((f, c.id, printed.to_owned()));
-                } else {
-                    by_root.push((f, c.ty, printed.to_owned()));
-                }
-            }
+    } else {
+        let mut local = FieldChunk::default();
+        for c in program.classes() {
+            scan_class_fields(program, c, constants, &roots, short, kotlin, &mut local);
         }
+        for (f, new_name, orig) in local.renames {
+            t.rename_field(f, &new_name, &orig);
+            renamed.insert(f);
+        }
+        by_root = local.by_root;
+        kept = local.kept;
+        derived = local.derived;
     }
     if !by_root.is_empty() {
         let used: BTreeSet<String> = by_root.iter().map(|(_, _, r)| r.clone()).collect();
-        let scopes = root_scopes(program, units, decl_refs, &used);
+        let scopes = root_scopes(program, units, decl_refs, &used, fw_supers);
         for (f, class, root) in by_root {
-            if scopes
-                .get(&root)
-                .is_some_and(|marked| marked.contains(&class))
-            {
+            if scopes.contains(&root, class) {
                 let original = s
                     .get_field(f)
                     .and_then(|x| s.get_string(x.name))
@@ -1300,8 +1653,32 @@ fn resolve_renamed_fields(program: &Program<'_>, renamed: &BTreeSet<FieldId>, t:
         return;
     }
     let s = program.symbols();
+    // `resolve_field` only matches declarations with the exact same `(name, ty)`.
+    let mut has_renamed_name = vec![false; s.string_count()];
+    let mut renamed_sigs: HashSet<(StringId, TypeId)> = HashSet::with_capacity(renamed.len());
+    for &f in renamed {
+        if let Some(sym) = s.get_field(f) {
+            if let Some(slot) = has_renamed_name.get_mut(sym.name.0 as usize) {
+                *slot = true;
+            }
+            renamed_sigs.insert((sym.name, sym.ty));
+        }
+    }
     for f in s.field_ids() {
-        if renamed.contains(&f) || program.field_def(f).is_some() {
+        let Some(sym) = s.get_field(f) else {
+            continue;
+        };
+        if !has_renamed_name
+            .get(sym.name.0 as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        if renamed.contains(&f)
+            || !renamed_sigs.contains(&(sym.name, sym.ty))
+            || program.field_def(f).is_some()
+        {
             continue;
         }
         let decl = match program.resolve_field(f) {
@@ -1320,11 +1697,7 @@ fn resolve_renamed_fields(program: &Program<'_>, renamed: &BTreeSet<FieldId>, t:
         let Some(new) = t.field(decl_id).map(|a| a.name.clone()) else {
             continue;
         };
-        let original = s
-            .get_field(f)
-            .and_then(|x| s.get_string(x.name))
-            .unwrap_or("")
-            .to_owned();
+        let original = s.get_string(sym.name).unwrap_or("").to_owned();
         t.rename_field(f, &new, &original);
         if t.is_user_renamed_field(decl_id) {
             t.mark_user_field(f);
@@ -1340,126 +1713,254 @@ fn root_of<'p>(program: &'p Program<'_>, ty: TypeId) -> Option<&'p str> {
     d.split_once('/').map(|(root, _)| root)
 }
 
-/// For each root package of `roots`, the classes in whose scope a qualified name starting
-/// with it may print (JLS §6.4.2: a variable obscures a package in an expression name such
-/// as the qualifier `a.b.C.m()`): every class whose code or declarations refer to a class
-/// of a package under the root (an instruction naming the class or one of its members, a
-/// method handle, a declaration), every class it is nested in, and every supertype of
-/// those, whose fields are in scope there. The walks stop at what is already marked, so
-/// each root costs one pass over the program's references and classes.
+/// Compact bit-parallel representation of root-package scopes (`root_scopes`):
+/// each batch covers up to `batch_size <= 64` roots simultaneously in a `TypeId`-indexed `Vec<u64>`.
+#[derive(Default)]
+struct RootScopes {
+    index: HashMap<String, usize>,
+    batch_size: usize,
+    batches: Vec<Vec<u64>>,
+}
+
+impl RootScopes {
+    fn contains(&self, root: &str, ty: TypeId) -> bool {
+        if self.batch_size == 0 {
+            return false;
+        }
+        let Some(&ri) = self.index.get(root) else {
+            return false;
+        };
+        let batch = ri / self.batch_size;
+        let bit = 1u64 << (ri % self.batch_size);
+        self.batches
+            .get(batch)
+            .and_then(|v| v.get(ty.index()))
+            .is_some_and(|&mask| mask & bit != 0)
+    }
+}
+
+/// For each root package of `roots`, computes the set of classes in whose scope a qualified
+/// name starting with it may print (JLS §6.4.2: a variable obscures a package in an
+/// expression name such as the qualifier `a.b.C.m()`): every class whose code or
+/// declarations refer to a class of a package under the root (an instruction naming the
+/// class or one of its members, a method handle, a declaration), every class it is nested
+/// in, and every supertype of those, whose fields are in scope there. Processes up to 64
+/// roots at once with bitwise-OR propagation so the supertype graph is traversed once per
+/// 64-root batch rather than once per root.
 fn root_scopes(
     program: &Program<'_>,
     units: &Units,
     decl_refs: &DeclRefs,
     roots: &BTreeSet<String>,
-) -> BTreeMap<String, BTreeSet<TypeId>> {
+    fw_supers: &FwSupers,
+) -> RootScopes {
     let s = program.symbols();
-    // The classes, methods and fields under each root.
-    let mut types: BTreeMap<&str, Vec<TypeId>> = BTreeMap::new();
-    for ty in s.type_ids() {
-        if let Some(r) = root_of(program, ty).filter(|r| roots.contains(*r)) {
-            types.entry(r).or_default().push(ty);
-        }
+    let root_list: Vec<&String> = roots.iter().collect();
+    let num_roots = root_list.len();
+    if num_roots == 0 {
+        return RootScopes::default();
     }
-    let mut methods: BTreeMap<&str, Vec<MethodId>> = BTreeMap::new();
-    for m in s.method_ids() {
-        if let Some(r) = s
-            .get_method(m)
-            .and_then(|x| root_of(program, x.class))
-            .filter(|r| roots.contains(*r))
-        {
-            methods.entry(r).or_default().push(m);
-        }
-    }
-    let mut fields: BTreeMap<&str, Vec<FieldId>> = BTreeMap::new();
-    for f in s.field_ids() {
-        if let Some(r) = s
-            .get_field(f)
-            .and_then(|x| root_of(program, x.class))
-            .filter(|r| roots.contains(*r))
-        {
-            fields.entry(r).or_default().push(f);
-        }
-    }
-    let site_class = |site: &dexrs_model::Site| -> Option<ClassId> {
-        program.class_id(s.get_method(site.method)?.class)
-    };
-    // Each root on its own: in parallel, merged in root order.
-    let roots: Vec<&String> = roots.iter().collect();
-    roots
-        .par_iter()
-        .map(|&root| {
-            let mut referring: BTreeSet<ClassId> = BTreeSet::new();
-            for &ty in types.get(root.as_str()).into_iter().flatten() {
-                referring.extend(program.xrefs_to_type(ty).iter().filter_map(site_class));
-                referring.extend(decl_refs.of(RefKey::Class(ty)).iter().copied());
-            }
-            for &m in methods.get(root.as_str()).into_iter().flatten() {
-                referring.extend(program.xrefs_to_method(m).iter().filter_map(site_class));
-                referring.extend(
-                    program
-                        .handle_refs_to_method(m)
-                        .iter()
-                        .filter_map(site_class),
-                );
-            }
-            for &f in fields.get(root.as_str()).into_iter().flatten() {
-                referring.extend(program.xrefs_to_field(f).iter().filter_map(site_class));
-                referring.extend(
-                    program
-                        .handle_refs_to_field(f)
-                        .iter()
-                        .filter_map(site_class),
-                );
-            }
-            (root.clone(), scope_of(program, units, referring))
-        })
-        .collect()
-}
+    let root_index_str: HashMap<&str, u32> = root_list
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| Some((r.as_str(), u32::try_from(i).ok()?)))
+        .collect();
+    let index: HashMap<String, usize> = root_list
+        .iter()
+        .enumerate()
+        .map(|(i, r)| ((*r).clone(), i))
+        .collect();
+    let type_count = s.type_count();
+    let class_count = units.membership.len();
 
-/// The types in whose scope the classes `referring` lie: each class, every class it is
-/// nested in, and every supertype of those, each walk stopping at what is marked already.
-fn scope_of(
-    program: &Program<'_>,
-    units: &Units,
-    referring: BTreeSet<ClassId>,
-) -> BTreeSet<TypeId> {
-    let mut lexical_done: BTreeSet<ClassId> = BTreeSet::new();
-    let mut marked: BTreeSet<TypeId> = BTreeSet::new();
-    for x in referring {
-        // The class and every class it is nested in.
-        let mut at = Some(x);
-        while let Some(c) = at {
-            if !lexical_done.insert(c) {
-                break;
+    let mut type_root: Vec<u32> = vec![u32::MAX; type_count];
+    let mut types_by_root: Vec<Vec<TypeId>> = vec![Vec::new(); num_roots];
+    for ty in s.type_ids() {
+        if let Some(&idx) = root_of(program, ty).and_then(|r| root_index_str.get(r)) {
+            if let Some(slot) = type_root.get_mut(ty.index()) {
+                *slot = idx;
             }
-            let Some(def) = program.get_class_by_id(c) else {
-                break;
+            if let Some(list) = types_by_root.get_mut(idx as usize) {
+                list.push(ty);
+            }
+        }
+    }
+    let mut methods_by_root: Vec<Vec<MethodId>> = vec![Vec::new(); num_roots];
+    for m in s.method_ids() {
+        if let Some(x) = s.get_method(m) {
+            if let Some(&idx) = type_root.get(x.class.index()) {
+                if idx != u32::MAX {
+                    if let Some(list) = methods_by_root.get_mut(idx as usize) {
+                        list.push(m);
+                    }
+                }
+            }
+        }
+    }
+    let mut fields_by_root: Vec<Vec<FieldId>> = vec![Vec::new(); num_roots];
+    for f in s.field_ids() {
+        if let Some(x) = s.get_field(f) {
+            if let Some(&idx) = type_root.get(x.class.index()) {
+                if idx != u32::MAX {
+                    if let Some(list) = fields_by_root.get_mut(idx as usize) {
+                        list.push(f);
+                    }
+                }
+            }
+        }
+    }
+    let mut type_to_class: Vec<u32> = vec![u32::MAX; type_count];
+    let mut type_to_def: Vec<Option<&ClassDef>> = vec![None; type_count];
+    for c in program.classes() {
+        if let Some(slot) = type_to_class.get_mut(c.ty.index()) {
+            *slot = c.id.0;
+        }
+        if let Some(slot) = type_to_def.get_mut(c.ty.index()) {
+            *slot = Some(c);
+        }
+    }
+    let site_class = |site: &dexrs_model::Site| -> Option<usize> {
+        let m = s.get_method(site.method)?;
+        let raw = *type_to_class.get(m.class.index())?;
+        (raw != u32::MAX).then_some(raw as usize)
+    };
+
+    // Split roots across parallel batches (at most 64 roots per `u64` batch) so even
+    // moderate root counts utilize available worker threads while keeping word-parallel
+    // supertype propagation.
+    let threads = rayon::current_num_threads().max(1);
+    let batch_size = num_roots.div_ceil(threads).clamp(4, 64);
+    let num_batches = num_roots.div_ceil(batch_size);
+    let batches: Vec<Vec<u64>> = (0..num_batches)
+        .into_par_iter()
+        .map(|b| {
+            let base = b * batch_size;
+            let end = (base + batch_size).min(num_roots);
+            let mut class_mask = vec![0u64; class_count];
+            let mark_sites = |mask: &mut [u64], sites: &[dexrs_model::Site], bit: u64| {
+                for site in sites {
+                    if let Some(ci) = site_class(site) {
+                        if let Some(slot) = mask.get_mut(ci) {
+                            *slot |= bit;
+                        }
+                    }
+                }
             };
-            // Its supertypes, up to what is marked already.
-            let mut stack = vec![def.ty];
-            while let Some(t) = stack.pop() {
-                if !marked.insert(t) {
+            for ri in base..end {
+                let bit = 1u64 << (ri - base);
+                if let Some(tys) = types_by_root.get(ri) {
+                    for &ty in tys {
+                        mark_sites(&mut class_mask, program.xrefs_to_type(ty), bit);
+                        for &c in decl_refs.of(RefKey::Class(ty)) {
+                            if let Some(slot) = class_mask.get_mut(c.index()) {
+                                *slot |= bit;
+                            }
+                        }
+                    }
+                }
+                if let Some(ms) = methods_by_root.get(ri) {
+                    for &m in ms {
+                        mark_sites(&mut class_mask, program.xrefs_to_method(m), bit);
+                        mark_sites(&mut class_mask, program.handle_refs_to_method(m), bit);
+                    }
+                }
+                if let Some(fs) = fields_by_root.get(ri) {
+                    for &f in fs {
+                        mark_sites(&mut class_mask, program.xrefs_to_field(f), bit);
+                        mark_sites(&mut class_mask, program.handle_refs_to_field(f), bit);
+                    }
+                }
+            }
+
+            // Propagate referring bits up the lexical nesting (`units.membership`).
+            let mut lexical_mask = vec![0u64; class_count];
+            for (ci, &bits) in class_mask.iter().enumerate() {
+                if bits == 0 {
                     continue;
                 }
-                if let Some(d) = program.class_decl(t) {
-                    stack.extend(
-                        d.superclass
-                            .into_iter()
-                            .chain(d.interfaces.iter().copied())
-                            .filter(|u| !marked.contains(u)),
-                    );
+                let mut cur_bits = bits;
+                let mut at = Some(ci);
+                while let Some(c_idx) = at {
+                    let Some(slot) = lexical_mask.get_mut(c_idx) else {
+                        break;
+                    };
+                    let delta = cur_bits & !*slot;
+                    if delta == 0 {
+                        break;
+                    }
+                    *slot |= delta;
+                    cur_bits = delta;
+                    at = match units.membership.get(c_idx) {
+                        Some(
+                            Membership::Enclosed(p)
+                            | Membership::EnumBody(p)
+                            | Membership::Joined(p),
+                        ) => Some(p.index()),
+                        _ => None,
+                    };
                 }
             }
-            at = match units.membership.get(c.index()) {
-                Some(Membership::Enclosed(p) | Membership::EnumBody(p) | Membership::Joined(p)) => {
-                    Some(*p)
+            drop(class_mask);
+
+            // Propagate lexical bits up the supertype graph in one 64-root word-parallel walk.
+            let mut marked = vec![0u64; type_count];
+            let mut stack: Vec<(TypeId, u64)> = Vec::new();
+            for (ci, &bits) in lexical_mask.iter().enumerate() {
+                if bits == 0 {
+                    continue;
                 }
-                _ => None,
-            };
-        }
+                let Ok(raw) = u32::try_from(ci) else {
+                    continue;
+                };
+                let Some(def) = program.get_class_by_id(ClassId(raw)) else {
+                    continue;
+                };
+                let Some(slot) = marked.get_mut(def.ty.index()) else {
+                    continue;
+                };
+                let delta = bits & !*slot;
+                if delta == 0 {
+                    continue;
+                }
+                *slot |= delta;
+                stack.push((def.ty, delta));
+                while let Some((t, prop_bits)) = stack.pop() {
+                    let mut push_sup = |u: TypeId| {
+                        if let Some(uslot) = marked.get_mut(u.index()) {
+                            let udelta = prop_bits & !*uslot;
+                            if udelta != 0 {
+                                *uslot |= udelta;
+                                stack.push((u, udelta));
+                            }
+                        }
+                    };
+                    if let Some(cdef) = type_to_def.get(t.index()).copied().flatten() {
+                        if let Some(sup) = cdef.superclass {
+                            push_sup(sup);
+                        }
+                        for &u in cdef.interfaces.iter() {
+                            push_sup(u);
+                        }
+                    } else if let Some((sup_opt, ifaces)) =
+                        fw_supers.get(t.index()).and_then(Option::as_ref)
+                    {
+                        if let Some(sup) = *sup_opt {
+                            push_sup(sup);
+                        }
+                        for &u in ifaces {
+                            push_sup(u);
+                        }
+                    }
+                }
+            }
+            marked
+        })
+        .collect();
+    RootScopes {
+        index,
+        batch_size,
+        batches,
     }
-    marked
 }
 
 /// The name of method `m`.
@@ -1484,54 +1985,120 @@ fn methods(
     kotlin: bool,
     accessors: Option<&mut Accessors<'_, '_, '_, '_>>,
     user_methods: Option<&BTreeMap<MethodId, Box<str>>>,
+    fw_supers: &FwSupers,
     hierarchy: &mut Hierarchy,
     t: &mut AliasTable,
 ) {
     let s = program.symbols();
     let has_user = user_methods.is_some_and(|m| !m.is_empty());
+    let has_short = short.is_some();
+    let all_classes: Vec<&ClassDef> = program.classes().collect();
+    let scan_chunks: Vec<_> = all_classes
+        .par_chunks(256)
+        .map(|chunk| {
+            let mut local_seeds = Vec::new();
+            let mut local_short = Vec::new();
+            let mut local_dups = Vec::new();
+            let mut entries: Vec<(StringId, usize, MethodId, ProtoId)> = Vec::new();
+            for c in chunk {
+                if c.methods.is_empty() {
+                    continue;
+                }
+                entries.clear();
+                let mut seen_small: Vec<MethodId> = Vec::new();
+                let mut seen_large: HashSet<MethodId> = HashSet::new();
+                let use_small = c.methods.len() <= 16;
+                for (idx, m) in c.methods.iter().enumerate() {
+                    let unique = if use_small {
+                        if seen_small.contains(&m.id) {
+                            false
+                        } else {
+                            seen_small.push(m.id);
+                            true
+                        }
+                    } else {
+                        seen_large.insert(m.id)
+                    };
+                    if !unique {
+                        continue;
+                    }
+                    let Some(sym) = s.get_method(m.id) else {
+                        continue;
+                    };
+                    let name = s.get_string(sym.name).unwrap_or("");
+                    if name == "<init>" || name == "<clinit>" {
+                        continue;
+                    }
+                    if !is_valid_name_for(name, kotlin)
+                        || name == "$deserializeLambda$"
+                        || name.starts_with("lambda$")
+                    {
+                        local_seeds.push(m.id);
+                    } else if has_short && ShortRule::is_short(name) {
+                        local_short.push(m.id);
+                    }
+                    if bridges.target(m.id).is_some() {
+                        // A regenerated bridge and its target are one source method.
+                        continue;
+                    }
+                    entries.push((sym.name, idx, m.id, sym.proto));
+                }
+                if entries.len() > 1 {
+                    entries.sort_unstable_by_key(|&(name, idx, _, _)| (name, idx));
+                    let mut start = 0usize;
+                    while start < entries.len() {
+                        let Some(&(cur_name, _, _, _)) = entries.get(start) else {
+                            break;
+                        };
+                        let mut end = start + 1;
+                        while entries.get(end).is_some_and(|&(n, _, _, _)| n == cur_name) {
+                            end += 1;
+                        }
+                        if end - start > 1 {
+                            if let Some(run) = entries.get(start..end) {
+                                // Group by borrowed parameter slice `&[TypeId]`, preserving class order.
+                                let mut groups_by_params: Vec<(&[TypeId], Vec<MethodId>)> =
+                                    Vec::new();
+                                for &(_, _, mid, proto) in run {
+                                    let Some(p) = s.get_proto(proto) else {
+                                        continue;
+                                    };
+                                    let params: &[TypeId] = &p.params;
+                                    if let Some((_, list)) =
+                                        groups_by_params.iter_mut().find(|(ps, _)| *ps == params)
+                                    {
+                                        list.push(mid);
+                                    } else {
+                                        groups_by_params.push((params, vec![mid]));
+                                    }
+                                }
+                                for (_, same) in groups_by_params {
+                                    if same.len() > 1 {
+                                        local_dups.push(same);
+                                    }
+                                }
+                            }
+                        }
+                        start = end;
+                    }
+                }
+            }
+            (local_seeds, local_short, local_dups)
+        })
+        .collect();
     let mut seeds: BTreeSet<MethodId> = BTreeSet::new();
     // The methods the short-name rule would rename, by group once the groups are known.
     let mut short_seeds: BTreeSet<MethodId> = BTreeSet::new();
     let mut duplicates: Vec<Vec<MethodId>> = Vec::new();
-    for c in program.classes() {
-        let mut by_params: BTreeMap<(StringId, Box<[TypeId]>), Vec<MethodId>> = BTreeMap::new();
-        let mut ids: BTreeSet<MethodId> = BTreeSet::new();
-        for m in &c.methods {
-            if !ids.insert(m.id) {
-                continue;
-            }
-            let Some(sym) = s.get_method(m.id) else {
-                continue;
-            };
-            let name = s.get_string(sym.name).unwrap_or("");
-            if name == "<init>" || name == "<clinit>" {
-                continue;
-            }
-            if !is_valid_name_for(name, kotlin)
-                || name == "$deserializeLambda$"
-                || name.starts_with("lambda$")
-            {
-                seeds.insert(m.id);
-            } else if short.is_some() && ShortRule::is_short(name) {
-                short_seeds.insert(m.id);
-            }
-            if bridges.target(m.id).is_some() {
-                // A regenerated bridge and its target are one source method.
-                continue;
-            }
-            if let Some(p) = s.get_proto(sym.proto) {
-                by_params
-                    .entry((sym.name, p.params.clone()))
-                    .or_default()
-                    .push(m.id);
-            }
-        }
-        duplicates.extend(by_params.into_values().filter(|same| same.len() > 1));
+    for (ls, lsh, ld) in scan_chunks {
+        seeds.extend(ls);
+        short_seeds.extend(lsh);
+        duplicates.extend(ld);
     }
     if seeds.is_empty() && duplicates.is_empty() && short_seeds.is_empty() && !has_user {
         return;
     }
-    let groups = OverrideGroups::compute(program, bridges);
+    let groups = OverrideGroups::compute(program, bridges, fw_supers);
     if let Some(rule) = short {
         // A group is renamed for its short name only when no method of it is native or named
         // like a loaded string; each group is decided once, under its smallest method id,
@@ -1601,6 +2168,17 @@ fn methods(
     if renamed.is_empty() {
         return;
     }
+    // `resolve_method_def` only matches declarations with the exact same `(name, proto)`.
+    let mut has_renamed_name = vec![false; s.string_count()];
+    let mut renamed_sigs: HashSet<(StringId, ProtoId)> = HashSet::with_capacity(renamed.len());
+    for &m in &renamed {
+        if let Some(sym) = s.get_method(m) {
+            if let Some(slot) = has_renamed_name.get_mut(sym.name.0 as usize) {
+                *slot = true;
+            }
+            renamed_sigs.insert((sym.name, sym.proto));
+        }
+    }
     let kinds = [
         InvokeKind::Virtual,
         InvokeKind::Interface,
@@ -1608,7 +2186,20 @@ fn methods(
         InvokeKind::Static,
     ];
     for m in s.method_ids() {
-        if renamed.contains(&m) || program.method_def(m).is_some() {
+        let Some(sym) = s.get_method(m) else {
+            continue;
+        };
+        if !has_renamed_name
+            .get(sym.name.0 as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        if renamed.contains(&m)
+            || !renamed_sigs.contains(&(sym.name, sym.proto))
+            || program.method_def(m).is_some()
+        {
             continue;
         }
         let decl = kinds.iter().find_map(|&k| {
@@ -1948,6 +2539,7 @@ struct FieldProposals<'a> {
     provider: &'a dyn NameProvider,
     short: Option<&'a ShortRule<'a>>,
     kotlin: bool,
+    fw_supers: &'a FwSupers,
 }
 
 /// Field names from the name provider (`docs/PLUGINS.md` §4.3) for the fields `derived`
@@ -2005,12 +2597,12 @@ fn propose_fields(
     let wanted: BTreeSet<String> = asked
         .iter()
         .flat_map(|(&f, b)| candidates(f, b))
-        .filter(|n| roots.contains(n))
+        .filter(|n| roots.contains(n.as_str()))
         .collect();
     let scopes = if wanted.is_empty() {
-        BTreeMap::new()
+        RootScopes::default()
     } else {
-        root_scopes(program, fp.units, fp.decl_refs, &wanted)
+        root_scopes(program, fp.units, fp.decl_refs, &wanted, fp.fw_supers)
     };
     hierarchy.start();
     let mut index = FieldIndex::default();
@@ -2032,8 +2624,7 @@ fn propose_fields(
                 is_constant_name(n)
                     && (!fp.kotlin || crate::kotlin_plan::is_kotlin_writable(n))
                     && !fp.short.is_some_and(|r| r.field(program, c, decl, n))
-                    && !(roots.contains(n)
-                        && scopes.get(n).is_some_and(|marked| marked.contains(&c.ty)))
+                    && !(roots.contains(n) && scopes.contains(n, c.ty))
             };
             if !legal(base) {
                 continue;
@@ -2559,15 +3150,17 @@ impl MethodIndex {
 /// overrode). A component that holds a framework method (with or without a `MethodId`) is
 /// tainted and never renamed.
 pub(crate) struct OverrideGroups {
-    /// Union-find parent per `MethodId` index; a root is its own parent.
+    /// Flattened root per `MethodId` index (after `compute`, `parent[m] == root(m)`).
     parent: Vec<u32>,
     /// Per root: whether its component holds a framework method.
     tainted: Vec<bool>,
-    /// The declared methods of each root's component, in id order.
-    members: BTreeMap<u32, Vec<MethodId>>,
+    /// Flat CSR storage of declared methods in non-tainted components, each slice in id order.
+    data: Vec<MethodId>,
+    /// Per root: `(start, end)` slice in `data` (`start == end` when empty or tainted).
+    ranges: Vec<(u32, u32)>,
 }
 
-/// What one declared method or one class contributes to the groups.
+/// What one chunk of classes contributes to the groups.
 #[derive(Default)]
 struct Links {
     pairs: Vec<(MethodId, MethodId)>,
@@ -2576,46 +3169,87 @@ struct Links {
 
 impl OverrideGroups {
     /// Computes every group of `program` with the regenerated `bridges`: the links in
-    /// parallel over methods and classes, the unions in id order.
-    pub(crate) fn compute(program: &Program<'_>, bridges: &Bridges) -> Self {
+    /// parallel over classes, the unions in id order, and members stored in flat CSR form.
+    pub(crate) fn compute(program: &Program<'_>, bridges: &Bridges, fw_supers: &FwSupers) -> Self {
         let s = program.symbols();
         let n = s.method_count();
-        let declared: Vec<MethodId> = {
-            let mut v: Vec<MethodId> = program
-                .classes()
-                .flat_map(|c| c.methods.iter().map(|m| m.id))
-                .collect();
-            v.sort_unstable();
-            v.dedup();
-            v
-        };
-        let by_method: Vec<Links> = declared
-            .par_iter()
-            .map(|&m| {
+        let mut is_declared = vec![false; n];
+        let classes: Vec<&ClassDef> = program.classes().collect();
+        for c in &classes {
+            for m in &c.methods {
+                if let Some(slot) = is_declared.get_mut(m.id.0 as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        let object_ty = program.object_type();
+        let object_is_clean_root = program
+            .class_decl(object_ty)
+            .is_none_or(|d| d.superclass.is_none() && d.interfaces.is_empty());
+        let mut object_method_names: HashSet<StringId> = HashSet::new();
+        if let Some(obj_def) = program.class(object_ty) {
+            for m in &obj_def.methods {
+                if let Some(sym) = s.get_method(m.id) {
+                    object_method_names.insert(sym.name);
+                }
+            }
+        } else if let Some(fc) = program
+            .framework()
+            .and_then(|set| set.find("Ljava/lang/Object;"))
+        {
+            for fm in fc.methods() {
+                if let Some(id) = s.lookup_string(fm.name()) {
+                    object_method_names.insert(id);
+                }
+            }
+        }
+        let by_chunk: Vec<Links> = classes
+            .par_chunks(128)
+            .map(|chunk| {
                 let mut l = Links::default();
-                for o in program.overridden_by(m) {
-                    match o {
-                        Overridden::Method(id) if program.method_def(id).is_some() => {
-                            l.pairs.push((m, id));
+                for c in chunk {
+                    let only_object_super = object_is_clean_root
+                        && !c.access.is_interface()
+                        && c.superclass == Some(object_ty)
+                        && c.interfaces.is_empty();
+                    for m in &c.methods {
+                        if !overridable(m.access) {
+                            continue;
                         }
-                        // A framework method with an id, or one the program has no id for.
-                        Overridden::Method(_) | Overridden::Framework { .. } => l.tainted.push(m),
+                        if only_object_super {
+                            let Some(sym) = s.get_method(m.id) else {
+                                continue;
+                            };
+                            if !object_method_names.contains(&sym.name) {
+                                continue;
+                            }
+                        }
+                        for o in program.overridden_by(m.id) {
+                            match o {
+                                Overridden::Method(id) if program.method_def(id).is_some() => {
+                                    l.pairs.push((m.id, id));
+                                }
+                                // A framework method with an id, or one the program has no id for.
+                                Overridden::Method(_) | Overridden::Framework { .. } => {
+                                    l.tainted.push(m.id);
+                                }
+                            }
+                        }
+                    }
+                    if !c.access.is_interface() && !only_object_super {
+                        inherited_links_into(program, c, fw_supers, &mut l);
                     }
                 }
                 l
             })
             .collect();
-        let classes: Vec<&ClassDef> = program.classes().collect();
-        let by_class: Vec<Links> = classes
-            .par_iter()
-            .map(|c| inherited_links(program, c))
-            .collect();
         let mut g = Self {
             parent: (0..u32::try_from(n).unwrap_or(u32::MAX)).collect(),
             tainted: vec![false; n],
-            members: BTreeMap::new(),
+            data: Vec::new(),
+            ranges: vec![(0, 0); n],
         };
-        for l in by_method.iter().chain(&by_class) {
+        for l in &by_chunk {
             for &(a, b) in &l.pairs {
                 g.union(a, b);
             }
@@ -2623,7 +3257,7 @@ impl OverrideGroups {
         for (bridge, target) in bridges.pairs() {
             g.union(bridge, target);
         }
-        for l in by_method.iter().chain(&by_class) {
+        for l in &by_chunk {
             for &m in &l.tainted {
                 if let Some(r) = g.find(m) {
                     if let Some(t) = g.tainted.get_mut(r as usize) {
@@ -2632,9 +3266,66 @@ impl OverrideGroups {
                 }
             }
         }
-        for &m in &declared {
-            if let Some(r) = g.find(m) {
-                g.members.entry(r).or_default().push(m);
+        // Every union attaches the larger root under the smaller root (`parent[i] <= i`), so
+        // one forward pass flattens every node directly to its root.
+        for i in 0..n {
+            if let Some(&p) = g.parent.get(i) {
+                if let Some(&root) = g.parent.get(p as usize) {
+                    if let Some(slot) = g.parent.get_mut(i) {
+                        *slot = root;
+                    }
+                }
+            }
+        }
+        // Build flat CSR member slices for non-tainted roots in ascending MethodId order.
+        let mut counts = vec![0u32; n];
+        let mut total = 0usize;
+        for (i, &decl) in is_declared.iter().enumerate() {
+            if !decl {
+                continue;
+            }
+            if let Some(&r) = g.parent.get(i) {
+                if !g.tainted.get(r as usize).copied().unwrap_or(true) {
+                    if let Some(cnt) = counts.get_mut(r as usize) {
+                        *cnt = cnt.saturating_add(1);
+                        total += 1;
+                    }
+                }
+            }
+        }
+        let mut cursor = vec![0u32; n];
+        let mut offset = 0u32;
+        for r in 0..n {
+            let cnt = counts.get(r).copied().unwrap_or(0);
+            if cnt > 0 {
+                let end = offset.saturating_add(cnt);
+                if let Some(slot) = g.ranges.get_mut(r) {
+                    *slot = (offset, end);
+                }
+                if let Some(slot) = cursor.get_mut(r) {
+                    *slot = offset;
+                }
+                offset = end;
+            }
+        }
+        g.data = vec![MethodId(0); total];
+        for (i, &decl) in is_declared.iter().enumerate() {
+            if !decl {
+                continue;
+            }
+            let Ok(raw) = u32::try_from(i) else {
+                continue;
+            };
+            if let Some(&r) = g.parent.get(i) {
+                if !g.tainted.get(r as usize).copied().unwrap_or(true) {
+                    if let Some(pos) = cursor.get_mut(r as usize) {
+                        let idx = *pos as usize;
+                        *pos = pos.saturating_add(1);
+                        if let Some(slot) = g.data.get_mut(idx) {
+                            *slot = MethodId(raw);
+                        }
+                    }
+                }
             }
         }
         g
@@ -2676,18 +3367,15 @@ impl OverrideGroups {
     /// renamed (no framework method in it). A static, private or constructor method is a
     /// group of its own.
     pub(crate) fn renamable_group(&self, m: MethodId) -> Option<&[MethodId]> {
-        let mut x = m.0;
-        for _ in 0..self.parent.len() {
-            let p = *self.parent.get(x as usize)?;
-            if p == x {
-                break;
-            }
-            x = p;
-        }
-        if self.tainted.get(x as usize).copied().unwrap_or(true) {
+        let root = *self.parent.get(m.0 as usize)?;
+        if self.tainted.get(root as usize).copied().unwrap_or(true) {
             return None;
         }
-        self.members.get(&x).map(Vec::as_slice)
+        let &(start, end) = self.ranges.get(root as usize)?;
+        if start == end {
+            return None;
+        }
+        self.data.get(start as usize..end as usize)
     }
 }
 
@@ -2700,13 +3388,39 @@ fn overridable(access: dexrs_model::AccessFlags) -> bool {
 /// declare itself and the method of the same name and descriptor it inherits from its
 /// superclass chain; a link reaching a framework method on either side taints the program's
 /// method instead.
-fn inherited_links(program: &Program<'_>, c: &ClassDef) -> Links {
-    let mut out = Links::default();
+fn inherited_links_into(
+    program: &Program<'_>,
+    c: &ClassDef,
+    fw_supers: &FwSupers,
+    out: &mut Links,
+) {
     if c.access.is_interface() {
-        return out;
+        return;
+    }
+    let mut budget = MAX_SUPERTYPE_WALK;
+    let ifaces = superinterfaces_with_fw(program, c.ty, fw_supers, &mut budget);
+    if ifaces.is_empty() {
+        return;
     }
     let s = program.symbols();
     let set = program.framework();
+    // Resolve the superclass chain once per class rather than once per interface method.
+    let mut has_defined_super = false;
+    let chain: Vec<_> = program
+        .superclass_chain(c.ty)
+        .filter_map(|sup| {
+            if let Some(def) = program.class(sup) {
+                has_defined_super = true;
+                Some((sup, Some(def), None))
+            } else {
+                let fc = set.and_then(|set| set.find(s.type_desc(sup)))?;
+                Some((sup, None, Some(fc)))
+            }
+        })
+        .collect();
+    if chain.is_empty() {
+        return;
+    }
     let declares_own = |name: StringId, proto: ProtoId| {
         s.find_method(c.ty, name, proto)
             .and_then(|m| program.method_def(m))
@@ -2715,9 +3429,10 @@ fn inherited_links(program: &Program<'_>, c: &ClassDef) -> Links {
     // The first class of the superclass chain declaring `name` and `proto` (by descriptor
     // text for a framework class): `Ok(Some(m))` for a defined one, `Err(())` for a
     // framework one, `Ok(None)` when none does.
-    let inherited = |name: &str, name_id: StringId, proto: ProtoId, desc: &str| {
-        for sup in program.superclass_chain(c.ty) {
-            if let Some(def) = program.class(sup) {
+    let inherited = |name: &str, name_id: StringId, proto: ProtoId, known_desc: Option<&str>| {
+        let mut owned_desc: Option<String> = None;
+        for &(sup, def_opt, ref fc_opt) in &chain {
+            if let Some(def) = def_opt {
                 let found = s.find_method(sup, name_id, proto).and_then(|m| {
                     let (d, i) = program.method_def(m)?;
                     (d.id == def.id && d.methods.get(i).is_some_and(|x| overridable(x.access)))
@@ -2726,7 +3441,11 @@ fn inherited_links(program: &Program<'_>, c: &ClassDef) -> Links {
                 if let Some(m) = found {
                     return Ok(Some(m));
                 }
-            } else if let Some(fc) = set.and_then(|set| set.find(s.type_desc(sup))) {
+            } else if let Some(fc) = fc_opt {
+                let desc = match known_desc {
+                    Some(d) => d,
+                    None => owned_desc.get_or_insert_with(|| s.proto_descriptor(proto)),
+                };
                 if fc
                     .method(name, desc)
                     .is_some_and(|m| m.access() & (ACC_STATIC | ACC_PRIVATE) == 0)
@@ -2737,8 +3456,7 @@ fn inherited_links(program: &Program<'_>, c: &ClassDef) -> Links {
         }
         Ok(None)
     };
-    let mut budget = MAX_SUPERTYPE_WALK;
-    for i in superinterfaces(program, c.ty, &mut budget) {
+    for i in ifaces {
         if let Some(idef) = program.class(i) {
             for im in &idef.methods {
                 if !overridable(im.access) {
@@ -2751,35 +3469,36 @@ fn inherited_links(program: &Program<'_>, c: &ClassDef) -> Links {
                     continue;
                 }
                 let name = s.get_string(sym.name).unwrap_or("");
-                let desc = s.proto_descriptor(sym.proto);
-                match inherited(name, sym.name, sym.proto, &desc) {
+                match inherited(name, sym.name, sym.proto, None) {
                     Ok(Some(m)) => out.pairs.push((im.id, m)),
                     Err(()) => out.tainted.push(im.id),
                     Ok(None) => {}
                 }
             }
-        } else if let Some(fc) = set.and_then(|set| set.find(s.type_desc(i))) {
-            for fm in fc.methods() {
-                if fm.access() & (ACC_STATIC | ACC_PRIVATE) != 0 || fm.name().starts_with('<') {
-                    continue;
-                }
-                // A descriptor the program never interned names no method of it.
-                let (Some(name_id), Some(proto)) = (
-                    s.lookup_string(fm.name()),
-                    s.lookup_proto_desc(fm.descriptor()),
-                ) else {
-                    continue;
-                };
-                if declares_own(name_id, proto) {
-                    continue;
-                }
-                if let Ok(Some(m)) = inherited(fm.name(), name_id, proto, fm.descriptor()) {
-                    out.tainted.push(m);
+        } else if has_defined_super {
+            if let Some(fc) = set.and_then(|set| set.find(s.type_desc(i))) {
+                for fm in fc.methods() {
+                    if fm.access() & (ACC_STATIC | ACC_PRIVATE) != 0 || fm.name().starts_with('<') {
+                        continue;
+                    }
+                    // A descriptor the program never interned names no method of it.
+                    let (Some(name_id), Some(proto)) = (
+                        s.lookup_string(fm.name()),
+                        s.lookup_proto_desc(fm.descriptor()),
+                    ) else {
+                        continue;
+                    };
+                    if declares_own(name_id, proto) {
+                        continue;
+                    }
+                    if let Ok(Some(m)) = inherited(fm.name(), name_id, proto, Some(fm.descriptor()))
+                    {
+                        out.tainted.push(m);
+                    }
                 }
             }
         }
     }
-    out
 }
 
 /// JVM `ACC_STATIC`.
@@ -2790,22 +3509,26 @@ const ACC_PRIVATE: u32 = 0x0002;
 /// How many supertypes one class's interface walk visits at most.
 const MAX_SUPERTYPE_WALK: usize = 100_000;
 
-/// Every superinterface of `ty`, through its superclasses and the interfaces' own
-/// superinterfaces, framework ones included, in discovery order without repeats.
-pub(crate) fn superinterfaces(
+/// Fast [`superinterfaces`] variant using precomputed framework supertypes (`fw_supers`).
+fn superinterfaces_with_fw(
     program: &Program<'_>,
     ty: TypeId,
+    fw_supers: &FwSupers,
     budget: &mut usize,
 ) -> Vec<TypeId> {
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen: HashSet<TypeId> = HashSet::new();
     let mut queue: VecDeque<TypeId> = VecDeque::new();
-    let mut classes = vec![ty];
-    classes.extend(program.superclass_chain(ty));
-    for c in classes {
-        if let Some(d) = program.class_decl(c) {
-            queue.extend(d.interfaces.iter().copied());
+    let push_ifaces = |c: TypeId, queue: &mut VecDeque<TypeId>| {
+        if let Some(def) = program.class(c) {
+            queue.extend(def.interfaces.iter().copied());
+        } else if let Some((_, ifaces)) = fw_supers.get(c.index()).and_then(Option::as_ref) {
+            queue.extend(ifaces.iter().copied());
         }
+    };
+    push_ifaces(ty, &mut queue);
+    for c in program.superclass_chain(ty) {
+        push_ifaces(c, &mut queue);
     }
     while let Some(i) = queue.pop_front() {
         if *budget == 0 {
@@ -2816,9 +3539,42 @@ pub(crate) fn superinterfaces(
             continue;
         }
         out.push(i);
-        if let Some(d) = program.class_decl(i) {
+        push_ifaces(i, &mut queue);
+    }
+    out
+}
+
+/// Every superinterface of `ty`, through its superclasses and the interfaces' own
+/// superinterfaces, framework ones included, in discovery order without repeats.
+pub(crate) fn superinterfaces(
+    program: &Program<'_>,
+    ty: TypeId,
+    budget: &mut usize,
+) -> Vec<TypeId> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<TypeId> = HashSet::new();
+    let mut queue: VecDeque<TypeId> = VecDeque::new();
+    let push_ifaces = |c: TypeId, queue: &mut VecDeque<TypeId>| {
+        if let Some(def) = program.class(c) {
+            queue.extend(def.interfaces.iter().copied());
+        } else if let Some(d) = program.class_decl(c) {
             queue.extend(d.interfaces.iter().copied());
         }
+    };
+    push_ifaces(ty, &mut queue);
+    for c in program.superclass_chain(ty) {
+        push_ifaces(c, &mut queue);
+    }
+    while let Some(i) = queue.pop_front() {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        if !seen.insert(i) {
+            continue;
+        }
+        out.push(i);
+        push_ifaces(i, &mut queue);
     }
     out
 }
@@ -3156,6 +3912,7 @@ fn apply_user_fields(
     decl_refs: &DeclRefs,
     kotlin: bool,
     user_fields: &BTreeMap<FieldId, Box<str>>,
+    fw_supers: &FwSupers,
     hierarchy: &mut Hierarchy,
     renamed: &mut BTreeSet<FieldId>,
     t: &mut AliasTable,
@@ -3167,11 +3924,12 @@ fn apply_user_fields(
         .filter(|n| roots.contains(n.as_ref()))
         .map(ToString::to_string)
         .collect();
-    let mut scopes = if wanted_roots.is_empty() {
-        BTreeMap::new()
+    let scopes = if wanted_roots.is_empty() {
+        RootScopes::default()
     } else {
-        root_scopes(program, units, decl_refs, &wanted_roots)
+        root_scopes(program, units, decl_refs, &wanted_roots, fw_supers)
     };
+    let mut extra_scopes: HashMap<String, RootScopes> = HashMap::new();
     hierarchy.start();
     let mut index = UserFieldIndex::default();
     let mut done_fields: BTreeSet<FieldId> = BTreeSet::new();
@@ -3194,13 +3952,16 @@ fn apply_user_fields(
                 return false;
             }
             if roots.contains(cand) {
-                let marked = scopes.entry(cand.to_owned()).or_insert_with(|| {
-                    let single = BTreeSet::from([cand.to_owned()]);
-                    root_scopes(program, units, decl_refs, &single)
-                        .remove(cand)
-                        .unwrap_or_default()
-                });
-                if marked.contains(&c_def.ty) {
+                let in_scope = if scopes.index.contains_key(cand) {
+                    scopes.contains(cand, c_def.ty)
+                } else {
+                    let extra = extra_scopes.entry(cand.to_owned()).or_insert_with(|| {
+                        let single = BTreeSet::from([cand.to_owned()]);
+                        root_scopes(program, units, decl_refs, &single, fw_supers)
+                    });
+                    extra.contains(cand, c_def.ty)
+                };
+                if in_scope {
                     return false;
                 }
             }

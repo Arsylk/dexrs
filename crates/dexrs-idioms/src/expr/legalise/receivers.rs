@@ -250,10 +250,13 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr, answers: &mut Answers) -> bool {
     let Some(owner) = cx.symbols().get_method(m).map(|s| s.class) else {
         return false;
     };
+    if matches!(recv.kind, ExprKind::This) && cx.class.ty == owner {
+        return false;
+    }
     let Some(rt) = cx.sure_type(recv) else {
         return false;
     };
-    let JType::Class { ty: from, .. } = cx.erasure(&rt) else {
+    let Some(from) = cx.erased_class(&rt) else {
         return false;
     };
     if from == owner {

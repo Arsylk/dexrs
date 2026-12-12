@@ -53,6 +53,115 @@ pub(crate) struct FieldInit;
 /// The registered value.
 pub(crate) static FIELD_INIT: FieldInit = FieldInit;
 
+/// Fast read-only pre-check for [`FieldInit`]: whether class `c` has any `<clinit>` or
+/// `super(..)` constructor whose first statement could fold into a field initialiser (or an
+/// interface `<clinit>` that could become helpers). Returns `false` only when neither
+/// [`statics`] nor [`instances`] can mutate `c`, avoiding a full-unit `UnitAst::clone` inside
+/// [`util::guarded`].
+fn class_may_fold(c: &ClassAst) -> bool {
+    let mut has_uninit_static = false;
+    let mut has_uninit_inst = false;
+    for f in c.fields() {
+        if f.hidden.is_none() && f.init.is_none() {
+            if f.access.is_static() {
+                if !f.access.is_enum() {
+                    has_uninit_static = true;
+                }
+            } else {
+                has_uninit_inst = true;
+            }
+        }
+    }
+    if let Some(clinit) = c
+        .methods()
+        .find(|m| m.kind == MethodKind::StaticInit && m.hidden.is_none() && util::has_code(m))
+    {
+        if c.kind.is_interface() {
+            return true;
+        }
+        if has_uninit_static {
+            let stmts = &clinit.body.stmts;
+            let first = stmts
+                .iter()
+                .enumerate()
+                .find(|(_, s)| !matches!(s, Stmt::Comment(_)));
+            match first {
+                None => return true,
+                Some((i, s)) => {
+                    let target = if let Stmt::Declare {
+                        local: x,
+                        init: Some(_),
+                    } = s
+                    {
+                        stmts
+                            .iter()
+                            .skip(i + 1)
+                            .find(|n| !matches!(n, Stmt::Comment(_)))
+                            .and_then(walk::as_assignment)
+                            .filter(|(_, nv)| walk::as_local(nv) == Some(*x))
+                            .map(|(t, _)| t)
+                    } else {
+                        walk::as_assignment(s).map(|(t, _)| t)
+                    };
+                    if let Some((None, fid)) = target.and_then(walk::as_field) {
+                        if c.fields().any(|f| {
+                            f.id == fid
+                                && f.access.is_static()
+                                && f.hidden.is_none()
+                                && f.init.is_none()
+                                && !f.access.is_enum()
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if has_uninit_inst && !c.kind.is_interface() && c.kind != JClassKind::Record {
+        let mut lead_super: Option<(&MethodAst, usize)> = None;
+        let mut all_ok = true;
+        for m in util::ctors(c) {
+            if !util::has_code(m) || m.hidden.is_some() {
+                all_ok = false;
+                break;
+            }
+            let first = m
+                .body
+                .stmts
+                .iter()
+                .position(|s| !matches!(s, Stmt::Comment(_)));
+            if let Some((i, Stmt::CtorCall { kind, .. })) =
+                first.and_then(|i| m.body.stmts.get(i).map(|s| (i, s)))
+            {
+                if *kind == dexrs_ast::CtorKind::Super && lead_super.is_none() {
+                    lead_super = Some((m, i + 1));
+                }
+            } else {
+                all_ok = false;
+                break;
+            }
+        }
+        if all_ok {
+            if let Some((lead, at)) = lead_super {
+                if let Some((t, _)) = lead.body.stmts.get(at).and_then(walk::as_assignment) {
+                    if let Some(fid) = util::this_field(t) {
+                        if c.fields().any(|f| {
+                            f.id == fid
+                                && !f.access.is_static()
+                                && f.hidden.is_none()
+                                && f.init.is_none()
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 impl ClassPass for FieldInit {
     const NAME: &'static str = "field initialisers";
 
@@ -63,6 +172,10 @@ impl ClassPass for FieldInit {
         fuel: &mut Fuel,
         log: &mut Log,
     ) -> bool {
+        if !unit.classes.iter().any(class_may_fold) {
+            let _ = fuel.consume(util::unit_size(unit));
+            return false;
+        }
         // One guarded run over every class; a class whose new initialiser or rewritten
         // constructor fails the type check is left alone.
         let w = Where::new(unit);

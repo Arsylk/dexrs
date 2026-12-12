@@ -39,6 +39,10 @@ pub struct KotlinVerifyInput<'a> {
     pub program: &'a KotlinProgram,
     /// Coroutine inversions produced by `kir_of` for methods in this unit.
     pub inversions: &'a BTreeMap<MethodId, Inversion>,
+    /// Optional additional references introduced by an `IrStage` (e.g. `string-decrypt`), so
+    /// xref-indexed verifier checks inspect stage-added callers/readers without scanning the whole
+    /// program.
+    pub stage_added_refs: Option<&'a dexrs_idioms::DeclRefs>,
 }
 
 /// Verifies a Kotlin unit (`docs/VERIFY.md` §2.2, §5.2, §6).
@@ -295,6 +299,7 @@ pub(crate) fn verify_kotlin_unit(
     }
 
     // 4. Compare every checked method against its reference IR (§3, §4, §6).
+    let unit_cache = canon::UnitCanonCache::default();
     let mut total_param_check_added = 0u64;
     let methods = seen
         .into_iter()
@@ -304,6 +309,7 @@ pub(crate) fn verify_kotlin_unit(
                 kp,
                 k_in.inversions,
                 &cx,
+                &unit_cache,
                 &lowered_methods,
                 &absorbed_accepted,
                 &canonical_accepted,
@@ -333,6 +339,7 @@ fn verify_kotlin_method(
     kp: &KotlinProgram,
     inversions: &BTreeMap<MethodId, Inversion>,
     cx: &JavaUnitCx<'_>,
+    unit_cache: &canon::UnitCanonCache,
     lowered: &BTreeMap<MethodId, (Result<LoweredMethod, Unverified>, Fuel)>,
     absorbed_accepted: &BTreeSet<MethodId>,
     canonical_accepted: &BTreeSet<MethodId>,
@@ -409,9 +416,12 @@ fn verify_kotlin_method(
             && cx.method_by_id.get(&method).is_some_and(|(cls, m)| {
                 canon_orig::is_suspend_lambda_method(input.program, kp, cls.ty, m)
             });
+        let stage_added_refs = input.kotlin.as_ref().and_then(|k| k.stage_added_refs);
         match canon_orig::apply_coroutine_orig(
             input.program,
             kp,
+            Some(input.unit),
+            stage_added_refs,
             input.reference,
             &ref_ir,
             inv,
@@ -430,10 +440,12 @@ fn verify_kotlin_method(
     // §6.3: Original-side Compose elision canonicalisation & independent checks.
     if let Some((_, ma)) = cx.method_by_id.get(&method) {
         if let Some(elision) = &ma.compose {
+            let stage_added_refs = input.kotlin.as_ref().and_then(|k| k.stage_added_refs);
             match canon_orig::apply_compose_orig(
                 input.program,
                 kp,
                 input.unit,
+                stage_added_refs,
                 ma,
                 input.reference,
                 &ref_ir,
@@ -462,6 +474,7 @@ fn verify_kotlin_method(
         inst_provs: Some(&low.inst_provs),
         term_provs: Some(&low.term_provs),
         kotlin: Some(kp),
+        unit_cache: Some(unit_cache),
     };
     let mut canon_l = match canon::canonicalise(&low.ir, &low_ctx, &mut fuel) {
         Ok(c) => c,
@@ -481,6 +494,7 @@ fn verify_kotlin_method(
         inst_provs: None,
         term_provs: None,
         kotlin: Some(kp),
+        unit_cache: Some(unit_cache),
     };
     let canon_r = match canon::canonicalise(&ref_ir, &ref_ctx, &mut fuel) {
         Ok(c) => c,

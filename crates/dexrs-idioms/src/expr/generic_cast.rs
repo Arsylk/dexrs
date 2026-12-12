@@ -150,7 +150,7 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
             target,
             op: None,
             value,
-        } => match cx.sure_type(target) {
+        } if matches!(value.kind, ExprKind::Cast { .. }) => match cx.sure_type(target) {
             Some(t) => drop_if(cx, value, |x| cx.compatible(x, &t, true) == Subtype::Yes),
             None => false,
         },
@@ -282,5 +282,14 @@ impl Pass for GenericCasts {
                 .0
             },
         )
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
     }
 }

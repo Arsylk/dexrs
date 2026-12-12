@@ -172,6 +172,7 @@ fn run_verify_with_ref<'a>(
         kotlin: Some(KotlinVerifyInput {
             program: kp,
             inversions,
+            stage_added_refs: None,
         }),
     });
     v.get(mid)

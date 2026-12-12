@@ -7,10 +7,11 @@
 //! bounded lifts of mapping-class and singleton-holder `<clinit>`s, in `ClassId`/`MethodId`
 //! order so the result does not depend on the number of threads.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use dexrs_ir::{FieldTarget, InvokeKind, InvokeTarget, MethodIr, Op, Terminator, ValueId};
-use dexrs_model::{ClassDef, ClassId, FieldId, MethodId, Program, StringId, TypeId};
+use dexrs_model::{ClassDef, ClassId, FieldId, MethodId, Program, ProtoId, StringId, TypeId};
+use rayon::prelude::*;
 
 use super::index::{MemberDeclKind, MetadataIndex, properties};
 use super::lift::Lifter;
@@ -360,6 +361,51 @@ impl ProgramFacts {
 /// The string of a coroutine dispatch default throw (`docs/KOTLIN.md` §4.2, §6.3).
 pub(crate) const RESUME_BEFORE_INVOKE: &str = "call to 'resume' before 'invoke' with coroutine";
 
+/// Common symbol IDs looked up once per [`compute`] call to avoid per-method string
+/// comparisons and descriptor formatting in parallel class passes.
+#[derive(Clone, Copy)]
+struct FactSyms {
+    init_str: Option<StringId>,
+    clinit_str: Option<StringId>,
+    ordinal_str: Option<StringId>,
+    void_proto: Option<ProtoId>,
+    int_zero_proto: Option<ProtoId>,
+    parcelable_creator_ty: Option<TypeId>,
+}
+
+impl FactSyms {
+    fn of(program: &Program<'_>) -> Self {
+        let s = program.symbols();
+        Self {
+            init_str: s.lookup_string("<init>"),
+            clinit_str: s.lookup_string("<clinit>"),
+            ordinal_str: s.lookup_string("ordinal"),
+            void_proto: s.lookup_proto_desc("()V"),
+            int_zero_proto: s.lookup_proto_desc("()I"),
+            parcelable_creator_ty: s.lookup_type("Landroid/os/Parcelable$Creator;"),
+        }
+    }
+}
+
+/// Chunk-local accumulator for the parallel steps 1-7 discovery pass in [`compute`].
+#[derive(Default)]
+struct MainChunkFacts {
+    sealed_subclasses: Vec<(ClassId, Vec<ClassId>)>,
+    objects: Vec<ClassId>,
+    /// `(companion_id, outer_id, overwrite)` in `ClassId` order.
+    companion_ops: Vec<(ClassId, ClassId, bool)>,
+    property_groups: Vec<(ClassId, Vec<PropertyGroup>)>,
+    machines: Vec<(ClassId, MachineClass)>,
+    kotlin_class_lambdas: Vec<ClassId>,
+    function_references: Vec<ClassId>,
+    d8_lambdas: Vec<ClassId>,
+    object_class_lambdas: Vec<ClassId>,
+    mapping_classes: Vec<(ClassId, MappingClass)>,
+    default_stubs: Vec<(MethodId, DefaultStub)>,
+    composables: Vec<MethodId>,
+    composable_classes: Vec<ClassId>,
+}
+
 /// Computes all program-wide pass facts in deterministic id order.
 pub(crate) fn compute(
     program: &Program<'_>,
@@ -383,10 +429,15 @@ pub(crate) fn compute(
         .types(RuntimeRole::DefaultConstructorMarker)
         .into_iter()
         .collect();
+    let cont_types: BTreeSet<TypeId> = runtime
+        .types(RuntimeRole::Continuation)
+        .into_iter()
+        .collect();
     let machine_bases = runtime.machine_bases();
     let int_array = program.symbols().lookup_type("[I");
     let int_ty = program.symbols().lookup_type("I");
     let obj_ty = program.object_type();
+    let fsyms = FactSyms::of(program);
 
     // Precompute concrete subclasses of machine_bases, lambda_bases, and ref_bases via
     // downward BFS from the base sets (`program.subclasses`) in O(subclasses) time instead of
@@ -398,180 +449,274 @@ pub(crate) fn compute(
     // Classes in ClassId order.
     let mut classes: Vec<&ClassDef> = program.classes().collect();
     classes.sort_by_key(|c| c.id);
+    let max_cid = classes.last().map_or(0, |c| c.id.index() + 1);
 
-    for def in &classes {
-        let cid = def.id;
-
-        // 1. Metadata-driven facts: sealed subclasses, objects, companions, property groups.
-        if let Some(meta) = index.metadata(cid) {
-            if let KotlinMetadata::Class(k) = &meta.metadata {
-                if k.flags.modality() == KmModality::Sealed {
-                    let subs = sealed_subs(program, def, &k.sealed_subclasses);
-                    facts.sealed_subclasses.insert(cid, subs);
-                }
-                match k.flags.kind() {
-                    Some(KmClassKind::Object) => {
-                        facts.objects.insert(cid);
-                    }
-                    Some(KmClassKind::CompanionObject) => {
-                        // Outer class resolved below if outer metadata names it; also derive
-                        // from descriptor `$Name` when possible.
-                        if let Some(outer) = outer_from_desc(program, def.ty) {
-                            facts.companions.entry(cid).or_insert(outer);
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some(comp_name) = &k.companion_object {
-                    if let Some(comp_id) = nested_class(program, def.ty, comp_name) {
-                        facts.companions.insert(comp_id, cid);
-                    }
-                }
-            }
-
-            let props = properties(&meta.metadata);
-            if !props.is_empty() {
-                let mut groups: Vec<PropertyGroup> = (0..props.len())
-                    .map(|i| PropertyGroup {
-                        class: cid,
-                        index: u32::try_from(i).unwrap_or(u32::MAX),
-                        field: None,
-                        getter: None,
-                        setter: None,
-                        annotations: None,
-                        delegate: None,
-                    })
-                    .collect();
-                for m in &def.methods {
-                    if let Some(d) = index.method(m.id) {
-                        if d.class == cid {
-                            attach_method_to_group(&mut groups, d.kind, m.id);
-                        }
-                    }
-                }
-                for f in &def.fields {
-                    if let Some(d) = index.field(f.id) {
-                        if d.class == cid {
-                            if let MemberDeclKind::Field(i) = d.kind {
-                                if let Some(g) = groups.get_mut(i as usize) {
-                                    g.field = Some(f.id);
-                                }
-                            }
-                        }
-                    }
-                }
-                facts.property_groups.insert(cid, groups);
-            }
-        } else {
-            // Shape-based object detection when metadata is absent.
-            if is_object_shape(program, def) {
-                facts.objects.insert(cid);
-            }
+    // Convert BFS subclass sets to dense `ClassId`-indexed arrays for O(1) parallel lookup.
+    let mut machine_base_by_cid: Vec<Option<TypeId>> = vec![None; max_cid];
+    for (cid, base) in machine_subclasses {
+        if let Some(slot) = machine_base_by_cid.get_mut(cid.index()) {
+            *slot = Some(base);
         }
-
-        // 2. State-machine classes.
-        if !def.access.is_abstract() && !def.access.is_interface() {
-            if let Some(&base) = machine_subclasses.get(&cid) {
-                let kind = classify_machine(runtime, def, base, &family);
-                let owner_function = if kind.is_continuation() {
-                    find_continuation_owner(program, index, def, runtime)
-                } else {
-                    None
-                };
-                facts.machines.insert(
-                    cid,
-                    MachineClass {
-                        class: cid,
-                        kind,
-                        base,
-                        owner_function,
-                    },
-                );
-            }
+    }
+    let mut is_lambda_sub: Vec<bool> = vec![false; max_cid];
+    for cid in lambda_subclasses {
+        if let Some(slot) = is_lambda_sub.get_mut(cid.index()) {
+            *slot = true;
         }
-
-        // 3. Lambda subclasses and function references (concrete classes).
-        if !def.access.is_abstract() && !def.access.is_interface() {
-            if lambda_subclasses.contains(&cid) {
-                facts.kotlin_class_lambdas.insert(cid);
-            }
-            if ref_subclasses.contains(&cid) {
-                facts.function_references.insert(cid);
-            }
-        }
-
-        // 4. d8 / R8 synthetic lambda classes (KOTLIN §6.3 `lambda.d8`) and kotlinc 2.x
-        //    `Object`-extending class lambdas (kept separate from `d8_lambdas` so the fixed
-        //    `lambda.d8` census count remains identical to K1).
-        if is_d8_lambda_shape(program, index, def, obj_ty) {
-            facts.d8_lambdas.insert(cid);
-        } else if is_object_class_lambda_shape(program, index, def, obj_ty, &family) {
-            facts.object_class_lambdas.insert(cid);
-        }
-
-        // 5. `$WhenMappings` classes.
-        if let Some(mc) = detect_mapping_class(program, index, def, int_array) {
-            facts.mapping_classes.insert(cid, mc);
-        }
-
-        // 6. `$default` function stubs and `$default` constructors.
-        if let Some(int_ty) = int_ty {
-            collect_default_stubs(
-                program,
-                def,
-                int_ty,
-                obj_ty,
-                &marker_types,
-                &mut facts.default_stubs,
-            );
-        }
-
-        // 7. Composables on this class.
-        if !composers.is_empty() {
-            if let Some(int_ty) = int_ty {
-                let before = facts.composables.len();
-                collect_composables(
-                    program,
-                    index,
-                    def,
-                    &composers,
-                    int_ty,
-                    &mut facts.composables,
-                );
-                if facts.composables.len() > before {
-                    facts.composable_classes.insert(cid);
-                }
-            }
+    }
+    let mut is_ref_sub: Vec<bool> = vec![false; max_cid];
+    for cid in ref_subclasses {
+        if let Some(slot) = is_ref_sub.get_mut(cid.index()) {
+            *slot = true;
         }
     }
 
-    // 7b. R8-renamed / metadata-stripped companion objects: when an outer Kotlin class names a
-    // `companion_object` whose descriptor `$Name` no longer exists (R8 renamed `Outer$Companion`
-    // to e.g. `Outer$b` and stripped its `@Metadata`), locate the companion by its static final
-    // field on `outer` and its companion shape.
-    for def in &classes {
-        let cid = def.id;
-        let Some(meta) = index.metadata(cid) else {
-            continue;
-        };
-        let KotlinMetadata::Class(k) = &meta.metadata else {
-            continue;
-        };
-        let Some(comp_name) = &k.companion_object else {
-            continue;
-        };
-        if nested_class(program, def.ty, comp_name).is_some() {
-            continue;
+    // Parallel steps 1-7 over chunks of classes (pure read-only, zero lifting), merged in
+    // exact `ClassId` order.
+    let main_chunks: Vec<MainChunkFacts> = classes
+        .par_chunks(256)
+        .map(|chunk| {
+            let mut local = MainChunkFacts::default();
+            let mut fw_sam_cache: HashMap<TypeId, bool> = HashMap::new();
+            for &def in chunk {
+                let cid = def.id;
+
+                // 1. Metadata-driven facts: sealed subclasses, objects, companions, property groups.
+                if let Some(meta) = index.metadata(cid) {
+                    if let KotlinMetadata::Class(k) = &meta.metadata {
+                        if k.flags.modality() == KmModality::Sealed {
+                            let subs = sealed_subs(program, def, &k.sealed_subclasses);
+                            local.sealed_subclasses.push((cid, subs));
+                        }
+                        match k.flags.kind() {
+                            Some(KmClassKind::Object) => {
+                                local.objects.push(cid);
+                            }
+                            Some(KmClassKind::CompanionObject) => {
+                                if let Some(outer) = outer_from_desc(program, def.ty) {
+                                    local.companion_ops.push((cid, outer, false));
+                                }
+                            }
+                            _ => {}
+                        }
+                        if let Some(comp_name) = &k.companion_object {
+                            if let Some(comp_id) = nested_class(program, def.ty, comp_name) {
+                                local.companion_ops.push((comp_id, cid, true));
+                            }
+                        }
+                    }
+
+                    let props = properties(&meta.metadata);
+                    if !props.is_empty() {
+                        let mut groups: Vec<PropertyGroup> = (0..props.len())
+                            .map(|i| PropertyGroup {
+                                class: cid,
+                                index: u32::try_from(i).unwrap_or(u32::MAX),
+                                field: None,
+                                getter: None,
+                                setter: None,
+                                annotations: None,
+                                delegate: None,
+                            })
+                            .collect();
+                        for m in &def.methods {
+                            if let Some(d) = index.method(m.id) {
+                                if d.class == cid {
+                                    attach_method_to_group(&mut groups, d.kind, m.id);
+                                }
+                            }
+                        }
+                        for f in &def.fields {
+                            if let Some(d) = index.field(f.id) {
+                                if d.class == cid {
+                                    if let MemberDeclKind::Field(i) = d.kind {
+                                        if let Some(g) = groups.get_mut(i as usize) {
+                                            g.field = Some(f.id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        local.property_groups.push((cid, groups));
+                    }
+                } else if is_object_shape(program, def, fsyms) {
+                    // Shape-based object detection when metadata is absent.
+                    local.objects.push(cid);
+                }
+
+                // 2. State-machine classes.
+                if !def.access.is_abstract() && !def.access.is_interface() {
+                    if let Some(base) = machine_base_by_cid.get(cid.index()).copied().flatten() {
+                        let kind = classify_machine(runtime, def, base, &family);
+                        let owner_function = if kind.is_continuation() {
+                            find_continuation_owner(program, index, def, &cont_types)
+                        } else {
+                            None
+                        };
+                        local.machines.push((
+                            cid,
+                            MachineClass {
+                                class: cid,
+                                kind,
+                                base,
+                                owner_function,
+                            },
+                        ));
+                    }
+                }
+
+                // 3. Lambda subclasses and function references (concrete classes).
+                if !def.access.is_abstract() && !def.access.is_interface() {
+                    if is_lambda_sub.get(cid.index()).copied().unwrap_or(false) {
+                        local.kotlin_class_lambdas.push(cid);
+                    }
+                    if is_ref_sub.get(cid.index()).copied().unwrap_or(false) {
+                        local.function_references.push(cid);
+                    }
+                }
+
+                // 4. d8 / R8 synthetic lambda classes (KOTLIN §6.3 `lambda.d8`) and kotlinc 2.x
+                //    `Object`-extending class lambdas (kept separate from `d8_lambdas` so the fixed
+                //    `lambda.d8` census count remains identical to K1).
+                if is_d8_lambda_shape(program, index, def, obj_ty, fsyms) {
+                    local.d8_lambdas.push(cid);
+                } else if is_object_class_lambda_shape(
+                    program,
+                    index,
+                    def,
+                    obj_ty,
+                    &family,
+                    fsyms,
+                    &mut fw_sam_cache,
+                ) {
+                    local.object_class_lambdas.push(cid);
+                }
+
+                // 5. `$WhenMappings` classes.
+                if let Some(mc) = detect_mapping_class(program, index, def, int_array, fsyms) {
+                    local.mapping_classes.push((cid, mc));
+                }
+
+                // 6. `$default` function stubs and `$default` constructors.
+                if let Some(int_ty) = int_ty {
+                    collect_default_stubs_vec(
+                        program,
+                        def,
+                        int_ty,
+                        obj_ty,
+                        &marker_types,
+                        fsyms,
+                        &mut local.default_stubs,
+                    );
+                }
+
+                // 7. Composables on this class.
+                if !composers.is_empty() {
+                    if let Some(int_ty) = int_ty {
+                        let before = local.composables.len();
+                        collect_composables_vec(
+                            program,
+                            index,
+                            def,
+                            &composers,
+                            int_ty,
+                            &mut local.composables,
+                        );
+                        if local.composables.len() > before {
+                            local.composable_classes.push(cid);
+                        }
+                    }
+                }
+            }
+            local
+        })
+        .collect();
+
+    for ch in main_chunks {
+        for (cid, subs) in ch.sealed_subclasses {
+            facts.sealed_subclasses.insert(cid, subs);
         }
-        if let Some(comp_id) = find_r8_companion(
-            program,
-            index,
-            &facts,
-            def,
-            comp_name,
-            obj_ty,
-            &marker_types,
-        ) {
+        facts.objects.extend(ch.objects);
+        for (comp_id, outer_id, overwrite) in ch.companion_ops {
+            if overwrite {
+                facts.companions.insert(comp_id, outer_id);
+            } else {
+                facts.companions.entry(comp_id).or_insert(outer_id);
+            }
+        }
+        for (cid, groups) in ch.property_groups {
+            facts.property_groups.insert(cid, groups);
+        }
+        for (cid, mc) in ch.machines {
+            facts.machines.insert(cid, mc);
+        }
+        facts.kotlin_class_lambdas.extend(ch.kotlin_class_lambdas);
+        facts.function_references.extend(ch.function_references);
+        facts.d8_lambdas.extend(ch.d8_lambdas);
+        facts.object_class_lambdas.extend(ch.object_class_lambdas);
+        for (cid, mc) in ch.mapping_classes {
+            facts.mapping_classes.insert(cid, mc);
+        }
+        for (m, stub) in ch.default_stubs {
+            facts.default_stubs.insert(m, stub);
+        }
+        facts.composables.extend(ch.composables);
+        facts.composable_classes.extend(ch.composable_classes);
+    }
+
+    // 7b. R8-renamed / metadata-stripped companion objects: run discovery in parallel against
+    // the frozen steps 1-7 `facts`, then commit in `ClassId` order (re-running on the rare
+    // case where an earlier class in 7b already claimed the same companion).
+    let r8_comp_hits: Vec<(ClassId, &ClassDef, &str, ClassId)> = classes
+        .par_chunks(256)
+        .flat_map_iter(|chunk| {
+            let mut local = Vec::new();
+            for &def in chunk {
+                let cid = def.id;
+                let Some(meta) = index.metadata(cid) else {
+                    continue;
+                };
+                let KotlinMetadata::Class(k) = &meta.metadata else {
+                    continue;
+                };
+                let Some(comp_name) = k.companion_object.as_deref() else {
+                    continue;
+                };
+                if nested_class(program, def.ty, comp_name).is_some() {
+                    continue;
+                }
+                if let Some(comp_id) = find_r8_companion(
+                    program,
+                    index,
+                    &facts,
+                    def,
+                    comp_name,
+                    obj_ty,
+                    &marker_types,
+                    fsyms,
+                ) {
+                    local.push((cid, def, comp_name, comp_id));
+                }
+            }
+            local
+        })
+        .collect();
+    for (cid, def, comp_name, comp_id) in r8_comp_hits {
+        let resolved = if facts.companions.contains_key(&comp_id) {
+            find_r8_companion(
+                program,
+                index,
+                &facts,
+                def,
+                comp_name,
+                obj_ty,
+                &marker_types,
+                fsyms,
+            )
+        } else {
+            Some(comp_id)
+        };
+        if let Some(comp_id) = resolved {
             facts.objects.remove(&comp_id);
             facts.r8_companions.insert(comp_id, cid);
             facts.companions.insert(comp_id, cid);
@@ -607,35 +752,72 @@ pub(crate) fn compute(
 
     // 9b. Structural companions (metadata-less outer class + nested companion class, kept
     // separate from `facts.companions` so K01 census and `StrippedKotlinMode::Off` stay
-    // unchanged).
-    for def in &classes {
-        let cid = def.id;
-        if index.metadata(cid).is_some()
-            || index.error(cid).is_some()
-            || def.access.is_annotation()
-            || facts.objects.contains(&cid)
-            || facts.companions.contains_key(&cid)
-            || facts.structural_companions.contains_key(&cid)
-            || facts.machines.contains_key(&cid)
-            || facts.is_lambda_class(cid)
-            || facts.is_mapping_class(cid)
-            || facts.is_singleton_holder(cid)
-        {
+    // unchanged). Discover in parallel against frozen `facts`, commit in `ClassId` order.
+    let struct_comp_hits: Vec<(ClassId, &ClassDef, ClassId)> = classes
+        .par_chunks(256)
+        .flat_map_iter(|chunk| {
+            let mut local = Vec::new();
+            for &def in chunk {
+                let cid = def.id;
+                if index.metadata(cid).is_some()
+                    || index.error(cid).is_some()
+                    || def.access.is_annotation()
+                    || !def
+                        .fields
+                        .iter()
+                        .any(|f| f.is_static && f.access.is_final())
+                    || facts.objects.contains(&cid)
+                    || facts.companions.contains_key(&cid)
+                    || facts.machines.contains_key(&cid)
+                    || facts.is_lambda_class(cid)
+                    || facts.is_mapping_class(cid)
+                    || facts.is_singleton_holder(cid)
+                {
+                    continue;
+                }
+                if let Some(comp_id) = find_structural_companion(
+                    program,
+                    index,
+                    &facts,
+                    def,
+                    obj_ty,
+                    &marker_types,
+                    fsyms,
+                ) {
+                    local.push((cid, def, comp_id));
+                }
+            }
+            local
+        })
+        .collect();
+    for (cid, def, comp_id) in struct_comp_hits {
+        if facts.structural_companions.contains_key(&cid) {
             continue;
         }
-        if let Some(comp_id) =
-            find_structural_companion(program, index, &facts, def, obj_ty, &marker_types)
-        {
+        let resolved = if facts.structural_companions.contains_key(&comp_id) {
+            find_structural_companion(program, index, &facts, def, obj_ty, &marker_types, fsyms)
+        } else {
+            Some(comp_id)
+        };
+        if let Some(comp_id) = resolved {
             facts.structural_companions.insert(comp_id, cid);
         }
     }
 
     // 9c. Structural pure-static top-level facades (metadata-less `FileFacade` shape).
-    for def in &classes {
-        if is_structural_facade_shape(program, index, &facts, def, obj_ty) {
-            facts.structural_facades.insert(def.id);
-        }
-    }
+    let struct_facades: Vec<ClassId> = classes
+        .par_chunks(256)
+        .flat_map_iter(|chunk| {
+            let mut local = Vec::new();
+            for &def in chunk {
+                if is_structural_facade_shape(program, index, &facts, def, obj_ty, fsyms) {
+                    local.push(def.id);
+                }
+            }
+            local
+        })
+        .collect();
+    facts.structural_facades.extend(struct_facades);
 
     // 10. Composable callers (callers of composables or composable-lambda factories).
     if !composers.is_empty() {
@@ -946,6 +1128,7 @@ fn is_default_ctor_marker_type(
 
 /// Locates an R8-renamed, metadata-stripped companion class of `def` when `def`'s metadata names
 /// `companion_object = Some(comp_name)` but `nested_class(program, def.ty, comp_name)` is `None`.
+#[allow(clippy::too_many_arguments)]
 fn find_r8_companion(
     program: &Program<'_>,
     index: &MetadataIndex,
@@ -954,15 +1137,23 @@ fn find_r8_companion(
     comp_name: &str,
     obj_ty: TypeId,
     marker_types: &BTreeSet<TypeId>,
+    fsyms: FactSyms,
 ) -> Option<ClassId> {
+    if !def
+        .fields
+        .iter()
+        .any(|f| f.is_static && f.access.is_final())
+    {
+        return None;
+    }
     let s = program.symbols();
     let outer_desc = s.type_desc(def.ty);
     let outer_prefix = outer_desc.strip_suffix(';').map(|stem| format!("{stem}$"));
-    let parcelable_creator_ty = s.lookup_type("Landroid/os/Parcelable$Creator;");
+    let parcelable_creator_ty = fsyms.parcelable_creator_ty;
     let def_clinit = def
         .methods
         .iter()
-        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+        .find(|m| m.access.is_static() && fsyms.clinit_str == Some(s.method(m.id).name))
         .map(|m| m.id);
 
     // Best candidate ordered by `(name_match, has_marker_ctor, is_nested)`.
@@ -1069,7 +1260,7 @@ fn find_r8_companion(
         let ctors: Vec<&dexrs_model::MethodDef> = comp_def
             .methods
             .iter()
-            .filter(|m| !m.access.is_static() && shape::name(program, m.id) == "<init>")
+            .filter(|m| !m.access.is_static() && fsyms.init_str == Some(s.method(m.id).name))
             .collect();
         if ctors.is_empty() || ctors.len() > 2 {
             continue;
@@ -1077,9 +1268,9 @@ fn find_r8_companion(
         let comp_clinit = comp_def
             .methods
             .iter()
-            .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+            .find(|m| m.access.is_static() && fsyms.clinit_str == Some(s.method(m.id).name))
             .map(|m| m.id);
-        let is_zero = |m: &dexrs_model::MethodDef| shape::proto_desc(program, m.id) == "()V";
+        let is_zero = |m: &dexrs_model::MethodDef| fsyms.void_proto == Some(s.method(m.id).proto);
         let is_marker = |m: &dexrs_model::MethodDef| {
             shape::signature(program, m.id).is_some_and(|(ps, _)| {
                 ps.len() == 1
@@ -1150,62 +1341,71 @@ fn find_r8_companion(
     best.map(|(_, cid)| cid)
 }
 
-fn is_object_shape(program: &Program<'_>, def: &ClassDef) -> bool {
+fn is_object_shape(program: &Program<'_>, def: &ClassDef, fsyms: FactSyms) -> bool {
     if !def.access.is_final() || def.access.is_interface() || def.access.is_enum() {
         return false;
     }
-    let self_static_finals: Vec<&dexrs_model::FieldDef> = def
-        .fields
-        .iter()
-        .filter(|f| {
-            f.is_static && f.access.is_final() && program.symbols().field(f.id).ty == def.ty
-        })
-        .collect();
-    if self_static_finals.is_empty() {
+    let s = program.symbols();
+    let mut self_sf_count = 0usize;
+    let mut first_sf: Option<&dexrs_model::FieldDef> = None;
+    for f in &def.fields {
+        if f.is_static && f.access.is_final() && s.field(f.id).ty == def.ty {
+            if self_sf_count == 0 {
+                first_sf = Some(f);
+            }
+            self_sf_count += 1;
+        }
+    }
+    if self_sf_count == 0 {
         return false;
     }
-    let ctors: Vec<&dexrs_model::MethodDef> = def
-        .methods
-        .iter()
-        .filter(|m| shape::name(program, m.id) == "<init>")
-        .collect();
-    let has_private_ctor = ctors
-        .iter()
-        .any(|m| shape::proto_desc(program, m.id) == "()V" && m.access.is_private());
-    let all_ctors_private = ctors.iter().all(|m| m.access.is_private());
-    if has_private_ctor && all_ctors_private {
+    let mut ctor_count = 0usize;
+    let mut first_ctor: Option<&dexrs_model::MethodDef> = None;
+    let mut has_private_zero_ctor = false;
+    let mut all_ctors_private = true;
+    let mut clinit_id: Option<MethodId> = None;
+    for m in &def.methods {
+        let msym = s.method(m.id);
+        if fsyms.init_str == Some(msym.name) {
+            if ctor_count == 0 {
+                first_ctor = Some(m);
+            }
+            ctor_count += 1;
+            if m.access.is_private() {
+                if fsyms.void_proto == Some(msym.proto) {
+                    has_private_zero_ctor = true;
+                }
+            } else {
+                all_ctors_private = false;
+            }
+        } else if clinit_id.is_none() && m.access.is_static() && fsyms.clinit_str == Some(msym.name)
+        {
+            clinit_id = Some(m.id);
+        }
+    }
+    if has_private_zero_ctor && all_ctors_private {
         return true;
     }
     // R8 `-allowaccessmodification` can widen an `object`'s private `()V` constructor to
     // package-private or public. Admit that only when `def` is non-synthetic, has a single
     // `static final Self` field, a single `()V` constructor called at a single site inside its
     // own `<clinit>`, and its `INSTANCE` field is written exclusively from `<clinit>`.
-    let [inst] = self_static_finals.as_slice() else {
-        return false;
-    };
-    if def.access.is_synthetic() || ctors.len() != 1 {
+    if self_sf_count != 1 || def.access.is_synthetic() || ctor_count != 1 {
         return false;
     }
-    let Some(&only_ctor) = ctors.first() else {
+    let (Some(inst), Some(only_ctor), Some(clinit)) = (first_sf, first_ctor, clinit_id) else {
         return false;
     };
-    if shape::proto_desc(program, only_ctor.id) != "()V" {
+    if fsyms.void_proto != Some(s.method(only_ctor.id).proto) {
         return false;
     }
-    let Some(clinit) = def
-        .methods
-        .iter()
-        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
-    else {
-        return false;
-    };
     let ctor_sites = program.xrefs_to_method(only_ctor.id);
-    if ctor_sites.len() != 1 || ctor_sites.first().is_none_or(|s| s.method != clinit.id) {
+    if ctor_sites.len() != 1 || ctor_sites.first().is_none_or(|site| site.method != clinit) {
         return false;
     }
     let mut saw_write = false;
     for w in program.field_writes(inst.id) {
-        if w.method != clinit.id {
+        if w.method != clinit {
             return false;
         }
         saw_write = true;
@@ -1238,13 +1438,9 @@ fn find_continuation_owner(
     program: &Program<'_>,
     index: &MetadataIndex,
     def: &ClassDef,
-    runtime: &RuntimeMap,
+    cont_types: &BTreeSet<TypeId>,
 ) -> Option<MethodId> {
     let obj = program.object_type();
-    let cont_types: BTreeSet<TypeId> = runtime
-        .types(RuntimeRole::Continuation)
-        .into_iter()
-        .collect();
     let invoke_suspend = def.methods.iter().find(|m| {
         !m.access.is_static()
             && !m.access.is_abstract()
@@ -1339,6 +1535,7 @@ fn is_d8_lambda_shape(
     index: &MetadataIndex,
     def: &ClassDef,
     obj_ty: TypeId,
+    fsyms: FactSyms,
 ) -> bool {
     if index.metadata(def.id).is_some() || index.error(def.id).is_some() {
         return false;
@@ -1358,13 +1555,14 @@ fn is_d8_lambda_shape(
             return false;
         }
     }
+    let s = program.symbols();
     let mut ctors = 0u32;
     let mut impl_methods = 0u32;
     for m in &def.methods {
-        let name = shape::name(program, m.id);
-        if name == "<init>" {
+        let mname = s.method(m.id).name;
+        if fsyms.init_str == Some(mname) {
             ctors += 1;
-        } else if name == "<clinit>" || m.access.is_static() {
+        } else if fsyms.clinit_str == Some(mname) || m.access.is_static() {
             return false;
         } else {
             impl_methods += 1;
@@ -1515,6 +1713,8 @@ fn is_object_class_lambda_shape(
     def: &ClassDef,
     obj_ty: TypeId,
     family: &BTreeSet<TypeId>,
+    fsyms: FactSyms,
+    fw_sam_cache: &mut HashMap<TypeId, bool>,
 ) -> bool {
     let is_k3 = matches!(
         index.metadata(def.id).map(|m| &m.metadata),
@@ -1556,7 +1756,10 @@ fn is_object_class_lambda_shape(
                     .count()
                     == 1
         })
-        || (program.class(iface).is_none() && is_framework_sam_interface(program, iface));
+        || (program.class(iface).is_none()
+            && *fw_sam_cache
+                .entry(iface)
+                .or_insert_with(|| is_framework_sam_interface(program, iface)));
     if !is_sam_iface {
         return false;
     }
@@ -1594,16 +1797,17 @@ fn is_object_class_lambda_shape(
         return false;
     }
 
+    let s = program.symbols();
     let mut only_ctor: Option<MethodId> = None;
     let mut impl_methods = 0u32;
     for m in &def.methods {
-        let name = shape::name(program, m.id);
-        if name == "<init>" {
+        let mname = s.method(m.id).name;
+        if fsyms.init_str == Some(mname) {
             if only_ctor.is_some() {
                 return false;
             }
             only_ctor = Some(m.id);
-        } else if name == "<clinit>" {
+        } else if fsyms.clinit_str == Some(mname) {
             if !has_instance {
                 return false;
             }
@@ -1675,6 +1879,7 @@ fn detect_mapping_class(
     index: &MetadataIndex,
     def: &ClassDef,
     int_array: Option<TypeId>,
+    fsyms: FactSyms,
 ) -> Option<MappingClass> {
     let int_array = int_array?;
     if def.access.is_interface() || def.access.is_enum() || def.access.is_annotation() {
@@ -1699,10 +1904,11 @@ fn detect_mapping_class(
     if def.fields.is_empty() {
         return None;
     }
+    let s = program.symbols();
     let mut fields = Vec::new();
     for f in &def.fields {
         let field_ok = f.is_static
-            && program.symbols().field(f.id).ty == int_array
+            && s.field(f.id).ty == int_array
             && (f.access.is_synthetic() || (r8_stripped_shape && f.access.is_final()));
         if !field_ok {
             return None;
@@ -1711,16 +1917,17 @@ fn detect_mapping_class(
     }
     let mut clinit = None;
     for m in &def.methods {
-        let n = shape::name(program, m.id);
-        if n == "<clinit>" {
+        let mname = s.method(m.id).name;
+        if fsyms.clinit_str == Some(mname) {
             clinit = Some(m.id);
-        } else if n != "<init>" || !is_synthetic_class {
+        } else if fsyms.init_str != Some(mname) || !is_synthetic_class {
             return None;
         }
     }
     let clinit = clinit?;
     let calls_ordinal = program.callees(clinit).any(|(_, c, _)| {
-        shape::name(program, c) == "ordinal" && shape::proto_desc(program, c) == "()I"
+        let csym = s.method(c);
+        fsyms.ordinal_str == Some(csym.name) && fsyms.int_zero_proto == Some(csym.proto)
     });
     if !calls_ordinal {
         return None;
@@ -1751,14 +1958,16 @@ fn detect_mapping_class(
     })
 }
 
-fn collect_default_stubs(
+fn collect_default_stubs_vec(
     program: &Program<'_>,
     def: &ClassDef,
     int_ty: TypeId,
     obj_ty: TypeId,
     marker_types: &BTreeSet<TypeId>,
-    out: &mut BTreeMap<MethodId, DefaultStub>,
+    fsyms: FactSyms,
+    out: &mut Vec<(MethodId, DefaultStub)>,
 ) {
+    let s = program.symbols();
     for m in &def.methods {
         if !m.access.is_synthetic() || m.code.is_none() {
             continue;
@@ -1769,12 +1978,12 @@ fn collect_default_stubs(
         if stub_params.len() < 2 {
             continue;
         }
-        let m_name = shape::name(program, m.id);
+        let m_name = s.method(m.id).name;
         let Some(&last) = stub_params.last() else {
             continue;
         };
 
-        if m_name == "<init>" {
+        if fsyms.init_str == Some(m_name) {
             if !marker_types.contains(&last) {
                 continue;
             }
@@ -1783,7 +1992,7 @@ fn collect_default_stubs(
             if let Some((target, mask_count)) =
                 find_default_ctor_target(program, def, m.id, stub_params, int_ty)
             {
-                out.insert(
+                out.push((
                     m.id,
                     DefaultStub {
                         stub: m.id,
@@ -1791,13 +2000,13 @@ fn collect_default_stubs(
                         kind: DefaultStubKind::Constructor,
                         mask_count,
                     },
-                );
+                ));
             }
         } else if m.access.is_static() && last == obj_ty {
             if let Some((target, mask_count)) =
                 find_default_fun_target(program, def, m.id, stub_params, stub_ret, int_ty)
             {
-                out.insert(
+                out.push((
                     m.id,
                     DefaultStub {
                         stub: m.id,
@@ -1805,7 +2014,7 @@ fn collect_default_stubs(
                         kind: DefaultStubKind::Function,
                         mask_count,
                     },
-                );
+                ));
             }
         }
     }
@@ -1911,13 +2120,13 @@ fn find_default_fun_target(
     found
 }
 
-fn collect_composables(
+fn collect_composables_vec(
     program: &Program<'_>,
     index: &MetadataIndex,
     def: &ClassDef,
     composers: &BTreeSet<TypeId>,
     int_ty: TypeId,
-    out: &mut BTreeSet<MethodId>,
+    out: &mut Vec<MethodId>,
 ) {
     for m in &def.methods {
         let Some((params, _)) = shape::signature(program, m.id) else {
@@ -1943,14 +2152,14 @@ fn collect_composables(
                     + usize::from(km_fn.receiver_parameter_type.is_some())
                     + km_fn.context_parameters.len();
                 if declared <= composer_pos {
-                    out.insert(m.id);
+                    out.push(m.id);
                 }
                 continue;
             }
         }
         // Otherwise (e.g., composable lambda block method or synthetic method without KmFunction)
         // the `[Composer, int+]` tail marks it as a composable block.
-        out.insert(m.id);
+        out.push(m.id);
     }
 }
 
@@ -2123,6 +2332,7 @@ fn getter_returned_static_field(ir: &MethodIr) -> Option<FieldId> {
 /// extending `Object` with 0 static fields, 0 instance fields, and companion constructor shape
 /// (`private <init>()` + optional `synthetic <init>(DefaultConstructorMarker)`, called at most
 /// once in `def.<clinit>`).
+#[allow(clippy::too_many_arguments)]
 fn find_structural_companion(
     program: &Program<'_>,
     index: &MetadataIndex,
@@ -2130,15 +2340,16 @@ fn find_structural_companion(
     def: &ClassDef,
     obj_ty: TypeId,
     marker_types: &BTreeSet<TypeId>,
+    fsyms: FactSyms,
 ) -> Option<ClassId> {
     let s = program.symbols();
     let outer_desc = s.type_desc(def.ty);
     let outer_prefix = outer_desc.strip_suffix(';').map(|stem| format!("{stem}$"));
-    let parcelable_creator_ty = s.lookup_type("Landroid/os/Parcelable$Creator;");
+    let parcelable_creator_ty = fsyms.parcelable_creator_ty;
     let def_clinit = def
         .methods
         .iter()
-        .find(|m| m.access.is_static() && shape::name(program, m.id) == "<clinit>")
+        .find(|m| m.access.is_static() && fsyms.clinit_str == Some(s.method(m.id).name))
         .map(|m| m.id);
 
     let mut best: Option<((bool, bool), ClassId)> = None;
@@ -2213,12 +2424,12 @@ fn find_structural_companion(
         let ctors: Vec<&dexrs_model::MethodDef> = comp_def
             .methods
             .iter()
-            .filter(|m| !m.access.is_static() && shape::name(program, m.id) == "<init>")
+            .filter(|m| !m.access.is_static() && fsyms.init_str == Some(s.method(m.id).name))
             .collect();
         if ctors.is_empty() || ctors.len() > 2 {
             continue;
         }
-        let is_zero = |m: &dexrs_model::MethodDef| shape::proto_desc(program, m.id) == "()V";
+        let is_zero = |m: &dexrs_model::MethodDef| fsyms.void_proto == Some(s.method(m.id).proto);
         let is_marker = |m: &dexrs_model::MethodDef| {
             shape::signature(program, m.id).is_some_and(|(ps, _)| {
                 ps.len() == 1
@@ -2302,9 +2513,20 @@ fn is_structural_facade_shape(
     facts: &ProgramFacts,
     def: &ClassDef,
     obj_ty: TypeId,
+    fsyms: FactSyms,
 ) -> bool {
     let cid = def.id;
     if index.metadata(cid).is_some() || index.error(cid).is_some() {
+        return false;
+    }
+    if def.access.is_enum() || def.access.is_interface() || def.access.is_annotation() {
+        return false;
+    }
+    if def.superclass != Some(obj_ty) || !def.interfaces.is_empty() {
+        return false;
+    }
+    // 0 instance fields.
+    if def.fields.iter().any(|f| !f.is_static) {
         return false;
     }
     if facts.objects.contains(&cid)
@@ -2317,36 +2539,23 @@ fn is_structural_facade_shape(
     {
         return false;
     }
-    if def.access.is_enum() || def.access.is_interface() || def.access.is_annotation() {
-        return false;
-    }
     let modality_ok = def.access.is_final()
         || (def.access.is_abstract() && program.subclasses(def.ty).is_empty());
-    if !modality_ok || def.superclass != Some(obj_ty) || !def.interfaces.is_empty() {
+    if !modality_ok {
         return false;
     }
-    // Must be top-level (not nested inside an outer class).
-    if program
-        .class_decl(def.ty)
-        .is_some_and(|d| d.nested || !matches!(d.enclosing, dexrs_model::Enclosing::None))
-        || outer_from_desc(program, def.ty).is_some()
-    {
-        return false;
-    }
-    // 0 instance fields.
-    if def.fields.iter().any(|f| !f.is_static) {
-        return false;
-    }
+    let s = program.symbols();
     // 0 non-static methods except optional unused private `()V` `<init>`.
     let mut has_static_method = false;
     for m in &def.methods {
+        let msym = s.method(m.id);
         if m.access.is_static() {
-            if shape::name(program, m.id) != "<clinit>" {
+            if fsyms.clinit_str != Some(msym.name) {
                 has_static_method = true;
             }
-        } else if shape::name(program, m.id) == "<init>"
+        } else if fsyms.init_str == Some(msym.name)
             && m.access.is_private()
-            && shape::proto_desc(program, m.id) == "()V"
+            && fsyms.void_proto == Some(msym.proto)
             && program.xrefs_to_method(m.id).is_empty()
         {
             // Optional unused private `()V` constructor.
@@ -2354,5 +2563,12 @@ fn is_structural_facade_shape(
             return false;
         }
     }
-    has_static_method || !def.fields.is_empty()
+    if !has_static_method && def.fields.is_empty() {
+        return false;
+    }
+    // Must be top-level (not nested inside an outer class).
+    !(program
+        .class_decl(def.ty)
+        .is_some_and(|d| d.nested || !matches!(d.enclosing, dexrs_model::Enclosing::None))
+        || outer_from_desc(program, def.ty).is_some())
 }

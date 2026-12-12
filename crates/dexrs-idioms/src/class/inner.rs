@@ -701,10 +701,23 @@ fn candidate(facts: &UnitFacts<'_>, c: &dexrs_ast::ClassAst) -> Option<Nesting> 
         (Some(_), Enclosing::Class(_)) if !decl.access.is_static() => Nesting::Member,
         _ => return None,
     };
-    let has = c
-        .fields()
-        .any(|f| f.hidden.is_none() && !f.access.is_static() && f.access.is_synthetic());
-    (has || nesting == Nesting::Local).then_some(nesting)
+    let has = match nesting {
+        Nesting::Member => {
+            let outer = util::outer_class(facts, c.ty);
+            outer.is_some()
+                && c.fields().any(|f| {
+                    f.hidden.is_none()
+                        && !f.access.is_static()
+                        && f.access.is_synthetic()
+                        && util::field_type(facts, f.id) == outer
+                })
+        }
+        Nesting::Local => true,
+        Nesting::Anonymous => c
+            .fields()
+            .any(|f| f.hidden.is_none() && !f.access.is_static() && f.access.is_synthetic()),
+    };
+    has.then_some(nesting)
 }
 
 /// Proves the conditions for class `ci` and plans its rewrite; `Ok(None)` when it has

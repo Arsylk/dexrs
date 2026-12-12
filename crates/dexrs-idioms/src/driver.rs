@@ -55,6 +55,20 @@ pub trait Pass: Send + Sync {
     /// stops, leaving the unit consistent, when a charge fails.
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool;
 
+    /// Optional fast path for passes that know the exact [`MethodId`]s whose declaration,
+    /// body, or caused synthesised methods they modified. Returning `Some((changed, methods))`
+    /// lets the fixpoint driver record changes directly without re-hashing every unchanged
+    /// method in `unit`. Returns `None` by default to fall back to [`run`](Self::run) with
+    /// full-unit fingerprinting.
+    fn run_tracking(
+        &self,
+        _unit: &mut UnitAst,
+        _facts: &UnitFacts<'_>,
+        _fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<MethodId>)> {
+        None
+    }
+
     /// The targets in whose units a plugin pass runs (`docs/KOTLIN.md` §7): only Java's by
     /// default. `dexrs-decompile`'s pass sets filter the plugin passes by it; the built-in
     /// passes are placed by `docs/KOTLIN.md` §3.2, not by this method.
@@ -396,7 +410,7 @@ fn fill_fingerprints(
     }
 }
 
-fn hash_of<T: Hash>(x: &T) -> u128 {
+pub(crate) fn hash_of<T: Hash>(x: &T) -> u128 {
     // Only compared within one run; deterministic and collision-resistant over 128 bits.
     let mut h = FastHash128::new();
     x.hash(&mut h);
@@ -433,26 +447,32 @@ fn unit_size(unit: &UnitAst) -> u64 {
 /// The state of one driver call: the method fingerprints and the report.
 struct Runner {
     prints: Vec<(MethodId, u128)>,
+    prints_valid: bool,
     scratch: Vec<(MethodId, u128)>,
     raw: Vec<(MethodId, u32, bool, u128)>,
     report: FixpointReport,
 }
 
 impl Runner {
-    fn new(unit: &UnitAst, converged: bool) -> Self {
-        let mut prints = Vec::new();
-        let mut raw = Vec::new();
-        fill_fingerprints(unit, &mut raw, &mut prints);
-        let scratch = Vec::with_capacity(prints.len());
+    fn new(_unit: &UnitAst, converged: bool) -> Self {
         Self {
-            prints,
-            scratch,
-            raw,
+            prints: Vec::new(),
+            prints_valid: false,
+            scratch: Vec::new(),
+            raw: Vec::new(),
             report: FixpointReport {
                 converged,
                 ..FixpointReport::default()
             },
         }
+    }
+
+    fn ensure_prints(&mut self, unit: &UnitAst) {
+        if self.prints_valid {
+            return;
+        }
+        fill_fingerprints(unit, &mut self.raw, &mut self.prints);
+        self.prints_valid = true;
     }
 
     /// Runs `pass` once, charging the unit's size first, and records the run.
@@ -470,18 +490,30 @@ impl Runner {
             return false;
         }
         let left = fuel.remaining();
-        let (changed, ran_out) = if let Some(held) = left.checked_add(1) {
+        let (changed, tracked_methods, ran_out) = if let Some(held) = left.checked_add(1) {
             let mut lent = Fuel::new(held);
-            let changed = pass.run(unit, facts, &mut lent);
+            let (changed, tracked_methods) =
+                if let Some((ch, methods)) = pass.run_tracking(unit, facts, &mut lent) {
+                    (ch, Some(methods))
+                } else {
+                    self.ensure_prints(unit);
+                    (pass.run(unit, facts, &mut lent), None)
+                };
             // An empty loan means a charge failed (or took the held unit, which the budget
             // did not have).
             let ran_out = lent.is_exhausted();
             *fuel = Fuel::new(lent.remaining().saturating_sub(1));
-            (changed, ran_out)
+            (changed, tracked_methods, ran_out)
         } else {
             // A budget of u64::MAX units is never spent in practice.
-            let changed = pass.run(unit, facts, fuel);
-            (changed, fuel.is_exhausted())
+            let (changed, tracked_methods) =
+                if let Some((ch, methods)) = pass.run_tracking(unit, facts, fuel) {
+                    (ch, Some(methods))
+                } else {
+                    self.ensure_prints(unit);
+                    (pass.run(unit, facts, fuel), None)
+                };
+            (changed, tracked_methods, fuel.is_exhausted())
         };
         self.report.runs.push(PassRun {
             round,
@@ -489,24 +521,34 @@ impl Runner {
             changed,
         });
         if changed {
-            fill_fingerprints(unit, &mut self.raw, &mut self.scratch);
-            let mut old_idx = 0usize;
-            for &(m, h) in &self.scratch {
-                while self.prints.get(old_idx).is_some_and(|&(om, _)| om < m) {
-                    old_idx += 1;
-                }
-                let same = self
-                    .prints
-                    .get(old_idx)
-                    .is_some_and(|&(om, oh)| om == m && oh == h);
-                if !same {
+            if let Some(methods) = tracked_methods {
+                for m in methods {
                     let list = self.report.changed.entry(m).or_default();
                     if !list.contains(&pass.name()) {
                         list.push(pass.name());
                     }
                 }
+                self.prints_valid = false;
+            } else {
+                fill_fingerprints(unit, &mut self.raw, &mut self.scratch);
+                let mut old_idx = 0usize;
+                for &(m, h) in &self.scratch {
+                    while self.prints.get(old_idx).is_some_and(|&(om, _)| om < m) {
+                        old_idx += 1;
+                    }
+                    let same = self
+                        .prints
+                        .get(old_idx)
+                        .is_some_and(|&(om, oh)| om == m && oh == h);
+                    if !same {
+                        let list = self.report.changed.entry(m).or_default();
+                        if !list.contains(&pass.name()) {
+                            list.push(pass.name());
+                        }
+                    }
+                }
+                std::mem::swap(&mut self.prints, &mut self.scratch);
             }
-            std::mem::swap(&mut self.prints, &mut self.scratch);
         }
         if ran_out {
             self.report.budget_exhausted = true;
@@ -558,6 +600,69 @@ pub fn run_fixpoint(
         };
     }
     run_fixpoint_runner(unit, facts, passes, fuel).0.report
+}
+
+/// Runs the fixpoint of `passes` over `unit` followed by `legalise` (using [`legalise_pass`]
+/// when `None`), reusing the fixpoint runner's scratch buffers and unit size (while refreshing
+/// fingerprints before `legalise` so any `kotlin_log` mutation from a pass returning `false`
+/// cannot leak into `legalise_report.changed`). Returns `(fixpoint_report, legalise_report)`
+/// with the exact same reports and budget accounting as calling [`run_fixpoint`] and
+/// [`run_legalise`]/[`run_legalise_with`] separately.
+pub fn run_fixpoint_and_legalise(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    passes: &[&dyn Pass],
+    legalise: Option<&dyn Pass>,
+    fixpoint_fuel: &mut Fuel,
+    legalise_fuel: &mut Fuel,
+    run_legalise_on_exhausted: bool,
+) -> (FixpointReport, FixpointReport) {
+    let legal: Option<&dyn Pass> = match legalise {
+        Some(p) => Some(p),
+        None => legalise_pass().map(|p| p as &dyn Pass),
+    };
+    if passes.is_empty() {
+        let fp = FixpointReport {
+            converged: true,
+            ..FixpointReport::default()
+        };
+        let leg = match legal {
+            Some(p) => run_legalise_with(unit, facts, p, legalise_fuel),
+            None => FixpointReport {
+                converged: true,
+                ..FixpointReport::default()
+            },
+        };
+        return (fp, leg);
+    }
+    let (mut r, last_size) = run_fixpoint_runner(unit, facts, passes, fixpoint_fuel);
+    let fp_report = std::mem::take(&mut r.report);
+    if fp_report.budget_exhausted && !run_legalise_on_exhausted {
+        return (
+            fp_report,
+            FixpointReport {
+                converged: true,
+                ..FixpointReport::default()
+            },
+        );
+    }
+    let Some(pass) = legal else {
+        return (
+            fp_report,
+            FixpointReport {
+                converged: true,
+                ..FixpointReport::default()
+            },
+        );
+    };
+    r.report = FixpointReport {
+        converged: true,
+        ..FixpointReport::default()
+    };
+    r.prints_valid = false;
+    let size = last_size.unwrap_or_else(|| unit_size(unit));
+    r.run(pass, 0, unit, facts, legalise_fuel, size);
+    (fp_report, r.report)
 }
 
 /// Runs Java's legalise once over `unit` (no-op when the expression module registers none).
@@ -791,5 +896,107 @@ mod tests {
                 (MethodId(5), h_m1.rotate_left(7).wrapping_add(h_s)),
             ]
         );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn run_fixpoint_and_legalise_does_not_leak_false_returning_log_mutations() {
+        use dexrs_ast::{ClassAst, JType, KLog, MethodAst, MethodKind, Stmt};
+        use dexrs_model::{AccessFlags, ClassId, Program, TypeId};
+
+        use dexrs_types::UnitSignatures;
+
+        use crate::plan::{Plan, PlanParts, UnitId};
+
+        struct LogOnly;
+        impl Pass for LogOnly {
+            fn name(&self) -> &'static str {
+                "log only"
+            }
+
+            fn run(&self, unit: &mut UnitAst, _: &UnitFacts<'_>, _: &mut Fuel) -> bool {
+                if let Some(MemberAst::Method(m)) = unit.classes[0].members.first_mut() {
+                    m.kotlin_log
+                        .push(("log only", KLog::Refused("note".into())));
+                }
+                false
+            }
+        }
+
+        struct TouchSecond;
+        impl Pass for TouchSecond {
+            fn name(&self) -> &'static str {
+                "touch second"
+            }
+
+            fn run(&self, unit: &mut UnitAst, _: &UnitFacts<'_>, _: &mut Fuel) -> bool {
+                if let Some(MemberAst::Method(m)) = unit.classes[0].members.get_mut(1) {
+                    m.body.stmts.push(Stmt::Return(None));
+                    return true;
+                }
+                false
+            }
+        }
+
+        let make_unit = || {
+            let mut c = ClassAst::new(ClassId(0), TypeId(0), AccessFlags::PUBLIC);
+            c.members = vec![
+                MemberAst::Method(MethodAst::new(
+                    MethodId(1),
+                    MethodKind::Static,
+                    AccessFlags::STATIC,
+                    JType::VOID,
+                )),
+                MemberAst::Method(MethodAst::new(
+                    MethodId(2),
+                    MethodKind::Static,
+                    AccessFlags::STATIC,
+                    JType::VOID,
+                )),
+            ];
+            UnitAst::new(ClassId(0), vec![c])
+        };
+
+        let mut program = Program::new();
+        program.finish().unwrap();
+        let plan = Plan::new(&program, PlanParts::default()).unwrap();
+        let sigs = UnitSignatures::default();
+        let lift_other = |_: MethodId| None;
+        let facts = UnitFacts {
+            program: &program,
+            plan: &plan,
+            sigs: &sigs,
+            methods: &[],
+            lift_other: &lift_other,
+            unit: UnitId(0),
+        };
+
+        let passes: &[&dyn Pass] = &[&LogOnly];
+        let mut u_combined = make_unit();
+        let mut fp_fuel_a = Fuel::new(100_000);
+        let mut leg_fuel_a = Fuel::new(100_000);
+        let (fp_a, leg_a) = run_fixpoint_and_legalise(
+            &mut u_combined,
+            &facts,
+            passes,
+            Some(&TouchSecond),
+            &mut fp_fuel_a,
+            &mut leg_fuel_a,
+            false,
+        );
+
+        let mut u_sep = make_unit();
+        let mut fp_fuel_b = Fuel::new(100_000);
+        let mut leg_fuel_b = Fuel::new(100_000);
+        let fp_b = run_fixpoint(&mut u_sep, &facts, passes, &mut fp_fuel_b);
+        let leg_b = run_legalise_with(&mut u_sep, &facts, &TouchSecond, &mut leg_fuel_b);
+
+        assert_eq!(fp_a, fp_b);
+        assert_eq!(leg_a, leg_b);
+        assert!(
+            !leg_a.changed.contains_key(&MethodId(1)),
+            "kotlin_log mutation from false-returning pass leaked into legalise_report.changed"
+        );
+        assert_eq!(leg_a.changed.get(&MethodId(2)), Some(&vec!["touch second"]));
     }
 }

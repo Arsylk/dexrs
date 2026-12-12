@@ -52,24 +52,54 @@ impl Pass for ClassLambdaPass {
         let Some(kp) = kotlin_plan(facts) else {
             return false;
         };
-        let compose_reserved = collect_compose_reserved_classes(unit, facts);
-        let candidates: Vec<ClassId> = unit
+        let pf = kp.program.facts();
+        let obj_ty = facts.program.object_type();
+        let lambda_bases = kp.program.runtime().types(RuntimeRole::Lambda);
+        // Filter candidates by cheap O(1) class-shape checks BEFORE scanning the whole unit
+        // for Compose-reserved classes (which also iterates `singleton_holders`) or building
+        // `UnitSiteIndex`.
+        let mut candidates: Vec<ClassId> = unit
             .classes
             .iter()
             .filter(|c| {
-                if c.id == unit.top || c.hidden.is_some() || compose_reserved.contains(&c.id) {
+                if c.id == unit.top || c.hidden.is_some() || c.interfaces.len() != 1 {
                     return false;
                 }
-                let pf = kp.program.facts();
-                pf.machine(c.id).is_none()
-                    && !pf.function_references().contains(&c.id)
-                    && !pf.is_singleton_holder(c.id)
-                    && !pf.is_mapping_class(c.id)
+                if pf.machine(c.id).is_some()
+                    || pf.function_references().contains(&c.id)
+                    || pf.is_singleton_holder(c.id)
+                    || pf.is_mapping_class(c.id)
+                {
+                    return false;
+                }
+                // Neither single-lambda nor R8-group folding touches user-declared Kotlin classes
+                // (`k = 1`, `KotlinMetadata::Class`) unless `d8_lambdas` recognises an R8 group.
+                let is_d8 = pf.d8_lambdas().contains(&c.id);
+                if !is_d8
+                    && matches!(
+                        kp.program.metadata(c.id).map(|m| &m.metadata),
+                        Some(crate::metadata::KotlinMetadata::Class(_))
+                    )
+                {
+                    return false;
+                }
+                let super_ty = c.superclass.as_ref().and_then(JType::class_id);
+                let base_ok = super_ty.is_none()
+                    || super_ty == Some(obj_ty)
+                    || super_ty.is_some_and(|t| lambda_bases.contains(&t));
+                base_ok || is_d8
             })
             .map(|c| c.id)
             .collect();
         if candidates.is_empty() {
             return false;
+        }
+        let compose_reserved = collect_compose_reserved_classes(unit, facts);
+        if !compose_reserved.is_empty() {
+            candidates.retain(|cid| !compose_reserved.contains(cid));
+            if candidates.is_empty() {
+                return false;
+            }
         }
 
         // Pre-index all candidate creation/`INSTANCE` sites and other references in ONE O(S)

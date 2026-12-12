@@ -145,10 +145,13 @@ fn rewrite_expr(cx: &Cx<'_>, lookups: &mut Lookups, e: &mut Expr) -> bool {
     let Some(decl) = declaring(cx, *field) else {
         return false;
     };
+    if matches!(obj.kind, ExprKind::This) && cx.class.ty == decl {
+        return false;
+    }
     let Some(recv) = cx.sure_type(obj) else {
         return false;
     };
-    let JType::Class { ty: from, .. } = cx.erasure(&recv) else {
+    let Some(from) = cx.erased_class(&recv) else {
         return false;
     };
     if from == decl || hidden(cx, lookups, *field, from, decl) != Some(true) {

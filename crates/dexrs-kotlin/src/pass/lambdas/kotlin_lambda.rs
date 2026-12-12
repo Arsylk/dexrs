@@ -49,6 +49,14 @@ impl Pass for KotlinLambdaPass {
                 if fuel.consume(1).is_err() {
                     return changed;
                 }
+                // Fast read-only pre-check: `Kotlin lambda` only rewrites Java `ExprKind::Lambda`
+                // produced by `COMMON`'s `"lambdas"` pass (rare in Kotlin units). Avoids taking
+                // `m.body.stmts` and running `dyn FnMut` mutable traversals when none exists.
+                if !dexrs_idioms::walk::any_expr(&m.body.stmts, |e| {
+                    matches!(e.kind, ExprKind::Lambda { .. })
+                }) {
+                    continue;
+                }
                 let mut rewrites = 0u32;
                 let mut stmts = std::mem::take(&mut m.body.stmts);
                 rewrite_stmts(&mut stmts, &m.body, facts, &mut rewrites, 0);

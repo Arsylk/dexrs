@@ -9,7 +9,7 @@ pub(crate) mod expr;
 pub(crate) mod lower;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dexrs_ast::{
     ClassAst, FieldAst, HideKind, JClassKind, JType, JavaFold, LambdaBody, LocalId, MemberAst,
@@ -22,6 +22,7 @@ use dexrs_ir::{
 use dexrs_model::{ClassId, DexId, FieldId, MethodId, Prim, Program, Subtype, Symbols, TypeId};
 
 use crate::Unverified;
+use crate::canon::FxBuildHasher;
 use crate::ssa::{DraftOp, DraftVal, LoweredMethod, SsaBuilder, SsaError};
 
 /// Cached metadata about a hidden `HideKind::Lambda` class's SAM method(s) and constructor,
@@ -51,10 +52,10 @@ pub(crate) struct JavaUnitCx<'a> {
     pub(crate) program: &'a Program<'a>,
     pub(crate) unit: &'a UnitAst,
     pub(crate) reference: &'a (dyn Fn(MethodId) -> Option<MethodIr> + Sync),
-    pub(crate) class_by_id: BTreeMap<ClassId, &'a ClassAst>,
-    pub(crate) class_by_ty: BTreeMap<TypeId, &'a ClassAst>,
-    pub(crate) method_by_id: BTreeMap<MethodId, (&'a ClassAst, &'a MethodAst)>,
-    pub(crate) field_by_id: BTreeMap<FieldId, (&'a ClassAst, &'a FieldAst)>,
+    pub(crate) class_by_id: HashMap<ClassId, &'a ClassAst, FxBuildHasher>,
+    pub(crate) class_by_ty: HashMap<TypeId, &'a ClassAst, FxBuildHasher>,
+    pub(crate) method_by_id: HashMap<MethodId, (&'a ClassAst, &'a MethodAst), FxBuildHasher>,
+    pub(crate) field_by_id: HashMap<FieldId, (&'a ClassAst, &'a FieldAst), FxBuildHasher>,
     pub(crate) synth_by_key: BTreeMap<(TypeId, Box<str>), &'a SynthMethodAst>,
     /// Folded constructor parameters: `ctor_id -> (dropped_jvm_param_indices, fields_stored)`.
     pub(crate) ctor_folds: BTreeMap<MethodId, (Vec<u32>, Vec<FieldId>)>,
@@ -98,10 +99,10 @@ impl<'a> JavaUnitCx<'a> {
         inversions: Option<&'a BTreeMap<MethodId, dexrs_kotlin::Inversion>>,
         unit_fuel: &mut Fuel,
     ) -> Self {
-        let mut class_by_id = BTreeMap::new();
-        let mut class_by_ty = BTreeMap::new();
-        let mut method_by_id = BTreeMap::new();
-        let mut field_by_id = BTreeMap::new();
+        let mut class_by_id = HashMap::with_capacity_and_hasher(unit.classes.len(), FxBuildHasher);
+        let mut class_by_ty = HashMap::with_capacity_and_hasher(unit.classes.len(), FxBuildHasher);
+        let mut method_by_id = HashMap::with_hasher(FxBuildHasher);
+        let mut field_by_id = HashMap::with_hasher(FxBuildHasher);
         let mut synth_by_key = BTreeMap::new();
         let mut ctor_folds: BTreeMap<MethodId, (Vec<u32>, Vec<FieldId>)> = BTreeMap::new();
         let mut field_inits_for: BTreeMap<MethodId, Vec<FieldId>> = BTreeMap::new();
@@ -545,6 +546,7 @@ pub(crate) fn lower_java_unit(
     unit: &UnitAst,
     printed_classes: &BTreeSet<ClassId>,
     reference: &(dyn Fn(MethodId) -> Option<MethodIr> + Sync),
+    unit_cache: &crate::canon::UnitCanonCache,
     budget: u64,
 ) -> LoweredJavaUnit {
     let unit_budget = budget.saturating_mul((unit.classes.len() as u64).max(1));
@@ -646,6 +648,7 @@ pub(crate) fn lower_java_unit(
                     why,
                     absorbed,
                     &called_from_unchecked,
+                    unit_cache,
                     &mut fuel,
                 ) {
                     AbsorbedOutcome::Accepted => {
@@ -690,6 +693,7 @@ enum AbsorbedOutcome {
 }
 
 /// Validates a hidden `Checked::Absorbed` member per `docs/VERIFY.md` §5.2.
+#[allow(clippy::too_many_arguments)]
 fn verify_absorbed_hidden<'a>(
     cx: &'a JavaUnitCx<'a>,
     class: &'a ClassAst,
@@ -697,6 +701,7 @@ fn verify_absorbed_hidden<'a>(
     why: &HideKind,
     absorbed: bool,
     called_from_unchecked: &BTreeSet<MethodId>,
+    unit_cache: &crate::canon::UnitCanonCache,
     fuel: &mut Fuel,
 ) -> AbsorbedOutcome {
     // §5.2: every call of an absorbed member in the unit's reference IRs must lie in a checked or
@@ -721,6 +726,7 @@ fn verify_absorbed_hidden<'a>(
                 inst_provs: None,
                 term_provs: None,
                 kotlin: None,
+                unit_cache: Some(unit_cache),
             };
             match crate::canon::is_accessor_shape(m.id, &canon_ctx, fuel) {
                 Ok(true) => AbsorbedOutcome::Accepted,

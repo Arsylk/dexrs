@@ -1174,6 +1174,7 @@ fn mutation_sensitivity_kotlin_d8_fixtures() {
                 kotlin: Some(dexrs_verify::KotlinVerifyInput {
                     program: &kp,
                     inversions: &empty_invs,
+                    stage_added_refs: None,
                 }),
             });
             let base_accepted: std::collections::BTreeSet<MethodId> = base_verdicts
@@ -1226,6 +1227,7 @@ fn mutation_sensitivity_kotlin_d8_fixtures() {
                             kotlin: Some(dexrs_verify::KotlinVerifyInput {
                                 program: &kp,
                                 inversions: &empty_invs,
+                                stage_added_refs: None,
                             }),
                         });
                         let verdict = verdicts.get(mid).map(|v| &v.verdict);

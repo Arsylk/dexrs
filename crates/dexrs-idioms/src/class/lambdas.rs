@@ -448,24 +448,41 @@ fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> Sites {
             }
         }
     }
-    // d8 lambda classes.
-    let uses = util::TypeUses::new(unit, facts);
-    let (news, complete) = util::news_by_type(unit);
-    for c in &unit.classes {
-        if c.hidden.is_some() {
-            continue;
+    // d8 lambda classes: check if any unhidden class even has the cheap d8-lambda shape
+    // before running two full-unit walks (`TypeUses::new` and `news_by_type`).
+    let obj_ty = facts.program.object_type();
+    let has_lambda_class = unit.classes.iter().any(|c| {
+        if c.hidden.is_some() || c.interfaces.is_empty() {
+            return false;
         }
-        let r = if complete && uses.complete {
-            class_spec(unit, facts, &w, c, &uses, &news)
-        } else {
-            Err("code too deep to search")
+        let Some(def) = facts.program.class(c.ty) else {
+            return false;
         };
-        match r {
-            Ok(Some(s)) => {
-                sites.classes.insert(c.ty, s);
+        def.access.is_synthetic()
+            && def.access.is_final()
+            && !def.access.is_interface()
+            && def.superclass == Some(obj_ty)
+            && !facts.program.class_decl(c.ty).is_some_and(|d| d.nested)
+    });
+    if has_lambda_class {
+        let uses = util::TypeUses::new(unit, facts);
+        let (news, complete) = util::news_by_type(unit);
+        for c in &unit.classes {
+            if c.hidden.is_some() {
+                continue;
             }
-            Ok(None) => {}
-            Err(why) => log.skipped(Lambdas::NAME, MemberKey::Class(c.id), why),
+            let r = if complete && uses.complete {
+                class_spec(unit, facts, &w, c, &uses, &news)
+            } else {
+                Err("code too deep to search")
+            };
+            match r {
+                Ok(Some(s)) => {
+                    sites.classes.insert(c.ty, s);
+                }
+                Ok(None) => {}
+                Err(why) => log.skipped(Lambdas::NAME, MemberKey::Class(c.id), why),
+            }
         }
     }
     sites

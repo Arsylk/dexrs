@@ -53,6 +53,15 @@ impl Pass for GuardClauses {
             },
         )
     }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
+    }
 }
 
 /// The two forms, applied to every `if` of one list. The list is rebuilt front to back:

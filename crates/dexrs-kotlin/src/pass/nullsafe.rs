@@ -54,6 +54,14 @@ fn clear_refusals(log: &mut Vec<(&'static str, KLog)>, pass: &'static str) {
     log.retain(|(p, k)| !(*p == pass && matches!(k, KLog::Refused(_))));
 }
 
+fn snapshot_log(tracking: bool, log: &[(&'static str, KLog)]) -> Option<Vec<(&'static str, KLog)>> {
+    (tracking && !log.is_empty()).then(|| log.to_vec())
+}
+
+fn log_changed(before: Option<&[(&'static str, KLog)]>, after: &[(&'static str, KLog)]) -> bool {
+    before.map_or(!after.is_empty(), |prev| prev != after)
+}
+
 fn method_name(symbols: &Symbols, m: MethodId) -> Option<&str> {
     symbols.get_string(symbols.get_method(m)?.name)
 }
@@ -469,6 +477,28 @@ impl Pass for SafeCallPass {
     }
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+        Self::run_inner(unit, facts, fuel, None)
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        let mut methods = Vec::new();
+        let changed = Self::run_inner(unit, facts, fuel, Some(&mut methods));
+        Some((changed, methods))
+    }
+}
+
+impl SafeCallPass {
+    fn run_inner(
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        mut tracked: Option<&mut Vec<dexrs_model::MethodId>>,
+    ) -> bool {
         let symbols = facts.symbols();
         let mut changed = false;
         for class in &mut unit.classes {
@@ -482,7 +512,8 @@ impl Pass for SafeCallPass {
                 if m.hidden.is_some() || m.has_no_body() || fuel.consume(1).is_err() {
                     continue;
                 }
-                changed |= rewrite_safe_call_stmts(
+                let log_before = snapshot_log(tracked.is_some(), &m.kotlin_log);
+                let m_changed = rewrite_safe_call_stmts(
                     symbols,
                     &m.body.locals,
                     &mut m.body.stmts,
@@ -490,6 +521,14 @@ impl Pass for SafeCallPass {
                     &mut m.kotlin_log,
                     0,
                 );
+                if m_changed {
+                    changed = true;
+                }
+                if let Some(t) = tracked.as_deref_mut() {
+                    if m_changed || log_changed(log_before.as_deref(), &m.kotlin_log) {
+                        t.push(m.id);
+                    }
+                }
             }
         }
         changed
@@ -985,6 +1024,28 @@ impl Pass for ElvisPass {
     }
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+        Self::run_inner(unit, facts, fuel, None)
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        let mut methods = Vec::new();
+        let changed = Self::run_inner(unit, facts, fuel, Some(&mut methods));
+        Some((changed, methods))
+    }
+}
+
+impl ElvisPass {
+    fn run_inner(
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        mut tracked: Option<&mut Vec<dexrs_model::MethodId>>,
+    ) -> bool {
         let planned = kotlin_planned(facts);
         let symbols = facts.symbols();
         let mut changed = false;
@@ -1004,6 +1065,7 @@ impl Pass for ElvisPass {
                 if m.hidden.is_some() || m.has_no_body() || fuel.consume(1).is_err() {
                     continue;
                 }
+                let log_before = snapshot_log(tracked.is_some(), &m.kotlin_log);
                 clear_refusals(&mut m.kotlin_log, "elvis");
                 let (reassigned, _, reassigned_truncated) =
                     collect_mutated_locals(&m.body.stmts, fuel);
@@ -1015,8 +1077,16 @@ impl Pass for ElvisPass {
                     reassigned: &reassigned,
                     reassigned_truncated,
                 };
-                changed |=
+                let m_changed =
                     rewrite_elvis_stmts(&env, &mut m.body.stmts, ctx, fuel, &mut m.kotlin_log, 0);
+                if m_changed {
+                    changed = true;
+                }
+                if let Some(t) = tracked.as_deref_mut() {
+                    if m_changed || log_changed(log_before.as_deref(), &m.kotlin_log) {
+                        t.push(m.id);
+                    }
+                }
             }
         }
         changed
@@ -2201,6 +2271,28 @@ impl Pass for SmartCastPass {
     }
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+        Self::run_inner(unit, facts, fuel, None)
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        let mut methods = Vec::new();
+        let changed = Self::run_inner(unit, facts, fuel, Some(&mut methods));
+        Some((changed, methods))
+    }
+}
+
+impl SmartCastPass {
+    fn run_inner(
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        mut tracked: Option<&mut Vec<dexrs_model::MethodId>>,
+    ) -> bool {
         let mut changed = false;
         for class in &mut unit.classes {
             if class.hidden.is_some() || fuel.is_exhausted() {
@@ -2213,7 +2305,18 @@ impl Pass for SmartCastPass {
                 if m.hidden.is_some() || m.has_no_body() || fuel.consume(1).is_err() {
                     continue;
                 }
+                let log_before = snapshot_log(tracked.is_some(), &m.kotlin_log);
                 clear_refusals(&mut m.kotlin_log, "smart cast");
+                if !walk::any_expr(&m.body.stmts, |e| {
+                    matches!(e.kind, ExprKind::Cast { .. } | ExprKind::NotNull(_))
+                }) {
+                    if let Some(t) = tracked.as_deref_mut() {
+                        if log_changed(log_before.as_deref(), &m.kotlin_log) {
+                            t.push(m.id);
+                        }
+                    }
+                    continue;
+                }
                 let (all_written, lambda_written, mutated_truncated) =
                     collect_mutated_locals(&m.body.stmts, fuel);
                 let mut env = BTreeMap::new();
@@ -2227,7 +2330,14 @@ impl Pass for SmartCastPass {
                     changed: false,
                 };
                 cx.rewrite_stmts(&mut m.body.stmts, &mut env, 0);
-                changed |= cx.changed;
+                if cx.changed {
+                    changed = true;
+                }
+                if let Some(t) = tracked.as_deref_mut() {
+                    if cx.changed || log_changed(log_before.as_deref(), &m.kotlin_log) {
+                        t.push(m.id);
+                    }
+                }
             }
         }
         changed

@@ -57,8 +57,9 @@ impl Pass for KotlinLegalise {
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
         let mut changed = false;
-        let known = Known::of(facts.program);
-        let overload_cache = RefCell::new(OverloadCache::default());
+        let lease = super::CacheLease::for_legalise(facts);
+        let known = lease.known();
+        let overload_cache = lease.overload();
         // Legalise holds the unit mutably, so the helpers whose results are surely non-null
         // and the visible static JVM-only methods are found first and read through this
         // thread's slots while the unit is legalised.
@@ -74,7 +75,7 @@ impl Pass for KotlinLegalise {
             if fuel.remaining() == 0 {
                 break;
             }
-            if legalise_class(class, &known, &overload_cache, facts, fuel) {
+            if legalise_class(class, &known, overload_cache, facts, fuel) {
                 changed = true;
             }
         }
@@ -593,6 +594,78 @@ fn reorder_pure_ctor_prologue(
     true
 }
 
+/// Bitmask of AST node kinds present in a method body, collected in one cheap read-only pass
+/// so [`legalise_body`] can skip rewrite sub-passes whose target constructs do not appear.
+#[derive(Clone, Copy, Default)]
+struct BodyShape(u16);
+
+impl BodyShape {
+    const CAST: u16 = 1 << 0;
+    const KLAMBDA: u16 = 1 << 1;
+    const NEW: u16 = 1 << 2;
+    const ARRAY: u16 = 1 << 3;
+    const LOCAL_DELEGATE: u16 = 1 << 4;
+    const FIELD_OR_PROP: u16 = 1 << 5;
+    const PROP: u16 = 1 << 6;
+    const CALL: u16 = 1 << 7;
+    const ALL: u16 = 0xFFFF;
+
+    #[inline]
+    const fn has(self, bit: u16) -> bool {
+        (self.0 & bit) != 0
+    }
+
+    fn of(stmts: &[Stmt]) -> Self {
+        let mut stmt_bits = 0u16;
+        let mut expr_bits = 0u16;
+        let w = dexrs_idioms::walk::for_each_node(
+            stmts,
+            &mut |s| {
+                if matches!(s, Stmt::CtorCall { .. }) {
+                    stmt_bits |= Self::CALL;
+                }
+            },
+            &mut |e| match &e.kind {
+                ExprKind::Cast { .. }
+                | ExprKind::SafeCast { .. }
+                | ExprKind::NotNullCast { .. } => {
+                    expr_bits |= Self::CAST;
+                }
+                ExprKind::KLambda(_) | ExprKind::Lambda { .. } => {
+                    expr_bits |= Self::KLAMBDA;
+                }
+                ExprKind::New { .. } | ExprKind::KNew(_) => {
+                    expr_bits |= Self::NEW | Self::CALL;
+                }
+                ExprKind::NewArray { .. } | ExprKind::ArrayLit(_) => {
+                    expr_bits |= Self::ARRAY;
+                }
+                ExprKind::LocalDelegate(_) => {
+                    expr_bits |= Self::LOCAL_DELEGATE;
+                }
+                ExprKind::Field { .. } | ExprKind::ExternField { .. } => {
+                    expr_bits |= Self::FIELD_OR_PROP;
+                }
+                ExprKind::PropertyRead { .. } => {
+                    expr_bits |= Self::FIELD_OR_PROP | Self::PROP;
+                }
+                ExprKind::Call { .. }
+                | ExprKind::KCall(_)
+                | ExprKind::SynthCall { .. }
+                | ExprKind::ExternCall { .. } => {
+                    expr_bits |= Self::CALL;
+                }
+                _ => {}
+            },
+        );
+        if w.truncated {
+            Self(Self::ALL)
+        } else {
+            Self(stmt_bits | expr_bits)
+        }
+    }
+}
+
 fn legalise_body(
     body: &mut Body,
     method: Option<MethodId>,
@@ -610,6 +683,10 @@ fn legalise_body(
     // 1. Locals (`LocalDecl::kotlin`).
     if fill_locals(body, method, scope, fuel) {
         changed = true;
+    }
+
+    if body.stmts.is_empty() {
+        return changed;
     }
 
     // 1b. Widen single-init erased-`Object` generic-call locals that had no `check-cast` in the
@@ -635,6 +712,8 @@ fn legalise_body(
         let _ = fill_locals(body, method, scope, fuel);
     }
 
+    let mut shape = BodyShape::of(&body.stmts);
+
     // 2a. Inline immutable local copies of captured `FunctionN` locals (e.g. R8's `var f2 = f`
     //     on a `crossinline` parameter inside an anonymous `FunctionN` object), and inline
     //     single-use immediately-preceding lambda declarations (`var f = { ... }; call(f)` ->
@@ -642,25 +721,27 @@ fn legalise_body(
     if inline_captured_fun_copies(body, scope, fuel) {
         changed = true;
     }
-    if inline_single_use_lambdas(body, scope, fuel) {
+    if shape.has(BodyShape::KLAMBDA) && inline_single_use_lambdas(body, scope, fuel) {
         changed = true;
     }
 
     // 2a2. Attach explicit `this` receiver on unqualified Kotlin `inner class` constructions
     //      inside an instance method of the enclosing class (`Outer.Inner(1)` -> `this.Inner(1)`),
     //      and fold single-use local arrays built right before a `vararg` call.
-    if view.is_some_and(|v| !v.kind.is_static())
+    if shape.has(BodyShape::NEW)
+        && view.is_some_and(|v| !v.kind.is_static())
         && attach_inner_ctor_this_receiver(body, scope, fuel)
     {
         changed = true;
     }
-    if fold_local_vararg_arrays(body, scope, fuel) {
+    if shape.has(BodyShape::ARRAY) && fold_local_vararg_arrays(body, scope, fuel) {
         changed = true;
         let _ = fill_locals(body, method, scope, fuel);
     }
     if crate::pass::stdlib::run_stdlib_rewrites(body, method, scope, fuel) {
         changed = true;
         let _ = fill_locals(body, method, scope, fuel);
+        shape = BodyShape::of(&body.stmts);
     }
 
     if fuel.remaining() == 0 {
@@ -677,7 +758,7 @@ fn legalise_body(
 
     // 2b + 2c. Strip redundant casts and rewrite Kotlin facade extension / vararg calls,
     //          sharing one `Cx` + warm `memo` across both steps.
-    {
+    if shape.has(BodyShape::CAST | BodyShape::CALL) {
         let body_scope = scope.with_locals(&body.locals);
         let cx = Cx::with_stability_method_and_cache(
             &body_scope,
@@ -688,32 +769,41 @@ fn legalise_body(
             overload_cache,
             fuel.remaining(),
         );
-        if run_step_on_cx(&cx, &mut body.stmts, strip_redundant_casts_stmts) {
+        if shape.has(BodyShape::CAST)
+            && run_step_on_cx(&cx, &mut body.stmts, strip_redundant_casts_stmts)
+        {
             changed = true;
             cx.clear_memo();
         }
-        if run_step_on_cx(&cx, &mut body.stmts, rewrite_kotlin_calls_stmts) {
+        if shape.has(BodyShape::CALL)
+            && run_step_on_cx(&cx, &mut body.stmts, rewrite_kotlin_calls_stmts)
+        {
             changed = true;
+            shape = BodyShape::of(&body.stmts);
         }
         let _ = cx.charge_to(fuel);
     }
-    if rewrite_check_radix_to_string(body, scope, fuel) {
+    if shape.has(BodyShape::CALL) && rewrite_check_radix_to_string(body, scope, fuel) {
         changed = true;
     }
 
     // 2d. Specialise raw generic local constructors (`ArrayList()`, `Channel()`) from their
     //     consistent uses in the body, and split straight-line overwrites of an unannotated local
     //     with an incompatible type (`var x = Channel(2); ...; x = squares.iterator()`).
-    if specialise_local_generics(body, method, known, scope, fuel) {
+    if shape.has(BodyShape::CALL | BodyShape::NEW)
+        && specialise_local_generics(body, method, known, scope, fuel)
+    {
         changed = true;
     }
-    if specialise_ctor_generics(body, known, scope, fuel) {
+    if shape.has(BodyShape::NEW) && specialise_ctor_generics(body, known, scope, fuel) {
         changed = true;
     }
-    if fix_receiver_lambda_args(body, scope, fuel) {
+    if shape.has(BodyShape::CALL | BodyShape::KLAMBDA)
+        && fix_receiver_lambda_args(body, scope, fuel)
+    {
         changed = true;
     }
-    if coerce_local_delegates(body, scope, fuel) {
+    if shape.has(BodyShape::LOCAL_DELEGATE) && coerce_local_delegates(body, scope, fuel) {
         changed = true;
     }
     if split_incompatible_local_overwrites(body, known, scope, fuel) {
@@ -723,7 +813,7 @@ fn legalise_body(
             fuel.consume(1).is_ok()
         });
     }
-    if hoist_nullable_field_derefs(body, scope, fuel) {
+    if shape.has(BodyShape::FIELD_OR_PROP) && hoist_nullable_field_derefs(body, scope, fuel) {
         changed = true;
         let _ = fill_locals(body, method, scope, fuel);
         stability = collect_body_stability(&body.stmts, body.locals.len(), &mut || {
@@ -747,36 +837,46 @@ fn legalise_body(
         overload_cache,
         fuel.remaining(),
     );
-    let steps: [StmtFn; 7] = [
+    let steps: [(u16, bool, StmtFn); 7] = [
         // 3. Boxing (`Integer.valueOf(x)`, `x.intValue()`).
-        rewrite_boxing_stmts,
+        (BodyShape::CALL, false, rewrite_boxing_stmts),
         // 4. Conversions (compound assignment expansion, operator & slot conversions).
-        rewrite_conversions_stmts,
+        (0, false, rewrite_conversions_stmts),
         // 5. Primitive equality `!!` on boxed operand.
-        rewrite_equality_stmts,
+        (0, false, rewrite_equality_stmts),
         // 6. `!!` at dereferences of platform-valued `T?` locals and `as T?` casts.
-        rewrite_deref_not_null_stmts,
+        (0, false, rewrite_deref_not_null_stmts),
         // 7. Java property syntax (§5.6): fall back to getter/setter call when a field shadows it.
-        rewrite_java_props_stmts,
+        (BodyShape::PROP, true, rewrite_java_props_stmts),
         // 8. SAM arguments (§5.6): set `sam_ctor` on ambiguous bare lambdas.
-        rewrite_sam_args_stmts,
+        (BodyShape::KLAMBDA, false, rewrite_sam_args_stmts),
         // 9. Overload casts (§3.3, §5.6): cast arguments where another overload would win.
-        rewrite_overload_casts_stmts,
+        (BodyShape::CALL, false, rewrite_overload_casts_stmts),
     ];
-    for step in steps {
+    for (required_shape, refresh_shape, step) in steps {
+        if required_shape != 0 && !shape.has(required_shape) {
+            continue;
+        }
         if cx.exhausted() {
             break;
         }
         if run_step_on_cx(&cx, &mut body.stmts, step) {
             changed = true;
             cx.clear_memo();
+            if refresh_shape {
+                shape = BodyShape::of(&body.stmts);
+            }
         }
     }
     let _ = cx.charge_to(fuel);
-    if crate::pass::stdlib::rewrite_deprecated_case_calls(body, scope, fuel) {
+    if shape.has(BodyShape::CALL)
+        && crate::pass::stdlib::rewrite_deprecated_case_calls(body, scope, fuel)
+    {
         changed = true;
     }
-    if crate::pass::stdlib::rewrite_jvm_name_facade_calls(body, scope, fuel) {
+    if shape.has(BodyShape::CALL)
+        && crate::pass::stdlib::rewrite_jvm_name_facade_calls(body, scope, fuel)
+    {
         changed = true;
     }
 

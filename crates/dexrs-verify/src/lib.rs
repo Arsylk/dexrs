@@ -277,18 +277,20 @@ pub fn verify_unit(input: &VerifyInput<'_>) -> UnitVerdicts {
         return kotlin::verify_kotlin_unit(input, seen, &printed);
     }
 
+    let unit_cache = canon::UnitCanonCache::default();
     let lowered = java::lower_java_unit(
         input.program,
         input.unit,
         &printed,
         input.reference,
+        &unit_cache,
         input.budget,
     );
 
     let methods = seen
         .into_iter()
         .map(|(method, checked)| {
-            let verdict = verify_java_method(input, &lowered, method, checked);
+            let verdict = verify_java_method(input, &lowered, &unit_cache, method, checked);
             MethodVerdict {
                 method,
                 checked,
@@ -308,6 +310,7 @@ pub fn verify_unit(input: &VerifyInput<'_>) -> UnitVerdicts {
 fn verify_java_method(
     input: &VerifyInput<'_>,
     lowered: &java::LoweredJavaUnit,
+    unit_cache: &canon::UnitCanonCache,
     method: MethodId,
     checked: Checked,
 ) -> Verdict {
@@ -354,6 +357,7 @@ fn verify_java_method(
         inst_provs: Some(&low.inst_provs),
         term_provs: Some(&low.term_provs),
         kotlin: None,
+        unit_cache: Some(unit_cache),
     };
     let canon_l = match canon::canonicalise(&low.ir, &low_ctx, &mut fuel) {
         Ok(c) => c,
@@ -373,6 +377,7 @@ fn verify_java_method(
         inst_provs: None,
         term_provs: None,
         kotlin: None,
+        unit_cache: Some(unit_cache),
     };
     let canon_r = match canon::canonicalise(&ref_ir, &ref_ctx, &mut fuel) {
         Ok(c) => c,

@@ -816,33 +816,44 @@ impl TypeUses {
 /// A hash of every member's code: methods, field initialisers, enum constants' arguments,
 /// and synthesised methods, which count for their cause (the member key [`Owner::key`]
 /// gives their code).
-fn code_prints(unit: &UnitAst) -> BTreeMap<MemberKey, u64> {
-    use std::hash::{Hash, Hasher};
-    // Only compared within one run, so the hasher's unspecified algorithm is fine.
-    fn hash(x: &impl Hash) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        x.hash(&mut h);
-        h.finish()
-    }
-    let mut parts: BTreeMap<MemberKey, Vec<u64>> = BTreeMap::new();
+fn code_prints(unit: &UnitAst) -> BTreeMap<MemberKey, u128> {
+    let mut raw: Vec<(MemberKey, u32, bool, u128)> = Vec::new();
+    let mut seq = 0u32;
     for c in &unit.classes {
         for m in &c.members {
-            let (key, h) = match m {
-                MemberAst::Method(x) => (MemberKey::Method(x.id), hash(x)),
-                MemberAst::Field(f) => (MemberKey::Field(f.id), hash(f)),
-                MemberAst::Synth(s) => (s.cause, hash(s)),
+            let (key, is_synth, h) = match m {
+                MemberAst::Method(x) => (MemberKey::Method(x.id), false, crate::driver::hash_of(x)),
+                MemberAst::Field(f) => (MemberKey::Field(f.id), false, crate::driver::hash_of(f)),
+                MemberAst::Synth(s) => (s.cause, true, crate::driver::hash_of(s)),
                 MemberAst::Class(_) => continue,
             };
-            parts.entry(key).or_default().push(h);
+            raw.push((key, seq, is_synth, h));
+            seq = seq.wrapping_add(1);
         }
         for k in &c.enum_constants {
-            parts
-                .entry(MemberKey::Field(k.field))
-                .or_default()
-                .push(hash(k));
+            raw.push((
+                MemberKey::Field(k.field),
+                seq,
+                true,
+                crate::driver::hash_of(k),
+            ));
+            seq = seq.wrapping_add(1);
         }
     }
-    parts.into_iter().map(|(k, v)| (k, hash(&v))).collect()
+    raw.sort_unstable_by_key(|&(k, s, _, _)| (k, s));
+    let mut out: BTreeMap<MemberKey, u128> = BTreeMap::new();
+    for (key, _, is_extra, h) in raw {
+        out.entry(key)
+            .and_modify(|acc| {
+                *acc = if is_extra {
+                    acc.rotate_left(7).wrapping_add(h)
+                } else {
+                    acc.wrapping_add(h)
+                };
+            })
+            .or_insert(h);
+    }
+    out
 }
 
 /// The synthesised methods of a unit by cause: class and member positions.

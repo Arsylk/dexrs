@@ -94,7 +94,7 @@ pub(crate) enum CanonConst {
     /// 64-bit bits (`long`, `double`).
     I64(i64),
     /// String constant by UTF-16 code units (unifying `String` and `Text`).
-    Str(Box<[u16]>),
+    Str(Rc<[u16]>),
     /// Class literal by `TypeId`.
     Class(TypeId),
     /// Method handle constant.
@@ -915,6 +915,16 @@ impl CanonIr {
         Some(())
     }
 
+    /// Rebuilds indices only when `*clean` is `false`, then marks `*clean = true`.
+    #[inline]
+    fn ensure_indices(&mut self, clean: &mut bool, fuel: &mut Fuel) -> Option<()> {
+        if !*clean {
+            self.rebuild_indices_fueled(fuel)?;
+            *clean = true;
+        }
+        Some(())
+    }
+
     /// Recomputes `preds`, `def_block`, and `def_is_entry` from scratch.
     pub(crate) fn rebuild_indices(&mut self) {
         for b in &mut self.blocks {
@@ -1041,6 +1051,17 @@ impl CanonIr {
     }
 }
 
+type PureSuperCtorKey = (Option<TypeId>, MethodId, u8);
+
+/// Per-unit cache of reference-IR-derived facts shared across all methods verified within one
+/// `verify_unit` call (where `input.reference` is one fixed closure).
+#[derive(Default)]
+pub(crate) struct UnitCanonCache {
+    accessors: RefCell<HashMap<MethodId, Option<AccessorBody>, FxBuildHasher>>,
+    callee_null_check: RefCell<HashMap<(MethodId, usize), bool, FxBuildHasher>>,
+    pure_super_ctor: RefCell<HashMap<PureSuperCtorKey, bool, FxBuildHasher>>,
+}
+
 /// Optional extra metadata passed alongside a [`MethodIr`] to [`canonicalise`].
 pub(crate) struct CanonCtx<'a> {
     pub(crate) program: &'a Program<'a>,
@@ -1052,6 +1073,7 @@ pub(crate) struct CanonCtx<'a> {
     pub(crate) inst_provs: Option<&'a [Option<Provenance>]>,
     pub(crate) term_provs: Option<&'a [Option<Provenance>]>,
     pub(crate) kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
+    pub(crate) unit_cache: Option<&'a UnitCanonCache>,
 }
 
 /// Reserved extern method names on `java.lang.Object` for verifier pseudo-instructions lowered
@@ -1074,7 +1096,7 @@ pub(crate) enum CanonError {
 
 /// Fast non-cryptographic hasher (`FxHash`) for per-program canonicalisation caches.
 #[derive(Default)]
-struct FxHasher(u64);
+pub(crate) struct FxHasher(u64);
 
 const FX_K: u64 = 0x517c_c1b7_2722_0a95;
 
@@ -1108,7 +1130,7 @@ impl std::hash::Hasher for FxHasher {
 }
 
 #[derive(Clone, Copy, Default)]
-struct FxBuildHasher;
+pub(crate) struct FxBuildHasher;
 
 impl std::hash::BuildHasher for FxBuildHasher {
     type Hasher = FxHasher;
@@ -1185,6 +1207,16 @@ struct CanonCache {
     record_ty: Option<TypeId>,
     kt_lambda_ty: Option<TypeId>,
     lambda_metafactory_ty: Option<TypeId>,
+    knve_ty: Option<TypeId>,
+    maps_kt_ty: Option<TypeId>,
+    prog_util_ty: Option<TypeId>,
+    close_kt_ty: Option<TypeId>,
+    closeable_ty: Option<TypeId>,
+    result_kt_ty: Option<TypeId>,
+    ae_ty: Option<TypeId>,
+    math_ty: Option<TypeId>,
+    int_ty: Option<TypeId>,
+    float_ty: Option<TypeId>,
     // Lazy StringBuilder / String method targets.
     sb_init_def: OnceCell<Option<MethodId>>,
     sb_resolved_init_str: OnceCell<CanonMethod>,
@@ -1227,6 +1259,16 @@ impl CanonCache {
             record_ty: s.lookup_type("Ljava/lang/Record;"),
             kt_lambda_ty: s.lookup_type("Lkotlin/jvm/internal/Lambda;"),
             lambda_metafactory_ty: s.lookup_type("Ljava/lang/invoke/LambdaMetafactory;"),
+            knve_ty: s.lookup_type("Lkotlin/KotlinNothingValueException;"),
+            maps_kt_ty: s.lookup_type("Lkotlin/collections/MapsKt;"),
+            prog_util_ty: s.lookup_type("Lkotlin/internal/ProgressionUtilKt;"),
+            close_kt_ty: s.lookup_type("Lkotlin/io/CloseableKt;"),
+            closeable_ty: s.lookup_type("Ljava/io/Closeable;"),
+            result_kt_ty: s.lookup_type("Lkotlin/ResultKt;"),
+            ae_ty: s.lookup_type("Ljava/lang/ArithmeticException;"),
+            math_ty: s.lookup_type("Ljava/lang/Math;"),
+            int_ty: s.lookup_type("I"),
+            float_ty: s.lookup_type("F"),
             sb_init_def: OnceCell::new(),
             sb_resolved_init_str: OnceCell::new(),
             sb_resolved_init_empty: OnceCell::new(),
@@ -1486,6 +1528,7 @@ pub fn clear_canon_cache() {
             *slot = None;
         }
     });
+    crate::kotlin::expr::clear_kotlin_method_index();
 }
 
 fn with_canon_cache<R>(program: &Program<'_>, f: impl FnOnce(&CanonCache) -> R) -> R {
@@ -1516,8 +1559,11 @@ pub(crate) fn canonicalise(
 ) -> Result<CanonIr, CanonError> {
     with_canon_cache(ctx.program, |cache| {
         let mut c = lower_to_canon(ir, ctx, cache, fuel)?;
+        let mut indices_clean = true;
         // Accessor / forwarder inlining up to depth 4 (§3.9).
-        inline_accessors(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
+        if inline_accessors(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)? {
+            indices_clean = false;
+        }
 
         let is_ctor = ctx
             .program
@@ -1528,31 +1574,78 @@ pub(crate) fn canonicalise(
         for _round in 0..64 {
             fuel.consume(1).map_err(|_| CanonError::Budget)?;
             let mut changed = false;
-            changed |= expand_array_ops(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
-            changed |=
-                sink_pure_new_instances(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
-            changed |=
-                canonicalise_string_builders(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
-            changed |=
-                canonicalise_kotlin_roles(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
-            changed |=
-                canonicalise_null_checks(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
-            changed |= eliminate_safe_casts(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
-            changed |= canonicalise_arithmetic(&mut c, fuel).ok_or(CanonError::Budget)?;
-            changed |=
-                canonicalise_conditions(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)?;
-            changed |= canonicalise_switches(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-            changed |= canonicalise_field_accesses(&mut c, ctx, cache, is_ctor, fuel)
-                .ok_or(CanonError::Budget)?;
-            changed |=
-                canonicalise_catches_and_monitors(&mut c, ctx, fuel).ok_or(CanonError::Budget)?;
-            changed |= eliminate_dead_code(&mut c, fuel).ok_or(CanonError::Budget)?;
-            changed |= simplify_cfg(&mut c, fuel).ok_or(CanonError::Budget)?;
+            if expand_array_ops(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)? {
+                changed = true;
+                indices_clean = false;
+            }
+            if sink_pure_new_instances(&mut c, ctx, cache, &mut indices_clean, fuel)
+                .ok_or(CanonError::Budget)?
+            {
+                changed = true;
+                indices_clean = false;
+            }
+            if canonicalise_string_builders(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)? {
+                changed = true;
+                indices_clean = false;
+            }
+            if canonicalise_kotlin_roles(&mut c, ctx, cache, &mut indices_clean, fuel)
+                .ok_or(CanonError::Budget)?
+            {
+                changed = true;
+                indices_clean = false;
+            }
+            if canonicalise_null_checks(&mut c, ctx, cache, &mut indices_clean, fuel)
+                .ok_or(CanonError::Budget)?
+            {
+                changed = true;
+                indices_clean = false;
+            }
+            if eliminate_safe_casts(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)? {
+                changed = true;
+                indices_clean = false;
+            }
+            if canonicalise_arithmetic(&mut c, fuel).ok_or(CanonError::Budget)? {
+                changed = true;
+                indices_clean = false;
+            }
+            if canonicalise_conditions(&mut c, ctx, cache, &mut indices_clean, fuel)
+                .ok_or(CanonError::Budget)?
+            {
+                changed = true;
+                indices_clean = false;
+            }
+            if canonicalise_switches(&mut c, ctx, &mut indices_clean, fuel)
+                .ok_or(CanonError::Budget)?
+            {
+                changed = true;
+                indices_clean = false;
+            }
+            if canonicalise_field_accesses(&mut c, ctx, cache, is_ctor, fuel)
+                .ok_or(CanonError::Budget)?
+            {
+                changed = true;
+                indices_clean = false;
+            }
+            if canonicalise_catches_and_monitors(&mut c, ctx, &mut indices_clean, fuel)
+                .ok_or(CanonError::Budget)?
+            {
+                changed = true;
+                indices_clean = false;
+            }
+            if eliminate_dead_code(&mut c, fuel).ok_or(CanonError::Budget)? {
+                changed = true;
+                indices_clean = false;
+            }
+            if simplify_cfg(&mut c, &mut indices_clean, fuel).ok_or(CanonError::Budget)? {
+                changed = true;
+                indices_clean = false;
+            }
             if !changed {
                 break;
             }
         }
-        c.rebuild_indices_fueled(fuel).ok_or(CanonError::Budget)?;
+        c.ensure_indices(&mut indices_clean, fuel)
+            .ok_or(CanonError::Budget)?;
         Ok(c)
     })
 }
@@ -1844,10 +1937,9 @@ fn lower_to_canon(
                 ConstValue::I32(x) => CanonConst::I32(x),
                 ConstValue::I64(x) => CanonConst::I64(x),
                 ConstValue::String(_) | ConstValue::Text(_) => {
-                    let units = ir
+                    let units: Rc<[u16]> = ir
                         .const_string(symbols, dst)
-                        .map(|c| c.into_owned().into_boxed_slice())
-                        .unwrap_or_default();
+                        .map_or_else(|| Rc::from([]), |c| Rc::from(c.as_ref()));
                     CanonConst::Str(units)
                 }
                 ConstValue::Class(ty) => CanonConst::Class(ty),
@@ -2435,6 +2527,7 @@ fn count_uses(c: &CanonIr, fuel: &mut Fuel) -> Option<Vec<u32>> {
 }
 
 /// Accessor body shape eligible for §3.9 inlining.
+#[derive(Clone)]
 enum AccessorBody {
     /// One single op (field read/write, or forwarded call) plus optional return value mapping.
     Single {
@@ -2478,6 +2571,7 @@ fn accessor_body(
         inst_provs: None,
         term_provs: None,
         kotlin: ctx.kotlin,
+        unit_cache: ctx.unit_cache,
     };
     let mut sub = match lower_to_canon(&ref_ir, &sub_ctx, cache, fuel) {
         Ok(s) => s,
@@ -2485,7 +2579,8 @@ fn accessor_body(
         Err(CanonError::InvalidIr(_)) => return Ok(None),
     };
     // Quick dead-code + empty-goto cleanup without recursing into accessor inlining.
-    let _ = simplify_cfg(&mut sub, fuel).ok_or(())?;
+    let mut sub_clean = true;
+    let _ = simplify_cfg(&mut sub, &mut sub_clean, fuel).ok_or(())?;
     if sub.blocks.len() != 1 {
         return Ok(None);
     }
@@ -2567,19 +2662,32 @@ pub(crate) fn is_accessor_shape(
     ctx: &CanonCtx<'_>,
     fuel: &mut Fuel,
 ) -> Result<bool, ()> {
+    if let Some(uc) = ctx.unit_cache {
+        if let Some(cached) = uc.accessors.borrow().get(&m) {
+            fuel.consume(1).map_err(|_| ())?;
+            return Ok(cached.is_some());
+        }
+    }
     with_canon_cache(ctx.program, |cache| {
-        Ok(accessor_body(m, ctx, cache, fuel)?.is_some())
+        let body = accessor_body(m, ctx, cache, fuel)?;
+        let res = body.is_some();
+        if let Some(uc) = ctx.unit_cache {
+            uc.accessors.borrow_mut().insert(m, body);
+        }
+        Ok(res)
     })
 }
 
 /// §3.9: Inline calls to synthetic accessors and forwarders up to depth 4.
+/// Returns `Some(true)` if any call was inlined, `Some(false)` if unchanged, `None` on budget.
 fn inline_accessors(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
     canon_cache: &CanonCache,
     fuel: &mut Fuel,
-) -> Option<()> {
-    let mut cache: BTreeMap<MethodId, Option<AccessorBody>> = BTreeMap::new();
+) -> Option<bool> {
+    let mut local_cache: Option<HashMap<MethodId, Option<AccessorBody>, FxBuildHasher>> = None;
+    let mut changed_any = false;
     for _depth in 0..4 {
         let mut any_inlined = false;
         let mut replacements: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
@@ -2600,11 +2708,39 @@ fn inline_accessors(
                     }) => (*dst, *m),
                     _ => continue,
                 };
-                if let std::collections::btree_map::Entry::Vacant(e) = cache.entry(target_mid) {
-                    let body = accessor_body(target_mid, ctx, canon_cache, fuel).ok()?;
-                    e.insert(body);
+                // Fast O(1) precheck: skip non-synthetic or non-(static|ctor) callees without
+                // touching any map or lifting IR.
+                let is_synth_candidate = ctx
+                    .program
+                    .method_def(target_mid)
+                    .and_then(|(cls, def_idx)| cls.methods.get(def_idx))
+                    .is_some_and(|md| {
+                        md.access.is_synthetic()
+                            && (md.access.is_static() || md.access.is_constructor())
+                    });
+                if !is_synth_candidate {
+                    continue;
                 }
-                let Some(Some(AccessorBody::Single { op, ret })) = cache.get(&target_mid) else {
+                let body_opt: Option<AccessorBody> = if let Some(uc) = ctx.unit_cache {
+                    if let Some(cached) = uc.accessors.borrow().get(&target_mid) {
+                        cached.clone()
+                    } else {
+                        let body = accessor_body(target_mid, ctx, canon_cache, fuel).ok()?;
+                        uc.accessors.borrow_mut().insert(target_mid, body.clone());
+                        body
+                    }
+                } else {
+                    let map =
+                        local_cache.get_or_insert_with(|| HashMap::with_hasher(FxBuildHasher));
+                    if let Some(cached) = map.get(&target_mid) {
+                        cached.clone()
+                    } else {
+                        let body = accessor_body(target_mid, ctx, canon_cache, fuel).ok()?;
+                        map.insert(target_mid, body.clone());
+                        body
+                    }
+                };
+                let Some(AccessorBody::Single { op, ret }) = body_opt else {
                     continue;
                 };
                 let call_args = match c
@@ -2627,7 +2763,7 @@ fn inline_accessors(
                         CanonOperand::Val(v) => call_args.get(v.index()).cloned(),
                     }
                 };
-                let mut instantiated = op.clone();
+                let mut instantiated = op;
                 let mut ok = true;
                 instantiated.for_each_operand_mut(|a| {
                     if let Some(s) = subst(a) {
@@ -2651,6 +2787,7 @@ fn inline_accessors(
                     inst.op = instantiated;
                 }
                 any_inlined = true;
+                changed_any = true;
             }
         }
         replace_uses_map(c, &replacements, fuel)?;
@@ -2658,7 +2795,7 @@ fn inline_accessors(
             break;
         }
     }
-    Some(())
+    Some(changed_any)
 }
 
 fn set_op_dst(op: &mut CanonOp, new_dst: Option<CanonValueId>) {
@@ -3123,8 +3260,16 @@ fn sink_pure_new_instances(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
     cache: &CanonCache,
+    indices_clean: &mut bool,
     fuel: &mut Fuel,
 ) -> Option<bool> {
+    if !c.blocks.iter().any(|b| {
+        b.insts
+            .iter()
+            .any(|i| matches!(i.op, CanonOp::NewInstance { .. }))
+    }) {
+        return Some(false);
+    }
     let symbols = ctx.program.symbols();
     let mut changed = false;
 
@@ -3197,7 +3342,14 @@ fn sink_pure_new_instances(
     // 2. Across an `If`: `b0: v = NewInstance(C); if cond -> b1 else b2` where `b1` and `b2`
     //    each have `b0` as sole pred, call `v.<init>(..)` and jump to the same join `J`
     //    (`Records.localRecord`): sink `NewInstance(C)` into `b1` and `b2` with a phi in `J`!
-    c.rebuild_indices_fueled(fuel)?;
+    if c.blocks
+        .iter()
+        .any(|b| matches!(b.term, CanonTerm::If { .. }))
+    {
+        c.ensure_indices(indices_clean, fuel)?;
+    } else {
+        return Some(changed);
+    }
     for bi in 0..c.blocks.len() {
         fuel.consume(1).ok()?;
         let Some(blk_bi) = c.blocks.get(bi) else {
@@ -3434,6 +3586,7 @@ fn canonicalise_kotlin_roles(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
     cache: &CanonCache,
+    indices_clean: &mut bool,
     fuel: &mut Fuel,
 ) -> Option<bool> {
     let Some(kp) = ctx.kotlin else {
@@ -3483,24 +3636,7 @@ fn canonicalise_kotlin_roles(
                     // §6.1(4): `sget CoroutineSingletons.COROUTINE_SUSPENDED` -> `CoroutineSuspended`.
                     CanonOp::StaticGet { dst, field, .. }
                         if match field {
-                            CanonField::Defined(fid) => {
-                                suspended_field == Some(*fid)
-                                    || suspended_field.is_some_and(|want| {
-                                        match ctx.program.resolve_field(*fid) {
-                                            dexrs_model::Resolution::Defined { class, def }
-                                            | dexrs_model::Resolution::DefinedInSuper {
-                                                found: class,
-                                                def,
-                                                ..
-                                            } => ctx
-                                                .program
-                                                .get_class_by_id(class)
-                                                .and_then(|cl| cl.fields.get(def))
-                                                .is_some_and(|fd| fd.id == want),
-                                            _ => false,
-                                        }
-                                    })
-                            }
+                            CanonField::Defined(fid) => suspended_field == Some(*fid),
                             CanonField::External { name, .. } => &**name == "COROUTINE_SUSPENDED",
                             CanonField::Raw(_) => false,
                         } =>
@@ -4582,7 +4718,7 @@ fn canonicalise_kotlin_roles(
                             target: cache.sb_ext_app_str(sb_t),
                             args: vec![
                                 CanonOperand::Val(sb1),
-                                CanonOperand::Const(CanonConst::Str(u1.into_boxed_slice())),
+                                CanonOperand::Const(CanonConst::Str(Rc::from(u1))),
                             ],
                         };
                         blk.insts.remove(i + 1);
@@ -4602,7 +4738,10 @@ fn canonicalise_kotlin_roles(
     let mut hoisted_any = false;
     let mut uses_hoist_opt: Option<Vec<u32>> = None;
     if has_phis_hi {
-        c.rebuild_indices_fueled(fuel)?;
+        if changed {
+            *indices_clean = false;
+        }
+        c.ensure_indices(indices_clean, fuel)?;
         let uses_hoist = count_uses(c, fuel)?;
         for bi in 0..c.blocks.len() {
             let Some(blk) = c.blocks.get(bi) else {
@@ -4756,6 +4895,7 @@ fn canonicalise_kotlin_roles(
             u
         } else {
             c.rebuild_indices_fueled(fuel)?;
+            *indices_clean = true;
             count_uses(c, fuel)?
         };
         for hi in 0..c.blocks.len() {
@@ -4795,13 +4935,20 @@ fn canonicalise_kotlin_roles(
             if phi.args.len() != hblk.preds.len() {
                 continue;
             }
-            // Only split when at least one pred passes `Const(I32(c))` and at least one passes non-const.
+            // Only split when at least one pred passes `Const(I32(c))`, every edge from that
+            // same `(block, is_catch)` pred carries the same constant, and at least one pred
+            // passes non-const.
             let const_arm = phi.args.iter().enumerate().find_map(|(k, a)| {
-                if let CanonOperand::Const(CanonConst::I32(cv)) = a {
-                    Some((k, *cv))
-                } else {
-                    None
-                }
+                let CanonOperand::Const(CanonConst::I32(cv)) = a else {
+                    return None;
+                };
+                let pred = hblk.preds[k];
+                let all_same_pred_match = hblk
+                    .preds
+                    .iter()
+                    .zip(&phi.args)
+                    .all(|(&p, arg)| p != pred || arg == a);
+                all_same_pred_match.then_some((k, *cv))
             });
             let Some((arm_idx, cv)) = const_arm else {
                 continue;
@@ -4838,8 +4985,27 @@ fn canonicalise_kotlin_roles(
             let new_bid = CanonBlockId(c.blocks.len() as u32);
             let h_prov = hblk.term_prov;
             let new_exc = pred.is_catch.then(|| c.alloc_val(None));
+            // Redirect all matching edges from `pred.block` -> `h_bid` to `new_bid`.
+            let mut redirected = 0usize;
+            if let Some(pblk) = c.blocks.get_mut(pred.block.index()) {
+                if pred.is_catch {
+                    for ca in &mut pblk.catches {
+                        if ca.handler == h_bid {
+                            ca.handler = new_bid;
+                            redirected += 1;
+                        }
+                    }
+                } else {
+                    pblk.term.for_each_target_mut(|t| {
+                        if *t == h_bid {
+                            *t = new_bid;
+                            redirected += 1;
+                        }
+                    });
+                }
+            }
             c.blocks.push(CanonBlock {
-                preds: Vec::new(),
+                preds: vec![pred; redirected],
                 phis: Vec::new(),
                 exception: new_exc,
                 insts: Vec::new(),
@@ -4847,26 +5013,16 @@ fn canonicalise_kotlin_roles(
                 term_prov: h_prov,
                 catches: Vec::new(),
             });
-            // Redirect edge from `pred.block` -> `h_bid` to `new_bid`.
-            if let Some(pblk) = c.blocks.get_mut(pred.block.index()) {
-                if pred.is_catch {
-                    for ca in &mut pblk.catches {
-                        if ca.handler == h_bid {
-                            ca.handler = new_bid;
+            // Remove all matching `pred` edges from `H`'s phi and preds.
+            if let Some(hblk_mut) = c.blocks.get_mut(hi) {
+                for idx in (0..hblk_mut.preds.len()).rev() {
+                    if hblk_mut.preds[idx] == pred {
+                        hblk_mut.preds.remove(idx);
+                        if idx < hblk_mut.phis[0].args.len() {
+                            hblk_mut.phis[0].args.remove(idx);
                         }
                     }
-                } else {
-                    pblk.term.for_each_target_mut(|t| {
-                        if *t == h_bid {
-                            *t = new_bid;
-                        }
-                    });
                 }
-            }
-            // Remove `arm_idx` from `H`'s phi and preds.
-            if let Some(hblk_mut) = c.blocks.get_mut(hi) {
-                hblk_mut.phis[0].args.remove(arm_idx);
-                hblk_mut.preds.remove(arm_idx);
             }
             // Append new incoming edge `(new_bid, Const(-cv))` to `J`'s preds & phis.
             let neg_cv = CanonOperand::Const(CanonConst::I32(cv.wrapping_neg()));
@@ -4885,6 +5041,7 @@ fn canonicalise_kotlin_roles(
                 }
             }
             changed = true;
+            *indices_clean = false;
             break;
         }
     }
@@ -4918,6 +5075,7 @@ fn canonicalise_kotlin_roles(
         replace_uses_map(c, &copy_of_aliases, fuel)?;
     }
 
+    c.ensure_indices(indices_clean, fuel)?;
     if canonicalise_kotlin_stdlib_inlines(c, ctx, kp, cache, fuel)? {
         changed = true;
     }
@@ -5190,21 +5348,21 @@ fn canonicalise_kotlin_stdlib_inlines(
 ) -> Option<bool> {
     let symbols = ctx.program.symbols();
     let ck_ty = cache.collections_kt_ty;
-    let knve_ty = symbols.lookup_type("Lkotlin/KotlinNothingValueException;");
+    let knve_ty = cache.knve_ty;
     let unit_ty = cache.unit_ty;
-    let maps_kt_ty = symbols.lookup_type("Lkotlin/collections/MapsKt;");
-    let prog_util_ty = symbols.lookup_type("Lkotlin/internal/ProgressionUtilKt;");
-    let close_kt_ty = symbols.lookup_type("Lkotlin/io/CloseableKt;");
-    let closeable_ty = symbols.lookup_type("Ljava/io/Closeable;");
+    let maps_kt_ty = cache.maps_kt_ty;
+    let prog_util_ty = cache.prog_util_ty;
+    let close_kt_ty = cache.close_kt_ty;
+    let closeable_ty = cache.closeable_ty;
     let result_ty = cache.result_ty;
-    let result_kt_ty = symbols.lookup_type("Lkotlin/ResultKt;");
-    let str_ty = symbols.lookup_type("Ljava/lang/String;");
+    let result_kt_ty = cache.result_kt_ty;
+    let str_ty = cache.str_ty;
     let sb_ty = cache.sb_ty;
     let throwable_ty = ctx.program.throwable_type();
-    let ae_ty = symbols.lookup_type("Ljava/lang/ArithmeticException;");
-    let math_ty = symbols.lookup_type("Ljava/lang/Math;");
-    let int_ty = symbols.lookup_type("I");
-    let float_ty = symbols.lookup_type("F");
+    let ae_ty = cache.ae_ty;
+    let math_ty = cache.math_ty;
+    let int_ty = cache.int_ty;
+    let float_ty = cache.float_ty;
 
     let mut result_ctor_aliases: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
 
@@ -5461,7 +5619,7 @@ fn canonicalise_kotlin_stdlib_inlines(
                         continue;
                     };
                     let ae_v = c.alloc_val(Some(aet));
-                    let units: Box<[u16]> = msg.encode_utf16().collect();
+                    let units: Rc<[u16]> = msg.encode_utf16().collect();
                     let init_target = CanonMethod::External {
                         class: aet,
                         name: Rc::from("<init>"),
@@ -6769,9 +6927,7 @@ fn canonicalise_string_builders(
                             if let [a0, CanonOperand::Const(CanonConst::I32(ch))] = args.as_slice()
                             {
                                 (*a0 == sb_op && (0..=0xFFFF).contains(ch)).then(|| {
-                                    CanonOperand::Const(CanonConst::Str(
-                                        vec![*ch as u16].into_boxed_slice(),
-                                    ))
+                                    CanonOperand::Const(CanonConst::Str(Rc::from([*ch as u16])))
                                 })
                             } else {
                                 None
@@ -7633,122 +7789,161 @@ fn canonicalise_null_checks(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
     cache: &CanonCache,
+    indices_clean: &mut bool,
     fuel: &mut Fuel,
 ) -> Option<bool> {
+    let mut has_invoke = false;
+    let mut has_null_check = false;
+    let mut need_uses = false;
+    for blk in &c.blocks {
+        for inst in &blk.insts {
+            match &inst.op {
+                CanonOp::NullCheck { .. } => has_null_check = true,
+                CanonOp::Invoke { dst, kind, .. } => {
+                    has_invoke = true;
+                    if dst.is_some()
+                        && (matches!(kind, CanonInvokeKind::Virtual) || ctx.kotlin.is_some())
+                    {
+                        need_uses = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !has_invoke && !has_null_check {
+        return Some(false);
+    }
     let symbols = ctx.program.symbols();
     let objects_ty = cache.objects_ty;
     let obj_ty = cache.obj_ty;
     let str_ty = cache.str_ty;
     let intrinsics_ty = cache.intrinsics_ty;
     let mut changed = false;
-    let uses = count_uses(c, fuel)?;
-    let mut aliases: Vec<(CanonValueId, CanonOperand)> = Vec::new();
+    if has_invoke {
+        let uses = if need_uses {
+            count_uses(c, fuel)?
+        } else {
+            Vec::new()
+        };
+        let mut aliases: Vec<(CanonValueId, CanonOperand)> = Vec::new();
 
-    for blk in &mut c.blocks {
-        for inst in &mut blk.insts {
-            fuel.consume(1).ok()?;
-            let CanonOp::Invoke {
-                dst,
-                kind,
-                target,
-                args,
-            } = &inst.op
-            else {
-                continue;
-            };
-            // `Objects.requireNonNull(x)` -> `NullCheck(x)` (if dst used, replace dst with x!).
-            if *kind == CanonInvokeKind::Static
-                && objects_ty.is_some_and(|ot| {
-                    method_matches_ty(
-                        symbols,
-                        target,
-                        ot,
-                        "requireNonNull",
-                        Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
-                    )
-                })
-            {
-                if let [arg0] = args.as_slice() {
-                    let obj = arg0.clone();
-                    if let Some(d) = *dst {
-                        aliases.push((d, obj.clone()));
-                    }
-                    inst.op = CanonOp::NullCheck { obj };
-                    changed = true;
+        for blk in &mut c.blocks {
+            for inst in &mut blk.insts {
+                fuel.consume(1).ok()?;
+                let CanonOp::Invoke {
+                    dst,
+                    kind,
+                    target,
+                    args,
+                } = &inst.op
+                else {
                     continue;
-                }
-            }
-            // Kotlin runtime null-check roles (`checkNotNull*`, `checkParameterIsNotNull`,
-            // `checkExpressionValueIsNotNull`, §3.10) -> `NullCheck(args[idx])` (handling R8's
-            // reversed `(String, Object)V` overload where the checked object is at index 1).
-            if let Some(kp) = ctx.kotlin {
-                let kotlin_nc_idx = match target {
-                    CanonMethod::Defined(mid) => {
-                        let role = kp.runtime().role_of_method(*mid);
-                        matches!(
-                            role,
-                            Some(
-                                dexrs_kotlin::RuntimeRole::CheckNotNull
-                                    | dexrs_kotlin::RuntimeRole::CheckNotNullMessage
-                                    | dexrs_kotlin::RuntimeRole::CheckNotNullParameter
-                                    | dexrs_kotlin::RuntimeRole::CheckParameterIsNotNull
-                                    | dexrs_kotlin::RuntimeRole::CheckNotNullExpressionValue
-                                    | dexrs_kotlin::RuntimeRole::CheckExpressionValueIsNotNull
-                            )
-                        )
-                        .then(|| checked_arg_index(symbols, *mid))
-                    }
-                    CanonMethod::External {
-                        class, name, desc, ..
-                    } if (intrinsics_ty == Some(*class) || *class == obj_ty)
-                        && matches!(
-                            &**name,
-                            "checkNotNull"
-                                | "checkNotNullParameter"
-                                | "checkParameterIsNotNull"
-                                | "checkNotNullExpressionValue"
-                                | "checkExpressionValueIsNotNull"
-                        ) =>
-                    {
-                        Some(usize::from(
-                            &**desc == "(Ljava/lang/String;Ljava/lang/Object;)V",
-                        ))
-                    }
-                    _ => None,
                 };
-                if let Some(idx) = kotlin_nc_idx
-                    && dst.is_none_or(|d| uses.get(d.index()).copied().unwrap_or(0) == 0)
+                // `Objects.requireNonNull(x)` -> `NullCheck(x)` (if dst used, replace dst with x!).
+                if *kind == CanonInvokeKind::Static
+                    && objects_ty.is_some_and(|ot| {
+                        method_matches_ty(
+                            symbols,
+                            target,
+                            ot,
+                            "requireNonNull",
+                            Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
+                        )
+                    })
                 {
-                    if let Some(arg) = args.get(idx) {
-                        inst.op = CanonOp::NullCheck { obj: arg.clone() };
+                    if let [arg0] = args.as_slice() {
+                        let obj = arg0.clone();
+                        if let Some(d) = *dst {
+                            aliases.push((d, obj.clone()));
+                        }
+                        inst.op = CanonOp::NullCheck { obj };
                         changed = true;
+                        has_null_check = true;
                         continue;
                     }
                 }
-            }
-            // Unused `x.getClass()` or unused `String.hashCode()` -> `NullCheck(x)` (§3.10).
-            if matches!(kind, CanonInvokeKind::Virtual)
-                && dst.is_none_or(|d| uses.get(d.index()).copied().unwrap_or(0) == 0)
-                && (method_matches_ty(
-                    symbols,
-                    target,
-                    obj_ty,
-                    "getClass",
-                    Some("()Ljava/lang/Class;"),
-                ) || str_ty.is_some_and(|st| {
-                    method_matches_ty(symbols, target, st, "hashCode", Some("()I"))
-                }))
-            {
-                if let [arg0] = args.as_slice() {
-                    let obj = arg0.clone();
-                    inst.op = CanonOp::NullCheck { obj };
-                    changed = true;
+                // Kotlin runtime null-check roles (`checkNotNull*`, `checkParameterIsNotNull`,
+                // `checkExpressionValueIsNotNull`, §3.10) -> `NullCheck(args[idx])` (handling R8's
+                // reversed `(String, Object)V` overload where the checked object is at index 1).
+                if let Some(kp) = ctx.kotlin {
+                    let kotlin_nc_idx = match target {
+                        CanonMethod::Defined(mid) => {
+                            let role = kp.runtime().role_of_method(*mid);
+                            matches!(
+                                role,
+                                Some(
+                                    dexrs_kotlin::RuntimeRole::CheckNotNull
+                                        | dexrs_kotlin::RuntimeRole::CheckNotNullMessage
+                                        | dexrs_kotlin::RuntimeRole::CheckNotNullParameter
+                                        | dexrs_kotlin::RuntimeRole::CheckParameterIsNotNull
+                                        | dexrs_kotlin::RuntimeRole::CheckNotNullExpressionValue
+                                        | dexrs_kotlin::RuntimeRole::CheckExpressionValueIsNotNull
+                                )
+                            )
+                            .then(|| checked_arg_index(symbols, *mid))
+                        }
+                        CanonMethod::External {
+                            class, name, desc, ..
+                        } if (intrinsics_ty == Some(*class) || *class == obj_ty)
+                            && matches!(
+                                &**name,
+                                "checkNotNull"
+                                    | "checkNotNullParameter"
+                                    | "checkParameterIsNotNull"
+                                    | "checkNotNullExpressionValue"
+                                    | "checkExpressionValueIsNotNull"
+                            ) =>
+                        {
+                            Some(usize::from(
+                                &**desc == "(Ljava/lang/String;Ljava/lang/Object;)V",
+                            ))
+                        }
+                        _ => None,
+                    };
+                    if let Some(idx) = kotlin_nc_idx
+                        && dst.is_none_or(|d| uses.get(d.index()).copied().unwrap_or(0) == 0)
+                    {
+                        if let Some(arg) = args.get(idx) {
+                            inst.op = CanonOp::NullCheck { obj: arg.clone() };
+                            changed = true;
+                            has_null_check = true;
+                            continue;
+                        }
+                    }
+                }
+                // Unused `x.getClass()` or unused `String.hashCode()` -> `NullCheck(x)` (§3.10).
+                if matches!(kind, CanonInvokeKind::Virtual)
+                    && dst.is_none_or(|d| uses.get(d.index()).copied().unwrap_or(0) == 0)
+                    && (method_matches_ty(
+                        symbols,
+                        target,
+                        obj_ty,
+                        "getClass",
+                        Some("()Ljava/lang/Class;"),
+                    ) || str_ty.is_some_and(|st| {
+                        method_matches_ty(symbols, target, st, "hashCode", Some("()I"))
+                    }))
+                {
+                    if let [arg0] = args.as_slice() {
+                        let obj = arg0.clone();
+                        inst.op = CanonOp::NullCheck { obj };
+                        changed = true;
+                        has_null_check = true;
+                    }
                 }
             }
         }
+        if !aliases.is_empty() {
+            let alias_map: BTreeMap<CanonValueId, CanonOperand> = aliases.into_iter().collect();
+            replace_uses_map(c, &alias_map, fuel)?;
+            *indices_clean = false;
+        }
     }
-    let alias_map: BTreeMap<CanonValueId, CanonOperand> = aliases.into_iter().collect();
-    replace_uses_map(c, &alias_map, fuel)?;
+
+    if !has_null_check {
+        return Some(changed);
+    }
 
     // Remove `NullCheck(x)` when `x` is already proven non-null (a `NewInstance`/`NewArray`/
     // `String`/`Class` constant, `this`, or previously dereferenced in the same block), OR when
@@ -7767,7 +7962,7 @@ fn canonicalise_null_checks(
         }
     }
 
-    c.rebuild_indices_fueled(fuel)?;
+    c.ensure_indices(indices_clean, fuel)?;
     for bi in 0..c.blocks.len() {
         let mut i = 0;
         let mut derefed_before: BTreeSet<CanonValueId> = BTreeSet::new();
@@ -7934,6 +8129,26 @@ fn callee_entry_null_checks_param(
     mid: MethodId,
     param_idx: usize,
 ) -> bool {
+    if let Some(uc) = ctx.unit_cache {
+        if let Some(&hit) = uc.callee_null_check.borrow().get(&(mid, param_idx)) {
+            return hit;
+        }
+    }
+    let res = callee_entry_null_checks_param_uncached(ctx, kp, mid, param_idx);
+    if let Some(uc) = ctx.unit_cache {
+        uc.callee_null_check
+            .borrow_mut()
+            .insert((mid, param_idx), res);
+    }
+    res
+}
+
+fn callee_entry_null_checks_param_uncached(
+    ctx: &CanonCtx<'_>,
+    kp: &dexrs_kotlin::KotlinProgram,
+    mid: MethodId,
+    param_idx: usize,
+) -> bool {
     let Some(ir) = (ctx.reference)(mid) else {
         return false;
     };
@@ -8040,6 +8255,13 @@ fn eliminate_safe_casts(
     cache: &CanonCache,
     fuel: &mut Fuel,
 ) -> Option<bool> {
+    if !c.blocks.iter().any(|b| {
+        b.insts
+            .iter()
+            .any(|i| matches!(i.op, CanonOp::CheckCast { .. }))
+    }) {
+        return Some(false);
+    }
     let mut changed = false;
     let mut replacements: Vec<(CanonValueId, CanonOperand)> = Vec::new();
     // Map `Invoke(Custom, CallSite(cs))` results to the extra interfaces `altMetafactory` guarantees.
@@ -8411,14 +8633,54 @@ fn canonicalise_arithmetic(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
     Some(changed)
 }
 
+/// Non-null-after-dereference exit state per block in `canonicalise_conditions`.
+enum NonNullOut {
+    Empty,
+    Bits {
+        vals: Vec<CanonValueId>,
+        out: Vec<u64>,
+    },
+    Sets(Vec<BTreeSet<CanonValueId>>),
+}
+
+impl NonNullOut {
+    #[inline]
+    fn contains(&self, bi: usize, v: CanonValueId) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Bits { vals, out } => {
+                let Some(mask) = out.get(bi).copied() else {
+                    return false;
+                };
+                if mask == 0 {
+                    return false;
+                }
+                vals.binary_search(&v)
+                    .ok()
+                    .is_some_and(|bit| (mask & (1u64 << bit)) != 0)
+            }
+            Self::Sets(sets) => sets.get(bi).is_some_and(|s| s.contains(&v)),
+        }
+    }
+}
+
 /// §3.2: Fuse `Compare` into `If`, fold constant `If`s, put constants on the right, and choose
 /// canonical polarity (never negating float predicates into complementary relations).
 fn canonicalise_conditions(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
     cache: &CanonCache,
+    indices_clean: &mut bool,
     fuel: &mut Fuel,
 ) -> Option<bool> {
+    fuel.consume(c.blocks.len() as u64).ok()?;
+    if !c
+        .blocks
+        .iter()
+        .any(|b| matches!(b.term, CanonTerm::If { .. }))
+    {
+        return Some(false);
+    }
     let mut changed = false;
     // Map `Compare` definitions: `dst -> (CmpOp, lhs, rhs)`.
     let mut compares: BTreeMap<CanonValueId, (CmpOp, CanonOperand, CanonOperand)> = BTreeMap::new();
@@ -8433,8 +8695,8 @@ fn canonicalise_conditions(
     // 4b. Non-null-after-dereference across normal-edge chains:
     //     only track values actually tested against `0`/`null` in an `If(Eq/Ne, v, 0)` terminator
     //     so memory stays O(B * |tested|) instead of O(B^2), and run a fueled RPO worklist!
-    c.rebuild_indices_fueled(fuel)?;
-    let mut tested_null_vals: BTreeSet<CanonValueId> = BTreeSet::new();
+    c.ensure_indices(indices_clean, fuel)?;
+    let mut tested_null_vals: Vec<CanonValueId> = Vec::new();
     for blk in &c.blocks {
         fuel.consume(1).ok()?;
         if let CanonTerm::If {
@@ -8447,136 +8709,226 @@ fn canonicalise_conditions(
             if let (CanonOperand::Val(v), CanonOperand::Const(CanonConst::I32(0)))
             | (CanonOperand::Const(CanonConst::I32(0)), CanonOperand::Val(v)) = (lhs, rhs)
             {
-                tested_null_vals.insert(*v);
+                tested_null_vals.push(*v);
             }
         }
     }
-    let mut non_null_out: Vec<BTreeSet<CanonValueId>> = vec![BTreeSet::new(); c.blocks.len()];
-    if !tested_null_vals.is_empty() {
-        // Precompute per-block generated non-null subset (restricted to `tested_null_vals`).
-        let mut gen_nn: Vec<BTreeSet<CanonValueId>> = vec![BTreeSet::new(); c.blocks.len()];
-        for (bi, blk) in c.blocks.iter().enumerate() {
-            fuel.consume(1).ok()?;
-            let mut g = BTreeSet::new();
-            for inst in &blk.insts {
-                fuel.consume(1).ok()?;
-                let maybe_v = match &inst.op {
-                    CanonOp::NewInstance { dst, .. } | CanonOp::NewArray { dst, .. } => Some(*dst),
-                    CanonOp::ArrayLength {
-                        array: CanonOperand::Val(v),
-                        ..
-                    }
-                    | CanonOp::ArrayGet {
-                        array: CanonOperand::Val(v),
-                        ..
-                    }
-                    | CanonOp::ArrayPut {
-                        array: CanonOperand::Val(v),
-                        ..
-                    }
-                    | CanonOp::InstanceGet {
-                        obj: CanonOperand::Val(v),
-                        ..
-                    }
-                    | CanonOp::InstancePut {
-                        obj: CanonOperand::Val(v),
-                        ..
-                    }
-                    | CanonOp::MonitorEnter {
-                        obj: CanonOperand::Val(v),
-                    }
-                    | CanonOp::MonitorExit {
-                        obj: CanonOperand::Val(v),
-                    }
-                    | CanonOp::NullCheck {
-                        obj: CanonOperand::Val(v),
-                    } => Some(*v),
-                    CanonOp::Invoke { kind, args, .. }
-                        if !matches!(kind, CanonInvokeKind::Static | CanonInvokeKind::Custom) =>
-                    {
-                        match args.first() {
-                            Some(CanonOperand::Val(v)) => Some(*v),
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(v) = maybe_v {
-                    if tested_null_vals.contains(&v) {
-                        g.insert(v);
-                    }
-                }
-            }
-            if let Some(slot) = gen_nn.get_mut(bi) {
-                *slot = g;
-            }
-        }
-        // Compute RPO order for fast convergence.
+    tested_null_vals.sort_unstable();
+    tested_null_vals.dedup();
+
+    let non_null_out = if tested_null_vals.is_empty() {
+        NonNullOut::Empty
+    } else {
+        // Compute RPO order for fast convergence (2-state iterative DFS, zero per-block Vec).
         let n_blks = c.blocks.len();
         let mut vis = vec![false; n_blks];
         let mut post: Vec<usize> = Vec::with_capacity(n_blks);
-        let mut dfs: Vec<(usize, usize)> = Vec::new();
+        let mut dfs: Vec<(usize, bool)> = Vec::with_capacity(n_blks.saturating_mul(2));
         let entry_i = c.entry.index();
         if let Some(v) = vis.get_mut(entry_i) {
             *v = true;
-            dfs.push((entry_i, 0));
+            dfs.push((entry_i, false));
         }
-        while let Some((u, ci)) = dfs.last_mut() {
+        while let Some((u, expanded)) = dfs.pop() {
             fuel.consume(1).ok()?;
-            let targets = c.blocks.get(*u).map_or_else(Vec::new, |b| {
-                let mut ts = b.term.targets();
-                for ca in &b.catches {
-                    ts.push(ca.handler);
-                }
-                ts
-            });
-            if let Some(&t) = targets.get(*ci) {
-                *ci += 1;
-                let ti = t.index();
-                if vis.get(ti).copied() == Some(false) {
-                    if let Some(slot) = vis.get_mut(ti) {
-                        *slot = true;
+            if expanded {
+                post.push(u);
+                continue;
+            }
+            dfs.push((u, true));
+            if let Some(b) = c.blocks.get(u) {
+                b.term.for_each_target(|t| {
+                    let ti = t.index();
+                    if vis.get(ti).copied() == Some(false) {
+                        if let Some(slot) = vis.get_mut(ti) {
+                            *slot = true;
+                        }
+                        dfs.push((ti, false));
                     }
-                    dfs.push((ti, 0));
+                });
+                for ca in &b.catches {
+                    let ti = ca.handler.index();
+                    if vis.get(ti).copied() == Some(false) {
+                        if let Some(slot) = vis.get_mut(ti) {
+                            *slot = true;
+                        }
+                        dfs.push((ti, false));
+                    }
                 }
-            } else {
-                post.push(*u);
-                dfs.pop();
             }
         }
         post.reverse();
-        let mut in_work = vec![false; n_blks];
-        let mut work: VecDeque<usize> = VecDeque::with_capacity(post.len());
-        let mut initialized = vec![false; n_blks];
-        for &bi in &post {
-            if let Some(slot) = in_work.get_mut(bi) {
-                *slot = true;
+
+        let deref_val_of_op = |op: &CanonOp| -> Option<CanonValueId> {
+            match op {
+                CanonOp::NewInstance { dst, .. } | CanonOp::NewArray { dst, .. } => Some(*dst),
+                CanonOp::ArrayLength {
+                    array: CanonOperand::Val(v),
+                    ..
+                }
+                | CanonOp::ArrayGet {
+                    array: CanonOperand::Val(v),
+                    ..
+                }
+                | CanonOp::ArrayPut {
+                    array: CanonOperand::Val(v),
+                    ..
+                }
+                | CanonOp::InstanceGet {
+                    obj: CanonOperand::Val(v),
+                    ..
+                }
+                | CanonOp::InstancePut {
+                    obj: CanonOperand::Val(v),
+                    ..
+                }
+                | CanonOp::MonitorEnter {
+                    obj: CanonOperand::Val(v),
+                }
+                | CanonOp::MonitorExit {
+                    obj: CanonOperand::Val(v),
+                }
+                | CanonOp::NullCheck {
+                    obj: CanonOperand::Val(v),
+                } => Some(*v),
+                CanonOp::Invoke { kind, args, .. }
+                    if !matches!(kind, CanonInvokeKind::Static | CanonInvokeKind::Custom) =>
+                {
+                    match args.first() {
+                        Some(CanonOperand::Val(v)) => Some(*v),
+                        _ => None,
+                    }
+                }
+                _ => None,
             }
-            work.push_back(bi);
-        }
-        while let Some(bi) = work.pop_front() {
-            fuel.consume(1).ok()?;
-            if let Some(slot) = in_work.get_mut(bi) {
-                *slot = false;
+        };
+
+        if tested_null_vals.len() <= 64 {
+            // Fast O(1)-bitmask dataflow (covers 99.99% of methods with zero BTreeSet allocations).
+            let mut gen_nn: Vec<u64> = vec![0u64; n_blks];
+            for (bi, blk) in c.blocks.iter().enumerate() {
+                fuel.consume(1).ok()?;
+                let mut g = 0u64;
+                for inst in &blk.insts {
+                    fuel.consume(1).ok()?;
+                    if let Some(v) = deref_val_of_op(&inst.op) {
+                        if let Ok(bit) = tested_null_vals.binary_search(&v) {
+                            g |= 1u64 << bit;
+                        }
+                    }
+                }
+                if let Some(slot) = gen_nn.get_mut(bi) {
+                    *slot = g;
+                }
             }
-            let Some(blk) = c.blocks.get(bi) else {
-                continue;
-            };
-            let mut cur: BTreeSet<CanonValueId> =
-                if bi == entry_i || blk.preds.is_empty() || blk.preds.iter().any(|p| p.is_catch) {
-                    BTreeSet::new()
+            let mut out: Vec<u64> = vec![0u64; n_blks];
+            let mut in_work = vec![false; n_blks];
+            let mut work: VecDeque<usize> = VecDeque::with_capacity(post.len());
+            let mut initialized = vec![false; n_blks];
+            for &bi in &post {
+                if let Some(slot) = in_work.get_mut(bi) {
+                    *slot = true;
+                }
+                work.push_back(bi);
+            }
+            while let Some(bi) = work.pop_front() {
+                fuel.consume(1).ok()?;
+                if let Some(slot) = in_work.get_mut(bi) {
+                    *slot = false;
+                }
+                let Some(blk) = c.blocks.get(bi) else {
+                    continue;
+                };
+                let mut cur = if bi == entry_i
+                    || blk.preds.is_empty()
+                    || blk.preds.iter().any(|p| p.is_catch)
+                {
+                    0u64
                 } else {
-                    // Intersect normal predecessors (if any normal pred has not yet been
-                    // visited, conservatively treat its out-set as empty).
                     let mut iter = blk.preds.iter();
                     if let Some(first) = iter.next() {
-                        let mut acc = non_null_out
-                            .get(first.block.index())
-                            .cloned()
-                            .unwrap_or_default();
+                        let mut acc = out.get(first.block.index()).copied().unwrap_or(0);
+                        for p in iter {
+                            fuel.consume(1).ok()?;
+                            acc &= out.get(p.block.index()).copied().unwrap_or(0);
+                        }
+                        acc
+                    } else {
+                        0u64
+                    }
+                };
+                cur |= gen_nn.get(bi).copied().unwrap_or(0);
+                let was_init = initialized.get(bi).copied().unwrap_or(false);
+                if !was_init || out.get(bi).copied() != Some(cur) {
+                    if let Some(slot) = initialized.get_mut(bi) {
+                        *slot = true;
+                    }
+                    if let Some(slot) = out.get_mut(bi) {
+                        *slot = cur;
+                    }
+                    blk.term.for_each_target(|t| {
+                        let ti = t.index();
+                        if in_work.get(ti).copied() == Some(false) {
+                            if let Some(slot) = in_work.get_mut(ti) {
+                                *slot = true;
+                            }
+                            work.push_back(ti);
+                        }
+                    });
+                }
+            }
+            NonNullOut::Bits {
+                vals: tested_null_vals,
+                out,
+            }
+        } else {
+            let tested_set: BTreeSet<CanonValueId> = tested_null_vals.into_iter().collect();
+            let mut gen_nn: Vec<BTreeSet<CanonValueId>> = vec![BTreeSet::new(); n_blks];
+            for (bi, blk) in c.blocks.iter().enumerate() {
+                fuel.consume(1).ok()?;
+                let mut g = BTreeSet::new();
+                for inst in &blk.insts {
+                    fuel.consume(1).ok()?;
+                    if let Some(v) = deref_val_of_op(&inst.op) {
+                        if tested_set.contains(&v) {
+                            g.insert(v);
+                        }
+                    }
+                }
+                if let Some(slot) = gen_nn.get_mut(bi) {
+                    *slot = g;
+                }
+            }
+            let mut out: Vec<BTreeSet<CanonValueId>> = vec![BTreeSet::new(); n_blks];
+            let mut in_work = vec![false; n_blks];
+            let mut work: VecDeque<usize> = VecDeque::with_capacity(post.len());
+            let mut initialized = vec![false; n_blks];
+            for &bi in &post {
+                if let Some(slot) = in_work.get_mut(bi) {
+                    *slot = true;
+                }
+                work.push_back(bi);
+            }
+            while let Some(bi) = work.pop_front() {
+                fuel.consume(1).ok()?;
+                if let Some(slot) = in_work.get_mut(bi) {
+                    *slot = false;
+                }
+                let Some(blk) = c.blocks.get(bi) else {
+                    continue;
+                };
+                let mut cur: BTreeSet<CanonValueId> = if bi == entry_i
+                    || blk.preds.is_empty()
+                    || blk.preds.iter().any(|p| p.is_catch)
+                {
+                    BTreeSet::new()
+                } else {
+                    let mut iter = blk.preds.iter();
+                    if let Some(first) = iter.next() {
+                        let mut acc = out.get(first.block.index()).cloned().unwrap_or_default();
                         for p in iter {
                             fuel.consume(1u64.saturating_add(acc.len() as u64)).ok()?;
-                            let other = non_null_out.get(p.block.index());
+                            let other = out.get(p.block.index());
                             acc.retain(|v| other.is_some_and(|s| s.contains(v)));
                         }
                         acc
@@ -8584,31 +8936,33 @@ fn canonicalise_conditions(
                         BTreeSet::new()
                     }
                 };
-            if let Some(g) = gen_nn.get(bi) {
-                for &v in g {
-                    cur.insert(v);
-                }
-            }
-            let was_init = initialized.get(bi).copied().unwrap_or(false);
-            if !was_init || non_null_out.get(bi).is_none_or(|old| *old != cur) {
-                if let Some(slot) = initialized.get_mut(bi) {
-                    *slot = true;
-                }
-                if let Some(slot) = non_null_out.get_mut(bi) {
-                    *slot = cur;
-                }
-                for t in blk.term.targets() {
-                    let ti = t.index();
-                    if in_work.get(ti).copied() == Some(false) {
-                        if let Some(slot) = in_work.get_mut(ti) {
-                            *slot = true;
-                        }
-                        work.push_back(ti);
+                if let Some(g) = gen_nn.get(bi) {
+                    for &v in g {
+                        cur.insert(v);
                     }
                 }
+                let was_init = initialized.get(bi).copied().unwrap_or(false);
+                if !was_init || out.get(bi).is_none_or(|old| *old != cur) {
+                    if let Some(slot) = initialized.get_mut(bi) {
+                        *slot = true;
+                    }
+                    if let Some(slot) = out.get_mut(bi) {
+                        *slot = cur;
+                    }
+                    blk.term.for_each_target(|t| {
+                        let ti = t.index();
+                        if in_work.get(ti).copied() == Some(false) {
+                            if let Some(slot) = in_work.get_mut(ti) {
+                                *slot = true;
+                            }
+                            work.push_back(ti);
+                        }
+                    });
+                }
             }
+            NonNullOut::Sets(out)
         }
-    }
+    };
 
     // Precompute which blocks have phis, and track If polarity flips where `then_ == else_`.
     let has_phis: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
@@ -8724,7 +9078,7 @@ fn canonicalise_conditions(
                 CanonOperand::Const(CanonConst::I32(0)),
             ) = (*pred, &*lhs, &*rhs)
             {
-                if non_null_out.get(bi).is_some_and(|s| s.contains(v)) {
+                if non_null_out.contains(bi, *v) {
                     if !has_phis.get(then_.index()).copied().unwrap_or(false)
                         && !has_phis.get(else_.index()).copied().unwrap_or(false)
                     {
@@ -8772,10 +9126,14 @@ fn canonicalise_conditions(
         }
     }
 
+    if changed {
+        *indices_clean = false;
+    }
+
     // If an `If(then_ == else_ == target)` flipped polarity, swap the two corresponding phi
     // arguments in `target` for that predecessor!
     if !swapped_self_ifs.is_empty() {
-        c.rebuild_indices_fueled(fuel)?;
+        c.ensure_indices(indices_clean, fuel)?;
         for (src, target) in swapped_self_ifs {
             if let Some(tblk) = c.blocks.get_mut(target.index()) {
                 let positions: Vec<usize> = tblk
@@ -8796,7 +9154,7 @@ fn canonicalise_conditions(
     }
     // Apply constant-folded `If`s that target phi blocks by trimming the dead edge's phi slot!
     if !const_folded_ifs.is_empty() {
-        c.rebuild_indices_fueled(fuel)?;
+        c.ensure_indices(indices_clean, fuel)?;
         for (src, res, then_b, else_b) in const_folded_ifs {
             let (live, dead, dead_is_second_if_same) = if res {
                 (then_b, else_b, true)
@@ -8820,6 +9178,7 @@ fn canonicalise_conditions(
                     positions.first().copied()
                 };
                 if let Some(dp) = drop_pos {
+                    dblk.preds.remove(dp);
                     for phi in &mut dblk.phis {
                         if dp < phi.args.len() {
                             phi.args.remove(dp);
@@ -8831,12 +9190,13 @@ fn canonicalise_conditions(
                 sblk.term = CanonTerm::Goto(live);
             }
             changed = true;
+            *indices_clean = false;
         }
-        c.rebuild_indices_fueled(fuel)?;
+        c.ensure_indices(indices_clean, fuel)?;
     }
 
     // 6. Forward constant-phi `If` edges.
-    c.rebuild_indices_fueled(fuel)?;
+    c.ensure_indices(indices_clean, fuel)?;
     let has_phis2: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
     let mut uses_all_cache: Option<Vec<u32>> = None;
     for bi in 0..c.blocks.len() {
@@ -9178,11 +9538,12 @@ fn canonicalise_conditions(
             bi_m.phis.clear();
         }
         changed = true;
+        *indices_clean = false;
         break;
     }
 
     // 7. Refine redundant chained comparisons on the same `(lhs, rhs)`.
-    c.rebuild_indices_fueled(fuel)?;
+    c.ensure_indices(indices_clean, fuel)?;
     let has_phis3: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
     let pred_info = |p: CanonPred| -> (u8, u8, u8) {
         match p {
@@ -9210,7 +9571,9 @@ fn canonicalise_conditions(
             let false_m = all_m & !true_m;
             for (target, m) in [(*then_, true_m), (*else_, false_m)] {
                 if c.blocks.get(target.index()).is_some_and(|tb| {
-                    tb.preds.len() == 1 && tb.preds.first().is_some_and(|p| !p.is_catch)
+                    matches!(tb.term, CanonTerm::If { .. })
+                        && tb.preds.len() == 1
+                        && tb.preds.first().is_some_and(|p| !p.is_catch)
                 }) && !known_rel.contains_key(&target)
                 {
                     known_rel.insert(target, (fam, lhs.clone(), rhs.clone(), m));
@@ -9224,25 +9587,30 @@ fn canonicalise_conditions(
         let Some((fam, kl, kr, cur_mask)) = known_rel.get(&b).cloned() else {
             continue;
         };
-        let Some(CanonTerm::If {
-            pred,
-            lhs,
-            rhs,
-            then_,
-            else_,
-        }) = c.blocks.get(b.index()).map(|blk| blk.term.clone())
-        else {
-            continue;
-        };
-        let (pfam, _, p_true) = pred_info(pred);
-        if pfam != fam {
-            continue;
-        }
-        let eff_true = if lhs == kl && rhs == kr {
-            p_true
-        } else if lhs == kr && rhs == kl {
-            FloatPred(p_true).swapped().0
-        } else {
+        let Some((pred, eff_true, then_, else_)) = c.blocks.get(b.index()).and_then(|blk| {
+            let CanonTerm::If {
+                pred,
+                lhs,
+                rhs,
+                then_,
+                else_,
+            } = &blk.term
+            else {
+                return None;
+            };
+            let (pfam, _, p_true) = pred_info(*pred);
+            if pfam != fam {
+                return None;
+            }
+            let eff_true = if *lhs == kl && *rhs == kr {
+                p_true
+            } else if *lhs == kr && *rhs == kl {
+                FloatPred(p_true).swapped().0
+            } else {
+                return None;
+            };
+            Some((*pred, eff_true, *then_, *else_))
+        }) else {
             continue;
         };
         let on_true = cur_mask & eff_true;
@@ -9269,7 +9637,9 @@ fn canonicalise_conditions(
         }
         for (target, nm) in [(then_, on_true), (else_, on_false)] {
             if c.blocks.get(target.index()).is_some_and(|tb| {
-                tb.preds.len() == 1 && tb.preds.first().is_some_and(|p| !p.is_catch)
+                matches!(tb.term, CanonTerm::If { .. })
+                    && tb.preds.len() == 1
+                    && tb.preds.first().is_some_and(|p| !p.is_catch)
             }) && !known_rel.contains_key(&target)
             {
                 known_rel.insert(target, (fam, kl.clone(), kr.clone(), nm));
@@ -9302,7 +9672,10 @@ fn canonicalise_conditions(
 
     // 8. Re-fold `STRUCTURE.md` §2 step 5's `Compare`-as-value ternary diamonds back into
     //    `CanonOp::Compare`.
-    c.rebuild_indices_fueled(fuel)?;
+    if changed {
+        *indices_clean = false;
+    }
+    c.ensure_indices(indices_clean, fuel)?;
     for bi in 0..c.blocks.len() {
         fuel.consume(1).ok()?;
         let bid = CanonBlockId(bi as u32);
@@ -9448,12 +9821,13 @@ fn canonicalise_conditions(
             jb_m.phis.clear();
         }
         c.rebuild_indices_fueled(fuel)?;
+        *indices_clean = true;
         changed = true;
         break;
     }
 
     // 9. Hoist `ArrayLength(v)` out of a post-dominating pure-diamond join `b2` into `b0`.
-    c.rebuild_indices_fueled(fuel)?;
+    c.ensure_indices(indices_clean, fuel)?;
     for bi in 0..c.blocks.len() {
         fuel.consume(1).ok()?;
         let bid = CanonBlockId(bi as u32);
@@ -9519,60 +9893,6 @@ fn canonicalise_conditions(
     }
 
     // 8. Fold `if (b != 0) return 1; else return 0;` into `return b;`.
-    let mut bool_vals: BTreeSet<CanonValueId> = BTreeSet::new();
-    let z_ty = cache.z_ty;
-    for (idx, ty_opt) in c.value_types.iter().enumerate() {
-        if z_ty.is_some() && *ty_opt == z_ty {
-            bool_vals.insert(CanonValueId(idx as u32));
-        }
-    }
-    for blk in &c.blocks {
-        for inst in &blk.insts {
-            match &inst.op {
-                CanonOp::InstanceOf { dst, .. }
-                | CanonOp::ArrayGet {
-                    dst,
-                    kind: ElemKind::Boolean,
-                    ..
-                }
-                | CanonOp::InstanceGet {
-                    dst,
-                    kind: ElemKind::Boolean,
-                    ..
-                }
-                | CanonOp::StaticGet {
-                    dst,
-                    kind: ElemKind::Boolean,
-                    ..
-                } => {
-                    bool_vals.insert(*dst);
-                }
-                CanonOp::Invoke {
-                    dst: Some(dst),
-                    target,
-                    ..
-                } => {
-                    let returns_bool = match target {
-                        CanonMethod::Defined(m) | CanonMethod::Raw(m) => ctx
-                            .program
-                            .symbols()
-                            .get_method(*m)
-                            .and_then(|ms| ctx.program.symbols().get_proto(ms.proto))
-                            .is_some_and(|pr| {
-                                ctx.program.symbols().prim(pr.ret)
-                                    == Some(dexrs_model::Prim::Boolean)
-                            }),
-                        CanonMethod::External { desc, .. } => desc.ends_with(")Z"),
-                        CanonMethod::CallSite(_) | CanonMethod::Polymorphic { .. } => false,
-                    };
-                    if returns_bool {
-                        bool_vals.insert(*dst);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
     let ret_const_i32 = |blocks: &[CanonBlock], bid: CanonBlockId| -> Option<i32> {
         let b = blocks.get(bid.index())?;
         if !b.phis.is_empty()
@@ -9587,6 +9907,7 @@ fn canonicalise_conditions(
             _ => None,
         }
     };
+    let mut bool_ret_candidates: Vec<(usize, CanonValueId)> = Vec::new();
     for bi in 0..c.blocks.len() {
         fuel.consume(1).ok()?;
         let Some(CanonTerm::If {
@@ -9600,9 +9921,6 @@ fn canonicalise_conditions(
             continue;
         };
         let (pred, bv, then_, else_) = (*pred, *bv, *then_, *else_);
-        if !bool_vals.contains(&bv) {
-            continue;
-        }
         let (Some(tk), Some(ek)) = (
             ret_const_i32(&c.blocks, then_),
             ret_const_i32(&c.blocks, else_),
@@ -9612,10 +9930,71 @@ fn canonicalise_conditions(
         let is_identity = (pred == CanonPred::Int(Cond::Ne) && tk == 1 && ek == 0)
             || (pred == CanonPred::Int(Cond::Eq) && tk == 0 && ek == 1);
         if is_identity {
-            if let Some(bi_m) = c.blocks.get_mut(bi) {
-                bi_m.term = CanonTerm::Return(Some(CanonOperand::Val(bv)));
+            bool_ret_candidates.push((bi, bv));
+        }
+    }
+    if !bool_ret_candidates.is_empty() {
+        let mut bool_vals: BTreeSet<CanonValueId> = BTreeSet::new();
+        let z_ty = cache.z_ty;
+        for (idx, ty_opt) in c.value_types.iter().enumerate() {
+            if z_ty.is_some() && *ty_opt == z_ty {
+                bool_vals.insert(CanonValueId(idx as u32));
             }
-            changed = true;
+        }
+        for blk in &c.blocks {
+            for inst in &blk.insts {
+                match &inst.op {
+                    CanonOp::InstanceOf { dst, .. }
+                    | CanonOp::ArrayGet {
+                        dst,
+                        kind: ElemKind::Boolean,
+                        ..
+                    }
+                    | CanonOp::InstanceGet {
+                        dst,
+                        kind: ElemKind::Boolean,
+                        ..
+                    }
+                    | CanonOp::StaticGet {
+                        dst,
+                        kind: ElemKind::Boolean,
+                        ..
+                    } => {
+                        bool_vals.insert(*dst);
+                    }
+                    CanonOp::Invoke {
+                        dst: Some(dst),
+                        target,
+                        ..
+                    } => {
+                        let returns_bool = match target {
+                            CanonMethod::Defined(m) | CanonMethod::Raw(m) => ctx
+                                .program
+                                .symbols()
+                                .get_method(*m)
+                                .and_then(|ms| ctx.program.symbols().get_proto(ms.proto))
+                                .is_some_and(|pr| {
+                                    ctx.program.symbols().prim(pr.ret)
+                                        == Some(dexrs_model::Prim::Boolean)
+                                }),
+                            CanonMethod::External { desc, .. } => desc.ends_with(")Z"),
+                            CanonMethod::CallSite(_) | CanonMethod::Polymorphic { .. } => false,
+                        };
+                        if returns_bool {
+                            bool_vals.insert(*dst);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (bi, bv) in bool_ret_candidates {
+            if bool_vals.contains(&bv) {
+                if let Some(bi_m) = c.blocks.get_mut(bi) {
+                    bi_m.term = CanonTerm::Return(Some(CanonOperand::Val(bv)));
+                }
+                changed = true;
+            }
         }
     }
 
@@ -9677,42 +10056,65 @@ fn eval_const_if(pred: CanonPred, lhs: &CanonOperand, rhs: &CanonOperand) -> Opt
 /// §3.3: Normalise switches (drop cases matching default, 0-case -> Goto, 1-case -> If, collapse
 /// chains of `If(Eq, key, k)` on one value into a `Switch`, forward constant-phi `Switch` edges,
 /// and canonicalise `String.equals(const)` hash-collision chains in lexicographic order).
-fn canonicalise_switches(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+fn canonicalise_switches(
+    c: &mut CanonIr,
+    ctx: &CanonCtx<'_>,
+    indices_clean: &mut bool,
+    fuel: &mut Fuel,
+) -> Option<bool> {
+    let mut has_switch = false;
+    let mut has_if = false;
+    for blk in &c.blocks {
+        match blk.term {
+            CanonTerm::Switch { .. } => has_switch = true,
+            CanonTerm::If { .. } => has_if = true,
+            _ => {}
+        }
+    }
+    if !has_switch && !has_if {
+        return Some(false);
+    }
     let mut changed = false;
     // 1. Clean existing switches (updating target phi args whenever a case edge is dropped).
-    c.rebuild_indices_fueled(fuel)?;
-    let has_phis: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
-    for blk in &mut c.blocks {
-        fuel.consume(1).ok()?;
-        let CanonTerm::Switch {
-            key,
-            cases,
-            default,
-        } = &mut blk.term
-        else {
-            continue;
-        };
-        let d = *default;
-        let d_has_phis = has_phis.get(d.index()).copied().unwrap_or(false);
-        if !d_has_phis {
-            let before = cases.len();
-            cases.retain(|_, t| *t != d);
-            if cases.len() != before {
-                changed = true;
-            }
-            if cases.is_empty() {
-                blk.term = CanonTerm::Goto(d);
-                changed = true;
-            } else if cases.len() == 1 {
-                if let Some((&k, &t)) = cases.iter().next() {
-                    blk.term = CanonTerm::If {
-                        pred: CanonPred::Int(Cond::Eq),
-                        lhs: key.clone(),
-                        rhs: CanonOperand::Const(CanonConst::I32(k)),
-                        then_: t,
-                        else_: d,
-                    };
+    if has_switch {
+        c.ensure_indices(indices_clean, fuel)?;
+        let has_phis: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
+        for blk in &mut c.blocks {
+            fuel.consume(1).ok()?;
+            let CanonTerm::Switch {
+                key,
+                cases,
+                default,
+            } = &mut blk.term
+            else {
+                continue;
+            };
+            let d = *default;
+            let d_has_phis = has_phis.get(d.index()).copied().unwrap_or(false);
+            if !d_has_phis {
+                let before = cases.len();
+                cases.retain(|_, t| *t != d);
+                if cases.len() != before {
                     changed = true;
+                    *indices_clean = false;
+                }
+                if cases.is_empty() {
+                    blk.term = CanonTerm::Goto(d);
+                    changed = true;
+                    *indices_clean = false;
+                } else if cases.len() == 1 {
+                    if let Some((&k, &t)) = cases.iter().next() {
+                        blk.term = CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Eq),
+                            lhs: key.clone(),
+                            rhs: CanonOperand::Const(CanonConst::I32(k)),
+                            then_: t,
+                            else_: d,
+                        };
+                        changed = true;
+                        has_if = true;
+                        *indices_clean = false;
+                    }
                 }
             }
         }
@@ -9720,451 +10122,465 @@ fn canonicalise_switches(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -
 
     // 2. Collapse chains of `If(Eq, key, Const(I32(k)))` into a `Switch` (handling targets with
     //    phis cleanly by preserving exact per-edge phi columns in `rebuild_indices()` order!).
-    c.rebuild_indices_fueled(fuel)?;
-    let n = c.blocks.len();
-    for bi in 0..n {
-        fuel.consume(1).ok()?;
-        let bid = CanonBlockId(bi as u32);
-        let (key, first_k, first_t, mut next_b) = match c.blocks.get(bi).map(|b| &b.term) {
-            Some(CanonTerm::If {
-                pred: CanonPred::Int(Cond::Eq),
-                lhs,
-                rhs: CanonOperand::Const(CanonConst::I32(k)),
-                then_,
-                else_,
-            }) => (lhs.clone(), *k, *then_, *else_),
-            _ => continue,
-        };
-        // Collect chain: `(case_key, target_block, original_src_block)` for each `If` link.
-        let mut links: Vec<(i32, CanonBlockId, CanonBlockId)> = vec![(first_k, first_t, bid)];
-        let mut chain_blocks: Vec<CanonBlockId> = Vec::new();
-        let mut visited: BTreeSet<CanonBlockId> = BTreeSet::new();
-        visited.insert(bid);
-        let mut last_else_src = bid;
-        while visited.insert(next_b) {
-            let Some(nb) = c.blocks.get(next_b.index()) else {
-                break;
+    if has_if {
+        c.ensure_indices(indices_clean, fuel)?;
+        let n = c.blocks.len();
+        for bi in 0..n {
+            fuel.consume(1).ok()?;
+            let bid = CanonBlockId(bi as u32);
+            let (key, first_k, first_t, mut next_b) = match c.blocks.get(bi).map(|b| &b.term) {
+                Some(CanonTerm::If {
+                    pred: CanonPred::Int(Cond::Eq),
+                    lhs,
+                    rhs: CanonOperand::Const(CanonConst::I32(k)),
+                    then_,
+                    else_,
+                }) => (lhs.clone(), *k, *then_, *else_),
+                _ => continue,
             };
-            if !nb.phis.is_empty()
-                || nb.exception.is_some()
-                || !nb.insts.is_empty()
-                || !nb.catches.is_empty()
-                || nb.preds.len() != 1
-            {
-                break;
+            // Collect chain: `(case_key, target_block, original_src_block)` for each `If` link.
+            let mut links: Vec<(i32, CanonBlockId, CanonBlockId)> = vec![(first_k, first_t, bid)];
+            let mut chain_blocks: Vec<CanonBlockId> = Vec::new();
+            let mut visited: BTreeSet<CanonBlockId> = BTreeSet::new();
+            visited.insert(bid);
+            let mut last_else_src = bid;
+            while visited.insert(next_b) {
+                let Some(nb) = c.blocks.get(next_b.index()) else {
+                    break;
+                };
+                if !nb.phis.is_empty()
+                    || nb.exception.is_some()
+                    || !nb.insts.is_empty()
+                    || !nb.catches.is_empty()
+                    || nb.preds.len() != 1
+                {
+                    break;
+                }
+                match &nb.term {
+                    CanonTerm::If {
+                        pred: CanonPred::Int(Cond::Eq),
+                        lhs,
+                        rhs: CanonOperand::Const(CanonConst::I32(k)),
+                        then_,
+                        else_,
+                    } if lhs == &key => {
+                        chain_blocks.push(next_b);
+                        if !links.iter().any(|&(lk, _, _)| lk == *k) {
+                            links.push((*k, *then_, next_b));
+                        }
+                        last_else_src = next_b;
+                        next_b = *else_;
+                    }
+                    CanonTerm::Switch {
+                        key: sk,
+                        cases: sc,
+                        default: sd,
+                    } if sk == &key => {
+                        chain_blocks.push(next_b);
+                        for (&k, &t) in sc {
+                            if !links.iter().any(|&(lk, _, _)| lk == k) {
+                                links.push((k, t, next_b));
+                            }
+                        }
+                        last_else_src = next_b;
+                        next_b = *sd;
+                        break;
+                    }
+                    _ => break,
+                }
             }
-            match &nb.term {
+            if chain_blocks.is_empty() {
+                continue;
+            }
+            let default = next_b;
+            let mut cases = BTreeMap::new();
+            let mut key_src: BTreeMap<i32, CanonBlockId> = BTreeMap::new();
+            for &(k, t, src) in &links {
+                cases.insert(k, t);
+                key_src.insert(k, src);
+            }
+            // Snapshot old phi columns of every affected target block (case targets + default).
+            let mut affected: BTreeSet<CanonBlockId> = cases.values().copied().collect();
+            affected.insert(default);
+            let mut saved_phis: BTreeMap<CanonBlockId, Vec<(CanonPredEdge, Vec<CanonOperand>)>> =
+                BTreeMap::new();
+            let mut phi_dsts: BTreeMap<CanonBlockId, Vec<CanonValueId>> = BTreeMap::new();
+            let mut phi_ok = true;
+            for &tb in &affected {
+                let Some(blk) = c.blocks.get(tb.index()) else {
+                    phi_ok = false;
+                    break;
+                };
+                if blk.phis.is_empty() {
+                    continue;
+                }
+                if !blk.phis.iter().all(|p| p.args.len() == blk.preds.len()) {
+                    phi_ok = false;
+                    break;
+                }
+                let mut cols = Vec::with_capacity(blk.preds.len());
+                for (pi, &pe) in blk.preds.iter().enumerate() {
+                    let Some(col) = blk
+                        .phis
+                        .iter()
+                        .map(|p| p.args.get(pi).cloned())
+                        .collect::<Option<Vec<CanonOperand>>>()
+                    else {
+                        phi_ok = false;
+                        break;
+                    };
+                    cols.push((pe, col));
+                }
+                if !phi_ok {
+                    break;
+                }
+                saved_phis.insert(tb, cols);
+                phi_dsts.insert(tb, blk.phis.iter().map(|p| p.dst).collect());
+            }
+            if !phi_ok {
+                continue;
+            }
+            // Apply the new Switch on `bid` and neutralize absorbed `chain_blocks`.
+            let absorbed_set: BTreeSet<CanonBlockId> = chain_blocks.iter().copied().collect();
+            for &cb in &chain_blocks {
+                if let Some(cblk) = c.blocks.get_mut(cb.index()) {
+                    cblk.term = CanonTerm::Return(None);
+                }
+            }
+            // Drop cases matching `default` only if `default` has no phis.
+            if !saved_phis.contains_key(&default) {
+                cases.retain(|_, t| *t != default);
+            }
+            if let Some(blk_bi) = c.blocks.get_mut(bi) {
+                if cases.is_empty() {
+                    blk_bi.term = CanonTerm::Goto(default);
+                } else if cases.len() == 1 {
+                    if let Some((&k, &t)) = cases.iter().next() {
+                        blk_bi.term = CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Eq),
+                            lhs: key,
+                            rhs: CanonOperand::Const(CanonConst::I32(k)),
+                            then_: t,
+                            else_: default,
+                        };
+                    }
+                } else {
+                    blk_bi.term = CanonTerm::Switch {
+                        key,
+                        cases: cases.clone(),
+                        default,
+                    };
+                }
+            }
+
+            // Rebuild phi args for every affected target that had phis!
+            c.rebuild_indices_fueled(fuel)?;
+            for (tb, old_cols) in saved_phis {
+                let Some(dsts) = phi_dsts.get(&tb) else {
+                    continue;
+                };
+                let mut by_src: BTreeMap<(CanonBlockId, bool), VecDeque<Vec<CanonOperand>>> =
+                    BTreeMap::new();
+                for (pe, col) in old_cols {
+                    by_src
+                        .entry((pe.block, pe.is_catch))
+                        .or_default()
+                        .push_back(col);
+                }
+                let mut bid_edge_orig_srcs: VecDeque<CanonBlockId> = VecDeque::new();
+                if let Some(blk_bi) = c.blocks.get(bi) {
+                    match &blk_bi.term {
+                        CanonTerm::Goto(t) if *t == tb => {
+                            bid_edge_orig_srcs.push_back(last_else_src);
+                        }
+                        CanonTerm::If { then_, else_, .. } => {
+                            if *then_ == tb {
+                                if let Some((&k, _)) = cases.iter().next() {
+                                    bid_edge_orig_srcs
+                                        .push_back(key_src.get(&k).copied().unwrap_or(bid));
+                                }
+                            }
+                            if *else_ == tb {
+                                bid_edge_orig_srcs.push_back(last_else_src);
+                            }
+                        }
+                        CanonTerm::Switch {
+                            cases: sc,
+                            default: sd,
+                            ..
+                        } => {
+                            for (&k, &t) in sc {
+                                if t == tb {
+                                    bid_edge_orig_srcs
+                                        .push_back(key_src.get(&k).copied().unwrap_or(bid));
+                                }
+                            }
+                            if *sd == tb {
+                                bid_edge_orig_srcs.push_back(last_else_src);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(new_preds) = c.blocks.get(tb.index()).map(|b| b.preds.clone()) else {
+                    continue;
+                };
+                let mut new_cols: Vec<Vec<CanonOperand>> = Vec::with_capacity(new_preds.len());
+                for np in &new_preds {
+                    let lookup_src = if np.block == bid && !np.is_catch {
+                        bid_edge_orig_srcs.pop_front().unwrap_or(bid)
+                    } else {
+                        np.block
+                    };
+                    if let Some(q) = by_src.get_mut(&(lookup_src, np.is_catch)) {
+                        if let Some(col) = q.pop_front() {
+                            new_cols.push(col);
+                            continue;
+                        }
+                    }
+                    let _ = &absorbed_set;
+                    phi_ok = false;
+                    break;
+                }
+                if phi_ok && new_cols.len() == new_preds.len() {
+                    if let Some(tblk) = c.blocks.get_mut(tb.index()) {
+                        tblk.phis = dsts
+                            .iter()
+                            .enumerate()
+                            .map(|(pi, &dst)| CanonPhi {
+                                dst,
+                                args: new_cols
+                                    .iter()
+                                    .filter_map(|col| col.get(pi).cloned())
+                                    .collect(),
+                            })
+                            .collect();
+                    }
+                }
+            }
+            changed = true;
+            has_switch = true;
+            *indices_clean = false;
+            break;
+        }
+    }
+
+    // 2b. Absorb `If(Eq, key, Const(k), then, else)` OR another `Switch(key, ...)` at a
+    //     `Switch`'s `default` target!
+    if has_switch {
+        c.ensure_indices(indices_clean, fuel)?;
+        for bi in 0..c.blocks.len() {
+            fuel.consume(1).ok()?;
+            let (key, def_b) = match c.blocks.get(bi).map(|b| &b.term) {
+                Some(CanonTerm::Switch { key, default, .. }) => (key.clone(), *default),
+                _ => continue,
+            };
+            if def_b.index() == bi {
+                continue;
+            }
+            let Some(def_term) = c.blocks.get(def_b.index()).and_then(|def_blk| {
+                (def_blk.phis.is_empty()
+                    && def_blk.exception.is_none()
+                    && def_blk.insts.is_empty()
+                    && def_blk.catches.is_empty()
+                    && def_blk.preds.len() == 1)
+                    .then(|| def_blk.term.clone())
+            }) else {
+                continue;
+            };
+            match def_term {
                 CanonTerm::If {
                     pred: CanonPred::Int(Cond::Eq),
                     lhs,
                     rhs: CanonOperand::Const(CanonConst::I32(k)),
                     then_,
                     else_,
-                } if lhs == &key => {
-                    chain_blocks.push(next_b);
-                    if !links.iter().any(|&(lk, _, _)| lk == *k) {
-                        links.push((*k, *then_, next_b));
+                } if lhs == key
+                    && c.blocks
+                        .get(then_.index())
+                        .is_some_and(|b| b.phis.is_empty())
+                    && c.blocks
+                        .get(else_.index())
+                        .is_some_and(|b| b.phis.is_empty()) =>
+                {
+                    if let Some(CanonTerm::Switch { cases, default, .. }) =
+                        c.blocks.get_mut(bi).map(|b| &mut b.term)
+                    {
+                        cases.entry(k).or_insert(then_);
+                        *default = else_;
+                        if let Some(dblk) = c.blocks.get_mut(def_b.index()) {
+                            dblk.term = CanonTerm::Return(None);
+                        }
+                        changed = true;
+                        break;
                     }
-                    last_else_src = next_b;
-                    next_b = *else_;
                 }
                 CanonTerm::Switch {
                     key: sk,
                     cases: sc,
                     default: sd,
-                } if sk == &key => {
-                    chain_blocks.push(next_b);
-                    for (&k, &t) in sc {
-                        if !links.iter().any(|&(lk, _, _)| lk == k) {
-                            links.push((k, t, next_b));
-                        }
-                    }
-                    last_else_src = next_b;
-                    next_b = *sd;
-                    break;
-                }
-                _ => break,
-            }
-        }
-        if chain_blocks.is_empty() {
-            continue;
-        }
-        let default = next_b;
-        let mut cases = BTreeMap::new();
-        let mut key_src: BTreeMap<i32, CanonBlockId> = BTreeMap::new();
-        for &(k, t, src) in &links {
-            cases.insert(k, t);
-            key_src.insert(k, src);
-        }
-        // Snapshot old phi columns of every affected target block (case targets + default).
-        let mut affected: BTreeSet<CanonBlockId> = cases.values().copied().collect();
-        affected.insert(default);
-        let mut saved_phis: BTreeMap<CanonBlockId, Vec<(CanonPredEdge, Vec<CanonOperand>)>> =
-            BTreeMap::new();
-        let mut phi_dsts: BTreeMap<CanonBlockId, Vec<CanonValueId>> = BTreeMap::new();
-        let mut phi_ok = true;
-        for &tb in &affected {
-            let Some(blk) = c.blocks.get(tb.index()) else {
-                phi_ok = false;
-                break;
-            };
-            if blk.phis.is_empty() {
-                continue;
-            }
-            if !blk.phis.iter().all(|p| p.args.len() == blk.preds.len()) {
-                phi_ok = false;
-                break;
-            }
-            let mut cols = Vec::with_capacity(blk.preds.len());
-            for (pi, &pe) in blk.preds.iter().enumerate() {
-                let Some(col) = blk
-                    .phis
-                    .iter()
-                    .map(|p| p.args.get(pi).cloned())
-                    .collect::<Option<Vec<CanonOperand>>>()
-                else {
-                    phi_ok = false;
-                    break;
-                };
-                cols.push((pe, col));
-            }
-            if !phi_ok {
-                break;
-            }
-            saved_phis.insert(tb, cols);
-            phi_dsts.insert(tb, blk.phis.iter().map(|p| p.dst).collect());
-        }
-        if !phi_ok {
-            continue;
-        }
-        // Apply the new Switch on `bid` and neutralize absorbed `chain_blocks`.
-        let absorbed_set: BTreeSet<CanonBlockId> = chain_blocks.iter().copied().collect();
-        for &cb in &chain_blocks {
-            if let Some(cblk) = c.blocks.get_mut(cb.index()) {
-                cblk.term = CanonTerm::Return(None);
-            }
-        }
-        // Drop cases matching `default` only if `default` has no phis.
-        if !saved_phis.contains_key(&default) {
-            cases.retain(|_, t| *t != default);
-        }
-        if let Some(blk_bi) = c.blocks.get_mut(bi) {
-            if cases.is_empty() {
-                blk_bi.term = CanonTerm::Goto(default);
-            } else if cases.len() == 1 {
-                if let Some((&k, &t)) = cases.iter().next() {
-                    blk_bi.term = CanonTerm::If {
-                        pred: CanonPred::Int(Cond::Eq),
-                        lhs: key,
-                        rhs: CanonOperand::Const(CanonConst::I32(k)),
-                        then_: t,
-                        else_: default,
-                    };
-                }
-            } else {
-                blk_bi.term = CanonTerm::Switch {
-                    key,
-                    cases: cases.clone(),
-                    default,
-                };
-            }
-        }
-
-        // Rebuild phi args for every affected target that had phis!
-        c.rebuild_indices_fueled(fuel)?;
-        for (tb, old_cols) in saved_phis {
-            let Some(dsts) = phi_dsts.get(&tb) else {
-                continue;
-            };
-            let mut by_src: BTreeMap<(CanonBlockId, bool), VecDeque<Vec<CanonOperand>>> =
-                BTreeMap::new();
-            for (pe, col) in old_cols {
-                by_src
-                    .entry((pe.block, pe.is_catch))
-                    .or_default()
-                    .push_back(col);
-            }
-            let mut bid_edge_orig_srcs: VecDeque<CanonBlockId> = VecDeque::new();
-            if let Some(blk_bi) = c.blocks.get(bi) {
-                match &blk_bi.term {
-                    CanonTerm::Goto(t) if *t == tb => {
-                        bid_edge_orig_srcs.push_back(last_else_src);
-                    }
-                    CanonTerm::If { then_, else_, .. } => {
-                        if *then_ == tb {
-                            if let Some((&k, _)) = cases.iter().next() {
-                                bid_edge_orig_srcs
-                                    .push_back(key_src.get(&k).copied().unwrap_or(bid));
-                            }
-                        }
-                        if *else_ == tb {
-                            bid_edge_orig_srcs.push_back(last_else_src);
-                        }
-                    }
-                    CanonTerm::Switch {
-                        cases: sc,
-                        default: sd,
-                        ..
-                    } => {
-                        for (&k, &t) in sc {
-                            if t == tb {
-                                bid_edge_orig_srcs
-                                    .push_back(key_src.get(&k).copied().unwrap_or(bid));
-                            }
-                        }
-                        if *sd == tb {
-                            bid_edge_orig_srcs.push_back(last_else_src);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let Some(new_preds) = c.blocks.get(tb.index()).map(|b| b.preds.clone()) else {
-                continue;
-            };
-            let mut new_cols: Vec<Vec<CanonOperand>> = Vec::with_capacity(new_preds.len());
-            for np in &new_preds {
-                let lookup_src = if np.block == bid && !np.is_catch {
-                    bid_edge_orig_srcs.pop_front().unwrap_or(bid)
-                } else {
-                    np.block
-                };
-                if let Some(q) = by_src.get_mut(&(lookup_src, np.is_catch)) {
-                    if let Some(col) = q.pop_front() {
-                        new_cols.push(col);
-                        continue;
-                    }
-                }
-                let _ = &absorbed_set;
-                phi_ok = false;
-                break;
-            }
-            if phi_ok && new_cols.len() == new_preds.len() {
-                if let Some(tblk) = c.blocks.get_mut(tb.index()) {
-                    tblk.phis = dsts
-                        .iter()
-                        .enumerate()
-                        .map(|(pi, &dst)| CanonPhi {
-                            dst,
-                            args: new_cols
-                                .iter()
-                                .filter_map(|col| col.get(pi).cloned())
-                                .collect(),
-                        })
-                        .collect();
-                }
-            }
-        }
-        changed = true;
-        break;
-    }
-
-    // 2b. Absorb `If(Eq, key, Const(k), then, else)` OR another `Switch(key, ...)` at a
-    //     `Switch`'s `default` target!
-    c.rebuild_indices_fueled(fuel)?;
-    for bi in 0..c.blocks.len() {
-        fuel.consume(1).ok()?;
-        let (key, def_b) = match c.blocks.get(bi).map(|b| &b.term) {
-            Some(CanonTerm::Switch { key, default, .. }) => (key.clone(), *default),
-            _ => continue,
-        };
-        if def_b.index() == bi {
-            continue;
-        }
-        let Some(def_term) = c.blocks.get(def_b.index()).and_then(|def_blk| {
-            (def_blk.phis.is_empty()
-                && def_blk.exception.is_none()
-                && def_blk.insts.is_empty()
-                && def_blk.catches.is_empty()
-                && def_blk.preds.len() == 1)
-                .then(|| def_blk.term.clone())
-        }) else {
-            continue;
-        };
-        match def_term {
-            CanonTerm::If {
-                pred: CanonPred::Int(Cond::Eq),
-                lhs,
-                rhs: CanonOperand::Const(CanonConst::I32(k)),
-                then_,
-                else_,
-            } if lhs == key
-                && c.blocks
-                    .get(then_.index())
-                    .is_some_and(|b| b.phis.is_empty())
-                && c.blocks
-                    .get(else_.index())
-                    .is_some_and(|b| b.phis.is_empty()) =>
-            {
-                if let Some(CanonTerm::Switch { cases, default, .. }) =
-                    c.blocks.get_mut(bi).map(|b| &mut b.term)
+                } if sk == key
+                    && c.blocks.get(sd.index()).is_some_and(|b| b.phis.is_empty())
+                    && sc
+                        .values()
+                        .all(|t| c.blocks.get(t.index()).is_some_and(|b| b.phis.is_empty())) =>
                 {
-                    cases.entry(k).or_insert(then_);
-                    *default = else_;
-                    if let Some(dblk) = c.blocks.get_mut(def_b.index()) {
-                        dblk.term = CanonTerm::Return(None);
+                    if let Some(CanonTerm::Switch { cases, default, .. }) =
+                        c.blocks.get_mut(bi).map(|b| &mut b.term)
+                    {
+                        for (k, t) in sc {
+                            cases.entry(k).or_insert(t);
+                        }
+                        *default = sd;
+                        if let Some(dblk) = c.blocks.get_mut(def_b.index()) {
+                            dblk.term = CanonTerm::Return(None);
+                        }
+                        changed = true;
+                        *indices_clean = false;
+                        break;
                     }
-                    changed = true;
-                    break;
                 }
+                _ => {}
             }
-            CanonTerm::Switch {
-                key: sk,
-                cases: sc,
-                default: sd,
-            } if sk == key
-                && c.blocks.get(sd.index()).is_some_and(|b| b.phis.is_empty())
-                && sc
+        }
+
+        // 3. Forward constant-phi `Switch` edges.
+        if changed {
+            *indices_clean = false;
+        }
+        c.ensure_indices(indices_clean, fuel)?;
+        let has_phis2: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
+        for si in 0..c.blocks.len() {
+            fuel.consume(1).ok()?;
+            let sid = CanonBlockId(si as u32);
+            let Some(sblk) = c.blocks.get(si) else {
+                continue;
+            };
+            if !sblk.insts.is_empty()
+                || sblk.exception.is_some()
+                || !sblk.catches.is_empty()
+                || sblk.phis.len() != 1
+            {
+                continue;
+            }
+            let CanonTerm::Switch {
+                key: CanonOperand::Val(key_v),
+                cases,
+                default,
+            } = &sblk.term
+            else {
+                continue;
+            };
+            let Some(phi) = sblk.phis.first() else {
+                continue;
+            };
+            if phi.dst != *key_v || phi.args.len() != sblk.preds.len() {
+                continue;
+            }
+            let targets_clean = !has_phis2.get(default.index()).copied().unwrap_or(false)
+                && cases
                     .values()
-                    .all(|t| c.blocks.get(t.index()).is_some_and(|b| b.phis.is_empty())) =>
-            {
-                if let Some(CanonTerm::Switch { cases, default, .. }) =
-                    c.blocks.get_mut(bi).map(|b| &mut b.term)
-                {
-                    for (k, t) in sc {
-                        cases.entry(k).or_insert(t);
-                    }
-                    *default = sd;
-                    if let Some(dblk) = c.blocks.get_mut(def_b.index()) {
-                        dblk.term = CanonTerm::Return(None);
-                    }
-                    changed = true;
+                    .all(|t| !has_phis2.get(t.index()).copied().unwrap_or(false));
+            if !targets_clean {
+                continue;
+            }
+            let mut edge_targets: Vec<Option<CanonBlockId>> = Vec::with_capacity(phi.args.len());
+            let mut all_const = true;
+            for arg in &phi.args {
+                if let CanonOperand::Const(CanonConst::I32(k)) = arg {
+                    edge_targets.push(Some(cases.get(k).copied().unwrap_or(*default)));
+                } else {
+                    all_const = false;
                     break;
                 }
             }
-            _ => {}
-        }
-    }
-
-    // 3. Forward constant-phi `Switch` edges.
-    c.rebuild_indices_fueled(fuel)?;
-    let has_phis2: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
-    for si in 0..c.blocks.len() {
-        fuel.consume(1).ok()?;
-        let sid = CanonBlockId(si as u32);
-        let Some(sblk) = c.blocks.get(si) else {
-            continue;
-        };
-        if !sblk.insts.is_empty()
-            || sblk.exception.is_some()
-            || !sblk.catches.is_empty()
-            || sblk.phis.len() != 1
-        {
-            continue;
-        }
-        let CanonTerm::Switch {
-            key: CanonOperand::Val(key_v),
-            cases,
-            default,
-        } = &sblk.term
-        else {
-            continue;
-        };
-        let Some(phi) = sblk.phis.first() else {
-            continue;
-        };
-        if phi.dst != *key_v || phi.args.len() != sblk.preds.len() {
-            continue;
-        }
-        let targets_clean = !has_phis2.get(default.index()).copied().unwrap_or(false)
-            && cases
-                .values()
-                .all(|t| !has_phis2.get(t.index()).copied().unwrap_or(false));
-        if !targets_clean {
-            continue;
-        }
-        let mut edge_targets: Vec<Option<CanonBlockId>> = Vec::with_capacity(phi.args.len());
-        let mut all_const = true;
-        for arg in &phi.args {
-            if let CanonOperand::Const(CanonConst::I32(k)) = arg {
-                edge_targets.push(Some(cases.get(k).copied().unwrap_or(*default)));
-            } else {
-                all_const = false;
-                break;
-            }
-        }
-        if !all_const || edge_targets.is_empty() {
-            continue;
-        }
-        let mut cursor = 0usize;
-        for (src_i, src_blk) in c.blocks.iter_mut().enumerate() {
-            if src_i == si {
+            if !all_const || edge_targets.is_empty() {
                 continue;
             }
-            src_blk.term.for_each_target_mut(|t| {
-                if *t == sid {
-                    if let Some(Some(resolved)) = edge_targets.get(cursor) {
-                        *t = *resolved;
-                    }
-                    cursor += 1;
+            let mut cursor = 0usize;
+            for (src_i, src_blk) in c.blocks.iter_mut().enumerate() {
+                if src_i == si {
+                    continue;
                 }
-            });
-            for catch in &mut src_blk.catches {
-                if catch.handler == sid {
-                    cursor += 1;
+                src_blk.term.for_each_target_mut(|t| {
+                    if *t == sid {
+                        if let Some(Some(resolved)) = edge_targets.get(cursor) {
+                            *t = *resolved;
+                        }
+                        cursor += 1;
+                    }
+                });
+                for catch in &mut src_blk.catches {
+                    if catch.handler == sid {
+                        cursor += 1;
+                    }
                 }
             }
+            if let Some(sblk_m) = c.blocks.get_mut(si) {
+                sblk_m.phis.clear();
+            }
+            changed = true;
+            *indices_clean = false;
+            break;
         }
-        if let Some(sblk_m) = c.blocks.get_mut(si) {
-            sblk_m.phis.clear();
-        }
-        changed = true;
-        break;
     }
 
     // 4. Canonicalise chains of `String.equals(Const(Str(c)))` tests.
-    c.rebuild_indices_fueled(fuel)?;
-    for bi in 0..c.blocks.len() {
-        fuel.consume(1).ok()?;
-        let Some(blk1) = c.blocks.get(bi) else {
-            continue;
-        };
-        let Some((recv1, str1, hit1, next_b)) = extract_str_equals_branch(blk1, ctx) else {
-            continue;
-        };
-        if next_b.index() == bi {
-            continue;
-        }
-        let Some(blk2) = c.blocks.get(next_b.index()) else {
-            continue;
-        };
-        if blk2.preds.len() != 1 {
-            continue;
-        }
-        let Some((recv2, str2, hit2, miss2)) = extract_str_equals_branch(blk2, ctx) else {
-            continue;
-        };
-        if recv1 == recv2 && str1 > str2 {
-            let b1 = bi;
-            let b2 = next_b.index();
-            if let Some(blk1_m) = c.blocks.get_mut(b1) {
-                if let Some(CanonOp::Invoke { args, .. }) =
-                    blk1_m.insts.first_mut().map(|x| &mut x.op)
-                {
-                    if let Some(a1) = args.get_mut(1) {
-                        *a1 = CanonOperand::Const(CanonConst::Str(str2));
+    if has_if {
+        c.ensure_indices(indices_clean, fuel)?;
+        for bi in 0..c.blocks.len() {
+            fuel.consume(1).ok()?;
+            let Some(blk1) = c.blocks.get(bi) else {
+                continue;
+            };
+            let Some((recv1, str1, hit1, next_b)) = extract_str_equals_branch(blk1, ctx) else {
+                continue;
+            };
+            if next_b.index() == bi {
+                continue;
+            }
+            let Some(blk2) = c.blocks.get(next_b.index()) else {
+                continue;
+            };
+            if blk2.preds.len() != 1 {
+                continue;
+            }
+            let Some((recv2, str2, hit2, miss2)) = extract_str_equals_branch(blk2, ctx) else {
+                continue;
+            };
+            if recv1 == recv2 && str1 > str2 {
+                let b1 = bi;
+                let b2 = next_b.index();
+                if let Some(blk1_m) = c.blocks.get_mut(b1) {
+                    if let Some(CanonOp::Invoke { args, .. }) =
+                        blk1_m.insts.first_mut().map(|x| &mut x.op)
+                    {
+                        if let Some(a1) = args.get_mut(1) {
+                            *a1 = CanonOperand::Const(CanonConst::Str(str2));
+                        }
+                    }
+                    if let CanonTerm::If { then_, else_, .. } = &mut blk1_m.term {
+                        *then_ = next_b;
+                        *else_ = hit2;
                     }
                 }
-                if let CanonTerm::If { then_, else_, .. } = &mut blk1_m.term {
-                    *then_ = next_b;
-                    *else_ = hit2;
-                }
-            }
-            if let Some(blk2_m) = c.blocks.get_mut(b2) {
-                if let Some(CanonOp::Invoke { args, .. }) =
-                    blk2_m.insts.first_mut().map(|x| &mut x.op)
-                {
-                    if let Some(a1) = args.get_mut(1) {
-                        *a1 = CanonOperand::Const(CanonConst::Str(str1));
+                if let Some(blk2_m) = c.blocks.get_mut(b2) {
+                    if let Some(CanonOp::Invoke { args, .. }) =
+                        blk2_m.insts.first_mut().map(|x| &mut x.op)
+                    {
+                        if let Some(a1) = args.get_mut(1) {
+                            *a1 = CanonOperand::Const(CanonConst::Str(str1));
+                        }
+                    }
+                    if let CanonTerm::If { then_, else_, .. } = &mut blk2_m.term {
+                        *then_ = miss2;
+                        *else_ = hit1;
                     }
                 }
-                if let CanonTerm::If { then_, else_, .. } = &mut blk2_m.term {
-                    *then_ = miss2;
-                    *else_ = hit1;
-                }
+                changed = true;
+                *indices_clean = false;
+                break;
             }
-            changed = true;
-            break;
         }
     }
 
@@ -10175,7 +10591,7 @@ fn canonicalise_switches(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -
 fn extract_str_equals_branch(
     blk: &CanonBlock,
     ctx: &CanonCtx<'_>,
-) -> Option<(CanonOperand, Box<[u16]>, CanonBlockId, CanonBlockId)> {
+) -> Option<(CanonOperand, Rc<[u16]>, CanonBlockId, CanonBlockId)> {
     if !blk.phis.is_empty()
         || blk.exception.is_some()
         || !blk.catches.is_empty()
@@ -10678,7 +11094,34 @@ fn is_pure_super_ctor(
     if ctx.calling_class == Some(ms.class) {
         return false;
     }
-    let Some(ir) = (ctx.reference)(*mid) else {
+    if let Some(uc) = ctx.unit_cache {
+        if let Some(&hit) = uc
+            .pure_super_ctor
+            .borrow()
+            .get(&(ctx.calling_class, *mid, depth))
+        {
+            return hit;
+        }
+    }
+    let res = is_pure_super_ctor_body(ctx, cache, *mid, depth, fuel);
+    if !fuel.is_exhausted() {
+        if let Some(uc) = ctx.unit_cache {
+            uc.pure_super_ctor
+                .borrow_mut()
+                .insert((ctx.calling_class, *mid, depth), res);
+        }
+    }
+    res
+}
+
+fn is_pure_super_ctor_body(
+    ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
+    mid: MethodId,
+    depth: u8,
+    fuel: &mut Fuel,
+) -> bool {
+    let Some(ir) = (ctx.reference)(mid) else {
         return false;
     };
     let [blk0] = ir.blocks.as_slice() else {
@@ -10781,6 +11224,7 @@ fn trim_handler_phis_for_catches(
 fn canonicalise_catches_and_monitors(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
+    indices_clean: &mut bool,
     fuel: &mut Fuel,
 ) -> Option<bool> {
     let mut changed = false;
@@ -10808,7 +11252,7 @@ fn canonicalise_catches_and_monitors(
         }
         return Some(changed);
     }
-    c.rebuild_indices_fueled(fuel)?;
+    c.ensure_indices(indices_clean, fuel)?;
     let throwable = ctx.program.throwable_type();
     let this_val = (ctx.is_instance_method)
         .then(|| c.params.first().copied())
@@ -11180,6 +11624,9 @@ fn eliminate_dead_code(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
 
     // 2. Drop dead phis and eliminate trivial phis (including cyclic redundant phi SCCs whose
     //    only external operand is one unique value `x`, per Braun et al. §3.2).
+    if !c.blocks.iter().any(|b| !b.phis.is_empty()) {
+        return Some(changed);
+    }
     let mut phi_args_map: BTreeMap<CanonValueId, Vec<CanonOperand>> = BTreeMap::new();
     for blk in &c.blocks {
         for phi in &blk.phis {
@@ -11246,19 +11693,29 @@ fn eliminate_dead_code(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
             i += 1;
         }
     }
-    let trivial_map: BTreeMap<CanonValueId, CanonOperand> = trivial.into_iter().collect();
-    replace_uses_map(c, &trivial_map, fuel)?;
+    if !trivial.is_empty() {
+        let trivial_map: BTreeMap<CanonValueId, CanonOperand> = trivial.into_iter().collect();
+        replace_uses_map(c, &trivial_map, fuel)?;
+    }
     Some(changed)
 }
 
 /// §3.1: Prune unreachable blocks, thread empty `Goto` blocks, and merge single-predecessor
 /// straight-line blocks without altering catch entry states.
-fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
+fn simplify_cfg(c: &mut CanonIr, indices_clean: &mut bool, fuel: &mut Fuel) -> Option<bool> {
+    if c.blocks.len() <= 1
+        && matches!(
+            c.blocks.first().map(|b| &b.term),
+            None | Some(CanonTerm::Return(_) | CanonTerm::Throw(_))
+        )
+    {
+        return Some(false);
+    }
     let mut changed = false;
 
     // 0a. Collapse `If { then_, else_ }` where `then_ == else_` and every phi in `then_` carries
     //     identical values on the two edges from `bid` -> `Goto(then_)` with duplicate phi arg dropped.
-    c.rebuild_indices_fueled(fuel)?;
+    c.ensure_indices(indices_clean, fuel)?;
     for bi in 0..c.blocks.len() {
         fuel.consume(1).ok()?;
         let bid = CanonBlockId(bi as u32);
@@ -11286,6 +11743,7 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
                 .all(|ph| ph.args.get(p0) == ph.args.get(p1));
             if same_args {
                 if let Some(tblk_m) = c.blocks.get_mut(target.index()) {
+                    tblk_m.preds.remove(p1);
                     for ph in &mut tblk_m.phis {
                         if p1 < ph.args.len() {
                             ph.args.remove(p1);
@@ -11296,12 +11754,11 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
                     b_m.term = CanonTerm::Goto(target);
                 }
                 changed = true;
+                *indices_clean = false;
             }
         }
     }
-    if changed {
-        c.rebuild_indices_fueled(fuel)?;
-    }
+    c.ensure_indices(indices_clean, fuel)?;
 
     // 0. Push phi-only `Return` and `Throw` blocks into their `Goto` predecessors:
     for bi in 0..c.blocks.len() {
@@ -11382,93 +11839,102 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
     }
 
     // 1. Thread empty `Goto` blocks (no phis, no exception, no insts, no catches).
-    let n = c.blocks.len();
-    let mut redirect: Vec<CanonBlockId> = (0..n).map(|i| CanonBlockId(i as u32)).collect();
-    for (i, slot) in redirect.iter_mut().enumerate() {
-        let Some(blk) = c.blocks.get(i) else {
-            continue;
-        };
-        if blk.phis.is_empty()
+    let has_empty_goto = c.blocks.iter().enumerate().any(|(i, blk)| {
+        blk.phis.is_empty()
             && blk.exception.is_none()
             && blk.insts.is_empty()
             && blk.catches.is_empty()
-        {
-            if let CanonTerm::Goto(t) = blk.term {
-                if t.index() != i {
-                    *slot = t;
-                }
-            }
-        }
-    }
-    // Follow chains in O(B) using three-state cycle-detecting path compression.
-    let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = resolved
-    let mut path: Vec<usize> = Vec::new();
-    for i in 0..n {
-        if state.get(i).copied() == Some(2) {
-            continue;
-        }
-        path.clear();
-        let mut cur = i;
-        let resolved = loop {
-            fuel.consume(1).ok()?;
-            if let Some(s) = state.get_mut(cur) {
-                *s = 1;
-            }
-            path.push(cur);
-            let next = redirect.get(cur).map_or(cur, |r| r.index());
-            if next == cur {
-                break CanonBlockId(cur as u32);
-            }
-            match state.get(next).copied().unwrap_or(2) {
-                2 => {
-                    break redirect
-                        .get(next)
-                        .copied()
-                        .unwrap_or(CanonBlockId(cur as u32));
-                }
-                1 => break CanonBlockId(cur as u32), // Cycle: stop cleanly at `cur`.
-                _ => cur = next,
-            }
-        };
-        for &node in &path {
-            if let Some(slot) = redirect.get_mut(node) {
-                *slot = resolved;
-            }
-            if let Some(s) = state.get_mut(node) {
-                *s = 2;
-            }
-        }
-    }
-    let has_redirect = redirect.iter().enumerate().any(|(i, r)| r.index() != i);
-    if has_redirect {
+            && matches!(blk.term, CanonTerm::Goto(t) if t.index() != i)
+    });
+    if has_empty_goto {
+        let n = c.blocks.len();
+        let mut redirect: Vec<CanonBlockId> = (0..n).map(|i| CanonBlockId(i as u32)).collect();
         for (i, slot) in redirect.iter_mut().enumerate() {
-            let r = *slot;
-            if r.index() != i && c.blocks.get(r.index()).is_some_and(|b| !b.phis.is_empty()) {
-                *slot = CanonBlockId(i as u32);
-            }
-        }
-        let still_has = redirect.iter().enumerate().any(|(i, r)| r.index() != i);
-        if still_has {
-            if let Some(&ent_r) = redirect.get(c.entry.index()) {
-                if ent_r != c.entry {
-                    c.entry = ent_r;
-                    changed = true;
+            let Some(blk) = c.blocks.get(i) else {
+                continue;
+            };
+            if blk.phis.is_empty()
+                && blk.exception.is_none()
+                && blk.insts.is_empty()
+                && blk.catches.is_empty()
+            {
+                if let CanonTerm::Goto(t) = blk.term {
+                    if t.index() != i {
+                        *slot = t;
+                    }
                 }
             }
-            for blk in &mut c.blocks {
-                blk.term.for_each_target_mut(|t| {
-                    if let Some(&r) = redirect.get(t.index()) {
-                        if r != *t {
-                            *t = r;
-                            changed = true;
-                        }
+        }
+        // Follow chains in O(B) using three-state cycle-detecting path compression.
+        let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = resolved
+        let mut path: Vec<usize> = Vec::new();
+        for i in 0..n {
+            if state.get(i).copied() == Some(2) {
+                continue;
+            }
+            path.clear();
+            let mut cur = i;
+            let resolved = loop {
+                fuel.consume(1).ok()?;
+                if let Some(s) = state.get_mut(cur) {
+                    *s = 1;
+                }
+                path.push(cur);
+                let next = redirect.get(cur).map_or(cur, |r| r.index());
+                if next == cur {
+                    break CanonBlockId(cur as u32);
+                }
+                match state.get(next).copied().unwrap_or(2) {
+                    2 => {
+                        break redirect
+                            .get(next)
+                            .copied()
+                            .unwrap_or(CanonBlockId(cur as u32));
                     }
-                });
-                for catch in &mut blk.catches {
-                    if let Some(&r) = redirect.get(catch.handler.index()) {
-                        if r != catch.handler {
-                            catch.handler = r;
-                            changed = true;
+                    1 => break CanonBlockId(cur as u32), // Cycle: stop cleanly at `cur`.
+                    _ => cur = next,
+                }
+            };
+            for &node in &path {
+                if let Some(slot) = redirect.get_mut(node) {
+                    *slot = resolved;
+                }
+                if let Some(s) = state.get_mut(node) {
+                    *s = 2;
+                }
+            }
+        }
+        let has_redirect = redirect.iter().enumerate().any(|(i, r)| r.index() != i);
+        if has_redirect {
+            for (i, slot) in redirect.iter_mut().enumerate() {
+                let r = *slot;
+                if r.index() != i && c.blocks.get(r.index()).is_some_and(|b| !b.phis.is_empty()) {
+                    *slot = CanonBlockId(i as u32);
+                }
+            }
+            let still_has = redirect.iter().enumerate().any(|(i, r)| r.index() != i);
+            if still_has {
+                if let Some(&ent_r) = redirect.get(c.entry.index()) {
+                    if ent_r != c.entry {
+                        c.entry = ent_r;
+                        changed = true;
+                    }
+                }
+                for blk in &mut c.blocks {
+                    blk.term.for_each_target_mut(|t| {
+                        if let Some(&r) = redirect.get(t.index()) {
+                            if r != *t {
+                                *t = r;
+                                changed = true;
+                            }
+                        }
+                    });
+                    for catch in &mut blk.catches {
+                        if let Some(&r) = redirect.get(catch.handler.index()) {
+                            if r != catch.handler {
+                                catch.handler = r;
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -11478,7 +11944,10 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
 
     // 1b. Hoist tiny pure-only `Goto(target)` join blocks (1..=4 pure insts, 2..=4 non-catch
     //     `Goto` predecessors, no catches/exception) into their predecessors.
-    c.rebuild_indices_fueled(fuel)?;
+    if changed {
+        *indices_clean = false;
+    }
+    c.ensure_indices(indices_clean, fuel)?;
     for bi in 0..c.blocks.len() {
         fuel.consume(1).ok()?;
         let bid = CanonBlockId(bi as u32);
@@ -11533,14 +12002,14 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
                 let Some(ublk) = c.blocks.get(u) else {
                     continue;
                 };
-                for t in ublk.term.targets() {
+                ublk.term.for_each_target(|t| {
                     if let Some(s) = seen_r.get_mut(t.index()) {
                         if !*s {
                             *s = true;
                             work_r.push(t.index());
                         }
                     }
-                }
+                });
                 for ca in &ublk.catches {
                     if let Some(s) = seen_r.get_mut(ca.handler.index()) {
                         if !*s {
@@ -11614,14 +12083,15 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
             blk_m.phis.extend(new_phis);
         }
         changed = true;
+        *indices_clean = false;
         break;
     }
 
     // 2. Thread empty OR phi-only `Goto` blocks into `target` (even when `target` has phis and
     //    even when a pred already has another edge to `target`), computing per-edge phi arguments
     //    in exact `rebuild_indices()` order!
-    c.rebuild_indices_fueled(fuel)?;
-    let uses_for_thread = count_uses(c, fuel)?;
+    c.ensure_indices(indices_clean, fuel)?;
+    let mut uses_for_thread: Option<Vec<u32>> = None;
     for bi in 0..c.blocks.len() {
         fuel.consume(1).ok()?;
         let bid = CanonBlockId(bi as u32);
@@ -11662,15 +12132,23 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
         if !bi_phis.iter().all(|p| p.args.len() == bi_preds.len()) {
             continue;
         }
-        let bi_phis_only_in_target = bi_phis.iter().all(|bp| {
-            let in_target = old_phis
-                .iter()
-                .filter(
-                    |tp| matches!(tp.args.get(pos_bi), Some(CanonOperand::Val(v)) if *v == bp.dst),
-                )
-                .count() as u32;
-            in_target > 0 && uses_for_thread.get(bp.dst.index()).copied().unwrap_or(0) == in_target
-        });
+        let bi_phis_only_in_target = if bi_phis.is_empty() {
+            true
+        } else {
+            let uses = match &uses_for_thread {
+                Some(u) => u,
+                None => uses_for_thread.insert(count_uses(c, fuel)?),
+            };
+            bi_phis.iter().all(|bp| {
+                let in_target = old_phis
+                    .iter()
+                    .filter(
+                        |tp| matches!(tp.args.get(pos_bi), Some(CanonOperand::Val(v)) if *v == bp.dst),
+                    )
+                    .count() as u32;
+                in_target > 0 && uses.get(bp.dst.index()).copied().unwrap_or(0) == in_target
+            })
+        };
         if !bi_phis_only_in_target {
             continue;
         }
@@ -11763,6 +12241,7 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
             blk_m.term = CanonTerm::Return(None);
         }
         c.rebuild_indices_fueled(fuel)?;
+        *indices_clean = true;
         let mut new_phis = Vec::with_capacity(old_phis.len());
         for (phi_idx, phi) in old_phis.iter().enumerate() {
             let new_args = new_cols
@@ -11782,7 +12261,7 @@ fn simplify_cfg(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
     }
 
     // 3. Merge straight-line `b1 -> Goto(b2)` chains completely in one round.
-    c.rebuild_indices_fueled(fuel)?;
+    c.ensure_indices(indices_clean, fuel)?;
     let mut absorbed = vec![false; c.blocks.len()];
     let mut merged_any = false;
     for bi in 0..c.blocks.len() {
@@ -11962,14 +12441,14 @@ fn prune_unreachable(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
         let Some(blk) = c.blocks.get(b.index()) else {
             continue;
         };
-        for t in blk.term.targets() {
+        blk.term.for_each_target(|t| {
             if let Some(slot) = reach.get_mut(t.index()) {
                 if !*slot {
                     *slot = true;
                     q.push_back(t);
                 }
             }
-        }
+        });
         for catch in &blk.catches {
             if let Some(slot) = reach.get_mut(catch.handler.index()) {
                 if !*slot {
@@ -12110,6 +12589,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         let mut fuel = Fuel::new(10_000);
         let c = canonicalise(&ir, &ctx, &mut fuel).unwrap();
@@ -12181,6 +12661,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         let mut fuel = Fuel::new(10_000);
         let c = canonicalise(&ir, &ctx, &mut fuel).unwrap();
@@ -12290,6 +12771,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         let mut fuel = Fuel::new(10_000);
         let c = canonicalise(&ir, &ctx, &mut fuel).unwrap();
@@ -12332,6 +12814,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         let mut fuel = Fuel::new(10_000);
         let c = canonicalise(&ir, &ctx, &mut fuel).unwrap();
@@ -12394,10 +12877,11 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         let mut fuel = Fuel::new(10_000);
         let cache = CanonCache::new(ctx.program);
-        canonicalise_null_checks(&mut c, &ctx, &cache, &mut fuel).unwrap();
+        canonicalise_null_checks(&mut c, &ctx, &cache, &mut false, &mut fuel).unwrap();
         assert_eq!(c.blocks[0].insts.len(), 3);
         assert!(matches!(c.blocks[0].insts[0].op, CanonOp::NullCheck { .. }));
     }
@@ -12522,6 +13006,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         let empty_ir = MethodIr {
             method: MethodId(0),
@@ -12561,6 +13046,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         // b0 (non-throwing, catch -> b3), b1 (non-throwing, catch -> b3), b2 (throwing, catch -> b3)
         // b3 (handler): phi [10, 20, 30]; return phi
@@ -12634,7 +13120,7 @@ mod tests {
         };
         c.rebuild_indices();
         let mut fuel = Fuel::new(10_000);
-        canonicalise_catches_and_monitors(&mut c, &ctx, &mut fuel).unwrap();
+        canonicalise_catches_and_monitors(&mut c, &ctx, &mut false, &mut fuel).unwrap();
         // Only b2's catch remains, so handler b3 must have preds=[b2] and phi.args=[30]!
         assert_eq!(c.blocks[3].preds.len(), 1);
         assert_eq!(c.blocks[3].preds[0].block, CanonBlockId(2));
@@ -12679,7 +13165,7 @@ mod tests {
         };
         c.rebuild_indices();
         let mut fuel = Fuel::new(100_000);
-        simplify_cfg(&mut c, &mut fuel).unwrap();
+        simplify_cfg(&mut c, &mut false, &mut fuel).unwrap();
         assert_eq!(c.blocks.len(), 1);
         assert_eq!(c.blocks[0].insts.len(), 100);
 
@@ -12714,7 +13200,7 @@ mod tests {
         };
         cyc.rebuild_indices();
         let mut fuel2 = Fuel::new(10_000);
-        assert!(simplify_cfg(&mut cyc, &mut fuel2).is_some());
+        assert!(simplify_cfg(&mut cyc, &mut false, &mut fuel2).is_some());
     }
 
     #[test]
@@ -12731,6 +13217,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         let n = 400u32;
         let mut blocks = Vec::with_capacity(n as usize + 1);
@@ -12773,10 +13260,10 @@ mod tests {
         // Tight fuel trips cleanly.
         let cache = CanonCache::new(ctx.program);
         let mut tight = Fuel::new(50);
-        assert!(canonicalise_conditions(&mut c, &ctx, &cache, &mut tight).is_none());
+        assert!(canonicalise_conditions(&mut c, &ctx, &cache, &mut false, &mut tight).is_none());
         // Ample fuel finishes cleanly without O(B^2) allocation.
         let mut ample = Fuel::new(100_000);
-        assert!(canonicalise_conditions(&mut c, &ctx, &cache, &mut ample).is_some());
+        assert!(canonicalise_conditions(&mut c, &ctx, &cache, &mut false, &mut ample).is_some());
     }
 
     #[test]
@@ -12800,6 +13287,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         // `v1 = new [Ljava/lang/String;[2]; v1[0] = p0 (unknown type); sideEffect(); v1[1] = "ok";`
         let mut c = CanonIr {
@@ -12870,6 +13358,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
         // §3.4: Text constant inlined to `CanonConst::Str`.
         let mut b = IrBuilder::new(MethodId(0), MethodMeta::default());
@@ -12892,9 +13381,10 @@ mod tests {
         assert!(c.blocks[0].insts.is_empty());
         assert_eq!(
             c.blocks[0].term,
-            CanonTerm::Return(Some(CanonOperand::Const(CanonConst::Str(
-                vec![b'h' as u16, b'i' as u16].into_boxed_slice()
-            ))))
+            CanonTerm::Return(Some(CanonOperand::Const(CanonConst::Str(Rc::from([
+                b'h' as u16,
+                b'i' as u16,
+            ])))))
         );
 
         // §3.13: shadowed catch after catch-all is dropped.
@@ -12951,7 +13441,7 @@ mod tests {
             value_types: vec![None; 4],
         };
         c2.rebuild_indices();
-        canonicalise_catches_and_monitors(&mut c2, &ctx, &mut fuel).unwrap();
+        canonicalise_catches_and_monitors(&mut c2, &ctx, &mut false, &mut fuel).unwrap();
         assert_eq!(c2.blocks[0].catches.len(), 1);
         assert_eq!(c2.blocks[0].catches[0].handler, CanonBlockId(1));
 
@@ -12998,7 +13488,7 @@ mod tests {
             value_types: vec![None; 2],
         };
         c3.rebuild_indices();
-        canonicalise_catches_and_monitors(&mut c3, &ctx, &mut fuel).unwrap();
+        canonicalise_catches_and_monitors(&mut c3, &ctx, &mut false, &mut fuel).unwrap();
         assert!(c3.blocks[0].catches.is_empty());
     }
 
@@ -13027,6 +13517,7 @@ mod tests {
             inst_provs: None,
             term_provs: None,
             kotlin: None,
+            unit_cache: None,
         };
 
         // 1. Step 4 must NOT sink `sb.append(StringBuffer)(p0)` past `p0.append("X")`!
@@ -13087,9 +13578,7 @@ mod tests {
                             },
                             args: vec![
                                 CanonOperand::Val(CanonValueId(0)),
-                                CanonOperand::Const(CanonConst::Str(
-                                    vec![u16::from(b'X')].into_boxed_slice(),
-                                )),
+                                CanonOperand::Const(CanonConst::Str(Rc::from([u16::from(b'X')]))),
                             ],
                         },
                         prov: "mutate_buf".into(),

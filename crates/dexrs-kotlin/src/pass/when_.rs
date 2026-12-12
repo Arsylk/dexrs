@@ -69,6 +69,14 @@ fn clear_refusals(log: &mut Vec<(&'static str, KLog)>, pass: &'static str) {
     log.retain(|(p, k)| !(*p == pass && matches!(k, KLog::Refused(_))));
 }
 
+fn snapshot_log(tracking: bool, log: &[(&'static str, KLog)]) -> Option<Vec<(&'static str, KLog)>> {
+    (tracking && !log.is_empty()).then(|| log.to_vec())
+}
+
+fn log_changed(before: Option<&[(&'static str, KLog)]>, after: &[(&'static str, KLog)]) -> bool {
+    before.map_or(!after.is_empty(), |prev| prev != after)
+}
+
 type MapCache = BTreeMap<FieldId, Option<(ClassId, BTreeMap<i32, FieldId>)>>;
 type IntChain = (Vec<(Vec<i32>, Vec<Stmt>)>, Option<Vec<Stmt>>);
 
@@ -1906,6 +1914,12 @@ impl Pass for EnumWhenPass {
                     continue;
                 };
                 if m.hidden.is_some() || m.has_no_body() || fuel.consume(1).is_err() {
+                    continue;
+                }
+                if !walk::any_expr(&m.body.stmts, |e| {
+                    matches!(e.kind, ExprKind::ArrayIndex { .. })
+                }) && !walk::any_stmt(&m.body.stmts, |s| matches!(s, Stmt::Switch { .. }))
+                {
                     continue;
                 }
                 let method_ir = facts.method(m.id).and_then(|mf| mf.ir.as_ref());
@@ -3865,6 +3879,27 @@ impl Pass for SubjectlessWhenPass {
     }
 
     fn run(&self, unit: &mut UnitAst, _facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+        Self::run_inner(unit, fuel, None)
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        _facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<MethodId>)> {
+        let mut methods = Vec::new();
+        let changed = Self::run_inner(unit, fuel, Some(&mut methods));
+        Some((changed, methods))
+    }
+}
+
+impl SubjectlessWhenPass {
+    fn run_inner(
+        unit: &mut UnitAst,
+        fuel: &mut Fuel,
+        mut tracked: Option<&mut Vec<MethodId>>,
+    ) -> bool {
         let mut changed = false;
         for class in &mut unit.classes {
             if class.hidden.is_some() || fuel.is_exhausted() {
@@ -3877,13 +3912,22 @@ impl Pass for SubjectlessWhenPass {
                 if m.hidden.is_some() || m.has_no_body() || fuel.consume(1).is_err() {
                     continue;
                 }
-                changed |= rewrite_subjectless_when_stmts(
+                let log_before = snapshot_log(tracked.is_some(), &m.kotlin_log);
+                let m_changed = rewrite_subjectless_when_stmts(
                     &m.body.locals,
                     &mut m.body.stmts,
                     fuel,
                     &mut m.kotlin_log,
                     0,
                 );
+                if m_changed {
+                    changed = true;
+                }
+                if let Some(t) = tracked.as_deref_mut() {
+                    if m_changed || log_changed(log_before.as_deref(), &m.kotlin_log) {
+                        t.push(m.id);
+                    }
+                }
             }
         }
         changed

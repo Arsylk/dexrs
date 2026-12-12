@@ -14,13 +14,82 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 use dexrs_ast::{
-    ClassAst, Expr, FieldAst, JType, LocalDecl, LocalId, MemberAst, MethodAst, Stmt,
+    ClassAst, Expr, FieldAst, JType, LocalDecl, LocalId, MemberAst, MemberKey, MethodAst, Stmt,
     SynthMethodAst, Tier, UnitAst,
 };
 use dexrs_ir::Fuel;
-use dexrs_model::{Prim, Program, Subtype, Symbols, TypeId};
+use dexrs_model::{MethodId, Prim, Program, Subtype, Symbols, TypeId};
 
-use crate::expr::overload::OverloadCache;
+thread_local! {
+    static TRACKED_CHANGED: RefCell<Option<Vec<MethodId>>> = const { RefCell::new(None) };
+}
+
+struct TrackGuard {
+    prev: Option<Vec<MethodId>>,
+    active: bool,
+}
+
+impl TrackGuard {
+    fn enter() -> Self {
+        let prev = TRACKED_CHANGED.with(|cell| cell.borrow_mut().replace(Vec::new()));
+        Self { prev, active: true }
+    }
+
+    fn finish(mut self) -> Vec<MethodId> {
+        self.active = false;
+        let prev = self.prev.take();
+        TRACKED_CHANGED.with(|cell| {
+            let mut g = cell.borrow_mut();
+            let out = g.take().unwrap_or_default();
+            *g = prev;
+            out
+        })
+    }
+}
+
+impl Drop for TrackGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let prev = self.prev.take();
+            let _ = TRACKED_CHANGED.try_with(|cell| {
+                if let Ok(mut g) = cell.try_borrow_mut() {
+                    *g = prev;
+                }
+            });
+        }
+    }
+}
+
+/// Runs a `rewrite_code`/`rewrite_methods`/`rewrite_inits`-only pass while recording every
+/// `MethodId` whose body (or caused synthesised method body) was mutated.
+pub(crate) fn track_pass(f: impl FnOnce() -> bool) -> (bool, Vec<MethodId>) {
+    let guard = TrackGuard::enter();
+    let changed = f();
+    let methods = guard.finish();
+    (changed, methods)
+}
+
+fn record_tracked_member(member: &MemberAst) {
+    let mid = match member {
+        MemberAst::Method(m) => Some(m.id),
+        MemberAst::Synth(s) => match s.cause {
+            MemberKey::Method(m) => Some(m),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(m) = mid {
+        TRACKED_CHANGED.with(|cell| {
+            if let Ok(mut g) = cell.try_borrow_mut() {
+                if let Some(v) = g.as_mut() {
+                    v.push(m);
+                }
+            }
+        });
+    }
+}
+
+use crate::expr::overload::{OverloadCache, OverloadLease};
 use crate::facts::UnitFacts;
 use crate::index::{UnitIndex, UnitIndexTable};
 use crate::scope::Scope;
@@ -228,7 +297,24 @@ impl<'a> Cx<'a> {
 
     /// The erasure of `t`.
     pub(crate) fn erasure(&self, t: &JType) -> JType {
-        self.with_typer(|ty| ty.erasure(t))
+        match t {
+            JType::Prim(_) | JType::Null => t.clone(),
+            JType::Class { ty, .. } => JType::class(*ty),
+            _ => self.with_typer(|ty| ty.erasure(t)),
+        }
+    }
+
+    /// The erased class `TypeId` of `t`, avoiding `Typer` setup and `JType` allocation in the
+    /// common `JType::Class` case.
+    pub(crate) fn erased_class(&self, t: &JType) -> Option<TypeId> {
+        match t {
+            JType::Class { ty, .. } => Some(*ty),
+            JType::Prim(_) | JType::Null | JType::Array(_) => None,
+            _ => match self.with_typer(|ty| ty.erasure(t)) {
+                JType::Class { ty, .. } => Some(ty),
+                _ => None,
+            },
+        }
     }
 
     /// The primitive `t` unboxes to (itself for a primitive).
@@ -321,7 +407,8 @@ pub(crate) fn rewrite_code(
 ) -> bool {
     let fuel_cell = Cell::new(*fuel);
     let out = Cell::new(false);
-    let overloads = RefCell::new(OverloadCache::default());
+    let overloads_lease = OverloadLease::acquire(facts);
+    let overloads = overloads_lease.as_ref_cell();
     let mut table: Option<UnitIndexTable> = None;
     let mut changed = false;
     let class_count = unit.classes.len();
@@ -384,7 +471,7 @@ pub(crate) fn rewrite_code(
                         owner,
                         locals: Cow::Borrowed(orig_locals),
                         body_depth,
-                        overloads: &overloads,
+                        overloads,
                         fuel: &fuel_cell,
                         out: &out,
                         shared_types: RefCell::new(None),
@@ -420,17 +507,21 @@ pub(crate) fn rewrite_code(
                 }
                 false
             };
-            if let Some(body) = match unit.classes.get_mut(ci).and_then(|c| c.members.get_mut(mi)) {
-                Some(MemberAst::Method(m)) => Some(&mut m.body),
-                Some(MemberAst::Synth(s)) => Some(&mut s.body),
-                _ => None,
-            } {
-                body.stmts = stmts;
-                if keep {
-                    if let Some(locals) = new_locals {
-                        body.locals = locals;
+            if let Some(member) = unit.classes.get_mut(ci).and_then(|c| c.members.get_mut(mi)) {
+                let body = match member {
+                    MemberAst::Method(m) => Some(&mut m.body),
+                    MemberAst::Synth(s) => Some(&mut s.body),
+                    _ => None,
+                };
+                if let Some(body) = body {
+                    body.stmts = stmts;
+                    if keep {
+                        if let Some(locals) = new_locals {
+                            body.locals = locals;
+                        }
+                        changed = true;
+                        record_tracked_member(member);
                     }
-                    changed = true;
                 }
             }
             if out.get() {
@@ -466,7 +557,8 @@ pub(crate) fn rewrite_inits(
 ) -> bool {
     let fuel_cell = Cell::new(*fuel);
     let out = Cell::new(false);
-    let overloads = RefCell::new(OverloadCache::default());
+    let overloads_lease = OverloadLease::acquire(facts);
+    let overloads = overloads_lease.as_ref_cell();
     let mut changes: Vec<(usize, InitSlot, Expr, Option<Vec<LocalDecl>>)> = Vec::new();
     {
         let shared: &UnitAst = unit;
@@ -488,7 +580,7 @@ pub(crate) fn rewrite_inits(
                     owner: Owner::Field(fd),
                     locals: Cow::Borrowed(&fd.locals),
                     body_depth: walk::expr_nesting_of(init, walk::WALK_DEPTH),
-                    overloads: &overloads,
+                    overloads,
                     fuel: &fuel_cell,
                     out: &out,
                     shared_types: RefCell::new(None),
@@ -536,7 +628,7 @@ pub(crate) fn rewrite_inits(
                         owner: Owner::EnumConstant,
                         locals: Cow::Borrowed(&k.locals),
                         body_depth: walk::expr_nesting_of(a, walk::WALK_DEPTH),
-                        overloads: &overloads,
+                        overloads,
                         fuel: &fuel_cell,
                         out: &out,
                         shared_types: RefCell::new(None),
@@ -597,4 +689,40 @@ pub(crate) fn rewrite_inits(
         let _ = fuel.consume(fuel.remaining().saturating_add(1));
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_pass_restores_state_on_panic() {
+        let outer = track_pass(|| {
+            TRACKED_CHANGED.with(|cell| {
+                if let Some(v) = cell.borrow_mut().as_mut() {
+                    v.push(MethodId(1));
+                }
+            });
+            let pan = std::panic::catch_unwind(|| {
+                let _ = track_pass(|| {
+                    TRACKED_CHANGED.with(|cell| {
+                        if let Some(v) = cell.borrow_mut().as_mut() {
+                            v.push(MethodId(2));
+                        }
+                    });
+                    panic!("simulated pass panic");
+                });
+            });
+            assert!(pan.is_err());
+            TRACKED_CHANGED.with(|cell| {
+                if let Some(v) = cell.borrow_mut().as_mut() {
+                    v.push(MethodId(3));
+                }
+            });
+            true
+        });
+        assert!(outer.0);
+        assert_eq!(outer.1, vec![MethodId(1), MethodId(3)]);
+        assert!(TRACKED_CHANGED.with(|cell| cell.borrow().is_none()));
+    }
 }

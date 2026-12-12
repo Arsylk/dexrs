@@ -14,7 +14,14 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
+static NEXT_PLAN_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_plan_id() -> u64 {
+    NEXT_PLAN_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 use dexrs_ast::{AliasTable, GroupId, NameEnv};
 use dexrs_ir::MethodIr;
@@ -398,6 +405,7 @@ pub struct PlanParts {
 /// shared by every unit.
 #[derive(Clone, Debug)]
 pub struct Plan {
+    instance_id: u64,
     units: Arc<[UnitPlan]>,
     /// For each `ClassId` index, the unit's index plus one; zero for a class in no unit.
     unit_of: Arc<[u32]>,
@@ -502,6 +510,7 @@ impl Plan {
         }
         decl_refs.finish();
         Ok(Self {
+            instance_id: next_plan_id(),
             units: Arc::from(units),
             unit_of: Arc::from(unit_of),
             aliases,
@@ -552,8 +561,17 @@ impl Plan {
 
     /// The plan with an IR stage's results (`docs/PLUGINS.md` §3.3); without them (the
     /// default) no stage ran and every method's IR is its lift.
+    /// Unique monotonic identifier for this plan instance (bumped whenever aliases, Kotlin plan,
+    /// stage, or inner tables are replaced), safe for keying thread-local caches without pointer ABA.
+    #[must_use]
+    pub const fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    /// The plan with the IR stage's results (`docs/DEOBF.md` §1.3).
     #[must_use]
     pub fn with_stage(mut self, stage: Arc<dyn StagePlan>) -> Self {
+        self.instance_id = next_plan_id();
         self.stage = Some(stage);
         self
     }
@@ -563,6 +581,7 @@ impl Plan {
     /// constructors, IR stage results, and Kotlin plan) via `Arc` sharing.
     #[must_use]
     pub fn with_aliases_and_env(mut self, aliases: AliasTable, env: NameEnv) -> Self {
+        self.instance_id = next_plan_id();
         self.aliases = aliases;
         self.env = env;
         self
@@ -584,6 +603,7 @@ impl Plan {
     /// without it (the default, and always under `--target java`) every unit is Java.
     #[must_use]
     pub fn with_kotlin(mut self, kotlin: Arc<dyn KotlinPlan>) -> Self {
+        self.instance_id = next_plan_id();
         self.kotlin = Some(kotlin);
         self
     }

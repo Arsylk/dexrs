@@ -15,7 +15,7 @@
 //! may confuse with a type of another package. Each unit pays for the names visible in its
 //! own classes, as its printing does.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use dexrs_ast::{AliasTable, ClassNesting, NameEnv};
 use dexrs_format::AccessFlags;
@@ -35,28 +35,81 @@ const JAVA_LANG: &str = "java.lang";
 pub(crate) fn compute(program: &Program<'_>, aliases: &AliasTable) -> NameEnv {
     let s = program.symbols();
     let mut env = NameEnv::new();
+    // Cache slash-separated raw package -> dotted package so `replace('/', ".")` runs once per package.
+    let mut raw_pkg_cache: HashMap<&str, Box<str>> = HashMap::new();
     // Packages of the defined classes, by printed name.
-    let mut packages: BTreeSet<String> = BTreeSet::new();
+    let mut packages: HashSet<Box<str>> = HashSet::new();
     for c in program.classes() {
-        let name = aliases.class_name(s, c.ty);
-        if name.nesting == ClassNesting::TopLevel {
-            env.add_package_type(&name.package, &name.simple);
-            packages.insert(name.package.into_owned());
+        if let Some(a) = aliases.class(c.ty) {
+            if a.nesting == ClassNesting::TopLevel {
+                env.add_package_type(&a.package, &a.simple);
+                if !packages.contains(a.package.as_ref()) {
+                    packages.insert(a.package.clone());
+                }
+            }
+            continue;
+        }
+        let desc = s.type_desc(c.ty);
+        if let Some(inner) = desc.strip_prefix('L').and_then(|d| d.strip_suffix(';')) {
+            if let Some((raw_pkg, simple)) = inner.rsplit_once('/') {
+                let dotted = raw_pkg_cache
+                    .entry(raw_pkg)
+                    .or_insert_with(|| raw_pkg.replace('/', ".").into_boxed_str());
+                env.add_package_type(dotted, simple);
+                if !packages.contains(dotted.as_ref()) {
+                    packages.insert(dotted.clone());
+                }
+            } else {
+                env.add_package_type("", inner);
+                if !packages.contains("") {
+                    packages.insert(Box::from(""));
+                }
+            }
+        } else {
+            let name = aliases.class_name(s, c.ty);
+            if name.nesting == ClassNesting::TopLevel {
+                env.add_package_type(&name.package, &name.simple);
+                if !packages.contains(name.package.as_ref()) {
+                    packages.insert(name.package.into_owned().into_boxed_str());
+                }
+            }
         }
     }
     if let Some(set) = program.framework() {
         for c in set.classes() {
-            let Some(ty) = s.lookup_type(c.descriptor()) else {
+            let desc = c.descriptor();
+            let Some(ty) = s.lookup_type(desc) else {
                 continue;
             };
             if program.is_defined(ty) {
                 continue;
             }
-            let name = aliases.class_name(s, ty);
-            if name.nesting == ClassNesting::TopLevel
-                && (packages.contains(name.package.as_ref()) || name.package == JAVA_LANG)
-            {
-                env.add_package_type(&name.package, &name.simple);
+            if let Some(a) = aliases.class(ty) {
+                if a.nesting == ClassNesting::TopLevel
+                    && (packages.contains(a.package.as_ref()) || a.package.as_ref() == JAVA_LANG)
+                {
+                    env.add_package_type(&a.package, &a.simple);
+                }
+                continue;
+            }
+            if let Some(inner) = desc.strip_prefix('L').and_then(|d| d.strip_suffix(';')) {
+                if let Some((raw_pkg, simple)) = inner.rsplit_once('/') {
+                    let dotted = raw_pkg_cache
+                        .entry(raw_pkg)
+                        .or_insert_with(|| raw_pkg.replace('/', ".").into_boxed_str());
+                    if packages.contains(dotted.as_ref()) || dotted.as_ref() == JAVA_LANG {
+                        env.add_package_type(dotted, simple);
+                    }
+                } else if packages.contains("") {
+                    env.add_package_type("", inner);
+                }
+            } else {
+                let name = aliases.class_name(s, ty);
+                if name.nesting == ClassNesting::TopLevel
+                    && (packages.contains(name.package.as_ref()) || name.package == JAVA_LANG)
+                {
+                    env.add_package_type(&name.package, &name.simple);
+                }
             }
         }
     }

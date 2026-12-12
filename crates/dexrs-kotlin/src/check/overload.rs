@@ -51,6 +51,23 @@ pub(crate) struct OverloadCache {
 }
 
 impl OverloadCache {
+    /// Clears unit-dependent caches (`candidates` and `sam`) while keeping the program-wide
+    /// `by_class` method-name index (capped at `max_classes` to bound per-thread memory).
+    pub(crate) fn reset_for_unit(&mut self, max_classes: usize) {
+        self.candidates.clear();
+        self.sam.clear();
+        if self.by_class.len() > max_classes {
+            self.by_class.clear();
+        }
+    }
+
+    /// Clears all cached entries (when switching to a different `Program` or `Plan`).
+    pub(crate) fn clear_all(&mut self) {
+        self.by_class.clear();
+        self.candidates.clear();
+        self.sam.clear();
+    }
+
     fn get_candidates(
         &self,
         outer: &CandidateOuterKey,

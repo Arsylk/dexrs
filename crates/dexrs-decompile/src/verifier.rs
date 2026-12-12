@@ -33,9 +33,11 @@ pub(crate) fn run(
         irs.ir(program, m, &mut Fuel::new(lift))
             .map(std::borrow::Cow::into_owned)
     };
+    let stage_added_refs = cx.plan.stage().map(dexrs_idioms::StagePlan::added_refs);
     let kotlin = kotlin_plan::of(cx.plan).map(|kp| KotlinVerifyInput {
         program: &kp.program,
         inversions: &cx.inversions,
+        stage_added_refs,
     });
     verify_unit(&VerifyInput {
         program,

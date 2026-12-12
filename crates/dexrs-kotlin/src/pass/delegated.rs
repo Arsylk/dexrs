@@ -3043,17 +3043,57 @@ fn fold_local_delegates_in_method(
         return false;
     };
     let local_count = m.body.locals.len();
-    // One pass finds the locals that could be delegates at all: passed first to a static call
-    // (a getter/setter helper) or the receiver of a call (`getValue`/`setValue`/`lazy.value`).
-    // Each remaining candidate costs a scan of the body, charged node by node.
+    let class_ty = unit.class(cid).map(|c| c.ty);
+    // One pass finds the locals that could actually be local delegates:
+    // - arg 0 of a 1- or 2-arg static helper defined in `cid`, or `getOrImplicitDefaultNullable`
+    // - receiver of a 0-arg `getValue()`, a 2-arg `put(..)`, or a 2-/3-arg `(null, ..)` call
+    // - receiver of a `PropertyRead` whose getter is `getValue` (lazy locals are added below)
     let mut maybe_delegate: BTreeSet<LocalId> = BTreeSet::new();
     let w = walk::for_each_expr(&m.body.stmts, &mut |e| match &e.kind {
-        ExprKind::Call { recv, args, .. } => {
-            if let Some(ExprKind::Local(l)) = recv.as_deref().map(|r| &unwrap_casts(r).kind) {
-                maybe_delegate.insert(*l);
-            }
+        ExprKind::Call {
+            recv: None,
+            kind: InvokeKind::Static,
+            target: InvokeTarget::Method(callee),
+            args,
+            ..
+        } if matches!(args.len(), 1 | 2) => {
             if let Some(ExprKind::Local(l)) = args.first().map(|a| &unwrap_casts(a).kind) {
-                maybe_delegate.insert(*l);
+                let in_class = class_ty.is_some_and(|cty| {
+                    program
+                        .symbols()
+                        .get_method(*callee)
+                        .is_some_and(|ms| ms.class == cty)
+                });
+                if in_class
+                    || (args.len() == 2
+                        && shape::name(program, *callee) == "getOrImplicitDefaultNullable")
+                {
+                    maybe_delegate.insert(*l);
+                }
+            }
+        }
+        ExprKind::Call {
+            recv: Some(r),
+            kind,
+            target: InvokeTarget::Method(callee),
+            args,
+            ..
+        } if *kind != InvokeKind::Static => {
+            if let ExprKind::Local(l) = unwrap_casts(r).kind {
+                let possible = match args.as_slice() {
+                    [] => shape::name(program, *callee) == "getValue",
+                    [a0, _] => {
+                        matches!(walk::strip_casts(a0).kind, ExprKind::Lit(Literal::Null))
+                            || shape::name(program, *callee) == "put"
+                    }
+                    [a0, _, _] => {
+                        matches!(walk::strip_casts(a0).kind, ExprKind::Lit(Literal::Null))
+                    }
+                    _ => false,
+                };
+                if possible {
+                    maybe_delegate.insert(l);
+                }
             }
         }
         ExprKind::KCall(kc) => {

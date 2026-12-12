@@ -10,7 +10,7 @@
 //! throwing operation. At [`SsaBuilder::finish`], unreachable blocks and dead phis are pruned and
 //! the result is compacted into a [`MethodIr`] obeying IR invariants 1 to 6 and 9.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use dexrs_ast::Provenance;
 use dexrs_ir::{
@@ -19,6 +19,8 @@ use dexrs_ir::{
     Terminator, TextId, TypeHint, ValueId,
 };
 use dexrs_model::{CodeUnit, MethodId, TypeId};
+
+use crate::canon::FxBuildHasher;
 
 /// A variable slot tracked by [`SsaBuilder`]: either an AST local (`LocalId`) or a fresh
 /// temporary allocated by lowering.
@@ -314,8 +316,8 @@ struct DraftBlockData {
     catches: Vec<ActiveCatch>,
     preds: Vec<DraftPred>,
     sealed: bool,
-    current_def: BTreeMap<VarKey, DraftVal>,
-    entry_def: BTreeMap<VarKey, DraftVal>,
+    current_def: HashMap<VarKey, DraftVal, FxBuildHasher>,
+    entry_def: HashMap<VarKey, DraftVal, FxBuildHasher>,
     incomplete_phis: Vec<(VarKey, DraftInst, DraftVal)>,
     has_throwing: bool,
 }
@@ -331,8 +333,8 @@ impl DraftBlockData {
             catches: Vec::new(),
             preds: Vec::new(),
             sealed: false,
-            current_def: BTreeMap::new(),
-            entry_def: BTreeMap::new(),
+            current_def: HashMap::with_hasher(FxBuildHasher),
+            entry_def: HashMap::with_hasher(FxBuildHasher),
             incomplete_phis: Vec::new(),
             has_throwing: false,
         }
@@ -385,9 +387,9 @@ pub(crate) struct SsaBuilder {
     /// Next fresh temporary variable key.
     next_temp: u32,
     /// Type hints remembered per variable key for phis / fallback defaults.
-    var_hints: BTreeMap<VarKey, (TypeHint, Option<TypeId>)>,
+    var_hints: HashMap<VarKey, (TypeHint, Option<TypeId>), FxBuildHasher>,
     /// Users of each value (only tracked for phis to cascade trivial-phi removal).
-    phi_users: BTreeMap<DraftVal, Vec<DraftInst>>,
+    phi_users: HashMap<DraftVal, Vec<DraftInst>, FxBuildHasher>,
 }
 
 enum ReadFrame {
@@ -429,8 +431,8 @@ impl SsaBuilder {
             array_data: Vec::new(),
             try_stack: Vec::new(),
             next_temp: first_temp,
-            var_hints: BTreeMap::new(),
-            phi_users: BTreeMap::new(),
+            var_hints: HashMap::with_hasher(FxBuildHasher),
+            phi_users: HashMap::with_hasher(FxBuildHasher),
         }
     }
 
@@ -1444,7 +1446,8 @@ impl SsaBuilder {
                 }
             }
         };
-        let mut phi_of_val: BTreeMap<DraftVal, DraftInst> = BTreeMap::new();
+        let mut phi_of_val: HashMap<DraftVal, DraftInst, FxBuildHasher> =
+            HashMap::with_hasher(FxBuildHasher);
         for (i, bd) in self.blocks.iter().enumerate() {
             if !reachable.get(i).copied().unwrap_or(false) {
                 continue;

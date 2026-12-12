@@ -1110,3 +1110,39 @@ tests. The pieces:
   - `scripts/check.sh --neutrality` checks plugin neutrality on all 192
     fixtures for `--target java` and on all 80 `kotlin-*.dex` fixtures for
     `--target kotlin`.
+
+## Benchmarks (`cargo bench`)
+
+Two zero-dependency benchmark harnesses (`harness = false`, using
+`std::time::Instant`) print Markdown timing tables to stdout:
+
+- `dexrs-decompile` (`crates/dexrs-decompile/benches/pipeline.rs`):
+  measures `Dex::open` + `Program::build_xrefs`, `plan()` (Java & Kotlin),
+  `decompile_unit()` (Java & Kotlin, units/s and per-method `p50`/`p95`/`max`),
+  and `dexrs_verify::verify_unit` across bundled fixtures (`java-java17.dex`,
+  `java-trycatch.r8.dex`, `kotlin-coroutines.dex`, `kotlin-compose.dex`,
+  `kotlin-runtime.r8.dex`). When `DEXRS_APKS` is set, also benchmarks each
+  real APK (`plan`, full or `--sample <N>` export throughput, method
+  `p50`/`p95`/`max`, count of methods `> 200 ms`, and top 5 slowest methods).
+- `dexrs-server` (`crates/dexrs-server/benches/interactive.rs`):
+  measures `ProjectManager` end-to-end on bundled fixtures (`java-java17.r8.dex`,
+  `kotlin-coroutines.dex`) and optional `DEXRS_APKS`: Level-1 `open_project`,
+  `p50`/`p95` latencies for `search_symbols`, `search_strings`, `list_packages`,
+  and `get_xrefs`, Level-2 `ensure_planned` (Java & Kotlin), cold single-unit
+  `decompile_class`, warm RAM hit, warm `.dxu` disk cache hit (fresh
+  `ProjectManager`), live `apply_rename`, and `schedule_export_all` wall time
+  and files/s.
+
+```sh
+# Bundled fixture benchmarks
+cargo bench -p dexrs-decompile --bench pipeline
+cargo bench -p dexrs-server --bench interactive
+
+# Filter and iteration controls
+cargo bench -p dexrs-decompile --bench pipeline -- --filter coroutines --iters 10
+cargo bench -p dexrs-server --bench interactive -- --filter java17 --iters 50
+
+# Include real APKs via DEXRS_APKS (colon-separated; optional --sample <N> for pipeline)
+DEXRS_APKS=/path/a.apk:/path/b.apk cargo bench -p dexrs-decompile --bench pipeline
+DEXRS_APKS=/path/a.apk:/path/b.apk cargo bench -p dexrs-server --bench interactive
+```

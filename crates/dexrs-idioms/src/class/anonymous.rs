@@ -182,27 +182,33 @@ impl ClassPass for Anonymous {
         // The anonymous classes placed in a constructor store's value, and the field whose
         // initialiser the value became.
         let mut moved: Vec<(ClassId, dexrs_model::FieldId)> = Vec::new();
-        let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
-            let kept: BTreeMap<MethodId, &Placement> = plans
-                .iter()
-                .filter(|(_, p)| !exclude.contains(&p.owner.key()))
-                .map(|(k, p)| (*k, p))
-                .collect();
-            placed = place_all(unit, &kept, facts.plan.known(), &mut impure);
-            moved.clear();
-            for x in &placed {
-                if let Some(p) = kept.get(x) {
-                    retype(unit, p);
-                    moved.extend(initialise(unit, p));
+        // Skip `util::guarded` (and its full-unit `UnitAst::clone`) when there is nothing to place.
+        let guard = if plans.is_empty() {
+            let _ = fuel.consume(util::unit_size(unit));
+            util::Guarded::default()
+        } else {
+            util::guarded(unit, facts, fuel, |unit, exclude, _| {
+                let kept: BTreeMap<MethodId, &Placement> = plans
+                    .iter()
+                    .filter(|(_, p)| !exclude.contains(&p.owner.key()))
+                    .map(|(k, p)| (*k, p))
+                    .collect();
+                placed = place_all(unit, &kept, facts.plan.known(), &mut impure);
+                moved.clear();
+                for x in &placed {
+                    if let Some(p) = kept.get(x) {
+                        retype(unit, p);
+                        moved.extend(initialise(unit, p));
+                    }
                 }
-            }
-            let gone: Vec<(Owner, ClassId)> = placed
-                .iter()
-                .filter_map(|x| kept.get(x).map(|p| (p.owner, p.id)))
-                .collect();
-            undeclare(unit, &gone);
-            !placed.is_empty()
-        });
+                let gone: Vec<(Owner, ClassId)> = placed
+                    .iter()
+                    .filter_map(|x| kept.get(x).map(|p| (p.owner, p.id)))
+                    .collect();
+                undeclare(unit, &gone);
+                !placed.is_empty()
+            })
+        };
         // A run the guard undid placed nothing.
         if guard.gave_up {
             placed.clear();

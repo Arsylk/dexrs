@@ -187,10 +187,7 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
                 Some(_) => r
                     .as_ref()
                     .filter(|t| t.sure)
-                    .and_then(|t| match cx.erasure(&t.ty) {
-                        JType::Class { ty, .. } => Some(ty),
-                        _ => None,
-                    }),
+                    .and_then(|t| cx.erased_class(&t.ty)),
                 None if *kind == InvokeKind::Static => None,
                 None => Some(cx.class.ty),
             };
@@ -230,10 +227,7 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
                 Some(_) => r
                     .as_ref()
                     .filter(|t| t.sure)
-                    .and_then(|t| match cx.erasure(&t.ty) {
-                        JType::Class { ty, .. } => Some(ty),
-                        _ => None,
-                    }),
+                    .and_then(|t| cx.erased_class(&t.ty)),
                 None if *kind == InvokeKind::Static => None,
                 None => Some(cx.class.ty),
             };

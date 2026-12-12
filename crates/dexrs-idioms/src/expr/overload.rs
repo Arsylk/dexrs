@@ -28,7 +28,8 @@
 //!
 //! [`AliasTable::method_name`]: dexrs_ast::AliasTable::method_name
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use dexrs_ast::{Expr, ExprKind, JType};
@@ -117,25 +118,92 @@ fn method_params(cx: &Cx<'_>, m: MethodId) -> Option<Vec<String>> {
 /// An overload set and whether it is complete.
 pub(crate) type OverloadSet = Rc<(Vec<Candidate>, bool)>;
 
+/// Maximum number of DEX classes retained in the per-thread `by_name` index across units
+/// of the same `Program`/`Plan` (bounds memory to < 1 MiB per worker thread).
+const MAX_CACHED_CLASSES: usize = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProgramKey {
+    program_id: u64,
+    program_finished: bool,
+    dex_count: usize,
+    plan_id: u64,
+}
+
 /// What one pass run learnt about overloads, shared by the bodies it rewrites: the sets
 /// already built (by called method and searched class) and, per DEX class, its methods by
 /// printed name and by DEX name, so that neither a set nor a class's method list is scanned
-/// again per call.
+/// again per call. `by_name` depends only on `(Program, Plan)` and is reused across passes
+/// and units on the same thread while `charged_in_run` preserves exact per-run fuel parity.
 #[derive(Debug, Default)]
 pub(crate) struct OverloadCache {
+    program_key: Option<ProgramKey>,
     sets: BTreeMap<(MethodId, Option<TypeId>), Option<OverloadSet>>,
     /// The sets of extern calls, by the class and name they name and the searched class.
     extern_sets: BTreeMap<(TypeId, Box<str>, Option<TypeId>), Option<OverloadSet>>,
-    by_name: BTreeMap<TypeId, ClassNames>,
+    by_name: HashMap<TypeId, ClassNames>,
+    charged_in_run: BTreeSet<TypeId>,
 }
 
 /// The methods of one DEX class by name, as positions in its `def.methods`.
 #[derive(Debug, Default)]
 struct ClassNames {
     /// By printed name.
-    printed: BTreeMap<Box<str>, Vec<usize>>,
+    printed: HashMap<Box<str>, Vec<usize>>,
     /// By DEX name.
-    dex: BTreeMap<StringId, Vec<usize>>,
+    dex: HashMap<StringId, Vec<usize>>,
+}
+
+thread_local! {
+    static THREAD_OVERLOAD_CACHE: RefCell<Option<OverloadCache>> = const { RefCell::new(None) };
+}
+
+/// RAII lease on the per-thread [`OverloadCache`], preserving the `(Program, Plan)`-scoped
+/// `by_name` index across pass runs while clearing per-run `sets`, `extern_sets`, and
+/// `charged_in_run`. Panic-safe and re-entrancy-safe.
+pub(crate) struct OverloadLease {
+    cache: RefCell<OverloadCache>,
+}
+
+impl OverloadLease {
+    pub(crate) fn acquire(facts: &crate::facts::UnitFacts<'_>) -> Self {
+        let key = ProgramKey {
+            program_id: facts.program.instance_id(),
+            program_finished: facts.program.is_finished(),
+            dex_count: facts.program.dex_count(),
+            plan_id: facts.plan.instance_id(),
+        };
+        let mut cache = THREAD_OVERLOAD_CACHE
+            .with(|cell| cell.try_borrow_mut().ok().and_then(|mut g| g.take()))
+            .unwrap_or_default();
+        if cache.program_key != Some(key) {
+            cache.by_name.clear();
+            cache.program_key = Some(key);
+        } else if cache.by_name.len() > MAX_CACHED_CLASSES {
+            cache.by_name.clear();
+        }
+        cache.sets.clear();
+        cache.extern_sets.clear();
+        cache.charged_in_run.clear();
+        Self {
+            cache: RefCell::new(cache),
+        }
+    }
+
+    pub(crate) fn as_ref_cell(&self) -> &RefCell<OverloadCache> {
+        &self.cache
+    }
+}
+
+impl Drop for OverloadLease {
+    fn drop(&mut self) {
+        let cache = std::mem::take(self.cache.get_mut());
+        THREAD_OVERLOAD_CACHE.with(|cell| {
+            if let Ok(mut g) = cell.try_borrow_mut() {
+                *g = Some(cache);
+            }
+        });
+    }
 }
 
 /// The names a member lookup goes by: the name the member prints under, and its DEX name
@@ -239,8 +307,10 @@ pub(crate) fn methods_named(
 ) -> Vec<usize> {
     let symbols = cx.symbols();
     let mut cache = cx.overloads.borrow_mut();
-    let index = cache.by_name.entry(ty).or_insert_with(|| {
+    if cache.charged_in_run.insert(ty) {
         cx.charge(def.methods.len() as u64);
+    }
+    let index = cache.by_name.entry(ty).or_insert_with(|| {
         let mut index = ClassNames::default();
         for (i, md) in def.methods.iter().enumerate() {
             if let Some(n) = printed_method_name(cx, md.id) {

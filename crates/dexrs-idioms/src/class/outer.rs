@@ -73,6 +73,36 @@ impl ClassPass for OuterAccess {
         if fields.is_empty() {
             return false;
         }
+        // Fast read-only pre-check: avoid cloning the entire `UnitAst` inside `util::guarded`
+        // when no expression reads any removed outer-instance field through `this`/`C.this`.
+        let mut has_hit = false;
+        util::for_each_unit_expr(unit, &mut |ci, _, e| {
+            if has_hit {
+                return;
+            }
+            let ExprKind::Field {
+                obj: Some(obj),
+                field,
+            } = &e.kind
+            else {
+                return;
+            };
+            let Some((holder, _)) = fields.get(field).copied() else {
+                return;
+            };
+            let through = match obj.kind {
+                ExprKind::This => unit.classes.get(ci).is_some_and(|c| c.ty == holder),
+                ExprKind::OuterThis(t) => t == holder,
+                _ => false,
+            };
+            if through {
+                has_hit = true;
+            }
+        });
+        if !has_hit {
+            let _ = fuel.consume(util::unit_size(unit));
+            return false;
+        }
         let mut fired: Vec<Owner> = Vec::new();
         let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
             fired.clear();

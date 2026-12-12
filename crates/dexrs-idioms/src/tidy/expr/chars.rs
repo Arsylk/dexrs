@@ -251,6 +251,22 @@ fn call_parts(e: &Expr) -> Option<CallParts<'_>> {
 /// [`params_of`](crate::typing::Typer::params_of) are these, with type variables
 /// substituted (never into a primitive), so a call this answers `false` for is no context.
 fn declares_char_slot(cx: &Cx<'_>, m: MethodId, kind: InvokeKind, args: &[Expr]) -> bool {
+    if !args.iter().any(|a| char_value(a).is_some()) {
+        return false;
+    }
+    let s = cx.symbols();
+    if let Some(proto) = s.get_method(m).and_then(|ms| s.get_proto(ms.proto)) {
+        let has_char_match = if proto.params.len() == args.len() {
+            args.iter()
+                .zip(&proto.params)
+                .any(|(a, &p)| char_value(a).is_some() && s.type_desc(p) == "C")
+        } else {
+            proto.params.iter().any(|&p| s.type_desc(p) == "C")
+        };
+        if !has_char_match {
+            return false;
+        }
+    }
     let Some(sig) = cx.with_typer(|t| t.method_sig(m, kind)) else {
         return false;
     };

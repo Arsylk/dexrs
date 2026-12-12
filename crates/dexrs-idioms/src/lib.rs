@@ -74,8 +74,8 @@ pub use class::framework_ctors::{FRAMEWORK_CTORS, ThisKeepingCtor, ThisKeepingCt
 pub use class::prologue::seen_super_ctor_params;
 pub use driver::{
     COMMON_ORDER, FixpointReport, IdiomTarget, JAVA_ORDER, LEGALISE, MAX_ROUNDS, Pass, PassRun,
-    common_passes, legalise_pass, pass_list, run_fixpoint, run_idioms, run_legalise,
-    run_legalise_with, target_passes,
+    common_passes, legalise_pass, pass_list, run_fixpoint, run_fixpoint_and_legalise, run_idioms,
+    run_legalise, run_legalise_with, target_passes,
 };
 pub use error::{Error, Result};
 pub use facts::{MethodFacts, UnitFacts};
@@ -86,7 +86,8 @@ pub use plan::{
     PlanParts, RefKey, StagePlan, UnitId, UnitParts, UnitPlan,
 };
 pub use refs::{
-    PrintedRefs, printed_classes, printed_refs, printed_refs_without, referring_classes,
+    PlacementIndex, PrintedRefs, printed_classes, printed_refs, printed_refs_without,
+    referring_classes,
 };
 pub use scope::Scope;
 pub use typing::{

@@ -1039,7 +1039,13 @@ Contract: [`docs/DAEMON.md`](docs/DAEMON.md).
        `list_packages` `2.38 ms`, `get_xrefs` `0.51 ms`, cold single-unit decompile p50 `2.81 ms`,
        warm RAM p50 `0.018 ms`, warm `.dxu` disk cache p50 `0.11 ms`, `apply_rename`
        `1,569.7 ms -> 44.74 ms` (verified bit-for-bit identical to full `replan_aliases`).
-   - Remaining D5 polish: `cargo bench` harness and worst-case 200 ms per-method tail profiling.
+   - **`cargo bench` harness landed (2026-12-12, `w8-bench-d5`):** Zero-dependency `harness = false`
+     benchmarks added in `crates/dexrs-decompile/benches/pipeline.rs` (`Dex::open` + `build_xrefs`,
+     Java/Kotlin `plan` & `decompile_unit`, `dexrs_verify::verify_unit`, per-method `p50`/`p95`/`max`,
+     plus `DEXRS_APKS` real-APK export throughput, `> 200 ms` method count, and top-5 slowest methods)
+     and `crates/dexrs-server/benches/interactive.rs` (`ProjectManager` Level-1 open/queries `p50`/`p95`,
+     Java/Kotlin `ensure_planned`, cold/RAM/`.dxu` `decompile_class`, `apply_rename`, and
+     `schedule_export_all` throughput). Remaining D5 polish: worst-case 200 ms per-method tail profiling.
 6. **D6. High-leverage RE extensions (AXML manifest, package filters, constant/call-path queries, mappings, live watcher, buffer toggles).**
    - **Done (2026-12-10).** Implemented in two waves (`d6-axml`, `d6-filter-mappings`, `d6-index-queries` in parallel, then core + parallel `d6-lsp` and `d6-mcp` wiring), audited by dual blind reviews (`review-d6-spec` + `review-d6-robust`) and full fix pass:
      - Zero-dependency binary `AndroidManifest.xml` (AXML) decoder (`axml.rs`): UTF-16LE and UTF-8/MUTF-8 string pools with offset-aliasing OOM caps, `RES_XML_RESOURCE_MAP_TYPE` resource-ID attribute recovery, permissions, components with explicit + implicit `effective_exported`, intent-filters/deep links, exposed in MCP `get_apk_info` and LSP `dexrs/manifest`, plus automatic `string-decrypt.min-sdk` defaulting from manifest `minSdkVersion`.

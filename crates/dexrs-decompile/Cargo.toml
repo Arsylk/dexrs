@@ -37,3 +37,7 @@ dexrs-testkit = { workspace = true, features = ["classset"] }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "pipeline"
+harness = false

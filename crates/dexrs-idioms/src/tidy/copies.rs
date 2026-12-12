@@ -73,10 +73,19 @@ impl Pass for RedundantCopies {
             |cx, stmts| {
                 let mut changed = false;
                 let mut pairs = Pairs::default();
-                list(cx, stmts, &mut pairs, &mut changed, 0);
+                list(cx, stmts, &mut pairs, &mut changed, None, 0);
                 changed
             },
         )
+    }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
     }
 }
 
@@ -94,6 +103,10 @@ struct Pairs(Vec<(LocalId, LocalId)>, Vec<(LocalId, Rc<Literal>)>);
 impl Pairs {
     const fn key(a: LocalId, b: LocalId) -> (LocalId, LocalId) {
         if a.0 <= b.0 { (a, b) } else { (b, a) }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty() && self.1.is_empty()
     }
 
     /// The work units of one scan or copy of the facts: one per eight facts.
@@ -287,6 +300,9 @@ fn writes_in(cx: &Cx<'_>, es: &[&Expr]) -> Option<Vec<LocalId>> {
 
 /// `pairs` less what `w` writes (everything when `w` is unknown).
 fn without(cx: &Cx<'_>, pairs: &Pairs, w: Option<&[LocalId]>) -> Pairs {
+    if pairs.is_empty() {
+        return Pairs::default();
+    }
     let _ = cx.charge(pairs.cost());
     match w {
         Some(w) => {
@@ -298,11 +314,29 @@ fn without(cx: &Cx<'_>, pairs: &Pairs, w: Option<&[LocalId]>) -> Pairs {
     }
 }
 
+/// Extends `dst` with `src` (for bottom-up written-local collection).
+fn merge_written(dst: &mut Written, src: &Written) {
+    dst.truncated |= src.truncated;
+    dst.locals.extend_from_slice(&src.locals);
+}
+
 /// One statement list, entered with `pairs`; leaves in `pairs` what holds after it. The
-/// list is rebuilt in one pass, without the copies found redundant.
-fn list(cx: &Cx<'_>, stmts: &mut Vec<Stmt>, pairs: &mut Pairs, changed: &mut bool, depth: usize) {
+/// list is rebuilt in one pass, without the copies found redundant. When `out` is `Some`,
+/// records every local written by the kept statements of `stmts` (avoiding top-down
+/// re-walks on nested `If`/`Nested`/`Synchronized`/`Labeled`).
+fn list(
+    cx: &Cx<'_>,
+    stmts: &mut Vec<Stmt>,
+    pairs: &mut Pairs,
+    changed: &mut bool,
+    mut out: Option<&mut Written>,
+    depth: usize,
+) {
     if depth > WALK_DEPTH || cx.out_of_fuel() {
         pairs.clear();
+        if let Some(ow) = out.as_mut() {
+            ow.truncated = true;
+        }
         return;
     }
     let old = std::mem::take(stmts);
@@ -324,6 +358,9 @@ fn list(cx: &Cx<'_>, stmts: &mut Vec<Stmt>, pairs: &mut Pairs, changed: &mut boo
             let lit = Rc::new(lit.clone());
             pairs.kill(x);
             pairs.add_lit(x, lit);
+            if let Some(ow) = out.as_mut() {
+                ow.locals.push(x);
+            }
             stmts.push(s);
             continue;
         }
@@ -334,68 +371,198 @@ fn list(cx: &Cx<'_>, stmts: &mut Vec<Stmt>, pairs: &mut Pairs, changed: &mut boo
             }
             pairs.kill(x);
             pairs.add(x, y);
+            if let Some(ow) = out.as_mut() {
+                ow.locals.push(x);
+            }
             // A declaration's initialiser may hold a lambda; a copy holds none.
             stmts.push(s);
             continue;
         }
         let mut inner = false;
-        let all = stmt(cx, &mut s, pairs, &mut inner, depth + 1);
-        // A copy removed inside writes nothing new: what the statement writes is then
-        // taken again, without it.
-        let w = if inner {
-            writes(cx, std::slice::from_ref(&s))
-        } else {
-            all
-        };
+        let need_writes = !pairs.is_empty() || out.is_some();
+        let w = stmt(cx, &mut s, pairs, &mut inner, need_writes, depth + 1);
         *changed |= inner;
-        match w {
-            Some(w) => pairs.kill_all(&w),
-            None => pairs.clear(),
+        if let Some(w) = w {
+            if !pairs.is_empty() {
+                if w.truncated {
+                    pairs.clear();
+                } else {
+                    pairs.kill_all(&w.locals);
+                }
+            }
+            if let Some(ow) = out.as_mut() {
+                merge_written(ow, &w);
+            }
         }
         stmts.push(s);
     }
-    stmts.extend(rest);
     if stopped {
+        if let Some(ow) = out.as_mut() {
+            ow.truncated = true;
+        }
         pairs.clear();
     }
+    stmts.extend(rest);
 }
 
 /// The nested lists of `s`, each entered with the pairs that hold at every way into it.
-/// Returns what `s` writes ([`writes`]), taken before its lists were rewritten.
+/// When `need_writes` is true, returns the locals written by `s` (after any inner copy
+/// removals, with `locals` sorted and deduped when `!truncated`).
 fn stmt(
     cx: &Cx<'_>,
     s: &mut Stmt,
     before: &Pairs,
     changed: &mut bool,
+    need_writes: bool,
     depth: usize,
-) -> Option<Vec<LocalId>> {
-    let all = writes(cx, std::slice::from_ref(s));
+) -> Option<Written> {
     if depth > WALK_DEPTH {
-        return all;
+        return need_writes.then(|| {
+            let mut w = Written::default();
+            w.stmts(std::slice::from_ref(s), 0);
+            let _ = cx.charge(w.nodes);
+            if !w.truncated {
+                w.locals.sort_unstable();
+                w.locals.dedup();
+            }
+            w
+        });
     }
+    let pre_all = if !before.is_empty()
+        && matches!(
+            s,
+            Stmt::Try { .. }
+                | Stmt::While { .. }
+                | Stmt::DoWhile { .. }
+                | Stmt::For { .. }
+                | Stmt::ForEach { .. }
+                | Stmt::ForIn { .. }
+                | Stmt::Switch { .. }
+        ) {
+        writes(cx, std::slice::from_ref(s))
+    } else {
+        None
+    };
     match s {
         Stmt::If { cond, then, else_ } => {
-            let entry = without(cx, before, writes_in(cx, &[cond]).as_deref());
+            let cond_w = if !before.is_empty() || need_writes {
+                let mut w = Written::default();
+                w.expr(cond, 1);
+                let _ = cx.charge(w.nodes);
+                if !w.truncated {
+                    w.locals.sort_unstable();
+                    w.locals.dedup();
+                }
+                Some(w)
+            } else {
+                None
+            };
+            let entry = if before.is_empty() {
+                Pairs::default()
+            } else {
+                without(
+                    cx,
+                    before,
+                    cond_w
+                        .as_ref()
+                        .filter(|w| !w.truncated)
+                        .map(|w| w.locals.as_slice()),
+                )
+            };
             lambdas(cx, cond, changed, depth);
-            let _ = cx.charge(entry.cost());
-            list(cx, then, &mut entry.clone(), changed, depth);
-            list(cx, else_, &mut { entry }, changed, depth);
+            let mut acc = need_writes.then(Written::default);
+            if let (Some(a), Some(cw)) = (acc.as_mut(), cond_w.as_ref()) {
+                merge_written(a, cw);
+            }
+            if !entry.is_empty() {
+                let _ = cx.charge(entry.cost());
+            }
+            list(cx, then, &mut entry.clone(), changed, acc.as_mut(), depth);
+            list(cx, else_, &mut { entry }, changed, acc.as_mut(), depth);
+            if let Some(a) = acc.as_mut() {
+                if !a.truncated {
+                    a.locals.sort_unstable();
+                    a.locals.dedup();
+                }
+            }
+            acc
         }
         Stmt::Nested(body) => {
-            let _ = cx.charge(before.cost());
-            list(cx, body, &mut before.clone(), changed, depth);
+            if !before.is_empty() {
+                let _ = cx.charge(before.cost());
+            }
+            let mut acc = need_writes.then(Written::default);
+            list(cx, body, &mut before.clone(), changed, acc.as_mut(), depth);
+            if let Some(a) = acc.as_mut() {
+                if !a.truncated {
+                    a.locals.sort_unstable();
+                    a.locals.dedup();
+                }
+            }
+            acc
         }
         Stmt::Synchronized { lock, body } => {
-            let mut entry = without(cx, before, writes_in(cx, &[lock]).as_deref());
+            let lock_w = if !before.is_empty() || need_writes {
+                let mut w = Written::default();
+                w.expr(lock, 1);
+                let _ = cx.charge(w.nodes);
+                if !w.truncated {
+                    w.locals.sort_unstable();
+                    w.locals.dedup();
+                }
+                Some(w)
+            } else {
+                None
+            };
+            let mut entry = if before.is_empty() {
+                Pairs::default()
+            } else {
+                without(
+                    cx,
+                    before,
+                    lock_w
+                        .as_ref()
+                        .filter(|w| !w.truncated)
+                        .map(|w| w.locals.as_slice()),
+                )
+            };
             lambdas(cx, lock, changed, depth);
-            list(cx, body, &mut entry, changed, depth);
+            let mut acc = need_writes.then(Written::default);
+            if let (Some(a), Some(lw)) = (acc.as_mut(), lock_w.as_ref()) {
+                merge_written(a, lw);
+            }
+            list(cx, body, &mut entry, changed, acc.as_mut(), depth);
+            if let Some(a) = acc.as_mut() {
+                if !a.truncated {
+                    a.locals.sort_unstable();
+                    a.locals.dedup();
+                }
+            }
+            acc
         }
         Stmt::Labeled { stmt: inner, .. } => {
             if let Stmt::Nested(body) = &mut **inner {
-                let _ = cx.charge(before.cost());
-                list(cx, body, &mut before.clone(), changed, depth + 1);
+                if !before.is_empty() {
+                    let _ = cx.charge(before.cost());
+                }
+                let mut acc = need_writes.then(Written::default);
+                list(
+                    cx,
+                    body,
+                    &mut before.clone(),
+                    changed,
+                    acc.as_mut(),
+                    depth + 1,
+                );
+                if let Some(a) = acc.as_mut() {
+                    if !a.truncated {
+                        a.locals.sort_unstable();
+                        a.locals.dedup();
+                    }
+                }
+                acc
             } else {
-                let _ = stmt(cx, inner, before, changed, depth + 1);
+                stmt(cx, inner, before, changed, need_writes, depth + 1)
             }
         }
         Stmt::Try {
@@ -404,28 +571,68 @@ fn stmt(
             catches,
             finally,
         } => {
-            let whole = without(cx, before, all.as_deref());
-            let inits: Vec<&Expr> = resources.iter().filter_map(|r| r.init.as_ref()).collect();
-            let mut entry = without(cx, before, writes_in(cx, &inits).as_deref());
-            // Resources declare their variables before the body.
-            let mut declared: Vec<LocalId> = resources.iter().map(|r| r.local).collect();
-            declared.sort_unstable();
-            declared.dedup();
-            entry.kill_all(&declared);
+            let whole = if before.is_empty() {
+                Pairs::default()
+            } else {
+                without(cx, before, pre_all.as_deref())
+            };
+            let mut entry = if before.is_empty() {
+                Pairs::default()
+            } else {
+                let inits: Vec<&Expr> = resources.iter().filter_map(|r| r.init.as_ref()).collect();
+                let mut e = without(cx, before, writes_in(cx, &inits).as_deref());
+                let mut declared: Vec<LocalId> = resources.iter().map(|r| r.local).collect();
+                declared.sort_unstable();
+                declared.dedup();
+                e.kill_all(&declared);
+                e
+            };
+            let mut acc = need_writes.then(Written::default);
+            if let Some(a) = acc.as_mut() {
+                for r in resources.iter() {
+                    a.locals.push(r.local);
+                    if let Some(e) = &r.init {
+                        a.expr(e, 1);
+                    }
+                }
+                let _ = cx.charge(a.nodes);
+                a.nodes = 0;
+                for c in catches.iter() {
+                    a.locals.push(c.param);
+                }
+            }
             for r in resources.iter_mut() {
                 if let Some(e) = &mut r.init {
                     lambdas(cx, e, changed, depth);
                 }
             }
-            list(cx, body, &mut entry, changed, depth);
+            list(cx, body, &mut entry, changed, acc.as_mut(), depth);
             for c in catches.iter_mut() {
-                let _ = cx.charge(whole.cost());
-                list(cx, &mut c.body, &mut whole.clone(), changed, depth);
+                if !whole.is_empty() {
+                    let _ = cx.charge(whole.cost());
+                }
+                list(
+                    cx,
+                    &mut c.body,
+                    &mut whole.clone(),
+                    changed,
+                    acc.as_mut(),
+                    depth,
+                );
             }
             if let Some(f) = finally {
-                let _ = cx.charge(whole.cost());
-                list(cx, f, &mut whole.clone(), changed, depth);
+                if !whole.is_empty() {
+                    let _ = cx.charge(whole.cost());
+                }
+                list(cx, f, &mut whole.clone(), changed, acc.as_mut(), depth);
             }
+            if let Some(a) = acc.as_mut() {
+                if !a.truncated {
+                    a.locals.sort_unstable();
+                    a.locals.dedup();
+                }
+            }
+            acc
         }
         Stmt::Expr(_)
         | Stmt::Declare { .. }
@@ -439,26 +646,74 @@ fn stmt(
                     lambdas(cx, e, changed, depth);
                 }
             });
+            need_writes.then(|| {
+                let mut w = Written::default();
+                w.stmts(std::slice::from_ref(s), 0);
+                let _ = cx.charge(w.nodes);
+                if !w.truncated {
+                    w.locals.sort_unstable();
+                    w.locals.dedup();
+                }
+                w
+            })
         }
         _ => {
             // Loops and switches: every list is entered from several places. Their own
             // expressions may hold lambdas.
+            let mut acc = need_writes.then(Written::default);
+            if let Some(a) = acc.as_mut() {
+                match s {
+                    Stmt::ForEach { var, .. } | Stmt::ForIn { var, .. } => a.locals.push(*var),
+                    _ => {}
+                }
+            }
             let mut whole: Option<Pairs> = None;
             walk::stmt_parts_mut(s, &mut |p| match p {
                 PartMut::Stmts(l) => {
-                    let w = whole.get_or_insert_with(|| without(cx, before, all.as_deref()));
-                    let _ = cx.charge(w.cost());
-                    list(cx, l, &mut w.clone(), changed, depth);
+                    let w = whole.get_or_insert_with(|| {
+                        if before.is_empty() {
+                            Pairs::default()
+                        } else {
+                            without(cx, before, pre_all.as_deref())
+                        }
+                    });
+                    if !w.is_empty() {
+                        let _ = cx.charge(w.cost());
+                    }
+                    list(cx, l, &mut w.clone(), changed, acc.as_mut(), depth);
                 }
                 PartMut::Stmt(inner) => {
-                    let w = whole.get_or_insert_with(|| without(cx, before, all.as_deref()));
-                    let _ = stmt(cx, inner, w, changed, depth + 1);
+                    let w = whole.get_or_insert_with(|| {
+                        if before.is_empty() {
+                            Pairs::default()
+                        } else {
+                            without(cx, before, pre_all.as_deref())
+                        }
+                    });
+                    if let Some(sub) = stmt(cx, inner, w, changed, need_writes, depth + 1) {
+                        if let Some(a) = acc.as_mut() {
+                            merge_written(a, &sub);
+                        }
+                    }
                 }
-                PartMut::Expr(e) => lambdas(cx, e, changed, depth),
+                PartMut::Expr(e) => {
+                    lambdas(cx, e, changed, depth);
+                    if let Some(a) = acc.as_mut() {
+                        a.expr(e, 1);
+                        let _ = cx.charge(a.nodes);
+                        a.nodes = 0;
+                    }
+                }
             });
+            if let Some(a) = acc.as_mut() {
+                if !a.truncated {
+                    a.locals.sort_unstable();
+                    a.locals.dedup();
+                }
+            }
+            acc
         }
     }
-    all
 }
 
 /// The block lambdas inside `e`, each entered with no pairs.
@@ -468,9 +723,9 @@ fn lambdas(cx: &Cx<'_>, e: &mut Expr, changed: &mut bool, depth: usize) {
     }
     walk::expr_parts_mut(e, &mut |p| match p {
         PartMut::Expr(x) => lambdas(cx, x, changed, depth + 1),
-        PartMut::Stmts(l) => list(cx, l, &mut Pairs::default(), changed, depth),
+        PartMut::Stmts(l) => list(cx, l, &mut Pairs::default(), changed, None, depth),
         PartMut::Stmt(s) => {
-            let _ = stmt(cx, s, &Pairs::default(), changed, depth + 1);
+            let _ = stmt(cx, s, &Pairs::default(), changed, false, depth + 1);
         }
     });
 }

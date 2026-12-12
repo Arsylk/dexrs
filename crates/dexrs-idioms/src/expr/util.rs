@@ -103,21 +103,6 @@ pub(crate) const fn prim_desc(p: Prim) -> &'static str {
     }
 }
 
-/// The Java name of primitive `p` (`int`), as the unboxing methods spell it.
-pub(crate) const fn prim_name(p: Prim) -> &'static str {
-    match p {
-        Prim::Boolean => "boolean",
-        Prim::Byte => "byte",
-        Prim::Char => "char",
-        Prim::Short => "short",
-        Prim::Int => "int",
-        Prim::Long => "long",
-        Prim::Float => "float",
-        Prim::Double => "double",
-        Prim::Void => "void",
-    }
-}
-
 // ---------------------------------------------------------------------------------------
 // Builders
 

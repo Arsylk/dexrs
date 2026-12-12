@@ -12,41 +12,68 @@ use crate::annotations::{self, Ref};
 /// Collects the declaration references of every class of `program`, in parallel over
 /// classes and merged in `ClassId` order.
 pub(crate) fn collect(program: &Program<'_>) -> DeclRefs {
-    let classes: Vec<&ClassDef> = program.classes().collect();
-    let per_class: Vec<(ClassId, Vec<RefKey>)> = classes
-        .par_iter()
-        .map(|c| (c.id, class_refs(program, c)))
-        .collect();
-    let mut out = DeclRefs::new();
-    for (from, keys) in per_class {
-        for k in keys {
-            out.add(k, from);
+    let s = program.symbols();
+    let type_count = s.type_count();
+    let mut type_class_of = vec![u32::MAX; type_count];
+    for (idx, slot) in type_class_of.iter_mut().enumerate() {
+        if let Ok(raw) = u32::try_from(idx) {
+            if let Some(c) = class_of(program, TypeId(raw)) {
+                *slot = c.0;
+            }
         }
+    }
+    let classes: Vec<&ClassDef> = program.classes().collect();
+    let chunks: Vec<Vec<(RefKey, ClassId)>> = classes
+        .par_chunks(128)
+        .map(|chunk| {
+            let mut local = Vec::new();
+            let mut scratch = Vec::new();
+            for c in chunk {
+                class_refs(program, c, &type_class_of, &mut scratch);
+                local.extend(scratch.iter().copied().map(|k| (k, c.id)));
+            }
+            local
+        })
+        .collect();
+    let total: usize = chunks.iter().map(Vec::len).sum();
+    let mut pairs = Vec::with_capacity(total);
+    for chunk in chunks {
+        pairs.extend(chunk);
+    }
+    pairs.par_sort_unstable();
+    let mut out = DeclRefs::new();
+    for (k, from) in pairs {
+        out.add(k, from);
     }
     out.finish();
     out
 }
 
 /// The references the declarations of `class` make.
-fn class_refs(program: &Program<'_>, class: &ClassDef) -> Vec<RefKey> {
+fn class_refs(
+    program: &Program<'_>,
+    class: &ClassDef,
+    type_class_of: &[u32],
+    out: &mut Vec<RefKey>,
+) {
+    out.clear();
     let s = program.symbols();
-    let mut out = Vec::new();
     let ty = |t: TypeId, out: &mut Vec<RefKey>| {
-        if let Some(c) = class_of(program, t) {
-            if c != class.ty {
-                out.push(RefKey::Class(c));
+        if let Some(&raw) = type_class_of.get(t.index()) {
+            if raw != u32::MAX && TypeId(raw) != class.ty {
+                out.push(RefKey::Class(TypeId(raw)));
             }
         }
     };
     if let Some(sup) = class.superclass {
-        ty(sup, &mut out);
+        ty(sup, out);
     }
     for &i in class.interfaces.iter() {
-        ty(i, &mut out);
+        ty(i, out);
     }
     for f in &class.fields {
         if let Some(sym) = s.get_field(f.id) {
-            ty(sym.ty, &mut out);
+            ty(sym.ty, out);
         }
     }
     for m in &class.methods {
@@ -56,28 +83,21 @@ fn class_refs(program: &Program<'_>, class: &ClassDef) -> Vec<RefKey> {
         let Some(proto) = s.get_proto(sym.proto) else {
             continue;
         };
-        ty(proto.ret, &mut out);
+        ty(proto.ret, out);
         for &p in &proto.params {
-            ty(p, &mut out);
+            ty(p, out);
         }
     }
     let anns = annotations::read(program, class);
     for a in anns.all() {
         annotations::refs_of(a, &mut |r| match r {
-            Ref::Class(t) => {
-                if let Some(c) = class_of(program, t) {
-                    if c != class.ty {
-                        out.push(RefKey::Class(c));
-                    }
-                }
-            }
+            Ref::Class(t) => ty(t, out),
             Ref::Field(f) => out.push(RefKey::Field(f)),
             Ref::Method(m) => out.push(RefKey::Method(m)),
         });
     }
     out.sort_unstable();
     out.dedup();
-    out
 }
 
 /// The class a type names: the type itself for a class type, the element class of an

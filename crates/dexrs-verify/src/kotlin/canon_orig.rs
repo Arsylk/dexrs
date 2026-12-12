@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use dexrs_ast::{ComposeElision, ComposeRole, MethodAst, UnitAst};
+use dexrs_idioms::{DeclRefs, RefKey};
 use dexrs_ir::{
     BlockId, ConstValue, Def, EdgeKind, ExternMethod, Fuel, InstId, InvokeKind, InvokeTarget,
     IrBuilder, MethodIr, Op, SwitchCase, SwitchTable, Terminator, TypeHint, ValueId,
@@ -81,9 +82,12 @@ fn is_suspended_field(
 }
 
 /// §6.1: Applies and independently verifies a coroutine `Inversion` on `ref_ir` (`ir_of(m)`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_coroutine_orig(
     program: &Program<'_>,
     kp: &KotlinProgram,
+    unit: Option<&UnitAst>,
+    stage_added_refs: Option<&DeclRefs>,
     reference: &(dyn Fn(MethodId) -> Option<MethodIr> + Sync),
     ref_ir: &MethodIr,
     inv: &Inversion,
@@ -265,28 +269,20 @@ pub(crate) fn apply_coroutine_orig(
             let is_cont_owner = is_cont_type(fs.class);
             if !is_cont_owner {
                 // Verify no other method in the program reads `fid`!
-                for c in program.classes() {
-                    for m in &c.methods {
-                        if m.id == ref_ir.method {
-                            continue;
-                        }
-                        if let Some(other_ir) = (reference)(m.id) {
-                            for inst in &other_ir.insts {
-                                if matches!(
-                                    inst.op,
-                                    Op::InstanceGet { field, .. } | Op::StaticGet { field: dexrs_ir::FieldTarget::Field(field), .. }
-                                        if field == fid
-                                ) {
-                                    return OrigOutcome::Rejected(Rejection {
-                                        kind: "coroutine-live-store".into(),
-                                        original: format!("field {}", fid.0).into(),
-                                        printed: format!("m{}", m.id.0).into(),
-                                        coroutine_check: Some(2),
-                                    });
-                                }
-                            }
-                        }
-                    }
+                if let Some(reader_mid) = find_other_field_reader(
+                    program,
+                    unit,
+                    stage_added_refs,
+                    reference,
+                    ref_ir.method,
+                    fid,
+                ) {
+                    return OrigOutcome::Rejected(Rejection {
+                        kind: "coroutine-live-store".into(),
+                        original: format!("field {}", fid.0).into(),
+                        printed: format!("m{}", reader_mid.0).into(),
+                        coroutine_check: Some(2),
+                    });
                 }
             }
         }
@@ -1425,6 +1421,7 @@ pub(crate) fn apply_compose_orig(
     program: &Program<'_>,
     kp: &KotlinProgram,
     unit: &UnitAst,
+    stage_added_refs: Option<&DeclRefs>,
     method_ast: &MethodAst,
     reference: &(dyn Fn(MethodId) -> Option<MethodIr> + Sync),
     ref_ir: &MethodIr,
@@ -1940,7 +1937,13 @@ pub(crate) fn apply_compose_orig(
                 } = inst.op
                 {
                     if kp.facts().holder_of_getter(cm).is_some()
-                        && count_method_call_sites_in_program(program, reference, cm) > 1
+                        && count_method_call_sites_in_program(
+                            program,
+                            unit,
+                            stage_added_refs,
+                            reference,
+                            cm,
+                        ) > 1
                     {
                         return OrigOutcome::Rejected(Rejection {
                             kind: "compose-singleton-multi-site".into(),
@@ -2567,33 +2570,189 @@ fn verify_restart_arg_order(
     true
 }
 
-/// Counts total call sites of `callee` across all methods with code in `program`.
+/// Returns the first method other than `self_method` in `program` whose reference IR reads `fid`.
+///
+/// Only reached when a deleted `LabelStore`/`SpillStore` targets a field outside any continuation
+/// Finds any method other than `self_method` that reads `fid` in `reference` IR.
+///
+/// Uses O(1) `program.field_reads(fid)` + `unit.classes` + `stage_added_refs` when complete
+/// xrefs are built, falling back to a full `program.classes()` scan only when xrefs are absent
+/// or truncated.
+fn find_other_field_reader(
+    program: &Program<'_>,
+    unit: Option<&UnitAst>,
+    stage_added_refs: Option<&DeclRefs>,
+    reference: &(dyn Fn(MethodId) -> Option<MethodIr> + Sync),
+    self_method: MethodId,
+    fid: FieldId,
+) -> Option<MethodId> {
+    let ir_reads_field = |mid: MethodId| -> bool {
+        let Some(other_ir) = (reference)(mid) else {
+            return false;
+        };
+        other_ir.insts.iter().any(|inst| {
+            matches!(
+                inst.op,
+                Op::InstanceGet { field, .. }
+                    | Op::StaticGet {
+                        field: dexrs_ir::FieldTarget::Field(field),
+                        ..
+                    } if field == fid
+            )
+        })
+    };
+
+    let xrefs_complete = program.has_xrefs() && !program.xref_stats().is_some_and(|s| s.truncated);
+    if xrefs_complete {
+        let mut candidates: BTreeSet<(usize, usize, MethodId)> = BTreeSet::new();
+        for site in program.field_reads(fid) {
+            if site.method != self_method {
+                if let Some((c, idx)) = program.method_def(site.method) {
+                    candidates.insert((c.id.index(), idx, site.method));
+                }
+            }
+        }
+        if let Some(u) = unit {
+            for cls in &u.classes {
+                for mem in &cls.members {
+                    if let dexrs_ast::MemberAst::Method(m) = mem {
+                        if m.id != self_method {
+                            if let Some((c, idx)) = program.method_def(m.id) {
+                                candidates.insert((c.id.index(), idx, m.id));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(added) = stage_added_refs {
+            for &cid in added.of(RefKey::Field(fid)) {
+                if let Some(c) = program.get_class_by_id(cid) {
+                    for (idx, m) in c.methods.iter().enumerate() {
+                        if m.id != self_method {
+                            candidates.insert((c.id.index(), idx, m.id));
+                        }
+                    }
+                }
+            }
+        }
+        for (_, _, mid) in candidates {
+            if ir_reads_field(mid) {
+                return Some(mid);
+            }
+        }
+        return None;
+    }
+
+    for c in program.classes() {
+        for m in &c.methods {
+            if m.id == self_method {
+                continue;
+            }
+            if ir_reads_field(m.id) {
+                return Some(m.id);
+            }
+        }
+    }
+    None
+}
+
+/// Counts total call sites of `callee` across all methods with code in `program` (capped at `2`
+/// since callers only check `> 1`).
+///
+/// When complete xrefs are built, checks `program.xrefs_to_method(callee)` + `unit.classes` +
+/// `stage_added_refs` (`RefKey::Method(callee)`) in O(|callers|) time, falling back to a full
+/// `program.classes()` scan only when xrefs are absent or truncated.
 fn count_method_call_sites_in_program(
     program: &Program<'_>,
+    unit: &UnitAst,
+    stage_added_refs: Option<&DeclRefs>,
     reference: &(dyn Fn(MethodId) -> Option<MethodIr> + Sync),
     callee: MethodId,
 ) -> usize {
+    let count_in_method = |mid: MethodId, count: &mut usize| -> bool {
+        if let Some(ir) = (reference)(mid) {
+            for inst in &ir.insts {
+                if matches!(
+                    inst.op,
+                    Op::Invoke {
+                        target: InvokeTarget::Method(cm),
+                        ..
+                    } if cm == callee
+                ) {
+                    *count += 1;
+                    if *count > 1 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+
     let mut count = 0usize;
-    for cls in program.classes() {
-        for m in &cls.methods {
-            if m.code.is_none() {
+    let mut seen = HashSet::new();
+    let xrefs_complete = program.has_xrefs() && !program.xref_stats().is_some_and(|s| s.truncated);
+    if xrefs_complete {
+        for site in program.xrefs_to_method(callee) {
+            if !seen.insert(site.method) {
                 continue;
             }
-            if let Some(ir) = (reference)(m.id) {
-                for inst in &ir.insts {
-                    if matches!(
-                        inst.op,
-                        Op::Invoke {
-                            target: InvokeTarget::Method(cm),
-                            ..
-                        } if cm == callee
-                    ) {
-                        count += 1;
-                        if count > 1 {
+            if program
+                .method_def(site.method)
+                .and_then(|(c, i)| c.methods.get(i))
+                .is_none_or(|m| m.code.is_none())
+            {
+                continue;
+            }
+            if count_in_method(site.method, &mut count) {
+                return count;
+            }
+        }
+        for cls in &unit.classes {
+            for mem in &cls.members {
+                let dexrs_ast::MemberAst::Method(m) = mem else {
+                    continue;
+                };
+                if !seen.insert(m.id) {
+                    continue;
+                }
+                if program
+                    .method_def(m.id)
+                    .and_then(|(c, i)| c.methods.get(i))
+                    .is_none_or(|md| md.code.is_none())
+                {
+                    continue;
+                }
+                if count_in_method(m.id, &mut count) {
+                    return count;
+                }
+            }
+        }
+        if let Some(added) = stage_added_refs {
+            for &cid in added.of(RefKey::Method(callee)) {
+                if let Some(c) = program.get_class_by_id(cid) {
+                    for m in &c.methods {
+                        if m.code.is_none() || !seen.insert(m.id) {
+                            continue;
+                        }
+                        if count_in_method(m.id, &mut count) {
                             return count;
                         }
                     }
                 }
+            }
+        }
+        return count;
+    }
+
+    for cls in program.classes() {
+        for m in &cls.methods {
+            if m.code.is_none() || !seen.insert(m.id) {
+                continue;
+            }
+            if count_in_method(m.id, &mut count) {
+                return count;
             }
         }
     }
@@ -2964,7 +3123,9 @@ mod tests {
                 remap,
             };
             let mut vfuel = Fuel::new(1_000_000);
-            let out = apply_coroutine_orig(&program, &kp, &lift, &ir, &inv, false, &mut vfuel);
+            let out = apply_coroutine_orig(
+                &program, &kp, None, None, &lift, &ir, &inv, false, &mut vfuel,
+            );
             match out {
                 OrigOutcome::Ok(_) => true,
                 OrigOutcome::Rejected(r) => panic!(
@@ -3034,7 +3195,9 @@ mod tests {
                 remap,
             };
             let mut vfuel = Fuel::new(1_000_000);
-            let out = apply_coroutine_orig(&program, &kp, &lift, &ir, &inv, false, &mut vfuel);
+            let out = apply_coroutine_orig(
+                &program, &kp, None, None, &lift, &ir, &inv, false, &mut vfuel,
+            );
             match out {
                 OrigOutcome::Rejected(r) => assert_eq!(
                     r.kind.as_ref(),
@@ -3115,7 +3278,9 @@ mod tests {
                 remap,
             };
             let mut vfuel = Fuel::new(1_000_000);
-            let out = apply_coroutine_orig(&program, &kp, &lift, &ir, &inv, false, &mut vfuel);
+            let out = apply_coroutine_orig(
+                &program, &kp, None, None, &lift, &ir, &inv, false, &mut vfuel,
+            );
             match out {
                 OrigOutcome::Rejected(r) => assert_eq!(
                     r.kind.as_ref(),

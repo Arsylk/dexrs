@@ -235,6 +235,53 @@ impl<'s, 'a> Cx<'s, 'a> {
         )
     }
 
+    /// Like [`new`](Self::new), but reuses precomputed `known` and `overload_cache`.
+    pub(crate) fn new_with_cache(
+        scope: &'s Scope<'a>,
+        locals: &'s [LocalDecl],
+        stmts: &[Stmt],
+        known: Known,
+        overload_cache: &'s RefCell<OverloadCache>,
+        units: u64,
+    ) -> Self {
+        if units == 0 {
+            return Self::exhausted_empty(
+                scope,
+                known,
+                locals,
+                SharedOverloadCache::Borrowed(overload_cache),
+            );
+        }
+        let mut left = units;
+        let mut exhausted = false;
+        let stability = if stmts.is_empty() {
+            BodyStability::default()
+        } else {
+            collect_body_stability(stmts, locals.len(), &mut || match left.checked_sub(1) {
+                Some(n) if !exhausted => {
+                    left = n;
+                    true
+                }
+                _ => {
+                    left = 0;
+                    exhausted = true;
+                    false
+                }
+            })
+        };
+        Self::build(
+            scope,
+            known,
+            locals,
+            None,
+            Cow::Owned(stability),
+            SharedOverloadCache::Borrowed(overload_cache),
+            units,
+            left,
+            exhausted,
+        )
+    }
+
     /// A context for standalone expression legalisation reusing precomputed `known` and
     /// `overload_cache` across all passes on the expression.
     pub(crate) fn with_known_and_cache(

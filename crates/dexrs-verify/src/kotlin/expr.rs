@@ -6,6 +6,10 @@
     reason = "length-checked parameter and argument slices in Kotlin expression lowering"
 )]
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use dexrs_ast::{
     ElvisDefault, Expr, ExprKind, JType, KBlock, KCall, KCatch, KLambda, KNew, KNull, KType,
     LambdaBody, LambdaOrigin, Literal, PropRef, PropertyAst, PropertyId, Provenance, RangeKind,
@@ -16,10 +20,10 @@ use dexrs_ir::{
     NumKind, TypeHint,
 };
 use dexrs_kotlin::{KotlinProgram, RuntimeRole};
-use dexrs_model::{FieldId, MethodId, Prim, Subtype, TypeId};
+use dexrs_model::{FieldId, MethodId, Prim, Program, StringId, Subtype, TypeId};
 
 use crate::Unverified;
-use crate::canon::{PSEUDO_COMPOSABLE_LAMBDA, PSEUDO_REMEMBER_KEYS};
+use crate::canon::{FxBuildHasher, PSEUDO_COMPOSABLE_LAMBDA, PSEUDO_REMEMBER_KEYS};
 use crate::java::expr::{
     box_desc, box_prim, convert_value, lower_cond, lower_expr, lower_expr_to_type,
     lower_expr_to_type_id, maybe_erasure_cast, unbox_prim,
@@ -31,6 +35,191 @@ use crate::java::{
 };
 use crate::kotlin::stmt::lower_kblock;
 use crate::ssa::{ActiveCatch, DraftOp, DraftVal};
+
+/// Fingerprint identifying a [`Program`] symbol-table state for [`KotlinVerifyMethodIndex`] reuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MethodIndexKey {
+    instance_id: u64,
+    is_finished: bool,
+    dex_count: usize,
+    method_count: usize,
+    type_count: usize,
+}
+
+impl MethodIndexKey {
+    fn of(program: &Program<'_>) -> Self {
+        let symbols = program.symbols();
+        Self {
+            instance_id: program.instance_id(),
+            is_finished: program.is_finished(),
+            dex_count: program.dex_count(),
+            method_count: symbols.method_count(),
+            type_count: symbols.type_count(),
+        }
+    }
+}
+
+/// Per-program read-only index of `Symbols` methods used by Kotlin unresolved-call lowering.
+///
+/// Built once per [`Program`] (shared via `Arc` across worker threads, with a thread-local fast
+/// slot) so lookups that previously scanned all `symbols.method_count()` methods per expression
+/// are O(1) hash/CSR slice lookups with exact ascending `MethodId` tie-breaking.
+struct KotlinVerifyMethodIndex {
+    /// CSR offsets into `class_methods`, indexed by `TypeId.0` (`len == type_count + 1`).
+    class_offsets: Box<[u32]>,
+    /// All `MethodId`s in `symbols`, grouped by `ms.class` in strictly ascending `MethodId` order.
+    class_methods: Box<[MethodId]>,
+    /// All `Lkotlin/` and `Lkotlinx/` methods in `symbols`, keyed by `ms.name`, in strictly
+    /// ascending `MethodId` order.
+    kotlin_facade_by_name: HashMap<StringId, Vec<MethodId>, FxBuildHasher>,
+}
+
+impl KotlinVerifyMethodIndex {
+    fn build(program: &Program<'_>) -> Self {
+        let symbols = program.symbols();
+        let type_count = symbols.type_count();
+        let method_count = symbols.method_count();
+
+        let mut is_kotlin_pkg = Vec::with_capacity(type_count);
+        for tid_idx in 0..type_count {
+            let desc = symbols.type_desc(TypeId(tid_idx as u32));
+            is_kotlin_pkg.push(desc.starts_with("Lkotlin/") || desc.starts_with("Lkotlinx/"));
+        }
+
+        let mut counts: Vec<u32> = vec![0; type_count];
+        let mut kotlin_facade_by_name: HashMap<StringId, Vec<MethodId>, FxBuildHasher> =
+            HashMap::with_hasher(FxBuildHasher);
+        for mid_idx in 0..method_count {
+            let mid = MethodId(mid_idx as u32);
+            let Some(ms) = symbols.get_method(mid) else {
+                continue;
+            };
+            let cidx = ms.class.0 as usize;
+            if let Some(cnt) = counts.get_mut(cidx) {
+                *cnt = cnt.saturating_add(1);
+            }
+            if is_kotlin_pkg.get(cidx).copied().unwrap_or(false) {
+                kotlin_facade_by_name.entry(ms.name).or_default().push(mid);
+            }
+        }
+
+        let mut class_offsets = Vec::with_capacity(type_count + 1);
+        let mut total = 0u32;
+        class_offsets.push(0);
+        for &c in &counts {
+            total = total.saturating_add(c);
+            class_offsets.push(total);
+        }
+
+        let mut cursors = class_offsets.clone();
+        let mut class_methods = vec![MethodId(0); total as usize];
+        for mid_idx in 0..method_count {
+            let mid = MethodId(mid_idx as u32);
+            let Some(ms) = symbols.get_method(mid) else {
+                continue;
+            };
+            let cidx = ms.class.0 as usize;
+            if let Some(pos) = cursors.get_mut(cidx) {
+                if let Some(slot) = class_methods.get_mut(*pos as usize) {
+                    *slot = mid;
+                    *pos = pos.saturating_add(1);
+                }
+            }
+        }
+
+        Self {
+            class_offsets: class_offsets.into_boxed_slice(),
+            class_methods: class_methods.into_boxed_slice(),
+            kotlin_facade_by_name,
+        }
+    }
+
+    #[inline]
+    fn methods_of_class(&self, ty: TypeId) -> &[MethodId] {
+        let idx = ty.0 as usize;
+        let (Some(&start), Some(&end)) = (
+            self.class_offsets.get(idx),
+            idx.checked_add(1)
+                .and_then(|next| self.class_offsets.get(next)),
+        ) else {
+            return &[];
+        };
+        self.class_methods
+            .get(start as usize..end as usize)
+            .unwrap_or(&[])
+    }
+
+    #[inline]
+    fn kotlin_facade_methods_named(&self, name: StringId) -> &[MethodId] {
+        self.kotlin_facade_by_name
+            .get(&name)
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+static SHARED_KOTLIN_METHOD_INDEX: Mutex<Option<(MethodIndexKey, Arc<KotlinVerifyMethodIndex>)>> =
+    Mutex::new(None);
+
+thread_local! {
+    static TLS_KOTLIN_METHOD_INDEX: RefCell<Option<(MethodIndexKey, Arc<KotlinVerifyMethodIndex>)>> =
+        const { RefCell::new(None) };
+}
+
+/// Clears the cached [`KotlinVerifyMethodIndex`] on the current thread and shared slot.
+pub(crate) fn clear_kotlin_method_index() {
+    TLS_KOTLIN_METHOD_INDEX.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+    if let Ok(mut guard) = SHARED_KOTLIN_METHOD_INDEX.lock() {
+        *guard = None;
+    }
+}
+
+fn with_kotlin_method_index<R>(
+    program: &Program<'_>,
+    f: impl FnOnce(&KotlinVerifyMethodIndex) -> R,
+) -> R {
+    let key = MethodIndexKey::of(program);
+    // Fast path: thread-local slot already matches `key` (zero locking).
+    let tls_hit: Option<Arc<KotlinVerifyMethodIndex>> = TLS_KOTLIN_METHOD_INDEX.with(|cell| {
+        cell.try_borrow().ok().and_then(|slot| {
+            slot.as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, a)| Arc::clone(a))
+        })
+    });
+    if let Some(arc) = tls_hit {
+        return f(&arc);
+    }
+
+    // Slow path (once per worker thread per Program): check/populate shared slot.
+    let shared_arc = if let Ok(mut guard) = SHARED_KOTLIN_METHOD_INDEX.lock() {
+        if let Some((k, arc)) = guard.as_ref() {
+            if *k == key {
+                Arc::clone(arc)
+            } else {
+                let built = Arc::new(KotlinVerifyMethodIndex::build(program));
+                *guard = Some((key, Arc::clone(&built)));
+                built
+            }
+        } else {
+            let built = Arc::new(KotlinVerifyMethodIndex::build(program));
+            *guard = Some((key, Arc::clone(&built)));
+            built
+        }
+    } else {
+        Arc::new(KotlinVerifyMethodIndex::build(program))
+    };
+
+    TLS_KOTLIN_METHOD_INDEX.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = Some((key, Arc::clone(&shared_arc)));
+        }
+    });
+    f(&shared_arc)
+}
 
 /// Dispatches a Kotlin-only [`ExprKind`] variant when lowering a Kotlin unit.
 pub(crate) fn lower_kotlin_expr<'a>(
@@ -5666,117 +5855,80 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
     if let Some(recv_e) = recv {
         if name == "kotlinx.coroutines.launch" || name == "launch" {
             if let Some(bk) = symbols.lookup_type("Lkotlinx/coroutines/BuildersKt;") {
-                for mid_idx in 0..symbols.method_count() {
-                    let mid = MethodId(mid_idx as u32);
-                    if let Some(ms) = symbols.get_method(mid) {
-                        if ms.class == bk && symbols.get_string(ms.name) == Some("launch$default") {
-                            let proto_params: Vec<TypeId> = symbols
-                                .get_proto(ms.proto)
-                                .map_or_else(Vec::new, |p| p.params.to_vec());
-                            if proto_params.len() == 6 {
-                                let scope_v = lower_expr(low, recv_e, true, fuel)?;
-                                let mut argv = vec![scope_v];
-                                let mut mask = 0i32;
-                                // Kotlin signature: `launch(context = Empty, start = DEFAULT, block)`.
-                                match args.len() {
-                                    1 => {
-                                        mask = 3;
-                                        argv.push(zero_for_type_id(
-                                            low,
-                                            proto_params[1],
-                                            prov,
-                                            fuel,
-                                        )?);
-                                        argv.push(zero_for_type_id(
-                                            low,
-                                            proto_params[2],
-                                            prov,
-                                            fuel,
-                                        )?);
-                                        argv.push(lower_expr_to_type_id(
-                                            low,
-                                            &args[0],
-                                            proto_params[3],
-                                            fuel,
-                                        )?);
+                let launch_default_sid = symbols.lookup_string("launch$default");
+                let launch_match: Option<(MethodId, Vec<TypeId>)> =
+                    launch_default_sid.and_then(|lsid| {
+                        with_kotlin_method_index(low.cx.program, |idx| {
+                            for &mid in idx.methods_of_class(bk) {
+                                if let Some(ms) = symbols.get_method(mid) {
+                                    if ms.name == lsid {
+                                        let proto_params: Vec<TypeId> = symbols
+                                            .get_proto(ms.proto)
+                                            .map_or_else(Vec::new, |p| p.params.to_vec());
+                                        if proto_params.len() == 6 {
+                                            return Some((mid, proto_params));
+                                        }
                                     }
-                                    2 => {
-                                        mask = 2;
-                                        argv.push(lower_expr_to_type_id(
-                                            low,
-                                            &args[0],
-                                            proto_params[1],
-                                            fuel,
-                                        )?);
-                                        argv.push(zero_for_type_id(
-                                            low,
-                                            proto_params[2],
-                                            prov,
-                                            fuel,
-                                        )?);
-                                        argv.push(lower_expr_to_type_id(
-                                            low,
-                                            &args[1],
-                                            proto_params[3],
-                                            fuel,
-                                        )?);
-                                    }
-                                    3 => {
-                                        argv.push(lower_expr_to_type_id(
-                                            low,
-                                            &args[0],
-                                            proto_params[1],
-                                            fuel,
-                                        )?);
-                                        argv.push(lower_expr_to_type_id(
-                                            low,
-                                            &args[1],
-                                            proto_params[2],
-                                            fuel,
-                                        )?);
-                                        argv.push(lower_expr_to_type_id(
-                                            low,
-                                            &args[2],
-                                            proto_params[3],
-                                            fuel,
-                                        )?);
-                                    }
-                                    _ => break,
                                 }
-                                let mv = low
-                                    .ssa
-                                    .emit_const(
-                                        ConstValue::I32(mask),
-                                        TypeHint::Int32,
-                                        symbols.lookup_type("I"),
-                                        prov,
-                                        fuel,
-                                    )
-                                    .map_err(ssa_to_unverified)?;
-                                let nv = low
-                                    .ssa
-                                    .emit_const(
-                                        ConstValue::I32(0),
-                                        TypeHint::Null,
-                                        None,
-                                        prov,
-                                        fuel,
-                                    )
-                                    .map_err(ssa_to_unverified)?;
-                                argv.push(mv);
-                                argv.push(nv);
-                                return emit_invoke_result(
-                                    low,
-                                    InvokeKind::Static,
-                                    InvokeTarget::Method(mid),
-                                    argv,
-                                    ret_jty,
-                                    prov,
-                                    need_val,
-                                    fuel,
-                                );
                             }
+                            None
+                        })
+                    });
+                if let Some((mid, proto_params)) = launch_match {
+                    let scope_v = lower_expr(low, recv_e, true, fuel)?;
+                    let mut argv = vec![scope_v];
+                    let mut mask = 0i32;
+                    // Kotlin signature: `launch(context = Empty, start = DEFAULT, block)`.
+                    let arity_ok = match args.len() {
+                        1 => {
+                            mask = 3;
+                            argv.push(zero_for_type_id(low, proto_params[1], prov, fuel)?);
+                            argv.push(zero_for_type_id(low, proto_params[2], prov, fuel)?);
+                            argv.push(lower_expr_to_type_id(low, &args[0], proto_params[3], fuel)?);
+                            true
                         }
+                        2 => {
+                            mask = 2;
+                            argv.push(lower_expr_to_type_id(low, &args[0], proto_params[1], fuel)?);
+                            argv.push(zero_for_type_id(low, proto_params[2], prov, fuel)?);
+                            argv.push(lower_expr_to_type_id(low, &args[1], proto_params[3], fuel)?);
+                            true
+                        }
+                        3 => {
+                            argv.push(lower_expr_to_type_id(low, &args[0], proto_params[1], fuel)?);
+                            argv.push(lower_expr_to_type_id(low, &args[1], proto_params[2], fuel)?);
+                            argv.push(lower_expr_to_type_id(low, &args[2], proto_params[3], fuel)?);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if arity_ok {
+                        let mv = low
+                            .ssa
+                            .emit_const(
+                                ConstValue::I32(mask),
+                                TypeHint::Int32,
+                                symbols.lookup_type("I"),
+                                prov,
+                                fuel,
+                            )
+                            .map_err(ssa_to_unverified)?;
+                        let nv = low
+                            .ssa
+                            .emit_const(ConstValue::I32(0), TypeHint::Null, None, prov, fuel)
+                            .map_err(ssa_to_unverified)?;
+                        argv.push(mv);
+                        argv.push(nv);
+                        return emit_invoke_result(
+                            low,
+                            InvokeKind::Static,
+                            InvokeTarget::Method(mid),
+                            argv,
+                            ret_jty,
+                            prov,
+                            need_val,
+                            fuel,
+                        );
                     }
                 }
             }
@@ -6057,24 +6209,27 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
             } else {
                 "Lkotlin/collections/CollectionsKt;"
             };
-            if let Some(ck) = symbols.lookup_type(facade_desc) {
-                for mid_idx in 0..symbols.method_count() {
-                    let mid = MethodId(mid_idx as u32);
-                    if let Some(ms) = symbols.get_method(mid) {
-                        if ms.class == ck && symbols.get_string(ms.name) == Some(mn) {
-                            let rv = lower_expr(low, r_expr, true, fuel)?;
-                            return emit_invoke_result(
-                                low,
-                                InvokeKind::Static,
-                                InvokeTarget::Method(mid),
-                                vec![rv],
-                                ret_jty,
-                                prov,
-                                need_val,
-                                fuel,
-                            );
-                        }
-                    }
+            if let (Some(ck), Some(mn_sid)) =
+                (symbols.lookup_type(facade_desc), symbols.lookup_string(mn))
+            {
+                let found_mid = with_kotlin_method_index(low.cx.program, |idx| {
+                    idx.kotlin_facade_methods_named(mn_sid)
+                        .iter()
+                        .copied()
+                        .find(|&mid| symbols.get_method(mid).is_some_and(|ms| ms.class == ck))
+                });
+                if let Some(mid) = found_mid {
+                    let rv = lower_expr(low, r_expr, true, fuel)?;
+                    return emit_invoke_result(
+                        low,
+                        InvokeKind::Static,
+                        InvokeTarget::Method(mid),
+                        vec![rv],
+                        ret_jty,
+                        prov,
+                        need_val,
+                        fuel,
+                    );
                 }
             }
         }
@@ -6356,39 +6511,63 @@ pub(crate) fn lower_kotlin_synth_call<'a>(
     let alt_lambda_name = simple_name
         .contains("$lmb$")
         .then(|| simple_name.replace("$lmb$", "$lambda$"));
-    let def_name = format!("{simple_name}$default");
-    let mut best_default: Option<MethodId> = None;
-    let mut best_direct: Option<MethodId> = None;
-    for mid_idx in 0..symbols.method_count() {
-        let mid = MethodId(mid_idx as u32);
-        let Some(ms) = symbols.get_method(mid) else {
-            continue;
+    let expected_arity = args.len() + usize::from(recv.is_some());
+    let expected_ret = erase_jtype(symbols, ret_jty);
+    let simple_sid = symbols.lookup_string(simple_name);
+    let alt_sid = alt_lambda_name
+        .as_deref()
+        .and_then(|alt| symbols.lookup_string(alt));
+    let (mut best_direct, best_default) = with_kotlin_method_index(low.cx.program, |idx| {
+        let direct_matches = |mid: MethodId| -> bool {
+            symbols
+                .get_method(mid)
+                .and_then(|ms| symbols.get_proto(ms.proto))
+                .is_some_and(|pr| {
+                    pr.params.len() == expected_arity && expected_ret.is_none_or(|rt| pr.ret == rt)
+                })
         };
-        let cdesc = symbols.type_desc(ms.class);
-        if !cdesc.starts_with("Lkotlin/") && !cdesc.starts_with("Lkotlinx/") && ms.class != class {
-            continue;
+
+        // First matching direct call across `Lkotlin/`/`Lkotlinx/` facades and `class`, keeping
+        // the exact smallest `MethodId` to match a linear scan of `0..symbols.method_count()`.
+        let facade_direct = simple_sid.and_then(|sid| {
+            idx.kotlin_facade_methods_named(sid)
+                .iter()
+                .copied()
+                .find(|&mid| direct_matches(mid))
+        });
+        let class_direct = if simple_sid.is_some() || alt_sid.is_some() {
+            idx.methods_of_class(class).iter().copied().find(|&mid| {
+                symbols.get_method(mid).is_some_and(|ms| {
+                    (simple_sid == Some(ms.name) || alt_sid == Some(ms.name)) && direct_matches(mid)
+                })
+            })
+        } else {
+            None
+        };
+        let direct = match (facade_direct, class_direct) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if direct.is_some() {
+            return (direct, None);
         }
-        let Some(mname) = symbols.get_string(ms.name) else {
-            continue;
-        };
-        if mname == def_name {
-            best_default.get_or_insert(mid);
-        } else if mname == simple_name
-            || (ms.class == class && alt_lambda_name.as_deref().is_some_and(|alt| mname == alt))
-        {
-            if let Some(pr) = symbols.get_proto(ms.proto) {
-                let expected_arity = args.len() + usize::from(recv.is_some());
-                if pr.params.len() == expected_arity {
-                    // Check return type matches `ret_jty` if known.
-                    let ret_ok = erase_jtype(symbols, ret_jty).is_none_or(|rt| pr.ret == rt);
-                    if ret_ok {
-                        best_direct = Some(mid);
-                        break;
-                    }
-                }
+
+        // Only look up `{simple_name}$default` when no direct match was found.
+        let def_name = format!("{simple_name}$default");
+        let default = symbols.lookup_string(&def_name).and_then(|dsid| {
+            let facade_def = idx.kotlin_facade_methods_named(dsid).first().copied();
+            let class_def = idx
+                .methods_of_class(class)
+                .iter()
+                .copied()
+                .find(|&mid| symbols.get_method(mid).is_some_and(|ms| ms.name == dsid));
+            match (facade_def, class_def) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
             }
-        }
-    }
+        });
+        (None, default)
+    });
     if best_direct.is_none() && recv.is_none() {
         if let Some(kp) = low.cx.kotlin {
             if let Some(cid) = low.cx.program.class_id(class) {
@@ -6829,4 +7008,71 @@ fn lower_coroutine_builder<'a>(
     }
 
     Ok(res_val)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dexrs_container::Artifact;
+
+    #[test]
+    fn kotlin_method_index_matches_linear_scan_and_keys_by_instance_id() {
+        let mut p1 = Program::new();
+        p1.finish().unwrap();
+        let mut p2 = Program::new();
+        p2.finish().unwrap();
+        assert_ne!(MethodIndexKey::of(&p1), MethodIndexKey::of(&p2));
+
+        let path = dexrs_testkit::fixtures_dir().join("kotlin-coroutines.dex");
+        let artifact = Artifact::open(&path).unwrap();
+        let entries = artifact.dex_entries().unwrap();
+        let mut prog = Program::new();
+        for entry in &entries {
+            let dex = entry.open().unwrap();
+            prog.add_dex(&entry.to_string(), dex, dexrs_model::Role::Primary)
+                .unwrap();
+        }
+        prog.finish().unwrap();
+
+        let symbols = prog.symbols();
+        with_kotlin_method_index(&prog, |idx| {
+            // Check exact match against linear scan for every type in `symbols`.
+            for tid_idx in 0..symbols.type_count() {
+                let ty = TypeId(tid_idx as u32);
+                let expected: Vec<MethodId> = (0..symbols.method_count())
+                    .map(|i| MethodId(i as u32))
+                    .filter(|&mid| symbols.get_method(mid).is_some_and(|ms| ms.class == ty))
+                    .collect();
+                assert_eq!(idx.methods_of_class(ty), expected.as_slice());
+            }
+
+            // Check exact match for `Lkotlin/` + `Lkotlinx/` facade methods by name.
+            for name in [
+                "launch$default",
+                "sumOfInt",
+                "joinToString$default",
+                "invoke",
+            ] {
+                let Some(sid) = symbols.lookup_string(name) else {
+                    continue;
+                };
+                let expected: Vec<MethodId> = (0..symbols.method_count())
+                    .map(|i| MethodId(i as u32))
+                    .filter(|&mid| {
+                        symbols.get_method(mid).is_some_and(|ms| {
+                            let desc = symbols.type_desc(ms.class);
+                            ms.name == sid
+                                && (desc.starts_with("Lkotlin/") || desc.starts_with("Lkotlinx/"))
+                        })
+                    })
+                    .collect();
+                assert_eq!(idx.kotlin_facade_methods_named(sid), expected.as_slice());
+            }
+        });
+
+        crate::canon::clear_canon_cache();
+        TLS_KOTLIN_METHOD_INDEX.with(|cell| {
+            assert!(cell.borrow().is_none());
+        });
+    }
 }

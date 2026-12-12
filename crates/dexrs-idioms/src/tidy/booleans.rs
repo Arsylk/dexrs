@@ -55,6 +55,15 @@ impl Pass for BooleanStatements {
             },
         )
     }
+
+    fn run_tracking(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+    ) -> Option<(bool, Vec<dexrs_model::MethodId>)> {
+        Some(crate::expr::cx::track_pass(|| self.run(unit, facts, fuel)))
+    }
 }
 
 /// The literal a statement list returns, when it is exactly `return true;` or `return

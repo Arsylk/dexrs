@@ -136,18 +136,27 @@ impl<'a, 'p> UnboxingIndex<'a, 'p> {
         }
     }
 
-    /// The program enums whose constants are exactly `names` in ordinal order. Scans every
-    /// class at one fuel each, filters by the constant fields' names (no lift), and lifts only
-    /// the `<clinit>` of the enums left. `None` when the budget ran out (nothing is cached).
+    /// The program enums whose constants are exactly `names` in ordinal order. Scans only
+    /// direct subclasses of `java.lang.Enum` (already indexed in `ClassId` order by the
+    /// program hierarchy) at one fuel each, filters by the constant fields' names (no lift),
+    /// and lifts only the `<clinit>` of the enums left. `None` when the budget ran out
+    /// (nothing is cached).
     fn enums_named(&mut self, names: &[String], fuel: &mut Fuel) -> Option<Vec<EnumInfo>> {
         if let Some(found) = self.enums_by_names.get(names) {
             return Some(found.clone());
         }
         let s = self.program.symbols();
+        let Some(enum_ty) = s.lookup_type("Ljava/lang/Enum;") else {
+            self.enums_by_names.insert(names.to_vec(), Vec::new());
+            return Some(Vec::new());
+        };
         let wanted: BTreeSet<&str> = names.iter().map(String::as_str).collect();
         let mut found = Vec::new();
-        for def in self.program.classes() {
+        for &cid in self.program.subclasses(enum_ty) {
             fuel.consume(1).ok()?;
+            let Some(def) = self.program.get_class_by_id(cid) else {
+                continue;
+            };
             if !def.access.is_enum() {
                 continue;
             }

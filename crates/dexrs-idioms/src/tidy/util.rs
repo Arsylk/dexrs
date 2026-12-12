@@ -188,28 +188,55 @@ pub(crate) fn any_stmt(stmts: &[Stmt], pred: impl FnMut(&Stmt) -> bool) -> bool 
 }
 
 /// Whether `stmts` hold a jump to `label`, `break` or `continue` (a walk cut short answers
-/// yes).
+/// yes). Short-circuits immediately on the first match.
 pub(crate) fn names_label(stmts: &[Stmt], label: LabelId) -> bool {
-    let hit = std::cell::Cell::new(false);
-    let w = walk::for_each_node(
-        stmts,
-        &mut |x| {
-            if matches!(x, Stmt::Break(Some(l)) | Stmt::Continue(Some(l)) if *l == label) {
-                hit.set(true);
+    fn in_stmts(stmts: &[Stmt], label: LabelId, depth: usize) -> bool {
+        if depth > WALK_DEPTH {
+            return true;
+        }
+        for s in stmts {
+            if matches!(s, Stmt::Break(Some(l)) | Stmt::Continue(Some(l)) if *l == label) {
+                return true;
             }
-        },
-        &mut |e| {
-            if let ExprKind::Elvis { default, .. } = &e.kind {
-                if matches!(
-                    **default,
-                    ElvisDefault::Break(Some(l)) | ElvisDefault::Continue(Some(l)) if l == label
-                ) {
-                    hit.set(true);
+            let mut hit = false;
+            walk::stmt_parts(s, &mut |p| {
+                if !hit {
+                    hit = match p {
+                        walk::Part::Stmts(l) => in_stmts(l, label, depth + 1),
+                        walk::Part::Expr(e) => in_expr(e, label, depth + 1),
+                    };
                 }
+            });
+            if hit {
+                return true;
             }
-        },
-    );
-    hit.get() || w.truncated
+        }
+        false
+    }
+    fn in_expr(e: &Expr, label: LabelId, depth: usize) -> bool {
+        if depth > WALK_DEPTH {
+            return true;
+        }
+        if let ExprKind::Elvis { default, .. } = &e.kind {
+            if matches!(
+                **default,
+                ElvisDefault::Break(Some(l)) | ElvisDefault::Continue(Some(l)) if l == label
+            ) {
+                return true;
+            }
+        }
+        let mut hit = false;
+        walk::expr_parts(e, &mut |p| {
+            if !hit {
+                hit = match p {
+                    walk::Part::Expr(x) => in_expr(x, label, depth + 1),
+                    walk::Part::Stmts(l) => in_stmts(l, label, depth + 1),
+                };
+            }
+        });
+        hit
+    }
+    in_stmts(stmts, label, 0)
 }
 
 /// What a jump out of a statement list may target, for [`jumps_out`].
