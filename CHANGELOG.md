@@ -2,6 +2,26 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.5.0] - 2026-12-13
+
+Wave 11 release: `dexrs-vm` sandbox supercharge with pure-Rust `MD5`/`SHA-1`/`CRC32`/`Adler32`, `jdkhelper` JCE superclass canonicalization, non-mutating `--overlay` (`.dex`/`.java`) + `--wire` method wiring, `Ldexrs/Vm;` bridge intrinsics, universal `\uXXXX`/renamed-symbol/homoglyph resolution, structured `missing_env` diagnostics, and full MCP/LSP `eval_method` parity.
+
+### Highlights
+
+- **Pure-Rust Crypto & `jdkhelper` Superclass Canonicalization (`dexrs-vm`, `tools/jdkhelper`)**
+  - Added pure-Rust RFC 1321 `MD5`, FIPS 180-4 `SHA-1`, and `java.util.zip.CRC32`/`Adler32` (with sessionless `new-instance`, API 33 gating on `Checksum.update([B)V`, and `ArrayIndexOutOfBoundsException` throw classification) with zero new external crates.
+  - Fixed `tools/jdkhelper/src/jdkhelper/SessionStore.java` (`whitelistedClassDescriptor`) to walk superclasses up to whitelisted public API classes (fixing `MessageDigest$Delegate$CloneableDelegate`, `sun.nio.cs.UTF_8`, etc.; **3,188/3,188** JVM self-tests).
+- **Non-Mutating Overlays, Method Wiring & `SandboxHookHost` (`dexrs-vm`, `dexrs-plugin`, `dexrs-server`, `dexrs`)**
+  - Added `SandboxHookHost` trait and declarative `MethodWire` redirects (`--wire <target>=<replacement>`, MCP/LSP `wires`) with re-entry guard, strict parameter/return type validation, and `InvokeKind::Super`/`Direct` protection — zero mutation of target APK/DEX bytecode.
+  - Added repeatable `--overlay <file.dex|file.java>` (CLI) and `overlays` (`dex_path`/`java_path`/`java_source` in MCP/LSP): auto-compiles `.java` overlays via isolated `javac --release 11 -proc:none -implicit:none -sourcepath "" -J-Xmx256m` + `d8` in exclusive mode-`0700` temp dirs with 30s timeout, 64 KiB/stream cap, source-line redaction on `java_path`, remote-HTTP host-path gating, and strict class-name collision refusal.
+- **Built-in `Ldexrs/Vm;` Bridge & Universal Unicode/Renamed-Symbol Ergonomics**
+  - Added 8 sandbox-only `Ldexrs/Vm;` intrinsics (`callStatic`, `callVirtual`, `callDirect`, `newInstance`, `getStatic`, `setStatic`, `getField`, `setField`) plus auto-injected compile-only `dexrs/Vm.java` stub so `.java` overlays can invoke Cyrillic, Greek, Arabic-diacritic, Java-keyword (`short`), or `private` target members in pure ASCII without DEX string-table patching.
+  - Added single-pass `\uXXXX` Unicode escape decoding across CLI and MCP/LSP `eval_method`, analyst-renamed class/method resolution from `project.renames`, and confusable Cyrillic/Greek homoglyph + exact-name signature suggestions on `SymbolNotFound`.
+- **Zero-Boilerplate Sandbox Environment & Full MCP/LSP Parity**
+  - Added default silent `android.util.Log`, `System.out`/`err` `PrintStream`, and `Throwable.printStackTrace()` stubs in `EvalMode::Sandbox` (`--no-silent-logging` to disable; `PureFold` untouched), read-only program reflection (`Class.getDeclaredMethods/getMethods/getDeclaredFields/getFields`, `Method`/`Field`/`Constructor.getModifiers()`), and structured `MissingEnv` (`missing_env`) diagnostics.
+  - Flipped MCP/LSP `eval_method` `use_jdk_helper` default to **`true`**, propagated `min_sdk` into `dexrs-vm` and `JdkSession`, cached `embedded_framework()` in `OnceLock`, and dropped unused `build_xrefs()` in `eval.rs`.
+- **Verification**: full `./scripts/check.sh --apk` green (`3,341/3,341` dev, `260/260` release oracle/deobf, `63/63` real-APK, `192/192` neutrality, `3,188/3,188` JVM self-tests, 0 clippy/rustdoc warnings).
+
 ## [0.4.1] - 2026-12-13
 
 Wave 10 release: NP Manager interprocedural deobfuscation crack, in-source `R.*` resource annotations (LSP / MCP / CLI `--resolve-resources`), Wave 9B Kotlin Compose & verifier rejection push (`-25.8%` rejections on `mobywatel`), and `O(N)` placement tail fix (`4.45×` faster on 8k unplaced classes).
