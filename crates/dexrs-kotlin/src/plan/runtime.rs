@@ -3833,6 +3833,8 @@ fn resolve_compose_context_roles(
     let mut excluded_voids: BTreeSet<MethodId> = skip_to_ends.clone();
     excluded_voids.extend(out.methods(R::StartDefaults));
     excluded_voids.extend(out.methods(R::EndDefaults));
+    excluded_voids.extend(out.methods(R::EndReplaceGroup));
+    excluded_voids.extend(out.methods(R::EndMovableGroup));
 
     for (start_role, end_role) in [
         (R::StartReplaceGroup, R::EndReplaceGroup),
@@ -3905,6 +3907,215 @@ fn resolve_compose_context_roles(
                 }));
                 out.set(end_role, res);
             }
+        }
+    }
+
+    // 4. `getSkipping()Z` when Compose 1.8+ `shouldExecute` dominated the sampled composables:
+    //    scan `()Z` methods on `composer_iface` (excluding `getDefaultsInvalid`) via their own
+    //    xrefs for the unique method whose true branch calls only `skipToGroupEnd()V`.
+    if !out.get(R::GetSkipping).is_resolved() && !skip_to_ends.is_empty() {
+        let gdi_set: BTreeSet<MethodId> = out.methods(R::GetDefaultsInvalid).into_iter().collect();
+        let mut gs_cands: BTreeSet<MethodId> = BTreeSet::new();
+        for &m in all_x_ms {
+            if !is_on_iface(m) || gdi_set.contains(&m) || shape::proto_desc(p, m) != "()Z" {
+                continue;
+            }
+            for site in p.xrefs_to_method(m).iter().take(16) {
+                let Some(ir) = cx.lift(site.method) else {
+                    continue;
+                };
+                for b in &ir.blocks {
+                    let Terminator::If {
+                        cond,
+                        lhs,
+                        rhs: None,
+                        then_,
+                        else_,
+                    } = b.term
+                    else {
+                        continue;
+                    };
+                    let Some(Op::Invoke {
+                        target: InvokeTarget::Method(cm),
+                        ..
+                    }) = shape::def_op(&ir, lhs)
+                    else {
+                        continue;
+                    };
+                    if *cm != m {
+                        continue;
+                    }
+                    let skip_bb = match cond {
+                        Cond::Ne => then_,
+                        Cond::Eq => else_,
+                        _ => continue,
+                    };
+                    if let Some(sb) = ir.block(skip_bb) {
+                        let calls_in_sb: Vec<MethodId> = sb
+                            .insts
+                            .iter()
+                            .filter_map(|&ii| match ir.inst(ii)?.op {
+                                Op::Invoke {
+                                    target: InvokeTarget::Method(c2),
+                                    ..
+                                } => Some(c2),
+                                _ => None,
+                            })
+                            .collect();
+                        if let [only] = calls_in_sb.as_slice() {
+                            if skip_to_ends.contains(only) {
+                                gs_cands.insert(m);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if gs_cands.contains(&m) {
+                    break;
+                }
+            }
+        }
+        if !gs_cands.is_empty() {
+            let res = one(gs_cands.into_iter().map(RoleMember::Method).collect());
+            if res.is_resolved() {
+                out.set(R::GetSkipping, res);
+            }
+        }
+    }
+
+    // 5. Secondary `startReplaceableGroup(I)V` / `endReplaceableGroup()V` pair on `Composer`:
+    //    Compose 1.8 keeps both `startReplaceGroup`/`endReplaceGroup` and deprecated
+    //    `startReplaceableGroup`/`endReplaceableGroup` for precompiled libraries (e.g. Lottie).
+    //    Only run when both roles were resolved by `Shape` (never overwrite exact-name
+    //    resolutions, which already include `startReplaceableGroup`/`endReplaceableGroup`).
+    if matches!(
+        (out.get(R::StartReplaceGroup), out.get(R::EndReplaceGroup)),
+        (
+            RoleResolution::Resolved {
+                by: ResolvedBy::Shape,
+                ..
+            },
+            RoleResolution::Resolved {
+                by: ResolvedBy::Shape,
+                ..
+            }
+        )
+    ) {
+        let mut sr_ms: Vec<MethodId> = out.methods(R::StartReplaceGroup);
+        let mut er_ms: Vec<MethodId> = out.methods(R::EndReplaceGroup);
+        let existing_starts: BTreeSet<MethodId> = sr_ms.iter().copied().collect();
+        let mut extra_pairs: Vec<(MethodId, MethodId)> = Vec::new();
+        for &cand_start in all_x_ms {
+            if !is_on_iface(cand_start)
+                || existing_starts.contains(&cand_start)
+                || shape::proto_desc(p, cand_start) != "(I)V"
+            {
+                continue;
+            }
+            let xrefs = p.xrefs_to_method(cand_start);
+            if xrefs.is_empty() {
+                continue;
+            }
+            let single_start: BTreeSet<MethodId> = [cand_start].into_iter().collect();
+            let mut end_cands: BTreeSet<MethodId> = BTreeSet::new();
+            let mut sample_ms: Vec<MethodId> = Vec::new();
+            for site in xrefs.iter().take(16) {
+                if !sample_ms.contains(&site.method) {
+                    sample_ms.push(site.method);
+                }
+            }
+            let mut saw_non_const_key = false;
+            for m in sample_ms {
+                let Some(ir) = cx.lift(m) else { continue };
+                let mut has_const_key = false;
+                let mut has_non_const_key = false;
+                let mut voids: BTreeSet<MethodId> = BTreeSet::new();
+                for (_, c, args, _) in shape::calls(&ir) {
+                    if c == cand_start {
+                        // `startReplaceableGroup(key: Int)` always takes a compile-time constant
+                        // `i32` group key at composable call sites; runtime-arg `(I)V` methods
+                        // like `endToMarker(marker)` never do.
+                        if args.get(1).is_some_and(|&a| {
+                            matches!(
+                                shape::def_op(&ir, a),
+                                Some(Op::Const {
+                                    value: ConstValue::I32(_),
+                                    ..
+                                })
+                            )
+                        }) {
+                            has_const_key = true;
+                        } else {
+                            has_non_const_key = true;
+                        }
+                        continue;
+                    }
+                    if is_on_iface(c)
+                        && shape::proto_desc(p, c) == "()V"
+                        && !excluded_voids.contains(&c)
+                    {
+                        let c_xrefs = p.xrefs_to_method(c);
+                        if c_xrefs.len() > xrefs.len().saturating_mul(3).saturating_add(4) {
+                            continue;
+                        }
+                        let all_call_start = c_xrefs.iter().take(16).all(|site| {
+                            let caller_cls = s.method(site.method).class;
+                            caller_cls == composer_iface
+                                || p.callees(site.method).any(|(_, cal, _)| cal == cand_start)
+                        });
+                        if all_call_start {
+                            voids.insert(c);
+                        }
+                    }
+                }
+                if has_non_const_key {
+                    if s.method(m).class != composer_iface {
+                        saw_non_const_key = true;
+                        break;
+                    }
+                    continue;
+                }
+                if !has_const_key {
+                    continue;
+                }
+                let matching: Vec<MethodId> = voids
+                    .into_iter()
+                    .filter(|&cand_end| balances_group_in_ir(&ir, &single_start, cand_end))
+                    .collect();
+                if let [only] = matching.as_slice() {
+                    end_cands.insert(*only);
+                }
+            }
+            if !saw_non_const_key && end_cands.len() == 1 {
+                if let Some(&only_end) = end_cands.iter().next() {
+                    extra_pairs.push((cand_start, only_end));
+                }
+            }
+        }
+        if !extra_pairs.is_empty() {
+            for (st, en) in extra_pairs {
+                sr_ms.push(st);
+                er_ms.push(en);
+                excluded_voids.insert(en);
+            }
+            sr_ms.sort_unstable();
+            sr_ms.dedup();
+            er_ms.sort_unstable();
+            er_ms.dedup();
+            out.set(
+                R::StartReplaceGroup,
+                RoleResolution::Resolved {
+                    members: sr_ms.into_iter().map(RoleMember::Method).collect(),
+                    by: ResolvedBy::Shape,
+                },
+            );
+            out.set(
+                R::EndReplaceGroup,
+                RoleResolution::Resolved {
+                    members: er_ms.into_iter().map(RoleMember::Method).collect(),
+                    by: ResolvedBy::Shape,
+                },
+            );
         }
     }
 }

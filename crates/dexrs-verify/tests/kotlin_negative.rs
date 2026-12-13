@@ -924,3 +924,539 @@ fn compose_neg_11_singleton_holder_getter_at_two_sites() {
         other => panic!("expected Rejected(compose-singleton-multi-site), got {other:?}"),
     }
 }
+
+/// Builds a minimal DEX defining `LSub;` and `LTest;` with three static suspend methods:
+/// - `getAny(Continuation<? super Object>): Object`
+/// - `getFoo(Continuation<? super Sub>): Object`
+/// - `caller(Continuation<? super Sub>): Object`
+fn build_suspend_return_cast_dex() -> Vec<u8> {
+    fn write_uleb128(out: &mut Vec<u8>, mut v: u32) {
+        loop {
+            let mut byte = (v & 0x7f) as u8;
+            v >>= 7;
+            if v != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+    fn align4(out: &mut Vec<u8>) {
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+
+    let sig_any = "(Lkotlin/coroutines/Continuation<-Ljava/lang/Object;>;)Ljava/lang/Object;";
+    let sig_foo = "(Lkotlin/coroutines/Continuation<-LSub;>;)Ljava/lang/Object;";
+    let mut strings = vec![
+        sig_any,
+        sig_foo,
+        "I",
+        "LL",
+        "LSub;",
+        "LTest;",
+        "Ldalvik/annotation/Signature;",
+        "Ljava/lang/Object;",
+        "Lkotlin/coroutines/Continuation;",
+        "caller",
+        "getAny",
+        "getFoo",
+        "hashCode",
+        "value",
+    ];
+    strings.sort_unstable();
+    let sidx = |s: &str| -> u32 {
+        u32::try_from(strings.binary_search(&s).expect("string")).expect("u32")
+    };
+
+    let mut types = vec![
+        "I",
+        "LSub;",
+        "LTest;",
+        "Ldalvik/annotation/Signature;",
+        "Ljava/lang/Object;",
+        "Lkotlin/coroutines/Continuation;",
+    ];
+    types.sort_unstable_by_key(|t| sidx(t));
+    let tidx = |t: &str| -> u32 {
+        u32::try_from(types.iter().position(|&x| x == t).expect("type")).expect("u32")
+    };
+
+    // Protos sorted by `(ret_type_idx, params)`:
+    // 0: `()I`
+    // 1: `(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;`
+    let proto_hash_shorty = sidx("I");
+    let proto_susp_shorty = sidx("LL");
+    let protos: Vec<(u32, u32, Vec<u32>)> = vec![
+        (proto_hash_shorty, tidx("I"), vec![]),
+        (
+            proto_susp_shorty,
+            tidx("Ljava/lang/Object;"),
+            vec![tidx("Lkotlin/coroutines/Continuation;")],
+        ),
+    ];
+
+    // Methods sorted by `(class_idx, name_idx, proto_idx)`.
+    let mut methods: Vec<(u32, u32, u32)> = vec![
+        (tidx("Ljava/lang/Object;"), sidx("hashCode"), 0),
+        (tidx("LTest;"), sidx("caller"), 1),
+        (tidx("LTest;"), sidx("getAny"), 1),
+        (tidx("LTest;"), sidx("getFoo"), 1),
+    ];
+    methods.sort_unstable();
+    let midx = |cls: &str, name: &str| -> u32 {
+        let k = (tidx(cls), sidx(name));
+        u32::try_from(
+            methods
+                .iter()
+                .position(|&(c, n, _)| (c, n) == k)
+                .expect("method"),
+        )
+        .expect("u32")
+    };
+
+    let mut buf = vec![0u8; 112];
+    buf[0..8].copy_from_slice(b"dex\n035\0");
+    buf[36..40].copy_from_slice(&112u32.to_le_bytes());
+    buf[40..44].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+
+    let str_ids_off = buf.len();
+    buf.resize(buf.len() + strings.len() * 4, 0);
+    let type_ids_off = buf.len();
+    for t in &types {
+        buf.extend_from_slice(&sidx(t).to_le_bytes());
+    }
+    let proto_ids_off = buf.len();
+    buf.resize(buf.len() + protos.len() * 12, 0);
+    let method_ids_off = buf.len();
+    for &(c, n, p) in &methods {
+        buf.extend_from_slice(&u16::try_from(c).unwrap().to_le_bytes());
+        buf.extend_from_slice(&u16::try_from(p).unwrap().to_le_bytes());
+        buf.extend_from_slice(&n.to_le_bytes());
+    }
+    let class_defs_off = buf.len();
+    // Two classes: `LSub;` and `LTest;`.
+    buf.resize(buf.len() + 2 * 32, 0);
+
+    let data_off = buf.len();
+
+    // String data items.
+    let mut str_data_offs = Vec::with_capacity(strings.len());
+    for s in &strings {
+        str_data_offs.push(u32::try_from(buf.len()).unwrap());
+        write_uleb128(&mut buf, u32::try_from(s.len()).unwrap());
+        buf.extend_from_slice(s.as_bytes());
+        buf.push(0);
+    }
+    for (i, off) in str_data_offs.iter().enumerate() {
+        let p = str_ids_off + i * 4;
+        buf[p..p + 4].copy_from_slice(&off.to_le_bytes());
+    }
+
+    // Proto type_list (only proto 1 has 1 param).
+    align4(&mut buf);
+    let susp_params_off = u32::try_from(buf.len()).unwrap();
+    buf.extend_from_slice(&1u32.to_le_bytes());
+    buf.extend_from_slice(
+        &u16::try_from(tidx("Lkotlin/coroutines/Continuation;"))
+            .unwrap()
+            .to_le_bytes(),
+    );
+    align4(&mut buf);
+
+    for (i, &(shorty, ret, ref params)) in protos.iter().enumerate() {
+        let p = proto_ids_off + i * 12;
+        let params_off = if params.is_empty() {
+            0
+        } else {
+            susp_params_off
+        };
+        buf[p..p + 4].copy_from_slice(&shorty.to_le_bytes());
+        buf[p + 4..p + 8].copy_from_slice(&ret.to_le_bytes());
+        buf[p + 8..p + 12].copy_from_slice(&params_off.to_le_bytes());
+    }
+
+    // Annotation items for `Ldalvik/annotation/Signature;`.
+    let write_sig_annot_set = |buf: &mut Vec<u8>, sig_str: &str| -> u32 {
+        let item_off = u32::try_from(buf.len()).unwrap();
+        buf.push(0x02); // VISIBILITY_SYSTEM
+        write_uleb128(buf, tidx("Ldalvik/annotation/Signature;"));
+        write_uleb128(buf, 1); // 1 element: "value"
+        write_uleb128(buf, sidx("value"));
+        buf.push(0x1c); // VALUE_ARRAY
+        write_uleb128(buf, 1); // 1 string
+        let si = sidx(sig_str);
+        assert!(si < 256);
+        buf.push(0x17); // VALUE_STRING (1 byte)
+        buf.push(u8::try_from(si).unwrap());
+        align4(buf);
+        let set_off = u32::try_from(buf.len()).unwrap();
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&item_off.to_le_bytes());
+        set_off
+    };
+    let get_any_set_off = write_sig_annot_set(&mut buf, sig_any);
+    let get_foo_set_off = write_sig_annot_set(&mut buf, sig_foo);
+
+    // `annotations_directory_item` for `LTest;`.
+    align4(&mut buf);
+    let test_annots_dir_off = u32::try_from(buf.len()).unwrap();
+    let mut method_annots = vec![
+        (midx("LTest;", "getAny"), get_any_set_off),
+        (midx("LTest;", "getFoo"), get_foo_set_off),
+    ];
+    method_annots.sort_unstable_by_key(|&(m, _)| m);
+    buf.extend_from_slice(&0u32.to_le_bytes()); // class_annotations_off
+    buf.extend_from_slice(&0u32.to_le_bytes()); // fields_size
+    buf.extend_from_slice(&2u32.to_le_bytes()); // annotated_methods_size
+    buf.extend_from_slice(&0u32.to_le_bytes()); // annotated_parameters_size
+    for (m, off) in method_annots {
+        buf.extend_from_slice(&m.to_le_bytes());
+        buf.extend_from_slice(&off.to_le_bytes());
+    }
+
+    // Minimal `code_item` (`const/4 v0, 0; return-object v0`) shared by the 3 static methods.
+    align4(&mut buf);
+    let code_off = u32::try_from(buf.len()).unwrap();
+    buf.extend_from_slice(&2u16.to_le_bytes()); // registers_size
+    buf.extend_from_slice(&1u16.to_le_bytes()); // ins_size
+    buf.extend_from_slice(&0u16.to_le_bytes()); // outs_size
+    buf.extend_from_slice(&0u16.to_le_bytes()); // tries_size
+    buf.extend_from_slice(&0u32.to_le_bytes()); // debug_info_off
+    buf.extend_from_slice(&2u32.to_le_bytes()); // insns_size
+    buf.extend_from_slice(&0x0012u16.to_le_bytes()); // const/4 v0, 0
+    buf.extend_from_slice(&0x0011u16.to_le_bytes()); // return-object v0
+
+    // `class_data_item` for `LTest;`: 3 direct methods (`caller`, `getAny`, `getFoo`).
+    let test_class_data_off = u32::try_from(buf.len()).unwrap();
+    let mut test_direct_ms = vec![
+        midx("LTest;", "caller"),
+        midx("LTest;", "getAny"),
+        midx("LTest;", "getFoo"),
+    ];
+    test_direct_ms.sort_unstable();
+    write_uleb128(&mut buf, 0); // static_fields
+    write_uleb128(&mut buf, 0); // instance_fields
+    write_uleb128(&mut buf, 3); // direct_methods
+    write_uleb128(&mut buf, 0); // virtual_methods
+    let mut prev_m = 0u32;
+    let access_pub_static = (dexrs_format::access::AccessFlags::PUBLIC
+        | dexrs_format::access::AccessFlags::STATIC)
+        .bits();
+    for m in test_direct_ms {
+        write_uleb128(&mut buf, m - prev_m);
+        prev_m = m;
+        write_uleb128(&mut buf, access_pub_static);
+        write_uleb128(&mut buf, code_off);
+    }
+
+    // Populate `class_defs`: [0] `LSub;`, [1] `LTest;`.
+    let write_class_def =
+        |buf: &mut [u8], idx: usize, cls_ty: u32, annots_off: u32, class_data_off: u32| {
+            let p = class_defs_off + idx * 32;
+            buf[p..p + 4].copy_from_slice(&cls_ty.to_le_bytes());
+            buf[p + 4..p + 8].copy_from_slice(&0x0001u32.to_le_bytes()); // PUBLIC
+            buf[p + 8..p + 12].copy_from_slice(&tidx("Ljava/lang/Object;").to_le_bytes());
+            buf[p + 16..p + 20].copy_from_slice(&u32::MAX.to_le_bytes()); // NO_INDEX source_file
+            buf[p + 20..p + 24].copy_from_slice(&annots_off.to_le_bytes());
+            buf[p + 24..p + 28].copy_from_slice(&class_data_off.to_le_bytes());
+        };
+    write_class_def(&mut buf, 0, tidx("LSub;"), 0, 0);
+    write_class_def(
+        &mut buf,
+        1,
+        tidx("LTest;"),
+        test_annots_dir_off,
+        test_class_data_off,
+    );
+
+    align4(&mut buf);
+    let map_off = u32::try_from(buf.len()).unwrap();
+    let map_entries: [(u16, u32, u32); 6] = [
+        (0x0000, 1, 0),
+        (
+            0x0001,
+            u32::try_from(strings.len()).unwrap(),
+            u32::try_from(str_ids_off).unwrap(),
+        ),
+        (
+            0x0002,
+            u32::try_from(types.len()).unwrap(),
+            u32::try_from(type_ids_off).unwrap(),
+        ),
+        (
+            0x0003,
+            u32::try_from(protos.len()).unwrap(),
+            u32::try_from(proto_ids_off).unwrap(),
+        ),
+        (
+            0x0005,
+            u32::try_from(methods.len()).unwrap(),
+            u32::try_from(method_ids_off).unwrap(),
+        ),
+        (0x1000, 1, map_off),
+    ];
+    buf.extend_from_slice(&u32::try_from(map_entries.len()).unwrap().to_le_bytes());
+    for (ty, size, off) in map_entries {
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+        buf.extend_from_slice(&off.to_le_bytes());
+    }
+
+    let file_size = u32::try_from(buf.len()).unwrap();
+    let data_size = file_size - u32::try_from(data_off).unwrap();
+    buf[32..36].copy_from_slice(&file_size.to_le_bytes());
+    buf[52..56].copy_from_slice(&map_off.to_le_bytes());
+    buf[56..60].copy_from_slice(&u32::try_from(strings.len()).unwrap().to_le_bytes());
+    buf[60..64].copy_from_slice(&u32::try_from(str_ids_off).unwrap().to_le_bytes());
+    buf[64..68].copy_from_slice(&u32::try_from(types.len()).unwrap().to_le_bytes());
+    buf[68..72].copy_from_slice(&u32::try_from(type_ids_off).unwrap().to_le_bytes());
+    buf[72..76].copy_from_slice(&u32::try_from(protos.len()).unwrap().to_le_bytes());
+    buf[76..80].copy_from_slice(&u32::try_from(proto_ids_off).unwrap().to_le_bytes());
+    buf[88..92].copy_from_slice(&u32::try_from(methods.len()).unwrap().to_le_bytes());
+    buf[92..96].copy_from_slice(&u32::try_from(method_ids_off).unwrap().to_le_bytes());
+    buf[96..100].copy_from_slice(&2u32.to_le_bytes());
+    buf[100..104].copy_from_slice(&u32::try_from(class_defs_off).unwrap().to_le_bytes());
+    buf[104..108].copy_from_slice(&data_size.to_le_bytes());
+    buf[108..112].copy_from_slice(&u32::try_from(data_off).unwrap().to_le_bytes());
+
+    let mut a: u32 = 1;
+    let mut b_sum: u32 = 0;
+    for &byte in &buf[12..] {
+        a = (a + u32::from(byte)) % 65_521;
+        b_sum = (b_sum + a) % 65_521;
+    }
+    let adler = (b_sum << 16) | a;
+    buf[8..12].copy_from_slice(&adler.to_le_bytes());
+    buf
+}
+
+#[test]
+fn coroutine_neg_6_suspend_return_cast_requires_declared_return_type() {
+    use dexrs_ast::{
+        Body, ClassAst, JParam, KCall, KFlags, KModifiers, KotlinFunDecl, LocalDecl, LocalId,
+        MethodKind,
+    };
+    use dexrs_ir::MethodMeta;
+
+    let bytes = build_suspend_return_cast_dex();
+    let dex = dexrs_format::Dex::open(&bytes).expect("open minimal suspend dex");
+    let mut program = Program::new();
+    program
+        .set_framework(embedded_framework())
+        .expect("framework");
+    program
+        .add_dex("test.dex", dex, Role::Primary)
+        .expect("add_dex");
+    program.finish().expect("finish");
+
+    let lift_none = |_: MethodId| None;
+    let kp = dexrs_kotlin::plan(
+        &program,
+        &KotlinOptions::default(),
+        &lift_none,
+        &mut Fuel::new(500_000),
+    );
+
+    let symbols = program.symbols();
+    let test_ty = symbols.lookup_type("LTest;").expect("LTest;");
+    let sub_ty = symbols.lookup_type("LSub;").expect("LSub;");
+    let obj_ty = program.object_type();
+    let cont_ty = symbols
+        .lookup_type("Lkotlin/coroutines/Continuation;")
+        .expect("Continuation");
+    let test_cls = program.class(test_ty).expect("LTest; def");
+    let test_cid = test_cls.id;
+    let caller_mid = find_method(&program, "LTest;->caller(");
+    let get_any_mid = find_method(&program, "LTest;->getAny(");
+    let get_foo_mid = find_method(&program, "LTest;->getFoo(");
+    let int_ty = symbols.lookup_type("I").expect("I");
+    let hash_proto = symbols.lookup_proto(int_ty, &[]).expect("()I");
+    let hash_code_mid = symbols
+        .lookup_method(obj_ty, "hashCode", hash_proto)
+        .expect("Object.hashCode");
+
+    let build_ref_ir = |callee: MethodId| -> MethodIr {
+        let mut b = IrBuilder::new(caller_mid, MethodMeta::default());
+        let entry = b.new_block(CodeUnit(0));
+        b.set_entry(entry);
+        let cont = b.new_param(TypeHint::Exact(cont_ty));
+        let raw = b.new_value(TypeHint::Exact(obj_ty));
+        let call_args = b.operands(&[cont]);
+        b.push_inst(
+            entry,
+            Op::Invoke {
+                dst: Some(raw),
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(callee),
+                args: call_args,
+            },
+            CodeUnit(0),
+        );
+        let casted = b.new_value(TypeHint::Exact(sub_ty));
+        b.push_inst(
+            entry,
+            Op::CheckCast {
+                dst: casted,
+                obj: raw,
+                ty: sub_ty,
+            },
+            CodeUnit(4),
+        );
+        let h_args = b.operands(&[casted]);
+        let h_res = b.new_value(TypeHint::Int32);
+        b.push_inst(
+            entry,
+            Op::Invoke {
+                dst: Some(h_res),
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(hash_code_mid),
+                args: h_args,
+            },
+            CodeUnit(6),
+        );
+        b.set_term(entry, Terminator::Return(Some(casted)), Some(CodeUnit(10)));
+        b.finish().expect("finish ref ir")
+    };
+
+    let build_unit = |callee: MethodId, explicit_cast: bool| -> UnitAst {
+        let kcall_expr = Expr::new(
+            ExprKind::KCall(Box::new(KCall {
+                recv: None,
+                target: callee,
+                kind: InvokeKind::Static,
+                args: Vec::new(),
+                suspend: true,
+                composable: false,
+                default: None,
+            })),
+            // Even when `as Sub` is dropped, unprinted `expr.ty` may still say `Sub`.
+            JType::class(sub_ty),
+            None,
+        );
+        let init_expr = if explicit_cast {
+            Expr::new(
+                ExprKind::Cast {
+                    ty: JType::class(sub_ty),
+                    e: Box::new(kcall_expr),
+                },
+                JType::class(sub_ty),
+                None,
+            )
+        } else {
+            kcall_expr
+        };
+        let x_local = LocalId(0);
+        let cont_local = LocalId(1);
+        let stmts = vec![
+            Stmt::Declare {
+                local: x_local,
+                init: Some(init_expr),
+            },
+            Stmt::Expr(Expr::new(
+                ExprKind::Call {
+                    recv: Some(Box::new(Expr::new(
+                        ExprKind::Local(x_local),
+                        JType::class(sub_ty),
+                        None,
+                    ))),
+                    target: InvokeTarget::Method(hash_code_mid),
+                    kind: InvokeKind::Virtual,
+                    args: Vec::new(),
+                    type_args: Vec::new(),
+                },
+                JType::Prim(dexrs_model::Prim::Int),
+                None,
+            )),
+            Stmt::Return(Some(Expr::new(
+                ExprKind::Local(x_local),
+                JType::class(sub_ty),
+                None,
+            ))),
+        ];
+        let locals = vec![
+            LocalDecl::var(JType::class(sub_ty)),
+            LocalDecl::param(JType::class(cont_ty)),
+        ];
+        let mut method = MethodAst::new(
+            caller_mid,
+            MethodKind::Static,
+            dexrs_format::access::AccessFlags::PUBLIC | dexrs_format::access::AccessFlags::STATIC,
+            JType::class(obj_ty),
+        );
+        method.params = vec![JParam {
+            local: cont_local,
+            annotations: Vec::new(),
+        }];
+        method.body = Body { stmts, locals };
+        method.kotlin = Some(Box::new(KotlinFunDecl {
+            name: "caller".into(),
+            modifiers: KModifiers {
+                flags: KFlags::SUSPEND,
+                ..KModifiers::PUBLIC_FINAL
+            },
+            type_params: Vec::new(),
+            receiver: None,
+            receiver_local: None,
+            params: Vec::new(),
+            ret: KType::not_null(JType::class(sub_ty)),
+        }));
+        let mut cls = ClassAst::new(test_cid, test_ty, dexrs_format::access::AccessFlags::PUBLIC);
+        cls.superclass = Some(JType::class(obj_ty));
+        cls.members = vec![MemberAst::Method(method)];
+        UnitAst::new(test_cid, vec![cls])
+    };
+
+    let invs = BTreeMap::new();
+
+    // 1. Positive: genuine `suspend fun getFoo(): Sub` return erasure cast is accepted without
+    //    requiring an explicit `as Sub` in the AST.
+    let unit_foo = build_unit(get_foo_mid, false);
+    let ref_foo = build_ref_ir(get_foo_mid);
+    let ref_fn_foo = |m: MethodId| (m == caller_mid).then(|| ref_foo.clone());
+    let verdict_foo = run_verify_with_ref(&program, &unit_foo, &kp, &invs, &ref_fn_foo, caller_mid);
+    assert!(
+        matches!(verdict_foo, Verdict::Accepted | Verdict::AcceptedCanonical),
+        "genuine suspend fun getFoo(): Sub return erasure cast must be accepted, got {verdict_foo:?}"
+    );
+
+    // 2. Negative: dropping `as Sub` on `suspend fun getAny(): Any` MUST be rejected even when
+    //    unprinted `expr.ty` is `Sub`.
+    let unit_any_dropped = build_unit(get_any_mid, false);
+    let ref_any = build_ref_ir(get_any_mid);
+    let ref_fn_any = |m: MethodId| (m == caller_mid).then(|| ref_any.clone());
+    let verdict_any_dropped = run_verify_with_ref(
+        &program,
+        &unit_any_dropped,
+        &kp,
+        &invs,
+        &ref_fn_any,
+        caller_mid,
+    );
+    assert!(
+        matches!(verdict_any_dropped, Verdict::Rejected(_)),
+        "dropping `as Sub` on `suspend fun getAny(): Any` must be REJECTED, got {verdict_any_dropped:?}"
+    );
+
+    // 3. Sanity: keeping explicit `as Sub` on `suspend fun getAny(): Any` IS accepted.
+    let unit_any_cast = build_unit(get_any_mid, true);
+    let verdict_any_cast = run_verify_with_ref(
+        &program,
+        &unit_any_cast,
+        &kp,
+        &invs,
+        &ref_fn_any,
+        caller_mid,
+    );
+    assert!(
+        matches!(
+            verdict_any_cast,
+            Verdict::Accepted | Verdict::AcceptedCanonical
+        ),
+        "explicit `as Sub` on `suspend fun getAny(): Any` must be accepted, got {verdict_any_cast:?}"
+    );
+}

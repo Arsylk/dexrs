@@ -201,6 +201,8 @@ options:
                        default: off)
   --verify <mode>      off, report or enforce: run the re-lowering verifier
                        (default: off for java, enforce for kotlin)
+  --resolve-resources  annotate matching Android resource IDs from resources.arsc
+                       as inline `/* R.<type>.<name> */` comments
   -h, --help           this text";
 
 /// The usage text of `export`.
@@ -258,6 +260,8 @@ options:
                            default: off)
   --verify <mode>          off, report or enforce: run the re-lowering verifier
                            (default: off for java, enforce for kotlin)
+  --resolve-resources      annotate matching Android resource IDs from resources.arsc
+                           as inline `/* R.<type>.<name> */` comments
   --nav                    write nav.jsonl beside report.json with exact
                            identifier spans, id tables, tiers, renames and folds
   --progress <format>      write machine-readable progress lines to stderr
@@ -758,6 +762,10 @@ fn parse_decompile(args: &[String]) -> Result<Command> {
             "--framework" | "--no-framework" => {
                 options.framework = framework_option(name, inline, &mut rest, &mut framework_set)?;
             }
+            "--resolve-resources" => {
+                no_value(name, inline)?;
+                options.resolve_resources = true;
+            }
             _ if plugins.take(name, inline, &mut rest, true)? => {}
             _ => return Err(usage(format!("unknown option `{name}` for decompile"))),
         }
@@ -1025,6 +1033,10 @@ fn parse_export(args: &[String]) -> Result<Command> {
             "--nav" => {
                 no_value(name, inline)?;
                 options.nav = true;
+            }
+            "--resolve-resources" => {
+                no_value(name, inline)?;
+                options.resolve_resources = true;
             }
             "--progress" => {
                 let v = take_value(name, inline, &mut rest)?;
@@ -2821,5 +2833,42 @@ mod tests {
             ]),
             "give one of --jdk and --no-jdk-helper, once"
         );
+    }
+
+    #[test]
+    fn resolve_resources_flag_for_decompile_and_export() {
+        let Command::Decompile(d) = parse_ok(&["decompile", "--resolve-resources", "app.apk"])
+        else {
+            panic!("decompile");
+        };
+        assert!(d.resolve_resources);
+
+        let Command::Decompile(d_default) = parse_ok(&["decompile", "app.apk"]) else {
+            panic!("decompile");
+        };
+        assert!(!d_default.resolve_resources);
+
+        let Command::Export(e) =
+            parse_ok(&["export", "--resolve-resources", "-o", "out", "app.apk"])
+        else {
+            panic!("export");
+        };
+        assert!(e.resolve_resources);
+
+        let Command::Export(e_default) = parse_ok(&["export", "-o", "out", "app.apk"]) else {
+            panic!("export");
+        };
+        assert!(!e_default.resolve_resources);
+
+        assert_eq!(
+            parse_err(&["decompile", "--resolve-resources=1", "app.apk"]),
+            "option `--resolve-resources` takes no value"
+        );
+        assert_eq!(
+            parse_err(&["export", "--resolve-resources=1", "-o", "out", "app.apk"]),
+            "option `--resolve-resources` takes no value"
+        );
+        assert!(DECOMPILE_USAGE.contains("--resolve-resources"));
+        assert!(EXPORT_USAGE.contains("--resolve-resources"));
     }
 }

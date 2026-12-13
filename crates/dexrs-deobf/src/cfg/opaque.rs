@@ -29,12 +29,46 @@ const MAX_ROUNDS: usize = 8;
 /// Maximum rounds of optimistic dataflow fixpoint per pass.
 const MAX_FIXPOINT_ROUNDS: usize = 12;
 
-/// Bit-level and signed-interval knowledge of a 32-bit two's-complement value.
+/// Inserts `val` into the sorted, deduplicated prefix `buf[..*len]`.
+/// Returns `false` if inserting a new distinct value would exceed capacity 8.
+fn small_insert(buf: &mut [i32; 8], len: &mut usize, val: i32) -> bool {
+    let mut pos = 0usize;
+    while pos < *len {
+        let cur = buf.get(pos).copied().unwrap_or(0);
+        if cur == val {
+            return true;
+        }
+        if cur > val {
+            break;
+        }
+        pos += 1;
+    }
+    if *len >= buf.len() {
+        return false;
+    }
+    let mut j = *len;
+    while j > pos {
+        let prev = buf.get(j - 1).copied().unwrap_or(0);
+        if let Some(slot) = buf.get_mut(j) {
+            *slot = prev;
+        }
+        j -= 1;
+    }
+    if let Some(slot) = buf.get_mut(pos) {
+        *slot = val;
+    }
+    *len += 1;
+    true
+}
+
+/// Bit-level, signed-interval, and exact small-set knowledge of a 32-bit two's-complement value.
 ///
 /// Invariants:
 /// - `(zeros & ones) == 0`
 /// - `i32::MIN as i64 <= min_signed <= max_signed <= i32::MAX as i64`
 /// - `nonzero` implies the value is provably `!= 0` for all executions.
+/// - When `small_len > 0` (`1..=8`), `small_values[..small_len]` is sorted, strictly ascending,
+///   and holds every possible runtime value; unused trailing entries are `0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KnownBits32 {
     /// Bit `i` is 1 iff bit `i` of the value is provably `0` for all executions.
@@ -47,6 +81,10 @@ pub(crate) struct KnownBits32 {
     max_signed: i64,
     /// Proven `!= 0` for all executions.
     nonzero: bool,
+    /// Sorted, deduplicated exact value set when `small_len > 0`; zeroed when `small_len == 0`.
+    small_values: [i32; 8],
+    /// Number of valid entries in `small_values` (`1..=8`), or `0` when not tracked as a small set.
+    small_len: u8,
 }
 
 impl Default for KnownBits32 {
@@ -66,6 +104,8 @@ impl KnownBits32 {
             min_signed: Self::I32_MIN,
             max_signed: Self::I32_MAX,
             nonzero: false,
+            small_values: [0; 8],
+            small_len: 0,
         }
     }
 
@@ -77,10 +117,71 @@ impl KnownBits32 {
             min_signed: v as i64,
             max_signed: v as i64,
             nonzero: v != 0,
+            small_values: [v, 0, 0, 0, 0, 0, 0, 0],
+            small_len: 1,
         }
     }
 
-    pub(crate) const fn from_range(r: StaticIntRange) -> Self {
+    /// Builds a `KnownBits32` from a sorted, deduplicated non-empty slice `buf[..len]` (`1..=8`).
+    fn from_small_sorted(buf: [i32; 8], len: usize) -> Self {
+        if len == 0 || len > buf.len() {
+            return Self::unknown();
+        }
+        let first = buf.first().copied().unwrap_or(0);
+        if len == 1 {
+            return Self::exact(first);
+        }
+        let mut canonical = [0i32; 8];
+        let mut zeros = u32::MAX;
+        let mut ones = u32::MAX;
+        let mut min = first;
+        let mut max = first;
+        let mut nonzero = true;
+        for idx in 0..len {
+            let v = buf.get(idx).copied().unwrap_or(0);
+            if let Some(slot) = canonical.get_mut(idx) {
+                *slot = v;
+            }
+            if v < min {
+                min = v;
+            }
+            if v > max {
+                max = v;
+            }
+            zeros &= !(v as u32);
+            ones &= v as u32;
+            if v == 0 {
+                nonzero = false;
+            }
+        }
+        Self {
+            zeros,
+            ones,
+            min_signed: min as i64,
+            max_signed: max as i64,
+            nonzero,
+            small_values: canonical,
+            small_len: len as u8,
+        }
+    }
+
+    pub(crate) fn from_range(r: StaticIntRange) -> Self {
+        let n = usize::from(r.small_len);
+        if n > 0 && n <= r.small_values.len() {
+            let mut buf = [0i32; 8];
+            let mut len = 0usize;
+            let mut ok = true;
+            for idx in 0..n {
+                let v = r.small_values.get(idx).copied().unwrap_or(0);
+                if !small_insert(&mut buf, &mut len, v) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && len > 0 {
+                return Self::from_small_sorted(buf, len);
+            }
+        }
         Self::with_bounds(
             r.known_zeros,
             r.known_ones,
@@ -91,7 +192,8 @@ impl KnownBits32 {
     }
 
     pub(crate) const fn to_range(self, class: TypeId) -> Option<StaticIntRange> {
-        if self.zeros == 0
+        if self.small_len == 0
+            && self.zeros == 0
             && self.ones == 0
             && self.min_signed <= Self::I32_MIN
             && self.max_signed >= Self::I32_MAX
@@ -104,6 +206,8 @@ impl KnownBits32 {
             max: self.max_signed(),
             known_zeros: self.zeros,
             known_ones: self.ones,
+            small_values: self.small_values,
+            small_len: self.small_len,
         })
     }
 
@@ -192,11 +296,14 @@ impl KnownBits32 {
             min_signed: min,
             max_signed: max,
             nonzero,
+            small_values: [0; 8],
+            small_len: 0,
         }
     }
 
     const fn is_unknown(self) -> bool {
-        self.zeros == 0
+        self.small_len == 0
+            && self.zeros == 0
             && self.ones == 0
             && self.min_signed <= Self::I32_MIN
             && self.max_signed >= Self::I32_MAX
@@ -204,7 +311,10 @@ impl KnownBits32 {
     }
 
     const fn as_const(self) -> Option<i32> {
-        if (self.zeros | self.ones) == u32::MAX {
+        if self.small_len == 1 {
+            let [first, ..] = self.small_values;
+            Some(first)
+        } else if (self.zeros | self.ones) == u32::MAX {
             Some(self.ones as i32)
         } else if self.min_signed == self.max_signed {
             Some(self.min_signed as i32)
@@ -213,7 +323,33 @@ impl KnownBits32 {
         }
     }
 
-    const fn meet(self, other: Self) -> Self {
+    fn meet(self, other: Self) -> Self {
+        let na = usize::from(self.small_len);
+        let nb = usize::from(other.small_len);
+        if na > 0 && nb > 0 {
+            let mut buf = [0i32; 8];
+            let mut len = 0usize;
+            let mut ok = true;
+            for idx in 0..na {
+                let v = self.small_values.get(idx).copied().unwrap_or(0);
+                if !small_insert(&mut buf, &mut len, v) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                for idx in 0..nb {
+                    let v = other.small_values.get(idx).copied().unwrap_or(0);
+                    if !small_insert(&mut buf, &mut len, v) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && len > 0 {
+                return Self::from_small_sorted(buf, len);
+            }
+        }
         let zeros = self.zeros & other.zeros;
         let ones = self.ones & other.ones;
         let min_signed = if self.min_signed < other.min_signed {
@@ -650,17 +786,55 @@ impl KnownBits32 {
         Self::with_bounds(0, 0, r_min, r_max, false)
     }
 
+    /// Evaluates one 32-bit integral binary operation over exact `i32` operands, returning
+    /// `None` on division/remainder by zero.
+    const fn eval_binary_i32(op: BinOp, a: i32, b: i32) -> Option<i32> {
+        Some(match op {
+            BinOp::Add => a.wrapping_add(b),
+            BinOp::Sub => a.wrapping_sub(b),
+            BinOp::Mul => a.wrapping_mul(b),
+            BinOp::Div => {
+                if b == 0 {
+                    return None;
+                }
+                a.wrapping_div(b)
+            }
+            BinOp::Rem => {
+                if b == 0 {
+                    return None;
+                }
+                a.wrapping_rem(b)
+            }
+            BinOp::And => a & b,
+            BinOp::Or => a | b,
+            BinOp::Xor => a ^ b,
+            BinOp::Shl => a.wrapping_shl((b & 31) as u32),
+            BinOp::Shr => a.wrapping_shr((b & 31) as u32),
+            BinOp::Ushr => ((a as u32).wrapping_shr((b & 31) as u32)) as i32,
+        })
+    }
+
     /// Evaluates a 32-bit integral unary operation over `KnownBits32`.
-    pub(crate) const fn eval_unary(self, op: UnOp) -> Self {
-        if let Some(v) = self.as_const() {
-            return match op {
-                UnOp::NegInt => Self::exact(v.wrapping_neg()),
-                UnOp::NotInt => Self::exact(!v),
-                UnOp::IntToByte => Self::exact(v as i8 as i32),
-                UnOp::IntToChar => Self::exact(v as u16 as i32),
-                UnOp::IntToShort => Self::exact(v as i16 as i32),
-                _ => Self::unknown(),
-            };
+    pub(crate) fn eval_unary(self, op: UnOp) -> Self {
+        let n = usize::from(self.small_len);
+        if n > 0 && n <= self.small_values.len() {
+            let mut buf = [0i32; 8];
+            let mut len = 0usize;
+            for idx in 0..n {
+                let v = self.small_values.get(idx).copied().unwrap_or(0);
+                let out = match op {
+                    UnOp::NegInt => v.wrapping_neg(),
+                    UnOp::NotInt => !v,
+                    UnOp::IntToByte => v as i8 as i32,
+                    UnOp::IntToChar => v as u16 as i32,
+                    UnOp::IntToShort => v as i16 as i32,
+                    _ => return Self::unknown(),
+                };
+                if !small_insert(&mut buf, &mut len, out) {
+                    return Self::unknown();
+                }
+            }
+            return Self::from_small_sorted(buf, len);
         }
         match op {
             UnOp::NotInt => self.not(),
@@ -699,33 +873,48 @@ impl KnownBits32 {
     }
 
     /// Evaluates a 32-bit integral binary operation over `KnownBits32`.
-    pub(crate) const fn eval_binary(self, op: BinOp, other: Self) -> Self {
-        if let (Some(a), Some(b)) = (self.as_const(), other.as_const()) {
-            return match op {
-                BinOp::Add => Self::exact(a.wrapping_add(b)),
-                BinOp::Sub => Self::exact(a.wrapping_sub(b)),
-                BinOp::Mul => Self::exact(a.wrapping_mul(b)),
-                BinOp::Div => {
-                    if b == 0 {
-                        Self::unknown()
-                    } else {
-                        Self::exact(a.wrapping_div(b))
+    pub(crate) fn eval_binary(self, op: BinOp, other: Self) -> Self {
+        let na = usize::from(self.small_len);
+        let nb = usize::from(other.small_len);
+        if na > 0 && nb > 0 && na <= self.small_values.len() && nb <= other.small_values.len() {
+            // Exact image evaluation over all `(a, b)` pairs (`<= 8 * 8 = 64` pairs).
+            // Keeps the exact small set whenever the deduplicated image fits in `<= 8` values
+            // (always true when `na * nb <= 8`), and otherwise computes exact tight bounds/bits!
+            let mut buf = [0i32; 8];
+            let mut len = 0usize;
+            let mut overflow = false;
+            let mut min = i32::MAX;
+            let mut max = i32::MIN;
+            let mut zeros = u32::MAX;
+            let mut ones = u32::MAX;
+            let mut nonzero = true;
+            for ia in 0..na {
+                let a = self.small_values.get(ia).copied().unwrap_or(0);
+                for ib in 0..nb {
+                    let b = other.small_values.get(ib).copied().unwrap_or(0);
+                    let Some(v) = Self::eval_binary_i32(op, a, b) else {
+                        return Self::unknown();
+                    };
+                    if v < min {
+                        min = v;
+                    }
+                    if v > max {
+                        max = v;
+                    }
+                    zeros &= !(v as u32);
+                    ones &= v as u32;
+                    if v == 0 {
+                        nonzero = false;
+                    }
+                    if !overflow && !small_insert(&mut buf, &mut len, v) {
+                        overflow = true;
                     }
                 }
-                BinOp::Rem => {
-                    if b == 0 {
-                        Self::unknown()
-                    } else {
-                        Self::exact(a.wrapping_rem(b))
-                    }
-                }
-                BinOp::And => Self::exact(a & b),
-                BinOp::Or => Self::exact(a | b),
-                BinOp::Xor => Self::exact(a ^ b),
-                BinOp::Shl => Self::exact(a.wrapping_shl((b & 31) as u32)),
-                BinOp::Shr => Self::exact(a.wrapping_shr((b & 31) as u32)),
-                BinOp::Ushr => Self::exact(((a as u32).wrapping_shr((b & 31) as u32)) as i32),
-            };
+            }
+            if !overflow && len > 0 {
+                return Self::from_small_sorted(buf, len);
+            }
+            return Self::with_bounds(zeros, ones, min as i64, max as i64, nonzero);
         }
         match op {
             BinOp::And => self.and(other),
@@ -935,7 +1124,7 @@ impl KnownBits64 {
 /// A constant `java.lang.String` literal: either a DEX pool string (`const-string`) or a
 /// synthetic IR text (`ConstValue::Text`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StrConst {
+pub(crate) enum StrConst {
     /// A DEX pool string (`ConstValue::String`).
     Pool(StringId),
     /// A synthetic IR text (`ConstValue::Text`).
@@ -1037,7 +1226,7 @@ impl Fact {
         }
     }
 
-    const fn meet(self, other: Self) -> Self {
+    fn meet(self, other: Self) -> Self {
         match (self, other) {
             (Self::Top, x) | (x, Self::Top) => x,
             (Self::Bits32(a), Self::Bits32(b)) => {
@@ -1095,7 +1284,7 @@ pub(crate) struct OpaqueRun {
     pub fuel_exhausted: bool,
 }
 
-/// Computes exact `i32` constants for SSA values of `ir`, shared with `unflatten`.
+/// Computes exact `i32` constants for SSA values of `ir`, shared with `scan::merge`.
 pub(crate) fn compute_i32_constants(
     ir: &MethodIr,
     eval_facts: Option<&EvalFacts>,
@@ -1106,6 +1295,32 @@ pub(crate) fn compute_i32_constants(
     let symbols = program.map(Program::symbols);
     let facts = analyze_facts(ir, symbols, eval_facts, program, site, fuel)?;
     Ok(facts.into_iter().map(Fact::as_i32).collect())
+}
+
+/// Constant `i32` and `StrConst` facts per SSA `ValueId`, shared with `unflatten`.
+pub(crate) struct UnflattenFacts {
+    pub i32s: Vec<Option<i32>>,
+    pub strs: Vec<Option<StrConst>>,
+}
+
+/// Computes exact `i32` and `StrConst` constants for SSA values of `ir`, shared with `unflatten`.
+pub(crate) fn compute_facts_for_unflatten(
+    ir: &MethodIr,
+    symbols: Option<&Symbols>,
+    eval_facts: Option<&EvalFacts>,
+    program: Option<&Program<'_>>,
+    site: MethodId,
+    fuel: &mut Fuel,
+) -> Result<UnflattenFacts, ()> {
+    let eff_symbols = symbols.or_else(|| program.map(Program::symbols));
+    let facts = analyze_facts(ir, eff_symbols, eval_facts, program, site, fuel)?;
+    let mut i32s = Vec::with_capacity(facts.len());
+    let mut strs = Vec::with_capacity(facts.len());
+    for f in facts {
+        i32s.push(f.as_i32());
+        strs.push(f.as_str_const());
+    }
+    Ok(UnflattenFacts { i32s, strs })
 }
 
 /// Folds opaque predicates and constant branches on `ir` to a bounded fixpoint.
@@ -1329,7 +1544,11 @@ fn analyze_facts_with_order(
 
 /// Computes `java.lang.String.hashCode()` for a constant string `sc`, or `None` if its code
 /// units cannot be decoded.
-fn str_const_hash(ir: &MethodIr, sc: StrConst, symbols: Option<&Symbols>) -> Option<i32> {
+pub(crate) fn str_const_hash(
+    ir: &MethodIr,
+    sc: StrConst,
+    symbols: Option<&Symbols>,
+) -> Option<i32> {
     match sc {
         StrConst::Text(tid) => Some(dexrs_vm::jdk::java_hash(ir.text(tid)?)),
         StrConst::Pool(sid) => {
@@ -1342,7 +1561,7 @@ fn str_const_hash(ir: &MethodIr, sc: StrConst, symbols: Option<&Symbols>) -> Opt
 
 /// Returns `true` if `mid` names `Ljava/lang/String;->hashCode()I` or
 /// `Ljava/lang/Object;->hashCode()I`.
-fn is_string_or_object_hashcode(symbols: Option<&Symbols>, mid: MethodId) -> bool {
+pub(crate) fn is_string_or_object_hashcode(symbols: Option<&Symbols>, mid: MethodId) -> bool {
     let Some(s) = symbols else {
         return false;
     };
@@ -1543,10 +1762,11 @@ fn eval_unary(op: UnOp, src: Fact) -> Fact {
             };
         }
     }
-    // Bit-level transfer for non-constant integral unaries.
+    // Bit-level / small-set transfer for non-constant integral unaries.
     match op {
-        UnOp::NotInt => Fact::i32_bits(src.bits32().not()),
-        UnOp::NegInt => Fact::i32_bits(src.bits32().neg_bits()),
+        UnOp::NotInt | UnOp::NegInt | UnOp::IntToChar | UnOp::IntToByte | UnOp::IntToShort => {
+            Fact::i32_bits(src.bits32().eval_unary(op))
+        }
         UnOp::NotLong => Fact::Bits64(src.bits64().not()),
         UnOp::NegLong => Fact::Bits64(src.bits64().neg_bits()),
         UnOp::IntToLong => {
@@ -1569,43 +1789,6 @@ fn eval_unary(op: UnOp, src: Fact) -> Fact {
         UnOp::LongToInt => {
             let b = src.bits64();
             Fact::i32_bits(KnownBits32::from_bits(b.zeros as u32, b.ones as u32))
-        }
-        UnOp::IntToChar => {
-            let b = src.bits32();
-            Fact::i32_bits(KnownBits32::from_bits(
-                (b.zeros & 0xFFFF) | 0xFFFF_0000,
-                b.ones & 0xFFFF,
-            ))
-        }
-        UnOp::IntToByte => {
-            let b = src.bits32();
-            let hi_z = if (b.zeros & 0x80) != 0 {
-                0xFFFF_FF00
-            } else {
-                0
-            };
-            let hi_o = if (b.ones & 0x80) != 0 { 0xFFFF_FF00 } else { 0 };
-            Fact::i32_bits(KnownBits32::from_bits(
-                (b.zeros & 0xFF) | hi_z,
-                (b.ones & 0xFF) | hi_o,
-            ))
-        }
-        UnOp::IntToShort => {
-            let b = src.bits32();
-            let hi_z = if (b.zeros & 0x8000) != 0 {
-                0xFFFF_0000
-            } else {
-                0
-            };
-            let hi_o = if (b.ones & 0x8000) != 0 {
-                0xFFFF_0000
-            } else {
-                0
-            };
-            Fact::i32_bits(KnownBits32::from_bits(
-                (b.zeros & 0xFFFF) | hi_z,
-                (b.ones & 0xFFFF) | hi_o,
-            ))
         }
         _ => Fact::Bottom,
     }
@@ -1666,11 +1849,16 @@ fn eval_binary(
             }
             BinOp::And | BinOp::Or => return lf,
             BinOp::Add => {
-                // `x + x` is always even (bit 0 = 0).
+                // `x + x` is always even (bit 0 = 0), and exact on small sets (`x << 1`).
                 return match kind {
                     NumKind::Int => {
-                        let sh = lf.bits32().shl(1);
-                        Fact::i32_bits(KnownBits32::from_bits(sh.zeros | 1, sh.ones))
+                        let a = lf.bits32();
+                        if a.small_len > 0 {
+                            Fact::i32_bits(a.eval_binary(BinOp::Shl, KnownBits32::exact(1)))
+                        } else {
+                            let sh = a.shl(1);
+                            Fact::i32_bits(KnownBits32::from_bits(sh.zeros | 1, sh.ones))
+                        }
                     }
                     NumKind::Long => Fact::Bits64(KnownBits64 {
                         zeros: lf.bits64().shl(1).zeros | 1,
@@ -1708,43 +1896,13 @@ fn eval_binary(
         NumKind::Int => {
             let a = lf.bits32();
             let b = rf.bits32();
-            let mut bits = match op {
-                BinOp::And => a.and(b),
-                BinOp::Or => a.or(b),
-                BinOp::Xor => a.xor(b),
-                BinOp::Shl => rf.as_i32().map_or(KnownBits32::unknown(), |amt| a.shl(amt)),
-                BinOp::Shr => rf.as_i32().map_or(KnownBits32::unknown(), |amt| a.shr(amt)),
-                BinOp::Ushr => rf
-                    .as_i32()
-                    .map_or(KnownBits32::unknown(), |amt| a.ushr(amt)),
-                BinOp::Add => a.add_bits(b),
-                BinOp::Sub => a.sub_bits(b),
-                BinOp::Mul => {
-                    if lf.as_i32() == Some(0) || rf.as_i32() == Some(0) {
-                        return Fact::i32_const(0);
-                    }
-                    a.mul_bits(b)
-                }
-                BinOp::Rem => rf
-                    .as_i32()
-                    .map_or(KnownBits32::unknown(), |d| a.rem_const(d)),
-                BinOp::Div => rf
-                    .as_i32()
-                    .map_or(KnownBits32::unknown(), |d| a.div_const(d)),
-            };
+            let mut bits = a.eval_binary(op, b);
             // Consecutive-product / parity identities:
             // - `x * (x ± 1)` has opposite parity -> bit 0 is provably 0.
             // - `(x * x) ± x` has same parity -> bit 0 is provably 0.
-            if op == BinOp::Mul && have_opposite_parity(ir, facts, lhs, rhs) {
-                bits = KnownBits32::with_bounds(
-                    bits.zeros | 1,
-                    bits.ones & !1,
-                    bits.min_signed,
-                    bits.max_signed,
-                    bits.nonzero,
-                );
-            } else if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Xor) {
-                if have_same_parity(ir, facts, lhs, rhs) {
+            // Skip when `bits.small_len > 0`, which already carries exact bits and values.
+            if bits.small_len == 0 {
+                if op == BinOp::Mul && have_opposite_parity(ir, facts, lhs, rhs) {
                     bits = KnownBits32::with_bounds(
                         bits.zeros | 1,
                         bits.ones & !1,
@@ -1752,14 +1910,24 @@ fn eval_binary(
                         bits.max_signed,
                         bits.nonzero,
                     );
-                } else if have_opposite_parity(ir, facts, lhs, rhs) {
-                    bits = KnownBits32::with_bounds(
-                        bits.zeros & !1,
-                        bits.ones | 1,
-                        bits.min_signed,
-                        bits.max_signed,
-                        bits.nonzero,
-                    );
+                } else if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Xor) {
+                    if have_same_parity(ir, facts, lhs, rhs) {
+                        bits = KnownBits32::with_bounds(
+                            bits.zeros | 1,
+                            bits.ones & !1,
+                            bits.min_signed,
+                            bits.max_signed,
+                            bits.nonzero,
+                        );
+                    } else if have_opposite_parity(ir, facts, lhs, rhs) {
+                        bits = KnownBits32::with_bounds(
+                            bits.zeros & !1,
+                            bits.ones | 1,
+                            bits.min_signed,
+                            bits.max_signed,
+                            bits.nonzero,
+                        );
+                    }
                 }
             }
             Fact::i32_bits(bits)
@@ -2081,9 +2249,27 @@ fn prove_if_cond(
 }
 
 /// Evaluates `cond(a, b)` over two 32-bit `KnownBits32` abstractions.
-const fn prove_bits32_cond(cond: Cond, a: KnownBits32, b: KnownBits32) -> Option<bool> {
+fn prove_bits32_cond(cond: Cond, a: KnownBits32, b: KnownBits32) -> Option<bool> {
     if let (Some(av), Some(bv)) = (a.as_const(), b.as_const()) {
         return Some(eval_cond_i32(cond, av, bv));
+    }
+    let na = usize::from(a.small_len);
+    let nb = usize::from(b.small_len);
+    if na > 0 && nb > 0 && na <= a.small_values.len() && nb <= b.small_values.len() {
+        let mut decided: Option<bool> = None;
+        for ia in 0..na {
+            let av = a.small_values.get(ia).copied().unwrap_or(0);
+            for ib in 0..nb {
+                let bv = b.small_values.get(ib).copied().unwrap_or(0);
+                let holds = eval_cond_i32(cond, av, bv);
+                match decided {
+                    None => decided = Some(holds),
+                    Some(prev) if prev == holds => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        return decided;
     }
     if a.known_disjoint(b) {
         match cond {

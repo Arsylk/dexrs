@@ -1337,7 +1337,12 @@ impl CanonCache {
         res
     }
 
-    fn class_is_init_free(&self, program: &Program<'_>, ty: TypeId) -> bool {
+    fn class_is_init_free(
+        &self,
+        program: &Program<'_>,
+        reference: &dyn Fn(MethodId) -> Option<MethodIr>,
+        ty: TypeId,
+    ) -> bool {
         if ty == self.obj_ty
             || Some(ty) == self.pair_ty
             || Some(ty) == self.triple_ty
@@ -1349,12 +1354,29 @@ impl CanonCache {
             return hit;
         }
         let symbols = program.symbols();
-        let has_clinit = |cd: &dexrs_model::ClassDef| -> bool {
+        let mut saw_unreferenced_clinit = false;
+        let mut has_clinit = |cd: &dexrs_model::ClassDef| -> bool {
             cd.methods.iter().any(|m| {
-                symbols
+                if symbols
                     .get_method(m.id)
                     .and_then(|s| symbols.get_string(s.name))
-                    == Some("<clinit>")
+                    != Some("<clinit>")
+                {
+                    return false;
+                }
+                // Treat an empty `<clinit>()` (`return-void`, zero instructions, zero catches)
+                // left behind by R8/Compose `$stable` stripping as side-effect-free.
+                let Some(ir) = reference(m.id) else {
+                    saw_unreferenced_clinit = true;
+                    return true;
+                };
+                let is_empty_clinit = ir.blocks.len() == 1
+                    && ir.blocks.first().is_some_and(|b| {
+                        b.insts.is_empty()
+                            && b.catches.is_empty()
+                            && b.term == Terminator::Return(None)
+                    });
+                !is_empty_clinit
             })
         };
         let is_known_init_free = |t: TypeId| -> bool {
@@ -1475,15 +1497,17 @@ impl CanonCache {
             }
         }
 
-        let mut map = self.class_init_free.borrow_mut();
-        let total = self
-            .methods
-            .borrow()
-            .len()
-            .saturating_add(self.fields.borrow().len())
-            .saturating_add(map.len());
-        if total < MAX_CACHE_ENTRIES {
-            map.insert(ty, res);
+        if res || !saw_unreferenced_clinit {
+            let mut map = self.class_init_free.borrow_mut();
+            let total = self
+                .methods
+                .borrow()
+                .len()
+                .saturating_add(self.fields.borrow().len())
+                .saturating_add(map.len());
+            if total < MAX_CACHE_ENTRIES {
+                map.insert(ty, res);
+            }
         }
         res
     }
@@ -3077,7 +3101,7 @@ fn accessor_body(
     };
     let is_static = md.access.is_static();
     let preserves_owner_clinit = !is_static
-        || cache.class_is_init_free(ctx.program, cls.ty)
+        || cache.class_is_init_free(ctx.program, ctx.reference, cls.ty)
         || template_ops
             .iter()
             .any(|op| op_triggers_class_init(symbols, op, cls.ty));
@@ -3770,7 +3794,7 @@ fn read_array_data_elem(data: &ArrayData, idx: usize, kind: ElemKind) -> CanonCo
 /// well-known side-effect-free value holder (`kotlin.Pair`, `kotlin.Triple`).
 #[inline]
 fn new_instance_is_init_free(ctx: &CanonCtx<'_>, cache: &CanonCache, ty: TypeId) -> bool {
-    ctx.calling_class == Some(ty) || cache.class_is_init_free(ctx.program, ty)
+    ctx.calling_class == Some(ty) || cache.class_is_init_free(ctx.program, ctx.reference, ty)
 }
 
 /// Sinks `<clinit>`-free `NewInstance(ty)` instructions right before their `<init>` call inside
@@ -8805,9 +8829,11 @@ fn canonicalise_null_checks(
                             hit_effect = true;
                             break;
                         }
-                        // In Kotlin units, a same-class static call whose entry block immediately
-                        // null-checks that parameter (e.g. R8 `str.getClass()` / `checkNotNullParameter`
-                        // at entry of `fun String.exclaim()`) throws NPE before any other effect.
+                        // In Kotlin units, a defined static call (same class, or a class with no
+                        // side-effectful `<clinit>`) whose entry CFG unconditionally dereferences
+                        // or null-checks that parameter before any other effect throws NPE at the
+                        // exact same point (covers `fun T.ext()`, R8 `x.getClass()`, and `$default`
+                        // stubs for instance methods).
                         if let (
                             Some(kp),
                             CanonOp::Invoke {
@@ -8819,14 +8845,16 @@ fn canonicalise_null_checks(
                         ) = (ctx.kotlin, &inst.op)
                         {
                             if let Some(arg_pos) = args.iter().position(|a| *a == cur_obj) {
-                                let same_cls = ctx.calling_class.is_some_and(|cc| {
-                                    ctx.program
-                                        .symbols()
-                                        .get_method(*mid)
-                                        .is_some_and(|ms| ms.class == cc)
+                                let target_cls =
+                                    ctx.program.symbols().get_method(*mid).map(|ms| ms.class);
+                                let init_safe = target_cls.is_some_and(|tc| {
+                                    ctx.calling_class == Some(tc)
+                                        || cache.class_is_init_free(ctx.program, ctx.reference, tc)
                                 });
-                                if same_cls
-                                    && callee_entry_null_checks_param(ctx, kp, *mid, arg_pos)
+                                if init_safe
+                                    && callee_entry_null_checks_param(
+                                        ctx, cache, kp, *mid, arg_pos, args,
+                                    )
                                 {
                                     found = true;
                                     hit_effect = true;
@@ -8921,89 +8949,251 @@ fn checked_arg_index(symbols: &dexrs_model::Symbols, method: MethodId) -> usize 
     usize::from(is_reversed)
 }
 
-/// Whether defined static method `mid`'s entry block unconditionally null-checks parameter
-/// `param_idx` as its first effectful instruction (no catch handlers on the entry block).
+/// Whether defined static method `mid`'s entry CFG unconditionally null-checks or dereferences
+/// parameter `param_idx` as its first effectful instruction (no catch handlers on checked blocks),
+/// taking into account any constant `null` (`0`) arguments passed at the call site (such as the
+/// trailing `null` handler argument of a Kotlin `$default` stub).
 fn callee_entry_null_checks_param(
     ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
     kp: &dexrs_kotlin::KotlinProgram,
     mid: MethodId,
     param_idx: usize,
+    call_args: &[CanonOperand],
 ) -> bool {
-    if let Some(uc) = ctx.unit_cache {
-        if let Some(&hit) = uc.callee_null_check.borrow().get(&(mid, param_idx)) {
-            return hit;
-        }
-    }
-    let res = callee_entry_null_checks_param_uncached(ctx, kp, mid, param_idx);
-    if let Some(uc) = ctx.unit_cache {
+    let cached = ctx.unit_cache.and_then(|uc| {
         uc.callee_null_check
-            .borrow_mut()
-            .insert((mid, param_idx), res);
+            .borrow()
+            .get(&(mid, param_idx))
+            .copied()
+    });
+    if let Some(true) = cached {
+        return true;
     }
-    res
+    let uncond = if cached.is_none() {
+        let r = callee_entry_null_checks_param_uncached(ctx, cache, kp, mid, param_idx, None);
+        if let Some(uc) = ctx.unit_cache {
+            uc.callee_null_check
+                .borrow_mut()
+                .insert((mid, param_idx), r);
+        }
+        r
+    } else {
+        false
+    };
+    if uncond {
+        return true;
+    }
+    // Only retry with call-site constant-zero args (e.g. `$default` `handler == null` guard) when
+    // the call actually passes at least one `Const(I32(0))` operand.
+    if call_args
+        .iter()
+        .any(|a| matches!(a, CanonOperand::Const(CanonConst::I32(0))))
+    {
+        return callee_entry_null_checks_param_uncached(
+            ctx,
+            cache,
+            kp,
+            mid,
+            param_idx,
+            Some(call_args),
+        );
+    }
+    false
 }
 
 fn callee_entry_null_checks_param_uncached(
     ctx: &CanonCtx<'_>,
+    cache: &CanonCache,
     kp: &dexrs_kotlin::KotlinProgram,
     mid: MethodId,
     param_idx: usize,
+    call_args: Option<&[CanonOperand]>,
 ) -> bool {
+    struct Checker<'a, 'b> {
+        ctx: &'a CanonCtx<'b>,
+        cache: &'a CanonCache,
+        kp: &'a dexrs_kotlin::KotlinProgram,
+        ir: &'a MethodIr,
+        param_v: ValueId,
+        call_args: Option<&'a [CanonOperand]>,
+        visits: usize,
+        on_stack: BTreeSet<BlockId>,
+        proven: BTreeSet<BlockId>,
+    }
+
+    impl Checker<'_, '_> {
+        const MAX_DEPTH: u8 = 6;
+        const MAX_VISITS: usize = 32;
+
+        fn check(&mut self, bid: BlockId, depth: u8) -> bool {
+            if self.proven.contains(&bid) {
+                return true;
+            }
+            if depth > Self::MAX_DEPTH
+                || self.visits >= Self::MAX_VISITS
+                || !self.on_stack.insert(bid)
+            {
+                return false;
+            }
+            self.visits += 1;
+            let Some(blk) = self.ir.blocks.get(bid.index()) else {
+                self.on_stack.remove(&bid);
+                return false;
+            };
+            if !blk.catches.is_empty() {
+                self.on_stack.remove(&bid);
+                return false;
+            }
+            let symbols = self.ctx.program.symbols();
+            let mut path_proven = false;
+            for &iid in &blk.insts {
+                let Some(inst) = self.ir.insts.get(iid.index()) else {
+                    self.on_stack.remove(&bid);
+                    return false;
+                };
+                match inst.op {
+                    Op::Const { .. }
+                    | Op::Phi { .. }
+                    | Op::Binary {
+                        op:
+                            BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr | BinOp::Ushr,
+                        ..
+                    } => {}
+                    // Allocation of a `<clinit>`-free DTO/wrapper right before `invoke-virtual param.get()`
+                    // (kotlinc's `fun Foo.toDto() = Dto(this.a, ...)` pattern) has no observable side
+                    // effect before `param_v` is dereferenced.
+                    Op::NewInstance { ty, .. }
+                        if self.cache.class_is_init_free(
+                            self.ctx.program,
+                            self.ctx.reference,
+                            ty,
+                        ) => {}
+                    Op::InstanceGet { obj, .. }
+                    | Op::InstancePut { obj, .. }
+                    | Op::ArrayLength { array: obj, .. }
+                    | Op::ArrayGet { array: obj, .. }
+                    | Op::ArrayPut { array: obj, .. }
+                    | Op::MonitorEnter { obj }
+                    | Op::MonitorExit { obj }
+                        if obj == self.param_v =>
+                    {
+                        path_proven = true;
+                        break;
+                    }
+                    Op::Invoke {
+                        kind: InvokeKind::Virtual | InvokeKind::Interface | InvokeKind::Direct,
+                        args,
+                        ..
+                    } if self.ir.operands_of(args).first() == Some(&self.param_v) => {
+                        path_proven = true;
+                        break;
+                    }
+                    Op::Invoke {
+                        kind: InvokeKind::Static,
+                        target: InvokeTarget::Method(cm),
+                        args,
+                        ..
+                    } => {
+                        let idx = checked_arg_index(symbols, cm);
+                        if self.ir.operands_of(args).get(idx) == Some(&self.param_v) {
+                            let role = self.kp.runtime().role_of_method(cm);
+                            if matches!(
+                                role,
+                                Some(
+                                    dexrs_kotlin::RuntimeRole::CheckNotNull
+                                        | dexrs_kotlin::RuntimeRole::CheckNotNullMessage
+                                        | dexrs_kotlin::RuntimeRole::CheckNotNullParameter
+                                        | dexrs_kotlin::RuntimeRole::CheckParameterIsNotNull
+                                )
+                            ) {
+                                path_proven = true;
+                                break;
+                            }
+                        }
+                        self.on_stack.remove(&bid);
+                        return false;
+                    }
+                    _ => {
+                        self.on_stack.remove(&bid);
+                        return false;
+                    }
+                }
+            }
+            let ok = if path_proven {
+                true
+            } else {
+                match blk.term {
+                    Terminator::Goto(next) => self.check(next, depth + 1),
+                    Terminator::If {
+                        cond,
+                        lhs,
+                        rhs: None,
+                        then_,
+                        else_,
+                    } => {
+                        // If `lhs` is a parameter proven constant-zero at the call site (e.g.
+                        // `$default` `handler == null` guard), follow only the guaranteed taken edge.
+                        let const_zero_param = self.call_args.and_then(|ca| {
+                            let pi = self.ir.params.iter().position(|&p| p == lhs)?;
+                            matches!(ca.get(pi), Some(CanonOperand::Const(CanonConst::I32(0))))
+                                .then_some(())
+                        });
+                        if const_zero_param.is_some() {
+                            match cond {
+                                Cond::Eq => self.check(then_, depth + 1),
+                                Cond::Ne => self.check(else_, depth + 1),
+                                _ => false,
+                            }
+                        } else {
+                            self.check(then_, depth + 1) && self.check(else_, depth + 1)
+                        }
+                    }
+                    _ => false,
+                }
+            };
+            self.on_stack.remove(&bid);
+            if ok {
+                self.proven.insert(bid);
+            }
+            ok
+        }
+    }
+
+    let Some((cls, def_idx)) = ctx.program.method_def(mid) else {
+        return false;
+    };
+    let Some(md) = cls.methods.get(def_idx) else {
+        return false;
+    };
+    if !md.access.is_static() || md.access.is_synchronized() || md.access.is_declared_synchronized()
+    {
+        return false;
+    }
     let Some(ir) = (ctx.reference)(mid) else {
         return false;
     };
-    let Some(entry_blk) = ir.blocks.get(ir.entry.index()) else {
-        return false;
-    };
-    if !entry_blk.catches.is_empty() {
-        return false;
-    }
     let Some(&param_v) = ir.params.get(param_idx) else {
         return false;
     };
-    let symbols = ctx.program.symbols();
-    for &iid in &entry_blk.insts {
-        let Some(inst) = ir.insts.get(iid.index()) else {
-            return false;
-        };
-        match inst.op {
-            Op::Const { .. } => {}
-            Op::Invoke {
-                kind: InvokeKind::Virtual,
-                target: InvokeTarget::Method(cm),
-                args,
-                ..
-            } if ir.operands_of(args).first() == Some(&param_v) => {
-                return symbols.get_method(cm).is_some_and(|ms| {
-                    symbols.type_desc(ms.class) == "Ljava/lang/Object;"
-                        && symbols.get_string(ms.name) == Some("getClass")
-                });
-            }
-            Op::Invoke {
-                kind: InvokeKind::Static,
-                target: InvokeTarget::Method(cm),
-                args,
-                ..
-            } => {
-                let idx = checked_arg_index(symbols, cm);
-                if ir.operands_of(args).get(idx) != Some(&param_v) {
-                    return false;
-                }
-                let role = kp.runtime().role_of_method(cm);
-                return matches!(
-                    role,
-                    Some(
-                        dexrs_kotlin::RuntimeRole::CheckNotNull
-                            | dexrs_kotlin::RuntimeRole::CheckNotNullMessage
-                            | dexrs_kotlin::RuntimeRole::CheckNotNullParameter
-                            | dexrs_kotlin::RuntimeRole::CheckParameterIsNotNull
-                    )
-                );
-            }
-            _ => return false,
-        }
-    }
-    false
+
+    // Depth- and visit-bounded DFS verifying that EVERY reachable path from `ir.entry`
+    // unconditionally dereferences or null-checks `param_v` before any other effectful op.
+    // Cycle detection (`on_stack`) + `proven` memoization allows acyclic `$default` mask
+    // diamonds (`if (mask & 1 != 0) { ... } -> join: p0.foo()`) to prove cleanly while
+    // failing closed on any cycle.
+    let mut checker = Checker {
+        ctx,
+        cache,
+        kp,
+        ir: &ir,
+        param_v,
+        call_args,
+        visits: 0,
+        on_stack: BTreeSet::new(),
+        proven: BTreeSet::new(),
+    };
+    checker.check(ir.entry, 0)
 }
 
 fn dereferenced_val(op: &CanonOp) -> Option<CanonValueId> {
@@ -15908,6 +16098,314 @@ mod tests {
         assert!(
             !run_case(decl_sync),
             "static ACC_DECLARED_SYNCHRONIZED synthetic method must NOT be inlined"
+        );
+    }
+
+    #[test]
+    fn callee_entry_null_checks_param_accepts_init_free_alloc_and_rejects_effectful_prefix() {
+        use dexrs_format::access::AccessFlags;
+
+        let bytes =
+            build_single_static_method_dex((AccessFlags::PUBLIC | AccessFlags::STATIC).bits());
+        let dex = dexrs_format::Dex::open(&bytes).expect("open minimal dex");
+        let mut prog = Program::new();
+        prog.add_dex("test.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+        let cls_ty = prog.symbols().lookup_type("LTest;").unwrap();
+        let obj_ty = prog.object_type();
+        let mid = prog.class(cls_ty).unwrap().methods[0].id;
+        let lift_none = |_: MethodId| None;
+        let kp = dexrs_kotlin::plan(
+            &prog,
+            &dexrs_kotlin::KotlinOptions::default(),
+            &lift_none,
+            &mut Fuel::new(200_000),
+        );
+
+        let check_callee = |callee_ir: MethodIr| -> bool {
+            let ref_fn = |req: MethodId| (req == mid).then(|| callee_ir.clone());
+            let ctx = CanonCtx {
+                program: &prog,
+                calling_class: Some(cls_ty),
+                is_instance_method: false,
+                is_clinit: false,
+                reference: &ref_fn,
+                value_types: None,
+                inst_provs: None,
+                term_provs: None,
+                kotlin: Some(&kp),
+                unit_cache: None,
+            };
+            let cache = CanonCache::new(&prog);
+            callee_entry_null_checks_param(&ctx, &cache, &kp, mid, 0, &[])
+        };
+
+        // Positive: `new Object; invoke-virtual p0.m()` -> init-free alloc followed by direct deref.
+        let mut pb = IrBuilder::new(mid, MethodMeta::default());
+        let pe = pb.new_block(CodeUnit(0));
+        pb.set_entry(pe);
+        let p0 = pb.new_param(TypeHint::Ref);
+        let alloc = pb.new_value(TypeHint::Exact(obj_ty));
+        pb.push_inst(
+            pe,
+            Op::NewInstance {
+                dst: alloc,
+                ty: obj_ty,
+            },
+            CodeUnit(0),
+        );
+        let ops = pb.operands(&[p0]);
+        pb.push_inst(
+            pe,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(mid),
+                args: ops,
+            },
+            CodeUnit(2),
+        );
+        pb.set_term(pe, Terminator::Return(None), Some(CodeUnit(4)));
+        assert!(
+            check_callee(pb.finish().unwrap()),
+            "init-free NewInstance followed by direct dereference of param 0 must prove NPE"
+        );
+
+        // Negative: static call before dereferencing `p0` must NOT prove NPE.
+        let mut nb = IrBuilder::new(mid, MethodMeta::default());
+        let ne = nb.new_block(CodeUnit(0));
+        nb.set_entry(ne);
+        let np0 = nb.new_param(TypeHint::Ref);
+        let empty_ops = nb.operands(&[]);
+        nb.push_inst(
+            ne,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(mid),
+                args: empty_ops,
+            },
+            CodeUnit(0),
+        );
+        let nops = nb.operands(&[np0]);
+        nb.push_inst(
+            ne,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(mid),
+                args: nops,
+            },
+            CodeUnit(2),
+        );
+        nb.set_term(ne, Terminator::Return(None), Some(CodeUnit(4)));
+        assert!(
+            !check_callee(nb.finish().unwrap()),
+            "side-effecting static call before deref must NOT allow eliminating caller NullCheck"
+        );
+    }
+
+    #[test]
+    fn callee_entry_null_checks_param_rejects_synchronized_and_non_static_callees() {
+        use dexrs_format::access::AccessFlags;
+
+        let run_case = |flags: AccessFlags| -> bool {
+            let bytes = build_single_static_method_dex(flags.bits());
+            let dex = dexrs_format::Dex::open(&bytes).expect("open minimal dex");
+            let mut prog = Program::new();
+            prog.add_dex("test.dex", dex, dexrs_model::Role::Primary)
+                .expect("add_dex");
+            prog.finish().expect("finish");
+            let cls_ty = prog.symbols().lookup_type("LTest;").unwrap();
+            let mid = prog.class(cls_ty).unwrap().methods[0].id;
+            let lift_none = |_: MethodId| None;
+            let kp = dexrs_kotlin::plan(
+                &prog,
+                &dexrs_kotlin::KotlinOptions::default(),
+                &lift_none,
+                &mut Fuel::new(200_000),
+            );
+
+            // Callee unconditionally dereferences `p0` as its very first instruction.
+            let mut b = IrBuilder::new(mid, MethodMeta::default());
+            let entry = b.new_block(CodeUnit(0));
+            b.set_entry(entry);
+            let p0 = b.new_param(TypeHint::Ref);
+            let ops = b.operands(&[p0]);
+            b.push_inst(
+                entry,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(mid),
+                    args: ops,
+                },
+                CodeUnit(0),
+            );
+            b.set_term(entry, Terminator::Return(None), Some(CodeUnit(2)));
+            let callee_ir = b.finish().unwrap();
+
+            let ref_fn = |req: MethodId| (req == mid).then(|| callee_ir.clone());
+            let ctx = CanonCtx {
+                program: &prog,
+                calling_class: Some(cls_ty),
+                is_instance_method: false,
+                is_clinit: false,
+                reference: &ref_fn,
+                value_types: None,
+                inst_provs: None,
+                term_provs: None,
+                kotlin: Some(&kp),
+                unit_cache: None,
+            };
+            let cache = CanonCache::new(&prog);
+            callee_entry_null_checks_param(&ctx, &cache, &kp, mid, 0, &[])
+        };
+
+        let plain_static = AccessFlags::PUBLIC | AccessFlags::STATIC;
+        let sync_static = plain_static | AccessFlags::SYNCHRONIZED;
+        let decl_sync_static = plain_static | AccessFlags::DECLARED_SYNCHRONIZED;
+        let non_static = AccessFlags::PUBLIC;
+
+        assert!(
+            run_case(plain_static),
+            "plain static callee dereferencing p0 must permit caller NullCheck elision"
+        );
+        assert!(
+            !run_case(sync_static),
+            "static ACC_SYNCHRONIZED callee must NOT permit caller NullCheck elision"
+        );
+        assert!(
+            !run_case(decl_sync_static),
+            "static ACC_DECLARED_SYNCHRONIZED callee must NOT permit caller NullCheck elision"
+        );
+        assert!(
+            !run_case(non_static),
+            "non-static callee must NOT permit caller NullCheck elision"
+        );
+    }
+
+    #[test]
+    fn callee_entry_null_checks_param_proves_acyclic_diamond_and_rejects_cycle() {
+        use dexrs_format::access::AccessFlags;
+
+        let bytes =
+            build_single_static_method_dex((AccessFlags::PUBLIC | AccessFlags::STATIC).bits());
+        let dex = dexrs_format::Dex::open(&bytes).expect("open minimal dex");
+        let mut prog = Program::new();
+        prog.add_dex("test.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+        let cls_ty = prog.symbols().lookup_type("LTest;").unwrap();
+        let mid = prog.class(cls_ty).unwrap().methods[0].id;
+        let lift_none = |_: MethodId| None;
+        let kp = dexrs_kotlin::plan(
+            &prog,
+            &dexrs_kotlin::KotlinOptions::default(),
+            &lift_none,
+            &mut Fuel::new(200_000),
+        );
+
+        let check_callee = |callee_ir: MethodIr| -> bool {
+            let ref_fn = |req: MethodId| (req == mid).then(|| callee_ir.clone());
+            let ctx = CanonCtx {
+                program: &prog,
+                calling_class: Some(cls_ty),
+                is_instance_method: false,
+                is_clinit: false,
+                reference: &ref_fn,
+                value_types: None,
+                inst_provs: None,
+                term_provs: None,
+                kotlin: Some(&kp),
+                unit_cache: None,
+            };
+            let cache = CanonCache::new(&prog);
+            callee_entry_null_checks_param(&ctx, &cache, &kp, mid, 0, &[])
+        };
+
+        // Acyclic `$default`-style diamond: `if (mask != 0) { const } -> join: p0.m()`.
+        let mut db = IrBuilder::new(mid, MethodMeta::default());
+        let entry = db.new_block(CodeUnit(0));
+        let then_b = db.new_block(CodeUnit(4));
+        let else_b = db.new_block(CodeUnit(8));
+        let join = db.new_block(CodeUnit(12));
+        db.set_entry(entry);
+        let p0 = db.new_param(TypeHint::Ref);
+        let mask = db.new_param(TypeHint::Int32);
+        db.set_term(
+            entry,
+            Terminator::If {
+                cond: Cond::Ne,
+                lhs: mask,
+                rhs: None,
+                then_: then_b,
+                else_: else_b,
+            },
+            Some(CodeUnit(2)),
+        );
+        let c1 = db.new_value(TypeHint::Int32);
+        db.push_inst(
+            then_b,
+            Op::Const {
+                dst: c1,
+                value: ConstValue::I32(1),
+            },
+            CodeUnit(4),
+        );
+        db.set_term(then_b, Terminator::Goto(join), Some(CodeUnit(6)));
+        db.set_term(else_b, Terminator::Goto(join), Some(CodeUnit(8)));
+        let ops = db.operands(&[p0]);
+        db.push_inst(
+            join,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(mid),
+                args: ops,
+            },
+            CodeUnit(12),
+        );
+        db.set_term(join, Terminator::Return(None), Some(CodeUnit(14)));
+        assert!(
+            check_callee(db.finish().unwrap()),
+            "acyclic $default-style diamond converging on p0 deref must prove true"
+        );
+
+        // Cyclic CFG: `if (mask != 0) goto entry else deref p0` must fail closed.
+        let mut cb = IrBuilder::new(mid, MethodMeta::default());
+        let ce = cb.new_block(CodeUnit(0));
+        let cd = cb.new_block(CodeUnit(4));
+        cb.set_entry(ce);
+        let cp0 = cb.new_param(TypeHint::Ref);
+        let cmask = cb.new_param(TypeHint::Int32);
+        cb.set_term(
+            ce,
+            Terminator::If {
+                cond: Cond::Ne,
+                lhs: cmask,
+                rhs: None,
+                then_: ce,
+                else_: cd,
+            },
+            Some(CodeUnit(2)),
+        );
+        let cops = cb.operands(&[cp0]);
+        cb.push_inst(
+            cd,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Virtual,
+                target: InvokeTarget::Method(mid),
+                args: cops,
+            },
+            CodeUnit(4),
+        );
+        cb.set_term(cd, Terminator::Return(None), Some(CodeUnit(6)));
+        assert!(
+            !check_callee(cb.finish().unwrap()),
+            "cyclic CFG before deref must NOT prove true"
         );
     }
 }

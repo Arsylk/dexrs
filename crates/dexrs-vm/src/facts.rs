@@ -61,6 +61,43 @@ pub struct StaticIntRange {
     pub known_zeros: u32,
     /// Bits proven to be `1` in every possible value.
     pub known_ones: u32,
+    /// Sorted, deduplicated exact possible values when `small_len > 0`; zeroed when `small_len == 0`.
+    pub small_values: [i32; 8],
+    /// Number of valid entries in `small_values` (`1..=8` when every possible value fits in
+    /// `<= 8` distinct values, `0` when more than 8 distinct values are possible).
+    pub small_len: u8,
+}
+
+/// Inserts `val` into the sorted, deduplicated prefix `buf[..*len]`.
+/// Returns `false` if inserting a new distinct value would exceed capacity 8.
+fn insert_small_sorted(buf: &mut [i32; 8], len: &mut usize, val: i32) -> bool {
+    let mut pos = 0usize;
+    while pos < *len {
+        let cur = buf.get(pos).copied().unwrap_or(0);
+        if cur == val {
+            return true;
+        }
+        if cur > val {
+            break;
+        }
+        pos += 1;
+    }
+    if *len >= buf.len() {
+        return false;
+    }
+    let mut j = *len;
+    while j > pos {
+        let prev = buf.get(j - 1).copied().unwrap_or(0);
+        if let Some(slot) = buf.get_mut(j) {
+            *slot = prev;
+        }
+        j -= 1;
+    }
+    if let Some(slot) = buf.get_mut(pos) {
+        *slot = val;
+    }
+    *len += 1;
+    true
 }
 
 impl StaticIntRange {
@@ -74,6 +111,12 @@ impl StaticIntRange {
         let mut max = first;
         let mut known_zeros = !(first as u32);
         let mut known_ones = first as u32;
+        let mut small_values = [0i32; 8];
+        let mut small_len = 1usize;
+        let mut overflow = false;
+        if let Some(slot) = small_values.get_mut(0) {
+            *slot = first;
+        }
         for v in iter {
             if v < min {
                 min = v;
@@ -83,6 +126,11 @@ impl StaticIntRange {
             }
             known_zeros &= !(v as u32);
             known_ones &= v as u32;
+            if !overflow && !insert_small_sorted(&mut small_values, &mut small_len, v) {
+                overflow = true;
+                small_len = 0;
+                small_values = [0i32; 8];
+            }
         }
         Some(Self {
             class,
@@ -90,6 +138,8 @@ impl StaticIntRange {
             max,
             known_zeros,
             known_ones,
+            small_values,
+            small_len: small_len as u8,
         })
     }
 }
@@ -394,6 +444,9 @@ struct FactsDiagnostics {
 pub struct EvalFacts {
     classes: BTreeMap<TypeId, ClassFacts>,
     statics: BTreeMap<FieldId, StaticFact>,
+    /// Per-field refined `during` set for static fields proven stored before any method
+    /// outside this set can execute during their declaring class's `<clinit>`.
+    field_during: BTreeMap<FieldId, BTreeSet<MethodId>>,
     static_int_ranges: BTreeMap<FieldId, StaticIntRange>,
     int_helper_ranges: BTreeMap<MethodId, StaticIntRange>,
     hashcode_proxies: BTreeSet<MethodId>,
@@ -408,6 +461,8 @@ pub struct EvalFacts {
     clinit_conflicts: BTreeSet<(MethodId, CodeUnit)>,
     static_rests: BTreeMap<FieldId, TrustRule>,
     strict_during: BTreeMap<TypeId, StrictDuring>,
+    /// Per-field strict pre-store `during` delta when `field_during` skipped callbacks.
+    strict_field_during: BTreeMap<FieldId, StrictDuring>,
     trust: TrustCounts,
     diagnostics: FactsDiagnostics,
 }
@@ -456,6 +511,13 @@ impl EvalFacts {
     /// [`ClassFacts`], which the caller records with [`set_class`](Self::set_class).
     pub fn insert_static(&mut self, field: FieldId, class: TypeId, value: WireValue) {
         self.statics.insert(field, StaticFact { class, value });
+    }
+
+    /// Records a per-field refined `during` set for static `field`: only the declaring
+    /// class's `<clinit>` and methods in `during` may execute before `field` is stored during
+    /// class initialisation.
+    pub fn set_field_during(&mut self, field: FieldId, during: BTreeSet<MethodId>) {
+        self.field_during.insert(field, during);
     }
 
     /// Records a sound constant-set interval & known-bits summary for static `int` field `field`.
@@ -559,6 +621,10 @@ impl EvalFacts {
     #[must_use]
     pub fn static_value(&self, field: FieldId, site: MethodId) -> Option<&WireValue> {
         let fact = self.statics.get(&field)?;
+        if let Some(pre_during) = self.field_during.get(&field) {
+            let cf = self.classes.get(&fact.class)?;
+            return (cf.clinit != Some(site) && !pre_during.contains(&site)).then_some(&fact.value);
+        }
         (!self.may_run_during_init(fact.class, site)).then_some(&fact.value)
     }
 
@@ -786,6 +852,16 @@ impl EvalFacts {
         }
     }
 
+    /// Records that the strict pre-store `during` set for static `field` (rule (c) of
+    /// `trust-statics` not applied) holds `extra` besides the recorded `field_during(field)`,
+    /// or every method when `extra` is `None`.
+    pub fn set_strict_field_during(&mut self, field: FieldId, extra: Option<BTreeSet<MethodId>>) {
+        let v = extra.map_or(StrictDuring::Everything, StrictDuring::Extra);
+        if v != StrictDuring::Extra(BTreeSet::new()) {
+            self.strict_field_during.insert(field, v);
+        }
+    }
+
     /// Records the counts of §12.3 for `trust-statics`.
     pub fn set_trust_counts(&mut self, counts: TrustCounts) {
         self.trust = counts;
@@ -793,14 +869,20 @@ impl EvalFacts {
 
     /// The `trust-statics` rule that a read of static `field` in method `site`, which
     /// [`static_value`](Self::static_value) admits, rests on: the rule the field's value
-    /// rests on, or (c) when only the strict `during(D)` holds `site`. `None` when the
-    /// strict facts admit the read too, or when [`static_value`](Self::static_value) does
-    /// not.
+    /// rests on, or (c) when only the strict `during(D)` (or per-field strict pre-store
+    /// `during`) holds `site`. `None` when the strict facts admit the read too, or when
+    /// [`static_value`](Self::static_value) does not.
     #[must_use]
     pub fn read_trust(&self, field: FieldId, site: MethodId) -> Option<TrustRule> {
         self.static_value(field, site)?;
         if let Some(r) = self.static_rests.get(&field) {
             return Some(*r);
+        }
+        if self.field_during.contains_key(&field) {
+            return match self.strict_field_during.get(&field)? {
+                StrictDuring::Everything => Some(TrustRule::Callbacks),
+                StrictDuring::Extra(m) => m.contains(&site).then_some(TrustRule::Callbacks),
+            };
         }
         let class = self.statics.get(&field)?.class;
         match self.strict_during.get(&class)? {
@@ -1029,5 +1111,54 @@ mod tests {
         facts.remove_singletons();
         assert!(of(&facts, cb).is_empty());
         assert!(facts.is_empty());
+    }
+
+    #[test]
+    fn field_during_fails_closed_without_class_facts_and_tracks_strict_callbacks() {
+        let mut f = EvalFacts::new();
+        let (cls, field, clinit, pre_m, cb_m, clean_m) = (
+            TypeId(10),
+            FieldId(20),
+            MethodId(1),
+            MethodId(2),
+            MethodId(3),
+            MethodId(4),
+        );
+        f.insert_static(field, cls, WireValue::Int(42));
+        f.set_field_during(field, [pre_m].into());
+        // Missing ClassFacts must fail closed even when field_during is present.
+        assert_eq!(f.static_value(field, clean_m), None);
+        assert_eq!(f.read_trust(field, clean_m), None);
+
+        // Once ClassFacts is present (even if class-level during_everything / strict_during
+        // is set from post-store callbacks), field_during governs static_value & read_trust.
+        f.set_class(
+            cls,
+            ClassFacts {
+                init_pure: false,
+                during: BTreeSet::new(),
+                during_everything: true,
+                clinit: Some(clinit),
+            },
+        );
+        f.set_strict_during(cls, None);
+        assert_eq!(f.static_value(field, clinit), None);
+        assert_eq!(f.static_value(field, pre_m), None);
+        assert_eq!(f.static_value(field, clean_m), Some(&WireValue::Int(42)));
+        assert_eq!(
+            f.read_trust(field, clean_m),
+            None,
+            "class-level strict_during must not taint field_during when no pre-store callback was skipped"
+        );
+
+        // When pre-store skipped callbacks reaching `cb_m`, only `cb_m` rests on Callbacks.
+        f.set_strict_field_during(field, Some([cb_m].into()));
+        assert_eq!(f.read_trust(field, clean_m), None);
+        assert_eq!(f.read_trust(field, cb_m), Some(TrustRule::Callbacks));
+
+        // When strict pre-store is Everything, all admitted sites rest on Callbacks.
+        f.set_strict_field_during(field, None);
+        assert_eq!(f.read_trust(field, clean_m), Some(TrustRule::Callbacks));
+        assert_eq!(f.read_trust(field, pre_m), None);
     }
 }

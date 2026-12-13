@@ -643,9 +643,11 @@ impl<'a> Printer<'a> {
             CaseLabel::Lit(lit) => {
                 if widen_to_int {
                     match lit {
-                        Literal::Byte(v) => self.kt_literal(&Literal::Int(i32::from(*v))),
-                        Literal::Short(v) => self.kt_literal(&Literal::Int(i32::from(*v))),
-                        Literal::Char(v) => self.kt_literal(&Literal::Int(i32::from(*v))),
+                        // Widened narrow literals are printed directly as decimal ints without
+                        // resource annotation lookup (Byte/Short/Char values are never R.* IDs).
+                        Literal::Byte(v) => self.out.w(&i32::from(*v).to_string()),
+                        Literal::Short(v) => self.out.w(&i32::from(*v).to_string()),
+                        Literal::Char(v) => self.out.w(&i32::from(*v).to_string()),
                         other => self.kt_literal(other),
                     }
                 } else {

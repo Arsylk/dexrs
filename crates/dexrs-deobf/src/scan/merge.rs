@@ -4,13 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use dexrs_ir::{
-    ArrayData, Block, BlockId, ConstValue, Def, EdgeKind, Fuel, InstId, MethodIr, Op, Terminator,
-    ValueId,
+    ArrayData, Block, BlockId, ConstValue, Def, EdgeKind, Fuel, InstId, InvokeTarget, MethodIr, Op,
+    Terminator, ValueId,
 };
-use dexrs_model::{ClassDef, FieldId, MethodId, Program, Role, StringId, Subtype, TypeId};
+use dexrs_model::{
+    ClassDef, FieldId, InvokeKind, MethodId, Program, Resolution, Role, StringId, Subtype, TypeId,
+};
 use dexrs_plugin::{ClassScan, StageCx, WireArray, WireValue};
 
 use super::graph::{Chain, Graph, HIERARCHY_LIMIT, Supers, Supertypes};
+use super::ir::{Descs, Use, Uses, invoke_names, is_const_string, value_type};
 use super::purity::Purity;
 use super::worlds::{FieldInfo, Out, Reflective, World};
 use super::{
@@ -20,6 +23,7 @@ use super::{
 use crate::cfg::CfgDeobfOptions;
 use crate::cfg::opaque::KnownBits32;
 use crate::facts::{ClassFacts, EvalFacts, StaticIntRange, TrustCounts, TrustRule};
+use crate::local::read_only_consumer;
 use crate::options::DeobfOptions;
 
 /// Maximum number of distinct constant values kept in a sound [`StaticIntRange`].
@@ -38,13 +42,22 @@ const PROMO_METHOD_FUEL: u64 = 250_000;
 const MAX_PROMO_TOTAL_FUEL: u64 = 40_000_000;
 
 /// Maximum number of candidate classes inspected for post-promotion `<clinit>` table recovery.
-const MAX_TABLE_RECOVERY_CLASSES: usize = 64;
+const MAX_TABLE_RECOVERY_CLASSES: usize = 512;
 
 /// Per-method fuel cap during post-promotion `<clinit>` table recovery.
 const TABLE_RECOVERY_METHOD_FUEL: u64 = 250_000;
 
 /// Total fuel cap across all post-promotion `<clinit>` table recovery work in one merge.
-const MAX_TABLE_RECOVERY_TOTAL_FUEL: u64 = 10_000_000;
+const MAX_TABLE_RECOVERY_TOTAL_FUEL: u64 = 40_000_000;
+
+/// Maximum number of distinct caller methods lifted during static array getter verification.
+const MAX_GETTER_VERIFY_CALLERS: usize = 512;
+
+/// Per-caller lift and verification fuel cap during static array getter verification.
+const GETTER_CALLER_FUEL: u64 = 250_000;
+
+/// Total fuel cap across all static array getter verification work in one merge.
+const MAX_GETTER_VERIFY_TOTAL_FUEL: u64 = 20_000_000;
 
 /// Maximum deterministic prefix steps walked from `ir.entry` in post-promotion `<clinit>`
 /// table recovery when a switch dispatcher remains live after a constant entry prefix.
@@ -224,8 +237,8 @@ impl Unscanned {
 #[derive(Debug, Default)]
 struct DenoteSet {
     all: bool,
-    one: HashSet<TypeId>,
-    sub: HashSet<TypeId>,
+    one: BTreeSet<TypeId>,
+    sub: BTreeSet<TypeId>,
 }
 
 impl DenoteSet {
@@ -265,6 +278,34 @@ impl DenoteSet {
             Supertypes::Unknown => true,
         })
     }
+
+    /// Whether a denotation of the list covers `ty` or any subtype of `ty` (so reflective
+    /// lookup through a subclass such as `Sub.class.getMethod("getArr")` or
+    /// `Lookup.findStatic(Sub.class, "getArr", ...)` can reach an inherited static method on
+    /// `ty`).
+    fn covers_or_subclass(
+        &self,
+        program: &Program<'_>,
+        supers: &mut Supers,
+        ty: TypeId,
+        fuel: &mut Fuel,
+    ) -> Result<bool, Out> {
+        if self.covers(program, supers, ty, fuel)? {
+            return Ok(true);
+        }
+        for &t in self.one.iter().chain(&self.sub) {
+            charge(fuel, 1)?;
+            match supers.of(program, t, fuel).ok_or(Out)? {
+                Supertypes::Known(sup) => {
+                    if sup.binary_search(&ty).is_ok() {
+                        return Ok(true);
+                    }
+                }
+                Supertypes::Unknown => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// The merge's state.
@@ -290,6 +331,13 @@ struct Merge<'a, 'p> {
     supers: Supers,
     /// Static fields some value read from which reaches a use §4.4 does not allow.
     array_bad: HashSet<FieldId>,
+    /// Static primitive array fields read and returned by 0-arg static getters: `field -> getters`.
+    getter_array_bad: BTreeMap<FieldId, BTreeSet<MethodId>>,
+    /// Static primitive array fields whose getter verification relied on `trust-statics` rule (a)
+    /// because an unresolved reflective invocation covers a getter's declaring class.
+    getter_array_rests_on_trust: HashSet<FieldId>,
+    /// Methods directly referenced by `MethodHandle`s or `invoke-custom` bootstraps.
+    direct_targets: HashSet<MethodId>,
     /// Fields method handles name.
     handle_fields: HashSet<FieldId>,
     /// Fields some instruction stores (trusted or not).
@@ -331,6 +379,9 @@ impl<'a, 'p> Merge<'a, 'p> {
             reflect: DenoteSet::default(),
             supers: Supers::default(),
             array_bad: HashSet::new(),
+            getter_array_bad: BTreeMap::new(),
+            getter_array_rests_on_trust: HashSet::new(),
+            direct_targets: HashSet::new(),
             handle_fields: HashSet::new(),
             stored: HashSet::new(),
             const_classes: HashSet::new(),
@@ -341,12 +392,18 @@ impl<'a, 'p> Merge<'a, 'p> {
             static_int_const_writes: BTreeMap::new(),
             static_int_nonconst_writes: HashSet::new(),
         };
-        m.globals(facts, fuel)?;
+        let cfg_enabled = cx.opts.is_enabled(crate::CFG_ID);
+        m.globals(facts, cfg_enabled, fuel)?;
         m.worlds(fuel)?;
         m.report_poison(facts, fuel)?;
-        let mut graph = Graph::new(program, data, fuel).ok_or(Out)?;
+        if cfg_enabled {
+            m.verify_getter_arrays(cx, fuel)?;
+        } else {
+            let getter_fields = std::mem::take(&mut m.getter_array_bad);
+            m.array_bad.extend(getter_fields.into_keys());
+        }
+        let mut graph = Graph::new(program, data, cfg_enabled, fuel).ok_or(Out)?;
         let run_rules = m.rules;
-        let cfg_enabled = cx.opts.is_enabled(crate::CFG_ID);
         // Every primary class gets its class facts; during(D) only where a static is
         // recorded (the only query that reads it, §4.6 rule 2).
         let mut disabled_fields = 0u64;
@@ -569,7 +626,12 @@ impl<'a, 'p> Merge<'a, 'p> {
     }
 
     /// The program-wide sets of the scans.
-    fn globals(&mut self, facts: &mut EvalFacts, fuel: &mut Fuel) -> Result<(), Out> {
+    fn globals(
+        &mut self,
+        facts: &mut EvalFacts,
+        cfg_enabled: bool,
+        fuel: &mut Fuel,
+    ) -> Result<(), Out> {
         let p = self.program;
         let mut reflect: Vec<Denote> = Vec::new();
         let mut helper_written: HashSet<FieldId> = HashSet::new();
@@ -583,12 +645,18 @@ impl<'a, 'p> Merge<'a, 'p> {
             }
             for ms in &d.methods {
                 charge(fuel, 1)?;
+                let cfg_extra = if cfg_enabled {
+                    ms.getter_array_bad.len() + ms.readonly_array_params.len()
+                } else {
+                    0
+                };
                 charge(
                     fuel,
                     (ms.untrusted.len()
                         + ms.helper_writes.len()
                         + ms.helper_array_bad.len()
                         + ms.array_bad.len()
+                        + cfg_extra
                         + ms.handle_fields.len()
                         + ms.const_classes.len()
                         + ms.const_strings.len()
@@ -613,6 +681,22 @@ impl<'a, 'p> Merge<'a, 'p> {
                 self.stored.extend(ms.helper_writes.iter().copied());
                 helper_written.extend(ms.helper_writes.iter().copied());
                 self.array_bad.extend(ms.array_bad.iter().copied());
+                if cfg_enabled {
+                    for &(f, g) in &ms.getter_array_bad {
+                        self.getter_array_bad.entry(f).or_default().insert(g);
+                    }
+                } else if !ms.getter_array_bad.is_empty() {
+                    self.array_bad
+                        .extend(ms.getter_array_bad.iter().map(|&(f, _)| f));
+                }
+                for &m in &ms.direct {
+                    self.direct_targets.insert(m);
+                    self.callers.entry(m).or_default().insert(ms.id);
+                    if let Some(rm) = resolve_primary_static_method(p, m) {
+                        self.direct_targets.insert(rm);
+                        self.callers.entry(rm).or_default().insert(ms.id);
+                    }
+                }
                 self.handle_fields.extend(ms.handle_fields.iter().copied());
                 self.const_classes.extend(ms.const_classes.iter().copied());
                 self.const_strings.extend(ms.const_strings.iter().copied());
@@ -620,7 +704,7 @@ impl<'a, 'p> Merge<'a, 'p> {
                 if ms.loader {
                     facts.insert_loader_method(ms.id);
                 }
-                for &c in ms.static_calls.iter().chain(&ms.direct) {
+                for &c in &ms.static_calls {
                     self.callers.entry(c).or_default().insert(ms.id);
                 }
                 for (_, e) in &ms.edges {
@@ -1005,6 +1089,7 @@ impl<'a, 'p> Merge<'a, 'p> {
                 if looked.get(f).copied().unwrap_or(true)
                     || sim.tainted.contains(f)
                     || self.array_bad.contains(f)
+                    || (rules.writes && self.getter_array_rests_on_trust.contains(f))
                     || is_untrusted(f)
                 {
                     bad_arrays.insert(*id);
@@ -1210,9 +1295,11 @@ impl<'a, 'p> Merge<'a, 'p> {
         if let Some(sim) = &d.sim {
             if !self.unscanned.disqualifies() && !sim.clinit_reads.is_empty() {
                 let clean = |f: &FieldId| {
+                    let getter_bad = rules.writes && self.getter_array_rests_on_trust.contains(f);
                     !is_untrusted(f)
                         && !sim.tainted.contains(f)
                         && !self.array_bad.contains(f)
+                        && !getter_bad
                         && !looked.get(f).copied().unwrap_or(true)
                         && arrays.get(f).is_none_or(|id| !bad_arrays.contains(id))
                 };
@@ -1939,6 +2026,12 @@ impl<'a, 'p> Merge<'a, 'p> {
         let mut rec_fuel = Fuel::new(budget);
         let mut cfg_opts = CfgDeobfOptions::from_plugin(cx.opts);
         cfg_opts.max_fuel = cfg_opts.max_fuel.min(TABLE_RECOVERY_METHOD_FUEL);
+        let mut hashcode_proxies: HashSet<MethodId> = HashSet::new();
+        for d in self.data {
+            if d.primary && d.unscanned.is_empty() {
+                hashcode_proxies.extend(d.hashcode_proxies.iter().copied());
+            }
+        }
 
         for (di, clinit, field_descs) in candidates {
             if rec_fuel.is_exhausted() {
@@ -2039,7 +2132,9 @@ impl<'a, 'p> Merge<'a, 'p> {
                 facts.set_class(cd.ty, cf);
             }
 
-            for (fid, arr) in recovered {
+            for (fid, rec) in recovered {
+                let arr = rec.array;
+                let pre_store_insts = rec.pre_store_insts;
                 let mut rests: Option<TrustRule> = None;
                 if run_rules == Rules::TRUSTING {
                     let (sw, sl) = if let Some(cached) = &strict_sets {
@@ -2062,7 +2157,9 @@ impl<'a, 'p> Merge<'a, 'p> {
                     };
                     if let Some(fd) = cd.fields.iter().find(|x| x.id == fid) {
                         let info = FieldInfo::of(p, cd.ty, fd);
-                        if self.has_reflective_or_handle_write(&info, Rules::STRICT, &sw, fuel)? {
+                        if self.has_reflective_or_handle_write(&info, Rules::STRICT, &sw, fuel)?
+                            || self.getter_array_rests_on_trust.contains(&fid)
+                        {
                             rests = Some(TrustRule::Writes);
                         } else if self.looked_up(&info, Rules::STRICT, &sl, fuel)? {
                             rests = Some(TrustRule::Lookups);
@@ -2075,6 +2172,41 @@ impl<'a, 'p> Merge<'a, 'p> {
                     }
                 }
                 facts.insert_static(fid, cd.ty, WireValue::Array(arr));
+                if let Some(pre_insts) = pre_store_insts {
+                    if let Some((pre_during, skipped_callbacks)) = compute_pre_store_during(
+                        p,
+                        cleaned,
+                        &pre_insts,
+                        cd.ty,
+                        clinit,
+                        graph,
+                        &hashcode_proxies,
+                        !run_rules.callbacks,
+                        fuel,
+                    )? {
+                        if skipped_callbacks {
+                            let extra = compute_pre_store_during(
+                                p,
+                                cleaned,
+                                &pre_insts,
+                                cd.ty,
+                                clinit,
+                                graph,
+                                &hashcode_proxies,
+                                false,
+                                fuel,
+                            )?
+                            .map(|(strict_during, _)| {
+                                strict_during
+                                    .into_iter()
+                                    .filter(|m| !pre_during.contains(m))
+                                    .collect::<BTreeSet<MethodId>>()
+                            });
+                            facts.set_strict_field_during(fid, extra);
+                        }
+                        facts.set_field_during(fid, pre_during);
+                    }
+                }
                 if let Some(rule) = rests {
                     facts.set_static_rests(fid, rule);
                     if let Some(c) = trust.values.get_mut(rule.index()) {
@@ -2087,6 +2219,290 @@ impl<'a, 'p> Merge<'a, 'p> {
         charge(fuel, budget - rec_fuel.remaining())?;
         Ok(())
     }
+
+    /// Interprocedural §4.4 verification for 0-arg static primitive-array getters (ONLY when
+    /// `cfg-deobf` is enabled).
+    ///
+    /// For every static primitive array field `f` whose only non-read-only uses in the scan
+    /// were `Terminator::Return` inside 0-arg static getters `G`, lifts every caller of every
+    /// `G` and verifies that every returned array value is used ONLY in read-only ways
+    /// (`Phi`/`CheckCast`, `ArrayGet`, `ArrayLength`, external JDK `read_only_consumer`, or
+    /// static calls to verified `readonly_array_params` slots). Any unverified caller,
+    /// unscanned method, direct method-handle target, reflection exposure (in strict mode),
+    /// or budget exhaustion fails closed by inserting `f` into `self.array_bad`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "bounded interprocedural getter verification with fail-closed checks"
+    )]
+    fn verify_getter_arrays(&mut self, cx: &StageCx<'_>, fuel: &mut Fuel) -> Result<(), Out> {
+        let getters_by_field = std::mem::take(&mut self.getter_array_bad);
+        if getters_by_field.is_empty() {
+            return Ok(());
+        }
+        if self.unscanned.disqualifies() {
+            self.array_bad.extend(getters_by_field.into_keys());
+            return Ok(());
+        }
+        let p = self.program;
+        // Collect strictly read-only primitive array parameter slots across scanned primary methods.
+        let mut readonly_params: BTreeSet<(MethodId, usize)> = BTreeSet::new();
+        for d in self.data {
+            if !d.primary || !d.unscanned.is_empty() {
+                continue;
+            }
+            for ms in &d.methods {
+                if !ms.readonly_array_params.is_empty() {
+                    charge(fuel, ms.readonly_array_params.len() as u64)?;
+                    for &k in &ms.readonly_array_params {
+                        readonly_params.insert((ms.id, usize::from(k)));
+                    }
+                }
+            }
+        }
+
+        let budget = (fuel.remaining() / 4).min(MAX_GETTER_VERIFY_TOTAL_FUEL);
+        let mut vfuel = Fuel::new(budget);
+        let mut lifted_callers: BTreeMap<MethodId, Option<(MethodIr, Uses)>> = BTreeMap::new();
+        let descs = Descs::default();
+
+        for (f, getters) in getters_by_field {
+            if self.array_bad.contains(&f) {
+                continue;
+            }
+            let mut safe = true;
+            let mut rests_on_trust = false;
+            for g in getters {
+                if vfuel.consume(1).is_err() {
+                    safe = false;
+                    break;
+                }
+                if self.direct_targets.contains(&g) {
+                    safe = false;
+                    break;
+                }
+                let Some(&(ci, _)) = self.scans.get(&g) else {
+                    safe = false;
+                    break;
+                };
+                let Some(d) = self.data.get(ci) else {
+                    safe = false;
+                    break;
+                };
+                if !d.primary || !d.unscanned.is_empty() {
+                    safe = false;
+                    break;
+                }
+                let is_static = p.get_class_by_id(d.class).is_some_and(|cd| {
+                    cd.methods
+                        .iter()
+                        .find(|md| md.id == g)
+                        .is_some_and(|md| md.access.is_static())
+                });
+                if !is_static {
+                    safe = false;
+                    break;
+                }
+                let Ok(reflected) =
+                    self.reflect
+                        .covers_or_subclass(p, &mut self.supers, d.ty, &mut vfuel)
+                else {
+                    safe = false;
+                    break;
+                };
+                if reflected {
+                    if self.rules.writes {
+                        safe = false;
+                        break;
+                    }
+                    rests_on_trust = true;
+                }
+
+                let mut callers: BTreeSet<MethodId> =
+                    self.callers.get(&g).cloned().unwrap_or_default();
+                for site in p.xrefs_to_method(g) {
+                    if vfuel.consume(1).is_err() {
+                        safe = false;
+                        break;
+                    }
+                    callers.insert(site.method);
+                }
+                if !safe {
+                    break;
+                }
+
+                for caller in callers {
+                    if !lifted_callers.contains_key(&caller) {
+                        if lifted_callers.len() >= MAX_GETTER_VERIFY_CALLERS || vfuel.is_exhausted()
+                        {
+                            safe = false;
+                            break;
+                        }
+                        let lift_cap = vfuel.remaining().min(GETTER_CALLER_FUEL);
+                        let mut lift_fuel = Fuel::new(lift_cap);
+                        let lifted = (cx.lift)(caller, &mut lift_fuel)
+                            .filter(|ir| ir.method == caller)
+                            .map(|ir| {
+                                let uses = Uses::new(&ir);
+                                (ir, uses)
+                            });
+                        let _ = vfuel.consume(lift_cap - lift_fuel.remaining());
+                        lifted_callers.insert(caller, lifted);
+                    }
+                    let Some(Some((caller_ir, caller_uses))) = lifted_callers.get(&caller) else {
+                        safe = false;
+                        break;
+                    };
+                    let check_cap = vfuel.remaining().min(GETTER_CALLER_FUEL);
+                    let mut check_fuel = Fuel::new(check_cap);
+                    let ok = verify_getter_caller_uses(
+                        p,
+                        caller_ir,
+                        caller_uses,
+                        g,
+                        &readonly_params,
+                        &descs,
+                        &mut check_fuel,
+                    );
+                    let _ = vfuel.consume(check_cap - check_fuel.remaining());
+                    if !matches!(ok, Ok(true)) {
+                        safe = false;
+                        break;
+                    }
+                }
+                if !safe {
+                    break;
+                }
+            }
+            if !safe {
+                self.array_bad.insert(f);
+            } else if rests_on_trust {
+                self.getter_array_rests_on_trust.insert(f);
+            }
+        }
+        charge(fuel, budget - vfuel.remaining())?;
+        Ok(())
+    }
+}
+
+/// Resolves a static `MethodId` to its primary program definition `MethodId`, if any.
+fn resolve_primary_static_method(program: &Program<'_>, mid: MethodId) -> Option<MethodId> {
+    match program.resolve_method(mid, InvokeKind::Static) {
+        Resolution::Defined { class, def }
+        | Resolution::DefinedInSuper {
+            found: class, def, ..
+        } => {
+            let cd = program.get_class_by_id(class)?;
+            if program.role(cd.dex) != Role::Primary {
+                return None;
+            }
+            Some(cd.methods.get(def)?.id)
+        }
+        _ => None,
+    }
+}
+
+/// Verifies that every call to static array getter `getter` in `caller_ir` uses its returned
+/// array value ONLY in read-only ways (`Phi`/`CheckCast` forwarding, `ArrayGet` as array,
+/// `ArrayLength`, external JDK `read_only_consumer`, or static calls to verified
+/// `readonly_params` slots).
+fn verify_getter_caller_uses(
+    program: &Program<'_>,
+    caller_ir: &MethodIr,
+    uses: &Uses,
+    getter: MethodId,
+    readonly_params: &BTreeSet<(MethodId, usize)>,
+    descs: &Descs,
+    fuel: &mut Fuel,
+) -> Result<bool, Out> {
+    let symbols = program.symbols();
+    for b in caller_ir.block_ids() {
+        charge(fuel, 1)?;
+        for (_, inst) in caller_ir.insts_of(b) {
+            charge(fuel, 1)?;
+            let Op::Invoke {
+                dst: Some(d),
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(mid),
+                ..
+            } = inst.op
+            else {
+                continue;
+            };
+            if resolve_primary_static_method(program, mid) != Some(getter) {
+                continue;
+            }
+            let mut seen = BTreeSet::new();
+            let mut work = vec![d];
+            while let Some(v) = work.pop() {
+                if !seen.insert(v) {
+                    continue;
+                }
+                for u in uses.of(v) {
+                    charge(fuel, 1)?;
+                    let i = match *u {
+                        Use::Term(_) => return Ok(false),
+                        Use::Inst(i) => i,
+                    };
+                    let Some(uinst) = caller_ir.inst(i) else {
+                        return Ok(false);
+                    };
+                    let ok = match uinst.op {
+                        Op::Phi { dst, .. } | Op::CheckCast { dst, .. } => {
+                            work.push(dst);
+                            true
+                        }
+                        Op::ArrayGet { array, index, .. } => array == v && index != v,
+                        Op::ArrayLength { .. } => true,
+                        Op::Invoke {
+                            kind, target, args, ..
+                        } => {
+                            let op_args = caller_ir.operands_of(args);
+                            let external_ro = invoke_names(program, target).is_some_and(|c| {
+                                target.method().is_some_and(|m| {
+                                    matches!(
+                                        program.resolve_method(m, kind),
+                                        Resolution::External { .. }
+                                    )
+                                }) && {
+                                    let desc = descs.of(symbols, c.proto);
+                                    let first = usize::from(kind != InvokeKind::Static);
+                                    op_args.iter().enumerate().all(|(k, &a)| {
+                                        a != v
+                                            || (k >= first
+                                                && read_only_consumer(
+                                                    c.class,
+                                                    c.name,
+                                                    &desc,
+                                                    k - first,
+                                                ))
+                                    })
+                                }
+                            });
+                            if external_ro {
+                                true
+                            } else if let (InvokeKind::Static, InvokeTarget::Method(h)) =
+                                (kind, target)
+                            {
+                                resolve_primary_static_method(program, h).is_some_and(|rh| {
+                                    op_args
+                                        .iter()
+                                        .enumerate()
+                                        .all(|(k, &a)| a != v || readonly_params.contains(&(rh, k)))
+                                })
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    if !ok {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Evaluates one pure 0-arg static `()I` helper summary over `facts` using [`KnownBits32`].
@@ -2218,21 +2634,21 @@ fn resolve_switch_key_const(
     consts.get(incoming.index()).copied().flatten()
 }
 
-/// Computes the set of blocks in `ir` visited by the unique catch-free deterministic entry
-/// prefix starting at `ir.entry` (following `Goto` and constant-key `Switch` transitions up to
-/// [`MAX_CLINIT_PREFIX_STEPS`] steps, stopping before any block with catch handlers and at the
-/// first branch, dynamic switch key, return, throw, or revisit).
+/// Computes the ordered list of blocks in `ir` visited by the unique catch-free deterministic
+/// entry prefix starting at `ir.entry` (following `Goto` and constant-key `Switch` transitions
+/// up to [`MAX_CLINIT_PREFIX_STEPS`] steps, stopping before any block with catch handlers and
+/// at the first branch, dynamic switch key, return, throw, or revisit).
 ///
 /// Every normal execution of `<clinit>` that reaches any `Terminator::Return` MUST execute
-/// every block in the returned set first (any exception along this catch-free prefix aborts
+/// every block in the returned prefix first (any exception along this catch-free prefix aborts
 /// `<clinit>` uncaught).
 fn compute_clinit_entry_prefix(
     program: &Program<'_>,
     ir: &MethodIr,
     eval_facts: &EvalFacts,
     fuel: &mut Fuel,
-) -> BTreeSet<BlockId> {
-    let mut prefix = BTreeSet::new();
+) -> Vec<BlockId> {
+    let mut prefix = Vec::new();
     let Ok(consts) = crate::cfg::opaque::compute_i32_constants(
         ir,
         Some(eval_facts),
@@ -2260,7 +2676,7 @@ fn compute_clinit_entry_prefix(
         if !blk.catches.is_empty() {
             break;
         }
-        prefix.insert(cur);
+        prefix.push(cur);
         match blk.term {
             Terminator::Goto(next) => {
                 let edge = if blk.term_at.is_some() {
@@ -2298,6 +2714,143 @@ fn compute_clinit_entry_prefix(
     prefix
 }
 
+/// One primitive-array table recovered from a cleaned `<clinit>`, together with the ordered
+/// instructions strictly before its `StaticPut` when the store lies in the unique catch-free
+/// deterministic entry prefix.
+struct RecoveredTable {
+    array: WireArray,
+    pre_store_insts: Option<Vec<InstId>>,
+}
+
+/// Computes the sound pre-store `during` set for a field stored immediately after `pre_insts`
+/// along the unique catch-free deterministic entry prefix of `clinit` on class `class_ty`.
+///
+/// Returns `Ok(Some((methods, skipped_callbacks)))` when every instruction in `pre_insts` has
+/// a completely known call/init footprint and the resulting reach from
+/// superclass/superinterface `<clinit>`s plus `pre_insts` is bounded (`!reach.everything`),
+/// else `Ok(None)` (fail closed to full `ClassFacts::during`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pre-store init-graph reach context"
+)]
+fn compute_pre_store_during(
+    program: &Program<'_>,
+    cleaned: &MethodIr,
+    pre_insts: &[InstId],
+    class_ty: TypeId,
+    clinit: MethodId,
+    graph: &mut Graph<'_, '_>,
+    hashcode_proxies: &HashSet<MethodId>,
+    skip_callbacks: bool,
+    fuel: &mut Fuel,
+) -> Result<Option<(BTreeSet<MethodId>, bool)>, Out> {
+    let symbols = program.symbols();
+    let mut pre_calls: Vec<(MethodId, InvokeKind)> = Vec::new();
+    let mut pre_inits: Vec<TypeId> = Vec::new();
+    let mut leaf_proxies: BTreeSet<MethodId> = BTreeSet::new();
+
+    for &i in pre_insts {
+        charge(fuel, 1)?;
+        let Some(inst) = cleaned.inst(i) else {
+            return Ok(None);
+        };
+        match inst.op {
+            Op::Const {
+                value: ConstValue::MethodHandle(_),
+                ..
+            } => return Ok(None),
+            Op::Const { .. }
+            | Op::Unary { .. }
+            | Op::Binary { .. }
+            | Op::Compare { .. }
+            | Op::Phi { .. }
+            | Op::CheckCast { .. }
+            | Op::InstanceOf { .. }
+            | Op::NewArray { .. }
+            | Op::FilledNewArray { .. }
+            | Op::FillArrayData { .. }
+            | Op::ArrayGet { .. }
+            | Op::ArrayPut { .. }
+            | Op::ArrayLength { .. }
+            | Op::InstanceGet { .. }
+            | Op::InstancePut { .. } => {}
+            Op::NewInstance { ty, .. } => {
+                if program.class_id(ty).is_some() {
+                    pre_inits.push(ty);
+                }
+            }
+            Op::StaticGet { field, .. } => {
+                if let Some((cid, idx)) = field.field().and_then(|f| program.resolve_field_def(f)) {
+                    if let Some(cd) = program.get_class_by_id(cid) {
+                        if cd.fields.get(idx).is_some_and(|fd| fd.is_static) {
+                            pre_inits.push(cd.ty);
+                        }
+                    }
+                }
+            }
+            Op::StaticPut { field, .. } => {
+                if let Some((cid, idx)) = program.resolve_field_def(field) {
+                    if let Some(cd) = program.get_class_by_id(cid) {
+                        if cd.fields.get(idx).is_some_and(|fd| fd.is_static) {
+                            pre_inits.push(cd.ty);
+                        }
+                    }
+                }
+            }
+            Op::Invoke {
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(m),
+                args,
+                ..
+            } => {
+                let Some(rm) = resolve_primary_static_method(program, m) else {
+                    return Ok(None);
+                };
+                if let Some(ms) = symbols.get_method(rm) {
+                    pre_inits.push(ms.class);
+                }
+                let op_args = cleaned.operands_of(args);
+                let is_string_proxy = hashcode_proxies.contains(&rm)
+                    && matches!(op_args, &[a0] if is_const_string(program, cleaned, a0)
+                        || value_type(cleaned, a0)
+                            .is_some_and(|t| symbols.type_desc(t) == "Ljava/lang/String;"));
+                if is_string_proxy {
+                    leaf_proxies.insert(rm);
+                } else {
+                    pre_calls.push((m, InvokeKind::Static));
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    let Chain::Nodes(all_roots) = graph.chain(class_ty, fuel).ok_or(Out)? else {
+        return Ok(None);
+    };
+    let clinit_node = graph.node(clinit);
+    let super_roots: Vec<u32> = all_roots
+        .iter()
+        .copied()
+        .filter(|&n| Some(n) != clinit_node)
+        .collect();
+    let reach = graph
+        .reach(
+            &super_roots,
+            &pre_calls,
+            &pre_inits,
+            &[],
+            skip_callbacks,
+            fuel,
+        )
+        .ok_or(Out)?;
+    if reach.everything {
+        return Ok(None);
+    }
+    let mut pre_during: BTreeSet<MethodId> = reach.methods.into_iter().collect();
+    pre_during.extend(leaf_proxies);
+    Ok(Some((pre_during, skip_callbacks && reach.skipped)))
+}
+
 /// Extracts constant primitive-array tables from a cleaned `<clinit>` IR when each field has
 /// a single reachable `NewArray` + `FillArrayData` + `StaticPut` in one block that dominates
 /// every reachable `Return` (either statically over normal+catch edges, or dynamically via the
@@ -2310,7 +2863,7 @@ fn extract_clinit_tables(
     cand_fields: &BTreeMap<FieldId, &'static str>,
     max_table_size: usize,
     fuel: &mut Fuel,
-) -> BTreeMap<FieldId, WireArray> {
+) -> BTreeMap<FieldId, RecoveredTable> {
     let mut out = BTreeMap::new();
     let n_blocks = ir.blocks.len();
     if fuel.consume(n_blocks as u64 + 1).is_err() || ir.entry.index() >= n_blocks {
@@ -2424,7 +2977,7 @@ fn extract_clinit_tables(
         return out;
     }
     let flow = crate::flow::Flow::new(ir);
-    let mut entry_prefix: Option<BTreeSet<BlockId>> = None;
+    let mut entry_prefix: Option<Vec<BlockId>> = None;
     let symbols = program.symbols();
 
     for (&fid, &desc) in cand_fields {
@@ -2440,12 +2993,13 @@ fn extract_clinit_tables(
         // `put_blk` must dominate every reachable normal `Return` of `<clinit>` (either
         // statically over normal+catch edges, or dynamically via the catch-free deterministic
         // entry prefix before any branch or return).
-        let dominates_all_returns = ret_blocks
-            .iter()
-            .all(|&rb| rb == put_blk || flow.block_dominates_normally(put_blk, rb))
-            || entry_prefix
-                .get_or_insert_with(|| compute_clinit_entry_prefix(program, ir, eval_facts, fuel))
-                .contains(&put_blk);
+        let prefix = entry_prefix
+            .get_or_insert_with(|| compute_clinit_entry_prefix(program, ir, eval_facts, fuel));
+        let prefix_idx = prefix.iter().position(|&b| b == put_blk);
+        let dominates_all_returns = prefix_idx.is_some()
+            || ret_blocks
+                .iter()
+                .all(|&rb| rb == put_blk || flow.block_dominates_normally(put_blk, rb));
         if !dominates_all_returns {
             continue;
         }
@@ -2527,7 +3081,25 @@ fn extract_clinit_tables(
             continue;
         };
         if let Some(arr) = decode_array_data(desc, n, payload) {
-            out.insert(fid, arr);
+            let pre_store_insts = prefix_idx.and_then(|pidx| {
+                let mut pre = Vec::new();
+                for &b in prefix.get(..pidx)? {
+                    if let Some(blk) = ir.block(b) {
+                        pre.extend(blk.insts.iter().copied());
+                    }
+                }
+                if let Some(blk) = ir.block(put_blk) {
+                    pre.extend(blk.insts.get(..put_pos)?.iter().copied());
+                }
+                Some(pre)
+            });
+            out.insert(
+                fid,
+                RecoveredTable {
+                    array: arr,
+                    pre_store_insts,
+                },
+            );
         }
     }
     out

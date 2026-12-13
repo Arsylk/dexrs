@@ -72,6 +72,8 @@ impl InitRole<'_> {
 #[derive(Debug)]
 pub(crate) struct Acc {
     pub scan: MethodScan,
+    string_1arg_calls: BTreeSet<MethodId>,
+    non_string_1arg_calls: BTreeSet<MethodId>,
 }
 
 impl Acc {
@@ -79,6 +81,8 @@ impl Acc {
     pub(crate) fn new(id: MethodId) -> Self {
         Self {
             scan: MethodScan::new(id),
+            string_1arg_calls: BTreeSet::new(),
+            non_string_1arg_calls: BTreeSet::new(),
         }
     }
 }
@@ -312,6 +316,9 @@ pub(crate) struct MethodScanner<'a, 'p> {
     uses: Uses,
     this: BTreeSet<ValueId>,
     is_ctor: bool,
+    is_static: bool,
+    is_static_prim_array_getter: bool,
+    cfg_enabled: bool,
     /// Whether §3.6 P18 holds from the run's `min-sdk` on.
     p18: bool,
 }
@@ -334,6 +341,21 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
             .and_then(|m| s.get_string(m.name))
             .unwrap_or("");
         let is_ctor = name == "<init>";
+        let is_clinit = name == "<clinit>";
+        let is_static = class
+            .methods
+            .iter()
+            .find(|md| md.id == ir.method)
+            .is_some_and(|md| md.access.is_static());
+        let cfg_enabled = super::cfg_scan_enabled();
+        let is_static_prim_array_getter = cfg_enabled
+            && is_static
+            && !is_clinit
+            && !is_ctor
+            && ir.params.is_empty()
+            && s.get_method(ir.method)
+                .and_then(|ms| s.get_proto(ms.proto))
+                .is_some_and(|pr| pr.params.is_empty() && is_prim_array_desc(s.type_desc(pr.ret)));
         Self {
             program,
             ir,
@@ -347,6 +369,9 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                 BTreeSet::new()
             },
             is_ctor,
+            is_static,
+            is_static_prim_array_getter,
+            cfg_enabled,
             p18,
         }
     }
@@ -377,7 +402,32 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                 self.inst(i, inst, &mut acc, fuel)?;
             }
         }
+        if self.cfg_enabled && self.is_static && !acc.scan.is_ctor && !acc.scan.is_clinit {
+            if let Some(proto) = s
+                .get_method(self.ir.method)
+                .and_then(|ms| s.get_proto(ms.proto))
+            {
+                if proto.params.len() == self.ir.params.len() {
+                    for (k, (&param_v, &param_ty)) in
+                        self.ir.params.iter().zip(proto.params.iter()).enumerate()
+                    {
+                        if is_prim_array_desc(s.type_desc(param_ty))
+                            && self.array_uses_ok(param_v, None, None, false, false, fuel)?
+                        {
+                            if let Ok(idx) = u16::try_from(k) {
+                                acc.scan.readonly_array_params.push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let sc = &mut acc.scan;
+        sc.string_only_static_calls = acc
+            .string_1arg_calls
+            .difference(&acc.non_string_1arg_calls)
+            .copied()
+            .collect();
         sc.calls.sort_unstable_by_key(|&(m, k)| (m, k as u8));
         sc.calls.dedup();
         sc.direct.sort_unstable();
@@ -400,6 +450,10 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
         sc.lookups.dedup();
         sc.array_bad.sort_unstable();
         sc.array_bad.dedup();
+        sc.getter_array_bad.sort_unstable();
+        sc.getter_array_bad.dedup();
+        sc.readonly_array_params.sort_unstable();
+        sc.readonly_array_params.dedup();
         sc.reads.sort_unstable();
         sc.reads.dedup();
         sc.handle_fields.sort_unstable();
@@ -456,15 +510,23 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                     if fd.is_static {
                         sc.inits.push(cd.ty);
                         sc.reads.push(fd.id);
-                        if array_like(s.type_desc(s.get_field(fd.id).map_or(cd.ty, |f| f.ty))) {
+                        let field_desc = s.type_desc(s.get_field(fd.id).map_or(cd.ty, |f| f.ty));
+                        if array_like(field_desc) {
                             let own = cd.ty == self.class.ty;
                             let exact = self.role.exact().filter(|_| own);
                             let stale = self.role.stale().filter(|_| own);
-                            if !self.array_uses_ok(dst, exact, stale, own, fuel)? {
-                                sc.array_bad.push(fd.id);
+                            if !self.array_uses_ok(dst, exact, stale, own, false, fuel)? {
+                                if self.is_static_prim_array_getter
+                                    && is_prim_array_desc(field_desc)
+                                    && self.array_uses_ok(dst, None, None, false, true, fuel)?
+                                {
+                                    sc.getter_array_bad.push((fd.id, self.ir.method));
+                                } else {
+                                    sc.array_bad.push(fd.id);
+                                }
                             } else if own
                                 && matches!(self.role, InitRole::Helper { .. })
-                                && !self.array_uses_ok(dst, None, None, own, fuel)?
+                                && !self.array_uses_ok(dst, None, None, own, false, fuel)?
                             {
                                 // Allowed only as a helper's simulated write: the array is
                                 // mutable unless the merge confirms the helper (§10.4).
@@ -515,7 +577,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
             }
             Op::Invoke {
                 kind, target, args, ..
-            } => self.invoke(kind, target, self.ir.operands_of(args), at, sc, fuel)?,
+            } => self.invoke(kind, target, self.ir.operands_of(args), at, acc, fuel)?,
             _ => {}
         }
         Some(())
@@ -559,10 +621,11 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
         target: InvokeTarget,
         args: &[ValueId],
         at: dexrs_model::CodeUnit,
-        sc: &mut MethodScan,
+        acc: &mut Acc,
         fuel: &mut Fuel,
     ) -> Option<()> {
         let p = self.program;
+        let sc = &mut acc.scan;
         match target {
             InvokeTarget::Method(m) => {
                 sc.calls.push((m, kind));
@@ -580,6 +643,20 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                                 if kind == InvokeKind::Static {
                                     sc.inits.push(ty);
                                     sc.static_calls.push(id);
+                                    let is_string_1arg = match args {
+                                        &[arg0] => {
+                                            is_const_string(p, self.ir, arg0)
+                                                || value_type(self.ir, arg0).is_some_and(|t| {
+                                                    p.symbols().type_desc(t) == STRING
+                                                })
+                                        }
+                                        _ => false,
+                                    };
+                                    if is_string_1arg {
+                                        acc.string_1arg_calls.insert(id);
+                                    } else {
+                                        acc.non_string_1arg_calls.insert(id);
+                                    }
                                 }
                             }
                             None => self.framework_call(kind, target, args, at, sc, fuel)?,
@@ -1087,6 +1164,7 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
         exact: Option<&HashSet<InstId>>,
         stale: Option<&Stale>,
         own: bool,
+        allow_return: bool,
         fuel: &mut Fuel,
     ) -> Option<bool> {
         let ir = self.ir;
@@ -1101,7 +1179,16 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
             for u in self.uses.of(v) {
                 fuel.consume(1).ok()?;
                 let i = match *u {
-                    Use::Term(_) => return Some(false),
+                    Use::Term(b) => {
+                        if allow_return
+                            && ir
+                                .block(b)
+                                .is_some_and(|blk| blk.term == Terminator::Return(Some(v)))
+                        {
+                            continue;
+                        }
+                        return Some(false);
+                    }
                     Use::Inst(i) => i,
                 };
                 let Some(inst) = ir.inst(i) else {
@@ -1219,6 +1306,12 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
     pub(crate) fn ir(&self) -> &'a MethodIr {
         self.ir
     }
+}
+
+/// Whether `desc` is a 1D primitive array descriptor supported by table recovery
+/// (`[B`, `[C`, `[S`, `[I`, `[J`).
+pub(crate) fn is_prim_array_desc(desc: &str) -> bool {
+    matches!(desc, "[B" | "[C" | "[S" | "[I" | "[J")
 }
 
 /// Whether a static of type `desc` may hold an array: an array type, or one of the types

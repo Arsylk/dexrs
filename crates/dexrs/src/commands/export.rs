@@ -26,8 +26,8 @@ use dexrs_decompile::{
 use dexrs_plugin::PluginOptions;
 
 use crate::commands::decompile::{
-    FrameworkChoice, apply_manifest_min_sdk, read_class_list, read_method_list, start_helper,
-    with_helper, with_program_sha256,
+    FrameworkChoice, apply_manifest_min_sdk, apply_resource_annotations, read_class_list,
+    read_method_list, start_helper, with_helper, with_program_sha256,
 };
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
@@ -77,6 +77,9 @@ pub struct ExportArgs {
     /// `--nav`: collect navigation spans and write `nav.jsonl` beside `report.json`
     /// ([`DecompileOptions::nav`]).
     pub nav: bool,
+    /// `--resolve-resources`: parse `resources.arsc` from an APK/ZIP artifact and annotate
+    /// matching 32-bit resource IDs as inline `/* R.<type>.<name> */` comments.
+    pub resolve_resources: bool,
     /// `--progress=json`: emit newline-delimited JSON progress lines to standard error.
     pub progress_json: bool,
     /// `--no-progress`: suppress the interactive terminal progress line on standard error.
@@ -106,6 +109,7 @@ impl ExportArgs {
             kotlin_stripped: StrippedKotlinMode::Off,
             verify: None,
             nav: false,
+            resolve_resources: false,
             progress_json: false,
             no_progress: false,
         }
@@ -222,6 +226,7 @@ fn run(
         input_sha256,
         ..DecompileOptions::default()
     };
+    apply_resource_annotations(&mut opts, args.resolve_resources, artifact);
     // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).
     let helper = start_helper(&opts.plugins, &args.jdk);
     // The hooks of the enabled plugins under their options (already checked when the

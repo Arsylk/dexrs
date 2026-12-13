@@ -3126,6 +3126,8 @@ pub(crate) fn lower_method_kotlin<'a>(
             bound_count += 1;
         }
     } else {
+        let mut narrowed_params: Vec<(LocalId, DraftVal, TypeId)> = Vec::new();
+        let may_have_narrowed_params = m.kind != MethodKind::Constructor && m.access.is_bridge();
         for (i, jp) in m.params.iter().enumerate() {
             let pty = proto_params.get(i).copied().or_else(|| {
                 m.body
@@ -3134,9 +3136,47 @@ pub(crate) fn lower_method_kotlin<'a>(
             });
             let hint = pty.map_or(TypeHint::Unknown, |t| type_hint_of_type_id(symbols, t));
             let pv = ssa.add_param(hint, pty);
+            if may_have_narrowed_params {
+                if let (Some(bp), Some(decl)) =
+                    (proto_params.get(i).copied(), m.body.local(jp.local))
+                {
+                    if let Some(tp) = erase_jtype_in_method_scope(cx, class, m, &decl.ty) {
+                        let param_used = stmts_use_local(&m.body.stmts, jp.local, 0);
+                        let skip_number_box = is_numeric_box_desc(symbols.type_desc(tp))
+                            && stmts_cast_local_to_number(symbols, &m.body.stmts, jp.local, 0);
+                        if param_used
+                            && !skip_number_box
+                            && tp != bp
+                            && symbols.prim(tp).is_none()
+                            && symbols.prim(bp).is_none()
+                            && cx.program.is_subtype(tp, bp) == dexrs_model::Subtype::Yes
+                        {
+                            narrowed_params.push((jp.local, pv, tp));
+                            all_param_vals.push(pv);
+                            bound_count += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
             ssa.write_var_in(entry, VarKey(jp.local.0), pv);
             all_param_vals.push(pv);
             bound_count += 1;
+        }
+        // Emit implicit bridge entry `CheckCast` for parameters narrowed by `supertypes.rs`
+        // (matching `lower_method` for Java bridges, e.g. `invoke(Object, Object)` narrowed to
+        // `invoke(Foo, Bar)` after `generic casts` elides the redundant cast).
+        for (local, pv, tp) in narrowed_params {
+            let cast_v = ssa
+                .emit_val(TypeHint::Exact(tp), Some(tp), None, fuel, |dst| {
+                    DraftOp::CheckCast {
+                        dst,
+                        obj: pv,
+                        ty: tp,
+                    }
+                })
+                .map_err(ssa_to_unverified)?;
+            ssa.write_var_in(entry, VarKey(local.0), cast_v);
         }
     }
     while let Some(&pty) = proto_params.get(bound_count) {
@@ -3214,6 +3254,229 @@ pub(crate) fn lower_method_kotlin<'a>(
     }
 
     lowerer.ssa.finish(fuel).map_err(ssa_to_unverified)
+}
+
+fn is_numeric_box_desc(desc: &str) -> bool {
+    matches!(
+        desc,
+        "Ljava/lang/Byte;"
+            | "Ljava/lang/Short;"
+            | "Ljava/lang/Integer;"
+            | "Ljava/lang/Long;"
+            | "Ljava/lang/Float;"
+            | "Ljava/lang/Double;"
+    )
+}
+
+fn stmts_use_local(stmts: &[Stmt], local: LocalId, depth: u8) -> bool {
+    if depth >= 8 {
+        return true;
+    }
+    for s in stmts {
+        let hit = match s {
+            Stmt::Expr(e)
+            | Stmt::Return(Some(e))
+            | Stmt::Throw(e)
+            | Stmt::Declare { init: Some(e), .. } => expr_uses_local(e, local, depth + 1),
+            Stmt::Labeled { stmt, .. } => {
+                stmts_use_local(std::slice::from_ref(stmt), local, depth + 1)
+            }
+            Stmt::If { cond, then, else_ } => {
+                expr_uses_local(cond, local, depth + 1)
+                    || stmts_use_local(then, local, depth + 1)
+                    || stmts_use_local(else_, local, depth + 1)
+            }
+            Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
+                expr_uses_local(cond, local, depth + 1) || stmts_use_local(body, local, depth + 1)
+            }
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+                ..
+            } => {
+                stmts_use_local(body, local, depth + 1)
+                    || catches
+                        .iter()
+                        .any(|c| stmts_use_local(&c.body, local, depth + 1))
+                    || finally
+                        .as_deref()
+                        .is_some_and(|f| stmts_use_local(f, local, depth + 1))
+            }
+            Stmt::Return(None) | Stmt::Break(_) | Stmt::Continue(_) | Stmt::Comment(_) => false,
+            _ => true,
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+fn expr_uses_local(expr: &Expr, local: LocalId, depth: u8) -> bool {
+    if depth >= 12 {
+        return true;
+    }
+    match &expr.kind {
+        ExprKind::Local(l) => *l == local,
+        ExprKind::Lit(_) | ExprKind::This | ExprKind::ClassLit(_) => false,
+        ExprKind::Cast { e, .. }
+        | ExprKind::NotNull(e)
+        | ExprKind::Unary { e, .. }
+        | ExprKind::ArrayLength(e)
+        | ExprKind::InstanceOf { e, .. } => expr_uses_local(e, local, depth + 1),
+        ExprKind::Field { obj, .. } => obj
+            .as_deref()
+            .is_some_and(|o| expr_uses_local(o, local, depth + 1)),
+        ExprKind::ArrayIndex { arr, idx } => {
+            expr_uses_local(arr, local, depth + 1) || expr_uses_local(idx, local, depth + 1)
+        }
+        ExprKind::Call { recv, args, .. } => {
+            recv.as_deref()
+                .is_some_and(|r| expr_uses_local(r, local, depth + 1))
+                || args.iter().any(|a| expr_uses_local(a, local, depth + 1))
+        }
+        ExprKind::KCall(kc) => {
+            kc.recv
+                .as_ref()
+                .is_some_and(|r| expr_uses_local(r, local, depth + 1))
+                || kc
+                    .args
+                    .iter()
+                    .any(|a| expr_uses_local(&a.value, local, depth + 1))
+        }
+        ExprKind::New { args, .. } => args.iter().any(|a| expr_uses_local(a, local, depth + 1)),
+        ExprKind::KNew(kn) => kn
+            .args
+            .iter()
+            .any(|a| expr_uses_local(&a.value, local, depth + 1)),
+        ExprKind::Assign { target, value, .. } => {
+            expr_uses_local(target, local, depth + 1) || expr_uses_local(value, local, depth + 1)
+        }
+        ExprKind::Binary { l, r, .. } => {
+            expr_uses_local(l, local, depth + 1) || expr_uses_local(r, local, depth + 1)
+        }
+        ExprKind::Cond { c, t, e } => {
+            expr_uses_local(c, local, depth + 1)
+                || expr_uses_local(t, local, depth + 1)
+                || expr_uses_local(e, local, depth + 1)
+        }
+        _ => true,
+    }
+}
+
+fn stmts_cast_local_to_number(
+    symbols: &dexrs_model::Symbols,
+    stmts: &[Stmt],
+    local: LocalId,
+    depth: u8,
+) -> bool {
+    if depth >= 8 {
+        return false;
+    }
+    for s in stmts {
+        let hit = match s {
+            Stmt::Expr(e)
+            | Stmt::Return(Some(e))
+            | Stmt::Throw(e)
+            | Stmt::Declare { init: Some(e), .. } => {
+                expr_casts_local_to_number(symbols, e, local, depth + 1)
+            }
+            Stmt::Labeled { stmt, .. } => {
+                stmts_cast_local_to_number(symbols, std::slice::from_ref(stmt), local, depth + 1)
+            }
+            Stmt::If { cond, then, else_ } => {
+                expr_casts_local_to_number(symbols, cond, local, depth + 1)
+                    || stmts_cast_local_to_number(symbols, then, local, depth + 1)
+                    || stmts_cast_local_to_number(symbols, else_, local, depth + 1)
+            }
+            Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => {
+                expr_casts_local_to_number(symbols, cond, local, depth + 1)
+                    || stmts_cast_local_to_number(symbols, body, local, depth + 1)
+            }
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+                ..
+            } => {
+                stmts_cast_local_to_number(symbols, body, local, depth + 1)
+                    || catches
+                        .iter()
+                        .any(|c| stmts_cast_local_to_number(symbols, &c.body, local, depth + 1))
+                    || finally
+                        .as_deref()
+                        .is_some_and(|f| stmts_cast_local_to_number(symbols, f, local, depth + 1))
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+fn expr_casts_local_to_number(
+    symbols: &dexrs_model::Symbols,
+    expr: &Expr,
+    local: LocalId,
+    depth: u8,
+) -> bool {
+    if depth >= 12 {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Cast { ty, e } => {
+            if erase_jtype(symbols, ty)
+                .is_some_and(|t| symbols.type_desc(t) == "Ljava/lang/Number;")
+                && matches!(e.kind, ExprKind::Local(l) if l == local)
+            {
+                return true;
+            }
+            expr_casts_local_to_number(symbols, e, local, depth + 1)
+        }
+        ExprKind::Call { recv, args, .. } => {
+            recv.as_deref()
+                .is_some_and(|r| expr_casts_local_to_number(symbols, r, local, depth + 1))
+                || args
+                    .iter()
+                    .any(|a| expr_casts_local_to_number(symbols, a, local, depth + 1))
+        }
+        ExprKind::KCall(kc) => {
+            kc.recv
+                .as_ref()
+                .is_some_and(|r| expr_casts_local_to_number(symbols, r, local, depth + 1))
+                || kc
+                    .args
+                    .iter()
+                    .any(|a| expr_casts_local_to_number(symbols, &a.value, local, depth + 1))
+        }
+        ExprKind::NotNull(e) | ExprKind::Unary { e, .. } => {
+            expr_casts_local_to_number(symbols, e, local, depth + 1)
+        }
+        ExprKind::New { args, .. } => args
+            .iter()
+            .any(|a| expr_casts_local_to_number(symbols, a, local, depth + 1)),
+        ExprKind::KNew(kn) => kn
+            .args
+            .iter()
+            .any(|a| expr_casts_local_to_number(symbols, &a.value, local, depth + 1)),
+        ExprKind::Assign { target, value, .. } => {
+            expr_casts_local_to_number(symbols, target, local, depth + 1)
+                || expr_casts_local_to_number(symbols, value, local, depth + 1)
+        }
+        ExprKind::Binary { l, r, .. } => {
+            expr_casts_local_to_number(symbols, l, local, depth + 1)
+                || expr_casts_local_to_number(symbols, r, local, depth + 1)
+        }
+        ExprKind::Cond { c, t, e } => {
+            expr_casts_local_to_number(symbols, c, local, depth + 1)
+                || expr_casts_local_to_number(symbols, t, local, depth + 1)
+                || expr_casts_local_to_number(symbols, e, local, depth + 1)
+        }
+        _ => false,
+    }
 }
 
 /// Returns `true` iff `ref_ir`'s entry block begins (ignoring `Const`/`Phi` setup) with an

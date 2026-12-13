@@ -1303,7 +1303,14 @@ impl Simulation<'_, '_> {
                     };
                     for r in roots(mir, value) {
                         if stale.value(r)
-                            || !scanner.array_uses_ok(r, Some(exact), Some(stale), true, fuel)?
+                            || !scanner.array_uses_ok(
+                                r,
+                                Some(exact),
+                                Some(stale),
+                                true,
+                                false,
+                                fuel,
+                            )?
                         {
                             tainted.insert(f);
                         }

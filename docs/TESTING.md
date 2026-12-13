@@ -1146,3 +1146,24 @@ cargo bench -p dexrs-server --bench interactive -- --filter java17 --iters 50
 DEXRS_APKS=/path/a.apk:/path/b.apk cargo bench -p dexrs-decompile --bench pipeline
 DEXRS_APKS=/path/a.apk:/path/b.apk cargo bench -p dexrs-server --bench interactive
 ```
+
+## Fast Local Builds and Profiling
+
+Because the workspace links 255+ test binaries across 23 crates (and `scripts/check.sh --neutrality` builds both default and `--no-default-features` configurations), configuring `sccache` and `mold` in `~/.cargo/config.toml` substantially cuts build and link times — especially when running parallel isolated `CARGO_TARGET_DIR` checks:
+
+```toml
+[build]
+rustc-wrapper = "sccache"
+
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+```
+
+For end-to-end CLI timing comparisons and CPU hotspot profiling against real APKs, use `hyperfine` and `perf` (the `release` profile keeps debuginfo enabled for clean symbols):
+
+```sh
+hyperfine --warmup 1 "target/release/dexrs export app.apk -o /tmp/out --target kotlin"
+perf record --call-graph dwarf target/release/dexrs export app.apk -o /tmp/out --target kotlin
+perf report --stdio --no-children | head -n 40
+```

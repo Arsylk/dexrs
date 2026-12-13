@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dexrs_ast::{PrintOptions, UserComments};
+use dexrs_ast::{PrintOptions, ResourceAnnotations, UserComments};
 use dexrs_idioms::IdiomTarget;
 use dexrs_kotlin::StrippedKotlinMode;
 use dexrs_model::{ClassId, MethodId};
@@ -174,6 +174,10 @@ pub struct DecompileOptions {
     /// Optional analyst-authored comments rendered as sanitized `// <line>` lines during
     /// printing (`docs/DAEMON.md` §3.6). Default `None`.
     pub user_comments: Option<Arc<UserComments>>,
+    /// Optional Android `R.*` resource annotations rendered as sanitized inline
+    /// `/* R.<type>.<name> */` comments beside matching 32-bit integer literals during
+    /// printing. Default `None`.
+    pub resources: Option<Arc<ResourceAnnotations>>,
     /// Collect exact UTF-16 local variable and parameter navigation spans
     /// ([`UnitOutput::local_nav`](crate::UnitOutput::local_nav)). Default `false`.
     pub local_nav: bool,
@@ -219,6 +223,7 @@ impl Default for DecompileOptions {
             input_sha256: None,
             user_renames: None,
             user_comments: None,
+            resources: None,
             local_nav: false,
         }
     }

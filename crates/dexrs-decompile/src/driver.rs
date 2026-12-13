@@ -740,6 +740,10 @@ fn unit_output(
             .user_comments
             .clone()
             .or_else(|| opts.print.user_comments.clone()),
+        resources: opts
+            .resources
+            .clone()
+            .or_else(|| opts.print.resources.clone()),
         ..opts.print.clone()
     };
     let mut cx = Cx {

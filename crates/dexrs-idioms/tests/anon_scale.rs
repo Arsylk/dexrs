@@ -26,6 +26,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use dexrs_container::Artifact;
@@ -76,9 +77,16 @@ fn assemble(name: &str, classes: &[(String, String)]) -> Option<(ScratchDir, Pat
     }
 }
 
+/// Serialises `decompile` across tests in this binary so `CpuTimer::start_process()`
+/// measures each test's own Rust work without counting concurrent sibling tests.
+static DECOMPILE_LOCK: Mutex<()> = Mutex::new(());
+
 /// The (path, text) of every unit of `dex`, with the embedded framework (a method of
 /// `Runnable` is known public), and the wall and CPU time the units took.
 fn decompile(dex: &Path) -> (Vec<(String, String)>, Measured) {
+    let _guard = DECOMPILE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let set = dexrs_decompile::embedded_framework().expect("embedded framework");
     let artifact = Artifact::open(dex).expect("open");
     let entries = artifact.dex_entries().expect("entries");
@@ -131,6 +139,53 @@ fn many_held(n: usize) -> Vec<(String, String)> {
              invoke-direct {{v0, p0}}, Lh/Big${i};-><init>(Lh/Big;)V\n\
              invoke-virtual {{v0}}, Lh/Big${i};->run()V\n\
              invoke-virtual {{v0}}, Lh/Big${i};->run()V\nreturn-void\n.end method\n"
+        );
+        out.push(class(
+            &format!("h/Big${i}"),
+            format!(
+                ".class final Lh/Big${i};\n.super Ljava/lang/Object;\n\
+                 .implements Ljava/lang/Runnable;\n\
+                 .annotation system Ldalvik/annotation/EnclosingMethod;\n\
+                 value = Lh/Big;->m{i}()V\n.end annotation\n\
+                 .annotation system Ldalvik/annotation/InnerClass;\n\
+                 accessFlags = 0x0\nname = null\n.end annotation\n\
+                 .field final synthetic this$0:Lh/Big;\n\
+                 .method constructor <init>(Lh/Big;)V\n.registers 2\n\
+                 iput-object p1, p0, Lh/Big${i};->this$0:Lh/Big;\n\
+                 invoke-direct {{p0}}, Ljava/lang/Object;-><init>()V\nreturn-void\n.end method\n\
+                 .method public run()V\n.registers 3\n\
+                 iget-object v0, p0, Lh/Big${i};->this$0:Lh/Big;\n\
+                 iget v1, v0, Lh/Big;->fI:I\nadd-int/lit8 v1, v1, 0x1\n\
+                 iput v1, v0, Lh/Big;->fI:I\nreturn-void\n.end method\n"
+            ),
+        ));
+    }
+    big.push_str(".method public run()V\n.registers 1\nreturn-void\n.end method\n");
+    out.push(class("h/Big", big));
+    out
+}
+
+/// Class `h/Big` with `n` methods, each creating an anonymous `Runnable` (`h/Big$<i>`)
+/// twice so `anonymous` refuses it ("not created at one site") and `finish::place` must
+/// place all `n` classes (first as members, then as local classes inside their methods).
+fn many_unplaced(n: usize) -> Vec<(String, String)> {
+    let mut big = String::from(
+        ".class public Lh/Big;\n.super Ljava/lang/Object;\n.field public fI:I\n\
+         .method public constructor <init>()V\n.registers 1\n\
+         invoke-direct {p0}, Ljava/lang/Object;-><init>()V\nreturn-void\n.end method\n",
+    );
+    let mut out = Vec::new();
+    for i in 0..n {
+        let _ = write!(
+            big,
+            ".method public m{i}()V\n.registers 2\n\
+             new-instance v0, Lh/Big${i};\n\
+             invoke-direct {{v0, p0}}, Lh/Big${i};-><init>(Lh/Big;)V\n\
+             invoke-virtual {{v0}}, Lh/Big${i};->run()V\n\
+             new-instance v0, Lh/Big${i};\n\
+             invoke-direct {{v0, p0}}, Lh/Big${i};-><init>(Lh/Big;)V\n\
+             invoke-virtual {{v0}}, Lh/Big${i};->run()V\n\
+             return-void\n.end method\n"
         );
         out.push(class(
             &format!("h/Big${i}"),
@@ -359,6 +414,75 @@ fn many_chain_reads_of_many_creations_are_proved_in_linear_time() {
         assert!(
             m.wall < budget,
             "anon-chain-reads wall={:?} (strict wall budget {budget:?})",
+            m.wall
+        );
+    }
+}
+
+#[test]
+fn many_unplaced_anonymous_classes_are_placed_in_linear_time() {
+    // Before eliminating the quadratic/cubic placement tail in `finish::place` (and
+    // `PlacementIndex` per-local full-unit BFS + per-local `ast.classes` retain), 8,000
+    // unplaced anonymous classes in one unit took ~106 s.
+    let n_small = 1000;
+    let n = 8000;
+    let Some((_scratch_small, dex_small)) =
+        assemble("anon-many-unplaced-1k", &many_unplaced(n_small))
+    else {
+        return;
+    };
+    let Some((_scratch, dex)) = assemble("anon-many-unplaced", &many_unplaced(n)) else {
+        return;
+    };
+    let (_, m_small) = decompile(&dex_small);
+    let (units, m) = decompile(&dex);
+    let small_cpu = m_small.cpu_or_wall().max(Duration::from_millis(50));
+    let large_cpu = m.cpu_or_wall();
+    let ratio = large_cpu.as_secs_f64() / small_cpu.as_secs_f64();
+    let cpu_str = m
+        .cpu
+        .map_or_else(|| "n/a".to_owned(), |c| format!("{:.2} s", c.as_secs_f64()));
+    let small_cpu_str = m_small
+        .cpu
+        .map_or_else(|| "n/a".to_owned(), |c| format!("{:.2} s", c.as_secs_f64()));
+    println!(
+        "anon-many-unplaced {n_small}: wall {:.2} s, cpu {small_cpu_str}; {n}: wall {:.2} s, \
+         cpu {cpu_str} (8x ratio {ratio:.2}x, max {MAX_8X_RATIO}x)",
+        m_small.wall.as_secs_f64(),
+        m.wall.as_secs_f64()
+    );
+    let big = units
+        .iter()
+        .find(|(p, _)| p.ends_with("h/Big.java"))
+        .map(|(_, t)| t.as_str())
+        .expect("h/Big.java");
+    assert_eq!(
+        big.matches("anonymous class placed as a local class")
+            .count(),
+        n,
+        "{}",
+        &big[..2000]
+    );
+    assert!(
+        ratio < MAX_8X_RATIO,
+        "anon-many-unplaced superlinear scaling: {n_small}={small_cpu:?}, {n}={large_cpu:?}, \
+         ratio {ratio:.2}x (max {MAX_8X_RATIO}x)"
+    );
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(30)
+    };
+    assert!(
+        large_cpu < budget,
+        "anon-many-unplaced cpu={:?} wall={:?} (budget {budget:?})",
+        m.cpu,
+        m.wall
+    );
+    if strict_wall_clock() {
+        assert!(
+            m.wall < budget,
+            "anon-many-unplaced wall={:?} (strict wall budget {budget:?})",
             m.wall
         );
     }

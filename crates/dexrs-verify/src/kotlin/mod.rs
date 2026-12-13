@@ -589,6 +589,23 @@ fn verify_kotlin_method(
         Some(&synthetic_checked_params),
     );
 
+    // For regenerated `$default` stubs on R8-obfuscated non-final methods, kotlinc's
+    // `"Super calls with default arguments not supported in this target, function: <name>"`
+    // message retains the pre-R8 name in bytecode while the regenerated stub prints the post-R8
+    // Kotlin name; normalise only that exact message prefix on both sides of `DefaultStub`
+    // verification (never on printed user methods).
+    if checked == Checked::Regenerated
+        && cx.method_by_id.get(&method).is_some_and(|(_, ma)| {
+            matches!(
+                ma.hidden.as_ref().map(|h| &h.why),
+                Some(HideKind::Kotlin(KotlinHide::DefaultStub { .. }))
+            )
+        })
+    {
+        normalise_default_stub_super_msg(&mut canon_l, input.program.symbols());
+        normalise_default_stub_super_msg(&mut canon_r, input.program.symbols());
+    }
+
     let verdict = match crate::sim::compare(&canon_l, &canon_r, &mut fuel) {
         crate::sim::SimResult::Accepted => {
             if used_canonical {
@@ -813,15 +830,22 @@ fn lower_primary_ctor<'a>(
             arg_tids.push(symbols.lookup_type("I"));
         }
         let deleg_slice: &[Expr] = primary.delegation.as_deref().unwrap_or(&[]);
+        let mut can_exact_lookup = true;
         for a in deleg_slice {
-            if let Some(t) = erase_jtype(symbols, &a.ty) {
+            let is_null_lit = matches!(a.kind, ExprKind::Lit(Literal::Null));
+            if matches!(a.ty, JType::Null) {
+                can_exact_lookup = false;
+                arg_descs.push("Ljava/lang/Object;");
+                arg_tids.push(None);
+            } else if let Some(t) = erase_jtype(symbols, &a.ty) {
                 arg_descs.push(symbols.type_desc(t));
-                arg_tids.push(Some(t));
+                arg_tids.push((!is_null_lit).then_some(t));
             } else {
+                can_exact_lookup = false;
                 arg_tids.push(None);
             }
         }
-        let resolved_ctor = if arg_descs.len() == arg_tids.len() {
+        let resolved_ctor = if can_exact_lookup && arg_descs.len() == arg_tids.len() {
             crate::java::lookup_ctor(symbols, super_ty, &arg_descs)
         } else {
             None
@@ -2138,6 +2162,98 @@ fn lower_default_stub<'a>(
         mask_vks.push(mask_vk);
     }
 
+    // For non-final instance target methods (e.g. interface or open class methods), kotlinc emits
+    // `if (handler != null) throw new UnsupportedOperationException("Super calls with default arguments not supported in this target, function: <name>")`
+    // at the start of the `$default` stub (`docs/KOTLIN.md` §4.5).
+    let target_is_non_final = target_is_instance
+        && target_ma.kind != MethodKind::Constructor
+        && !target_ma.access.is_final()
+        && !target_ma.access.is_private()
+        && !class.access.is_final();
+    if target_is_non_final {
+        if let Some(&handler_val) = stub_params.last() {
+            let uoe_desc = "Ljava/lang/UnsupportedOperationException;";
+            let uoe_ty = symbols
+                .lookup_type(uoe_desc)
+                .or_else(|| cx.program.symbols().lookup_type(uoe_desc));
+            let throw_b = low.ssa.new_block(fuel).map_err(ssa_to_unverified)?;
+            let body_b = low.ssa.new_block(fuel).map_err(ssa_to_unverified)?;
+            low.ssa
+                .terminate_if(Cond::Ne, handler_val, None, throw_b, body_b, None)
+                .map_err(ssa_to_unverified)?;
+            low.ssa
+                .seal_block(throw_b, fuel)
+                .map_err(ssa_to_unverified)?;
+            low.ssa.switch_to(throw_b);
+            let target_name: &str = target_ma
+                .kotlin
+                .as_deref()
+                .map(|kd| kd.name.as_ref())
+                .or_else(|| {
+                    symbols
+                        .get_method(target_id)
+                        .and_then(|ms| symbols.get_string(ms.name))
+                })
+                .unwrap_or("");
+            let msg = format!(
+                "Super calls with default arguments not supported in this target, function: {target_name}"
+            );
+            let uoe_target_ty = uoe_ty.unwrap_or_else(|| cx.program.object_type());
+            let obj_v = low
+                .ssa
+                .emit_val(
+                    TypeHint::Exact(uoe_target_ty),
+                    Some(uoe_target_ty),
+                    None,
+                    fuel,
+                    |dst| DraftOp::NewInstance {
+                        dst,
+                        ty: uoe_target_ty,
+                    },
+                )
+                .map_err(ssa_to_unverified)?;
+            let str_ty = symbols.lookup_type("Ljava/lang/String;");
+            let tid = low.ssa.add_str(&msg);
+            let msg_v = low
+                .ssa
+                .emit_const(
+                    ConstValue::Text(tid),
+                    str_ty.map_or(TypeHint::Ref, TypeHint::Exact),
+                    str_ty,
+                    None,
+                    fuel,
+                )
+                .map_err(ssa_to_unverified)?;
+            let ctor_target = crate::java::jdk_invoke_target(
+                cx,
+                &mut low.ssa,
+                uoe_desc,
+                "<init>",
+                "(Ljava/lang/String;)V",
+            )
+            .ok_or_else(|| Unverified::NoLowering("UnsupportedOperationException.<init>".into()))?;
+            low.ssa
+                .emit(
+                    DraftOp::Invoke {
+                        dst: None,
+                        kind: InvokeKind::Direct,
+                        target: ctor_target,
+                        args: vec![obj_v, msg_v],
+                    },
+                    None,
+                    fuel,
+                )
+                .map_err(ssa_to_unverified)?;
+            low.ssa
+                .terminate_throw(obj_v, None, fuel)
+                .map_err(ssa_to_unverified)?;
+            low.ssa
+                .seal_block(body_b, fuel)
+                .map_err(ssa_to_unverified)?;
+            low.ssa.switch_to(body_b);
+        }
+    }
+
     for (i, p) in kparams.iter().enumerate() {
         let Some(def_e) = &p.default else {
             continue;
@@ -2182,7 +2298,12 @@ fn lower_default_stub<'a>(
             .seal_block(then_b, fuel)
             .map_err(ssa_to_unverified)?;
         low.ssa.switch_to(then_b);
-        let dv = lower_expr_to_type(&mut low, def_e, &p.ty.ty, fuel)?;
+        let jvm_param_idx = offset.saturating_sub(usize::from(stub_is_instance)) + i;
+        let dv = if let Some(&pt) = stub_proto.params.get(jvm_param_idx) {
+            lower_expr_to_type_id(&mut low, def_e, pt, fuel)?
+        } else {
+            lower_expr_to_type(&mut low, def_e, &p.ty.ty, fuel)?
+        };
         if let Some(&vk) = param_vars.get(i) {
             low.ssa.write_var(vk, dv);
         }
@@ -2977,7 +3098,13 @@ fn eliminate_dominated_check_casts(
                             }
                             continue;
                         }
-                        let fact1 = (rx, ty, dst);
+                        // When a later redundant `CheckCast(rx, ty)` is eliminated because `rx` is
+                        // already proven to have type `<= ty` on this path, replace the eliminated
+                        // cast with `rx` itself (the identity `(T) rx -> rx`) rather than with the
+                        // dominating cast's `dst`, so callers like `list.add(obj as T)` match
+                        // original bytecode `list.add(obj)` while keeping non-eliminated casts
+                        // distinct for mutation sensitivity.
+                        let fact1 = (rx, ty, rx);
                         let fact2 = (dst, ty, dst);
                         proven.push(fact1);
                         proven.push(fact2);
@@ -3040,6 +3167,81 @@ fn eliminate_dominated_check_casts(
         c.rebuild_indices_fueled(fuel)?;
     }
     Some(())
+}
+
+/// Normalises kotlinc's `$default` super-call guard message string
+/// `"Super calls with default arguments not supported in this target, function: <name>"` on both
+/// sides of a regenerated `DefaultStub` comparison so R8-renamed method names match soundly.
+///
+/// Restricted strictly to the string argument of an `InvokeKind::Direct`
+/// `java.lang.UnsupportedOperationException.<init>(Ljava/lang/String;)V` call initializing the
+/// newly allocated `UnsupportedOperationException` thrown by that block, so regular string
+/// literals (e.g. default parameter values with the same prefix) are never normalized.
+fn normalise_default_stub_super_msg(c: &mut CanonIr, symbols: &dexrs_model::Symbols) {
+    const UOE_DESC: &str = "Ljava/lang/UnsupportedOperationException;";
+    const PREFIX: &str =
+        "Super calls with default arguments not supported in this target, function: ";
+    let prefix_u16: std::rc::Rc<[u16]> = PREFIX.encode_utf16().collect();
+    for blk in &mut c.blocks {
+        let CanonTerm::Throw(CanonOperand::Val(thrown)) = blk.term else {
+            continue;
+        };
+        let creates_uoe = blk.insts.iter().any(|inst| {
+            matches!(
+                inst.op,
+                CanonOp::NewInstance { dst, ty }
+                    if dst == thrown && symbols.type_desc(ty) == UOE_DESC
+            )
+        });
+        if !creates_uoe {
+            continue;
+        }
+        for inst in &mut blk.insts {
+            let CanonOp::Invoke {
+                dst: None,
+                kind: CanonInvokeKind::Direct,
+                target,
+                args,
+            } = &mut inst.op
+            else {
+                continue;
+            };
+            if args.len() != 2 || args.first() != Some(&CanonOperand::Val(thrown)) {
+                continue;
+            }
+            let is_uoe_init = match target {
+                CanonMethod::External {
+                    class, name, desc, ..
+                } => {
+                    symbols.type_desc(*class) == UOE_DESC
+                        && name.as_ref() == "<init>"
+                        && desc.as_ref() == "(Ljava/lang/String;)V"
+                }
+                CanonMethod::Defined(mid) | CanonMethod::Raw(mid) => {
+                    symbols.get_method(*mid).is_some_and(|ms| {
+                        symbols.type_desc(ms.class) == UOE_DESC
+                            && symbols.get_string(ms.name) == Some("<init>")
+                            && symbols.get_proto(ms.proto).is_some_and(|pr| {
+                                pr.params.len() == 1
+                                    && pr.params.first().is_some_and(|&t| {
+                                        symbols.type_desc(t) == "Ljava/lang/String;"
+                                    })
+                                    && symbols.type_desc(pr.ret) == "V"
+                            })
+                    })
+                }
+                _ => false,
+            };
+            if !is_uoe_init {
+                continue;
+            }
+            if let Some(CanonOperand::Const(CanonConst::Str(s))) = args.get_mut(1) {
+                if s.starts_with(&prefix_u16) {
+                    *s = std::rc::Rc::clone(&prefix_u16);
+                }
+            }
+        }
+    }
 }
 
 /// Returns `true` iff `prov` identifies a synthetic entry parameter null check emitted by
@@ -4598,5 +4800,215 @@ mod tests {
             Some(&kp),
             obj_ty
         ));
+    }
+
+    #[test]
+    fn redundant_dominated_check_cast_resolves_to_original_operand() {
+        let prog = test_program_with_framework();
+        let str_ty = prog.symbols().lookup_type("Ljava/lang/String;").unwrap();
+        let obj_ty = prog.object_type();
+        // b0: v2 = CheckCast(v1, String); v3 = CheckCast(v1, String); return v3
+        // vs
+        // b0: v2 = CheckCast(v1, String); return v1
+        let mut lhs = CanonIr {
+            entry: CanonBlockId(0),
+            params: vec![CanonValueId(0), CanonValueId(1)],
+            blocks: vec![CanonBlock {
+                phis: vec![],
+                exception: None,
+                insts: vec![
+                    CanonInst {
+                        op: CanonOp::CheckCast {
+                            dst: CanonValueId(2),
+                            obj: CanonOperand::Val(CanonValueId(1)),
+                            ty: str_ty,
+                        },
+                        prov: CanonProv::Static("cast1"),
+                    },
+                    CanonInst {
+                        op: CanonOp::CheckCast {
+                            dst: CanonValueId(3),
+                            obj: CanonOperand::Val(CanonValueId(1)),
+                            ty: str_ty,
+                        },
+                        prov: CanonProv::Static("cast2"),
+                    },
+                ],
+                term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(3)))),
+                term_prov: CanonProv::Static("ret"),
+                catches: vec![],
+                preds: vec![],
+            }],
+            value_count: 4,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![Some(obj_ty), Some(obj_ty), Some(str_ty), Some(str_ty)],
+        };
+        let mut rhs = CanonIr {
+            entry: CanonBlockId(0),
+            params: vec![CanonValueId(0), CanonValueId(1)],
+            blocks: vec![CanonBlock {
+                phis: vec![],
+                exception: None,
+                insts: vec![CanonInst {
+                    op: CanonOp::CheckCast {
+                        dst: CanonValueId(2),
+                        obj: CanonOperand::Val(CanonValueId(1)),
+                        ty: str_ty,
+                    },
+                    prov: CanonProv::Static("cast1"),
+                }],
+                term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(1)))),
+                term_prov: CanonProv::Static("ret"),
+                catches: vec![],
+                preds: vec![],
+            }],
+            value_count: 3,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![Some(obj_ty), Some(obj_ty), Some(str_ty)],
+        };
+        let mut fuel = Fuel::new(100_000);
+        eliminate_dominated_check_casts(&mut lhs, &prog, &mut fuel).unwrap();
+        eliminate_dominated_check_casts(&mut rhs, &prog, &mut fuel).unwrap();
+        // The redundant 2nd CheckCast is eliminated and resolves to `v1`, keeping the 1st cast.
+        assert_eq!(lhs.blocks[0].insts.len(), 1);
+        assert_eq!(
+            lhs.blocks[0].term,
+            CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(1))))
+        );
+        assert!(matches!(
+            crate::sim::compare(&lhs, &rhs, &mut fuel),
+            crate::sim::SimResult::Accepted
+        ));
+        // Soundness: removing the 1st CheckCast on one side must still be rejected.
+        let mut bad = rhs;
+        bad.blocks[0].insts.clear();
+        assert!(matches!(
+            crate::sim::compare(&lhs, &bad, &mut fuel),
+            crate::sim::SimResult::Rejected(_)
+        ));
+    }
+
+    #[test]
+    fn normalise_default_stub_super_msg_strips_only_kotlinc_prefix() {
+        let mut symbols = dexrs_model::Symbols::new();
+        let uoe_ty = symbols
+            .intern_type("Ljava/lang/UnsupportedOperationException;")
+            .unwrap();
+        let other_ty = symbols.intern_type("Ljava/lang/Object;").unwrap();
+        let msg_a: Rc<[u16]> =
+            "Super calls with default arguments not supported in this target, function: dragTo"
+                .encode_utf16()
+                .collect();
+        let msg_b: Rc<[u16]> =
+            "Super calls with default arguments not supported in this target, function: a"
+                .encode_utf16()
+                .collect();
+        let user_msg: Rc<[u16]> = "User error message".encode_utf16().collect();
+
+        let make_uoe_throw_ir = |msg: Rc<[u16]>| CanonIr {
+            entry: CanonBlockId(0),
+            params: vec![],
+            blocks: vec![CanonBlock {
+                phis: vec![],
+                exception: None,
+                insts: vec![
+                    CanonInst {
+                        op: CanonOp::NewInstance {
+                            dst: CanonValueId(0),
+                            ty: uoe_ty,
+                        },
+                        prov: CanonProv::Static("new_uoe"),
+                    },
+                    CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Direct,
+                            target: CanonMethod::External {
+                                class: uoe_ty,
+                                name: Rc::from("<init>"),
+                                desc: Rc::from("(Ljava/lang/String;)V"),
+                                is_std_box_value_of: false,
+                            },
+                            args: vec![
+                                CanonOperand::Val(CanonValueId(0)),
+                                CanonOperand::Const(CanonConst::Str(msg)),
+                            ],
+                        },
+                        prov: CanonProv::Static("uoe"),
+                    },
+                ],
+                term: CanonTerm::Throw(CanonOperand::Val(CanonValueId(0))),
+                term_prov: CanonProv::Static("throw"),
+                catches: vec![],
+                preds: vec![],
+            }],
+            value_count: 1,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![Some(uoe_ty)],
+        };
+
+        let make_default_arg_call_ir = |msg: Rc<[u16]>| CanonIr {
+            entry: CanonBlockId(0),
+            params: vec![],
+            blocks: vec![CanonBlock {
+                phis: vec![],
+                exception: None,
+                insts: vec![CanonInst {
+                    op: CanonOp::Invoke {
+                        dst: None,
+                        kind: CanonInvokeKind::Static,
+                        target: CanonMethod::External {
+                            class: other_ty,
+                            name: Rc::from("target"),
+                            desc: Rc::from("(Ljava/lang/String;)V"),
+                            is_std_box_value_of: false,
+                        },
+                        args: vec![CanonOperand::Const(CanonConst::Str(msg))],
+                    },
+                    prov: CanonProv::Static("call"),
+                }],
+                term: CanonTerm::Return(None),
+                term_prov: CanonProv::Static("ret"),
+                catches: vec![],
+                preds: vec![],
+            }],
+            value_count: 0,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![],
+        };
+
+        // 1. UnsupportedOperationException.<init> + Throw with kotlinc prefix IS normalized.
+        let mut a = make_uoe_throw_ir(Rc::clone(&msg_a));
+        let mut b = make_uoe_throw_ir(Rc::clone(&msg_b));
+        let mut u = make_uoe_throw_ir(Rc::clone(&user_msg));
+        normalise_default_stub_super_msg(&mut a, &symbols);
+        normalise_default_stub_super_msg(&mut b, &symbols);
+        normalise_default_stub_super_msg(&mut u, &symbols);
+        let mut fuel = Fuel::new(100_000);
+        assert!(matches!(
+            crate::sim::compare(&a, &b, &mut fuel),
+            crate::sim::SimResult::Accepted
+        ));
+        assert!(matches!(
+            crate::sim::compare(&a, &u, &mut fuel),
+            crate::sim::SimResult::Rejected(_)
+        ));
+
+        // 2. A regular string literal with the exact same prefix in a default arg is NOT normalized.
+        let mut arg_a = make_default_arg_call_ir(msg_a);
+        let mut arg_b = make_default_arg_call_ir(msg_b);
+        normalise_default_stub_super_msg(&mut arg_a, &symbols);
+        normalise_default_stub_super_msg(&mut arg_b, &symbols);
+        assert!(
+            matches!(
+                crate::sim::compare(&arg_a, &arg_b, &mut fuel),
+                crate::sim::SimResult::Rejected(_)
+            ),
+            "non-UnsupportedOperationException string literals must NOT be normalized"
+        );
     }
 }

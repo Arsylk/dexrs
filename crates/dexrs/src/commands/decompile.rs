@@ -73,6 +73,9 @@ pub struct DecompileArgs {
     /// `--verify off|report|enforce`, `None` for the target's default
     /// ([`DecompileOptions::verify`]).
     pub verify: Option<VerifyMode>,
+    /// `--resolve-resources`: parse `resources.arsc` from an APK/ZIP artifact and annotate
+    /// matching 32-bit resource IDs as inline `/* R.<type>.<name> */` comments.
+    pub resolve_resources: bool,
 }
 
 impl DecompileArgs {
@@ -92,6 +95,7 @@ impl DecompileArgs {
             compose_plain: false,
             kotlin_stripped: StrippedKotlinMode::Off,
             verify: None,
+            resolve_resources: false,
         }
     }
 }
@@ -119,7 +123,7 @@ pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileS
         |program, artifact, _| {
             let mut plugins = args.plugins.clone();
             apply_manifest_min_sdk(&mut plugins, artifact);
-            let opts = DecompileOptions {
+            let mut opts = DecompileOptions {
                 plugins,
                 rename_short: args.rename_short,
                 keep_stage_irs: args.keep_stage_irs,
@@ -131,6 +135,7 @@ pub fn decompile(args: &DecompileArgs, out: &mut dyn Write) -> Result<DecompileS
                 verify: args.verify,
                 ..DecompileOptions::default()
             };
+            apply_resource_annotations(&mut opts, args.resolve_resources, artifact);
             // The JVM helper, before the plan, when string-decrypt is enabled (docs/DEOBF.md §3.4).
             let helper = start_helper(&opts.plugins, &args.jdk);
             // The hooks of the enabled plugins under their options (already checked when the
@@ -209,6 +214,33 @@ pub(crate) fn apply_manifest_min_sdk(plugins: &mut PluginOptions, artifact: &Art
 /// No-op when either `string-decrypt` or `server` is disabled at compile time.
 #[cfg(not(all(feature = "string-decrypt", feature = "server")))]
 pub(crate) fn apply_manifest_min_sdk(_plugins: &mut PluginOptions, _artifact: &Artifact) {}
+
+/// When `--resolve-resources` is passed, parses `resources.arsc` from `artifact` (when
+/// present and valid) and attaches sanitized inline Android `R.*` annotations to `opts`.
+///
+/// Raw `.dex` inputs, archives without `resources.arsc`, or malformed tables leave
+/// `opts.resources` as `None` with zero error.
+#[cfg(feature = "server")]
+pub(crate) fn apply_resource_annotations(
+    opts: &mut DecompileOptions,
+    enabled: bool,
+    artifact: &Artifact,
+) {
+    if !enabled {
+        return;
+    }
+    opts.resources = dexrs_server::project::resource_annotations_from_artifact(artifact);
+}
+
+/// Clean no-op fallback when the `server` Cargo feature (which provides the ARSC parser)
+/// is disabled at compile time.
+#[cfg(not(feature = "server"))]
+pub(crate) fn apply_resource_annotations(
+    _opts: &mut DecompileOptions,
+    _enabled: bool,
+    _artifact: &Artifact,
+) {
+}
 
 /// Extracts `<uses-sdk android:minSdkVersion>` (within `1..=1000`) from an archive
 /// artifact's top-level `AndroidManifest.xml` using a bounded read (`<= 4 MiB`).

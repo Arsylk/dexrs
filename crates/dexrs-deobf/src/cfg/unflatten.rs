@@ -12,14 +12,16 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dexrs_ir::{
-    BlockId, Def, EdgeKind, Fuel, InstId, IrBuilder, MethodIr, Op, Operands, SwitchId, SwitchTable,
-    Terminator, TypeHint, ValueId,
+    BlockId, Def, EdgeKind, Fuel, InstId, InvokeTarget, IrBuilder, MethodIr, Op, Operands,
+    SwitchId, SwitchTable, Terminator, TypeHint, ValueId,
 };
-use dexrs_model::{CodeUnit, Program, TypeId};
+use dexrs_model::{CodeUnit, InvokeKind, Program, Resolution, Symbols, TypeId};
 use dexrs_plugin::{FoldKind, FoldRecord, FoldRoot};
 use dexrs_vm::EvalFacts;
 
-use super::opaque::compute_i32_constants;
+use super::opaque::{
+    StrConst, compute_facts_for_unflatten, is_string_or_object_hashcode, str_const_hash,
+};
 use super::{
     EdgeKey, collapse_trivial_phis, exception_hints_for_reachable, is_reducible, prune_dead_pure,
     remap_op, set_list, verify_candidate,
@@ -98,7 +100,9 @@ pub(crate) fn unflatten_dispatchers(
             fuel_exhausted = true;
             break;
         };
-        let Ok(consts) = compute_i32_constants(src, eval_facts, program, src.method, fuel) else {
+        let Ok(uf_facts) =
+            compute_facts_for_unflatten(src, symbols, eval_facts, program, src.method, fuel)
+        else {
             fuel_exhausted = true;
             break;
         };
@@ -111,7 +115,16 @@ pub(crate) fn unflatten_dispatchers(
                 break;
             }
             let d = BlockId(bi as u32);
-            let plan = match analyze_dispatcher(src, d, &consts, fuel) {
+            let plan = match analyze_dispatcher(
+                src,
+                d,
+                &uf_facts.i32s,
+                &uf_facts.strs,
+                symbols,
+                eval_facts,
+                program,
+                fuel,
+            ) {
                 Ok(Some(p)) => p,
                 Ok(None) => continue,
                 Err(()) => {
@@ -218,10 +231,15 @@ fn resolve_switch(table: &SwitchTable, default: BlockId, key_val: i32) -> (Block
 }
 
 /// Checks if block `d` is a valid switch-dispatcher and plans its constant edge redirects.
+#[allow(clippy::too_many_arguments, reason = "dispatcher analysis context")]
 fn analyze_dispatcher(
     ir: &MethodIr,
     d: BlockId,
     consts: &[Option<i32>],
+    str_consts: &[Option<StrConst>],
+    symbols: Option<&Symbols>,
+    eval_facts: Option<&EvalFacts>,
+    program: Option<&Program<'_>>,
     fuel: &mut Fuel,
 ) -> Result<Option<DispatcherPlan>, ()> {
     if d == ir.entry {
@@ -416,10 +434,11 @@ fn analyze_dispatcher(
             continue;
         }
 
-        // Case B: pure-phi-goto bridge block `M -> D` (e.g. `if (cond) state=k1 else state=k2; goto D`).
+        // Case B: pure-phi-goto or string-hash-phi-goto bridge block `M -> D`.
         if let Some(bridge_redirects) = try_resolve_bridge(
             ir,
             d,
+            state_phi_inst,
             pred.block,
             j,
             sv,
@@ -429,6 +448,10 @@ fn analyze_dispatcher(
             &switch_targets,
             &carried_arg_slices,
             consts,
+            str_consts,
+            symbols,
+            eval_facts,
+            program,
             fuel,
         )? {
             for (edge_key, redir) in bridge_redirects {
@@ -601,11 +624,32 @@ fn dispatcher_reachable_after_redirects(
     Ok(false)
 }
 
-/// Attempts to resolve a pure-phi-goto merge block `m` feeding `d` on pred index `d_pred_idx`.
+/// Resolved source of state keys in a bridge block `M -> D`.
+enum BridgeSource<'a> {
+    /// Direct integer phi in `M` whose incoming operands are constant `i32`s.
+    IntPhi(&'a [ValueId]),
+    /// String phi in `M` hashed by a single `hashCode` / proxy `Op::Invoke` defining `sv`.
+    StrHashPhi {
+        args: &'a [ValueId],
+        inv_inst: InstId,
+        inv_dst: ValueId,
+    },
+}
+
+/// Attempts to resolve a merge bridge block `m` feeding `d` on pred index `d_pred_idx`.
+///
+/// Supports two sound bridge forms:
+/// - **Int-phi bridge**: `m` contains only `Op::Phi`s, `sv` is one of them, and every
+///   incoming `sv` operand is a known `i32` constant.
+/// - **String-hash bridge**: `m` contains `Op::Phi`s + optional `String`-supertype
+///   `Op::CheckCast`s + ONE `Op::Invoke` defining `sv` (calling a verified `hashcode_proxy`
+///   or `String.hashCode()` / `Object.hashCode()` on a `str_phi` of `m`), and every incoming
+///   `str_phi` operand is a known [`StrConst`].
 #[allow(clippy::too_many_arguments, reason = "bridge resolution context")]
 fn try_resolve_bridge(
     ir: &MethodIr,
     d: BlockId,
+    state_phi_inst: InstId,
     m: BlockId,
     d_pred_idx: usize,
     sv: ValueId,
@@ -615,6 +659,10 @@ fn try_resolve_bridge(
     switch_targets: &BTreeSet<BlockId>,
     carried_arg_slices: &[&[ValueId]],
     consts: &[Option<i32>],
+    str_consts: &[Option<StrConst>],
+    symbols: Option<&Symbols>,
+    eval_facts: Option<&EvalFacts>,
+    program: Option<&Program<'_>>,
     fuel: &mut Fuel,
 ) -> Result<Option<Vec<(EdgeKey, Redirect)>>, ()> {
     if self_trampolines.contains(&m) || m == ir.entry || switch_targets.contains(&m) {
@@ -636,33 +684,163 @@ fn try_resolve_bridge(
     {
         return Ok(None);
     }
-    // Every instruction in `M` must be an `Op::Phi`, and `sv` must be one of them.
+
+    let eff_symbols = symbols.or_else(|| program.map(Program::symbols));
+
+    // Classify every instruction in `M`: phis, optional safe String-supertype casts, and at
+    // most one 1-arg `Invoke` returning `sv`.
     let mut m_phis: BTreeMap<ValueId, &[ValueId]> = BTreeMap::new();
+    let mut m_casts: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    let mut m_invoke: Option<(InstId, ValueId, InvokeKind, dexrs_model::MethodId, ValueId)> = None;
     for &i in &mblk.insts {
         fuel.consume(1).map_err(|_| ())?;
-        let Some(Op::Phi { dst, args }) = ir.inst(i).map(|x| x.op) else {
+        let Some(op) = ir.inst(i).map(|x| x.op) else {
             return Ok(None);
         };
-        let slice = ir.operands_of(args);
-        if slice.len() != mblk.preds.len() {
+        match op {
+            Op::Phi { dst, args } => {
+                let slice = ir.operands_of(args);
+                if slice.len() != mblk.preds.len() {
+                    return Ok(None);
+                }
+                m_phis.insert(dst, slice);
+            }
+            Op::CheckCast { dst, obj, ty } => {
+                // Only accept casts that cannot throw on a `java.lang.String`.
+                let Some(s) = eff_symbols else {
+                    return Ok(None);
+                };
+                if !matches!(
+                    s.type_desc(ty),
+                    "Ljava/lang/String;"
+                        | "Ljava/lang/Object;"
+                        | "Ljava/lang/CharSequence;"
+                        | "Ljava/io/Serializable;"
+                        | "Ljava/lang/Comparable;"
+                ) {
+                    return Ok(None);
+                }
+                m_casts.insert(dst, obj);
+            }
+            Op::Invoke {
+                dst: Some(inv_dst),
+                kind,
+                target: InvokeTarget::Method(mid),
+                args,
+            } => {
+                if m_invoke.is_some() {
+                    return Ok(None);
+                }
+                let &[arg0] = ir.operands_of(args) else {
+                    return Ok(None);
+                };
+                m_invoke = Some((i, inv_dst, kind, mid, arg0));
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    let source = if let Some((inv_inst, inv_dst, kind, mid, arg0)) = m_invoke {
+        if inv_dst != sv {
             return Ok(None);
         }
-        m_phis.insert(dst, slice);
-    }
-    let Some(&m_state_args) = m_phis.get(&sv) else {
-        return Ok(None);
+        let valid_hash = match kind {
+            InvokeKind::Static => {
+                let resolved_mid = if let Some(p) = program {
+                    match p.resolve_method(mid, InvokeKind::Static) {
+                        Resolution::Defined { class, def }
+                        | Resolution::DefinedInSuper {
+                            found: class, def, ..
+                        } => p
+                            .get_class_by_id(class)
+                            .and_then(|cd| cd.methods.get(def))
+                            .map_or(mid, |md| md.id),
+                        _ => mid,
+                    }
+                } else {
+                    mid
+                };
+                if eval_facts.is_some_and(|ef| ef.is_hashcode_proxy(resolved_mid)) {
+                    let proxy_class = eff_symbols
+                        .and_then(|s| s.get_method(resolved_mid))
+                        .map(|ms| ms.class);
+                    let cur_class = eff_symbols
+                        .and_then(|s| s.get_method(ir.method))
+                        .map(|ms| ms.class);
+                    match proxy_class {
+                        Some(pc) if cur_class == Some(pc) => true,
+                        Some(pc) if eval_facts.is_some_and(|ef| ef.init_pure(pc)) => true,
+                        Some(pc) => match program {
+                            Some(p) => static_init_chain_has_no_clinit(p, pc, fuel)?,
+                            None => false,
+                        },
+                        None => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            InvokeKind::Virtual => is_string_or_object_hashcode(eff_symbols, mid),
+            _ => false,
+        };
+        if !valid_hash {
+            return Ok(None);
+        }
+        // Trace `arg0` back through `m_casts` to a phi of `M`, requiring every cast in `M`
+        // to lie strictly on this chain (no unrelated/dropped casts).
+        let mut cur = arg0;
+        let mut used_casts: BTreeSet<ValueId> = BTreeSet::new();
+        for _ in 0..8 {
+            if let Some(&src) = m_casts.get(&cur) {
+                if !used_casts.insert(cur) {
+                    return Ok(None);
+                }
+                cur = src;
+            } else {
+                break;
+            }
+        }
+        if used_casts.len() != m_casts.len() {
+            return Ok(None);
+        }
+        let Some(&m_str_args) = m_phis.get(&cur) else {
+            return Ok(None);
+        };
+        BridgeSource::StrHashPhi {
+            args: m_str_args,
+            inv_inst,
+            inv_dst,
+        }
+    } else {
+        if !m_casts.is_empty() {
+            return Ok(None);
+        }
+        let Some(&m_state_args) = m_phis.get(&sv) else {
+            return Ok(None);
+        };
+        BridgeSource::IntPhi(m_state_args)
     };
-    // Ensure none of `M`'s phis are used outside `D`'s phis (otherwise `M` cannot be bypassed).
+
+    // Verify no value defined in `M` escapes in a way that prevents bypassing `M`:
+    // - No `m_phis`, `m_casts`, or `inv_dst` may be used by any terminator.
+    // - `m_casts` may ONLY be used by casts/invoke inside `M`.
+    // - `inv_dst` (in string-hash bridge) may ONLY be used by `D`'s `state_phi_inst`.
+    // - `m_phis` may ONLY be used by `D`'s phis or (for string-hash bridge) casts/invoke in `M`.
+    let bridge_inv_dst = match source {
+        BridgeSource::IntPhi(_) => None,
+        BridgeSource::StrHashPhi { inv_dst, .. } => Some(inv_dst),
+    };
+    let bridge_inv_inst = match source {
+        BridgeSource::IntPhi(_) => None,
+        BridgeSource::StrHashPhi { inv_inst, .. } => Some(inv_inst),
+    };
+    let is_m_def = |u: ValueId| {
+        m_phis.contains_key(&u) || m_casts.contains_key(&u) || bridge_inv_dst == Some(u)
+    };
     for (bi, blk) in ir.blocks.iter().enumerate() {
         fuel.consume(1).map_err(|_| ())?;
         let b = BlockId(bi as u32);
-        if blk
-            .term
-            .uses()
-            .into_iter()
-            .flatten()
-            .any(|u| m_phis.contains_key(&u))
-        {
+        if blk.term.uses().into_iter().flatten().any(is_m_def) {
             return Ok(None);
         }
         for &i in &blk.insts {
@@ -670,10 +848,29 @@ fn try_resolve_bridge(
             let Some(inst) = ir.inst(i) else {
                 continue;
             };
-            if b == d && inst.op.is_phi() {
+            if b == m && (matches!(inst.op, Op::CheckCast { .. }) || Some(i) == bridge_inv_inst) {
+                // Inside `M`'s cast/invoke chain, `inv_dst` itself cannot be used.
+                if let Some(idst) = bridge_inv_dst {
+                    if ir.uses_of(inst).any(|u| u == idst) {
+                        return Ok(None);
+                    }
+                }
                 continue;
             }
-            if ir.uses_of(inst).any(|u| m_phis.contains_key(&u)) {
+            if b == d && inst.op.is_phi() {
+                // `D`'s phis may read `m_phis`, and `state_phi_inst` may read `inv_dst`;
+                // `m_casts` and carried-phi uses of `inv_dst` are forbidden.
+                for u in ir.uses_of(inst) {
+                    if m_casts.contains_key(&u) {
+                        return Ok(None);
+                    }
+                    if bridge_inv_dst == Some(u) && i != state_phi_inst {
+                        return Ok(None);
+                    }
+                }
+                continue;
+            }
+            if ir.uses_of(inst).any(is_m_def) {
                 return Ok(None);
             }
         }
@@ -682,11 +879,30 @@ fn try_resolve_bridge(
     let mut out = Vec::with_capacity(mblk.preds.len());
     for (k, mp) in mblk.preds.iter().enumerate() {
         fuel.consume(1).map_err(|_| ())?;
-        let Some(&sv_k) = m_state_args.get(k) else {
-            return Ok(None);
-        };
-        let Some(key_val) = consts.get(sv_k.index()).copied().flatten() else {
-            return Ok(None);
+        let key_val = match source {
+            BridgeSource::IntPhi(m_state_args) => {
+                let Some(&sv_k) = m_state_args.get(k) else {
+                    return Ok(None);
+                };
+                let Some(v) = consts.get(sv_k.index()).copied().flatten() else {
+                    return Ok(None);
+                };
+                v
+            }
+            BridgeSource::StrHashPhi {
+                args: m_str_args, ..
+            } => {
+                let Some(&s_k) = m_str_args.get(k) else {
+                    return Ok(None);
+                };
+                let Some(sc) = str_consts.get(s_k.index()).copied().flatten() else {
+                    return Ok(None);
+                };
+                let Some(h) = str_const_hash(ir, sc, eff_symbols) else {
+                    return Ok(None);
+                };
+                h
+            }
         };
         let (target, d_edge) = resolve_switch(table, default, key_val);
         if self_trampolines.contains(&target)
@@ -721,6 +937,92 @@ fn try_resolve_bridge(
         ));
     }
     Ok(Some(out))
+}
+
+/// Whether `cd` declares a `<clinit>` static initializer method.
+fn class_has_clinit(symbols: &Symbols, cd: &dexrs_model::ClassDef) -> bool {
+    cd.methods.iter().any(|md| {
+        symbols
+            .get_method(md.id)
+            .and_then(|ms| symbols.get_string(ms.name))
+            == Some("<clinit>")
+    })
+}
+
+/// Whether interface `cd` declares a default method (an instance method with code).
+fn iface_has_default_methods(cd: &dexrs_model::ClassDef) -> bool {
+    cd.is_interface()
+        && cd
+            .methods
+            .iter()
+            .any(|m| !m.access.is_static() && !m.access.is_abstract() && m.code.is_some())
+}
+
+/// Returns `Ok(true)` iff initialising `proxy_class` (JLS §12.4.2: the class itself, its
+/// superclasses up to `java.lang.Object`, and any superinterfaces with default methods) is
+/// completely resolved within `program` and runs NO `<clinit>`. Any external/unresolved class
+/// or superinterface, cycle, hierarchy bound overflow, or `<clinit>` fails closed (`Ok(false)`).
+fn static_init_chain_has_no_clinit(
+    program: &Program<'_>,
+    proxy_class: TypeId,
+    fuel: &mut Fuel,
+) -> Result<bool, ()> {
+    const MAX_INIT_CHAIN_STEPS: usize = 4096;
+    let symbols = program.symbols();
+    let Some(root_cd) = program.class(proxy_class) else {
+        return Ok(false);
+    };
+    if class_has_clinit(symbols, root_cd) {
+        return Ok(false);
+    }
+    if root_cd.is_interface() {
+        return Ok(true);
+    }
+    let mut seen_classes: BTreeSet<TypeId> = BTreeSet::new();
+    seen_classes.insert(proxy_class);
+    let mut iface_stack: Vec<TypeId> = root_cd.interfaces.iter().copied().collect();
+    let mut cur_sup = root_cd.superclass;
+    let mut steps = 0usize;
+    while let Some(sup) = cur_sup {
+        fuel.consume(1).map_err(|_| ())?;
+        steps += 1;
+        if steps > MAX_INIT_CHAIN_STEPS {
+            return Ok(false);
+        }
+        if symbols.type_desc(sup) == "Ljava/lang/Object;" {
+            break;
+        }
+        if !seen_classes.insert(sup) {
+            return Ok(false);
+        }
+        let Some(sup_cd) = program.class(sup) else {
+            return Ok(false);
+        };
+        if class_has_clinit(symbols, sup_cd) {
+            return Ok(false);
+        }
+        iface_stack.extend(sup_cd.interfaces.iter().copied());
+        cur_sup = sup_cd.superclass;
+    }
+    let mut seen_ifaces: BTreeSet<TypeId> = BTreeSet::new();
+    while let Some(iface) = iface_stack.pop() {
+        fuel.consume(1).map_err(|_| ())?;
+        steps += 1;
+        if steps > MAX_INIT_CHAIN_STEPS {
+            return Ok(false);
+        }
+        if !seen_ifaces.insert(iface) {
+            continue;
+        }
+        let Some(icd) = program.class(iface) else {
+            return Ok(false);
+        };
+        if iface_has_default_methods(icd) && class_has_clinit(symbols, icd) {
+            return Ok(false);
+        }
+        iface_stack.extend(icd.interfaces.iter().copied());
+    }
+    Ok(true)
 }
 
 /// On-demand Braun et al. SSA builder for carried dispatcher variables.

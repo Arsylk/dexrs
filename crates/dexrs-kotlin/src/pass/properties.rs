@@ -1037,6 +1037,18 @@ fn fold_primary_constructor(
         .superclass
         .as_ref()
         .is_none_or(|sup| sup.class_id() == Some(program.object_type()));
+    let unfolded_fields: BTreeSet<FieldId> = c
+        .members
+        .iter()
+        .filter_map(|mem| match mem {
+            MemberAst::Field(f)
+                if f.hidden.is_none() && !f.access.is_static() && f.init.is_none() =>
+            {
+                Some(f.id)
+            }
+            _ => None,
+        })
+        .collect();
     let kd = ensure_class_kotlin(program, kp, c, KClassKind::Class);
     let map = merge_locals(&mut kd.locals, &ctor_clone.body.locals);
 
@@ -1144,7 +1156,11 @@ fn fold_primary_constructor(
                             });
                             if same_name
                                 && prop_links.get(pj).copied().flatten().is_none()
-                                && !stmts_reference_field(&current_init, fid)
+                                && current_init.is_empty()
+                                && kd.init_order.is_empty()
+                                && prop_links
+                                    .get(pj + 1..)
+                                    .is_none_or(|tail| tail.iter().all(Option::is_none))
                             {
                                 if let Some(slot) = prop_links.get_mut(pj) {
                                     *slot = Some(u32::try_from(pi).unwrap_or(u32::MAX));
@@ -1184,10 +1200,28 @@ fn fold_primary_constructor(
                         continue;
                     }
                 }
-            } else if current_init.is_empty() && matches!(rhs.kind, ExprKind::Lit(_)) {
+            } else if current_init.is_empty()
+                && unfolded_fields.contains(&fid)
+                && !unfolded_field_inits.iter().any(|(f, _)| *f == fid)
+                && matches!(rhs.kind, ExprKind::Lit(_))
+                && after_stmts.get(i + 1..).is_none_or(|rest| {
+                    let mut rest_seen: BTreeSet<FieldId> =
+                        unfolded_field_inits.iter().map(|(f, _)| *f).collect();
+                    rest_seen.insert(fid);
+                    rest.iter().all(|s| {
+                        matches!(s, Stmt::Return(None))
+                            || extract_this_field_store(s).is_some_and(|(rf, rrhs)| {
+                                !prop_by_field.contains_key(&rf)
+                                    && unfolded_fields.contains(&rf)
+                                    && rest_seen.insert(rf)
+                                    && matches!(rrhs.kind, ExprKind::Lit(_))
+                            })
+                    })
+                })
+            {
                 // Unfolded `MemberAst::Field` (e.g. a refused custom-accessor backing field) prints
-                // after `kd.init_order`: placing a pure literal initialiser on the field itself
-                // avoids `INITIALIZATION_BEFORE_DECLARATION` inside `init { ... }`.
+                // after `kd.init_order`: only move a pure literal initialiser onto the field itself
+                // when no subsequent `init`/property statements would be reordered ahead of it.
                 unfolded_field_inits.push((fid, rhs));
                 i += 1;
                 continue;

@@ -827,6 +827,18 @@ impl<'a> Printer<'a> {
     /// Writes a literal printed in context `ctx`: its tidy form there when the tidy switch
     /// is on ([`PrintOptions::tidy`](crate::PrintOptions::tidy)), else its plain form.
     pub(super) fn literal_in(&mut self, l: &Literal, ctx: crate::literal::LitCtx) {
+        if let Literal::Int(v) = l {
+            if !matches!(
+                ctx,
+                crate::literal::LitCtx::ByteElem | crate::literal::LitCtx::ByteCast
+            ) {
+                let id = *v as u32;
+                if let Some(label) = self.resources.and_then(|r| r.get(id)) {
+                    self.out.w(&format!("0x{id:08x} /* {label} */"));
+                    return;
+                }
+            }
+        }
         let form = if self.tidy {
             l.tidy_form(ctx)
         } else {

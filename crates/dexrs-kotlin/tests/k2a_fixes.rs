@@ -2310,3 +2310,71 @@ fn k2a_printed_declarations_compile_cleanly_under_ktcheck() {
         );
     });
 }
+
+#[test]
+fn primary_ctor_preserves_init_before_param_property_order() {
+    let dex = fixture_dex("kotlin-classes.dex");
+    plan_fixture(&dex, "classes", |program, plan_obj, _planned| {
+        let s = program.symbols();
+        let ty = s.lookup_type("Lfx/kotlin/classes/User;").unwrap();
+        let cid = program.class_id(ty).unwrap();
+        let uid = plan_obj.unit_of(cid).unwrap();
+
+        // Skip `getName` so `this.name = p0` stays in `init { ... }`; `age` and `email` fold as
+        // properties AFTER `this.name = p0`, so promoting them into primary ctor header `val`s
+        // would reorder `iput this.age` ahead of `iput this.name`!
+        let overrides = BTreeMap::new();
+        let (mut cls, mf) = build_user_skeleton(program, cid, ty, Some("getName"), &overrides);
+        cls.members.retain(|mem| {
+            !matches!(
+                mem,
+                MemberAst::Method(m)
+                    if m.kind == MethodKind::Constructor && m.access.is_synthetic()
+            )
+        });
+        let mut unit = make_kotlin_unit(cid, vec![cls], JvmDefaultMode::Enable);
+        let lift = |m| plan_util::lift_method(program, m);
+        let sigs = UnitSignatures::default();
+        let facts = UnitFacts {
+            program,
+            plan: &plan_obj,
+            sigs: &sigs,
+            methods: &mf,
+            lift_other: &lift,
+            unit: uid,
+        };
+        let prop_pass = pass_by_name("property");
+        let jvm_field_pass = pass_by_name("@JvmField");
+        let mut fuel = Fuel::new(200_000);
+        let _ = prop_pass.run(&mut unit, &facts, &mut fuel);
+        let _ = jvm_field_pass.run(&mut unit, &facts, &mut fuel);
+
+        let kd = unit
+            .class(cid)
+            .unwrap()
+            .kotlin
+            .as_deref()
+            .expect("User.kotlin");
+        let primary = kd.primary.as_ref().expect("primary ctor");
+        assert!(
+            primary.property.iter().all(Option::is_none),
+            "properties written after an unfolded init statement must not be promoted ahead of init: {:?}",
+            primary.property
+        );
+        assert!(
+            matches!(kd.init_order.first(), Some(KInit::Block(_))),
+            "init block storing unfolded field must precede subsequent KInit::Property entries: {:?}",
+            kd.init_order
+        );
+        let prop_count = kd
+            .init_order
+            .iter()
+            .filter(|i| matches!(i, KInit::Property(_)))
+            .count();
+        assert_eq!(
+            prop_count, 2,
+            "age and email must remain KInit::Property entries after init block: {:?}",
+            kd.init_order
+        );
+    });
+}

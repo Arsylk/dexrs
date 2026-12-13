@@ -3924,10 +3924,33 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
 
     /// Checks whether every instruction use of an intrinsic `And` value `and_v` (other than
     /// `allowed_inst`, e.g. `xor_ii` in Compose 1.7+) is strictly a Compose `$dirty`/`$changed`
-    /// forwarding mask or a composable call's `$changed` slot (never a user expression or a second
-    /// `remember` test).
-    fn is_safe_intrinsic_and_uses(&self, and_v: ValueId, allowed_inst: Option<InstId>) -> bool {
-        let Some(uses) = self.value_uses.get(&and_v) else {
+    /// forwarding mask (including pure bitwise chains like `(and_v << 3) | 0x30`) or a composable
+    /// call's `$changed` slot (never a user expression or a second `remember` test).
+    /// Collects any intermediate bitwise `$changed`-forwarding instructions into `extra_masks` so
+    /// the caller marks them `ComposeRole::Mask` once the intrinsic test validates.
+    fn is_safe_intrinsic_and_uses(
+        &self,
+        and_v: ValueId,
+        allowed_inst: Option<InstId>,
+        extra_masks: &mut Vec<(InstId, ValueId)>,
+    ) -> bool {
+        let mut visited: BTreeSet<ValueId> = BTreeSet::new();
+        visited.insert(and_v);
+        self.check_intrinsic_and_uses_rec(and_v, allowed_inst, 0, &mut visited, extra_masks)
+    }
+
+    fn check_intrinsic_and_uses_rec(
+        &self,
+        val: ValueId,
+        allowed_inst: Option<InstId>,
+        depth: usize,
+        visited: &mut BTreeSet<ValueId>,
+        extra_masks: &mut Vec<(InstId, ValueId)>,
+    ) -> bool {
+        if depth > 6 {
+            return false;
+        }
+        let Some(uses) = self.value_uses.get(&val) else {
             return true;
         };
         let kp = self.cx.kotlin();
@@ -3941,24 +3964,53 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
             let Some(inst) = self.ir.inst(ui) else {
                 return false;
             };
-            if let Op::Invoke {
-                target: InvokeTarget::Method(cm),
-                args,
-                ..
-            } = inst.op
-            {
-                let is_comp = kp.facts().is_composable(cm) || kp.library().method(cm).is_some();
-                if is_comp {
-                    let ops = self.ir.operands_of(args);
-                    if let Some(c_pos) = ops.iter().position(|v| self.composer_vals.contains(v)) {
-                        let before_c = ops.get(..=c_pos).is_some_and(|pre| pre.contains(&and_v));
-                        if !before_c {
-                            continue;
+            match inst.op {
+                Op::Invoke {
+                    target: InvokeTarget::Method(cm),
+                    args,
+                    ..
+                } => {
+                    let is_comp = kp.facts().is_composable(cm) || kp.library().method(cm).is_some();
+                    if is_comp {
+                        let ops = self.ir.operands_of(args);
+                        if let Some(c_pos) = ops.iter().position(|v| self.composer_vals.contains(v))
+                        {
+                            let before_c = ops.get(..=c_pos).is_some_and(|pre| pre.contains(&val));
+                            if !before_c {
+                                continue;
+                            }
                         }
                     }
+                    return false;
                 }
+                Op::Binary {
+                    op: BinOp::And | BinOp::Or | BinOp::Shl | BinOp::Shr | BinOp::Ushr,
+                    lhs,
+                    rhs,
+                    dst,
+                    ..
+                } => {
+                    let other = if lhs == val { rhs } else { lhs };
+                    let other_ok =
+                        ir_const_i32(self.ir, other).is_some() || self.mask_vals.contains(&other);
+                    if !other_ok || self.term_uses.contains_key(&dst) {
+                        return false;
+                    }
+                    if visited.insert(dst) {
+                        if !self.check_intrinsic_and_uses_rec(
+                            dst,
+                            None,
+                            depth + 1,
+                            visited,
+                            extra_masks,
+                        ) {
+                            return false;
+                        }
+                        extra_masks.push((ui, dst));
+                    }
+                }
+                _ => return false,
             }
-            return false;
         }
         true
     }
@@ -4075,8 +4127,9 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         // `docs/VERIFY.md` §6.3 check 2: the `And` result must be used ONLY by this single
         // equality comparison (plus optional Compose `$changed` forwarding masks, never user ops or
         // a second `remember`).
+        let mut extra_masks: Vec<(InstId, ValueId)> = Vec::new();
         if self.term_uses.get(&and_v).map(Vec::len) != Some(1)
-            || !self.is_safe_intrinsic_and_uses(and_v, None)
+            || !self.is_safe_intrinsic_and_uses(and_v, None, &mut extra_masks)
         {
             return Err(KotlinRefusal::new(
                 "compose: remember: intrinsic And used outside comparison",
@@ -4157,6 +4210,10 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         // Overwrite any earlier `ComposeRole::Mask` with `RememberParam { slot }` and record
         // `and_v` as a mask value so composable-call checks enforce no leakage into real args.
         self.mask_vals.insert(and_v);
+        for (mi, mv) in extra_masks {
+            self.mark_inst(mi, ComposeRole::Mask);
+            self.mask_vals.insert(mv);
+        }
         self.deleted_insts
             .insert(and_ii, ComposeRole::RememberParam { slot });
         self.record_remember_at(and_ii);
@@ -4518,8 +4575,9 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
 
         // Validate `and1_v = dirty_w & (0xE << 3j)`: must not feed any terminator directly, must not
         // already be a `RememberParam`, and any extra uses must be pure `$changed` forwarding masks.
+        let mut extra_masks: Vec<(InstId, ValueId)> = Vec::new();
         if self.term_uses.contains_key(&and1_v)
-            || !self.is_safe_intrinsic_and_uses(and1_v, Some(xor_ii))
+            || !self.is_safe_intrinsic_and_uses(and1_v, Some(xor_ii), &mut extra_masks)
         {
             return Err(KotlinRefusal::new(
                 "compose: remember: intrinsic And used outside comparison",
@@ -4653,6 +4711,10 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
         //    - `xor_ii`, `and2_ii`, optional `adapter_inst` -> `Mask`.
         //    - `changed_ii` -> `Changed` (so `changed_bb` becomes empty and collapses cleanly!).
         self.mask_vals.insert(and1_v);
+        for (mi, mv) in extra_masks {
+            self.mark_inst(mi, ComposeRole::Mask);
+            self.mask_vals.insert(mv);
+        }
         self.mask_vals.insert(xor_v);
         self.mask_vals.insert(and2_v);
         self.mask_vals.insert(ch_val);
@@ -4794,8 +4856,9 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
                 "compose: remember: non-constant intrinsic comparison",
             ));
         };
+        let mut extra_masks: Vec<(InstId, ValueId)> = Vec::new();
         if self.term_uses.get(&and1_v).map(Vec::len) != Some(1)
-            || !self.is_safe_intrinsic_and_uses(and1_v, None)
+            || !self.is_safe_intrinsic_and_uses(and1_v, None, &mut extra_masks)
         {
             return Err(KotlinRefusal::new(
                 "compose: remember: intrinsic And used outside comparison",
@@ -5078,6 +5141,10 @@ impl<'a, 'p> AnalysisState<'a, 'p> {
 
         // 5. Mark scaffolding for V2 `dexrs-verify`.
         self.mask_vals.insert(and1_v);
+        for (mi, mv) in extra_masks {
+            self.mark_inst(mi, ComposeRole::Mask);
+            self.mask_vals.insert(mv);
+        }
         self.mask_vals.insert(and2_v);
         self.mask_vals.insert(ch_val);
         self.deleted_insts

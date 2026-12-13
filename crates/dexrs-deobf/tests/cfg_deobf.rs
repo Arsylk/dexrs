@@ -3195,6 +3195,10 @@ fn is_reducible_detects_irreducible_cycles_and_partial_unflatten_preserves_reduc
 }
 
 fn assemble_smali_files(tag: &str, files: &[(&str, &str)]) -> Option<Vec<u8>> {
+    assemble_smali_files_api(tag, "26", files)
+}
+
+fn assemble_smali_files_api(tag: &str, api: &str, files: &[(&str, &str)]) -> Option<Vec<u8>> {
     let lib = std::env::var_os("SMALI_LIB").map_or_else(|| PathBuf::from(JADX_LIB), PathBuf::from);
     if !lib.join("smali-3.0.10.jar").is_file() {
         eprintln!("skipped: no smali-3.0.10.jar in {}", lib.display());
@@ -3212,7 +3216,7 @@ fn assemble_smali_files(tag: &str, files: &[(&str, &str)]) -> Option<Vec<u8>> {
         .arg("-cp")
         .arg(format!("{}/*", lib.display()))
         .arg("com.android.tools.smali.smali.Main")
-        .args(["a", "--api", "26", "-o"])
+        .args(["a", "--api", api, "-o"])
         .arg(&out_dex)
         .arg(&smali_dir)
         .output();
@@ -4057,5 +4061,968 @@ fn clinit_entry_prefix_recovers_short_table_with_dynamic_tail_and_decrypts_strin
     assert!(
         svc_unit.contains("dex-rs deobf:"),
         "deobf method comment should be preserved on PrefixService:\n{svc_unit}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 9. Wave 10A: Small-Set StaticIntRange, Read-Only Array Getters, StrConst Phi Bridges
+// ---------------------------------------------------------------------------
+
+const SMALL_SET_REM_SMALI: &str = r#"
+.class public Lcfg/SmallSetDemo;
+.super Ljava/lang/Object;
+
+.field public static f:I
+
+.method static constructor <clinit>()V
+    .registers 1
+    const/16 v0, 0x165
+    sput v0, Lcfg/SmallSetDemo;->f:I
+    return-void
+.end method
+
+# Decoy write `f = 31` guarded by `if (f % 83 <= 0)`.
+# Interval `[31, 357] % 83` widens to `[0, 82]` (cannot prove `> 0`), whereas exact small-set
+# `{31, 357} % 83 = {25, 31}` proves `f % 83 > 0` ALWAYS, pruning the decoy write and
+# promoting `f == 357`!
+.method public static check()Ljava/lang/String;
+    .registers 3
+    sget v0, Lcfg/SmallSetDemo;->f:I
+    const/16 v1, 0x53
+    rem-int v2, v0, v1
+    if-gtz v2, :live
+    const/16 v2, 0x1f
+    sput v2, Lcfg/SmallSetDemo;->f:I
+    const-string v2, "DEAD_REM"
+    return-object v2
+
+    :live
+    const-string v2, "LIVE_REM"
+    return-object v2
+.end method
+"#;
+
+#[test]
+fn small_set_static_int_range_rem_folds_opaque_and_promotes_static() {
+    // 1. Direct `StaticIntRange::from_values` small-set invariants (<= 8 sorted/deduped vs > 8 zeroed).
+    let r2 = dexrs_deobf::StaticIntRange::from_values(TypeId(1), [357, 31, 357]).unwrap();
+    assert_eq!(r2.small_len, 2);
+    assert_eq!(r2.small_values, [31, 357, 0, 0, 0, 0, 0, 0]);
+    let r8 =
+        dexrs_deobf::StaticIntRange::from_values(TypeId(1), [8, 7, 6, 5, 4, 3, 2, 1, 8]).unwrap();
+    assert_eq!(r8.small_len, 8);
+    assert_eq!(r8.small_values, [1, 2, 3, 4, 5, 6, 7, 8]);
+    let r9 =
+        dexrs_deobf::StaticIntRange::from_values(TypeId(1), [1, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
+    assert_eq!(r9.small_len, 0);
+    assert_eq!(r9.small_values, [0; 8]);
+
+    // 2. End-to-end smali promotion & decompile on `{31, 357} % 83 > 0`.
+    let Some(dex_bytes) = assemble_smali("small_set_rem", SMALL_SET_REM_SMALI) else {
+        return;
+    };
+    let artifact =
+        Artifact::from_bytes("small_set_rem.dex", Bytes::from(dex_bytes)).expect("artifact");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                entry.is_art_loadable(),
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+    let s = program.symbols();
+    let ty = s
+        .lookup_type("Lcfg/SmallSetDemo;")
+        .expect("Lcfg/SmallSetDemo;");
+    let cd = program.class(ty).expect("SmallSetDemo def");
+    let f_id = cd
+        .fields
+        .iter()
+        .find(|fd| s.get_field(fd.id).and_then(|fs| s.get_string(fs.name)) == Some("f"))
+        .expect("field f")
+        .id;
+    let check_id = cd
+        .methods
+        .iter()
+        .find(|md| s.get_method(md.id).and_then(|ms| s.get_string(ms.name)) == Some("check"))
+        .expect("method check")
+        .id;
+
+    let available: [&dyn Plugin; 2] = [&PLUGIN, &CFG_PLUGIN];
+    let lift = |m: MethodId, fuel: &mut Fuel| dexrs_lift::lift_method(&program, m, fuel).ok();
+    let opts_cfg = PluginOptions::resolve(&available, &[CFG_ID], &[]).unwrap();
+    let cx_cfg = dexrs_plugin::StageCx {
+        opts: &opts_cfg,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let scans: Vec<_> = program
+        .classes()
+        .map(|c| dexrs_deobf::scan_class(&program, c.id, &cx_cfg, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts = dexrs_deobf::merge_scans(&program, scans, &cx_cfg, &mut Fuel::new(10_000_000));
+
+    assert_eq!(
+        facts.static_value(f_id, check_id),
+        Some(&dexrs_deobf::WireValue::Int(357)),
+        "exact small-set {{31, 357}} % 83 = {{25, 31}} > 0 must prune decoy write and promote f == 357"
+    );
+
+    let hooks = HookSet::collect(&available, &opts_cfg).unwrap();
+    let decomp_opts = DecompileOptions {
+        plugins: opts_cfg,
+        ..DecompileOptions::default()
+    };
+    let plan = dexrs_decompile::plan(&program, &decomp_opts, &hooks);
+    let out = dexrs_decompile::decompile_unit(
+        &program,
+        &plan,
+        dexrs_idioms::UnitId(0),
+        &decomp_opts,
+        &hooks,
+    )
+    .expect("decompile SmallSetDemo");
+    let check_java = method_slice(&out.text, "check(");
+    assert!(check_java.contains("LIVE_REM"), "{check_java}");
+    assert!(!check_java.contains("DEAD_REM"), "{check_java}");
+}
+
+const GETTER_XOR_HELPER_SMALI: &str = r"
+.class public Lcfg/XorHelper;
+.super Ljava/lang/Object;
+
+.method public static dec([SIII)Ljava/lang/String;
+    .registers 7
+    new-array v1, p2, [C
+    const/4 v0, 0x0
+    :loop
+    if-ge v0, p2, :done
+    add-int v2, p1, v0
+    aget-short v2, p0, v2
+    xor-int/2addr v2, p3
+    int-to-char v2, v2
+    aput-char v2, v1, v0
+    add-int/lit8 v0, v0, 0x1
+    goto :loop
+    :done
+    new-instance v0, Ljava/lang/String;
+    invoke-direct {v0, v1}, Ljava/lang/String;-><init>([C)V
+    return-object v0
+.end method
+";
+
+const GETTER_SAFE_SERVICE_SMALI: &str = r"
+.class public Lcfg/SafeGetterService;
+.super Ljava/lang/Object;
+
+.field private static final short_table:[S
+.field public static looper:Landroid/os/Looper;
+
+.method static constructor <clinit>()V
+    .registers 2
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v0
+    sput-object v0, Lcfg/SafeGetterService;->looper:Landroid/os/Looper;
+    const/4 v1, 0x5
+    new-array v1, v1, [S
+    fill-array-data v1, :short_data
+    sput-object v1, Lcfg/SafeGetterService;->short_table:[S
+    return-void
+
+    :short_data
+    .array-data 2
+        0x68s
+        0x65s
+        0x6cs
+        0x6cs
+        0x6fs
+    .end array-data
+.end method
+
+.method public static getShort()[S
+    .registers 1
+    sget-object v0, Lcfg/SafeGetterService;->short_table:[S
+    return-object v0
+.end method
+
+.method public static greeting()Ljava/lang/String;
+    .registers 4
+    invoke-static {}, Lcfg/SafeGetterService;->getShort()[S
+    move-result-object v0
+    const/4 v1, 0x0
+    const/4 v2, 0x5
+    const/16 v3, 0x20
+    invoke-static {v0, v1, v2, v3}, Lcfg/XorHelper;->dec([SIII)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+const GETTER_MUT_SERVICE_SMALI: &str = r"
+.class public Lcfg/MutGetterService;
+.super Ljava/lang/Object;
+
+.field private static final bad_table:[S
+.field public static looper:Landroid/os/Looper;
+
+.method static constructor <clinit>()V
+    .registers 2
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v0
+    sput-object v0, Lcfg/MutGetterService;->looper:Landroid/os/Looper;
+    const/4 v1, 0x2
+    new-array v1, v1, [S
+    fill-array-data v1, :bad_data
+    sput-object v1, Lcfg/MutGetterService;->bad_table:[S
+    return-void
+
+    :bad_data
+    .array-data 2
+        0x41s
+        0x42s
+    .end array-data
+.end method
+
+.method public static getBad()[S
+    .registers 1
+    sget-object v0, Lcfg/MutGetterService;->bad_table:[S
+    return-object v0
+.end method
+
+.method public static corrupt()V
+    .registers 3
+    invoke-static {}, Lcfg/MutGetterService;->getBad()[S
+    move-result-object v0
+    const/4 v1, 0x0
+    const/4 v2, 0x1
+    aput-short v2, v0, v1
+    return-void
+.end method
+";
+
+#[test]
+fn interprocedural_readonly_static_array_getter_recovers_safe_and_refuses_mutating_caller() {
+    let Some(dex_bytes) = assemble_smali_files(
+        "readonly_getter",
+        &[
+            ("XorHelper.smali", GETTER_XOR_HELPER_SMALI),
+            ("SafeGetterService.smali", GETTER_SAFE_SERVICE_SMALI),
+            ("MutGetterService.smali", GETTER_MUT_SERVICE_SMALI),
+        ],
+    ) else {
+        return;
+    };
+    let artifact =
+        Artifact::from_bytes("readonly_getter.dex", Bytes::from(dex_bytes)).expect("artifact");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                entry.is_art_loadable(),
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+    let s = program.symbols();
+
+    let safe_ty = s
+        .lookup_type("Lcfg/SafeGetterService;")
+        .expect("SafeGetterService");
+    let safe_cd = program.class(safe_ty).expect("SafeGetterService def");
+    let safe_field = safe_cd
+        .fields
+        .iter()
+        .find(|fd| s.get_field(fd.id).and_then(|fs| s.get_string(fs.name)) == Some("short_table"))
+        .expect("short_table")
+        .id;
+    let greeting_id = safe_cd
+        .methods
+        .iter()
+        .find(|md| s.get_method(md.id).and_then(|ms| s.get_string(ms.name)) == Some("greeting"))
+        .expect("greeting")
+        .id;
+
+    let mut_ty = s
+        .lookup_type("Lcfg/MutGetterService;")
+        .expect("MutGetterService");
+    let mut_cd = program.class(mut_ty).expect("MutGetterService def");
+    let bad_field = mut_cd
+        .fields
+        .iter()
+        .find(|fd| s.get_field(fd.id).and_then(|fs| s.get_string(fs.name)) == Some("bad_table"))
+        .expect("bad_table")
+        .id;
+
+    let available: [&dyn Plugin; 2] = [&PLUGIN, &CFG_PLUGIN];
+    let lift = |m: MethodId, fuel: &mut Fuel| dexrs_lift::lift_method(&program, m, fuel).ok();
+
+    // 1. Plain `string-decrypt` (WITHOUT `cfg-deobf`): stays 100% unchanged (refuses getter).
+    let opts_sd = PluginOptions::resolve(&available, &[ID], &[]).unwrap();
+    let cx_sd = dexrs_plugin::StageCx {
+        opts: &opts_sd,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let scans_sd: Vec<_> = program
+        .classes()
+        .map(|c| dexrs_deobf::scan_class(&program, c.id, &cx_sd, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts_sd = dexrs_deobf::merge_scans(&program, scans_sd, &cx_sd, &mut Fuel::new(10_000_000));
+    assert!(
+        facts_sd.static_fact(safe_field).is_none(),
+        "plain string-decrypt without cfg-deobf must NOT bypass static array getter check"
+    );
+
+    // 2. Composed `string-decrypt,cfg-deobf`:
+    //    - `SafeGetterService.short_table` verifies interprocedurally and recovers `[S`!
+    //    - `MutGetterService.bad_table` fails closed because `corrupt()` executes `aput-short`!
+    let opts_both =
+        PluginOptions::resolve(&available, &[ID, CFG_ID], &["string-decrypt.min-sdk=21"]).unwrap();
+    let cx_both = dexrs_plugin::StageCx {
+        opts: &opts_both,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let scans_both: Vec<_> = program
+        .classes()
+        .map(|c| dexrs_deobf::scan_class(&program, c.id, &cx_both, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts_both =
+        dexrs_deobf::merge_scans(&program, scans_both, &cx_both, &mut Fuel::new(10_000_000));
+    assert_eq!(
+        facts_both.static_value(safe_field, greeting_id),
+        Some(&dexrs_deobf::WireValue::Array(
+            dexrs_deobf::WireArray::Short(vec![0x68, 0x65, 0x6c, 0x6c, 0x6f])
+        )),
+        "SafeGetterService.short_table should recover through read-only getter + read-only XorHelper"
+    );
+    assert!(
+        facts_both.static_fact(bad_field).is_none(),
+        "MutGetterService.bad_table MUST fail closed when a caller mutates getBad()[0]"
+    );
+
+    // 3. End-to-end decompilation: `SafeGetterService.greeting()` decrypts `"HELLO"`!
+    let hooks = HookSet::collect(&available, &opts_both).unwrap();
+    let decomp_opts = DecompileOptions {
+        plugins: opts_both,
+        ..DecompileOptions::default()
+    };
+    let plan = dexrs_decompile::plan(&program, &decomp_opts, &hooks);
+    let safe_unit = plan
+        .units()
+        .iter()
+        .enumerate()
+        .find_map(|(idx, _)| {
+            let text = dexrs_decompile::decompile_unit(
+                &program,
+                &plan,
+                dexrs_idioms::UnitId(idx as u32),
+                &decomp_opts,
+                &hooks,
+            )
+            .ok()?
+            .text;
+            text.contains("class SafeGetterService").then_some(text)
+        })
+        .expect("decompiled SafeGetterService");
+    let greet_java = method_slice(&safe_unit, "greeting(");
+    assert!(
+        greet_java.contains("\"HELLO\""),
+        "SafeGetterService.greeting() should decrypt short_table via getShort() to \"HELLO\":\n{greet_java}"
+    );
+}
+
+const STR_PHI_BRIDGE_SMALI: &str = r#"
+.class public Lcfg/StrBridgeDemo;
+.super Ljava/lang/Object;
+
+.method public static hashProxy(Ljava/lang/Object;)I
+    .registers 2
+    check-cast p0, Ljava/lang/String;
+    invoke-virtual {p0}, Ljava/lang/String;->hashCode()I
+    move-result v0
+    return v0
+.end method
+
+.method public static route(Z)Ljava/lang/String;
+    .registers 3
+    # "init".hashCode() == 3237136 == 0x316510
+    const-string v0, "init"
+    invoke-static {v0}, Lcfg/StrBridgeDemo;->hashProxy(Ljava/lang/Object;)I
+    move-result v1
+
+    :dispatch
+    sparse-switch v1, :sw_data
+    goto :dispatch
+
+    :case_init
+    if-eqz p0, :branch_b
+    const-string v0, "aaa"
+    goto :merge
+
+    :branch_b
+    const-string v0, "bbb"
+
+    :merge
+    invoke-static {v0}, Lcfg/StrBridgeDemo;->hashProxy(Ljava/lang/Object;)I
+    move-result v1
+    goto :dispatch
+
+    :case_aaa
+    const-string v2, "FROM_AAA"
+    return-object v2
+
+    :case_bbb
+    const-string v2, "FROM_BBB"
+    return-object v2
+
+    :sw_data
+    .sparse-switch
+        0x17841 -> :case_aaa
+        0x17c22 -> :case_bbb
+        0x316510 -> :case_init
+    .end sparse-switch
+.end method
+"#;
+
+#[test]
+fn str_const_phi_bridge_unflattens_cleanly_and_stays_reducible() {
+    let Some(dex_bytes) = assemble_smali("str_phi_bridge", STR_PHI_BRIDGE_SMALI) else {
+        return;
+    };
+    let artifact =
+        Artifact::from_bytes("str_phi_bridge.dex", Bytes::from(dex_bytes)).expect("artifact");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                entry.is_art_loadable(),
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+
+    let s = program.symbols();
+    let ty = s
+        .lookup_type("Lcfg/StrBridgeDemo;")
+        .expect("Lcfg/StrBridgeDemo;");
+    let cd = program.class(ty).expect("StrBridgeDemo def");
+    let route_id = cd
+        .methods
+        .iter()
+        .find(|md| s.get_method(md.id).and_then(|ms| s.get_string(ms.name)) == Some("route"))
+        .expect("method route")
+        .id;
+
+    let available: [&dyn Plugin; 2] = [&PLUGIN, &CFG_PLUGIN];
+    let lift = |m: MethodId, fuel: &mut Fuel| dexrs_lift::lift_method(&program, m, fuel).ok();
+    let opts_cfg = PluginOptions::resolve(&available, &[CFG_ID], &[]).unwrap();
+    let cx_cfg = dexrs_plugin::StageCx {
+        opts: &opts_cfg,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let scans: Vec<_> = program
+        .classes()
+        .map(|c| dexrs_deobf::scan_class(&program, c.id, &cx_cfg, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts = dexrs_deobf::merge_scans(&program, scans, &cx_cfg, &mut Fuel::new(10_000_000));
+
+    // Verify IR-level cleaning directly via `CfgDeobf::clean`: switch gone, verified, reducible!
+    let raw_ir =
+        dexrs_lift::lift_method(&program, route_id, &mut Fuel::new(1_000_000)).expect("lift route");
+    assert!(has_switch(&raw_ir), "raw IR should start with a switch");
+    let stage: &dyn dexrs_plugin::IrStage = &CFG_PLUGIN;
+    let outcome = stage.clean(
+        &program,
+        &facts,
+        &raw_ir,
+        &cx_cfg,
+        &mut Fuel::new(1_000_000),
+    );
+    let cleaned = match outcome {
+        dexrs_plugin::StageOutcome::Cleaned { ir, .. } => ir,
+        other => panic!("expected Cleaned outcome, got {other:?}"),
+    };
+    dexrs_ir::verify_with(&cleaned, program.symbols()).expect("verified cleaned IR");
+    assert_eq!(
+        dexrs_deobf::cfg::is_reducible(&cleaned, &mut Fuel::new(100_000)),
+        Ok(true),
+        "unflattened StrConst phi bridge CFG must be reducible"
+    );
+    assert!(
+        !has_switch(&cleaned),
+        "StrConst phi bridge switch dispatcher must be completely eliminated"
+    );
+
+    // End-to-end decompilation under BOTH `cfg-deobf` and `string-decrypt,cfg-deobf`.
+    for plugins in [&[CFG_ID][..], &[ID, CFG_ID][..]] {
+        let plugin_opts = PluginOptions::resolve(&available, plugins, &[]).unwrap();
+        let hooks = HookSet::collect(&available, &plugin_opts).unwrap();
+        let decomp_opts = DecompileOptions {
+            plugins: plugin_opts,
+            ..DecompileOptions::default()
+        };
+        let plan = dexrs_decompile::plan(&program, &decomp_opts, &hooks);
+        let out = dexrs_decompile::decompile_unit(
+            &program,
+            &plan,
+            dexrs_idioms::UnitId(0),
+            &decomp_opts,
+            &hooks,
+        )
+        .expect("decompile StrBridgeDemo");
+        let route_java = method_slice(&out.text, "route(");
+        assert!(
+            route_java.contains("FROM_AAA"),
+            "{plugins:?}:\n{route_java}"
+        );
+        assert!(
+            route_java.contains("FROM_BBB"),
+            "{plugins:?}:\n{route_java}"
+        );
+        assert!(
+            !route_java.contains("switch"),
+            "switch should be completely unflattened for {plugins:?}:\n{route_java}"
+        );
+    }
+}
+
+const SIDE_EFFECT_PROXY_SMALI: &str = r#"
+.class public Lcfg/SideEffectProxy;
+.super Ljava/lang/Object;
+
+.method static constructor <clinit>()V
+    .registers 2
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v1, "SideEffectProxy.<clinit>"
+    invoke-virtual {v0, v1}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    return-void
+.end method
+
+.method public static hashProxy(Ljava/lang/Object;)I
+    .registers 2
+    check-cast p0, Ljava/lang/String;
+    invoke-virtual {p0}, Ljava/lang/String;->hashCode()I
+    move-result v0
+    return v0
+.end method
+"#;
+
+const STR_PHI_BRIDGE_SIDE_EFFECT_SMALI: &str = r#"
+.class public Lcfg/StrBridgeSideEffectDemo;
+.super Ljava/lang/Object;
+
+.method public static route(Z)Ljava/lang/String;
+    .registers 3
+    # Enter dispatcher directly with int state 0x316510 so SideEffectProxy.<clinit>
+    # has NOT yet executed before the StrHashPhi bridge at :merge.
+    const v1, 0x316510
+
+    :dispatch
+    sparse-switch v1, :sw_data
+    goto :dispatch
+
+    :case_init
+    if-eqz p0, :branch_b
+    const-string v0, "aaa"
+    goto :merge
+
+    :branch_b
+    const-string v0, "bbb"
+
+    :merge
+    invoke-static {v0}, Lcfg/SideEffectProxy;->hashProxy(Ljava/lang/Object;)I
+    move-result v1
+    goto :dispatch
+
+    :case_aaa
+    const-string v2, "FROM_AAA"
+    return-object v2
+
+    :case_bbb
+    const-string v2, "FROM_BBB"
+    return-object v2
+
+    :sw_data
+    .sparse-switch
+        0x17841 -> :case_aaa
+        0x17c22 -> :case_bbb
+        0x316510 -> :case_init
+    .end sparse-switch
+.end method
+"#;
+
+#[test]
+fn str_const_phi_bridge_preserves_side_effecting_cross_class_hashcode_proxy() {
+    let Some(dex_bytes) = assemble_smali_files(
+        "str_phi_bridge_side_effect",
+        &[
+            ("SideEffectProxy.smali", SIDE_EFFECT_PROXY_SMALI),
+            (
+                "StrBridgeSideEffectDemo.smali",
+                STR_PHI_BRIDGE_SIDE_EFFECT_SMALI,
+            ),
+        ],
+    ) else {
+        return;
+    };
+    let artifact = Artifact::from_bytes("str_phi_bridge_side_effect.dex", Bytes::from(dex_bytes))
+        .expect("artifact");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                entry.is_art_loadable(),
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+
+    let s = program.symbols();
+    let proxy_ty = s
+        .lookup_type("Lcfg/SideEffectProxy;")
+        .expect("Lcfg/SideEffectProxy;");
+    let proxy_cd = program.class(proxy_ty).expect("SideEffectProxy def");
+    let proxy_id = proxy_cd
+        .methods
+        .iter()
+        .find(|md| s.get_method(md.id).and_then(|ms| s.get_string(ms.name)) == Some("hashProxy"))
+        .expect("method hashProxy")
+        .id;
+
+    let demo_ty = s
+        .lookup_type("Lcfg/StrBridgeSideEffectDemo;")
+        .expect("Lcfg/StrBridgeSideEffectDemo;");
+    let demo_cd = program.class(demo_ty).expect("StrBridgeSideEffectDemo def");
+    let route_id = demo_cd
+        .methods
+        .iter()
+        .find(|md| s.get_method(md.id).and_then(|ms| s.get_string(ms.name)) == Some("route"))
+        .expect("method route")
+        .id;
+
+    let available: [&dyn Plugin; 2] = [&PLUGIN, &CFG_PLUGIN];
+    let lift = |m: MethodId, fuel: &mut Fuel| dexrs_lift::lift_method(&program, m, fuel).ok();
+    let opts_cfg = PluginOptions::resolve(&available, &[CFG_ID], &[]).unwrap();
+    let cx_cfg = dexrs_plugin::StageCx {
+        opts: &opts_cfg,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let scans: Vec<_> = program
+        .classes()
+        .map(|c| dexrs_deobf::scan_class(&program, c.id, &cx_cfg, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts = dexrs_deobf::merge_scans(&program, scans, &cx_cfg, &mut Fuel::new(10_000_000));
+
+    assert!(
+        facts.is_hashcode_proxy(proxy_id),
+        "SideEffectProxy.hashProxy should be recognized as a hashcode proxy"
+    );
+    assert!(
+        !facts.init_pure(proxy_ty),
+        "SideEffectProxy must NOT be init_pure because its <clinit> has observable side effects"
+    );
+
+    let raw_ir =
+        dexrs_lift::lift_method(&program, route_id, &mut Fuel::new(1_000_000)).expect("lift route");
+    let stage: &dyn dexrs_plugin::IrStage = &CFG_PLUGIN;
+    let outcome = stage.clean(
+        &program,
+        &facts,
+        &raw_ir,
+        &cx_cfg,
+        &mut Fuel::new(1_000_000),
+    );
+    let final_ir = match outcome {
+        dexrs_plugin::StageOutcome::Cleaned { ir, .. } => ir,
+        dexrs_plugin::StageOutcome::Unchanged { .. } => raw_ir,
+        other => panic!("unexpected outcome: {other:?}"),
+    };
+    let has_proxy_invoke = final_ir.block_ids().any(|b| {
+        final_ir.insts_of(b).any(|(_, inst)| {
+            matches!(
+                inst.op,
+                Op::Invoke {
+                    kind: dexrs_model::InvokeKind::Static,
+                    target: dexrs_ir::InvokeTarget::Method(m),
+                    ..
+                } if m == proxy_id
+            )
+        })
+    });
+    assert!(
+        has_proxy_invoke,
+        "StrHashPhi bridge calling a static hashcode_proxy on another class with a side-effecting <clinit> MUST NOT be eliminated"
+    );
+    assert!(
+        has_switch(&final_ir),
+        "switch dispatcher depending on side-effecting cross-class hashcode_proxy bridge MUST NOT be eliminated"
+    );
+}
+
+const SUB_MH_BASE_SMALI: &str = r"
+.class public Lcfg/BaseMhGetter;
+.super Ljava/lang/Object;
+
+.field private static final mh_table:[S
+.field public static looper:Landroid/os/Looper;
+
+.method static constructor <clinit>()V
+    .registers 2
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v0
+    sput-object v0, Lcfg/BaseMhGetter;->looper:Landroid/os/Looper;
+    const/4 v1, 0x2
+    new-array v1, v1, [S
+    fill-array-data v1, :tbl_data
+    sput-object v1, Lcfg/BaseMhGetter;->mh_table:[S
+    return-void
+
+    :tbl_data
+    .array-data 2
+        0x41s
+        0x42s
+    .end array-data
+.end method
+
+.method public static getArr()[S
+    .registers 1
+    sget-object v0, Lcfg/BaseMhGetter;->mh_table:[S
+    return-object v0
+.end method
+
+.method public static useBase()S
+    .registers 2
+    invoke-static {}, Lcfg/BaseMhGetter;->getArr()[S
+    move-result-object v0
+    const/4 v1, 0x0
+    aget-short v0, v0, v1
+    return v0
+.end method
+";
+
+const SUB_MH_CHILD_SMALI: &str = r"
+.class public Lcfg/SubMhGetter;
+.super Lcfg/BaseMhGetter;
+
+.method public static handle()Ljava/lang/invoke/MethodHandle;
+    .registers 1
+    const-method-handle v0, invoke-static@Lcfg/SubMhGetter;->getArr()[S
+    return-object v0
+.end method
+";
+
+const SUB_REFL_BASE_SMALI: &str = r"
+.class public Lcfg/BaseReflGetter;
+.super Ljava/lang/Object;
+
+.field private static final refl_table:[S
+.field public static looper:Landroid/os/Looper;
+
+.method static constructor <clinit>()V
+    .registers 2
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v0
+    sput-object v0, Lcfg/BaseReflGetter;->looper:Landroid/os/Looper;
+    const/4 v1, 0x2
+    new-array v1, v1, [S
+    fill-array-data v1, :tbl_data
+    sput-object v1, Lcfg/BaseReflGetter;->refl_table:[S
+    return-void
+
+    :tbl_data
+    .array-data 2
+        0x43s
+        0x44s
+    .end array-data
+.end method
+
+.method public static getArr()[S
+    .registers 1
+    sget-object v0, Lcfg/BaseReflGetter;->refl_table:[S
+    return-object v0
+.end method
+
+.method public static useBase()S
+    .registers 2
+    invoke-static {}, Lcfg/BaseReflGetter;->getArr()[S
+    move-result-object v0
+    const/4 v1, 0x0
+    aget-short v0, v0, v1
+    return v0
+.end method
+";
+
+const SUB_REFL_CHILD_SMALI: &str = r"
+.class public Lcfg/SubReflGetter;
+.super Lcfg/BaseReflGetter;
+
+.method public static probe(Ljava/lang/String;)Ljava/lang/Object;
+    .registers 5
+    const-class v0, Lcfg/SubReflGetter;
+    const/4 v1, 0x0
+    new-array v1, v1, [Ljava/lang/Class;
+    invoke-virtual {v0, p0, v1}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v2
+    const/4 v3, 0x0
+    invoke-virtual {v2, v3, v3}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v2
+    return-object v2
+.end method
+";
+
+#[test]
+fn getter_array_subclass_method_handle_and_reflection_fail_closed() {
+    let Some(dex_bytes) = assemble_smali_files_api(
+        "getter_subclass_escape",
+        "28",
+        &[
+            ("BaseMhGetter.smali", SUB_MH_BASE_SMALI),
+            ("SubMhGetter.smali", SUB_MH_CHILD_SMALI),
+            ("BaseReflGetter.smali", SUB_REFL_BASE_SMALI),
+            ("SubReflGetter.smali", SUB_REFL_CHILD_SMALI),
+        ],
+    ) else {
+        return;
+    };
+    let artifact = Artifact::from_bytes("getter_subclass_escape.dex", Bytes::from(dex_bytes))
+        .expect("artifact");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                entry.is_art_loadable(),
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+
+    let s = program.symbols();
+    let mh_base_ty = s
+        .lookup_type("Lcfg/BaseMhGetter;")
+        .expect("Lcfg/BaseMhGetter;");
+    let mh_field = program
+        .class(mh_base_ty)
+        .expect("BaseMhGetter def")
+        .fields
+        .iter()
+        .find(|fd| s.get_field(fd.id).and_then(|fs| s.get_string(fs.name)) == Some("mh_table"))
+        .expect("mh_table")
+        .id;
+
+    let refl_base_ty = s
+        .lookup_type("Lcfg/BaseReflGetter;")
+        .expect("Lcfg/BaseReflGetter;");
+    let refl_field = program
+        .class(refl_base_ty)
+        .expect("BaseReflGetter def")
+        .fields
+        .iter()
+        .find(|fd| s.get_field(fd.id).and_then(|fs| s.get_string(fs.name)) == Some("refl_table"))
+        .expect("refl_table")
+        .id;
+
+    let available: [&dyn Plugin; 2] = [&PLUGIN, &CFG_PLUGIN];
+    let lift = |m: MethodId, fuel: &mut Fuel| dexrs_lift::lift_method(&program, m, fuel).ok();
+
+    // 1. Trusting mode: subclass const-method-handle STILL fails closed; subclass reflection
+    //    records TrustRule::Writes when trusting writes.
+    let opts_trust =
+        PluginOptions::resolve(&available, &[ID, CFG_ID], &["string-decrypt.min-sdk=28"]).unwrap();
+    let cx_trust = dexrs_plugin::StageCx {
+        opts: &opts_trust,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let scans_trust: Vec<_> = program
+        .classes()
+        .map(|c| dexrs_deobf::scan_class(&program, c.id, &cx_trust, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts_trust =
+        dexrs_deobf::merge_scans(&program, scans_trust, &cx_trust, &mut Fuel::new(10_000_000));
+    assert!(
+        facts_trust.static_fact(mh_field).is_none(),
+        "subclass const-method-handle referencing inherited static getter MUST fail closed"
+    );
+    assert_eq!(
+        facts_trust.static_trust(refl_field),
+        Some(dexrs_deobf::TrustRule::Writes),
+        "subclass reflection reaching inherited static getter must record TrustRule::Writes under trusting mode"
+    );
+
+    // 2. Strict mode (`trust-statics=false`): BOTH subclass MethodHandle AND subclass reflection
+    //    MUST fail closed!
+    let opts_strict = PluginOptions::resolve(
+        &available,
+        &[ID, CFG_ID],
+        &[
+            "string-decrypt.min-sdk=28",
+            "string-decrypt.trust-statics=false",
+        ],
+    )
+    .unwrap();
+    let cx_strict = dexrs_plugin::StageCx {
+        opts: &opts_strict,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let scans_strict: Vec<_> = program
+        .classes()
+        .map(|c| dexrs_deobf::scan_class(&program, c.id, &cx_strict, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts_strict = dexrs_deobf::merge_scans(
+        &program,
+        scans_strict,
+        &cx_strict,
+        &mut Fuel::new(10_000_000),
+    );
+    assert!(
+        facts_strict.static_fact(mh_field).is_none(),
+        "subclass const-method-handle MUST fail closed in strict mode"
+    );
+    assert!(
+        facts_strict.static_fact(refl_field).is_none(),
+        "subclass reflection (SubReflGetter.class.getMethod(...)) MUST fail closed in strict mode"
     );
 }

@@ -47,7 +47,7 @@ use dexrs_ast::{
     UnitAst,
 };
 use dexrs_ir::Fuel;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dexrs_model::{ClassId, MethodId, TypeId};
 
@@ -181,7 +181,7 @@ impl ClassPass for Anonymous {
         let mut impure: BTreeSet<MethodId> = BTreeSet::new();
         // The anonymous classes placed in a constructor store's value, and the field whose
         // initialiser the value became.
-        let mut moved: Vec<(ClassId, dexrs_model::FieldId)> = Vec::new();
+        let mut moved: HashMap<ClassId, dexrs_model::FieldId> = HashMap::new();
         // Skip `util::guarded` (and its full-unit `UnitAst::clone`) when there is nothing to place.
         let guard = if plans.is_empty() {
             let _ = fuel.consume(util::unit_size(unit));
@@ -195,10 +195,16 @@ impl ClassPass for Anonymous {
                     .collect();
                 placed = place_all(unit, &kept, facts.plan.known(), &mut impure);
                 moved.clear();
+                let mut by_id: HashMap<ClassId, usize> = HashMap::with_capacity(unit.classes.len());
+                for (ci, c) in unit.classes.iter().enumerate() {
+                    by_id.entry(c.id).or_insert(ci);
+                }
+                retype_all(unit, &placed, &kept, &by_id);
                 for x in &placed {
                     if let Some(p) = kept.get(x) {
-                        retype(unit, p);
-                        moved.extend(initialise(unit, p));
+                        for (b, f) in initialise(unit, p, &by_id) {
+                            moved.entry(b).or_insert(f);
+                        }
                     }
                 }
                 let gone: Vec<(Owner, ClassId)> = placed
@@ -215,11 +221,15 @@ impl ClassPass for Anonymous {
         }
         let failed = |p: &Placement| guard.gave_up || guard.left.contains(&p.owner.key());
         let w = util::Where::new(unit);
+        let mut by_id: HashMap<ClassId, usize> = HashMap::with_capacity(unit.classes.len());
+        for (ci, c) in unit.classes.iter().enumerate() {
+            by_id.entry(c.id).or_insert(ci);
+        }
         for p in plans.values() {
             if placed.contains(&p.ctor) {
                 // A creation in a constructor store's value moved into the field's
                 // initialiser with it.
-                let into = moved.iter().find(|(k, _)| *k == p.id).map(|(_, f)| *f);
+                let into = moved.get(&p.id).copied();
                 let by = match (into, p.owner) {
                     (Some(f), _) | (None, Owner::Field(f) | Owner::Constant(f)) => {
                         Some(MemberKey::Field(f))
@@ -238,7 +248,7 @@ impl ClassPass for Anonymous {
                     reason(Some(MemberKey::Class(p.id))),
                 );
                 log.fired(Self::NAME, MemberKey::Class(p.id), "anonymous class placed");
-                if let Some(c) = unit.class_mut(p.id) {
+                if let Some(c) = by_id.get(&p.id).and_then(|&ci| unit.classes.get_mut(ci)) {
                     super::clear_note(c, super::ANONYMOUS_NOTE);
                     super::clear_note(c, super::CAPTURES_NOTE);
                 }
@@ -251,7 +261,7 @@ impl ClassPass for Anonymous {
                     "creation site not found"
                 };
                 log.skipped(Self::NAME, MemberKey::Class(p.id), why);
-                if let Some(ci) = unit.classes.iter().position(|c| c.id == p.id) {
+                if let Some(&ci) = by_id.get(&p.id) {
                     refused.push((ci, why));
                 }
             }
@@ -666,7 +676,7 @@ type Retyped = Result<Vec<(MethodId, LocalId)>, &'static str>;
 /// constant), as reading its own classes alone would give.
 fn retypes(unit: &UnitAst, facts: &UnitFacts<'_>, cands: &[&Uses]) -> BTreeMap<TypeId, Retyped> {
     const WHY: &str = "named by an expression other than its creation";
-    let by_ty: BTreeMap<TypeId, &Uses> = cands.iter().map(|u| (u.seen.ty, *u)).collect();
+    let by_ty: HashMap<TypeId, &Uses> = cands.iter().map(|u| (u.seen.ty, *u)).collect();
     let mut out: BTreeMap<TypeId, Retyped> = by_ty.keys().map(|t| (*t, Ok(Vec::new()))).collect();
     let all: BTreeSet<usize> = cands
         .iter()
@@ -685,6 +695,7 @@ fn retypes(unit: &UnitAst, facts: &UnitFacts<'_>, cands: &[&Uses]) -> BTreeMap<T
         }
     };
     let mut buf = Vec::new();
+    let mut classes = Vec::new();
     for k in all {
         let Some(c) = unit.classes.get(k) else {
             continue;
@@ -717,9 +728,12 @@ fn retypes(unit: &UnitAst, facts: &UnitFacts<'_>, cands: &[&Uses]) -> BTreeMap<T
                 MemberAst::Class(_) => continue,
             };
             // The parameters a pass dropped keep their entries, which nothing reads.
-            let params: BTreeSet<LocalId> = m
-                .map(|m| m.params.iter().map(|p| p.local).collect())
-                .unwrap_or_default();
+            let params: BTreeSet<LocalId> = if locals.is_empty() {
+                BTreeSet::new()
+            } else {
+                m.map(|m| m.params.iter().map(|p| p.local).collect())
+                    .unwrap_or_default()
+            };
             // The variables typed as each class: only plain ones of a method. A candidate
             // with any other refuses before its code is read.
             let mut vars: BTreeMap<TypeId, BTreeSet<LocalId>> = BTreeMap::new();
@@ -761,7 +775,6 @@ fn retypes(unit: &UnitAst, facts: &UnitFacts<'_>, cands: &[&Uses]) -> BTreeMap<T
             let mut bad: BTreeSet<TypeId> = BTreeSet::new();
             let mut enclosing: BTreeSet<TypeId> = BTreeSet::new();
             let none = BTreeSet::new();
-            let mut classes = Vec::new();
             let mut look = |e: &Expr| {
                 if let ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) = e.kind {
                     if by_ty.contains_key(&t) {
@@ -1015,12 +1028,16 @@ fn undeclare(unit: &mut UnitAst, gone: &[(Owner, ClassId)]) {
 /// rewrote the creations in it (an anonymous class created in a value is placed there), not
 /// from the plan's copies. Returns the anonymous classes whose bodies moved with a value,
 /// with the field whose initialiser now holds each.
-fn initialise(unit: &mut UnitAst, p: &Placement) -> Vec<(ClassId, dexrs_model::FieldId)> {
+fn initialise(
+    unit: &mut UnitAst,
+    p: &Placement,
+    by_id: &HashMap<ClassId, usize>,
+) -> Vec<(ClassId, dexrs_model::FieldId)> {
     let mut moved_bodies = Vec::new();
     if p.inits.is_empty() {
         return moved_bodies;
     }
-    let Some(c) = unit.class_mut(p.id) else {
+    let Some(c) = by_id.get(&p.id).and_then(|&ci| unit.classes.get_mut(ci)) else {
         return moved_bodies;
     };
     let order: Vec<dexrs_model::FieldId> = p.inits.iter().map(|(f, _)| *f).collect();
@@ -1077,39 +1094,70 @@ fn initialise(unit: &mut UnitAst, p: &Placement) -> Vec<(ClassId, dexrs_model::F
     moved_bodies
 }
 
-/// Gives the variables of placement `p` that held its class's instance the type written
-/// after `new`: their declarations, their reads and the assignments to them.
-fn retype(unit: &mut UnitAst, p: &Placement) {
-    let mut by_method: BTreeMap<MethodId, BTreeSet<LocalId>> = BTreeMap::new();
-    for (m, l) in &p.retype {
-        by_method.entry(*m).or_default().insert(*l);
-    }
-    let Some(own) = unit.class(p.id).map(|c| c.ty) else {
-        return;
-    };
-    for (m, ls) in by_method {
-        let Some(method) = unit.method_mut(m) else {
+/// Gives the variables of all placed anonymous classes that held each class's instance the
+/// type written after `new`: their declarations, their reads and the assignments to them,
+/// in a single pass over the unit's methods.
+fn retype_all(
+    unit: &mut UnitAst,
+    placed: &BTreeSet<MethodId>,
+    kept: &BTreeMap<MethodId, &Placement>,
+    by_id: &HashMap<ClassId, usize>,
+) {
+    let mut by_method: HashMap<MethodId, HashMap<LocalId, (TypeId, &JType)>> = HashMap::new();
+    for x in placed {
+        let Some(p) = kept.get(x) else {
             continue;
         };
-        for l in &ls {
-            if let Some(d) = method.body.locals.get_mut(l.index()) {
-                d.ty = p.written.clone();
-            }
+        if p.retype.is_empty() {
+            continue;
         }
-        let held = |e: &Expr| match &e.kind {
-            ExprKind::Local(l) => ls.contains(l),
-            ExprKind::Assign { target, .. } => {
-                matches!(target.kind, ExprKind::Local(l) if ls.contains(&l))
-            }
-            _ => false,
+        let Some(own) = by_id
+            .get(&p.id)
+            .and_then(|&ci| unit.classes.get(ci))
+            .map(|c| c.ty)
+        else {
+            continue;
         };
-        walk::rewrite_exprs(&mut method.body.stmts, |e| {
-            if held(e) && e.ty.class_id() == Some(own) {
-                e.ty = p.written.clone();
-                return true;
+        for &(m, l) in &p.retype {
+            by_method.entry(m).or_default().insert(l, (own, &p.written));
+        }
+    }
+    if by_method.is_empty() {
+        return;
+    }
+    for c in &mut unit.classes {
+        for member in &mut c.members {
+            let MemberAst::Method(method) = member else {
+                continue;
+            };
+            let Some(ls) = by_method.get(&method.id) else {
+                continue;
+            };
+            for (&l, &(_, written)) in ls {
+                if let Some(d) = method.body.locals.get_mut(l.index()) {
+                    d.ty = written.clone();
+                }
             }
-            false
-        });
+            walk::rewrite_exprs(&mut method.body.stmts, |e| {
+                let target_local = match &e.kind {
+                    ExprKind::Local(l) => Some(*l),
+                    ExprKind::Assign { target, .. } => match target.kind {
+                        ExprKind::Local(l) => Some(l),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(l) = target_local {
+                    if let Some(&(own, written)) = ls.get(&l) {
+                        if e.ty.class_id() == Some(own) {
+                            e.ty = written.clone();
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
+        }
     }
 }
 

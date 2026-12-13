@@ -25,6 +25,7 @@ use crate::env::NameEnv;
 use crate::expr::{Expr, ExprKind, LambdaBody, LocalId};
 use crate::kotlin::{KInit, KotlinClassDecl};
 use crate::nav::{LocalNavSpan, NavKind, NavSpans, NavTarget, normalize_local_nav};
+use crate::resources::ResourceAnnotations;
 use crate::source_map::SourceMap;
 use crate::stmt::{LocalDecl, LocalRole, Stmt};
 use crate::unit::{ClassAst, MemberKey, UnitAst};
@@ -90,6 +91,11 @@ pub struct PrintOptions {
     /// printing, kept outside [`UnitAst`] so semantic verification never sees them.
     /// Default `None`.
     pub user_comments: Option<Arc<UserComments>>,
+    /// Optional Android `R.*` resource annotations rendered as sanitized inline
+    /// `/* R.<type>.<name> */` comments beside matching 32-bit integer literals during
+    /// printing, kept outside [`UnitAst`] so semantic verification never sees them.
+    /// Default `None`.
+    pub resources: Option<Arc<ResourceAnnotations>>,
 }
 
 /// Everything the printer reads besides the unit.
@@ -110,6 +116,12 @@ impl<'a> PrintContext<'a> {
     #[must_use]
     pub fn user_comments(&self) -> Option<&'a UserComments> {
         self.options.user_comments.as_deref()
+    }
+
+    /// The Android resource annotations attached to [`options`](Self::options), if any.
+    #[must_use]
+    pub fn resources(&self) -> Option<&'a ResourceAnnotations> {
+        self.options.resources.as_deref()
     }
 }
 
@@ -283,6 +295,8 @@ struct Printer<'a> {
     nav_enabled: bool,
     /// Optional analyst-authored comments from [`PrintOptions::user_comments`].
     user_comments: Option<&'a UserComments>,
+    /// Optional Android resource annotations from [`PrintOptions::resources`].
+    resources: Option<&'a ResourceAnnotations>,
     /// Per-statement offset comments for the method body currently being printed, keyed by
     /// statement address (`names::addr`); `None` when `user_comments` is `None` or the
     /// current method has no offset comments.
@@ -424,6 +438,7 @@ impl<'a> Printer<'a> {
             tidy: ctx.options.tidy,
             nav_enabled: ctx.options.nav,
             user_comments: ctx.user_comments(),
+            resources: ctx.resources(),
             stmt_comments: None,
             simple_types: HashSet::new(),
             simple_names: HashSet::new(),

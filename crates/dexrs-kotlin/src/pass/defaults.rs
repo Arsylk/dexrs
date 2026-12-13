@@ -1592,10 +1592,16 @@ impl Pass for DefaultFunctionPass {
                 std::mem::swap(slot, &mut placeholder);
             }
             let mut defaults_attached = false;
+            let mut all_defaults_present = remapped.is_empty();
             if let MemberAst::Method(ref mut target) = placeholder {
                 ensure_method_kotlin_decl(facts.program, planned, class, target);
                 if let Some(kf) = &mut target.kotlin {
-                    if kf.params.len() + ext_off == target_param_locals.len() {
+                    let suspend_extra = usize::from(kf.modifiers.flags.contains(KFlags::SUSPEND));
+                    let param_len_ok = kf.params.len() + ext_off == target_param_locals.len()
+                        || (suspend_extra == 1
+                            && kf.params.len() + ext_off + 1 == target_param_locals.len());
+                    if param_len_ok {
+                        let mut matched_all = true;
                         for (jvm_idx, def_expr) in remapped {
                             if jvm_idx < ext_off {
                                 continue;
@@ -1605,8 +1611,11 @@ impl Pass for DefaultFunctionPass {
                                     kp.default = Some(def_expr);
                                     defaults_attached = true;
                                 }
+                            } else {
+                                matched_all = false;
                             }
                         }
+                        all_defaults_present = matched_all;
                     }
                 }
             }
@@ -1617,8 +1626,9 @@ impl Pass for DefaultFunctionPass {
             if defaults_attached {
                 changed = true;
             }
-            // Hide the stub once no printed body in this unit still calls it (§4.5).
-            if !still_called {
+            // Hide the stub once no printed body in this unit still calls it (§4.5), and only
+            // when every default expression is actually attached to `target.kotlin`.
+            if !still_called && all_defaults_present {
                 if let Some(MemberAst::Method(stub_m)) = class.members.get_mut(stub_pos) {
                     stub_m.hidden = Some(HiddenReason::new(HideKind::Kotlin(
                         KotlinHide::DefaultStub { target: ds.target },

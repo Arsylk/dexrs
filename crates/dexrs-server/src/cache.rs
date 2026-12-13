@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 pub const CACHE_LAYOUT_VERSION: &str = "v1";
 
 /// Binary codec format version written into `.dxu` and `.dxs` headers.
-pub const CACHE_FORMAT_VERSION: u32 = 1;
+pub const CACHE_FORMAT_VERSION: u32 = 2;
 
 /// Magic header for serialized [`CachedUnit`] files (`.dxu`).
 pub const DXU_MAGIC: [u8; 4] = *b"DXU1";
@@ -3088,5 +3088,29 @@ mod tests {
             cache.read_project_meta(&meta.project_id).unwrap().unwrap(),
             meta
         );
+    }
+
+    #[test]
+    fn stale_v1_dxu_frame_returns_cache_miss() {
+        let dir = TempDir::new("stale-v1");
+        let cache = DiskCache::new(&dir.0);
+
+        let unit = sample_unit();
+        let dxu_path = cache.write_unit("proj_v1", "unit_0001", &unit).unwrap();
+        assert_eq!(
+            cache.read_unit("proj_v1", "unit_0001").unwrap().as_ref(),
+            Some(&unit)
+        );
+
+        // Rewrite header version field (bytes 4..8) from CACHE_FORMAT_VERSION (2) back to 1.
+        let mut raw = fs::read(&dxu_path).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(raw[4..8].try_into().unwrap()),
+            CACHE_FORMAT_VERSION
+        );
+        raw[4..8].copy_from_slice(&1u32.to_le_bytes());
+        fs::write(&dxu_path, &raw).unwrap();
+
+        assert!(cache.read_unit("proj_v1", "unit_0001").unwrap().is_none());
     }
 }

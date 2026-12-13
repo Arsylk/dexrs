@@ -3121,6 +3121,259 @@ fn end_defaults_fallback_rejects_inlined_layout_methods_and_default_worklist_cha
     });
 }
 
+#[test]
+fn remember_intrinsic_and_forwarded_through_bitwise_changed_mask_elides_cleanly() {
+    let dex_path = clean_compose_dex();
+    plan_util::with_program(&dex_path, |program| {
+        let s = program.symbols();
+        let text_mid = find_method(program, "Lk3/compose/CleanComposeKt;", "Text");
+        let build_ir = |kp: &KotlinPlanned, mid: MethodId, leak_to_user_arg: bool| -> MethodIr {
+            let rt = kp.program.runtime();
+            let rem_val = rt.methods(RuntimeRole::RememberedValue)[0];
+            let upd_val = rt.methods(RuntimeRole::UpdateRememberedValue)[0];
+            let get_empty = rt.methods(RuntimeRole::GetEmpty)[0];
+            let comp_ty = rt.types(RuntimeRole::Composer)[0];
+            let comp_companion_f = program
+                .class(comp_ty)
+                .and_then(|c| c.fields.iter().find(|f| f.is_static).map(|f| f.id))
+                .or_else(|| {
+                    let c_ty = s.lookup_type("Landroidx/compose/runtime/Composer$Companion;")?;
+                    s.lookup_field(comp_ty, "Companion", c_ty)
+                })
+                .expect("Composer.Companion");
+
+            let mut b = IrBuilder::new(mid, MethodMeta::default());
+            let p0 = b.new_param(TypeHint::Ref);
+            let comp = b.new_param(TypeHint::Ref);
+            let ch = b.new_param(TypeHint::Int32);
+            let b0 = b.new_block(CodeUnit(0));
+            let b_true = b.new_block(CodeUnit(10));
+            let b_false = b.new_block(CodeUnit(20));
+            let b_join = b.new_block(CodeUnit(30));
+            let b_calc = b.new_block(CodeUnit(40));
+            let b_after = b.new_block(CodeUnit(50));
+            b.set_entry(b0);
+
+            // `and_v = ch & 0xE` (slot 0 intrinsic mask `7 << 1 == 14`).
+            let c14 = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b0,
+                Op::Const {
+                    dst: c14,
+                    value: ConstValue::I32(14),
+                },
+                CodeUnit(0),
+            );
+            let and_v = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b0,
+                Op::Binary {
+                    dst: and_v,
+                    op: BinOp::And,
+                    kind: NumKind::Int,
+                    lhs: ch,
+                    rhs: c14,
+                },
+                CodeUnit(2),
+            );
+            let c4 = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b0,
+                Op::Const {
+                    dst: c4,
+                    value: ConstValue::I32(4),
+                },
+                CodeUnit(4),
+            );
+            b.set_term(
+                b0,
+                Terminator::If {
+                    cond: Cond::Eq,
+                    lhs: and_v,
+                    rhs: Some(c4),
+                    then_: b_true,
+                    else_: b_false,
+                },
+                Some(CodeUnit(6)),
+            );
+
+            let one = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b_true,
+                Op::Const {
+                    dst: one,
+                    value: ConstValue::I32(1),
+                },
+                CodeUnit(10),
+            );
+            b.set_term(b_true, Terminator::Goto(b_join), Some(CodeUnit(12)));
+
+            let zero = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b_false,
+                Op::Const {
+                    dst: zero,
+                    value: ConstValue::I32(0),
+                },
+                CodeUnit(20),
+            );
+            b.set_term(b_false, Terminator::Goto(b_join), Some(CodeUnit(22)));
+
+            let inv_phi = b.new_value(TypeHint::Int32);
+            let inv_ops = b.operands(&[one, zero]);
+            b.push_inst(
+                b_join,
+                Op::Phi {
+                    dst: inv_phi,
+                    args: inv_ops,
+                },
+                CodeUnit(30),
+            );
+            let rv = b.new_value(TypeHint::Ref);
+            let rv_ops = b.operands(&[comp]);
+            b.push_inst(
+                b_join,
+                Op::Invoke {
+                    dst: Some(rv),
+                    kind: InvokeKind::Interface,
+                    target: InvokeTarget::Method(rem_val),
+                    args: rv_ops,
+                },
+                CodeUnit(31),
+            );
+            let comp_obj = b.new_value(TypeHint::Ref);
+            b.push_inst(
+                b_join,
+                Op::StaticGet {
+                    dst: comp_obj,
+                    kind: ElemKind::Object,
+                    field: FieldTarget::Field(comp_companion_f),
+                },
+                CodeUnit(32),
+            );
+            let empty_v = b.new_value(TypeHint::Ref);
+            let em_ops = b.operands(&[comp_obj]);
+            b.push_inst(
+                b_join,
+                Op::Invoke {
+                    dst: Some(empty_v),
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(get_empty),
+                    args: em_ops,
+                },
+                CodeUnit(33),
+            );
+            let b_cmp_empty = b.new_block(CodeUnit(35));
+            b.set_term(
+                b_join,
+                Terminator::If {
+                    cond: Cond::Ne,
+                    lhs: inv_phi,
+                    rhs: None,
+                    then_: b_calc,
+                    else_: b_cmp_empty,
+                },
+                Some(CodeUnit(34)),
+            );
+            b.set_term(
+                b_cmp_empty,
+                Terminator::If {
+                    cond: Cond::Eq,
+                    lhs: rv,
+                    rhs: Some(empty_v),
+                    then_: b_calc,
+                    else_: b_after,
+                },
+                Some(CodeUnit(36)),
+            );
+
+            let upd_ops = b.operands(&[comp, p0]);
+            b.push_inst(
+                b_calc,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Interface,
+                    target: InvokeTarget::Method(upd_val),
+                    args: upd_ops,
+                },
+                CodeUnit(40),
+            );
+            b.set_term(b_calc, Terminator::Goto(b_after), Some(CodeUnit(42)));
+
+            let res_phi = b.new_value(TypeHint::Ref);
+            let rp_ops = b.operands(&[p0, rv]);
+            b.push_inst(
+                b_after,
+                Op::Phi {
+                    dst: res_phi,
+                    args: rp_ops,
+                },
+                CodeUnit(50),
+            );
+            // Forward `and_v` through a pure bitwise chain `(and_v | 0x30)` into `Text`'s `$changed` slot!
+            let c48 = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b_after,
+                Op::Const {
+                    dst: c48,
+                    value: ConstValue::I32(0x30),
+                },
+                CodeUnit(52),
+            );
+            let fwd_mask = b.new_value(TypeHint::Int32);
+            b.push_inst(
+                b_after,
+                Op::Binary {
+                    dst: fwd_mask,
+                    op: BinOp::Or,
+                    kind: NumKind::Int,
+                    lhs: and_v,
+                    rhs: c48,
+                },
+                CodeUnit(54),
+            );
+            let call_ops = if leak_to_user_arg {
+                b.operands(&[fwd_mask, comp, c48])
+            } else {
+                b.operands(&[res_phi, comp, fwd_mask])
+            };
+            b.push_inst(
+                b_after,
+                Op::Invoke {
+                    dst: None,
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(text_mid),
+                    args: call_ops,
+                },
+                CodeUnit(56),
+            );
+            b.set_term(b_after, Terminator::Return(None), Some(CodeUnit(60)));
+            b.finish().expect("finish remember fwd ir")
+        };
+
+        let ok = run_custom_ir(
+            program,
+            "Lk3/compose/CleanComposeKt;",
+            "Text",
+            |_, kp, mid| build_ir(kp, mid, false),
+        );
+        assert!(
+            ok.is_ok(),
+            "intrinsic remember And forwarded via bitwise $changed mask must elide cleanly: {ok:?}"
+        );
+        let bad = run_custom_ir(
+            program,
+            "Lk3/compose/CleanComposeKt;",
+            "Text",
+            |_, kp, mid| build_ir(kp, mid, true),
+        );
+        assert!(
+            bad.is_err(),
+            "intrinsic remember And leaking into a real user argument MUST be refused"
+        );
+    });
+}
+
 fn find_apk_in_env(needle: &str) -> Option<PathBuf> {
     std::env::var("DEXRS_APKS").ok().and_then(|env| {
         env.split(':')

@@ -169,6 +169,7 @@ mod kotlin;
 mod literal;
 pub mod nav;
 mod print;
+mod resources;
 pub mod source_map;
 mod stmt;
 mod ty;
@@ -205,6 +206,9 @@ pub use print::{
     PrintOptions, can_complete_normally, is_kotlin_hard_keyword, is_kotlin_identifier,
     java_property_name, kotlin_accessor_name_prints, kotlin_cast_prints_non_null, kotlin_name,
     mapped_builtin, print_java, print_kotlin,
+};
+pub use resources::{
+    MAX_ANNOTATION_BYTES, MAX_PREVIEW_CHARS, MAX_RESOURCE_ID, MIN_RESOURCE_ID, ResourceAnnotations,
 };
 pub use source_map::{SourceMap, SourceSpan, SpanId};
 pub use stmt::{

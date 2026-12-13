@@ -671,7 +671,7 @@ fn eval_existing_fixture_works_without_smali() {
     let _ = run;
 }
 
-#[cfg(all(feature = "string-decrypt", feature = "server"))]
+#[cfg(feature = "server")]
 fn stored_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -1313,5 +1313,367 @@ fn export_recovers_min_sdk_from_tampered_np_manager_zip_manifest() {
     assert_eq!(
         report_string_decrypt_min_sdk(&out_huge.join("report.json")).as_deref(),
         Some("1")
+    );
+}
+
+#[cfg(feature = "server")]
+fn encode_uleb128(mut v: u32, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+fn build_single_int_return_dex(value: u32) -> Vec<u8> {
+    let strings = [
+        "I",
+        "Lcom/example/ResUser;",
+        "Ljava/lang/Object;",
+        "getKeyId",
+    ];
+    let mut buf = vec![0u8; 0x70];
+
+    let string_ids_off = buf.len() as u32;
+    buf.resize(buf.len() + strings.len() * 4, 0);
+
+    let type_ids_off = buf.len() as u32;
+    for i in 0u32..3 {
+        buf.extend_from_slice(&i.to_le_bytes());
+    }
+
+    let proto_ids_off = buf.len() as u32;
+    buf.extend_from_slice(&0u32.to_le_bytes()); // shorty_idx = "I"
+    buf.extend_from_slice(&0u32.to_le_bytes()); // return_type_idx = "I"
+    buf.extend_from_slice(&0u32.to_le_bytes()); // parameters_off = 0
+
+    let method_ids_off = buf.len() as u32;
+    buf.extend_from_slice(&1u16.to_le_bytes()); // class_idx = Lcom/example/ResUser;
+    buf.extend_from_slice(&0u16.to_le_bytes()); // proto_idx = ()I
+    buf.extend_from_slice(&3u32.to_le_bytes()); // name_idx = "getKeyId"
+
+    let class_defs_off = buf.len() as u32;
+    buf.resize(buf.len() + 32, 0);
+
+    let data_off = buf.len() as u32;
+
+    // Code item (4-byte aligned): `const v0, value; return v0`
+    while buf.len() % 4 != 0 {
+        buf.push(0);
+    }
+    let code_off = buf.len() as u32;
+    buf.extend_from_slice(&1u16.to_le_bytes()); // registers_size
+    buf.extend_from_slice(&0u16.to_le_bytes()); // ins_size
+    buf.extend_from_slice(&0u16.to_le_bytes()); // outs_size
+    buf.extend_from_slice(&0u16.to_le_bytes()); // tries_size
+    buf.extend_from_slice(&0u32.to_le_bytes()); // debug_info_off
+    buf.extend_from_slice(&4u32.to_le_bytes()); // insns_size = 4 code units
+    buf.extend_from_slice(&0x0014u16.to_le_bytes()); // const v0, #+BBBBBBBB
+    buf.extend_from_slice(&((value & 0xFFFF) as u16).to_le_bytes());
+    buf.extend_from_slice(&((value >> 16) as u16).to_le_bytes());
+    buf.extend_from_slice(&0x000Fu16.to_le_bytes()); // return v0
+
+    // String data items
+    let string_data_off = buf.len() as u32;
+    for (idx, s) in strings.iter().enumerate() {
+        let off = buf.len() as u32;
+        let slot = (string_ids_off as usize) + idx * 4;
+        buf[slot..slot + 4].copy_from_slice(&off.to_le_bytes());
+        encode_uleb128(s.len() as u32, &mut buf);
+        buf.extend_from_slice(s.as_bytes());
+        buf.push(0);
+    }
+
+    // Class data item
+    let class_data_off = buf.len() as u32;
+    encode_uleb128(0, &mut buf); // static_fields_size
+    encode_uleb128(0, &mut buf); // instance_fields_size
+    encode_uleb128(1, &mut buf); // direct_methods_size
+    encode_uleb128(0, &mut buf); // virtual_methods_size
+    encode_uleb128(0, &mut buf); // method_idx_diff = 0
+    encode_uleb128(0x0009, &mut buf); // ACC_PUBLIC | ACC_STATIC
+    encode_uleb128(code_off, &mut buf);
+
+    // Fill class_def[0]
+    let cd = class_defs_off as usize;
+    buf[cd..cd + 4].copy_from_slice(&1u32.to_le_bytes()); // class_idx
+    buf[cd + 4..cd + 8].copy_from_slice(&0x0001u32.to_le_bytes()); // ACC_PUBLIC
+    buf[cd + 8..cd + 12].copy_from_slice(&2u32.to_le_bytes()); // superclass_idx = Object
+    buf[cd + 12..cd + 16].copy_from_slice(&0u32.to_le_bytes()); // interfaces_off
+    buf[cd + 16..cd + 20].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // source_file_idx
+    buf[cd + 20..cd + 24].copy_from_slice(&0u32.to_le_bytes()); // annotations_off
+    buf[cd + 24..cd + 28].copy_from_slice(&class_data_off.to_le_bytes());
+    buf[cd + 28..cd + 32].copy_from_slice(&0u32.to_le_bytes()); // static_values_off
+
+    // Map list (4-byte aligned)
+    while buf.len() % 4 != 0 {
+        buf.push(0);
+    }
+    let map_off = buf.len() as u32;
+    let map_items: &[(u16, u32, u32)] = &[
+        (0x0000, 1, 0),                                  // HEADER_ITEM
+        (0x0001, strings.len() as u32, string_ids_off),  // STRING_ID_ITEM
+        (0x0002, 3, type_ids_off),                       // TYPE_ID_ITEM
+        (0x0003, 1, proto_ids_off),                      // PROTO_ID_ITEM
+        (0x0005, 1, method_ids_off),                     // METHOD_ID_ITEM
+        (0x0006, 1, class_defs_off),                     // CLASS_DEF_ITEM
+        (0x2001, 1, code_off),                           // CODE_ITEM
+        (0x2002, strings.len() as u32, string_data_off), // STRING_DATA_ITEM
+        (0x2000, 1, class_data_off),                     // CLASS_DATA_ITEM
+        (0x1000, 1, map_off),                            // MAP_LIST
+    ];
+    buf.extend_from_slice(&(map_items.len() as u32).to_le_bytes());
+    for &(ty, size, off) in map_items {
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+        buf.extend_from_slice(&off.to_le_bytes());
+    }
+
+    let file_size = buf.len() as u32;
+    let data_size = file_size - data_off;
+
+    // Header
+    buf[0..8].copy_from_slice(b"dex\n035\0");
+    buf[32..36].copy_from_slice(&file_size.to_le_bytes());
+    buf[36..40].copy_from_slice(&0x70u32.to_le_bytes());
+    buf[40..44].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    buf[52..56].copy_from_slice(&map_off.to_le_bytes());
+    buf[56..60].copy_from_slice(&(strings.len() as u32).to_le_bytes());
+    buf[60..64].copy_from_slice(&string_ids_off.to_le_bytes());
+    buf[64..68].copy_from_slice(&3u32.to_le_bytes());
+    buf[68..72].copy_from_slice(&type_ids_off.to_le_bytes());
+    buf[72..76].copy_from_slice(&1u32.to_le_bytes());
+    buf[76..80].copy_from_slice(&proto_ids_off.to_le_bytes());
+    buf[88..92].copy_from_slice(&1u32.to_le_bytes());
+    buf[92..96].copy_from_slice(&method_ids_off.to_le_bytes());
+    buf[96..100].copy_from_slice(&1u32.to_le_bytes());
+    buf[100..104].copy_from_slice(&class_defs_off.to_le_bytes());
+    buf[104..108].copy_from_slice(&data_size.to_le_bytes());
+    buf[108..112].copy_from_slice(&data_off.to_le_bytes());
+
+    // Adler-32 checksum over buf[12..]
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for &byte in &buf[12..] {
+        a = (a + u32::from(byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    let checksum = (b << 16) | a;
+    buf[8..12].copy_from_slice(&checksum.to_le_bytes());
+    buf
+}
+
+#[cfg(feature = "server")]
+fn build_single_string_arsc(package: &str, key_name: &str, value: &str) -> Vec<u8> {
+    const RES_STRING_POOL_TYPE: u16 = 0x0001;
+    const RES_TABLE_TYPE: u16 = 0x0002;
+    const RES_TABLE_PACKAGE_TYPE: u16 = 0x0200;
+    const RES_TABLE_TYPE_TYPE: u16 = 0x0201;
+    const TYPE_STRING: u8 = 0x03;
+
+    fn push_hdr(buf: &mut Vec<u8>, ty: u16, hdr: u16, size: u32) {
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&hdr.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+    }
+
+    fn utf16_pool(items: &[&str]) -> Vec<u8> {
+        let mut offsets = Vec::with_capacity(items.len());
+        let mut data = Vec::new();
+        for s in items {
+            offsets.push(data.len() as u32);
+            let units: Vec<u16> = s.encode_utf16().collect();
+            data.extend_from_slice(&(units.len() as u16).to_le_bytes());
+            for u in units {
+                data.extend_from_slice(&u.to_le_bytes());
+            }
+            data.extend_from_slice(&0u16.to_le_bytes());
+        }
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+        let hdr: u16 = 28;
+        let strings_start = u32::from(hdr) + (items.len() as u32) * 4;
+        let total = strings_start + data.len() as u32;
+        let mut out = Vec::with_capacity(total as usize);
+        push_hdr(&mut out, RES_STRING_POOL_TYPE, hdr, total);
+        out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // style_count
+        out.extend_from_slice(&0u32.to_le_bytes()); // flags (UTF-16)
+        out.extend_from_slice(&strings_start.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // styles_start
+        for off in offsets {
+            out.extend_from_slice(&off.to_le_bytes());
+        }
+        out.extend_from_slice(&data);
+        out
+    }
+
+    let global_pool = utf16_pool(&[value]);
+    let type_pool = utf16_pool(&["string"]);
+    let key_pool = utf16_pool(&[key_name]);
+
+    let mut config_bytes = vec![0u8; 48];
+    config_bytes[0..4].copy_from_slice(&48u32.to_le_bytes());
+    let type_hdr = (20 + config_bytes.len()) as u16;
+    let entries_start = u32::from(type_hdr) + 4;
+    let type_total = entries_start + 16;
+    let mut type_chunk = Vec::with_capacity(type_total as usize);
+    push_hdr(&mut type_chunk, RES_TABLE_TYPE_TYPE, type_hdr, type_total);
+    type_chunk.push(1); // type_id = 1 -> 0x7f010000
+    type_chunk.push(0); // flags
+    type_chunk.extend_from_slice(&0u16.to_le_bytes());
+    type_chunk.extend_from_slice(&1u32.to_le_bytes()); // entry_count
+    type_chunk.extend_from_slice(&entries_start.to_le_bytes());
+    type_chunk.extend_from_slice(&config_bytes);
+    type_chunk.extend_from_slice(&0u32.to_le_bytes()); // entry[0] offset = 0
+    type_chunk.extend_from_slice(&8u16.to_le_bytes()); // entry.size
+    type_chunk.extend_from_slice(&0u16.to_le_bytes()); // entry.flags
+    type_chunk.extend_from_slice(&0u32.to_le_bytes()); // entry.key = 0
+    type_chunk.extend_from_slice(&8u16.to_le_bytes()); // Res_value.size
+    type_chunk.push(0);
+    type_chunk.push(TYPE_STRING);
+    type_chunk.extend_from_slice(&0u32.to_le_bytes()); // global_pool[0]
+
+    let pkg_hdr: u16 = 288;
+    let type_strings_off = u32::from(pkg_hdr);
+    let key_strings_off = type_strings_off + type_pool.len() as u32;
+    let pkg_total = key_strings_off + key_pool.len() as u32 + type_chunk.len() as u32;
+    let mut pkg_chunk = Vec::with_capacity(pkg_total as usize);
+    push_hdr(&mut pkg_chunk, RES_TABLE_PACKAGE_TYPE, pkg_hdr, pkg_total);
+    pkg_chunk.extend_from_slice(&0x7fu32.to_le_bytes());
+    let mut name_units = [0u16; 128];
+    for (dst, u) in name_units.iter_mut().zip(package.encode_utf16()) {
+        *dst = u;
+    }
+    for u in name_units {
+        pkg_chunk.extend_from_slice(&u.to_le_bytes());
+    }
+    pkg_chunk.extend_from_slice(&type_strings_off.to_le_bytes());
+    pkg_chunk.extend_from_slice(&1u32.to_le_bytes());
+    pkg_chunk.extend_from_slice(&key_strings_off.to_le_bytes());
+    pkg_chunk.extend_from_slice(&1u32.to_le_bytes());
+    pkg_chunk.extend_from_slice(&0u32.to_le_bytes());
+    pkg_chunk.extend_from_slice(&type_pool);
+    pkg_chunk.extend_from_slice(&key_pool);
+    pkg_chunk.extend_from_slice(&type_chunk);
+
+    let table_total = (12 + global_pool.len() + pkg_chunk.len()) as u32;
+    let mut table = Vec::with_capacity(table_total as usize);
+    push_hdr(&mut table, RES_TABLE_TYPE, 12, table_total);
+    table.extend_from_slice(&1u32.to_le_bytes());
+    table.extend_from_slice(&global_pool);
+    table.extend_from_slice(&pkg_chunk);
+    table
+}
+
+#[cfg(feature = "server")]
+#[test]
+fn decompile_and_export_resolve_resources_java_and_kotlin() {
+    let dex_bytes = build_single_int_return_dex(0x7f01_0000);
+    let arsc_bytes = build_single_string_arsc("com.example.app", "api_key", "hello");
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-cli-resolve-resources");
+    let apk_path = scratch.join("res-demo.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"classes.dex", &dex_bytes),
+            (b"resources.arsc", &arsc_bytes),
+        ]),
+    )
+    .unwrap();
+    let apk_s = apk_path.to_str().unwrap();
+
+    // 1. Default Java decompile (without --resolve-resources): no resource comment.
+    let java_plain = dexrs(["decompile", apk_s, "--class", "com.example.ResUser"]);
+    assert_eq!(java_plain.code, 0, "stderr: {}", java_plain.stderr);
+    assert!(
+        !java_plain.stdout.contains("R.string.api_key"),
+        "{}",
+        java_plain.stdout
+    );
+    assert!(
+        java_plain.stdout.contains("return 2130771968;"),
+        "{}",
+        java_plain.stdout
+    );
+
+    // 2. Java decompile with --resolve-resources: annotated in hex with string preview.
+    let java_res = dexrs([
+        "decompile",
+        apk_s,
+        "--class",
+        "com.example.ResUser",
+        "--resolve-resources",
+    ]);
+    assert_eq!(java_res.code, 0, "stderr: {}", java_res.stderr);
+    assert!(
+        java_res
+            .stdout
+            .contains("0x7f010000 /* R.string.api_key = \"hello\" */"),
+        "{}",
+        java_res.stdout
+    );
+
+    // 3. Kotlin decompile with --resolve-resources (--kotlin-stripped=all recovers Kotlin).
+    let kt_res = dexrs([
+        "decompile",
+        apk_s,
+        "--class",
+        "com.example.ResUser",
+        "--target",
+        "kotlin",
+        "--kotlin-stripped=all",
+        "--resolve-resources",
+    ]);
+    assert_eq!(kt_res.code, 0, "stderr: {}", kt_res.stderr);
+    assert!(
+        kt_res
+            .stdout
+            .contains("0x7f010000 /* R.string.api_key = \"hello\" */"),
+        "{}",
+        kt_res.stdout
+    );
+
+    // 4. Kotlin decompile without --resolve-resources: no resource comment.
+    let kt_plain = dexrs([
+        "decompile",
+        apk_s,
+        "--class",
+        "com.example.ResUser",
+        "--target",
+        "kotlin",
+        "--kotlin-stripped=all",
+    ]);
+    assert_eq!(kt_plain.code, 0, "stderr: {}", kt_plain.stderr);
+    assert!(
+        !kt_plain.stdout.contains("R.string.api_key"),
+        "{}",
+        kt_plain.stdout
+    );
+
+    // 5. Export with --resolve-resources writes annotated source to disk.
+    let out_dir = scratch.join("exported");
+    let exp = dexrs([
+        "export",
+        apk_s,
+        "-o",
+        out_dir.to_str().unwrap(),
+        "--resolve-resources",
+        "--no-progress",
+    ]);
+    assert_eq!(exp.code, 0, "stderr: {}", exp.stderr);
+    let exported_java = std::fs::read_to_string(out_dir.join("com/example/ResUser.java")).unwrap();
+    assert!(
+        exported_java.contains("0x7f010000 /* R.string.api_key = \"hello\" */"),
+        "{exported_java}"
     );
 }

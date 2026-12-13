@@ -2564,7 +2564,12 @@ impl<'a> Printer<'a> {
                 self.out.w(&buf);
             }
             Literal::Int(n) => {
-                if *n == i32::MIN {
+                if let Some((id, label)) = u32::try_from(*n)
+                    .ok()
+                    .and_then(|id| self.resources.and_then(|r| r.get(id)).map(|l| (id, l)))
+                {
+                    self.out.w(&format!("0x{id:08x} /* {label} */"));
+                } else if *n == i32::MIN {
                     self.kt_builtin("kotlin.Int");
                     self.out.w(".MIN_VALUE");
                 } else if hex && self.tidy && !(-9..=9).contains(n) {

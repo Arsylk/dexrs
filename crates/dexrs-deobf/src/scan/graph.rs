@@ -82,6 +82,10 @@ pub(crate) struct Graph<'a, 'p> {
     subtypes: Option<SubtypeIndex>,
     stamp: Vec<u32>,
     round: u32,
+    /// Verified pure 1-arg static `hashCode()` proxies (populated ONLY when `cfg-deobf` is
+    /// enabled): when called with a provably `Ljava/lang/String;` argument, the proxy executes
+    /// only `String.hashCode()` (zero program overrides).
+    hashcode_proxies: HashSet<MethodId>,
 }
 
 fn kind_key(k: InvokeKind) -> u8 {
@@ -93,8 +97,17 @@ impl<'a, 'p> Graph<'a, 'p> {
     pub(crate) fn new(
         program: &'a Program<'p>,
         data: &'a [ClassData],
+        cfg_enabled: bool,
         fuel: &mut Fuel,
     ) -> Option<Self> {
+        let mut hashcode_proxies = HashSet::new();
+        if cfg_enabled {
+            for d in data {
+                if d.primary && d.unscanned.is_empty() {
+                    hashcode_proxies.extend(d.hashcode_proxies.iter().copied());
+                }
+            }
+        }
         let mut g = Self {
             program,
             data,
@@ -114,6 +127,7 @@ impl<'a, 'p> Graph<'a, 'p> {
             subtypes: None,
             stamp: Vec::new(),
             round: 0,
+            hashcode_proxies,
         };
         for (ci, d) in data.iter().enumerate() {
             fuel.consume(1).ok()?;
@@ -374,6 +388,7 @@ impl<'a, 'p> Graph<'a, 'p> {
         }
         Search {
             set: Vec::new(),
+            leaf_proxies: BTreeSet::new(),
             stack: Vec::new(),
             pending: BTreeSet::new(),
             everything: false,
@@ -501,7 +516,13 @@ impl<'a, 'p> Graph<'a, 'p> {
         };
         if !out.everything {
             out.methods = self.methods(&search, 0);
+            for &n in &search.leaf_proxies {
+                if let Some(&id) = self.ids.get(n as usize) {
+                    out.methods.push(id);
+                }
+            }
             out.methods.sort_unstable();
+            out.methods.dedup();
         }
         Some(out)
     }
@@ -629,6 +650,27 @@ impl<'a, 'p> Graph<'a, 'p> {
                         continue;
                     };
                     for &(m, k) in &ms.calls {
+                        if k == InvokeKind::Static && !self.hashcode_proxies.is_empty() {
+                            if let Some(resolved) = resolve_primary_static_target(self.program, m) {
+                                if self.hashcode_proxies.contains(&resolved)
+                                    && ms.string_only_static_calls.binary_search(&resolved).is_ok()
+                                {
+                                    // Verified `hashcode_proxy(Object|String)` called with a
+                                    // `java.lang.String`: executes only `String.hashCode()`
+                                    // (zero program overrides). Record the proxy itself in
+                                    // `leaf_proxies` without expanding `Object.hashCode()`.
+                                    if let Some(t) = self.node(resolved) {
+                                        search.leaf_proxies.insert(t);
+                                        if search.set.len() + search.leaf_proxies.len()
+                                            > DURING_LIMIT
+                                        {
+                                            search.everything = true;
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
                         for t in &self.targets_of(m, k, fuel)? {
                             self.visit(search, *t);
                         }
@@ -663,9 +705,27 @@ enum Denoted {
     Too,
 }
 
+/// Resolves a static `MethodId` to its primary program definition `MethodId`, if any.
+fn resolve_primary_static_target(program: &Program<'_>, mid: MethodId) -> Option<MethodId> {
+    match program.resolve_method(mid, InvokeKind::Static) {
+        dexrs_model::Resolution::Defined { class, def }
+        | dexrs_model::Resolution::DefinedInSuper {
+            found: class, def, ..
+        } => {
+            let cd = program.get_class_by_id(class)?;
+            if program.role(cd.dex) != Role::Primary {
+                return None;
+            }
+            Some(cd.methods.get(def)?.id)
+        }
+        _ => None,
+    }
+}
+
 /// The state of one search of the init graph.
 pub(crate) struct Search {
     set: Vec<u32>,
+    leaf_proxies: BTreeSet<u32>,
     stack: Vec<u32>,
     pending: BTreeSet<(MethodId, CodeUnit, u32, u32)>,
     everything: bool,

@@ -38,26 +38,28 @@
 //! placement, the unit-wide checks and printing) is shared out among the unit's methods
 //! with code in proportion to the size of their bodies in that round ([`apportion`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use dexrs_ast::{
-    Body, ClassNesting, Expr, ExprKind, HiddenReason, HideKind, JClassKind, JType, JTypeVarOwner,
-    KInit, KLambda, KLocal, KNull, KType, KotlinBodyCx, KotlinHide, Literal, LocalDecl, LocalId,
-    LocalNavSpan, LocalRole, MemberAst, MemberKey, MethodKind, NameEnv, NameHint, NavSpans,
-    PrintContext, PropRef, PropertyId, RESTRICTED_IDENTIFIERS, RefTarget, SourceMap, Stmt, Tier,
-    UnitAst, is_java_identifier, print_java, print_kotlin, verify, verify_kotlin,
-    verify_kotlin_class, verify_kotlin_method, verify_method,
+    Body, ClassAst, ClassNesting, Expr, ExprKind, FieldAst, HiddenReason, HideKind, JAnnotation,
+    JClassKind, JElementValue, JParam, JRefQualifier, JType, JTypeArg, JTypeVarOwner,
+    JvmAnnotation, KInit, KLambda, KLocal, KNull, KType, KTypeArg, KTypeParam, KotlinBodyCx,
+    KotlinHide, Literal, LocalDecl, LocalId, LocalNavSpan, LocalRole, MemberAst, MemberKey,
+    MethodAst, MethodKind, NameEnv, NameHint, NavSpans, PrintContext, PropRef, PropertyId,
+    RESTRICTED_IDENTIFIERS, RefTarget, SourceMap, Stmt, Tier, UnitAst, WhenCond,
+    is_java_identifier, print_java, print_kotlin, verify, verify_kotlin, verify_kotlin_class,
+    verify_kotlin_method, verify_method,
 };
 use dexrs_idioms::{
-    COMMON_ORDER, FixpointReport, IdiomTarget, Pass, PlacementIndex, Scope, UnitFacts, UnitIndex,
-    check_expr, check_synth, check_types_with_fuel, common_passes, hide, printed_classes,
-    printed_refs, printed_refs_without, run_fixpoint_and_legalise, run_legalise, run_legalise_with,
+    COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
+    check_synth, check_types_with_fuel, common_passes, hide, printed_classes, printed_refs,
+    printed_refs_without, run_fixpoint_and_legalise, run_legalise, run_legalise_with,
     target_passes, walk,
 };
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, MethodIr};
 use dexrs_kotlin::{KotlinTypeErrorKind, check_kotlin_expr, check_kotlin_with_fuel};
-use dexrs_model::{AccessFlags, ClassId, CodeUnit, Enclosing, FieldId, MethodId};
+use dexrs_model::{AccessFlags, ClassId, CodeUnit, Enclosing, FieldId, MethodId, Symbols, TypeId};
 use dexrs_plugin::{Hooks, PassScope};
 use dexrs_types::{Type, TypeVar, TypeVarOwner};
 use dexrs_verify::{UnitVerdicts, VerifyMode};
@@ -752,9 +754,32 @@ fn rebuild(
 ) -> (UnitAst, FixpointReport) {
     let mut ast = base.ast.clone();
     drop_orphan_synths(&mut ast, rebuilt);
+    let method_loc: Option<HashMap<MethodId, (usize, usize)>> = if rebuilt.len() >= 2 {
+        let mut map = HashMap::new();
+        for (ci, c) in ast.classes.iter().enumerate() {
+            for (mi, member) in c.members.iter().enumerate() {
+                if let MemberAst::Method(x) = member {
+                    map.entry(x.id).or_insert((ci, mi));
+                }
+            }
+        }
+        Some(map)
+    } else {
+        None
+    };
     for &m in rebuilt {
         let fresh = state(states, m).and_then(|st| crate::skeleton::method(cx, st));
-        if let (Some(mut fresh), Some(slot)) = (fresh, ast.method_mut(m)) {
+        let slot = if let Some(loc) = method_loc.as_ref() {
+            loc.get(&m)
+                .and_then(|&(ci, mi)| ast.classes.get_mut(ci)?.members.get_mut(mi))
+                .and_then(|member| match member {
+                    MemberAst::Method(x) => Some(x),
+                    _ => None,
+                })
+        } else {
+            ast.method_mut(m)
+        };
+        if let (Some(mut fresh), Some(slot)) = (fresh, slot) {
             if cx.target == IdiomTarget::Kotlin {
                 if let Some(mut kf) = slot.kotlin.take() {
                     let off = usize::from(kf.receiver.is_some());
@@ -2139,23 +2164,17 @@ fn desc_package(desc: &str) -> &str {
 /// creating each other) is moved too, one at a time, until the top-level class reaches it.
 fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
     let anywhere = placed_anywhere(ast);
-    let mut placed: BTreeSet<ClassId> = printed_classes(ast).into_iter().collect();
+    let mut placed: HashSet<ClassId> = printed_classes(ast).into_iter().collect();
     placed.extend(anywhere.iter().copied());
     // The classes by type and by id, and the member classes each lists: one index per
     // round instead of a scan per moved class.
-    let by_type: BTreeMap<dexrs_model::TypeId, usize> = ast
-        .classes
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.ty, i))
-        .collect();
-    let by_id: BTreeMap<ClassId, usize> = ast
-        .classes
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.id, i))
-        .collect();
-    let mut members_of: BTreeMap<usize, BTreeSet<ClassId>> = BTreeMap::new();
+    let mut by_type: HashMap<TypeId, usize> = HashMap::with_capacity(ast.classes.len());
+    let mut by_id: HashMap<ClassId, usize> = HashMap::with_capacity(ast.classes.len());
+    for (i, c) in ast.classes.iter().enumerate() {
+        by_type.insert(c.ty, i);
+        by_id.entry(c.id).or_insert(i);
+    }
+    let mut members_of: HashMap<usize, HashSet<ClassId>> = HashMap::new();
     for (i, c) in ast.classes.iter().enumerate() {
         for m in &c.members {
             if let MemberAst::Class(x) = m {
@@ -2164,7 +2183,7 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
         }
     }
     let top_ty = cx.program.get_class_by_id(cx.top).map(|d| d.ty);
-    let mut moves: Vec<(ClassId, dexrs_model::TypeId, &'static str)> = Vec::new();
+    let mut moves: Vec<(ClassId, TypeId, &'static str)> = Vec::new();
     let mut locals: Vec<(ClassId, MethodId)> = Vec::new();
     // Where a class no code places goes: the class it is a member of, a note, and the
     // method it goes into as a local class when nothing else names it.
@@ -2212,7 +2231,7 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
         moves.push((id, outer, note));
     }
     // The class each class of the unit is nested in, for the reads of enclosing instances.
-    let parents: BTreeMap<dexrs_model::TypeId, dexrs_model::TypeId> = ast
+    let parents: HashMap<TypeId, TypeId> = ast
         .classes
         .iter()
         .filter_map(|c| {
@@ -2225,52 +2244,52 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
         })
         .collect();
     let needs_outer = outer_instance_needed(&parents, ast);
-    let mut move_member =
-        |ast: &mut UnitAst, id: ClassId, outer: dexrs_model::TypeId, note: &str| {
-            // A class whose code a pass gave `Outer.this` (the inner-classes pass removed its
-            // explicit outer instance) needs one: it prints as an inner member class.
-            let inner = by_id
-                .get(&id)
-                .and_then(|&i| ast.classes.get(i))
-                .is_some_and(|c| needs_outer.contains(&c.ty));
-            if let Some(c) = by_id.get(&id).and_then(|&i| ast.classes.get_mut(i)) {
-                c.access = c.access.without(AccessFlags::PRIVATE);
-                c.access = if inner {
-                    c.access.without(AccessFlags::STATIC)
+    let mut move_member = |ast: &mut UnitAst, id: ClassId, outer: TypeId, note: &str| {
+        // A class whose code a pass gave `Outer.this` (the inner-classes pass removed its
+        // explicit outer instance) needs one: it prints as an inner member class.
+        let inner = by_id
+            .get(&id)
+            .and_then(|&i| ast.classes.get(i))
+            .is_some_and(|c| needs_outer.contains(&c.ty));
+        if let Some(c) = by_id.get(&id).and_then(|&i| ast.classes.get_mut(i)) {
+            c.access = c.access.without(AccessFlags::PRIVATE);
+            c.access = if inner {
+                c.access.without(AccessFlags::STATIC)
+            } else {
+                c.access.with(AccessFlags::STATIC)
+            };
+            if !note.is_empty() {
+                let text = if note == ANONYMOUS_AS_MEMBER {
+                    dexrs_idioms::class::anonymous_comment(c, note)
                 } else {
-                    c.access.with(AccessFlags::STATIC)
+                    note.to_owned()
                 };
-                if !note.is_empty() {
-                    let text = if note == ANONYMOUS_AS_MEMBER {
-                        dexrs_idioms::class::anonymous_comment(c, note)
-                    } else {
-                        note.to_owned()
-                    };
-                    c.comments.push(text.into());
+                c.comments.push(text.into());
+            }
+        }
+        if let Some(&o) = by_type.get(&outer) {
+            if members_of.entry(o).or_default().insert(id) {
+                if let Some(c) = ast.classes.get_mut(o) {
+                    c.members.push(MemberAst::Class(id));
                 }
             }
-            if let Some(&o) = by_type.get(&outer) {
-                if members_of.entry(o).or_default().insert(id) {
-                    if let Some(c) = ast.classes.get_mut(o) {
-                        c.members.push(MemberAst::Class(id));
-                    }
-                }
-            }
-        };
-    let mut moved: BTreeSet<ClassId> = BTreeSet::new();
+        }
+    };
+    let mut moved: HashSet<ClassId> = HashSet::with_capacity(moves.len());
     for (id, outer, note) in moves {
         move_member(ast, id, outer, note);
         moved.insert(id);
     }
     // Classes placed only in code nothing reaches: moved one at a time, smallest first,
-    // each move possibly reaching others.
-    let mut reach: Option<BTreeSet<ClassId>> = None;
+    // each move possibly reaching others. Reachability is maintained incrementally in
+    // O(V + E) total time rather than recomputing `printed_classes` on every move.
+    let mut reach: Option<ReachGraph> = None;
     for &id in &anywhere {
         if moved.contains(&id) || id == cx.top {
             continue;
         }
-        let reached = reach.get_or_insert_with(|| printed_classes(ast).into_iter().collect());
-        if reached.contains(&id) {
+        let rg = reach.get_or_insert_with(|| ReachGraph::build(ast, &by_id));
+        if by_id.get(&id).is_some_and(|&i| rg.is_reached(i)) {
             continue;
         }
         let Some((outer, note, local)) = cx.info(id).and_then(&target) else {
@@ -2288,79 +2307,125 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
         if let Some(m) = local {
             locals.push((id, m));
         }
-        reach = None;
+        if let (Some(&o), Some(&id_idx)) = (by_type.get(&outer), by_id.get(&id)) {
+            rg.add_edge_and_propagate(o, id_idx);
+        }
     }
     // Into their methods, where nothing else names them.
     let mut placed_local = false;
-    let mut names: BTreeMap<MethodId, BTreeSet<String>> = BTreeMap::new();
-    let mut pindex = if locals.len() >= 2 {
-        let ids: Vec<ClassId> = locals.iter().map(|&(id, _)| id).collect();
-        Some(PlacementIndex::build(ast, cx.program.symbols(), &ids))
-    } else {
-        None
-    };
-    for (id, m) in locals {
-        let only_here = if let Some(pi) = pindex.as_ref() {
-            let method_ok = ast
-                .method(m)
-                .is_some_and(|(_, method)| method.hidden.is_none() && !method.has_no_body());
-            let id_ty = ast.class(id).map(|c| c.ty);
-            method_ok && id_ty.is_some_and(|ty| pi.only_named_in(id, ty, m))
+    if !locals.is_empty() {
+        // Index every method's `(class_idx, member_idx)` once instead of linear scans.
+        let mut method_loc: HashMap<MethodId, (usize, usize)> = HashMap::new();
+        for (ci, c) in ast.classes.iter().enumerate() {
+            for (mi, member) in c.members.iter().enumerate() {
+                if let MemberAst::Method(x) = member {
+                    method_loc.entry(x.id).or_insert((ci, mi));
+                }
+            }
+        }
+        let mut names: HashMap<MethodId, HashSet<String>> = HashMap::new();
+        let mut pindex: Option<(FastPlacementIndex, BfsScratch)> = if locals.len() >= 2 {
+            let ids: Vec<ClassId> = locals.iter().map(|&(id, _)| id).collect();
+            let pi = FastPlacementIndex::build(ast, cx.program.symbols(), &ids);
+            let scratch = BfsScratch::new(ast.classes.len());
+            Some((pi, scratch))
         } else {
-            only_named_in(cx, ast, id, m)
+            None
         };
-        if !only_here {
-            continue;
+        // Defer `Stmt::LocalClass` splices and `MemberAst::Class` removals to one pass
+        // after the loop so `method_loc` stays valid and placing N classes stays O(N).
+        let mut pending_locals: HashMap<MethodId, Vec<ClassId>> = HashMap::new();
+        let mut removed_members: HashSet<ClassId> = HashSet::new();
+        for (id, m) in locals {
+            let Some(&id_ci) = by_id.get(&id) else {
+                continue;
+            };
+            let Some(ty) = ast.classes.get(id_ci).map(|c| c.ty) else {
+                continue;
+            };
+            let Some(&(m_ci, m_mi)) = method_loc.get(&m) else {
+                continue;
+            };
+            let only_here = if let Some((pi, scratch)) = pindex.as_mut() {
+                let method_ok = ast
+                    .classes
+                    .get(m_ci)
+                    .and_then(|c| c.members.get(m_mi))
+                    .is_some_and(|member| match member {
+                        MemberAst::Method(method) => {
+                            method.hidden.is_none() && !method.has_no_body()
+                        }
+                        _ => false,
+                    });
+                method_ok && pi.only_named_in(id, ty, m, scratch)
+            } else {
+                only_named_in(cx, ast, id, m)
+            };
+            if !only_here {
+                continue;
+            }
+            let simple = cx
+                .plan
+                .aliases()
+                .class_name(cx.program.symbols(), ty)
+                .simple
+                .into_owned();
+            if !names.entry(m).or_default().insert(simple) {
+                // Two local classes of one name would collide at the start of the method.
+                continue;
+            }
+            pending_locals.entry(m).or_default().push(id);
+            removed_members.insert(id);
+            placed_local = true;
+            if let Some((pi, _)) = pindex.as_mut() {
+                pi.move_to_local(id, m, m_ci);
+            }
+            if let Some(c) = ast.classes.get_mut(id_ci) {
+                c.access = c.access.without(AccessFlags::STATIC);
+                c.comments
+                    .retain(|t| !t.contains("placed as a member by dex-rs"));
+                if cx
+                    .info(id)
+                    .is_some_and(|i| i.nesting == ClassNesting::Anonymous)
+                {
+                    let text = dexrs_idioms::class::anonymous_comment(
+                        c,
+                        dexrs_idioms::class::ANONYMOUS_AS_LOCAL,
+                    );
+                    c.comments.push(text.into());
+                }
+            }
         }
-        let Some(ty) = ast.class(id).map(|c| c.ty) else {
-            continue;
-        };
-        let simple = cx
-            .plan
-            .aliases()
-            .class_name(cx.program.symbols(), ty)
-            .simple
-            .into_owned();
-        if !names.entry(m).or_default().insert(simple) {
-            // Two local classes of one name would collide at the start of the method.
-            continue;
+        // Splice all local-class declarations into each target method in one O(K) op
+        // (reversing `ids` matches repeated front-insertion at the invariant `at`).
+        for (m, ids) in pending_locals {
+            if let Some(&(m_ci, m_mi)) = method_loc.get(&m) {
+                if let Some(MemberAst::Method(method)) = ast
+                    .classes
+                    .get_mut(m_ci)
+                    .and_then(|c| c.members.get_mut(m_mi))
+                {
+                    let stmts = &mut method.body.stmts;
+                    let mut at = stmts
+                        .iter()
+                        .take_while(|s| matches!(s, Stmt::Comment(_)))
+                        .count();
+                    if let Some(k) = stmts
+                        .iter()
+                        .position(|s| matches!(s, Stmt::CtorCall { .. }))
+                    {
+                        at = at.max(k + 1);
+                    }
+                    let pos = at.min(stmts.len());
+                    stmts.splice(pos..pos, ids.into_iter().rev().map(Stmt::LocalClass));
+                }
+            }
         }
-        let Some(method) = ast.method_mut(m) else {
-            continue;
-        };
-        let stmts = &mut method.body.stmts;
-        let mut at = stmts
-            .iter()
-            .take_while(|s| matches!(s, Stmt::Comment(_)))
-            .count();
-        if let Some(k) = stmts
-            .iter()
-            .position(|s| matches!(s, Stmt::CtorCall { .. }))
-        {
-            at = at.max(k + 1);
-        }
-        stmts.insert(at.min(stmts.len()), Stmt::LocalClass(id));
-        placed_local = true;
-        if let Some(pi) = pindex.as_mut() {
-            pi.move_to_local(id, m);
-        }
-        for c in &mut ast.classes {
-            c.members
-                .retain(|x| !matches!(x, MemberAst::Class(k) if *k == id));
-        }
-        if let Some(c) = ast.class_mut(id) {
-            c.access = c.access.without(AccessFlags::STATIC);
-            c.comments
-                .retain(|t| !t.contains("placed as a member by dex-rs"));
-            if cx
-                .info(id)
-                .is_some_and(|i| i.nesting == ClassNesting::Anonymous)
-            {
-                let text = dexrs_idioms::class::anonymous_comment(
-                    c,
-                    dexrs_idioms::class::ANONYMOUS_AS_LOCAL,
-                );
-                c.comments.push(text.into());
+        // Remove all moved `MemberAst::Class` entries in one single pass over the unit.
+        if !removed_members.is_empty() {
+            for c in &mut ast.classes {
+                c.members
+                    .retain(|x| !matches!(x, MemberAst::Class(k) if removed_members.contains(k)));
             }
         }
     }
@@ -2660,7 +2725,7 @@ pub(crate) const NAMED_OUTSIDE: &str = "no Java form: class named outside its en
 /// constructors are structured, leave it as it is; finish then places it as a member,
 /// its captures explicit and its code unchanged.
 fn named_outside_placed(cx: &Cx<'_, '_>, ast: &UnitAst, states: &[MethodState]) -> Vec<Failure> {
-    let named: BTreeSet<ClassId> = cx
+    let named: HashSet<ClassId> = cx
         .classes
         .iter()
         .filter(|i| {
@@ -2672,22 +2737,26 @@ fn named_outside_placed(cx: &Cx<'_, '_>, ast: &UnitAst, states: &[MethodState]) 
     if named.is_empty() {
         return Vec::new();
     }
+    let mut min_ctor: HashMap<ClassId, MethodId> = HashMap::new();
+    for st in states {
+        if st.kind == MethodKind::Constructor
+            && st.has_code
+            && st.tier <= Tier::Statement
+            && named.contains(&st.class)
+        {
+            min_ctor
+                .entry(st.class)
+                .and_modify(|cur| {
+                    if st.id < *cur {
+                        *cur = st.id;
+                    }
+                })
+                .or_insert(st.id);
+        }
+    }
     let mut out = Vec::new();
     for id in placed_in_bodies(ast, false) {
-        if !named.contains(&id) {
-            continue;
-        }
-        let ctor = states
-            .iter()
-            .filter(|st| {
-                st.class == id
-                    && st.kind == MethodKind::Constructor
-                    && st.has_code
-                    && st.tier <= Tier::Statement
-            })
-            .map(|st| st.id)
-            .min();
-        if let Some(m) = ctor {
+        if let Some(&m) = min_ctor.get(&id) {
             out.push(Failure::new(m, NAMED_OUTSIDE, false));
         }
     }
@@ -2908,26 +2977,29 @@ fn renamed_constants(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
 /// which only an inner class has. One walk of every class's code, then, for each instance a
 /// class reads, its at most 64 enclosing classes by `parents` that the instance's class lies
 /// outside of (it is neither one of them nor nested in it).
-fn outer_instance_needed(
-    parents: &BTreeMap<dexrs_model::TypeId, dexrs_model::TypeId>,
-    ast: &UnitAst,
-) -> BTreeSet<dexrs_model::TypeId> {
-    let mut out = BTreeSet::new();
+fn outer_instance_needed(parents: &HashMap<TypeId, TypeId>, ast: &UnitAst) -> HashSet<TypeId> {
+    let mut out = HashSet::new();
+    let mut reads = Vec::new();
+    let mut around = Vec::with_capacity(65);
     for k in &ast.classes {
-        let reads = outer_instances_read(k);
+        reads.clear();
+        outer_instances_read(k, &mut reads);
         if reads.is_empty() {
             continue;
         }
+        reads.sort_unstable();
+        reads.dedup();
         out.insert(k.ty);
-        for t in reads {
+        for &t in &reads {
             // `t` and the classes it is nested in, which do not lie outside it.
-            let mut around: BTreeSet<dexrs_model::TypeId> = BTreeSet::from([t]);
+            around.clear();
+            around.push(t);
             let mut cur = t;
             for _ in 0..64 {
                 let Some(next) = parents.get(&cur).copied() else {
                     break;
                 };
-                around.insert(next);
+                around.push(next);
                 cur = next;
             }
             let mut cur = k.ty;
@@ -2945,12 +3017,11 @@ fn outer_instance_needed(
     out
 }
 
-/// The enclosing instances `T.this` (or `T.super`) the code of class `c` reads: their `T`.
-fn outer_instances_read(c: &dexrs_ast::ClassAst) -> BTreeSet<dexrs_model::TypeId> {
-    let mut out = BTreeSet::new();
-    let mut look = |e: &dexrs_ast::Expr| {
+/// Appends the enclosing instances `T.this` (or `T.super`) the code of class `c` reads into `out`.
+fn outer_instances_read(c: &ClassAst, out: &mut Vec<TypeId>) {
+    let mut look = |e: &Expr| {
         if let ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) = e.kind {
-            out.insert(t);
+            out.push(t);
         }
     };
     for m in &c.members {
@@ -2969,7 +3040,6 @@ fn outer_instances_read(c: &dexrs_ast::ClassAst) -> BTreeSet<dexrs_model::TypeId
             MemberAst::Class(_) => {}
         }
     }
-    out
 }
 
 /// Whether method `m` prints with a body and is the only printed code naming class `id`
@@ -2988,6 +3058,923 @@ fn only_named_in(cx: &Cx<'_, '_>, ast: &mut UnitAst, id: ClassId, m: MethodId) -
     let refs = printed_refs_without(ast, cx.program.symbols(), MemberKey::Class(id));
     hide::unhide(ast, MemberKey::Method(m));
     !refs.truncated && !refs.refers_to(ast, MemberKey::Class(id))
+}
+
+/// Incremental class reachability from `ast.top` for the unreachable-class placement loop in
+/// [`place`]. Maintains the exact reachability set of [`printed_classes`] across edge additions
+/// (`MemberAst::Class`) in `O(V + E)` total time.
+struct ReachGraph {
+    out: Vec<Vec<usize>>,
+    reached: Vec<bool>,
+    queue: Vec<usize>,
+}
+
+impl ReachGraph {
+    fn build(ast: &UnitAst, by_id: &HashMap<ClassId, usize>) -> Self {
+        let n = ast.classes.len();
+        let mut out = vec![Vec::new(); n];
+        for (ci, c) in ast.classes.iter().enumerate() {
+            // Match `classes_by_id`: first occurrence per `ClassId`.
+            if by_id.get(&c.id).copied() != Some(ci) {
+                continue;
+            }
+            let Some(edges) = out.get_mut(ci) else {
+                continue;
+            };
+            let mut add = |target: ClassId| {
+                if let Some(&ti) = by_id.get(&target) {
+                    edges.push(ti);
+                }
+            };
+            for m in &c.members {
+                match m {
+                    MemberAst::Class(inner) => {
+                        if by_id
+                            .get(inner)
+                            .and_then(|&ti| ast.classes.get(ti))
+                            .is_some_and(|k| k.hidden.is_none())
+                        {
+                            add(*inner);
+                        }
+                    }
+                    MemberAst::Method(x) if x.hidden.is_none() => {
+                        collect_placed_stmts(&x.body.stmts, 0, &mut add);
+                        if let Some(kf) = &x.kotlin {
+                            for p in &kf.params {
+                                if let Some(d) = &p.default {
+                                    collect_placed_expr(d, 0, &mut add);
+                                }
+                            }
+                        }
+                    }
+                    MemberAst::Synth(s) => collect_placed_stmts(&s.body.stmts, 0, &mut add),
+                    MemberAst::Field(f) if f.hidden.is_none() => {
+                        if let Some(init) = &f.init {
+                            collect_placed_expr(init, 0, &mut add);
+                        }
+                    }
+                    MemberAst::Method(_) | MemberAst::Field(_) => {}
+                }
+            }
+            for k in &c.enum_constants {
+                if let Some(b) = k.body {
+                    add(b);
+                }
+                for a in &k.args {
+                    collect_placed_expr(a, 0, &mut add);
+                }
+            }
+            if let Some(kd) = &c.kotlin {
+                if let Some(comp) = kd.companion {
+                    if by_id
+                        .get(&comp)
+                        .and_then(|&ti| ast.classes.get(ti))
+                        .is_some_and(|k| k.hidden.is_none())
+                    {
+                        add(comp);
+                    }
+                }
+                if let Some(primary) = &kd.primary {
+                    for p in &primary.params {
+                        if let Some(d) = &p.default {
+                            collect_placed_expr(d, 0, &mut add);
+                        }
+                    }
+                    if let Some(deleg) = &primary.delegation {
+                        for e in deleg {
+                            collect_placed_expr(e, 0, &mut add);
+                        }
+                    }
+                }
+                for prop in &kd.properties {
+                    if let Some(e) = &prop.init {
+                        collect_placed_expr(e, 0, &mut add);
+                    }
+                    if let Some(e) = &prop.delegate {
+                        collect_placed_expr(e, 0, &mut add);
+                    }
+                    if let Some(b) = &prop.get_body {
+                        collect_placed_stmts(&b.stmts, 0, &mut add);
+                    }
+                    if let Some(b) = &prop.set_body {
+                        collect_placed_stmts(&b.stmts, 0, &mut add);
+                    }
+                }
+                for init in &kd.init_order {
+                    if let KInit::Block(stmts) = init {
+                        collect_placed_stmts(stmts, 0, &mut add);
+                    }
+                }
+            }
+        }
+        let mut rg = Self {
+            out,
+            reached: vec![false; n],
+            queue: Vec::new(),
+        };
+        if let Some(&top_idx) = by_id.get(&ast.top) {
+            if ast.classes.get(top_idx).is_some_and(|c| c.hidden.is_none()) {
+                rg.propagate_from(top_idx);
+            }
+        }
+        rg
+    }
+
+    fn is_reached(&self, idx: usize) -> bool {
+        self.reached.get(idx).copied().unwrap_or(false)
+    }
+
+    fn add_edge_and_propagate(&mut self, from: usize, to: usize) {
+        if let Some(edges) = self.out.get_mut(from) {
+            edges.push(to);
+        }
+        if self.is_reached(from) {
+            self.propagate_from(to);
+        }
+    }
+
+    fn propagate_from(&mut self, start: usize) {
+        if self.is_reached(start) {
+            return;
+        }
+        if let Some(slot) = self.reached.get_mut(start) {
+            *slot = true;
+        }
+        self.queue.clear();
+        self.queue.push(start);
+        while let Some(cur) = self.queue.pop() {
+            let len = self.out.get(cur).map_or(0, Vec::len);
+            for i in 0..len {
+                let Some(&next) = self.out.get(cur).and_then(|v| v.get(i)) else {
+                    continue;
+                };
+                if let Some(slot) = self.reached.get_mut(next) {
+                    if !*slot {
+                        *slot = true;
+                        self.queue.push(next);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_placed_stmts(stmts: &[Stmt], depth: usize, out: &mut impl FnMut(ClassId)) {
+    if depth > walk::WALK_DEPTH {
+        return;
+    }
+    for s in stmts {
+        if let Stmt::LocalClass(c) = s {
+            out(*c);
+        }
+        walk::stmt_parts(s, &mut |p| match p {
+            walk::Part::Stmts(list) => collect_placed_stmts(list, depth + 1, out),
+            walk::Part::Expr(e) => collect_placed_expr(e, depth + 1, out),
+        });
+    }
+}
+
+fn collect_placed_expr(e: &Expr, depth: usize, out: &mut impl FnMut(ClassId)) {
+    if depth > walk::WALK_DEPTH {
+        return;
+    }
+    if let ExprKind::New { body: Some(c), .. } = &e.kind {
+        out(*c);
+    }
+    walk::expr_parts(e, &mut |p| match p {
+        walk::Part::Expr(x) => collect_placed_expr(x, depth + 1, out),
+        walk::Part::Stmts(list) => collect_placed_stmts(list, depth + 1, out),
+    });
+}
+
+/// A class-level or method-level site that references a target type, places a target class,
+/// or truncated during AST walking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefSite {
+    ClassBase(usize),
+    Method(usize, MethodId),
+}
+
+/// A directed edge into a class in the placement reachability graph, stored reversed so
+/// reachability from `top` avoiding `(skip_class, skip_method)` can be answered by reverse
+/// BFS along parent pointers (`O(depth)` instead of `O(V + E)` forward BFS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParentEdge {
+    /// Visible `MemberAst::Class(child)` in `parent_idx`.
+    Member(usize),
+    /// Non-method placement (field init, synth, enum constant, Kotlin companion/properties/init).
+    Other(usize),
+    /// Placement inside non-hidden method `method` of `parent_idx`.
+    Method(usize, MethodId),
+}
+
+/// Reusable scratch buffers for zero-allocation reverse BFS in [`FastPlacementIndex`].
+struct BfsScratch {
+    visited_epoch: Vec<u32>,
+    epoch: u32,
+    queue: Vec<usize>,
+}
+
+impl BfsScratch {
+    fn new(n_classes: usize) -> Self {
+        Self {
+            visited_epoch: vec![0; n_classes],
+            epoch: 0,
+            queue: Vec::new(),
+        }
+    }
+}
+
+/// Inverted-index + reverse-reachability replacement for `PlacementIndex`: builds in a single
+/// linear AST walk (filtering to `targets` inline with zero per-method `BTreeSet` allocations),
+/// answers `only_named_in` in `O(1)` when no other site references the class and `O(depth)`
+/// via reverse BFS otherwise, and updates `move_to_local` in `O(in_degree)` instead of `O(V+M)`.
+struct FastPlacementIndex {
+    top_idx: Option<usize>,
+    top_visible: bool,
+    by_id: HashMap<ClassId, usize>,
+    incoming: Vec<Vec<ParentEdge>>,
+    truncated_sites: Vec<RefSite>,
+    type_referrers: HashMap<TypeId, Vec<RefSite>>,
+    placed_referrers: HashMap<ClassId, Vec<RefSite>>,
+}
+
+impl FastPlacementIndex {
+    fn build(unit: &UnitAst, symbols: &Symbols, targets: &[ClassId]) -> Self {
+        let n = unit.classes.len();
+        let mut by_id: HashMap<ClassId, usize> = HashMap::with_capacity(n);
+        for (i, c) in unit.classes.iter().enumerate() {
+            by_id.entry(c.id).or_insert(i);
+        }
+        let target_ids: HashSet<ClassId> = targets.iter().copied().collect();
+        let target_tys: HashSet<TypeId> = targets
+            .iter()
+            .filter_map(|id| {
+                by_id
+                    .get(id)
+                    .and_then(|&i| unit.classes.get(i))
+                    .map(|c| c.ty)
+            })
+            .collect();
+        let top_idx = by_id.get(&unit.top).copied();
+        let top_visible = top_idx
+            .and_then(|i| unit.classes.get(i))
+            .is_some_and(|c| c.hidden.is_none());
+
+        let mut col = PlacementRefCollector {
+            symbols,
+            by_id: &by_id,
+            target_ids: &target_ids,
+            target_tys: &target_tys,
+            incoming: vec![Vec::new(); n],
+            truncated_sites: Vec::new(),
+            type_referrers: HashMap::with_capacity(target_tys.len()),
+            placed_referrers: HashMap::new(),
+            cur_site: RefSite::ClassBase(0),
+            cur_edge: ParentEdge::Other(0),
+            cur_truncated: false,
+        };
+
+        for (ci, c) in unit.classes.iter().enumerate() {
+            if by_id.get(&c.id).copied() != Some(ci) {
+                continue;
+            }
+            col.cur_site = RefSite::ClassBase(ci);
+            col.cur_edge = ParentEdge::Other(ci);
+            col.cur_truncated = false;
+            col.class_without_methods(unit, ci, c);
+            if col.cur_truncated {
+                col.truncated_sites.push(col.cur_site);
+            }
+            for member in &c.members {
+                if let MemberAst::Method(x) = member {
+                    if x.hidden.is_none() {
+                        col.cur_site = RefSite::Method(ci, x.id);
+                        col.cur_edge = ParentEdge::Method(ci, x.id);
+                        col.cur_truncated = false;
+                        col.method(x);
+                        if col.cur_truncated {
+                            col.truncated_sites.push(col.cur_site);
+                        }
+                    }
+                }
+            }
+        }
+
+        let PlacementRefCollector {
+            incoming,
+            truncated_sites,
+            type_referrers,
+            placed_referrers,
+            ..
+        } = col;
+
+        Self {
+            top_idx,
+            top_visible,
+            by_id,
+            incoming,
+            truncated_sites,
+            type_referrers,
+            placed_referrers,
+        }
+    }
+
+    /// Exact equivalent of `dexrs_idioms::PlacementIndex::only_named_in`: returns `true` iff no
+    /// class/method reachable from `top` (with class `id` and method `m` omitted) is truncated,
+    /// references `id_ty`, or places `id`.
+    fn only_named_in(
+        &self,
+        id: ClassId,
+        id_ty: TypeId,
+        m: MethodId,
+        scratch: &mut BfsScratch,
+    ) -> bool {
+        if !self.top_visible {
+            return true;
+        }
+        let skip_idx = self.by_id.get(&id).copied();
+        let check_site = |site: RefSite| -> Option<usize> {
+            match site {
+                RefSite::ClassBase(ci) => (Some(ci) != skip_idx).then_some(ci),
+                RefSite::Method(ci, mid) => (Some(ci) != skip_idx && mid != m).then_some(ci),
+            }
+        };
+        for &site in &self.truncated_sites {
+            if let Some(ci) = check_site(site) {
+                if self.is_reachable_without(ci, skip_idx, m, scratch) {
+                    return false;
+                }
+            }
+        }
+        if let Some(sites) = self.type_referrers.get(&id_ty) {
+            for &site in sites {
+                if let Some(ci) = check_site(site) {
+                    if self.is_reachable_without(ci, skip_idx, m, scratch) {
+                        return false;
+                    }
+                }
+            }
+        }
+        if let Some(sites) = self.placed_referrers.get(&id) {
+            for &site in sites {
+                if let Some(ci) = check_site(site) {
+                    if self.is_reachable_without(ci, skip_idx, m, scratch) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn is_reachable_without(
+        &self,
+        start_idx: usize,
+        skip_idx: Option<usize>,
+        skip_method: MethodId,
+        scratch: &mut BfsScratch,
+    ) -> bool {
+        let Some(top_idx) = self.top_idx else {
+            return false;
+        };
+        if !self.top_visible || Some(start_idx) == skip_idx || Some(top_idx) == skip_idx {
+            return false;
+        }
+        if start_idx == top_idx {
+            return true;
+        }
+        scratch.epoch = scratch.epoch.wrapping_add(1);
+        if scratch.epoch == 0 {
+            scratch.visited_epoch.fill(0);
+            scratch.epoch = 1;
+        }
+        let g = scratch.epoch;
+        scratch.queue.clear();
+        if let Some(slot) = scratch.visited_epoch.get_mut(start_idx) {
+            *slot = g;
+        }
+        scratch.queue.push(start_idx);
+        while let Some(cur) = scratch.queue.pop() {
+            let Some(edges) = self.incoming.get(cur) else {
+                continue;
+            };
+            for &edge in edges {
+                let parent = match edge {
+                    ParentEdge::Member(p) | ParentEdge::Other(p) => p,
+                    ParentEdge::Method(p, mid) => {
+                        if mid == skip_method {
+                            continue;
+                        }
+                        p
+                    }
+                };
+                if Some(parent) == skip_idx {
+                    continue;
+                }
+                if parent == top_idx {
+                    return true;
+                }
+                if let Some(slot) = scratch.visited_epoch.get_mut(parent) {
+                    if *slot != g {
+                        *slot = g;
+                        scratch.queue.push(parent);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Updates the graph after moving `id` from `MemberAst::Class(id)` into `Stmt::LocalClass(id)`
+    /// inside method `m` (owned by class `method_owner_idx`).
+    fn move_to_local(&mut self, id: ClassId, m: MethodId, method_owner_idx: usize) {
+        if let Some(&id_idx) = self.by_id.get(&id) {
+            if let Some(edges) = self.incoming.get_mut(id_idx) {
+                edges.retain(|e| !matches!(e, ParentEdge::Member(_)));
+                let new_edge = ParentEdge::Method(method_owner_idx, m);
+                if !edges.contains(&new_edge) {
+                    edges.push(new_edge);
+                }
+            }
+        }
+        let site = RefSite::Method(method_owner_idx, m);
+        let list = self.placed_referrers.entry(id).or_default();
+        if !list.contains(&site) {
+            list.push(site);
+        }
+    }
+}
+
+struct PlacementRefCollector<'a> {
+    symbols: &'a Symbols,
+    by_id: &'a HashMap<ClassId, usize>,
+    target_ids: &'a HashSet<ClassId>,
+    target_tys: &'a HashSet<TypeId>,
+    incoming: Vec<Vec<ParentEdge>>,
+    truncated_sites: Vec<RefSite>,
+    type_referrers: HashMap<TypeId, Vec<RefSite>>,
+    placed_referrers: HashMap<ClassId, Vec<RefSite>>,
+    cur_site: RefSite,
+    cur_edge: ParentEdge,
+    cur_truncated: bool,
+}
+
+impl PlacementRefCollector<'_> {
+    fn note_type(&mut self, ty: TypeId) {
+        if self.target_tys.contains(&ty) {
+            let v = self.type_referrers.entry(ty).or_default();
+            if v.last() != Some(&self.cur_site) {
+                v.push(self.cur_site);
+            }
+        }
+    }
+
+    fn note_edge(&mut self, child: ClassId, edge: ParentEdge) {
+        if let Some(&child_idx) = self.by_id.get(&child) {
+            if let Some(list) = self.incoming.get_mut(child_idx) {
+                if list.last() != Some(&edge) {
+                    list.push(edge);
+                }
+            }
+        }
+    }
+
+    fn note_placed(&mut self, child: ClassId) {
+        self.note_edge(child, self.cur_edge);
+        if self.target_ids.contains(&child) {
+            let v = self.placed_referrers.entry(child).or_default();
+            if v.last() != Some(&self.cur_site) {
+                v.push(self.cur_site);
+            }
+        }
+    }
+
+    fn method_ref(&mut self, m: MethodId) {
+        if let Some(s) = self.symbols.get_method(m) {
+            self.note_type(s.class);
+        }
+    }
+
+    fn field_ref(&mut self, f: FieldId) {
+        if let Some(s) = self.symbols.get_field(f) {
+            self.note_type(s.class);
+        }
+    }
+
+    fn annotations(&mut self, list: &[JAnnotation]) {
+        for a in list {
+            self.annotation(a, 0);
+        }
+    }
+
+    fn annotation(&mut self, a: &JAnnotation, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.cur_truncated = true;
+            return;
+        }
+        self.note_type(a.ty);
+        for el in &a.elements {
+            if let Some(m) = el.method {
+                self.method_ref(m);
+            }
+            self.element(&el.value, depth + 1);
+        }
+    }
+
+    fn element(&mut self, v: &JElementValue, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.cur_truncated = true;
+            return;
+        }
+        match v {
+            JElementValue::Class(t) => self.ty(t, 0),
+            JElementValue::Enum(f) => self.field_ref(*f),
+            JElementValue::Annotation(a) => self.annotation(a, depth + 1),
+            JElementValue::Array(items) => {
+                for x in items {
+                    self.element(x, depth + 1);
+                }
+            }
+            JElementValue::Lit(_) | JElementValue::Raw(_) => {}
+        }
+    }
+
+    fn params(&mut self, params: &[JParam], body: &Body) {
+        for p in params {
+            if let Some(d) = body.local(p.local) {
+                self.ty(&d.ty, 0);
+            }
+            self.annotations(&p.annotations);
+        }
+    }
+
+    fn class_without_methods(&mut self, unit: &UnitAst, ci: usize, c: &ClassAst) {
+        if let Some(s) = &c.superclass {
+            self.ty(s, 0);
+        }
+        for t in c.interfaces.iter().chain(c.permits.iter()) {
+            self.ty(t, 0);
+        }
+        for tp in &c.type_params {
+            for b in &tp.bounds {
+                self.ty(b, 0);
+            }
+        }
+        self.annotations(&c.annotations);
+        for k in &c.enum_constants {
+            if let Some(b) = k.body {
+                self.note_placed(b);
+            }
+            for a in &k.args {
+                self.walk_expr(a, 0);
+            }
+            self.annotations(&k.annotations);
+        }
+        for rc in &c.record_components {
+            self.ty(&rc.ty, 0);
+            self.annotations(&rc.annotations);
+        }
+        if let Some(kd) = &c.kotlin {
+            if let Some(comp) = kd.companion {
+                if self
+                    .by_id
+                    .get(&comp)
+                    .and_then(|&ti| unit.classes.get(ti))
+                    .is_some_and(|k| k.hidden.is_none())
+                {
+                    self.note_edge(comp, ParentEdge::Other(ci));
+                }
+            }
+            self.jvm_annotations(&kd.modifiers.jvm);
+            self.ktype_params(&kd.type_params);
+            for s in &kd.supertypes {
+                self.ktype(s, 0);
+            }
+            for d in &kd.locals {
+                self.ty(&d.ty, 0);
+                if let Some(kl) = &d.kotlin {
+                    self.ktype(&kl.ty, 0);
+                }
+            }
+            if let Some(primary) = &kd.primary {
+                for p in &primary.params {
+                    self.ktype(&p.ty, 0);
+                    if let Some(def) = &p.default {
+                        self.walk_expr(def, 0);
+                    }
+                }
+                if let Some(deleg) = &primary.delegation {
+                    for e in deleg {
+                        self.walk_expr(e, 0);
+                    }
+                }
+            }
+            for prop in &kd.properties {
+                self.ktype(&prop.ty, 0);
+                self.annotations(&prop.annotations);
+                self.jvm_annotations(&prop.modifiers.jvm);
+                if let Some(e) = &prop.init {
+                    self.walk_expr(e, 0);
+                }
+                if let Some(e) = &prop.delegate {
+                    self.walk_expr(e, 0);
+                }
+                if let Some(b) = &prop.get_body {
+                    self.body(b);
+                }
+                if let Some(b) = &prop.set_body {
+                    self.body(b);
+                }
+            }
+            for init in &kd.init_order {
+                if let KInit::Block(stmts) = init {
+                    self.walk_stmts(stmts, 0);
+                }
+            }
+        }
+        for m in &c.members {
+            match m {
+                MemberAst::Class(inner) => {
+                    if self
+                        .by_id
+                        .get(inner)
+                        .and_then(|&ti| unit.classes.get(ti))
+                        .is_some_and(|k| k.hidden.is_none())
+                    {
+                        self.note_edge(*inner, ParentEdge::Member(ci));
+                    }
+                }
+                MemberAst::Field(f) if f.hidden.is_none() => self.field(f),
+                MemberAst::Synth(s) => {
+                    for tp in &s.type_params {
+                        for b in &tp.bounds {
+                            self.ty(b, 0);
+                        }
+                    }
+                    self.ty(&s.ret, 0);
+                    for t in &s.throws {
+                        self.ty(t, 0);
+                    }
+                    self.params(&s.params, &s.body);
+                    self.body(&s.body);
+                }
+                MemberAst::Field(_) | MemberAst::Method(_) => {}
+            }
+        }
+    }
+
+    fn field(&mut self, f: &FieldAst) {
+        self.ty(&f.ty, 0);
+        self.annotations(&f.annotations);
+        if let Some(init) = &f.init {
+            self.walk_expr(init, 0);
+        }
+    }
+
+    fn method(&mut self, m: &MethodAst) {
+        self.ty(&m.ret, 0);
+        for t in &m.throws {
+            self.ty(t, 0);
+        }
+        for tp in &m.type_params {
+            for b in &tp.bounds {
+                self.ty(b, 0);
+            }
+        }
+        self.annotations(&m.annotations);
+        if let Some(v) = &m.default_value {
+            self.element(v, 0);
+        }
+        if let Some(kf) = &m.kotlin {
+            self.jvm_annotations(&kf.modifiers.jvm);
+            self.ktype_params(&kf.type_params);
+            if let Some(r) = &kf.receiver {
+                self.ktype(r, 0);
+            }
+            for p in &kf.params {
+                self.ktype(&p.ty, 0);
+                if let Some(def) = &p.default {
+                    self.walk_expr(def, 0);
+                }
+            }
+            self.ktype(&kf.ret, 0);
+        }
+        self.params(&m.params, &m.body);
+        if !m.has_no_body() {
+            self.body(&m.body);
+        } else if !m.body.stmts.is_empty() {
+            let edge = self.cur_edge;
+            collect_placed_stmts(&m.body.stmts, 0, &mut |child| {
+                self.note_edge(child, edge);
+            });
+        }
+    }
+
+    fn body(&mut self, body: &Body) {
+        for d in &body.locals {
+            self.ty(&d.ty, 0);
+            if let Some(kl) = &d.kotlin {
+                self.ktype(&kl.ty, 0);
+            }
+        }
+        self.walk_stmts(&body.stmts, 0);
+    }
+
+    fn walk_stmts(&mut self, list: &[Stmt], depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.cur_truncated = true;
+            return;
+        }
+        for s in list {
+            match s {
+                Stmt::CtorCall { ctor: Some(m), .. } => self.method_ref(*m),
+                Stmt::Try { catches, .. } => {
+                    for c in catches {
+                        for t in &c.types {
+                            self.ty(t, 0);
+                        }
+                    }
+                }
+                Stmt::LocalClass(c) => self.note_placed(*c),
+                _ => {}
+            }
+            walk::stmt_parts(s, &mut |p| match p {
+                walk::Part::Stmts(inner) => self.walk_stmts(inner, depth + 1),
+                walk::Part::Expr(e) => self.walk_expr(e, depth + 1),
+            });
+        }
+    }
+
+    fn walk_expr(&mut self, e: &Expr, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.cur_truncated = true;
+            return;
+        }
+        self.node(e);
+        walk::expr_parts(e, &mut |p| match p {
+            walk::Part::Expr(x) => self.walk_expr(x, depth + 1),
+            walk::Part::Stmts(inner) => self.walk_stmts(inner, depth + 1),
+        });
+    }
+
+    fn node(&mut self, e: &Expr) {
+        self.ty(&e.ty, 0);
+        match &e.kind {
+            ExprKind::Field { field, .. } => self.field_ref(*field),
+            ExprKind::Call {
+                target: InvokeTarget::Method(m) | InvokeTarget::Polymorphic { method: m, .. },
+                ..
+            } => self.method_ref(*m),
+            ExprKind::New { ty, ctor, body, .. } => {
+                self.ty(ty, 0);
+                if let Some(m) = ctor {
+                    self.method_ref(*m);
+                }
+                if let Some(c) = body {
+                    self.note_placed(*c);
+                }
+            }
+            ExprKind::NewArray { ty, .. }
+            | ExprKind::Cast { ty, .. }
+            | ExprKind::InstanceOf { ty, .. }
+            | ExprKind::ClassLit(ty) => self.ty(ty, 0),
+            ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) => self.note_type(*t),
+            ExprKind::MethodRef {
+                qualifier, method, ..
+            } => {
+                if let Some(m) = method {
+                    self.method_ref(*m);
+                }
+                match qualifier {
+                    JRefQualifier::Type(t) => self.ty(t, 0),
+                    JRefQualifier::IfaceSuper(t) => self.note_type(*t),
+                    JRefQualifier::Expr(_) | JRefQualifier::Super => {}
+                }
+            }
+            ExprKind::SynthCall { class, .. }
+            | ExprKind::ExternCall { class, .. }
+            | ExprKind::ExternField { class, .. }
+            | ExprKind::ObjectRef(class) => self.note_type(*class),
+            ExprKind::KCall(kc) => self.method_ref(kc.target),
+            ExprKind::SafeCast { ty, .. } => self.ktype(ty, 0),
+            ExprKind::When(wx) => {
+                for arm in &wx.arms {
+                    for cond in &arm.conds {
+                        if let WhenCond::Is { ty, .. } = cond {
+                            self.ktype(ty, 0);
+                        }
+                    }
+                }
+            }
+            ExprKind::TryExpr { catches, .. } => {
+                for c in catches {
+                    self.ty(&c.ty, 0);
+                }
+            }
+            ExprKind::KLambda(kl) => {
+                if let Some(r) = &kl.receiver {
+                    self.ktype(r, 0);
+                }
+                if let Some(sam) = kl.sam_ctor {
+                    self.note_type(sam);
+                }
+            }
+            ExprKind::CallableRef { target, .. } => match target {
+                RefTarget::Method(m) | RefTarget::Ctor(m) => self.method_ref(*m),
+                RefTarget::Property(prop) => self.prop_ref(prop),
+            },
+            ExprKind::PropertyRead { prop, .. } => self.prop_ref(prop),
+            _ => {}
+        }
+    }
+
+    fn prop_ref(&mut self, prop: &PropRef) {
+        if let PropRef::JavaGetter { get, set } = prop {
+            self.method_ref(*get);
+            if let Some(s) = set {
+                self.method_ref(*s);
+            }
+        }
+    }
+
+    fn jvm_annotations(&mut self, list: &[JvmAnnotation]) {
+        for a in list {
+            if let JvmAnnotation::Throws(ts) = a {
+                for t in ts {
+                    self.note_type(*t);
+                }
+            }
+        }
+    }
+
+    fn ktype_params(&mut self, list: &[KTypeParam]) {
+        for tp in list {
+            for b in &tp.bounds {
+                self.ktype(b, 0);
+            }
+        }
+    }
+
+    fn ktype(&mut self, t: &KType, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.cur_truncated = true;
+            return;
+        }
+        self.ty(&t.ty, depth);
+        for a in &t.args {
+            match a {
+                KTypeArg::Type(x) | KTypeArg::In(x) | KTypeArg::Out(x) => {
+                    self.ktype(x, depth + 1);
+                }
+                KTypeArg::Star => {}
+            }
+        }
+        if let Some(ft) = &t.fun_type {
+            if let Some(r) = &ft.receiver {
+                self.ktype(r, depth + 1);
+            }
+            for p in &ft.params {
+                self.ktype(p, depth + 1);
+            }
+            self.ktype(&ft.ret, depth + 1);
+        }
+    }
+
+    fn ty(&mut self, t: &JType, depth: usize) {
+        if depth > walk::WALK_DEPTH {
+            self.cur_truncated = true;
+            return;
+        }
+        match t {
+            JType::Class { ty, args, outer } => {
+                self.note_type(*ty);
+                for a in args {
+                    match a {
+                        JTypeArg::Type(x) | JTypeArg::Extends(x) | JTypeArg::Super(x) => {
+                            self.ty(x, depth + 1);
+                        }
+                        JTypeArg::Any => {}
+                    }
+                }
+                if let Some(o) = outer {
+                    self.ty(o, depth + 1);
+                }
+            }
+            JType::Array(c) => self.ty(c, depth + 1),
+            JType::Wildcard(a) => {
+                if let Some(x) = a.ty() {
+                    self.ty(x, depth + 1);
+                }
+            }
+            JType::Intersection(parts) => {
+                for p in parts {
+                    self.ty(p, depth + 1);
+                }
+            }
+            JType::Prim(_) | JType::TypeVar { .. } | JType::Null => {}
+        }
+    }
 }
 
 /// What derived hiding needs to know of the unit's hidden members, from one pass over the
@@ -3095,16 +4082,30 @@ fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>
     let s = cx.program.symbols();
     let refs = printed_refs(ast, s);
     let ix = HiddenIndex::of(ast);
+    let mut class_ty: HashMap<ClassId, TypeId> = HashMap::with_capacity(ast.classes.len());
+    for c in &ast.classes {
+        class_ty.entry(c.id).or_insert(c.ty);
+    }
     let hidden: Vec<MemberKey> = hide::hidden_members(ast)
         .into_iter()
         .map(|(k, _)| k)
         .collect();
-    let mut unhide: Vec<MemberKey> = Vec::new();
+    let mut unhide_classes: HashSet<ClassId> = HashSet::new();
+    let mut unhide_fields: HashSet<FieldId> = HashSet::new();
+    let mut unhide_methods: HashSet<MethodId> = HashSet::new();
     // The fields whose readers drop, and the hidden enum constant classes whose namers do.
     let mut removed: BTreeSet<FieldId> = BTreeSet::new();
-    let mut named: BTreeSet<dexrs_model::TypeId> = BTreeSet::new();
+    let mut named: BTreeSet<TypeId> = BTreeSet::new();
     for key in hidden {
-        if !refs.refers_to(ast, key) {
+        let referred = match key {
+            MemberKey::Method(m) => refs.methods.contains(&m),
+            MemberKey::Field(f) => refs.fields.contains(&f),
+            MemberKey::Class(c) => {
+                refs.placed.contains(&c)
+                    || class_ty.get(&c).is_some_and(|ty| refs.types.contains(ty))
+            }
+        };
+        if !referred {
             continue;
         }
         match key {
@@ -3114,13 +4115,21 @@ fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>
             MemberKey::Field(f) if ix.listed.contains(&f) => {}
             // An ACC_ENUM subclass never prints as a class: code naming it has no form.
             MemberKey::Class(c) if ix.enum_support.contains(&c) => {
-                if let Some(ty) = ast.class(c).map(|k| k.ty) {
+                if let Some(&ty) = class_ty.get(&c) {
                     named.insert(ty);
                 }
             }
             // javac regenerates these, and a reference binds to its own member.
             MemberKey::Method(m) if ix.regenerated.contains(&m) => {}
-            other => unhide.push(other),
+            MemberKey::Class(c) => {
+                unhide_classes.insert(c);
+            }
+            MemberKey::Field(f) => {
+                unhide_fields.insert(f);
+            }
+            MemberKey::Method(m) => {
+                unhide_methods.insert(m);
+            }
         }
     }
     // Classes first, as `hidden_members` lists them: a method that does both drops for
@@ -3143,8 +4152,25 @@ fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>
             ));
         }
     }
-    for k in unhide {
-        hide::unhide(ast, k);
+    if !unhide_classes.is_empty() || !unhide_fields.is_empty() || !unhide_methods.is_empty() {
+        for c in &mut ast.classes {
+            if unhide_classes.remove(&c.id) {
+                c.hidden = None;
+            }
+            if !unhide_fields.is_empty() || !unhide_methods.is_empty() {
+                for m in &mut c.members {
+                    match m {
+                        MemberAst::Field(f) if unhide_fields.remove(&f.id) => {
+                            f.hidden = None;
+                        }
+                        MemberAst::Method(x) if unhide_methods.remove(&x.id) => {
+                            x.hidden = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -4850,5 +5876,251 @@ mod tests {
             3,
             throw_ty
         ));
+    }
+
+    #[test]
+    fn fast_placement_index_matches_reference_placement_index() {
+        use std::collections::BTreeSet;
+
+        use dexrs_ast::{Expr, ExprKind, HiddenReason, HideKind, MemberAst, UnitAst};
+        use dexrs_idioms::PlacementIndex;
+        use dexrs_model::Symbols;
+
+        let symbols = Symbols::new();
+        let top_id = ClassId(0);
+        let top_ty = TypeId(100);
+        let c1 = ClassId(1);
+        let t1 = TypeId(101);
+        let c2 = ClassId(2);
+        let t2 = TypeId(102);
+        let c3 = ClassId(3);
+        let t3 = TypeId(103);
+        let c4 = ClassId(4);
+        let t4 = TypeId(104);
+        let dead_a = ClassId(5);
+        let dead_a_ty = TypeId(105);
+        let dead_b = ClassId(6);
+        let dead_b_ty = TypeId(106);
+
+        let m1 = MethodId(10);
+        let m2 = MethodId(11);
+        let m_c1 = MethodId(12);
+        let m_dead_a = MethodId(13);
+
+        let ref_ty = |ty: TypeId| {
+            Stmt::Expr(Expr::synth(
+                ExprKind::ClassLit(JType::class(ty)),
+                JType::class(ty),
+            ))
+        };
+
+        // `top` has methods `m1` (names t1, t2) and `m2` (names t3), and member classes c1..c4.
+        let mut top = ClassAst::new(top_id, top_ty, AccessFlags::PUBLIC);
+        let mut meth1 = MethodAst::new(m1, MethodKind::Instance, AccessFlags::PUBLIC, JType::VOID);
+        meth1.body.stmts = vec![ref_ty(t1), ref_ty(t2)];
+        let mut meth2 = MethodAst::new(m2, MethodKind::Instance, AccessFlags::PUBLIC, JType::VOID);
+        meth2.body.stmts = vec![ref_ty(t3)];
+        top.members = vec![
+            MemberAst::Method(meth1),
+            MemberAst::Method(meth2),
+            MemberAst::Class(c1),
+            MemberAst::Class(c2),
+            MemberAst::Class(c3),
+            MemberAst::Class(c4),
+        ];
+
+        // `c1` references `t2` (same enclosing method `m1`!). Before `c1` moves into `m1`,
+        // `c1` is reachable from `top` as a member class so `c2` is named outside `m1`;
+        // AFTER `c1` moves into `m1`, `c1` is only reachable via `m1`, so `c2` becomes
+        // only-named-in `m1`!
+        let mut cls1 = ClassAst::new(c1, t1, AccessFlags::STATIC);
+        let mut mc1 = MethodAst::new(m_c1, MethodKind::Instance, AccessFlags::PUBLIC, JType::VOID);
+        mc1.body.stmts = vec![ref_ty(t2)];
+        cls1.members.push(MemberAst::Method(mc1));
+
+        let cls2 = ClassAst::new(c2, t2, AccessFlags::STATIC);
+        let cls3 = ClassAst::new(c3, t3, AccessFlags::STATIC);
+        let cls4 = ClassAst::new(c4, t4, AccessFlags::STATIC);
+
+        // Unreachable dead cycle `dead_a <-> dead_b` that also references `t4`: must NOT
+        // block `c4` from being placed in `m1`.
+        let mut cls_da = ClassAst::new(dead_a, dead_a_ty, AccessFlags::STATIC);
+        let mut mda = MethodAst::new(
+            m_dead_a,
+            MethodKind::Instance,
+            AccessFlags::PUBLIC,
+            JType::VOID,
+        );
+        mda.body.stmts = vec![Stmt::LocalClass(dead_b), ref_ty(t4)];
+        cls_da.members.push(MemberAst::Method(mda));
+        let mut cls_db = ClassAst::new(dead_b, dead_b_ty, AccessFlags::STATIC);
+        cls_db.members.push(MemberAst::Class(dead_a));
+
+        let unit = UnitAst::new(top_id, vec![top, cls1, cls2, cls3, cls4, cls_da, cls_db]);
+        let targets = [c1, c2, c3, c4];
+        let mut ref_idx = PlacementIndex::build(&unit, &symbols, &targets);
+        let mut fast_idx = super::FastPlacementIndex::build(&unit, &symbols, &targets);
+        let mut scratch = super::BfsScratch::new(unit.classes.len());
+
+        let queries = [
+            (c1, t1, m1),
+            (c1, t1, m2),
+            (c2, t2, m1),
+            (c2, t2, m2),
+            (c3, t3, m1),
+            (c3, t3, m2),
+            (c4, t4, m1),
+            (c4, t4, m2),
+        ];
+        // Initial state: c1 is a member of `top`, so c2 is NOT only named in `m1`.
+        assert!(!fast_idx.only_named_in(c2, t2, m1, &mut scratch));
+        // Dead cycle referencing `t4` is unreachable, so `c4` IS only named in `m1`.
+        assert!(fast_idx.only_named_in(c4, t4, m1, &mut scratch));
+        for &(cid, ty, mid) in &queries {
+            assert_eq!(
+                fast_idx.only_named_in(cid, ty, mid, &mut scratch),
+                ref_idx.only_named_in(cid, ty, mid),
+                "initial mismatch on ({cid:?}, {mid:?})"
+            );
+        }
+
+        // Move `c1` into `m1`: now `c2` MUST become only-named-in `m1`!
+        ref_idx.move_to_local(c1, m1);
+        fast_idx.move_to_local(c1, m1, 0);
+        assert!(fast_idx.only_named_in(c2, t2, m1, &mut scratch));
+        assert!(!fast_idx.only_named_in(c2, t2, m2, &mut scratch));
+        for &(cid, ty, mid) in &queries {
+            assert_eq!(
+                fast_idx.only_named_in(cid, ty, mid, &mut scratch),
+                ref_idx.only_named_in(cid, ty, mid),
+                "after moving c1 mismatch on ({cid:?}, {mid:?})"
+            );
+        }
+
+        // Move `c2` into `m1` and `c3` into `m2`.
+        ref_idx.move_to_local(c2, m1);
+        fast_idx.move_to_local(c2, m1, 0);
+        ref_idx.move_to_local(c3, m2);
+        fast_idx.move_to_local(c3, m2, 0);
+        for &(cid, ty, mid) in &queries {
+            assert_eq!(
+                fast_idx.only_named_in(cid, ty, mid, &mut scratch),
+                ref_idx.only_named_in(cid, ty, mid),
+                "final mismatch on ({cid:?}, {mid:?})"
+            );
+        }
+
+        // Hidden top class: nothing is reachable, so every query returns `true`.
+        let mut hidden_unit = unit.clone();
+        hidden_unit.classes[0].hidden = Some(HiddenReason::new(HideKind::Anonymous));
+        let ref_hidden = PlacementIndex::build(&hidden_unit, &symbols, &targets);
+        let fast_hidden = super::FastPlacementIndex::build(&hidden_unit, &symbols, &targets);
+        let mut hidden_scratch = super::BfsScratch::new(hidden_unit.classes.len());
+        for &(cid, ty, mid) in &queries {
+            assert_eq!(
+                fast_hidden.only_named_in(cid, ty, mid, &mut hidden_scratch),
+                ref_hidden.only_named_in(cid, ty, mid),
+                "hidden top mismatch on ({cid:?}, {mid:?})"
+            );
+        }
+
+        // ReachGraph incremental updates must match `printed_classes` on dead cycles becoming live.
+        let mut unit2 = unit;
+        let by_id: std::collections::HashMap<ClassId, usize> = unit2
+            .classes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.id, i))
+            .collect();
+        let mut rg = super::ReachGraph::build(&unit2, &by_id);
+        let check_reach = |u: &UnitAst, rg: &super::ReachGraph| {
+            let expected: BTreeSet<ClassId> =
+                dexrs_idioms::printed_classes(u).into_iter().collect();
+            let got: BTreeSet<ClassId> = u
+                .classes
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| rg.is_reached(i))
+                .map(|(_, c)| c.id)
+                .collect();
+            assert_eq!(got, expected);
+        };
+        check_reach(&unit2, &rg);
+        // Attach `dead_a` to `top`: BOTH `dead_a` and `dead_b` must become reached!
+        unit2.classes[0].members.push(MemberAst::Class(dead_a));
+        rg.add_edge_and_propagate(0, by_id[&dead_a]);
+        check_reach(&unit2, &rg);
+    }
+
+    #[test]
+    fn place_index_scales_linearly_on_2000_unplaced_local_classes() {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        use dexrs_ast::{Expr, ExprKind, MemberAst, UnitAst};
+        use dexrs_model::Symbols;
+
+        const N: u32 = 2_000;
+        let symbols = Symbols::new();
+        let top_id = ClassId(0);
+        let top_ty = TypeId(0);
+
+        let mut classes = Vec::with_capacity((N + 1) as usize);
+        let mut top = ClassAst::new(top_id, top_ty, AccessFlags::PUBLIC);
+        let mut locals: Vec<(ClassId, TypeId, MethodId)> = Vec::with_capacity(N as usize);
+        let mut parents: HashMap<TypeId, TypeId> = HashMap::with_capacity(N as usize);
+
+        for i in 1..=N {
+            let cid = ClassId(i);
+            let ty = TypeId(i);
+            let mid = MethodId(i);
+            let mut m = MethodAst::new(mid, MethodKind::Instance, AccessFlags::PUBLIC, JType::VOID);
+            m.body.stmts.push(Stmt::Expr(Expr::synth(
+                ExprKind::ClassLit(JType::class(ty)),
+                JType::class(ty),
+            )));
+            top.members.push(MemberAst::Method(m));
+            top.members.push(MemberAst::Class(cid));
+            locals.push((cid, ty, mid));
+            parents.insert(ty, top_ty);
+        }
+        classes.push(top);
+        for i in 1..=N {
+            let cid = ClassId(i);
+            let ty = TypeId(i);
+            let mut c = ClassAst::new(cid, ty, AccessFlags::STATIC);
+            let mut run = MethodAst::new(
+                MethodId(N + i),
+                MethodKind::Instance,
+                AccessFlags::PUBLIC,
+                JType::VOID,
+            );
+            run.body.stmts.push(Stmt::Expr(Expr::synth(
+                ExprKind::OuterThis(top_ty),
+                JType::class(top_ty),
+            )));
+            c.members.push(MemberAst::Method(run));
+            classes.push(c);
+        }
+
+        let unit = UnitAst::new(top_id, classes);
+        let target_ids: Vec<ClassId> = locals.iter().map(|&(cid, _, _)| cid).collect();
+        let start = Instant::now();
+        let needs_outer = super::outer_instance_needed(&parents, &unit);
+        assert_eq!(needs_outer.len(), N as usize);
+        let mut idx = super::FastPlacementIndex::build(&unit, &symbols, &target_ids);
+        let mut scratch = super::BfsScratch::new(unit.classes.len());
+        let mut moved = 0usize;
+        for &(cid, ty, mid) in &locals {
+            assert!(idx.only_named_in(cid, ty, mid, &mut scratch));
+            idx.move_to_local(cid, mid, 0);
+            moved += 1;
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(moved, N as usize);
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "2,000 unplaced local classes took {elapsed:?} (expected < 1s)"
+        );
     }
 }

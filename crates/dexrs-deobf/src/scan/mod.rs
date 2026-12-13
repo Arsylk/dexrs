@@ -166,6 +166,9 @@ pub(crate) struct MethodScan {
     /// The program definitions its `invoke-static` instructions resolve to (the callers of a
     /// class-init helper, §10.4).
     pub static_calls: Vec<MethodId>,
+    /// Primary static 1-arg methods called by this method where EVERY call site in this method
+    /// passes a provably `Ljava/lang/String;` argument (sorted and deduplicated).
+    pub string_only_static_calls: Vec<MethodId>,
     /// The classes whose initialisation its instructions may start, sorted.
     pub inits: Vec<TypeId>,
     /// Its init-graph edges other than calls, with their instructions.
@@ -194,6 +197,13 @@ pub(crate) struct MethodScan {
     pub static_offsets: bool,
     /// The static fields a value read from which reaches a use §4.4 does not allow.
     pub array_bad: Vec<FieldId>,
+    /// Static primitive array fields whose read in this 0-arg static getter method is treated
+    /// as `array_bad` under plain `string-decrypt`, paired with this getter's `MethodId` for
+    /// interprocedural caller verification under `cfg-deobf`.
+    pub getter_array_bad: Vec<(FieldId, MethodId)>,
+    /// Zero-based parameter indices of primitive array parameters (`[B`, `[C`, `[S`, `[I`, `[J`)
+    /// on this static method whose intra-method uses are strictly read-only.
+    pub readonly_array_params: Vec<u16>,
     /// The resolved static fields it reads, sorted.
     pub reads: Vec<FieldId>,
     /// The resolved fields method handles name in it (§4.3).
@@ -446,6 +456,7 @@ impl MethodScan {
             calls: Vec::new(),
             direct: Vec::new(),
             static_calls: Vec::new(),
+            string_only_static_calls: Vec::new(),
             inits: Vec::new(),
             edges: Vec::new(),
             untrusted: Vec::new(),
@@ -456,6 +467,8 @@ impl MethodScan {
             holder_stores: Vec::new(),
             static_offsets: false,
             array_bad: Vec::new(),
+            getter_array_bad: Vec::new(),
+            readonly_array_params: Vec::new(),
             reads: Vec::new(),
             handle_fields: Vec::new(),
             const_classes: Vec::new(),
@@ -489,6 +502,26 @@ impl ClassData {
     }
 }
 
+thread_local! {
+    /// Scoped per-thread flag recording whether `cfg-deobf` is enabled for the active
+    /// [`scan_class`] call, so `MethodScanner` gates CFG-only array getter / read-only param
+    /// scans with zero extra fuel under plain `string-decrypt`.
+    static CFG_SCAN_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `cfg-deobf` is enabled for the active [`scan_class`] call on this thread.
+pub(crate) fn cfg_scan_enabled() -> bool {
+    CFG_SCAN_ENABLED.with(std::cell::Cell::get)
+}
+
+struct CfgScanGuard(bool);
+
+impl Drop for CfgScanGuard {
+    fn drop(&mut self) {
+        CFG_SCAN_ENABLED.with(|c| c.set(self.0));
+    }
+}
+
 /// Scans class `class` for the facts (one unit of fuel per instruction scanned, §1.5).
 ///
 /// The value is the stage's own, behind [`ClassScan`]; [`merge_scans`] reads it. A scan
@@ -500,6 +533,8 @@ pub fn scan_class(
     cx: &StageCx<'_>,
     fuel: &mut Fuel,
 ) -> ClassScan {
+    let prev = CFG_SCAN_ENABLED.with(|c| c.replace(cx.opts.is_enabled(crate::CFG_ID)));
+    let _guard = CfgScanGuard(prev);
     let mut data = sim::scan(program, class, cx, fuel);
     if data.primary {
         data.hashcode_proxies = data

@@ -23,7 +23,7 @@ use rayon::prelude::*;
 
 use dexrs_ast::{
     AliasTable, ClassAlias, ClassNesting, MemberKey, NameEnv, NavSpan, NavSpans, NavTarget,
-    Provenance, SourceMap, SourceSpan, SpanId, Tier, UserComments,
+    Provenance, ResourceAnnotations, SourceMap, SourceSpan, SpanId, Tier, UserComments,
 };
 use dexrs_container::{Artifact, ArtifactKind, Bytes, DexEntry, classes_dex_number};
 use dexrs_decompile::{
@@ -4660,6 +4660,7 @@ struct ProjectContext<'a> {
     artifacts: &'a [Artifact],
     manifest: Option<AndroidManifest>,
     resources: OnceLock<Result<Option<ResourceTable>, Box<str>>>,
+    resource_annotations: OnceLock<Option<Arc<ResourceAnnotations>>>,
     resources_ready: &'a AtomicBool,
     constant_index: OnceLock<ConstantIndex>,
     constant_index_ready: &'a AtomicBool,
@@ -4856,6 +4857,7 @@ fn run_project_supervisor(init: SupervisorInit) {
         artifacts: &artifacts,
         manifest,
         resources: OnceLock::new(),
+        resource_annotations: OnceLock::new(),
         resources_ready: &init.resources_ready,
         constant_index: OnceLock::new(),
         constant_index_ready: &init.constant_index_ready,
@@ -6592,11 +6594,12 @@ impl ProjectContext<'_> {
         unit_id: UnitId,
     ) -> String {
         let mut hasher = Sha256::new();
-        hasher.update(b"dxu-v1\0");
+        hasher.update(b"dxu-v2\0");
         hasher.update(CACHE_FORMAT_VERSION.to_le_bytes());
         hasher.update(self.project_id.as_str().as_bytes());
         hasher.update(b"\0");
         hasher.update(unit_id.0.to_le_bytes());
+        hasher.update([u8::from(self.resource_annotations_ref().is_some())]);
 
         // 1. Post-resolution alias changes affecting any symbol defined or referenced by this unit.
         if let Some(changed) = plans.alias_hashes.per_unit_aliases.get(&unit_id) {
@@ -6916,6 +6919,9 @@ impl ProjectContext<'_> {
         }
         if !active.user_comments.is_empty() {
             opts.user_comments = Some(Arc::clone(&active.user_comments));
+        }
+        if let Some(res) = self.resource_annotations() {
+            opts.resources = Some(res);
         }
         opts
     }
@@ -9018,6 +9024,21 @@ impl ProjectContext<'_> {
         self.resource_table_result().ok().flatten()
     }
 
+    /// Lazily builds sanitized [`ResourceAnnotations`] once per project from [`resource_table`].
+    fn resource_annotations_ref(&self) -> Option<&Arc<ResourceAnnotations>> {
+        self.resource_annotations
+            .get_or_init(|| {
+                let table = self.resource_table()?;
+                let ann = build_resource_annotations(table);
+                (!ann.is_empty()).then(|| Arc::new(ann))
+            })
+            .as_ref()
+    }
+
+    fn resource_annotations(&self) -> Option<Arc<ResourceAnnotations>> {
+        self.resource_annotations_ref().cloned()
+    }
+
     fn handle_search_resources(
         &self,
         type_filter: Option<&str>,
@@ -10023,6 +10044,38 @@ fn build_user_renames(program: &Program<'_>, edits: &ProjectEdits) -> UserRename
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str())),
     )
+}
+
+/// Builds sanitized inline [`ResourceAnnotations`] from a decoded `resources.arsc` [`ResourceTable`].
+#[must_use]
+pub fn build_resource_annotations(table: &ResourceTable) -> ResourceAnnotations {
+    let entries = table.entries();
+    let mut ann = ResourceAnnotations::with_capacity(entries.len());
+    for entry in entries {
+        ann.insert(
+            entry.id,
+            &entry.type_name,
+            &entry.name,
+            entry.value.as_deref(),
+        );
+        if ann.is_capped() {
+            break;
+        }
+    }
+    ann.shrink_to_fit();
+    ann
+}
+
+/// Extracts and parses `resources.arsc` from `artifact` (when present and valid) and builds
+/// sanitized [`ResourceAnnotations`] for inline decompilation comments.
+///
+/// Returns `None` when `artifact` is not a ZIP archive, has no `resources.arsc`, fails to
+/// parse, or yields no valid resource annotations.
+#[must_use]
+pub fn resource_annotations_from_artifact(artifact: &Artifact) -> Option<Arc<ResourceAnnotations>> {
+    let table = parse_resources_from_artifact(artifact)?.ok()?;
+    let ann = build_resource_annotations(&table);
+    (!ann.is_empty()).then(|| Arc::new(ann))
 }
 
 fn build_user_comments(program: &Program<'_>, edits: &ProjectEdits) -> UserComments {

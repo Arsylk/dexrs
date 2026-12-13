@@ -7,26 +7,33 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use dexrs_ast::{
-    ElvisDefault, Expr, ExprKind, JType, KBlock, KCall, KCatch, KLambda, KNew, KNull, KType,
-    LambdaBody, LambdaOrigin, Literal, PropRef, PropertyAst, PropertyId, Provenance, RangeKind,
-    RefTarget, Stmt, TemplatePart, WhenArm, WhenCond, WhenExpr, WhenOrigin,
+    ElvisDefault, Expr, ExprKind, JType, JTypeArg, KBlock, KCall, KCatch, KLambda, KNew, KNull,
+    KType, LambdaBody, LambdaOrigin, Literal, PropRef, PropertyAst, PropertyId, Provenance,
+    RangeKind, RefTarget, Stmt, TemplatePart, WhenArm, WhenCond, WhenExpr, WhenOrigin,
 };
 use dexrs_ir::{
     BinOp, Cond, ConstValue, ElemKind, ExternMethod, FieldTarget, Fuel, InvokeKind, InvokeTarget,
     NumKind, TypeHint,
 };
-use dexrs_kotlin::{KotlinProgram, RuntimeRole};
-use dexrs_model::{FieldId, MethodId, Prim, Program, StringId, Subtype, TypeId};
+use dexrs_kotlin::{
+    KmClassifier, KmType, KmTypeParameter, KmTypeProjection, KotlinMetadata, KotlinProgram,
+    RuntimeRole,
+};
+use dexrs_model::{FieldId, MethodId, Prim, Program, StringId, Subtype, Symbols, TypeId};
+use dexrs_types::signature::{
+    ClassSignature, MethodSignature, SigClass, SigType, SigTypeArg, parse_class, parse_method,
+};
 
 use crate::Unverified;
 use crate::canon::{FxBuildHasher, PSEUDO_COMPOSABLE_LAMBDA, PSEUDO_REMEMBER_KEYS};
 use crate::java::expr::{
-    box_desc, box_prim, convert_value, lower_cond, lower_expr, lower_expr_to_type,
-    lower_expr_to_type_id, maybe_erasure_cast, unbox_prim,
+    box_desc, box_prim, convert_value, erase_jtype_in_scope, lower_cond, lower_expr,
+    lower_expr_to_type, lower_expr_to_type_id, maybe_erasure_cast, unbox_prim,
 };
 use crate::java::lower::MethodLowerer;
 use crate::java::{
@@ -3371,7 +3378,590 @@ fn lower_kcall_with_recv<'a>(
             }
         }
     }
+    // A `suspend` call returning a non-`Unit` reference type has JVM return type
+    // `Ljava/lang/Object;`; kotlinc emits `check-cast` to the erased Kotlin return type at the
+    // call site (except in a direct tail-call `return f()`). Derive the callee's declared Kotlin
+    // return type from `@Metadata` `KmFunction.return_type` or the `Continuation<? super T>`
+    // generic signature on `kc.target`'s last parameter — never trust unprinted `res_ty` blindly,
+    // so dropping an explicit `as Sub` on `suspend fun getAny(): Any` cannot be masked.
+    if kc.suspend && need_value && !low.in_tail_return && res_ty.is_reference() {
+        if let Some(declared_tid) = declared_suspend_return_tid(low, kp, kc) {
+            let skip_suspend_unit = symbols.type_desc(declared_tid) == "Lkotlin/Unit;"
+                || kp
+                    .runtime()
+                    .types(RuntimeRole::Unit)
+                    .contains(&declared_tid);
+            if !skip_suspend_unit {
+                let target_tid = erase_jtype_in_scope(low, res_ty);
+                let justified = target_tid.is_some_and(|tt| {
+                    tt == declared_tid
+                        || low.cx.program.is_subtype(declared_tid, tt) == Subtype::Yes
+                });
+                if justified {
+                    let raw_ret_tid = symbols
+                        .get_method(target_mid)
+                        .and_then(|ms| symbols.get_proto(ms.proto))
+                        .map(|p| p.ret);
+                    return maybe_erasure_cast(low, res, raw_ret_tid, res_ty, prov, fuel);
+                }
+            }
+        }
+    }
     Ok(res)
+}
+
+/// Derives the erased JVM reference `TypeId` declared as the Kotlin return type of `suspend` call
+/// `kc` from immutable callee metadata (`@Metadata` `KmFunction.return_type`, JVM generic
+/// `Continuation<? super T>` signature on `kc.target`'s last parameter, or receiver `fun_type` for
+/// `FunctionN.invoke`). Never reads unprinted `expr.ty` on the call expression itself.
+fn declared_suspend_return_tid(
+    low: &MethodLowerer<'_, '_>,
+    kp: &KotlinProgram,
+    kc: &KCall,
+) -> Option<TypeId> {
+    let symbols = low.cx.symbols();
+    // 1. `suspend (...) -> R` functional receiver (`FunctionN.invoke`).
+    if let Some(ms) = symbols.get_method(kc.target) {
+        if is_function_family_type(symbols, Some(kp), ms.class) {
+            if let Some(Expr {
+                kind: ExprKind::Local(id),
+                ..
+            }) = kc.recv.as_ref()
+            {
+                if let Some(ft) = low
+                    .local_decl(*id)
+                    .and_then(|d| d.kotlin.as_ref())
+                    .and_then(|k| k.ty.fun_type.as_deref())
+                {
+                    return erase_jtype_in_scope(low, &ft.ret.ty);
+                }
+            }
+        }
+    }
+
+    let resolved_mid = low
+        .cx
+        .program
+        .resolve_method_def(kc.target, kc.kind)
+        .and_then(|(cid, idx)| {
+            low.cx
+                .program
+                .class_by_id(cid)
+                .methods
+                .get(idx)
+                .map(|d| d.id)
+        })
+        .unwrap_or(kc.target);
+
+    // 2. `@Metadata` `KmFunction.return_type` (program index or `--kotlin-lib`).
+    let km_info: Option<(Option<&[KmTypeParameter]>, &dexrs_kotlin::KmFunction)> = kp
+        .decl_of_method(kc.target)
+        .or_else(|| kp.decl_of_method(resolved_mid))
+        .and_then(|decl| {
+            let kf = kp.index().function(decl)?;
+            let class_tps = match kp.metadata(decl.class).map(|m| &m.metadata) {
+                Some(KotlinMetadata::Class(c)) => Some(c.type_parameters.as_slice()),
+                _ => None,
+            };
+            Some((class_tps, kf))
+        })
+        .or_else(|| {
+            kp.library()
+                .method(kc.target)
+                .or_else(|| kp.library().method(resolved_mid))
+                .and_then(|decl| {
+                    let kf = kp.library().function(decl)?;
+                    let class_tps = match kp.library().metadata(decl.class).map(|m| &m.metadata) {
+                        Some(KotlinMetadata::Class(c)) => Some(c.type_parameters.as_slice()),
+                        _ => None,
+                    };
+                    Some((class_tps, kf))
+                })
+        });
+
+    if let Some((class_tps, kf)) = km_info {
+        if !matches!(kf.return_type.classifier, KmClassifier::TypeParameter(_)) {
+            if let Some(tid) = km_type_to_jvm_erased_tid(
+                symbols,
+                &kf.return_type,
+                &kf.type_parameters,
+                class_tps,
+                0,
+            ) {
+                return Some(tid);
+            }
+        }
+    }
+
+    // 3. JVM generic signature `Continuation<? super T>` on `kc.target`'s last parameter
+    //    (covers R8-renamed classes where `@Metadata` has pre-R8 names, external/library methods
+    //    without `@Metadata`, and generic `suspend` calls with receiver/arg instantiation).
+    if let Some(tid) = suspend_return_from_continuation_sig(low, kp, kc) {
+        return Some(tid);
+    }
+
+    // 4. Fallback for generic `KmFunction` whose return type is a bounded type parameter `T : Bound`.
+    if let Some((class_tps, kf)) = km_info {
+        if matches!(kf.return_type.classifier, KmClassifier::TypeParameter(_)) {
+            return km_type_to_jvm_erased_tid(
+                symbols,
+                &kf.return_type,
+                &kf.type_parameters,
+                class_tps,
+                0,
+            );
+        }
+    }
+
+    None
+}
+
+fn km_type_to_jvm_desc(
+    km: &KmType,
+    fn_tps: &[KmTypeParameter],
+    class_tps: Option<&[KmTypeParameter]>,
+    depth: u8,
+) -> Option<String> {
+    if depth >= 8 {
+        return None;
+    }
+    match &km.classifier {
+        KmClassifier::Class(name) => match name.as_str() {
+            "kotlin/Unit" => Some("Lkotlin/Unit;".to_owned()),
+            "kotlin/Nothing" => None,
+            "kotlin/Boolean" => Some("Ljava/lang/Boolean;".to_owned()),
+            "kotlin/Byte" => Some("Ljava/lang/Byte;".to_owned()),
+            "kotlin/Short" => Some("Ljava/lang/Short;".to_owned()),
+            "kotlin/Char" => Some("Ljava/lang/Character;".to_owned()),
+            "kotlin/Int" => Some("Ljava/lang/Integer;".to_owned()),
+            "kotlin/Long" => Some("Ljava/lang/Long;".to_owned()),
+            "kotlin/Float" => Some("Ljava/lang/Float;".to_owned()),
+            "kotlin/Double" => Some("Ljava/lang/Double;".to_owned()),
+            "kotlin/BooleanArray" => Some("[Z".to_owned()),
+            "kotlin/ByteArray" => Some("[B".to_owned()),
+            "kotlin/ShortArray" => Some("[S".to_owned()),
+            "kotlin/CharArray" => Some("[C".to_owned()),
+            "kotlin/IntArray" => Some("[I".to_owned()),
+            "kotlin/LongArray" => Some("[J".to_owned()),
+            "kotlin/FloatArray" => Some("[F".to_owned()),
+            "kotlin/DoubleArray" => Some("[D".to_owned()),
+            "kotlin/Array" => {
+                let elem_desc = match km.arguments.first() {
+                    Some(KmTypeProjection::Type { type_, .. }) => {
+                        km_type_to_jvm_desc(type_, fn_tps, class_tps, depth + 1)
+                            .unwrap_or_else(|| "Ljava/lang/Object;".to_owned())
+                    }
+                    _ => "Ljava/lang/Object;".to_owned(),
+                };
+                Some(format!("[{elem_desc}"))
+            }
+            "kotlin/Any" => Some("Ljava/lang/Object;".to_owned()),
+            "kotlin/String" => Some("Ljava/lang/String;".to_owned()),
+            "kotlin/CharSequence" => Some("Ljava/lang/CharSequence;".to_owned()),
+            "kotlin/Throwable" => Some("Ljava/lang/Throwable;".to_owned()),
+            "kotlin/Comparable" => Some("Ljava/lang/Comparable;".to_owned()),
+            "kotlin/Cloneable" => Some("Ljava/lang/Cloneable;".to_owned()),
+            "kotlin/Number" => Some("Ljava/lang/Number;".to_owned()),
+            "kotlin/Enum" => Some("Ljava/lang/Enum;".to_owned()),
+            "kotlin/Annotation" => Some("Ljava/lang/annotation/Annotation;".to_owned()),
+            "kotlin/collections/Iterable" | "kotlin/collections/MutableIterable" => {
+                Some("Ljava/lang/Iterable;".to_owned())
+            }
+            "kotlin/collections/Iterator" | "kotlin/collections/MutableIterator" => {
+                Some("Ljava/util/Iterator;".to_owned())
+            }
+            "kotlin/collections/ListIterator" | "kotlin/collections/MutableListIterator" => {
+                Some("Ljava/util/ListIterator;".to_owned())
+            }
+            "kotlin/collections/Collection" | "kotlin/collections/MutableCollection" => {
+                Some("Ljava/util/Collection;".to_owned())
+            }
+            "kotlin/collections/List" | "kotlin/collections/MutableList" => {
+                Some("Ljava/util/List;".to_owned())
+            }
+            "kotlin/collections/Set" | "kotlin/collections/MutableSet" => {
+                Some("Ljava/util/Set;".to_owned())
+            }
+            "kotlin/collections/Map" | "kotlin/collections/MutableMap" => {
+                Some("Ljava/util/Map;".to_owned())
+            }
+            "kotlin/collections/Map.Entry" | "kotlin/collections/MutableMap.MutableEntry" => {
+                Some("Ljava/util/Map$Entry;".to_owned())
+            }
+            other => {
+                if let Some(rest) = other.strip_prefix("kotlin/Function") {
+                    if let Ok(n) = rest.parse::<usize>() {
+                        return Some(format!("Lkotlin/jvm/functions/Function{n};"));
+                    }
+                }
+                if let Some(rest) = other
+                    .strip_prefix("kotlin/coroutines/SuspendFunction")
+                    .or_else(|| other.strip_prefix("kotlin/SuspendFunction"))
+                {
+                    if let Ok(n) = rest.parse::<usize>() {
+                        return Some(format!("Lkotlin/jvm/functions/Function{};", n + 1));
+                    }
+                }
+                Some(dexrs_kotlin::class_descriptor(other))
+            }
+        },
+        KmClassifier::TypeParameter(id) => {
+            let tp = fn_tps
+                .iter()
+                .find(|t| t.id == *id)
+                .or_else(|| class_tps.and_then(|tps| tps.iter().find(|t| t.id == *id)))?;
+            match tp.upper_bounds.first() {
+                Some(bound) => km_type_to_jvm_desc(bound, fn_tps, class_tps, depth + 1),
+                None => Some("Ljava/lang/Object;".to_owned()),
+            }
+        }
+        KmClassifier::TypeAlias(_) => None,
+    }
+}
+
+fn km_type_to_jvm_erased_tid(
+    symbols: &Symbols,
+    km: &KmType,
+    fn_tps: &[KmTypeParameter],
+    class_tps: Option<&[KmTypeParameter]>,
+    depth: u8,
+) -> Option<TypeId> {
+    let desc = km_type_to_jvm_desc(km, fn_tps, class_tps, depth)?;
+    symbols.lookup_type(&desc)
+}
+
+fn suspend_sig_class_tid(symbols: &Symbols, sc: &SigClass) -> Option<TypeId> {
+    let mut desc = String::with_capacity(32);
+    desc.push('L');
+    if !sc.package.is_empty() {
+        desc.push_str(&sc.package);
+        desc.push('/');
+    }
+    for (i, part) in sc.parts.iter().enumerate() {
+        if i > 0 {
+            desc.push('$');
+        }
+        desc.push_str(&part.name);
+    }
+    desc.push(';');
+    symbols.lookup_type(&desc)
+}
+
+fn suspend_cached_method_sig(
+    low: &MethodLowerer<'_, '_>,
+    mid: MethodId,
+    kind: InvokeKind,
+) -> Option<(TypeId, Rc<MethodSignature>)> {
+    let tag: u8 = match kind {
+        InvokeKind::Virtual => 0,
+        InvokeKind::Super => 1,
+        InvokeKind::Direct => 2,
+        InvokeKind::Static => 3,
+        InvokeKind::Interface => 4,
+        InvokeKind::Polymorphic => 5,
+        InvokeKind::Custom => 6,
+    };
+    let key = (mid, tag);
+    if let Some(hit) = low.cx.method_sig_cache.borrow().get(&key) {
+        return hit.clone();
+    }
+    let resolved = low
+        .cx
+        .program
+        .resolve_method_decl(mid, kind)
+        .or_else(|| {
+            let cls = low.cx.symbols().get_method(mid)?.class;
+            low.cx.program.method_decl(mid).map(|d| (cls, d))
+        })
+        .and_then(|(decl_ty, decl)| {
+            let sig = decl.signature?;
+            let msig = parse_method(&sig).ok()?;
+            Some((decl_ty, Rc::new(msig)))
+        });
+    low.cx
+        .method_sig_cache
+        .borrow_mut()
+        .insert(key, resolved.clone());
+    resolved
+}
+
+fn suspend_cached_class_sig(low: &MethodLowerer<'_, '_>, ty: TypeId) -> Option<Rc<ClassSignature>> {
+    if let Some(hit) = low.cx.class_sig_cache.borrow().get(&ty) {
+        return hit.clone();
+    }
+    let parsed = low
+        .cx
+        .program
+        .class_decl(ty)
+        .and_then(|d| d.signature)
+        .and_then(|s| parse_class(&s).ok())
+        .map(Rc::new);
+    low.cx
+        .class_sig_cache
+        .borrow_mut()
+        .insert(ty, parsed.clone());
+    parsed
+}
+
+fn suspend_return_from_continuation_sig(
+    low: &MethodLowerer<'_, '_>,
+    kp: &KotlinProgram,
+    kc: &KCall,
+) -> Option<TypeId> {
+    let symbols = low.cx.symbols();
+    let (decl_ty, msig) = suspend_cached_method_sig(low, kc.target, kc.kind)?;
+    let SigType::Class(cont_sc) = msig.params.last()? else {
+        return None;
+    };
+    let cont_ty = suspend_sig_class_tid(symbols, cont_sc)?;
+    let is_cont = symbols.type_desc(cont_ty) == "Lkotlin/coroutines/Continuation;"
+        || kp
+            .runtime()
+            .types(RuntimeRole::Continuation)
+            .contains(&cont_ty);
+    if !is_cont {
+        return None;
+    }
+    let ret_sig = match cont_sc.parts.last()?.args.first()? {
+        SigTypeArg::Super(t) | SigTypeArg::Exact(t) | SigTypeArg::Extends(t) => t,
+        SigTypeArg::Any => return Some(low.cx.program.object_type()),
+    };
+
+    let mut subst: BTreeMap<&str, TypeId> = BTreeMap::new();
+    let csig = suspend_cached_class_sig(low, decl_ty);
+
+    // Bind class-level type parameters from receiver's generic `JType` when receiver matches `decl_ty`.
+    if let Some(csig) = csig.as_ref() {
+        let recv_jty: Option<JType> = kc.recv.as_ref().map(|r| {
+            if let ExprKind::Local(id) = r.kind {
+                if let Some(ld) = low.local_decl(id) {
+                    return ld.ty.clone();
+                }
+            }
+            r.ty.clone()
+        });
+        if let Some(JType::Class { ty, args, .. }) = recv_jty {
+            if ty == decl_ty {
+                for (tp, arg) in csig.type_params.iter().zip(&args) {
+                    let arg_jty = match arg {
+                        JTypeArg::Type(t) | JTypeArg::Extends(t) | JTypeArg::Super(t) => Some(t),
+                        JTypeArg::Any => None,
+                    };
+                    if let Some(tid) = arg_jty.and_then(|t| erase_jtype_in_scope(low, t)) {
+                        subst.insert(&tp.name, tid);
+                    }
+                }
+            }
+        }
+    }
+
+    // Bind method-level type parameters from receiver (extension) or call arguments (including
+    // `SuspendLambda` class signatures for `withContext` / `coroutineScope`-style builders).
+    if !msig.type_params.is_empty() {
+        let non_cont_params = msig
+            .params
+            .get(..msig.params.len().saturating_sub(1))
+            .unwrap_or(&[]);
+        let ext_shift =
+            usize::from(kc.recv.is_some() && non_cont_params.len() == kc.args.len() + 1);
+        if ext_shift == 1 {
+            if let (Some(p_sig), Some(recv_e)) = (non_cont_params.first(), kc.recv.as_ref()) {
+                bind_sig_var_from_expr(low, kp, p_sig, recv_e, &mut subst, 0);
+            }
+        }
+        for ka in &kc.args {
+            if let Some(p_sig) = non_cont_params.get(ext_shift + ka.param as usize) {
+                bind_sig_var_from_expr(low, kp, p_sig, &ka.value, &mut subst, 0);
+            }
+        }
+    }
+
+    // Fallback to type-parameter upper bounds for any unbound type variable.
+    for tp in &msig.type_params {
+        if !subst.contains_key(tp.name.as_ref()) {
+            let bound = tp
+                .class_bound
+                .as_ref()
+                .or_else(|| tp.interface_bounds.first());
+            if let Some(tid) = bound.and_then(|b| erase_sig_type_tid(symbols, b, &subst, 0)) {
+                subst.insert(&tp.name, tid);
+            }
+        }
+    }
+    if let Some(csig) = csig.as_ref() {
+        for tp in &csig.type_params {
+            if !subst.contains_key(tp.name.as_ref()) {
+                let bound = tp
+                    .class_bound
+                    .as_ref()
+                    .or_else(|| tp.interface_bounds.first());
+                if let Some(tid) = bound.and_then(|b| erase_sig_type_tid(symbols, b, &subst, 0)) {
+                    subst.insert(&tp.name, tid);
+                }
+            }
+        }
+    }
+
+    erase_sig_type_tid(symbols, ret_sig, &subst, 0)
+}
+
+fn bind_sig_var_from_expr<'s>(
+    low: &MethodLowerer<'_, '_>,
+    kp: &KotlinProgram,
+    p_sig: &'s SigType,
+    arg: &Expr,
+    subst: &mut BTreeMap<&'s str, TypeId>,
+    depth: u8,
+) {
+    if depth >= 6 {
+        return;
+    }
+    let symbols = low.cx.symbols();
+    // Suspend lambda passed to `withContext`/`coroutineScope`: read its `SuspendClass`'s
+    // `FunctionN<..., Continuation<? super R>, Object>` interface signature from DEX ground truth.
+    if let ExprKind::KLambda(lam) = &arg.kind {
+        if let LambdaOrigin::SuspendClass(cid) = lam.origin {
+            if let SigType::Class(p_sc) = p_sig {
+                let lam_ty = low.cx.program.class_by_id(cid).ty;
+                if let Some(lcsig) = suspend_cached_class_sig(low, lam_ty) {
+                    for iface in &lcsig.interfaces {
+                        if suspend_sig_class_tid(symbols, iface)
+                            == suspend_sig_class_tid(symbols, p_sc)
+                        {
+                            let p_args = p_sc.parts.last().map_or(&[][..], |p| p.args.as_slice());
+                            let a_args = iface.parts.last().map_or(&[][..], |p| p.args.as_slice());
+                            for (pa, aa) in p_args.iter().zip(a_args) {
+                                bind_sig_type_arg_pair(symbols, pa, aa, subst, depth + 1);
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let arg_jty = if let ExprKind::Local(id) = arg.kind {
+        low.local_decl(id)
+            .map_or_else(|| arg.ty.clone(), |d| d.ty.clone())
+    } else {
+        arg.ty.clone()
+    };
+    let _ = kp;
+    bind_sig_var_from_jtype(low, p_sig, &arg_jty, subst, depth);
+}
+
+fn bind_sig_type_arg_pair<'s>(
+    symbols: &Symbols,
+    p_arg: &'s SigTypeArg,
+    a_arg: &SigTypeArg,
+    subst: &mut BTreeMap<&'s str, TypeId>,
+    depth: u8,
+) {
+    if depth >= 6 {
+        return;
+    }
+    let (
+        SigTypeArg::Exact(pt) | SigTypeArg::Extends(pt) | SigTypeArg::Super(pt),
+        SigTypeArg::Exact(at) | SigTypeArg::Extends(at) | SigTypeArg::Super(at),
+    ) = (p_arg, a_arg)
+    else {
+        return;
+    };
+    match (pt, at) {
+        (SigType::TypeVar(name), concrete) => {
+            if !subst.contains_key(name.as_ref()) {
+                if let Some(tid) = erase_sig_type_tid(symbols, concrete, subst, 0) {
+                    subst.insert(name.as_ref(), tid);
+                }
+            }
+        }
+        (SigType::Class(psc), SigType::Class(asc))
+            if suspend_sig_class_tid(symbols, psc) == suspend_sig_class_tid(symbols, asc) =>
+        {
+            let p_args = psc.parts.last().map_or(&[][..], |p| p.args.as_slice());
+            let a_args = asc.parts.last().map_or(&[][..], |p| p.args.as_slice());
+            for (pa, aa) in p_args.iter().zip(a_args) {
+                bind_sig_type_arg_pair(symbols, pa, aa, subst, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn bind_sig_var_from_jtype<'s>(
+    low: &MethodLowerer<'_, '_>,
+    p_sig: &'s SigType,
+    arg_jty: &JType,
+    subst: &mut BTreeMap<&'s str, TypeId>,
+    depth: u8,
+) {
+    if depth >= 6 {
+        return;
+    }
+    let symbols = low.cx.symbols();
+    match p_sig {
+        SigType::TypeVar(name) => {
+            if !subst.contains_key(name.as_ref()) {
+                if let Some(tid) = erase_jtype_in_scope(low, arg_jty) {
+                    subst.insert(name.as_ref(), tid);
+                }
+            }
+        }
+        SigType::Class(psc) => {
+            if let JType::Class { ty, args, .. } = arg_jty {
+                if suspend_sig_class_tid(symbols, psc) == Some(*ty) {
+                    let p_args = psc.parts.last().map_or(&[][..], |p| p.args.as_slice());
+                    for (pa, aa) in p_args.iter().zip(args) {
+                        let (
+                            SigTypeArg::Exact(pt) | SigTypeArg::Extends(pt) | SigTypeArg::Super(pt),
+                            JTypeArg::Type(at) | JTypeArg::Extends(at) | JTypeArg::Super(at),
+                        ) = (pa, aa)
+                        else {
+                            continue;
+                        };
+                        bind_sig_var_from_jtype(low, pt, at, subst, depth + 1);
+                    }
+                }
+            }
+        }
+        SigType::Array { dims, elem } => {
+            let mut cur = arg_jty;
+            for _ in 0..*dims {
+                let JType::Array(inner) = cur else {
+                    return;
+                };
+                cur = inner;
+            }
+            bind_sig_var_from_jtype(low, elem, cur, subst, depth + 1);
+        }
+        SigType::Base(_) => {}
+    }
+}
+
+fn erase_sig_type_tid(
+    symbols: &Symbols,
+    st: &SigType,
+    subst: &BTreeMap<&str, TypeId>,
+    depth: u8,
+) -> Option<TypeId> {
+    if depth >= 8 {
+        return None;
+    }
+    match st {
+        SigType::Base(p) => symbols.lookup_type(prim_desc(*p)),
+        SigType::TypeVar(name) => subst.get(name.as_ref()).copied(),
+        SigType::Class(sc) => suspend_sig_class_tid(symbols, sc),
+        SigType::Array { dims, elem } => {
+            let elem_tid = erase_sig_type_tid(symbols, elem, subst, depth + 1)?;
+            let mut desc = String::with_capacity(usize::from(*dims) + 32);
+            for _ in 0..*dims {
+                desc.push('[');
+            }
+            desc.push_str(symbols.type_desc(elem_tid));
+            symbols.lookup_type(&desc)
+        }
+    }
 }
 
 fn lower_knew<'a>(
