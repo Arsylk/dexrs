@@ -314,7 +314,15 @@ pub fn classify_jdk_throw(class: &str, name: &str, detail: &str) -> Option<&'sta
             ) {
                 return Some("Ljava/lang/StringIndexOutOfBoundsException;");
             }
-            if matches!(class, "Ljava/lang/System;" | "Ljava/util/Arrays;") {
+            if matches!(class, "Ljava/lang/System;" | "Ljava/util/Arrays;")
+                || matches!(
+                    (class, name),
+                    (
+                        "Ljava/util/zip/CRC32;" | "Ljava/util/zip/Adler32;",
+                        "update"
+                    )
+                )
+            {
                 return Some("Ljava/lang/ArrayIndexOutOfBoundsException;");
             }
             return Some("Ljava/lang/IndexOutOfBoundsException;");

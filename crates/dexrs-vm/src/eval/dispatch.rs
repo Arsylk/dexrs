@@ -8,13 +8,20 @@
 
 use std::rc::Rc;
 
-use dexrs_model::{AccessFlags, ExternalKind, InvokeKind, MethodId, Resolution, Role, TypeId};
+use dexrs_model::{
+    AccessFlags, ExternalKind, FieldId, InvokeKind, MethodId, Resolution, Role, TypeId,
+};
+use dexrs_plugin::WireValue;
 
 use super::{Evaluator, Missing};
 use crate::jdk::{self, Host, JdkMember};
 use crate::options::DeobfOptions;
+use crate::policy::{HookAction, HookCall, MemberKey};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
-use crate::value::{EvalValue, Heap, Obj, ObjId};
+use crate::sandbox::{MissingEnvKind, default_eval_of, unescape_java_unicode};
+use crate::value::{
+    ArrData, BoxKind, EvalValue, Heap, Obj, ObjId, Origin, ScratchObj, is_reference, wire_units,
+};
 
 /// The text of a method reference: its class, name and descriptor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,14 +221,26 @@ impl Evaluator<'_, '_> {
         names: &MethodNames,
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
-        if self.is_sandbox() {
+        if self.policy.is_sandbox() {
             if let Some(mocked) = self.try_mock_call(names, args) {
                 return mocked;
+            }
+            if let Some(wired) = self.try_method_wire(kind, names, args) {
+                return wired;
+            }
+            if let Some(hooked) = self.try_hook_host(kind, names, args) {
+                return hooked;
+            }
+            if let Some(bridge) = self.try_dexrs_vm_bridge(kind, names, args) {
+                return bridge;
             }
             if kind != InvokeKind::Static {
                 if let Some(apk) = self.try_apk_context_call(names, args) {
                     return apk;
                 }
+            }
+            if let Some(logged) = self.try_silent_logging_call(kind, names, args) {
+                return logged;
             }
         }
         if kind == InvokeKind::Super {
@@ -246,7 +265,22 @@ impl Evaluator<'_, '_> {
                 if &*names.class == "Ljava/lang/Object;" && &*names.name == "<init>" {
                     return self.object_init(args);
                 }
-                if let Some((def, access, class, has_code)) = self.program_def(m, kind)? {
+                let prog_def = match self.program_def(m, kind) {
+                    Ok(v) => v,
+                    Err(r) => {
+                        if matches!(r.reason, Reason::Unmodelled | Reason::Platform) {
+                            self.record_missing_env(
+                                MissingEnvKind::Method,
+                                &names.class,
+                                &names.name,
+                                &names.desc,
+                                r.to_string(),
+                            );
+                        }
+                        return Err(r);
+                    }
+                };
+                if let Some((def, access, class, has_code)) = prog_def {
                     if kind == InvokeKind::Static {
                         self.note_init(class);
                         if self.is_sandbox() {
@@ -295,8 +329,1036 @@ impl Evaluator<'_, '_> {
             }
             InvokeKind::Virtual | InvokeKind::Interface => self.dispatch(kind, m, names, args),
             InvokeKind::Polymorphic | InvokeKind::Custom => {
+                self.record_missing_env(
+                    MissingEnvKind::Method,
+                    &names.class,
+                    &names.name,
+                    &names.desc,
+                    "invoke-polymorphic or invoke-custom",
+                );
                 refuse(Reason::Unmodelled, "invoke-polymorphic or invoke-custom")
             }
+        }
+    }
+
+    /// Resolves a textual [`MemberKey`] to a concrete program method definition.
+    fn resolve_program_member(
+        &self,
+        key: &MemberKey,
+    ) -> Option<(MethodId, AccessFlags, TypeId, bool)> {
+        let p = self.cx.program;
+        let s = p.symbols();
+        let ty = s.lookup_type(&key.class)?;
+        if !self.is_program_class(ty) {
+            return None;
+        }
+        let name = s.lookup_string(&key.name)?;
+        let proto = s.lookup_proto_desc(&key.descriptor)?;
+        let mid = s.find_method(ty, name, proto)?;
+        let (cd, idx) = p.method_def(mid)?;
+        let md = cd.methods.get(idx)?;
+        Some((md.id, md.access, cd.ty, md.code.is_some()))
+    }
+
+    /// Checks `policy.sandbox.method_wires` for a matching declarative redirect, guarded by
+    /// `self.wired_active` so a replacement may call back into the original method.
+    fn try_method_wire(
+        &mut self,
+        kind: InvokeKind,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        if self.policy.sandbox.method_wires.is_empty() {
+            return None;
+        }
+        let exact_key = MemberKey {
+            class: names.class.to_string(),
+            name: names.name.to_string(),
+            descriptor: names.desc.to_string(),
+        };
+        let matched = if let Some(repl) = self.policy.sandbox.method_wires.get(&exact_key) {
+            Some((exact_key, repl.clone()))
+        } else if matches!(kind, InvokeKind::Virtual | InvokeKind::Interface) {
+            args.first()
+                .and_then(|a| self.heap.runtime_desc(a))
+                .filter(|rc| **rc != *names.class)
+                .and_then(|rc| {
+                    let rt_key = MemberKey {
+                        class: rc.to_string(),
+                        name: names.name.to_string(),
+                        descriptor: names.desc.to_string(),
+                    };
+                    self.policy
+                        .sandbox
+                        .method_wires
+                        .get(&rt_key)
+                        .cloned()
+                        .map(|repl| (rt_key, repl))
+                })
+        } else {
+            None
+        };
+        let (target_key, repl_key) = matched?;
+        if self.wired_active.contains(&target_key) {
+            return None;
+        }
+        Some(self.run_method_wire(kind, names, args, target_key, &repl_key))
+    }
+
+    fn run_method_wire(
+        &mut self,
+        kind: InvokeKind,
+        _names: &MethodNames,
+        args: &[EvalValue],
+        target_key: MemberKey,
+        repl_key: &MemberKey,
+    ) -> EvalResult<Option<EvalValue>> {
+        if self.wired_active.len() >= self.policy.max_depth {
+            return refuse(Reason::Depth, "method wire depth");
+        }
+        let Some((repl_id, repl_access, repl_class, repl_has_code)) =
+            self.resolve_program_member(repl_key)
+        else {
+            return refuse(Reason::Unmodelled, "method wire replacement not found");
+        };
+        let Some((target_params, target_ret)) =
+            dexrs_ir::split_method_descriptor(&target_key.descriptor)
+        else {
+            return refuse(Reason::Unmodelled, "method wire target descriptor");
+        };
+        let Some((repl_params, repl_ret)) = dexrs_ir::split_method_descriptor(&repl_key.descriptor)
+        else {
+            return refuse(Reason::Unmodelled, "method wire replacement descriptor");
+        };
+        if !wire_return_compatible(target_ret, repl_ret) {
+            return refuse(Reason::Unmodelled, "method wire return type mismatch");
+        }
+        let target_is_void = target_ret == "V";
+        let target_is_static = kind == InvokeKind::Static;
+        let repl_is_static = repl_access.is_static();
+
+        let call_args: &[EvalValue] = if repl_is_static {
+            if target_is_static && args.len() == repl_params.len() {
+                // Static `(A)R` -> static `(A)R`.
+                if !target_params
+                    .iter()
+                    .zip(repl_params.iter())
+                    .all(|(t, r)| wire_param_compatible(t, r))
+                {
+                    return refuse(Reason::Unmodelled, "method wire parameter type mismatch");
+                }
+                args
+            } else if !target_is_static && args.len() == repl_params.len() {
+                // Instance `(A)R` -> static `(Ltarget;A)R` with `this` as arg 0.
+                let Some(first_param) = repl_params.first() else {
+                    return refuse(Reason::Unmodelled, "method wire argument count mismatch");
+                };
+                if !is_ref_descriptor(first_param) {
+                    return refuse(
+                        Reason::Unmodelled,
+                        "method wire receiver parameter type mismatch",
+                    );
+                }
+                if !target_params
+                    .iter()
+                    .zip(repl_params.iter().skip(1))
+                    .all(|(t, r)| wire_param_compatible(t, r))
+                {
+                    return refuse(Reason::Unmodelled, "method wire parameter type mismatch");
+                }
+                args
+            } else if !target_is_static && args.len() == repl_params.len() + 1 {
+                // Instance `(A)R` -> static `(A)R` dropping `this`.
+                if !target_params
+                    .iter()
+                    .zip(repl_params.iter())
+                    .all(|(t, r)| wire_param_compatible(t, r))
+                {
+                    return refuse(Reason::Unmodelled, "method wire parameter type mismatch");
+                }
+                args.get(1..).unwrap_or(&[])
+            } else {
+                return refuse(Reason::Unmodelled, "method wire argument count mismatch");
+            }
+        } else {
+            if target_is_static || args.len() != repl_params.len() + 1 {
+                return refuse(Reason::Unmodelled, "method wire argument count mismatch");
+            }
+            let Some(recv) = args.first() else {
+                return refuse(Reason::Unmodelled, "method wire missing receiver");
+            };
+            if recv.is_null() {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    None,
+                    "null receiver",
+                );
+            }
+            if !matches!(
+                recv,
+                EvalValue::Ref(_) | EvalValue::Class(_) | EvalValue::Opaque(_)
+            ) {
+                return refuse(Reason::Unmodelled, "method wire receiver type mismatch");
+            }
+            if let Some(rc) = self.heap.runtime_desc(recv) {
+                let compat = *rc == repl_key.class
+                    || matches!(self.instance_of(recv, &repl_key.class), Ok(true))
+                    || self
+                        .cx
+                        .program
+                        .symbols()
+                        .lookup_type(&rc)
+                        .is_some_and(|sub| {
+                            matches!(
+                                self.cx.program.is_subtype(sub, repl_class),
+                                dexrs_model::Subtype::Yes
+                            )
+                        });
+                if !compat {
+                    return refuse(Reason::Unmodelled, "method wire receiver type mismatch");
+                }
+            }
+            if !target_params
+                .iter()
+                .zip(repl_params.iter())
+                .all(|(t, r)| wire_param_compatible(t, r))
+            {
+                return refuse(Reason::Unmodelled, "method wire parameter type mismatch");
+            }
+            args
+        };
+
+        self.charge(1)?;
+        self.wired_active.push(target_key);
+        let out = (|| {
+            if repl_is_static {
+                self.note_init(repl_class);
+                self.ensure_clinit(repl_class)?;
+            }
+            self.interpret(repl_id, repl_access, repl_has_code, call_args)
+        })();
+        self.wired_active.pop();
+        match out {
+            Ok(_) if target_is_void => Ok(None),
+            other => other,
+        }
+    }
+
+    fn is_wired_active(&self, kind: InvokeKind, names: &MethodNames, args: &[EvalValue]) -> bool {
+        if self.wired_active.is_empty() {
+            return false;
+        }
+        let runtime_class = matches!(kind, InvokeKind::Virtual | InvokeKind::Interface)
+            .then(|| args.first().and_then(|a| self.heap.runtime_desc(a)))
+            .flatten();
+        self.wired_active.iter().any(|k| {
+            k.name == *names.name
+                && k.descriptor == *names.desc
+                && (k.class == *names.class
+                    || runtime_class.as_deref().is_some_and(|rc| k.class == rc))
+        })
+    }
+
+    fn build_hook_call(
+        &self,
+        kind: InvokeKind,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> HookCall {
+        let is_static = kind == InvokeKind::Static;
+        let mut wire_args = Vec::with_capacity(args.len());
+        for (idx, val) in args.iter().enumerate() {
+            let desc: &str = if !is_static && idx == 0 {
+                &names.class
+            } else {
+                let param_idx = if is_static { idx } else { idx - 1 };
+                names
+                    .params
+                    .get(param_idx)
+                    .map_or("Ljava/lang/Object;", |s| &**s)
+            };
+            let exported = self.heap.export(val, desc).unwrap_or_else(|| {
+                let ty = self
+                    .opaque_type(val)
+                    .map(str::to_owned)
+                    .or_else(|| self.heap.runtime_desc(val).map(|r| r.to_string()))
+                    .unwrap_or_else(|| desc.to_owned());
+                WireValue::Unknown {
+                    ty: ty.into_boxed_str(),
+                    receiver: false,
+                }
+            });
+            wire_args.push(exported);
+        }
+        HookCall {
+            class: names.class.to_string(),
+            name: names.name.to_string(),
+            descriptor: names.desc.to_string(),
+            is_static,
+            args: wire_args,
+        }
+    }
+
+    /// Consults `self.hook_host` before method dispatch in `EvalMode::Sandbox` (skipped while
+    /// re-entering an actively wired target).
+    fn try_hook_host(
+        &mut self,
+        kind: InvokeKind,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        self.hook_host.as_ref()?;
+        if self.is_wired_active(kind, names, args) {
+            return None;
+        }
+        let call = self.build_hook_call(kind, names, args);
+        if let Err(r) = self.charge(1) {
+            return Some(Err(r));
+        }
+        let action = match self.hook_host.as_mut()?.on_call(&call) {
+            Ok(a) => a,
+            Err(r) => return Some(Err(r)),
+        };
+        match action {
+            HookAction::Proceed => None,
+            HookAction::Return(val) => Some(self.apply_hook_return(&names.ret, val)),
+            HookAction::Throw { class, message } => {
+                Some(self.throw_runtime(&class, message.as_deref(), "hook threw"))
+            }
+        }
+    }
+
+    fn apply_hook_return(
+        &mut self,
+        ret_desc: &str,
+        value: Option<WireValue>,
+    ) -> EvalResult<Option<EvalValue>> {
+        if ret_desc == "V" {
+            return Ok(None);
+        }
+        let Some(w) = value else {
+            return refuse(Reason::Unmodelled, "hook returned void for non-void method");
+        };
+        self.charge(1u64.saturating_add(wire_units(&w) as u64))?;
+        self.import(&w, Origin::Fresh).map(Some)
+    }
+
+    /// Sandbox-only `Ldexrs/Vm;` bridge intrinsics allowing `.java` overlays to invoke any
+    /// program method or read/write any program field (including Unicode/confusable names,
+    /// Java keywords, and `private` members) using pure-ASCII `\uXXXX` escapes.
+    ///
+    /// Never fires in [`EvalMode::PureFold`](crate::EvalMode::PureFold).
+    fn try_dexrs_vm_bridge(
+        &mut self,
+        kind: InvokeKind,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        if !self.is_sandbox() || kind != InvokeKind::Static || &*names.class != "Ldexrs/Vm;" {
+            return None;
+        }
+        let op: fn(&mut Self, &[EvalValue]) -> EvalResult<Option<EvalValue>> = match (
+            &*names.name,
+            &*names.desc,
+        ) {
+            (
+                "callStatic",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+            ) => Self::vm_bridge_call_static,
+            (
+                "callVirtual",
+                "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+            ) => Self::vm_bridge_call_virtual,
+            (
+                "callDirect",
+                "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+            ) => Self::vm_bridge_call_direct,
+            (
+                "newInstance",
+                "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+            ) => Self::vm_bridge_new_instance,
+            (
+                "getStatic",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
+            ) => Self::vm_bridge_get_static,
+            (
+                "setStatic",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V",
+            ) => Self::vm_bridge_set_static,
+            (
+                "getField",
+                "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
+            ) => Self::vm_bridge_get_field,
+            (
+                "setField",
+                "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V",
+            ) => Self::vm_bridge_set_field,
+            _ => return None,
+        };
+        if self.depth() > self.policy.max_depth {
+            return Some(refuse(Reason::Depth, "Ldexrs/Vm; call depth"));
+        }
+        self.reflect_depth += 1;
+        let out = op(self, args);
+        self.reflect_depth -= 1;
+        Some(out)
+    }
+
+    fn vm_bridge_call_static(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let class_desc = normalize_class_desc(&self.vm_string_arg(args, 0, "classDesc")?);
+        let method_name = self.vm_string_arg(args, 1, "methodName")?;
+        let proto_desc = self.vm_string_arg(args, 2, "protoDesc")?;
+        let varargs = args.get(3).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; argument count",
+        ))?;
+        let (params, ret) = dexrs_ir::split_method_descriptor(&proto_desc).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; invalid protoDesc",
+        ))?;
+        if method_name == "<clinit>" || method_name == "<init>" {
+            return refuse(
+                Reason::Unmodelled,
+                "Ldexrs/Vm; cannot invoke <clinit> or <init> via callStatic",
+            );
+        }
+        let (target_mid, _, _) = self.resolve_vm_program_method(
+            &class_desc,
+            &method_name,
+            &proto_desc,
+            true,
+            None,
+            false,
+        )?;
+        let unboxed = self.vm_unbox_varargs(varargs, &params)?;
+        let out = self.invoke_inner(InvokeKind::Static, target_mid, &unboxed)?;
+        self.vm_box_return(out, ret).map(Some)
+    }
+
+    fn vm_bridge_call_virtual(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.vm_bridge_call_instance(args, false)
+    }
+
+    fn vm_bridge_call_direct(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.vm_bridge_call_instance(args, true)
+    }
+
+    fn vm_bridge_call_instance(
+        &mut self,
+        args: &[EvalValue],
+        direct: bool,
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let recv = args.first().cloned().ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; missing receiver",
+        ))?;
+        if recv.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                None,
+                "Ldexrs/Vm; null receiver",
+            );
+        }
+        let class_desc = normalize_class_desc(&self.vm_string_arg(args, 1, "classDesc")?);
+        let method_name = self.vm_string_arg(args, 2, "methodName")?;
+        let proto_desc = self.vm_string_arg(args, 3, "protoDesc")?;
+        let varargs = args.get(4).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; argument count",
+        ))?;
+        let (params, ret) = dexrs_ir::split_method_descriptor(&proto_desc).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; invalid protoDesc",
+        ))?;
+        if method_name == "<init>" || method_name == "<clinit>" {
+            return refuse(
+                Reason::Unmodelled,
+                "Ldexrs/Vm; use newInstance for <init> and do not invoke <clinit>",
+            );
+        }
+        let (target_mid, decl_ty, is_interface) = self.resolve_vm_program_method(
+            &class_desc,
+            &method_name,
+            &proto_desc,
+            false,
+            Some(direct),
+            !direct,
+        )?;
+        let decl_desc = self.desc(decl_ty).to_owned();
+        self.check_vm_receiver(&recv, &decl_desc)?;
+        let unboxed = self.vm_unbox_varargs(varargs, &params)?;
+        let mut full_args = Vec::with_capacity(1 + unboxed.len());
+        full_args.push(recv);
+        full_args.extend(unboxed);
+        let invoke_kind = if direct {
+            InvokeKind::Direct
+        } else if is_interface {
+            InvokeKind::Interface
+        } else {
+            InvokeKind::Virtual
+        };
+        let out = self.invoke_inner(invoke_kind, target_mid, &full_args)?;
+        self.vm_box_return(out, ret).map(Some)
+    }
+
+    fn vm_bridge_new_instance(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let class_desc = normalize_class_desc(&self.vm_string_arg(args, 0, "classDesc")?);
+        let ctor_proto = self.vm_string_arg(args, 1, "ctorProtoDesc")?;
+        let varargs = args.get(2).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; argument count",
+        ))?;
+        let (params, ret) = dexrs_ir::split_method_descriptor(&ctor_proto).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; invalid ctorProtoDesc",
+        ))?;
+        if ret != "V" {
+            return refuse(
+                Reason::Unmodelled,
+                "Ldexrs/Vm; constructor proto must return V",
+            );
+        }
+        let (ctor_mid, ty, is_interface) =
+            self.resolve_vm_program_method(&class_desc, "<init>", &ctor_proto, false, None, false)?;
+        if is_interface
+            || self
+                .cx
+                .program
+                .class(ty)
+                .is_some_and(dexrs_model::ClassDef::is_abstract)
+        {
+            return self.throw_runtime(
+                "Ljava/lang/InstantiationError;",
+                None,
+                "InstantiationError",
+            );
+        }
+        let unboxed = self.vm_unbox_varargs(varargs, &params)?;
+        self.note_init(ty);
+        self.ensure_clinit(ty)?;
+        let class_rc: Rc<str> = Rc::from(self.desc(ty));
+        let obj_id = self.heap.alloc(Obj::Scratch(ScratchObj {
+            class: class_rc,
+            fields: std::collections::BTreeMap::new(),
+        }))?;
+        let new_obj = EvalValue::Ref(obj_id);
+        let mut full_args = Vec::with_capacity(1 + unboxed.len());
+        full_args.push(new_obj.clone());
+        full_args.extend(unboxed);
+        self.invoke_inner(InvokeKind::Direct, ctor_mid, &full_args)?;
+        Ok(Some(new_obj))
+    }
+
+    fn vm_bridge_get_static(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let class_desc = normalize_class_desc(&self.vm_string_arg(args, 0, "classDesc")?);
+        let field_name = self.vm_string_arg(args, 1, "fieldName")?;
+        let field_desc = self.vm_string_arg(args, 2, "fieldDesc")?;
+        if let Some(mocked) = self.try_mock_field(&class_desc, &field_name, &field_desc) {
+            let val = mocked?;
+            return self.vm_box_value(val, &field_desc).map(Some);
+        }
+        let (fid, decl_ty) =
+            self.resolve_vm_program_field(&class_desc, &field_name, &field_desc, true)?;
+        let decl_desc = self.desc(decl_ty).to_owned();
+        if decl_desc != class_desc {
+            if let Some(mocked) = self.try_mock_field(&decl_desc, &field_name, &field_desc) {
+                let val = mocked?;
+                return self.vm_box_value(val, &field_desc).map(Some);
+            }
+        }
+        self.note_init(decl_ty);
+        self.ensure_clinit(decl_ty)?;
+        let val = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.statics.get_mutable(fid))
+            .cloned()
+            .unwrap_or_else(|| default_eval_of(&field_desc));
+        self.vm_box_value(val, &field_desc).map(Some)
+    }
+
+    fn vm_bridge_set_static(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let class_desc = normalize_class_desc(&self.vm_string_arg(args, 0, "classDesc")?);
+        let field_name = self.vm_string_arg(args, 1, "fieldName")?;
+        let field_desc = self.vm_string_arg(args, 2, "fieldDesc")?;
+        let raw_val = args.get(3).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; argument count",
+        ))?;
+        let (fid, decl_ty) =
+            self.resolve_vm_program_field(&class_desc, &field_name, &field_desc, true)?;
+        let unboxed = self.vm_unbox_value(raw_val, &field_desc)?;
+        self.note_init(decl_ty);
+        self.ensure_clinit(decl_ty)?;
+        let Some(sb) = &mut self.sandbox else {
+            return refuse(Reason::Store, "Ldexrs/Vm;.setStatic requires sandbox state");
+        };
+        sb.statics.put_mutable(fid, unboxed);
+        Ok(None)
+    }
+
+    fn vm_bridge_get_field(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let recv = args.first().cloned().ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; missing receiver",
+        ))?;
+        if recv.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                None,
+                "Ldexrs/Vm;.getField null receiver",
+            );
+        }
+        let class_desc = normalize_class_desc(&self.vm_string_arg(args, 1, "classDesc")?);
+        let field_name = self.vm_string_arg(args, 2, "fieldName")?;
+        let field_desc = self.vm_string_arg(args, 3, "fieldDesc")?;
+        let (fid, decl_ty) =
+            self.resolve_vm_program_field(&class_desc, &field_name, &field_desc, false)?;
+        let decl_desc = self.desc(decl_ty).to_owned();
+        self.check_vm_receiver(&recv, &decl_desc)?;
+        let EvalValue::Ref(id) = recv else {
+            return refuse(
+                Reason::Unmodelled,
+                "Ldexrs/Vm;.getField requires a program instance",
+            );
+        };
+        let val = match self.heap.get(id) {
+            Some(Obj::Scratch(s)) => s
+                .fields
+                .get(&fid)
+                .cloned()
+                .unwrap_or_else(|| default_eval_of(&field_desc)),
+            _ => {
+                return refuse(
+                    Reason::Unmodelled,
+                    "Ldexrs/Vm;.getField requires a scratch program instance",
+                );
+            }
+        };
+        self.vm_box_value(val, &field_desc).map(Some)
+    }
+
+    fn vm_bridge_set_field(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let recv = args.first().cloned().ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; missing receiver",
+        ))?;
+        if recv.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                None,
+                "Ldexrs/Vm;.setField null receiver",
+            );
+        }
+        let class_desc = normalize_class_desc(&self.vm_string_arg(args, 1, "classDesc")?);
+        let field_name = self.vm_string_arg(args, 2, "fieldName")?;
+        let field_desc = self.vm_string_arg(args, 3, "fieldDesc")?;
+        let raw_val = args.get(4).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; argument count",
+        ))?;
+        let (fid, decl_ty) =
+            self.resolve_vm_program_field(&class_desc, &field_name, &field_desc, false)?;
+        let decl_desc = self.desc(decl_ty).to_owned();
+        self.check_vm_receiver(&recv, &decl_desc)?;
+        let unboxed = self.vm_unbox_value(raw_val, &field_desc)?;
+        let EvalValue::Ref(id) = recv else {
+            return refuse(
+                Reason::Unmodelled,
+                "Ldexrs/Vm;.setField requires a program instance",
+            );
+        };
+        match self.heap.get_mut(id) {
+            Some(Obj::Scratch(s)) => {
+                s.fields.insert(fid, unboxed);
+                Ok(None)
+            }
+            _ => refuse(
+                Reason::Store,
+                "Ldexrs/Vm;.setField requires a scratch program instance",
+            ),
+        }
+    }
+
+    fn vm_string_arg(
+        &mut self,
+        args: &[EvalValue],
+        idx: usize,
+        label: &'static str,
+    ) -> EvalResult<String> {
+        let v = args.get(idx).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; argument count",
+        ))?;
+        if v.is_null() {
+            return self.throw_runtime("Ljava/lang/NullPointerException;", Some(label), label);
+        }
+        let Some(units) = self.heap.str_of(v)? else {
+            return self.throw_runtime("Ljava/lang/NullPointerException;", Some(label), label);
+        };
+        self.charge(1u64.saturating_add(units.len() as u64))?;
+        let raw = String::from_utf16(&units)
+            .map_err(|_| Refusal::new(Reason::Unmodelled, "Ldexrs/Vm; invalid UTF-16 string"))?;
+        unescape_java_unicode(&raw)
+            .map_err(|_| Refusal::new(Reason::Unmodelled, "Ldexrs/Vm; malformed \\uXXXX escape"))
+    }
+
+    fn check_vm_receiver(&self, recv: &EvalValue, target_desc: &str) -> EvalResult<()> {
+        match recv {
+            EvalValue::Opaque(_) => {
+                if self.opaque_type(recv) == Some(target_desc) || self.fits(recv, target_desc)? {
+                    Ok(())
+                } else {
+                    refuse(Reason::Opaque, "Ldexrs/Vm; opaque receiver type mismatch")
+                }
+            }
+            other => {
+                if self.instance_of(other, target_desc)? {
+                    Ok(())
+                } else {
+                    refuse(Reason::Unmodelled, "Ldexrs/Vm; receiver type mismatch")
+                }
+            }
+        }
+    }
+
+    fn resolve_vm_program_method(
+        &mut self,
+        class_desc: &str,
+        method_name: &str,
+        proto_desc: &str,
+        want_static: bool,
+        want_direct: Option<bool>,
+        allow_super: bool,
+    ) -> EvalResult<(MethodId, TypeId, bool)> {
+        let p = self.cx.program;
+        let s = p.symbols();
+        let ty = s
+            .lookup_type(class_desc)
+            .filter(|&t| self.is_program_class(t))
+            .ok_or(Refusal::new(
+                Reason::Unmodelled,
+                "Ldexrs/Vm; class not found",
+            ))?;
+        let name_id = s.lookup_string(method_name).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; method not found",
+        ))?;
+        let proto_id = s.lookup_proto_desc(proto_desc).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; proto not found",
+        ))?;
+
+        let max_hops = if allow_super {
+            crate::sandbox::MAX_SUPERCLASS_DEPTH
+        } else {
+            1
+        };
+        for c in std::iter::once(ty)
+            .chain(p.superclass_chain(ty))
+            .take(max_hops)
+        {
+            if !self.is_program_class(c) {
+                break;
+            }
+            self.charge(1)?;
+            if let Some(mid) = s.find_method(c, name_id, proto_id) {
+                if let Some((cd, idx)) = p.method_def(mid) {
+                    if cd.ty == c {
+                        if let Some(md) = cd.methods.get(idx) {
+                            if md.access.is_static() != want_static {
+                                return refuse(
+                                    Reason::Unmodelled,
+                                    if want_static {
+                                        "Ldexrs/Vm; method is not static"
+                                    } else {
+                                        "Ldexrs/Vm; method is static"
+                                    },
+                                );
+                            }
+                            if let Some(direct) = want_direct {
+                                if direct && !md.access.is_private() {
+                                    return refuse(
+                                        Reason::Unmodelled,
+                                        "Ldexrs/Vm; callDirect requires a private instance method",
+                                    );
+                                }
+                                if !direct && md.access.is_private() {
+                                    return refuse(
+                                        Reason::Unmodelled,
+                                        "Ldexrs/Vm; callVirtual cannot invoke a private method (use callDirect)",
+                                    );
+                                }
+                            }
+                            return Ok((md.id, cd.ty, cd.is_interface()));
+                        }
+                    }
+                }
+            }
+        }
+        refuse(Reason::Unmodelled, "Ldexrs/Vm; method not found")
+    }
+
+    fn resolve_vm_program_field(
+        &mut self,
+        class_desc: &str,
+        field_name: &str,
+        field_desc: &str,
+        want_static: bool,
+    ) -> EvalResult<(FieldId, TypeId)> {
+        let p = self.cx.program;
+        let s = p.symbols();
+        let ty = s
+            .lookup_type(class_desc)
+            .filter(|&t| self.is_program_class(t))
+            .ok_or(Refusal::new(
+                Reason::Unmodelled,
+                "Ldexrs/Vm; class not found",
+            ))?;
+        let name_id = s.lookup_string(field_name).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; field not found",
+        ))?;
+        let field_ty_id = s.lookup_type(field_desc).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; field type not found",
+        ))?;
+
+        for c in std::iter::once(ty)
+            .chain(p.superclass_chain(ty))
+            .take(crate::sandbox::MAX_SUPERCLASS_DEPTH)
+        {
+            if !self.is_program_class(c) {
+                break;
+            }
+            self.charge(1)?;
+            if let Some(fid) = s.find_field(c, name_id, field_ty_id) {
+                if let Some((cd_id, def_idx)) = p.resolve_field_def(fid) {
+                    if let Some(cd) = p.get_class_by_id(cd_id) {
+                        if let Some(fd) = cd.fields.get(def_idx) {
+                            if fd.is_static == want_static {
+                                return Ok((fd.id, cd.ty));
+                            }
+                            return refuse(
+                                Reason::Unmodelled,
+                                if want_static {
+                                    "Ldexrs/Vm; field is not static"
+                                } else {
+                                    "Ldexrs/Vm; field is static"
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        refuse(Reason::Unmodelled, "Ldexrs/Vm; field not found")
+    }
+
+    fn vm_unbox_varargs(
+        &mut self,
+        varargs: &EvalValue,
+        params: &[&str],
+    ) -> EvalResult<Vec<EvalValue>> {
+        let len = match self.heap.array_of(varargs)? {
+            None => 0,
+            Some(a) => match &a.data {
+                ArrData::L(items) => items.len(),
+                _ => {
+                    return refuse(Reason::Unmodelled, "Ldexrs/Vm; varargs must be Object[]");
+                }
+            },
+        };
+        self.charge(1u64.saturating_add(len as u64))?;
+        if len != params.len() {
+            return refuse(Reason::Unmodelled, "Ldexrs/Vm; argument count mismatch");
+        }
+        let items: Vec<EvalValue> = match self.heap.array_of(varargs)? {
+            None => Vec::new(),
+            Some(a) => match &a.data {
+                ArrData::L(items) => items.clone(),
+                _ => {
+                    return refuse(Reason::Unmodelled, "Ldexrs/Vm; varargs must be Object[]");
+                }
+            },
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for (item, &param) in items.iter().zip(params) {
+            out.push(self.vm_unbox_value(item, param)?);
+        }
+        Ok(out)
+    }
+
+    fn vm_unbox_value(&self, v: &EvalValue, want: &str) -> EvalResult<EvalValue> {
+        if is_reference(want) {
+            return match v {
+                v if v.is_null() => Ok(EvalValue::Null),
+                EvalValue::Opaque(_) => {
+                    if self.opaque_type(v) == Some(want) || self.fits(v, want)? {
+                        Ok(v.clone())
+                    } else {
+                        refuse(Reason::Opaque, "Ldexrs/Vm; opaque argument type mismatch")
+                    }
+                }
+                other => {
+                    if self.instance_of(other, want)? {
+                        Ok(other.clone())
+                    } else {
+                        refuse(Reason::Unmodelled, "Ldexrs/Vm; reference type mismatch")
+                    }
+                }
+            };
+        }
+        let (kind, bits) = match v {
+            v if v.is_null() => {
+                return refuse(Reason::Unmodelled, "Ldexrs/Vm; null for primitive argument");
+            }
+            EvalValue::Ref(id) => match self.heap.get(*id) {
+                Some(Obj::Boxed(k, b)) => (*k, *b),
+                _ => {
+                    return refuse(Reason::Unmodelled, "Ldexrs/Vm; expected boxed primitive");
+                }
+            },
+            EvalValue::Opaque(_) => {
+                return refuse(Reason::Opaque, "Ldexrs/Vm; opaque primitive argument");
+            }
+            _ => return refuse(Reason::Unmodelled, "Ldexrs/Vm; primitive argument mismatch"),
+        };
+        unbox_vm_primitive(kind, bits, want).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "Ldexrs/Vm; primitive conversion mismatch",
+        ))
+    }
+
+    fn vm_box_return(&mut self, out: Option<EvalValue>, ret: &str) -> EvalResult<EvalValue> {
+        match out {
+            None => Ok(EvalValue::Null),
+            Some(v) => self.vm_box_value(v, ret),
+        }
+    }
+
+    fn vm_box_value(&mut self, v: EvalValue, desc: &str) -> EvalResult<EvalValue> {
+        let Some(kind) = BoxKind::of_prim(desc) else {
+            return Ok(v);
+        };
+        let bits = match (&v, kind) {
+            (EvalValue::I32(x), BoxKind::Boolean) => i64::from(*x != 0),
+            (EvalValue::I32(x), BoxKind::Byte) => i64::from(*x as i8),
+            (EvalValue::I32(x), BoxKind::Char) => i64::from(*x as u16),
+            (EvalValue::I32(x), BoxKind::Short) => i64::from(*x as i16),
+            (EvalValue::I32(x), BoxKind::Int) => i64::from(*x),
+            (EvalValue::I32(x), BoxKind::Float) => i64::from(*x as u32),
+            (EvalValue::I64(x), BoxKind::Long | BoxKind::Double) => *x,
+            _ => return refuse(Reason::Unmodelled, "Ldexrs/Vm; primitive return mismatch"),
+        };
+        Ok(EvalValue::Ref(self.heap.alloc(Obj::Boxed(kind, bits))?))
+    }
+
+    /// Default silent stubs for `android.util.Log`, sandbox `System.out`/`System.err`
+    /// (`PrintStream`), and `Throwable.printStackTrace()` in `EvalMode::Sandbox` when
+    /// `policy.sandbox.silent_logging` is enabled. Never fires in `EvalMode::PureFold`.
+    fn try_silent_logging_call(
+        &mut self,
+        kind: InvokeKind,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        if !self.policy.is_sandbox() || !self.policy.sandbox.silent_logging {
+            return None;
+        }
+        let class = &*names.class;
+        let name = &*names.name;
+        let desc = &*names.desc;
+        let ret = &*names.ret;
+
+        if kind == InvokeKind::Static && class == "Landroid/util/Log;" {
+            if matches!(name, "v" | "d" | "i" | "w" | "e" | "wtf" | "println") && ret == "I" {
+                return Some((|| {
+                    self.charge(1)?;
+                    Ok(Some(EvalValue::I32(0)))
+                })());
+            }
+            if name == "isLoggable" && desc == "(Ljava/lang/String;I)Z" {
+                return Some((|| {
+                    self.charge(1)?;
+                    Ok(Some(EvalValue::I32(0)))
+                })());
+            }
+            if name == "getStackTraceString" && desc == "(Ljava/lang/Throwable;)Ljava/lang/String;"
+            {
+                return Some((|| {
+                    self.charge(1)?;
+                    self.heap.string(Vec::new()).map(Some)
+                })());
+            }
+            return None;
+        }
+
+        if kind == InvokeKind::Static {
+            return None;
+        }
+
+        let recv = args.first()?;
+        if recv.is_null() {
+            return None;
+        }
+
+        if class == "Ljava/io/PrintStream;"
+            && matches!(name, "print" | "println" | "flush" | "printf" | "format")
+            && self.is_sandbox_print_stream(recv)
+        {
+            if ret == "V" {
+                return Some((|| {
+                    self.charge(1)?;
+                    Ok(None)
+                })());
+            }
+            if ret == "Ljava/io/PrintStream;" {
+                let recv_clone = recv.clone();
+                return Some((|| {
+                    self.charge(1)?;
+                    Ok(Some(recv_clone))
+                })());
+            }
+        }
+
+        if name == "printStackTrace"
+            && (desc == "()V"
+                || (desc == "(Ljava/io/PrintStream;)V"
+                    && args.get(1).is_some_and(|s| self.is_sandbox_print_stream(s))))
+        {
+            let is_throwable = class == "Ljava/lang/Throwable;"
+                || jdk::is_exception_class(class)
+                || matches!(
+                    recv,
+                    EvalValue::Ref(id) if matches!(self.heap.get(*id), Some(Obj::Exception { .. }))
+                );
+            if is_throwable {
+                return Some((|| {
+                    self.charge(1)?;
+                    Ok(None)
+                })());
+            }
+        }
+
+        None
+    }
+
+    fn is_sandbox_print_stream(&self, recv: &EvalValue) -> bool {
+        match recv {
+            EvalValue::Ref(id) => matches!(
+                self.heap.get(*id),
+                Some(Obj::Scratch(s)) if &*s.class == "Ljava/io/PrintStream;"
+            ),
+            EvalValue::Opaque(_) => self.opaque_type(recv) == Some("Ljava/io/PrintStream;"),
+            _ => false,
         }
     }
 
@@ -426,11 +1488,22 @@ impl Evaluator<'_, '_> {
                         {
                             self.check_named_class(&runtime, &names.class)?;
                         }
+                        if self.policy.is_sandbox() {
+                            if let Some(res) = self.try_sandbox_member_reflection(
+                                &runtime,
+                                &names.name,
+                                &names.desc,
+                                args,
+                            ) {
+                                return res;
+                            }
+                        }
                         let row = jdk::lookup_dispatched(
                             &names.class,
                             &runtime,
                             &names.name,
                             &names.desc,
+                            self.cx.opts.min_sdk,
                         )
                         .or_else(|| {
                             // A member a JDK supertype of the run-time class declares
@@ -457,11 +1530,19 @@ impl Evaluator<'_, '_> {
             EvalValue::Class(_) => {
                 // A member of `Class` (§8.1), or `Object`'s on a `Class` value.
                 self.check_named_class("Ljava/lang/Class;", &names.class)?;
+                if self.policy.is_sandbox() {
+                    if let Some(res) =
+                        self.try_sandbox_class_reflection(&names.name, &names.desc, args)
+                    {
+                        return res;
+                    }
+                }
                 let row = jdk::lookup_dispatched(
                     &names.class,
                     "Ljava/lang/Class;",
                     &names.name,
                     &names.desc,
+                    self.cx.opts.min_sdk,
                 );
                 self.jdk_row(row, args, names)
             }
@@ -787,6 +1868,19 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
         if !has_code || access.intersects(AccessFlags::NATIVE.with(AccessFlags::ABSTRACT)) {
+            if self.policy.is_sandbox() {
+                if let Ok(names) = self.names(def) {
+                    let (kind, reason) = if access.contains(AccessFlags::NATIVE) {
+                        (
+                            MissingEnvKind::NativeMethod,
+                            "native method has no DEX implementation",
+                        )
+                    } else {
+                        (MissingEnvKind::Method, "abstract or codeless method")
+                    };
+                    self.record_missing_env(kind, &names.class, &names.name, &names.desc, reason);
+                }
+            }
             return refuse(Reason::Unmodelled, "native or abstract method");
         }
         if access.contains(AccessFlags::DECLARED_SYNCHRONIZED)
@@ -826,11 +1920,41 @@ impl Evaluator<'_, '_> {
                 if let Some(runtime) = args.first().and_then(|a| self.heap.runtime_desc(a)) {
                     self.check_named_class(&runtime, &names.class)?;
                 }
-                return self.helper_member(&names.class, &names.name, &names.desc, args);
+                let res = self.helper_member(&names.class, &names.name, &names.desc, args);
+                if let Err(ref r) = res {
+                    if matches!(
+                        r.reason,
+                        Reason::Unmodelled | Reason::HelperAbsent | Reason::Platform
+                    ) {
+                        self.record_missing_env(
+                            MissingEnvKind::Method,
+                            &names.class,
+                            &names.name,
+                            &names.desc,
+                            r.to_string(),
+                        );
+                    }
+                }
+                return res;
             }
+            self.record_missing_env(
+                MissingEnvKind::Method,
+                &names.class,
+                &names.name,
+                &names.desc,
+                "unmodelled framework method",
+            );
             return refuse(Reason::Unmodelled, "framework member");
         };
-        self.note_api(Some(row.api), Missing::Linkage)?;
+        let effective_api = if &*names.class == "Ljava/util/zip/Checksum;"
+            && &*names.name == "update"
+            && &*names.desc == "([B)V"
+        {
+            row.api.max(33)
+        } else {
+            row.api
+        };
+        self.note_api(Some(effective_api), Missing::Linkage)?;
         if args.iter().any(|a| matches!(a, EvalValue::Par(_))) {
             return refuse(Reason::Opaque, "parity value as a JDK argument");
         }
@@ -839,6 +1963,18 @@ impl Evaluator<'_, '_> {
         let written = self.heap.take_written();
         self.effects.written_args.extend(written);
         if let Err(r) = out {
+            if matches!(
+                r.reason,
+                Reason::Unmodelled | Reason::HelperAbsent | Reason::Platform
+            ) {
+                self.record_missing_env(
+                    MissingEnvKind::Method,
+                    &names.class,
+                    &names.name,
+                    &names.desc,
+                    r.to_string(),
+                );
+            }
             if r.reason == Reason::Throws && self.pending_exception.is_none() {
                 if let Some(exc_class) = jdk::classify_jdk_throw(row.class, row.name, r.detail) {
                     let stack = self.capture_stack();
@@ -986,6 +2122,94 @@ enum Override {
     Returned(Option<EvalValue>),
 }
 
+/// Whether a JVM field/parameter/return descriptor denotes a reference type (`L...;` or `[...`).
+fn is_ref_descriptor(desc: &str) -> bool {
+    desc.starts_with('L') || desc.starts_with('[')
+}
+
+/// Whether a method-wire parameter descriptor `repl` is type/width-compatible with target
+/// parameter descriptor `target`: primitives require exact match (`I` vs `J`, `I` vs `L...;`
+/// refused), references match any reference descriptor.
+fn wire_param_compatible(target: &str, repl: &str) -> bool {
+    if is_ref_descriptor(target) {
+        is_ref_descriptor(repl)
+    } else {
+        target == repl
+    }
+}
+
+/// Whether a method-wire replacement return descriptor `repl_ret` is compatible with target
+/// return descriptor `target_ret`: `V` callers discard any return value; non-void callers
+/// require exact primitive match or reference-to-reference match.
+fn wire_return_compatible(target_ret: &str, repl_ret: &str) -> bool {
+    if target_ret == "V" {
+        true
+    } else if repl_ret == "V" {
+        false
+    } else if is_ref_descriptor(target_ret) {
+        is_ref_descriptor(repl_ret)
+    } else {
+        target_ret == repl_ret
+    }
+}
+
+/// Normalizes a `Ldexrs/Vm;` class descriptor: descriptors already shaped `L...;` are used as-is;
+/// dotted or slash-separated class names (`vdc.xf.ml.Vo`) are converted to `Lvdc/xf/ml/Vo;`.
+fn normalize_class_desc(raw: &str) -> String {
+    if raw.starts_with('L') && raw.ends_with(';') && raw.len() >= 3 {
+        raw.to_owned()
+    } else {
+        let internal = raw.replace('.', "/");
+        format!("L{internal};")
+    }
+}
+
+/// Unboxes a [`Obj::Boxed`] value `(kind, bits)` to primitive descriptor `want`, applying
+/// standard JLS §5.1.2 widening conversions.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "JLS §5.1.2 widening to float/double rounds to nearest, as Rust's casts do"
+)]
+fn unbox_vm_primitive(kind: BoxKind, bits: i64, want: &str) -> Option<EvalValue> {
+    let from = kind.prim();
+    if from == want {
+        return Some(match kind {
+            BoxKind::Boolean => EvalValue::I32(i32::from(bits != 0)),
+            BoxKind::Byte => EvalValue::I32(i32::from(bits as i8)),
+            BoxKind::Char => EvalValue::I32(i32::from(bits as u16)),
+            BoxKind::Short => EvalValue::I32(i32::from(bits as i16)),
+            BoxKind::Int => EvalValue::I32(bits as i32),
+            BoxKind::Float => EvalValue::I32(bits as u32 as i32),
+            BoxKind::Long | BoxKind::Double => EvalValue::I64(bits),
+        });
+    }
+    let int_like = matches!(
+        kind,
+        BoxKind::Byte | BoxKind::Short | BoxKind::Char | BoxKind::Int
+    );
+    let widens = match from {
+        "B" => matches!(want, "S" | "I" | "J" | "F" | "D"),
+        "S" | "C" => matches!(want, "I" | "J" | "F" | "D"),
+        "I" => matches!(want, "J" | "F" | "D"),
+        "J" => matches!(want, "F" | "D"),
+        "F" => want == "D",
+        _ => false,
+    };
+    if !widens {
+        return None;
+    }
+    Some(match want {
+        "S" | "I" => EvalValue::I32(bits as i32),
+        "J" => EvalValue::I64(bits),
+        "F" if int_like => EvalValue::I32((bits as i32 as f32).to_bits() as i32),
+        "F" => EvalValue::I32((bits as f32).to_bits() as i32),
+        "D" if int_like => EvalValue::I64(f64::from(bits as i32).to_bits() as i64),
+        "D" if kind == BoxKind::Long => EvalValue::I64((bits as f64).to_bits() as i64),
+        "D" => EvalValue::I64(f64::from(f32::from_bits(bits as u32)).to_bits() as i64),
+        _ => return None,
+    })
+}
+
 /// The package of a class descriptor (`La/b/C;` is `a/b`).
 fn package_of(desc: &str) -> &str {
     let body = desc.trim_start_matches('[');
@@ -1098,12 +2322,20 @@ impl Host for Evaluator<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::package_of;
+    use super::{normalize_class_desc, package_of};
 
     #[test]
     fn packages_of_descriptors() {
         assert_eq!(package_of("La/b/C;"), "a/b");
         assert_eq!(package_of("LC;"), "");
         assert_eq!(package_of("[La/C;"), "a");
+    }
+
+    #[test]
+    fn normalizes_vm_class_descriptors() {
+        assert_eq!(normalize_class_desc("Lvdc/xf/ml/Vo;"), "Lvdc/xf/ml/Vo;");
+        assert_eq!(normalize_class_desc("vdc.xf.ml.Vo"), "Lvdc/xf/ml/Vo;");
+        assert_eq!(normalize_class_desc("LA;"), "LA;");
+        assert_eq!(normalize_class_desc("Vo"), "LVo;");
     }
 }

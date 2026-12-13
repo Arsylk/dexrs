@@ -42,13 +42,19 @@ impl HookSession for CliHookSession {
     }
 }
 
-/// Sandbox evaluation service bridging `dexrs-vm` and a lazily-started Protocol v2
-/// [`JdkHelper`] into `dexrs-server` (`docs/VM.md` §3).
+/// Maximum distinct `min_sdk` Protocol v2 JVM helper sessions cached by [`CliEvalService`].
+#[cfg(feature = "vm")]
+const MAX_CACHED_JDK_SESSIONS: usize = 4;
+
+/// Sandbox evaluation service bridging `dexrs-vm` and a per-`min_sdk` cache of lazily-started
+/// Protocol v2 [`JdkHelper`] sessions into `dexrs-server` (`docs/VM.md` §3).
 #[cfg(feature = "vm")]
 #[derive(Debug)]
 pub struct CliEvalService {
     jdk: JdkChoice,
-    session: crate::commands::eval::LazyJdkSession,
+    sessions: std::sync::Mutex<
+        std::collections::BTreeMap<u32, Arc<crate::commands::eval::LazyJdkSession>>,
+    >,
 }
 
 #[cfg(feature = "vm")]
@@ -59,12 +65,34 @@ impl CliEvalService {
     /// invokes a stateful Protocol v2 JDK member.
     #[must_use]
     pub fn new(jdk: JdkChoice) -> Self {
+        Self {
+            jdk,
+            sessions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    fn session_for_min_sdk(&self, min_sdk: u32) -> Arc<crate::commands::eval::LazyJdkSession> {
+        let mut map = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = map.get(&min_sdk) {
+            return Arc::clone(existing);
+        }
+        while map.len() >= MAX_CACHED_JDK_SESSIONS {
+            let _ = map.pop_first();
+        }
         let api = crate::jdkhelper::ApiRange {
-            min: crate::jdkhelper::CLASS_SET_API,
-            max: crate::jdkhelper::CLASS_SET_API,
+            min: min_sdk,
+            max: crate::jdkhelper::CLASS_SET_API.max(min_sdk),
         };
-        let session = crate::commands::eval::LazyJdkSession::new(jdk.clone(), api, true);
-        Self { jdk, session }
+        let created = Arc::new(crate::commands::eval::LazyJdkSession::new(
+            self.jdk.clone(),
+            api,
+            true,
+        ));
+        map.insert(min_sdk, Arc::clone(&created));
+        created
     }
 }
 
@@ -93,13 +121,40 @@ impl dexrs_plugin::EvalService for CliEvalService {
         apk_ctx: Option<&dyn dexrs_plugin::EvalApkContext>,
         req: &dexrs_plugin::EvalRequest,
     ) -> dexrs_plugin::EvalResponse {
-        let session: Option<&dyn dexrs_plugin::JdkSession> =
-            if req.use_jdk_helper && self.jdk != JdkChoice::Off {
-                Some(&self.session)
-            } else {
-                None
-            };
-        dexrs_vm::eval_sandbox(program, lift, session, apk_ctx, req)
+        let effective_min_sdk = apk_ctx
+            .and_then(dexrs_plugin::EvalApkContext::min_sdk)
+            .unwrap_or(crate::commands::eval::DEFAULT_SANDBOX_MIN_SDK);
+        let session_arc = (req.use_jdk_helper && self.jdk != JdkChoice::Off)
+            .then(|| self.session_for_min_sdk(effective_min_sdk));
+        let session: Option<&dyn dexrs_plugin::JdkSession> = session_arc
+            .as_deref()
+            .map(|s| s as &dyn dexrs_plugin::JdkSession);
+        let sb_req = dexrs_vm::SandboxRequest::new(req.clone()).with_min_sdk(effective_min_sdk);
+        dexrs_vm::eval_sandbox_report(program, lift, session, apk_ctx, sb_req).response
+    }
+
+    fn eval_method_with_options(
+        &self,
+        program: &dexrs_model::Program<'_>,
+        lift: &(
+             dyn Fn(dexrs_model::MethodId, &mut dexrs_ir::Fuel) -> Option<dexrs_ir::MethodIr> + Sync
+         ),
+        apk_ctx: Option<&dyn dexrs_plugin::EvalApkContext>,
+        req: &dexrs_plugin::EvalRequest,
+        opts: &dexrs_plugin::EvalOptions,
+    ) -> std::result::Result<dexrs_plugin::EvalReport, String> {
+        let effective_min_sdk = opts
+            .min_sdk
+            .or_else(|| apk_ctx.and_then(dexrs_plugin::EvalApkContext::min_sdk))
+            .unwrap_or(crate::commands::eval::DEFAULT_SANDBOX_MIN_SDK);
+        let session_arc = (req.use_jdk_helper && self.jdk != JdkChoice::Off)
+            .then(|| self.session_for_min_sdk(effective_min_sdk));
+        let session: Option<&dyn dexrs_plugin::JdkSession> = session_arc
+            .as_deref()
+            .map(|s| s as &dyn dexrs_plugin::JdkSession);
+        crate::commands::eval::run_sandbox_with_options(
+            program, lift, session, apk_ctx, req, opts, &self.jdk,
+        )
     }
 }
 
@@ -222,12 +277,14 @@ pub(crate) fn build_manager(
     cache_dir: Option<&Path>,
     jdk: JdkChoice,
     max_projects: Option<usize>,
+    allow_host_overlay_paths: bool,
 ) -> Result<Arc<ProjectManager>> {
     let root = cache_dir.map_or_else(default_cache_root, Path::to_path_buf);
     let cache = DiskCache::new(root);
     let factory: Arc<dyn HookFactory> = Arc::new(CliHookFactory::new(jdk));
-    let mut manager =
-        ProjectManager::new(cache, factory).map_err(|e| Error::Server(e.to_string()))?;
+    let mut manager = ProjectManager::new(cache, factory)
+        .map_err(|e| Error::Server(e.to_string()))?
+        .with_allow_host_overlay_paths(allow_host_overlay_paths);
     if let Some(max) = max_projects {
         manager = manager.with_max_resident_projects(max);
     }

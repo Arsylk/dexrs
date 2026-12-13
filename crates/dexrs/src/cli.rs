@@ -15,7 +15,7 @@ use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
 use crate::commands::eval::{
     DEFAULT_DEPTH, DEFAULT_FUEL, EvalArgs, MAX_DEPTH, MAX_FUEL, parse_caller_spec, parse_mock_spec,
-    validate_cli_arg,
+    parse_overlay_path, parse_wire_spec, unescape_java_unicode, validate_cli_arg,
 };
 use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
@@ -280,16 +280,32 @@ Evaluates a single DEX method in the fuel-bounded interactive sandbox
 unwinding, optional read-only APK assets/resources context, user mocks,
 synthetic caller frames, and optional Protocol v2 stateful JVM helper calls.
 
+Method/class/descriptor options (`--method`, `--class`, `--name`, `--sig`,
+`--mock`, `--wire`) accept Java-style `\\uXXXX` Unicode escapes (including
+UTF-16 surrogate pairs) for non-ASCII/obfuscated names. `.java` overlays may
+`import dexrs.Vm;` (`callStatic`/`callVirtual`/`callDirect`/`newInstance`/
+`getStatic`/`setStatic`/`getField`/`setField`) to invoke obfuscated target
+APK methods and fields from pure ASCII Java.
+
 options:
-  --method <ref>           full DEX method ref (`La/b;->foo(I)Ljava/lang/String;`)
+  --method <ref>           full DEX method ref (`La/b;->foo(I)Ljava/lang/String;`;
+                           supports `\\uXXXX` Unicode escapes)
   --class <name>           target class descriptor (`La/b;`) or dotted name (`a.b`)
-  --name <method>          target method name (requires `--class`)
+  --name <method>          target method name (requires `--class`; supports `\\uXXXX`)
   --sig <proto>            method prototype descriptor (e.g. `(I)Ljava/lang/String;`)
   --arg <val>              argument value in declaration order (repeatable): bare
                            literal (`true`, `false`, `null`, `\"...\"`, `<int>`) or
                            typed prefix (`null`, `z:`, `b:`, `s:`, `c:`, `i:`, `j:`,
                            `f:`, `d:`, `str:`, `bytes:hex:`, `bytes:b64:`, `ints:`)
-  --mock <member>=<val>    stub a method or static field (`Lcls;->m(I)I=42`; repeatable)
+  --mock <member>=<val>    stub a method or static field (`Lcls;->m(I)I=42`; repeatable;
+                           supports `\\uXXXX` escapes)
+  --overlay <path>         join a non-mutating `.dex` or `.java` overlay in memory
+                           without modifying the target APK/DEX (repeatable; `.java`
+                           overlays may `import dexrs.Vm;`)
+  --wire <target>=<repl>   redirect method calls (`Ltarget;->m(D)R=Lprobe/K;->impl(D)R`;
+                           repeatable; supports `\\uXXXX` escapes)
+  --no-silent-logging      disable default silent `android.util.Log` and `System.out`/`err`
+                           stubs (strict mode)
   --fuel <N>               fuel budget (default: 500000, max: 10000000)
   --depth <N>              maximum call-stack depth (default: 16, max: 64)
   --trace                  record and print the call trace
@@ -1082,6 +1098,9 @@ fn parse_eval(args: &[String]) -> Result<Command> {
     let mut sig: Option<String> = None;
     let mut raw_args: Vec<String> = Vec::new();
     let mut mocks = Vec::new();
+    let mut wires = Vec::new();
+    let mut overlays = Vec::new();
+    let mut silent_logging = true;
     let mut fuel: Option<u64> = None;
     let mut depth: Option<usize> = None;
     let mut trace = false;
@@ -1107,7 +1126,8 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                 if v.is_empty() {
                     return Err(usage("--method needs a non-empty DEX method reference"));
                 }
-                if method.replace(v.to_owned()).is_some() {
+                let decoded = unescape_java_unicode(v).map_err(usage)?;
+                if method.replace(decoded).is_some() {
                     return Err(usage("give `--method` once"));
                 }
             }
@@ -1116,7 +1136,8 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                 if v.is_empty() {
                     return Err(usage("--class needs a non-empty class name"));
                 }
-                if class.replace(v.to_owned()).is_some() {
+                let decoded = unescape_java_unicode(v).map_err(usage)?;
+                if class.replace(decoded).is_some() {
                     return Err(usage("give `--class` once"));
                 }
             }
@@ -1125,7 +1146,8 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                 if v.is_empty() {
                     return Err(usage("--name needs a non-empty method name"));
                 }
-                if method_name.replace(v.to_owned()).is_some() {
+                let decoded = unescape_java_unicode(v).map_err(usage)?;
+                if method_name.replace(decoded).is_some() {
                     return Err(usage("give `--name` once"));
                 }
             }
@@ -1134,7 +1156,8 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                 if v.is_empty() {
                     return Err(usage("--sig needs a non-empty method descriptor"));
                 }
-                if sig.replace(v.to_owned()).is_some() {
+                let decoded = unescape_java_unicode(v).map_err(usage)?;
+                if sig.replace(decoded).is_some() {
                     return Err(usage("give `--sig` once"));
                 }
             }
@@ -1146,6 +1169,18 @@ fn parse_eval(args: &[String]) -> Result<Command> {
             "--mock" => {
                 let v = take_value(name, inline, &mut rest)?;
                 mocks.push(parse_mock_spec(v)?);
+            }
+            "--overlay" => {
+                let v = take_value(name, inline, &mut rest)?;
+                overlays.push(parse_overlay_path(v)?);
+            }
+            "--wire" => {
+                let v = take_value(name, inline, &mut rest)?;
+                wires.push(parse_wire_spec(v)?);
+            }
+            "--no-silent-logging" => {
+                no_value(name, inline)?;
+                silent_logging = false;
             }
             "--fuel" => {
                 let v = take_value(name, inline, &mut rest)?;
@@ -1250,6 +1285,9 @@ fn parse_eval(args: &[String]) -> Result<Command> {
         sig,
         args: raw_args,
         mocks,
+        wires,
+        overlays,
+        silent_logging,
         fuel: fuel.unwrap_or(DEFAULT_FUEL),
         depth: depth.unwrap_or(DEFAULT_DEPTH),
         trace,
@@ -2734,6 +2772,51 @@ mod tests {
         assert_eq!(e.jdk, JdkChoice::Off);
         assert_eq!(e.min_sdk, Some(26));
         assert_eq!(e.caller.as_ref().unwrap().line_number, 19);
+        assert!(e.silent_logging);
+        assert!(e.wires.is_empty());
+        assert!(e.overlays.is_empty());
+
+        let Command::Eval(wired) = parse_ok(&[
+            "eval",
+            "app.apk",
+            "--method",
+            "La/b;->foo()I",
+            "--overlay",
+            "probe.dex",
+            "--overlay=Hook.java",
+            "--wire",
+            "La/b;->bad()I=Lprobe/Hook;->good()I",
+            "--no-silent-logging",
+        ]) else {
+            panic!("eval wired");
+        };
+        assert!(!wired.silent_logging);
+        assert_eq!(wired.overlays.len(), 2);
+        assert_eq!(wired.wires.len(), 1);
+        assert_eq!(wired.wires[0].target_class, "La/b;");
+        assert_eq!(wired.wires[0].replacement_class, "Lprobe/Hook;");
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "La/b;->f()I",
+                "--overlay",
+                "bad.txt"
+            ])
+            .contains(".dex")
+        );
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "La/b;->f()I",
+                "--wire",
+                "bad"
+            ])
+            .contains("--wire")
+        );
 
         let Command::Eval(bare_typed) = parse_ok(&[
             "eval",

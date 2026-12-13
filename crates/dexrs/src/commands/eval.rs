@@ -8,15 +8,22 @@
 //! `dexrs_vm::eval_sandbox`.
 
 #[cfg(feature = "vm")]
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write;
+#[cfg(feature = "vm")]
+use std::path::Path;
 use std::path::PathBuf;
+#[cfg(feature = "vm")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{
-    EvalCallerOverride, EvalMock, EvalResponse, EvalStatus, MemberRef, WireArray, WireValue,
-    is_reference_descriptor, is_type_descriptor,
+    EvalCallerOverride, EvalMock, EvalOverlay, EvalReport, EvalResponse, EvalStatus, EvalWire,
+    MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
 };
+#[cfg(feature = "vm")]
+use dexrs_plugin::{EvalMethodOverride, EvalMissingEnv};
 
 #[cfg(feature = "vm")]
 use crate::commands::render::Safe;
@@ -41,6 +48,19 @@ pub const MAX_CLI_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum element count accepted for CLI `ints:` literals (1 Mi elements).
 pub const MAX_CLI_INTS: usize = 1_048_576;
 
+/// Default Android API level used by interactive sandbox evaluation when neither `--min-sdk`
+/// nor an APK manifest `minSdkVersion` is present.
+pub const DEFAULT_SANDBOX_MIN_SDK: u32 = 21;
+
+/// Maximum number of overlays accepted in a single evaluation.
+pub const MAX_OVERLAY_COUNT: usize = 8;
+
+/// Maximum raw byte length of a single `.dex` overlay (32 MiB).
+pub const MAX_OVERLAY_DEX_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum byte length of a single `.java` overlay source (256 KiB).
+pub const MAX_OVERLAY_JAVA_BYTES: usize = 256 * 1024;
+
 /// Options of `dexrs eval`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalArgs {
@@ -58,6 +78,12 @@ pub struct EvalArgs {
     pub args: Vec<String>,
     /// Parsed `--mock` member stubs.
     pub mocks: Vec<EvalMock>,
+    /// Declarative `--wire` method redirects (`target -> replacement`).
+    pub wires: Vec<EvalWire>,
+    /// Non-mutating `--overlay` `.dex` / `.java` files joined in memory.
+    pub overlays: Vec<EvalOverlay>,
+    /// Whether `android.util.Log` and `System.out`/`err` are silently stubbed (default `true`).
+    pub silent_logging: bool,
     /// Fuel budget (default [`DEFAULT_FUEL`], capped at [`MAX_FUEL`]).
     pub fuel: u64,
     /// Call-stack depth limit (default [`DEFAULT_DEPTH`], capped at [`MAX_DEPTH`]).
@@ -68,7 +94,7 @@ pub struct EvalArgs {
     pub json: bool,
     /// JVM helper selection (`--jdk <path>` or `--no-jdk-helper`).
     pub jdk: JdkChoice,
-    /// Optional Android API minimum level for the JVM helper (`--min-sdk <N>`).
+    /// Optional Android API minimum level for the JVM helper and overlay compilation (`--min-sdk <N>`).
     pub min_sdk: Option<u32>,
     /// Optional synthetic caller frame (`--caller <cls:method[:line]>`).
     pub caller: Option<EvalCallerOverride>,
@@ -87,6 +113,9 @@ impl EvalArgs {
             sig: None,
             args: Vec::new(),
             mocks: Vec::new(),
+            wires: Vec::new(),
+            overlays: Vec::new(),
+            silent_logging: true,
             fuel: DEFAULT_FUEL,
             depth: DEFAULT_DEPTH,
             trace: false,
@@ -108,26 +137,55 @@ impl EvalArgs {
 /// [`Error::ClassSetInput`], or [`Error::Io`] on input/output errors.
 #[cfg(feature = "vm")]
 pub fn eval(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalResponse> {
+    eval_report(args, out).map(|report| report.response)
+}
+
+/// Runs `dexrs eval`, writes output to `out`, and returns the full [`EvalReport`] including
+/// structured `missing_env` diagnostics.
+///
+/// # Errors
+///
+/// Same error conditions as [`eval`].
+#[cfg(feature = "vm")]
+pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
     use dexrs_container::Artifact;
     use dexrs_model::{Program, Role};
-    use dexrs_plugin::{EvalRequest, JdkSession};
+    use dexrs_plugin::{EvalApkContext, EvalOptions, EvalRequest, JdkSession};
 
     use crate::jdkhelper::{ApiRange, CLASS_SET_API};
 
-    let set = dexrs_decompile::embedded_framework().map_err(|e| Error::ClassSetInput {
+    let set = cached_embedded_framework().map_err(|reason| Error::ClassSetInput {
         input: "the embedded framework class set".to_owned(),
-        reason: e.to_string(),
+        reason,
     })?;
     let artifact = Artifact::open(&args.path)?;
     let entries = artifact.dex_entries()?;
+    let apk_ctx = ArtifactApkContext::new(&artifact);
+    let effective_min_sdk = args
+        .min_sdk
+        .or_else(|| apk_ctx.min_sdk())
+        .unwrap_or(DEFAULT_SANDBOX_MIN_SDK);
+
+    let overlay_dexes = if args.overlays.is_empty() {
+        Vec::new()
+    } else {
+        load_overlays(&args.overlays, effective_min_sdk, &args.jdk).map_err(|reason| {
+            Error::ClassSetInput {
+                input: args.path.display().to_string(),
+                reason,
+            }
+        })?
+    };
+
     let mut program = Program::new();
     let model_error = |label: String, source: dexrs_model::Error| Error::ClassSet {
         path: label,
         source,
     };
     program
-        .set_framework(&set)
+        .set_framework(set)
         .map_err(|e| model_error(args.path.display().to_string(), e))?;
+    let mut target_classes = HashSet::new();
     for entry in &entries {
         let label = entry.to_string();
         let dex = entry.open().map_err(Error::Open)?;
@@ -142,14 +200,33 @@ pub fn eval(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalResponse> {
                 });
             }
         }
+        if !overlay_dexes.is_empty() {
+            collect_dex_class_descriptors(&dex, &mut target_classes);
+        }
         program
             .add_dex_with(&label, dex, Role::Primary, entry.is_art_loadable())
             .map_err(|e| model_error(label.clone(), e))?;
     }
+    if !overlay_dexes.is_empty() {
+        check_overlay_collisions(&target_classes, &overlay_dexes).map_err(|reason| {
+            Error::ClassSetInput {
+                input: args.path.display().to_string(),
+                reason,
+            }
+        })?;
+        for (label, bytes) in &overlay_dexes {
+            let dex = dexrs_format::Dex::open(bytes).map_err(|e| Error::ClassSetInput {
+                input: label.clone(),
+                reason: format!("invalid overlay DEX: {e}"),
+            })?;
+            program
+                .add_dex_with(label, dex, Role::Primary, true)
+                .map_err(|e| model_error(label.clone(), e))?;
+        }
+    }
     program
         .finish()
         .map_err(|e| model_error(args.path.display().to_string(), e))?;
-    program.build_xrefs();
 
     let method = resolve_target_method(&program, args)?;
     let param_types = expected_arg_types(&program, method);
@@ -160,15 +237,13 @@ pub fn eval(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalResponse> {
     }
 
     let use_jdk = args.jdk != JdkChoice::Off;
-    let api_min = args.min_sdk.unwrap_or(CLASS_SET_API);
     let api = ApiRange {
-        min: api_min,
-        max: CLASS_SET_API.max(api_min),
+        min: effective_min_sdk,
+        max: CLASS_SET_API.max(effective_min_sdk),
     };
     let lazy_session = LazyJdkSession::new(args.jdk.clone(), api, args.json);
     let session: Option<&dyn JdkSession> = use_jdk.then_some(&lazy_session as &dyn JdkSession);
 
-    let apk_ctx = ArtifactApkContext::new(&artifact);
     let req = EvalRequest {
         method,
         args: parsed_args,
@@ -179,23 +254,49 @@ pub fn eval(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalResponse> {
         trace_calls: args.trace,
         caller: args.caller.clone(),
     };
+    // Overlays were already joined read-only into `program` above so target resolution
+    // works for both APK methods and overlay probe entrypoints without double-compiling.
+    let opts = EvalOptions {
+        min_sdk: Some(effective_min_sdk),
+        silent_logging: args.silent_logging,
+        wires: args.wires.clone(),
+        overlays: Vec::new(),
+        target_method_override: None,
+    };
 
     let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
         dexrs_lift::lift_method(&program, m, fuel).ok()
     };
-    let resp = dexrs_vm::eval_sandbox(&program, &lift, session, Some(&apk_ctx), &req);
+    let report = run_sandbox_with_options(
+        &program,
+        &lift,
+        session,
+        Some(&apk_ctx),
+        &req,
+        &opts,
+        &args.jdk,
+    )
+    .map_err(Error::Usage)?;
 
     if args.json {
-        writeln!(out, "{}", eval_response_to_json(&resp).to_json())?;
+        writeln!(out, "{}", eval_report_to_json(&report).to_json())?;
     } else {
-        write_human(&resp, out)?;
+        write_human(&report, out)?;
     }
-    Ok(resp)
+    Ok(report)
 }
 
 /// Stub when compiled without the `vm` feature (`--no-default-features`).
 #[cfg(not(feature = "vm"))]
 pub fn eval(_args: &EvalArgs, _out: &mut dyn Write) -> Result<EvalResponse> {
+    Err(Error::Usage(
+        "the `eval` command requires the `vm` cargo feature".to_owned(),
+    ))
+}
+
+/// Stub when compiled without the `vm` feature (`--no-default-features`).
+#[cfg(not(feature = "vm"))]
+pub fn eval_report(_args: &EvalArgs, _out: &mut dyn Write) -> Result<EvalReport> {
     Err(Error::Usage(
         "the `eval` command requires the `vm` cargo feature".to_owned(),
     ))
@@ -318,6 +419,7 @@ struct ArtifactApkContext<'a> {
     artifact: &'a dexrs_container::Artifact,
     package_name: Option<String>,
     version_code: Option<i64>,
+    min_sdk: Option<u32>,
     #[cfg(feature = "server")]
     resources: Option<dexrs_server::ResourceTable>,
 }
@@ -333,12 +435,14 @@ impl<'a> ArtifactApkContext<'a> {
                 .as_ref()
                 .and_then(|m| (!m.package.is_empty()).then(|| m.package.to_string()));
             let version_code = manifest.as_ref().and_then(|m| m.version_code);
+            let min_sdk = manifest.as_ref().and_then(|m| m.min_sdk);
             let resources = dexrs_server::parse_resources_from_artifact(artifact)
                 .and_then(std::result::Result::ok);
             Self {
                 artifact,
                 package_name,
                 version_code,
+                min_sdk,
                 resources,
             }
         }
@@ -348,6 +452,7 @@ impl<'a> ArtifactApkContext<'a> {
                 artifact,
                 package_name: None,
                 version_code: None,
+                min_sdk: None,
             }
         }
     }
@@ -361,6 +466,24 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
 
     fn version_code(&self) -> Option<i64> {
         self.version_code
+    }
+
+    fn min_sdk(&self) -> Option<u32> {
+        self.min_sdk
+    }
+
+    fn dex_sources(&self) -> Option<Vec<dexrs_plugin::EvalDexSource>> {
+        let entries = self.artifact.dex_entries().ok()?;
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            out.push(dexrs_plugin::EvalDexSource {
+                label: entry.to_string(),
+                bytes: entry.bytes().to_vec(),
+                header_offset: entry.header_offset(),
+                art_loadable: entry.is_art_loadable(),
+            });
+        }
+        Some(out)
     }
 
     fn string_resource(&self, res_id: u32) -> Option<String> {
@@ -420,26 +543,245 @@ fn sanitize_asset_rel_path(path: &str) -> Option<&str> {
     has_any.then_some(path)
 }
 
+/// Decodes Java-style `\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) inside `s`.
+///
+/// Strings without `\u` pass through unchanged. Returns an error on truncated or non-hex `\u`
+/// escapes and unpaired UTF-16 surrogates.
+pub fn unescape_java_unicode(s: &str) -> std::result::Result<String, String> {
+    if !s.contains("\\u") {
+        return Ok(s.to_owned());
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(idx) = rest.find("\\u") {
+        let (prefix, after_prefix) = rest.split_at(idx);
+        out.push_str(prefix);
+        let hex_start = after_prefix.strip_prefix("\\u").unwrap_or("");
+        let (code, tail) = parse_unicode_hex4(hex_start, s)?;
+        if (0xD800..=0xDBFF).contains(&code) {
+            let Some(low_hex) = tail.strip_prefix("\\u") else {
+                return Err(format!(
+                    "malformed Unicode escape in `{s}`: unpaired high surrogate \\u{code:04x}"
+                ));
+            };
+            let (low, tail2) = parse_unicode_hex4(low_hex, s)?;
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err(format!(
+                    "malformed Unicode escape in `{s}`: expected low surrogate after \\u{code:04x}, got \\u{low:04x}"
+                ));
+            }
+            let cp = 0x10000 + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
+            let ch = char::from_u32(cp)
+                .ok_or_else(|| format!("invalid Unicode scalar value U+{cp:04X} in `{s}`"))?;
+            out.push(ch);
+            rest = tail2;
+        } else if (0xDC00..=0xDFFF).contains(&code) {
+            return Err(format!(
+                "malformed Unicode escape in `{s}`: unpaired low surrogate \\u{code:04x}"
+            ));
+        } else {
+            let ch = char::from_u32(u32::from(code))
+                .ok_or_else(|| format!("invalid Unicode code point \\u{code:04x} in `{s}`"))?;
+            out.push(ch);
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn parse_unicode_hex4<'a>(
+    input: &'a str,
+    orig: &str,
+) -> std::result::Result<(u16, &'a str), String> {
+    let Some(hex) = input.get(..4) else {
+        return Err(format!(
+            "malformed `\\u` Unicode escape in `{orig}`: expected 4 hex digits"
+        ));
+    };
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "malformed `\\u{hex}` Unicode escape in `{orig}`: expected 4 hex digits"
+        ));
+    }
+    let code = u16::from_str_radix(hex, 16)
+        .map_err(|_| format!("malformed `\\u{hex}` Unicode escape in `{orig}`"))?;
+    Ok((code, input.get(4..).unwrap_or("")))
+}
+
+/// Formats non-ASCII and ASCII control characters in `s` as `\uXXXX` (using UTF-16 surrogate pairs
+/// for supplementary-plane scalar values).
+#[must_use]
+pub fn escape_non_ascii_unicode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii() && !ch.is_ascii_control() {
+            out.push(ch);
+        } else {
+            let mut buf = [0u16; 2];
+            for unit in ch.encode_utf16(&mut buf) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+    out
+}
+
+/// Maps common Cyrillic and Greek homoglyph lookalikes used by obfuscators (as well as ASCII
+/// letters) to a lowercase ASCII confusable skeleton for method-name suggestions.
+#[must_use]
+pub fn confusable_skeleton(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let mapped = match ch {
+            // Cyrillic & Greek homoglyph lookalikes grouped by lowercase ASCII target
+            '\u{0430}' | '\u{0410}' | '\u{0391}' | '\u{03B1}' => Some('a'), // а, А, Α, α
+            '\u{0412}' | '\u{0432}' | '\u{042C}' | '\u{044C}' | '\u{0411}' | '\u{0392}' => {
+                Some('b')
+            } // В, в, Ь, ь, Б, Β
+            '\u{0441}' | '\u{0421}' => Some('c'),                           // с, С
+            '\u{0414}' => Some('d'),                                        // Д
+            '\u{0435}' | '\u{0415}' | '\u{0395}' | '\u{03B5}' => Some('e'), // е, Е, Ε, ε
+            '\u{041D}' | '\u{043D}' | '\u{0397}' => Some('h'),              // Н, н, Η
+            '\u{0456}' | '\u{0406}' | '\u{0399}' | '\u{03B9}' => Some('i'), // і, І, Ι, ι
+            '\u{0458}' | '\u{0408}' => Some('j'),                           // ј, Ј
+            '\u{041A}' | '\u{043A}' | '\u{039A}' | '\u{03BA}' => Some('k'), // К, к, Κ, κ
+            '\u{041C}' | '\u{043C}' | '\u{039C}' => Some('m'),              // М, м, Μ
+            '\u{039D}' => Some('n'),                                        // Ν
+            '\u{043E}' | '\u{041E}' | '\u{039F}' | '\u{03BF}' => Some('o'), // о, О, Ο, ο
+            '\u{0440}' | '\u{0420}' | '\u{03A1}' | '\u{03C1}' => Some('p'), // р, Р, Ρ, ρ
+            '\u{0433}' => Some('r'),                                        // г
+            '\u{0455}' | '\u{0405}' => Some('s'),                           // ѕ, Ѕ
+            '\u{0422}' | '\u{0442}' | '\u{03A4}' | '\u{03C4}' => Some('t'), // Т, т, Τ, τ
+            '\u{03C5}' => Some('u'),                                        // υ
+            '\u{03BD}' => Some('v'),                                        // ν
+            '\u{03C9}' => Some('w'),                                        // ω
+            '\u{0445}' | '\u{0425}' | '\u{03A7}' | '\u{03C7}' => Some('x'), // х, Х, Χ, χ
+            '\u{0443}' | '\u{0423}' | '\u{03A5}' => Some('y'),              // у, У, Υ
+            '\u{0396}' => Some('z'),                                        // Ζ
+            '\u{0417}' | '\u{0437}' => Some('3'),                           // З, з
+            _ => None,
+        };
+        if let Some(ascii) = mapped {
+            out.push(ascii);
+        } else if ch.is_ascii() {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(feature = "vm")]
+fn format_method_suggestions(
+    program: &dexrs_model::Program<'_>,
+    cd: &dexrs_model::ClassDef,
+    queried_name: &str,
+) -> Option<String> {
+    const MAX_SUGGESTIONS: usize = 5;
+    let syms = program.symbols();
+    let want_skel = confusable_skeleton(queried_name);
+    let allow_special = queried_name.starts_with('<');
+
+    let mut skel_non_ascii: Vec<(dexrs_model::MethodId, &str)> = Vec::new();
+    let mut skel_ascii: Vec<(dexrs_model::MethodId, &str)> = Vec::new();
+    let mut other_non_ascii: Vec<(dexrs_model::MethodId, &str)> = Vec::new();
+
+    for md in &cd.methods {
+        let Some(ms) = syms.get_method(md.id) else {
+            continue;
+        };
+        let Some(m_name) = syms.get_string(ms.name) else {
+            continue;
+        };
+        if !allow_special && (m_name == "<init>" || m_name == "<clinit>") {
+            continue;
+        }
+        let is_non_ascii = !m_name.is_ascii();
+        if confusable_skeleton(m_name) == want_skel {
+            if is_non_ascii {
+                skel_non_ascii.push((md.id, m_name));
+            } else {
+                skel_ascii.push((md.id, m_name));
+            }
+        } else if is_non_ascii && other_non_ascii.len() < MAX_SUGGESTIONS {
+            other_non_ascii.push((md.id, m_name));
+        }
+    }
+
+    let mut chosen: Vec<(dexrs_model::MethodId, &str)> = Vec::new();
+    for item in skel_non_ascii.into_iter().chain(skel_ascii) {
+        if chosen.len() >= MAX_SUGGESTIONS {
+            break;
+        }
+        chosen.push(item);
+    }
+    if chosen.is_empty() {
+        chosen = other_non_ascii;
+    }
+    if chosen.is_empty() {
+        return None;
+    }
+
+    let formatted: Vec<String> = chosen
+        .into_iter()
+        .map(|(mid, m_name)| {
+            let full_desc = syms.method_descriptor(mid);
+            let escaped = escape_non_ascii_unicode(&full_desc);
+            if m_name.is_ascii() {
+                escaped
+            } else {
+                let mut safe_preview = String::with_capacity(m_name.len());
+                for ch in m_name.chars() {
+                    if ch.is_control() {
+                        let _ = write!(safe_preview, "\\u{:04x}", u32::from(ch));
+                    } else {
+                        safe_preview.push(ch);
+                    }
+                }
+                format!("{escaped} (\"{safe_preview}\")")
+            }
+        })
+        .collect();
+    Some(format!("; did you mean: {}", formatted.join(", ")))
+}
+
+#[cfg(feature = "vm")]
+fn full_descriptor_suggestions(program: &dexrs_model::Program<'_>, desc: &str) -> String {
+    let Some((class_part, rest)) = desc.split_once("->") else {
+        return String::new();
+    };
+    let name_part = rest.split_once('(').map_or(rest, |(name, _)| name);
+    let Some(cid) = crate::commands::decompile::find_class(program, class_part) else {
+        return String::new();
+    };
+    let cd = program.class_by_id(cid);
+    format_method_suggestions(program, cd, name_part).unwrap_or_default()
+}
+
 #[cfg(feature = "vm")]
 fn resolve_target_method(
     program: &dexrs_model::Program<'_>,
     args: &EvalArgs,
 ) -> Result<dexrs_model::MethodId> {
     if let Some(method_ref) = &args.method {
-        let desc = method_ref.trim();
+        let unescaped = unescape_java_unicode(method_ref.trim()).map_err(Error::Usage)?;
+        let desc = unescaped.trim();
         if desc.is_empty() {
             return Err(Error::Usage(
                 "--method needs a non-empty DEX method reference".to_owned(),
             ));
         }
-        let mid =
-            program
-                .symbols()
-                .lookup_method_desc(desc)
-                .ok_or_else(|| Error::ClassSetInput {
-                    input: args.path.display().to_string(),
-                    reason: format!("method {desc} not found"),
-                })?;
+        let mid = program.symbols().lookup_method_desc(desc).ok_or_else(|| {
+            let hint = full_descriptor_suggestions(program, desc);
+            Error::ClassSetInput {
+                input: args.path.display().to_string(),
+                reason: format!("method {desc} not found{hint}"),
+            }
+        })?;
         if program.method_def(mid).is_none() {
             return Err(Error::ClassSetInput {
                 input: args.path.display().to_string(),
@@ -448,16 +790,26 @@ fn resolve_target_method(
         }
         return Ok(mid);
     }
-    let Some(class_name) = args.class.as_deref().map(str::trim) else {
+    let Some(class_raw) = args.class.as_deref().map(str::trim) else {
         return Err(Error::Usage(
             "eval needs --method <ref> or --class <name> --name <method>".to_owned(),
         ));
     };
-    let Some(method_name) = args.name.as_deref().map(str::trim) else {
+    let Some(name_raw) = args.name.as_deref().map(str::trim) else {
         return Err(Error::Usage(
             "eval with --class also needs --name <method>".to_owned(),
         ));
     };
+    let class_unescaped = unescape_java_unicode(class_raw).map_err(Error::Usage)?;
+    let name_unescaped = unescape_java_unicode(name_raw).map_err(Error::Usage)?;
+    let sig_unescaped = args
+        .sig
+        .as_deref()
+        .map(|s| unescape_java_unicode(s.trim()))
+        .transpose()
+        .map_err(Error::Usage)?;
+    let class_name = class_unescaped.trim();
+    let method_name = name_unescaped.trim();
     let cid = crate::commands::decompile::find_class(program, class_name).ok_or_else(|| {
         Error::ClassNotFound {
             class: class_name.to_owned(),
@@ -465,7 +817,7 @@ fn resolve_target_method(
     })?;
     let cd = program.class_by_id(cid);
     let syms = program.symbols();
-    let want_sig = args.sig.as_deref().map(str::trim);
+    let want_sig = sig_unescaped.as_deref().map(str::trim);
     let mut matches: Vec<(dexrs_model::MethodId, String)> = Vec::new();
     for md in &cd.methods {
         let Some(ms) = syms.get_method(md.id) else {
@@ -483,13 +835,16 @@ fn resolve_target_method(
         matches.push((md.id, proto));
     }
     match matches.as_slice() {
-        [] => Err(Error::ClassSetInput {
-            input: args.path.display().to_string(),
-            reason: format!(
-                "method {class_name}->{method_name}{} not found",
-                want_sig.unwrap_or("")
-            ),
-        }),
+        [] => {
+            let hint = format_method_suggestions(program, cd, method_name).unwrap_or_default();
+            Err(Error::ClassSetInput {
+                input: args.path.display().to_string(),
+                reason: format!(
+                    "method {class_name}->{method_name}{} not found{hint}",
+                    want_sig.unwrap_or("")
+                ),
+            })
+        }
         [(id, _)] => Ok(*id),
         many => {
             let sigs: Vec<&str> = many.iter().map(|(_, p)| p.as_str()).collect();
@@ -808,23 +1163,34 @@ pub fn parse_mock_spec(raw: &str) -> Result<EvalMock> {
             "invalid --mock `{raw}`: expected `<Lcls;->name(desc)ret=<val>>`"
         )));
     };
-    let Some((class, rest)) = member_str.split_once("->") else {
+    let Some((class_raw, rest)) = member_str.split_once("->") else {
         return Err(Error::Usage(format!(
             "invalid --mock `{raw}`: member must be written `<Lcls;->name(desc)ret>`"
         )));
     };
+    let class = unescape_java_unicode(class_raw)
+        .map_err(|e| Error::Usage(format!("invalid --mock `{raw}`: {e}")))?;
     let (member, expected_ty) = if let Some(paren) = rest.find('(') {
-        let Some((name, desc)) = rest.split_at_checked(paren) else {
+        let Some((name_raw, desc_raw)) = rest.split_at_checked(paren) else {
             return Err(Error::Usage(format!("invalid --mock `{raw}`")));
         };
+        let name = unescape_java_unicode(name_raw)
+            .map_err(|e| Error::Usage(format!("invalid --mock `{raw}`: {e}")))?;
+        let desc = unescape_java_unicode(desc_raw)
+            .map_err(|e| Error::Usage(format!("invalid --mock `{raw}`: {e}")))?;
         let Some((_, ret)) = desc.rsplit_once(')') else {
             return Err(Error::Usage(format!(
                 "invalid --mock `{raw}`: malformed method descriptor `{desc}`"
             )));
         };
-        (MemberRef::new(class, name, desc), ret)
-    } else if let Some((name, field_ty)) = rest.split_once(':') {
-        (MemberRef::new(class, name, field_ty), field_ty)
+        let ret_owned = ret.to_owned();
+        (MemberRef::new(&class, &name, &desc), ret_owned)
+    } else if let Some((name_raw, field_ty_raw)) = rest.split_once(':') {
+        let name = unescape_java_unicode(name_raw)
+            .map_err(|e| Error::Usage(format!("invalid --mock `{raw}`: {e}")))?;
+        let field_ty = unescape_java_unicode(field_ty_raw)
+            .map_err(|e| Error::Usage(format!("invalid --mock `{raw}`: {e}")))?;
+        (MemberRef::new(&class, &name, &field_ty), field_ty)
     } else {
         return Err(Error::Usage(format!(
             "invalid --mock `{raw}`: expected method descriptor `(..)ret` or field `:type`"
@@ -837,7 +1203,7 @@ pub fn parse_mock_spec(raw: &str) -> Result<EvalMock> {
     let return_value = if expected_ty == "V" && val_str == "void" {
         WireValue::Null("Ljava/lang/Object;".into())
     } else {
-        parse_arg_value(val_str, Some(expected_ty))?
+        parse_arg_value(val_str, Some(&expected_ty))?
     };
     Ok(EvalMock {
         member,
@@ -878,18 +1244,1139 @@ pub fn parse_caller_spec(raw: &str) -> Result<EvalCallerOverride> {
             "invalid --caller `{raw}`: class and method must be non-empty"
         )));
     }
-    let class_name: Box<str> =
-        if let Some(inner) = cls.strip_prefix('L').and_then(|s| s.strip_suffix(';')) {
-            inner.replace('/', ".").into_boxed_str()
-        } else {
-            cls.into()
-        };
+    let cls_unescaped = unescape_java_unicode(cls)
+        .map_err(|e| Error::Usage(format!("invalid --caller `{raw}`: {e}")))?;
+    let method_unescaped = unescape_java_unicode(method)
+        .map_err(|e| Error::Usage(format!("invalid --caller `{raw}`: {e}")))?;
+    let class_name: Box<str> = if let Some(inner) = cls_unescaped
+        .strip_prefix('L')
+        .and_then(|s| s.strip_suffix(';'))
+    {
+        inner.replace('/', ".").into_boxed_str()
+    } else {
+        cls_unescaped.into_boxed_str()
+    };
     Ok(EvalCallerOverride {
         class_name,
-        method_name: method.into(),
+        method_name: method_unescaped.into_boxed_str(),
         file_name: None,
         line_number,
     })
+}
+
+/// Parses `--overlay <path>` (accepting `.dex` or `.java` files) into an [`EvalOverlay`].
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when `raw` is empty, contains NUL, or does not end with `.dex` or
+/// `.java`.
+pub fn parse_overlay_path(raw: &str) -> Result<EvalOverlay> {
+    if raw.trim().is_empty() || raw.contains('\0') {
+        return Err(Error::Usage(
+            "--overlay needs a non-empty `.dex` or `.java` file path".to_owned(),
+        ));
+    }
+    let path = PathBuf::from(raw);
+    match path.extension().and_then(std::ffi::OsStr::to_str) {
+        Some(ext) if ext.eq_ignore_ascii_case("dex") => Ok(EvalOverlay::DexFile(path)),
+        Some("java") => {
+            let fname = path
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .ok_or_else(|| {
+                    Error::Usage(format!(
+                        "invalid --overlay `{raw}`: missing valid UTF-8 filename"
+                    ))
+                })?;
+            validate_overlay_java_filename(fname).map_err(Error::Usage)?;
+            Ok(EvalOverlay::JavaFile(path))
+        }
+        _ => Err(Error::Usage(format!(
+            "invalid --overlay `{raw}`: expected a `.dex` or `.java` file"
+        ))),
+    }
+}
+
+/// Parses `--wire <Ltarget/Cls;->m(D)R=Lprobe/K;->impl(D)R>` into an [`EvalWire`].
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when either side is not a valid method descriptor.
+pub fn parse_wire_spec(raw: &str) -> Result<EvalWire> {
+    let Some((lhs, rhs)) = raw.split_once('=') else {
+        return Err(Error::Usage(format!(
+            "invalid --wire `{raw}`: expected `<Ltarget;->m(D)R=Lreplacement;->impl(D)R>`"
+        )));
+    };
+    let (target_class, target_name, target_descriptor) = parse_wire_method_side(lhs, raw)?;
+    let (replacement_class, replacement_name, replacement_descriptor) =
+        parse_wire_method_side(rhs, raw)?;
+    let wire = EvalWire {
+        target_class,
+        target_name,
+        target_descriptor,
+        replacement_class,
+        replacement_name,
+        replacement_descriptor,
+    };
+    wire.check()
+        .map_err(|e| Error::Usage(format!("invalid --wire `{raw}`: {e}")))?;
+    Ok(wire)
+}
+
+fn parse_wire_method_side(side: &str, full: &str) -> Result<(String, String, String)> {
+    let trimmed = side.trim();
+    let Some((class_raw, rest)) = trimmed.split_once("->") else {
+        return Err(Error::Usage(format!(
+            "invalid --wire `{full}`: side `{side}` must be written `<Lcls;->name(desc)ret>`"
+        )));
+    };
+    let Some(paren) = rest.find('(') else {
+        return Err(Error::Usage(format!(
+            "invalid --wire `{full}`: side `{side}` is missing method descriptor `(...)ret`"
+        )));
+    };
+    let Some((name_raw, desc_raw)) = rest.split_at_checked(paren) else {
+        return Err(Error::Usage(format!("invalid --wire `{full}`")));
+    };
+    let class = unescape_java_unicode(class_raw)
+        .map_err(|e| Error::Usage(format!("invalid --wire `{full}`: {e}")))?;
+    let name = unescape_java_unicode(name_raw)
+        .map_err(|e| Error::Usage(format!("invalid --wire `{full}`: {e}")))?;
+    let desc = unescape_java_unicode(desc_raw)
+        .map_err(|e| Error::Usage(format!("invalid --wire `{full}`: {e}")))?;
+    if name.is_empty() {
+        return Err(Error::Usage(format!(
+            "invalid --wire `{full}`: empty method name in `{side}`"
+        )));
+    }
+    Ok((class, name, desc))
+}
+
+// ---------------------------------------------------------------------------
+// Shared non-mutating overlay loader, `.java` auto-compiler, and sandbox runner
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "vm")]
+static OVERLAY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Wall-clock timeout for `javac` and `d8` subprocesses compiling `.java` overlays.
+#[cfg(feature = "vm")]
+const OVERLAY_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Maximum bytes captured per stream (`stdout` / `stderr`) from `javac` or `d8` (64 KiB).
+#[cfg(feature = "vm")]
+const OVERLAY_TOOL_MAX_STREAM_BYTES: usize = 64 * 1024;
+
+/// Environment variables stripped from `javac` and `d8` so ambient JVM options or classpaths
+/// cannot alter compilation or inject code.
+#[cfg(feature = "vm")]
+const STRIPPED_JAVA_ENV_VARS: &[&str] = &[
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "CLASSPATH",
+];
+
+/// Returns the process-wide cached embedded Android framework [`dexrs_model::classset::ClassSet`].
+#[cfg(feature = "vm")]
+fn cached_embedded_framework()
+-> std::result::Result<&'static dexrs_model::classset::ClassSet, String> {
+    static EMBEDDED_FRAMEWORK: std::sync::OnceLock<
+        std::result::Result<dexrs_model::classset::ClassSet, String>,
+    > = std::sync::OnceLock::new();
+    EMBEDDED_FRAMEWORK
+        .get_or_init(|| dexrs_decompile::embedded_framework().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Generates 128 bits of random entropy formatted as 32 lowercase hex characters.
+#[cfg(feature = "vm")]
+fn generate_overlay_entropy_hex() -> String {
+    let mut bytes = [0u8; 16];
+    let mut filled = false;
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                filled = true;
+            }
+        }
+    }
+    if !filled {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0u128, |d| d.as_nanos());
+        hasher.update(nanos.to_le_bytes());
+        hasher.update(std::process::id().to_le_bytes());
+        hasher.update(
+            OVERLAY_TMP_SEQ
+                .fetch_add(1, Ordering::Relaxed)
+                .to_le_bytes(),
+        );
+        hasher.update(format!("{:?}", std::thread::current().id()).as_bytes());
+        let digest = hasher.finalize();
+        if let Some(prefix) = digest.get(..16) {
+            bytes.copy_from_slice(prefix);
+        }
+    }
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+/// RAII temporary workspace used while compiling `.java` overlays into in-memory `.dex` bytes.
+#[cfg(feature = "vm")]
+struct OverlayTempDir(PathBuf);
+
+#[cfg(feature = "vm")]
+impl OverlayTempDir {
+    fn create() -> std::result::Result<Self, String> {
+        let base = std::env::temp_dir();
+        for _ in 0..16 {
+            let dir = base.join(format!("dexrs-overlay-{}", generate_overlay_entropy_hex()));
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            match builder.create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    return Err(format!(
+                        "cannot create overlay temp dir `{}`: {e}",
+                        dir.display()
+                    ));
+                }
+            }
+        }
+        Err("cannot create unique overlay temp dir after 16 attempts".to_owned())
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(feature = "vm")]
+impl Drop for OverlayTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(feature = "vm")]
+struct BoundedOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+#[cfg(feature = "vm")]
+fn read_stream_bounded<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() < max_bytes {
+                    let take = n.min(max_bytes - out.len());
+                    if let Some(chunk) = buf.get(..take) {
+                        out.extend_from_slice(chunk);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+#[cfg(feature = "vm")]
+fn run_bounded_command(
+    cmd: &mut std::process::Command,
+    tool_label: &str,
+    timeout: std::time::Duration,
+    max_stream_bytes: usize,
+) -> std::result::Result<BoundedOutput, String> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run {tool_label}: {e}"))?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_thread = std::thread::spawn(move || {
+        stdout_pipe.map_or_else(Vec::new, |pipe| read_stream_bounded(pipe, max_stream_bytes))
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        stderr_pipe.map_or_else(Vec::new, |pipe| read_stream_bounded(pipe, max_stream_bytes))
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(format!(
+                        "{tool_label} timed out after {}s",
+                        timeout.as_secs()
+                    ));
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!("failed waiting on {tool_label}: {e}"));
+            }
+        }
+    };
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    let status = status?;
+    Ok(BoundedOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(feature = "vm")]
+fn resolve_method_override(
+    program: &dexrs_model::Program<'_>,
+    ov: &EvalMethodOverride,
+) -> std::result::Result<dexrs_model::MethodId, String> {
+    let syms = program.symbols();
+    match ov {
+        EvalMethodOverride::FullDescriptor(raw) => {
+            let desc = raw.trim();
+            syms.lookup_method_desc(desc)
+                .filter(|&mid| program.method_def(mid).is_some())
+                .ok_or_else(|| {
+                    let hint = full_descriptor_suggestions(program, desc);
+                    format!("method `{desc}` not found in target or overlays{hint}")
+                })
+        }
+        EvalMethodOverride::ByClassAndName {
+            class,
+            name,
+            descriptor,
+        } => {
+            let class_trimmed = class.trim();
+            let name_trimmed = name.trim();
+            let cid = crate::commands::decompile::find_class(program, class_trimmed).ok_or_else(
+                || format!("class `{class_trimmed}` not found in target or overlays"),
+            )?;
+            let cd = program.class_by_id(cid);
+            let class_desc = syms.type_desc(cd.ty);
+            let want_desc = descriptor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let mut matches: Vec<(dexrs_model::MethodId, String)> = Vec::new();
+            for md in &cd.methods {
+                let Some(ms) = syms.get_method(md.id) else {
+                    continue;
+                };
+                if syms.get_string(ms.name) != Some(name_trimmed) {
+                    continue;
+                }
+                let proto = syms.proto_descriptor(ms.proto);
+                if let Some(want) = want_desc {
+                    if proto == want {
+                        return Ok(md.id);
+                    }
+                }
+                matches.push((md.id, proto));
+            }
+
+            if let Some(want) = want_desc {
+                if matches.is_empty() {
+                    let hint =
+                        format_method_suggestions(program, cd, name_trimmed).unwrap_or_default();
+                    return Err(format!(
+                        "method `{class_desc}->{name_trimmed}{want}` not found in target or overlays{hint}"
+                    ));
+                }
+                let overloads: Vec<String> = matches
+                    .iter()
+                    .map(|(mid, _)| syms.method_descriptor(*mid))
+                    .collect();
+                return Err(format!(
+                    "method `{class_desc}->{name_trimmed}{want}` not found in target or overlays; available overloads: {}",
+                    overloads.join(", ")
+                ));
+            }
+
+            match matches.as_slice() {
+                [] => {
+                    let hint =
+                        format_method_suggestions(program, cd, name_trimmed).unwrap_or_default();
+                    Err(format!(
+                        "method `{name_trimmed}` not found on class `{class_desc}`{hint}"
+                    ))
+                }
+                [(mid, _)] => Ok(*mid),
+                many => {
+                    let overloads: Vec<String> = many
+                        .iter()
+                        .map(|(mid, _)| syms.method_descriptor(*mid))
+                        .collect();
+                    Err(format!(
+                        "ambiguous method `{name_trimmed}` on `{class_desc}` ({} overloads); specify `descriptor` or full `method`: {}",
+                        overloads.len(),
+                        overloads.join(", ")
+                    ))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "vm")]
+pub(crate) fn run_sandbox_with_options(
+    program: &dexrs_model::Program<'_>,
+    lift: &(
+         dyn Fn(dexrs_model::MethodId, &mut dexrs_ir::Fuel) -> Option<dexrs_ir::MethodIr> + Sync
+     ),
+    session: Option<&dyn dexrs_plugin::JdkSession>,
+    apk_ctx: Option<&dyn dexrs_plugin::EvalApkContext>,
+    req: &dexrs_plugin::EvalRequest,
+    opts: &dexrs_plugin::EvalOptions,
+    jdk: &JdkChoice,
+) -> std::result::Result<EvalReport, String> {
+    use dexrs_vm::{MemberKey, MethodWire, MissingEnvKind, SandboxPolicy, SandboxRequest};
+
+    let effective_min_sdk = opts
+        .min_sdk
+        .or_else(|| apk_ctx.and_then(dexrs_plugin::EvalApkContext::min_sdk))
+        .unwrap_or(DEFAULT_SANDBOX_MIN_SDK);
+
+    let mut policy = SandboxPolicy::new().with_silent_logging(opts.silent_logging);
+    for wire in &opts.wires {
+        wire.check().map_err(|e| format!("invalid wire: {e}"))?;
+        policy.add_wire(MethodWire::new(
+            MemberKey::new(
+                &wire.target_class,
+                &wire.target_name,
+                &wire.target_descriptor,
+            ),
+            MemberKey::new(
+                &wire.replacement_class,
+                &wire.replacement_name,
+                &wire.replacement_descriptor,
+            ),
+        ));
+    }
+
+    let vm_report = if opts.overlays.is_empty() {
+        let mut run_req = req.clone();
+        if let Some(ov) = &opts.target_method_override {
+            run_req.method = resolve_method_override(program, ov)?;
+        }
+        let sb_req = SandboxRequest::new(run_req)
+            .with_policy(policy)
+            .with_min_sdk(effective_min_sdk);
+        dexrs_vm::eval_sandbox_report(program, lift, session, apk_ctx, sb_req)
+    } else {
+        let overlay_dexes = load_overlays(&opts.overlays, effective_min_sdk, jdk)?;
+        let target_sources = apk_ctx
+            .and_then(dexrs_plugin::EvalApkContext::dex_sources)
+            .ok_or_else(|| {
+                "cannot load overlays: read-only target DEX sources are unavailable".to_owned()
+            })?;
+
+        let mut target_classes = HashSet::new();
+        for cd in program.classes() {
+            target_classes.insert(program.symbols().type_desc(cd.ty).to_owned());
+        }
+        check_overlay_collisions(&target_classes, &overlay_dexes)?;
+
+        let fw = cached_embedded_framework()
+            .map_err(|e| format!("cannot load embedded framework class set: {e}"))?;
+        let mut combined = dexrs_model::Program::new();
+        combined
+            .set_framework(fw)
+            .map_err(|e| format!("cannot attach framework class set: {e}"))?;
+        for src in &target_sources {
+            let dex = dexrs_format::Dex::open_at(&src.bytes, src.header_offset)
+                .map_err(|e| format!("cannot reopen target DEX `{}`: {e}", src.label))?;
+            combined
+                .add_dex_with(
+                    &src.label,
+                    dex,
+                    dexrs_model::Role::Primary,
+                    src.art_loadable,
+                )
+                .map_err(|e| format!("cannot add target DEX `{}`: {e}", src.label))?;
+        }
+        for (label, bytes) in &overlay_dexes {
+            let dex = dexrs_format::Dex::open(bytes)
+                .map_err(|e| format!("invalid overlay DEX `{label}`: {e}"))?;
+            combined
+                .add_dex_with(label, dex, dexrs_model::Role::Primary, true)
+                .map_err(|e| format!("cannot add overlay DEX `{label}`: {e}"))?;
+        }
+        combined
+            .finish()
+            .map_err(|e| format!("cannot finish combined overlay program: {e}"))?;
+
+        let combined_method = if let Some(ov) = &opts.target_method_override {
+            resolve_method_override(&combined, ov)?
+        } else {
+            let target_method_desc = program.symbols().method_descriptor(req.method);
+            combined
+                .symbols()
+                .lookup_method_desc(&target_method_desc)
+                .filter(|&mid| combined.method_def(mid).is_some())
+                .ok_or_else(|| {
+                    format!("method `{target_method_desc}` not found in target or overlays")
+                })?
+        };
+        let mut combined_req = req.clone();
+        combined_req.method = combined_method;
+        let combined_lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
+            dexrs_lift::lift_method(&combined, m, fuel).ok()
+        };
+        let sb_req = SandboxRequest::new(combined_req)
+            .with_policy(policy)
+            .with_min_sdk(effective_min_sdk);
+        dexrs_vm::eval_sandbox_report(&combined, &combined_lift, session, apk_ctx, sb_req)
+    };
+
+    let missing_env = vm_report
+        .missing_env
+        .into_iter()
+        .map(|m| {
+            let kind = match m.kind {
+                MissingEnvKind::Method => "method",
+                MissingEnvKind::NativeMethod => "native_method",
+                MissingEnvKind::StaticField => "static_field",
+                MissingEnvKind::InstanceField => "instance_field",
+            };
+            EvalMissingEnv {
+                kind: kind.to_owned(),
+                class: m.class,
+                name: m.name,
+                descriptor: m.descriptor,
+                reason: m.reason,
+                caller: m.caller,
+                suggested_mock: m.suggested_mock,
+            }
+        })
+        .collect();
+
+    Ok(EvalReport {
+        response: vm_report.response,
+        missing_env,
+    })
+}
+
+#[cfg(feature = "vm")]
+fn collect_dex_class_descriptors(dex: &dexrs_format::Dex<'_>, out: &mut HashSet<String>) {
+    for cd in &dex.class_defs() {
+        if let Ok(desc) = dex.type_desc(cd.class) {
+            out.insert(desc.to_string_lossy().into_owned());
+        }
+    }
+}
+
+/// Reserved sandbox intrinsic bridge descriptor that user overlays must never declare.
+#[cfg(feature = "vm")]
+const RESERVED_VM_BRIDGE_CLASS: &str = "Ldexrs/Vm;";
+
+/// Compile-only Java stub for `dexrs.Vm` placed on `javac`'s classpath when compiling `.java`
+/// overlays and intentionally excluded from `d8` so `Ldexrs/Vm;` is resolved purely as a
+/// sandbox intrinsic by `dexrs-vm` without ever colliding across overlays.
+#[cfg(feature = "vm")]
+const DEXRS_VM_STUB_JAVA: &str = "package dexrs;
+
+public final class Vm {
+    private Vm() {}
+    public static native Object callStatic(String classDesc, String methodName, String protoDesc, Object... args);
+    public static native Object callVirtual(Object receiver, String classDesc, String methodName, String protoDesc, Object... args);
+    public static native Object callDirect(Object receiver, String classDesc, String methodName, String protoDesc, Object... args);
+    public static native Object newInstance(String classDesc, String ctorProtoDesc, Object... args);
+    public static native Object getStatic(String classDesc, String fieldName, String fieldDesc);
+    public static native void setStatic(String classDesc, String fieldName, String fieldDesc, Object value);
+    public static native Object getField(Object receiver, String classDesc, String fieldName, String fieldDesc);
+    public static native void setField(Object receiver, String classDesc, String fieldName, String fieldDesc, Object value);
+}
+";
+
+#[cfg(feature = "vm")]
+fn check_overlay_collisions(
+    target_classes: &HashSet<String>,
+    overlay_dexes: &[(String, Vec<u8>)],
+) -> std::result::Result<(), String> {
+    let mut seen_overlay = HashSet::new();
+    for (label, bytes) in overlay_dexes {
+        let dex = dexrs_format::Dex::open(bytes)
+            .map_err(|e| format!("invalid overlay DEX `{label}`: {e}"))?;
+        for cd in &dex.class_defs() {
+            let desc = dex
+                .type_desc(cd.class)
+                .map_err(|e| format!("invalid class descriptor in overlay `{label}`: {e}"))?
+                .to_string_lossy()
+                .into_owned();
+            if desc == RESERVED_VM_BRIDGE_CLASS {
+                return Err(format!(
+                    "overlay `{label}` cannot declare reserved sandbox intrinsic class {RESERVED_VM_BRIDGE_CLASS}"
+                ));
+            }
+            if target_classes.contains(&desc) {
+                return Err(format!(
+                    "overlay class {desc} already exists in target APK; use --wire to redirect methods without modifying target classes"
+                ));
+            }
+            if !seen_overlay.insert(desc.clone()) {
+                return Err(format!("duplicate overlay class {desc} across overlays"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "vm")]
+fn load_overlays(
+    overlays: &[EvalOverlay],
+    min_sdk: u32,
+    jdk: &JdkChoice,
+) -> std::result::Result<Vec<(String, Vec<u8>)>, String> {
+    if overlays.len() > MAX_OVERLAY_COUNT {
+        return Err(format!(
+            "too many overlays ({}): maximum is {MAX_OVERLAY_COUNT}",
+            overlays.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(overlays.len());
+    for overlay in overlays {
+        match overlay {
+            EvalOverlay::DexFile(path) => {
+                let label = path.display().to_string();
+                let bytes = read_bounded_file(path, MAX_OVERLAY_DEX_BYTES, "overlay DEX")?;
+                validate_dex_magic(&bytes, &label)?;
+                dexrs_format::Dex::open(&bytes)
+                    .map_err(|e| format!("invalid overlay DEX `{label}`: {e}"))?;
+                out.push((label, bytes));
+            }
+            EvalOverlay::JavaFile(path) => {
+                let label = path.display().to_string();
+                let fname = path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .ok_or_else(|| format!("overlay path `{label}` has no valid UTF-8 filename"))?;
+                validate_overlay_java_filename(fname)?;
+                let raw = read_bounded_file(path, MAX_OVERLAY_JAVA_BYTES, "overlay Java source")?;
+                let source = String::from_utf8(raw).map_err(|e| {
+                    format!("overlay Java source `{label}` is not valid UTF-8: {e}")
+                })?;
+                let dex_bytes = compile_java_overlay(fname, &source, min_sdk, jdk, true)?;
+                out.push((label, dex_bytes));
+            }
+            EvalOverlay::JavaSource { filename, source } => {
+                validate_overlay_java_filename(filename)?;
+                if source.len() > MAX_OVERLAY_JAVA_BYTES {
+                    return Err(format!(
+                        "inline Java overlay `{filename}` exceeds limit of {MAX_OVERLAY_JAVA_BYTES} bytes"
+                    ));
+                }
+                let dex_bytes = compile_java_overlay(filename, source, min_sdk, jdk, false)?;
+                out.push((format!("inline:{filename}"), dex_bytes));
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "vm")]
+fn read_bounded_file(
+    path: &Path,
+    max_bytes: usize,
+    what: &str,
+) -> std::result::Result<Vec<u8>, String> {
+    use std::io::Read as _;
+
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("cannot open {what} `{}`: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{what} `{}` is not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "{what} `{}` ({} bytes) exceeds limit of {max_bytes} bytes",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("cannot read {what} `{}`: {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {what} `{}`: {e}", path.display()))?;
+    if !post.is_file() {
+        return Err(format!("{what} `{}` is not a regular file", path.display()));
+    }
+    let mut buf = Vec::with_capacity(usize::try_from(post.len()).unwrap_or(0).min(max_bytes));
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read {what} `{}`: {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "{what} `{}` exceeds limit of {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+#[cfg(feature = "vm")]
+fn validate_dex_magic(bytes: &[u8], label: &str) -> std::result::Result<(), String> {
+    if bytes.len() < 0x70 || !bytes.starts_with(b"dex\n") || bytes.get(7) != Some(&0) {
+        return Err(format!(
+            "overlay `{label}` is not a valid DEX file (expected `dex\\nNNN\\0` magic header)"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_overlay_java_filename(name: &str) -> std::result::Result<(), String> {
+    if name.is_empty() || name.len() > 128 {
+        return Err("overlay Java filename must be 1..=128 bytes".to_owned());
+    }
+    let Some(stem) = name.strip_suffix(".java") else {
+        return Err(format!(
+            "overlay Java filename must match `[A-Za-z_][A-Za-z0-9_]*\\.java`, got `{name}`"
+        ));
+    };
+    let bytes = stem.as_bytes();
+    let valid = bytes
+        .first()
+        .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes
+            .iter()
+            .skip(1)
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid {
+        return Err(format!(
+            "overlay Java filename must match `[A-Za-z_][A-Za-z0-9_]*\\.java`, got `{name}`"
+        ));
+    }
+    Ok(())
+}
+
+/// Sanitizes `javac` stderr diagnostics by normalizing temporary file paths to `filename` and,
+/// when `redact_source_lines` is set (for host-path `JavaFile` overlays), stripping raw source
+/// line excerpts, caret lines, and indented detail lines so arbitrary `.java` source lines cannot
+/// be disclosed through compiler errors.
+#[cfg(feature = "vm")]
+fn sanitize_javac_diagnostics(
+    raw_stderr: &str,
+    filename: &str,
+    java_file: &Path,
+    redact_source_lines: bool,
+) -> String {
+    let full_path = java_file.to_string_lossy();
+    let parent_prefix = java_file
+        .parent()
+        .map(|p| format!("{}{}", p.to_string_lossy(), std::path::MAIN_SEPARATOR));
+    let root_prefix = java_file
+        .parent()
+        .and_then(Path::parent)
+        .map(|p| format!("{}{}", p.to_string_lossy(), std::path::MAIN_SEPARATOR));
+
+    let normalize = |line: &str| -> String {
+        let mut s = line.replace(full_path.as_ref(), filename);
+        if let Some(ref prefix) = parent_prefix {
+            s = s.replace(prefix, "");
+        }
+        if let Some(ref root) = root_prefix {
+            s = s.replace(root, "");
+        }
+        s
+    };
+
+    if !redact_source_lines {
+        return raw_stderr
+            .lines()
+            .map(normalize)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned();
+    }
+
+    let file_prefix = format!("{filename}:");
+    let mut kept = Vec::new();
+    for raw_line in raw_stderr.lines() {
+        let line = normalize(raw_line);
+        let is_indented = line.starts_with([' ', '\t']);
+        if is_indented {
+            continue;
+        }
+        let trimmed = line.trim();
+        let is_summary = trimmed.split_once(' ').is_some_and(|(num, rest)| {
+            !num.is_empty()
+                && num.bytes().all(|b| b.is_ascii_digit())
+                && matches!(rest, "error" | "errors" | "warning" | "warnings")
+        });
+        if trimmed.starts_with(&file_prefix)
+            || trimmed.starts_with("error:")
+            || trimmed.starts_with("warning:")
+            || trimmed.starts_with("Note:")
+            || is_summary
+        {
+            kept.push(trimmed.to_owned());
+        }
+    }
+    if kept.is_empty() {
+        "compilation failed (source lines redacted)".to_owned()
+    } else {
+        kept.join("\n")
+    }
+}
+
+#[cfg(feature = "vm")]
+fn compile_java_overlay(
+    filename: &str,
+    source: &str,
+    min_sdk: u32,
+    jdk: &JdkChoice,
+    redact_source_lines: bool,
+) -> std::result::Result<Vec<u8>, String> {
+    let javac = locate_javac(jdk)?;
+    let d8 = locate_d8()?;
+    let tmp = OverlayTempDir::create()?;
+    let stubs_src_dir = tmp.path().join("stubs_src");
+    let stubs_pkg_dir = stubs_src_dir.join("dexrs");
+    let stubs_classes_dir = tmp.path().join("stubs_classes");
+    let src_dir = tmp.path().join("src");
+    let classes_dir = tmp.path().join("classes");
+    let dex_dir = tmp.path().join("dex");
+    std::fs::create_dir(&stubs_src_dir)
+        .and_then(|()| std::fs::create_dir(&stubs_pkg_dir))
+        .and_then(|()| std::fs::create_dir(&stubs_classes_dir))
+        .and_then(|()| std::fs::create_dir(&src_dir))
+        .and_then(|()| std::fs::create_dir(&classes_dir))
+        .and_then(|()| std::fs::create_dir(&dex_dir))
+        .map_err(|e| format!("cannot prepare overlay build workspace: {e}"))?;
+
+    // 1. Compile the compile-only `dexrs.Vm` bridge stub into an isolated `stubs_classes/`
+    // directory (never passed to `d8` so `Ldexrs/Vm;` stays a pure VM intrinsic).
+    let vm_stub_file = stubs_pkg_dir.join("Vm.java");
+    std::fs::write(&vm_stub_file, DEXRS_VM_STUB_JAVA)
+        .map_err(|e| format!("cannot write compile-only `dexrs/Vm.java` stub: {e}"))?;
+    let mut stub_javac = std::process::Command::new(&javac);
+    for var in STRIPPED_JAVA_ENV_VARS {
+        stub_javac.env_remove(var);
+    }
+    stub_javac
+        .args([
+            "--release",
+            "11",
+            "-proc:none",
+            "-implicit:none",
+            "-sourcepath",
+            "",
+            "-cp",
+            "",
+            "-J-Xmx256m",
+        ])
+        .arg("-d")
+        .arg(&stubs_classes_dir)
+        .arg(&vm_stub_file);
+    let stub_label = format!(
+        "`{}` for compile-only `dexrs/Vm.java` stub",
+        javac.display()
+    );
+    let stub_out = run_bounded_command(
+        &mut stub_javac,
+        &stub_label,
+        OVERLAY_TOOL_TIMEOUT,
+        OVERLAY_TOOL_MAX_STREAM_BYTES,
+    )?;
+    if !stub_out.status.success() {
+        let stderr = String::from_utf8_lossy(&stub_out.stderr);
+        return Err(format!(
+            "javac failed compiling internal `dexrs/Vm.java` stub:\n{}",
+            stderr.trim()
+        ));
+    }
+
+    // 2. Compile the user's overlay `.java` into `classes/` with `-cp <stubs_classes>[:<android_jar>]`.
+    let java_file = src_dir.join(filename);
+    std::fs::write(&java_file, source)
+        .map_err(|e| format!("cannot write temporary Java overlay `{filename}`: {e}"))?;
+
+    let mut cp_entries: Vec<&Path> = vec![stubs_classes_dir.as_path()];
+    let android_jar = locate_android_jar();
+    if let Some(ref jar) = android_jar {
+        cp_entries.push(jar.as_path());
+    }
+    let classpath = std::env::join_paths(cp_entries)
+        .map_err(|e| format!("cannot build overlay javac classpath: {e}"))?;
+
+    let mut javac_cmd = std::process::Command::new(&javac);
+    for var in STRIPPED_JAVA_ENV_VARS {
+        javac_cmd.env_remove(var);
+    }
+    javac_cmd
+        .args([
+            "-proc:none",
+            "-implicit:none",
+            "-sourcepath",
+            "",
+            "-J-Xmx256m",
+            "--release",
+            "11",
+        ])
+        .arg("-cp")
+        .arg(&classpath)
+        .arg("-d")
+        .arg(&classes_dir)
+        .arg(&java_file);
+    let javac_label = format!("`{}` for overlay `{filename}`", javac.display());
+    let javac_out = run_bounded_command(
+        &mut javac_cmd,
+        &javac_label,
+        OVERLAY_TOOL_TIMEOUT,
+        OVERLAY_TOOL_MAX_STREAM_BYTES,
+    )?;
+    if !javac_out.status.success() {
+        let stderr_raw = String::from_utf8_lossy(&javac_out.stderr);
+        let stderr_clean =
+            sanitize_javac_diagnostics(&stderr_raw, filename, &java_file, redact_source_lines);
+        let hint = if stderr_clean.contains("cannot find symbol") {
+            "\nhint: `.java` overlays compile standalone against JDK 11, `dexrs.Vm`, and android.jar (if present); \
+             use `import dexrs.Vm;` to invoke target APK methods/fields dynamically or redirect target methods via `--wire`"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "javac failed compiling overlay `{filename}`:\n{stderr_clean}{hint}"
+        ));
+    }
+
+    // 3. Collect ONLY user `.class` files under `classes/` (NEVER `stubs_classes/dexrs/Vm.class`!)
+    // and reject any user overlay that declares `Ldexrs/Vm;`.
+    let mut class_files = Vec::new();
+    collect_class_files(&classes_dir, &mut class_files)
+        .map_err(|e| format!("cannot enumerate compiled `.class` files for `{filename}`: {e}"))?;
+    class_files.sort();
+    if class_files.is_empty() {
+        return Err(format!(
+            "javac produced no `.class` files for overlay `{filename}`"
+        ));
+    }
+    let reserved_vm_class = classes_dir.join("dexrs").join("Vm.class");
+    if class_files.iter().any(|p| p == &reserved_vm_class) {
+        return Err(format!(
+            "overlay `{filename}` cannot declare reserved sandbox intrinsic class {RESERVED_VM_BRIDGE_CLASS}"
+        ));
+    }
+
+    let d8_min_api = min_sdk.clamp(1, 36);
+    let mut d8_cmd = std::process::Command::new(&d8);
+    for var in STRIPPED_JAVA_ENV_VARS {
+        d8_cmd.env_remove(var);
+    }
+    d8_cmd
+        .arg("--min-api")
+        .arg(d8_min_api.to_string())
+        .arg("--output")
+        .arg(&dex_dir)
+        .args(&class_files);
+    let d8_label = format!("`{}` for overlay `{filename}`", d8.display());
+    let d8_out = run_bounded_command(
+        &mut d8_cmd,
+        &d8_label,
+        OVERLAY_TOOL_TIMEOUT,
+        OVERLAY_TOOL_MAX_STREAM_BYTES,
+    )?;
+    if !d8_out.status.success() {
+        let stderr = String::from_utf8_lossy(&d8_out.stderr);
+        let stdout = String::from_utf8_lossy(&d8_out.stdout);
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        return Err(format!(
+            "d8 failed converting overlay `{filename}` to DEX:\n{detail}"
+        ));
+    }
+
+    let out_dex = dex_dir.join("classes.dex");
+    let dex_bytes = read_bounded_file(&out_dex, MAX_OVERLAY_DEX_BYTES, "compiled overlay DEX")?;
+    validate_dex_magic(&dex_bytes, filename)?;
+    Ok(dex_bytes)
+}
+
+#[cfg(feature = "vm")]
+fn collect_class_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let ftype = entry.file_type()?;
+        if ftype.is_dir() {
+            collect_class_files(&path, out)?;
+        } else if ftype.is_file()
+            && path.extension().and_then(std::ffi::OsStr::to_str) == Some("class")
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "vm")]
+fn locate_javac(jdk: &JdkChoice) -> std::result::Result<PathBuf, String> {
+    let exe = if cfg!(windows) { "javac.exe" } else { "javac" };
+    if let JdkChoice::Jdk(p) = jdk {
+        for cand in [
+            p.join("bin").join(exe),
+            p.join(exe),
+            p.parent().map(|d| d.join(exe)).unwrap_or_default(),
+        ] {
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("JAVA_HOME") {
+        let cand = PathBuf::from(home).join("bin").join(exe);
+        if cand.is_file() {
+            return Ok(cand);
+        }
+    }
+    if let Some(found) = find_on_path(exe) {
+        return Ok(found);
+    }
+    if let Ok(helper_jdk) = crate::jdkhelper::locate_jdk(&JdkChoice::Auto) {
+        if helper_jdk.javac.is_file() {
+            return Ok(helper_jdk.javac);
+        }
+    }
+    Err("overlay `.java` compilation requires `javac` (JDK 11+); install a JDK, set JAVA_HOME, or pass a pre-compiled `.dex` overlay".to_owned())
+}
+
+#[cfg(feature = "vm")]
+fn locate_d8() -> std::result::Result<PathBuf, String> {
+    let exe = if cfg!(windows) { "d8.bat" } else { "d8" };
+    // 1. PATH
+    if let Some(found) = find_on_path(exe) {
+        return Ok(found);
+    }
+    // 2. ~/.local/bin/d8
+    if let Some(home) = std::env::var_os("HOME") {
+        let cand = PathBuf::from(home).join(".local").join("bin").join(exe);
+        if cand.is_file() {
+            return Ok(cand);
+        }
+    }
+    // 3. $ANDROID_SDK_ROOT/build-tools/*/d8, then $ANDROID_HOME/build-tools/*/d8 (highest version first)
+    for var in ["ANDROID_SDK_ROOT", "ANDROID_HOME"] {
+        if let Some(root) = std::env::var_os(var) {
+            if let Some(found) =
+                find_highest_version_tool(&PathBuf::from(root).join("build-tools"), exe)
+            {
+                return Ok(found);
+            }
+        }
+    }
+    Err(
+        "overlay `.java` compilation requires Android `d8` (searched PATH, ~/.local/bin/d8, \
+         $ANDROID_SDK_ROOT/build-tools/*/d8, $ANDROID_HOME/build-tools/*/d8); install Android \
+         build-tools or pass a pre-compiled `.dex` overlay"
+            .to_owned(),
+    )
+}
+
+#[cfg(feature = "vm")]
+fn locate_android_jar() -> Option<PathBuf> {
+    for var in ["ANDROID_SDK_ROOT", "ANDROID_HOME"] {
+        if let Some(root) = std::env::var_os(var) {
+            if let Some(found) =
+                find_highest_version_tool(&PathBuf::from(root).join("platforms"), "android.jar")
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "vm")]
+fn find_on_path(exe: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let cand = dir.join(exe);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+#[cfg(feature = "vm")]
+fn find_highest_version_tool(parent: &Path, tool_rel: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(parent).ok()?;
+    let mut candidates: Vec<(Vec<u32>, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let tool = path.join(tool_rel);
+        if !tool.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        candidates.push((parse_version_key(&name), name, tool));
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    candidates.into_iter().next().map(|(_, _, p)| p)
+}
+
+#[cfg(feature = "vm")]
+fn parse_version_key(name: &str) -> Vec<u32> {
+    let mut parts = Vec::new();
+    let mut cur: Option<u32> = None;
+    for b in name.bytes() {
+        if b.is_ascii_digit() {
+            let digit = u32::from(b - b'0');
+            cur = Some(cur.unwrap_or(0).saturating_mul(10).saturating_add(digit));
+        } else if let Some(v) = cur.take() {
+            parts.push(v);
+        }
+    }
+    if let Some(v) = cur {
+        parts.push(v);
+    }
+    parts
 }
 
 /// Serializes an [`EvalResponse`] to a [`JsonValue`] matching its field schema.
@@ -958,8 +2445,39 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
     ])
 }
 
+/// Serializes an [`EvalReport`] to a [`JsonValue`], appending `missing_env` whenever non-empty.
+#[must_use]
+pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
+    let mut obj = eval_response_to_json(&report.response);
+    if !report.missing_env.is_empty() {
+        if let JsonValue::Object(ref mut members) = obj {
+            let items: Vec<JsonValue> = report
+                .missing_env
+                .iter()
+                .map(|m| {
+                    JsonValue::object([
+                        ("kind", JsonValue::str(&m.kind)),
+                        ("class", JsonValue::str(&m.class)),
+                        ("name", JsonValue::str(&m.name)),
+                        ("descriptor", JsonValue::str(&m.descriptor)),
+                        ("reason", JsonValue::str(&m.reason)),
+                        (
+                            "caller",
+                            m.caller.as_deref().map_or(JsonValue::Null, JsonValue::str),
+                        ),
+                        ("suggested_mock", JsonValue::str(&m.suggested_mock)),
+                    ])
+                })
+                .collect();
+            members.push(("missing_env".to_owned(), JsonValue::Array(items)));
+        }
+    }
+    obj
+}
+
 #[cfg(feature = "vm")]
-fn write_human(resp: &EvalResponse, out: &mut dyn Write) -> Result<()> {
+fn write_human(report: &EvalReport, out: &mut dyn Write) -> Result<()> {
+    let resp = &report.response;
     let status = match resp.status {
         EvalStatus::Returned => "returned",
         EvalStatus::Void => "void",
@@ -991,6 +2509,41 @@ fn write_human(resp: &EvalResponse, out: &mut dyn Write) -> Result<()> {
         EvalStatus::Refused => {
             let reason = resp.refusal.as_deref().unwrap_or("refused");
             writeln!(out, "refusal: {}", Safe(reason))?;
+        }
+    }
+    if resp.status != EvalStatus::Returned && !report.missing_env.is_empty() {
+        writeln!(out, "missing_env:")?;
+        for m in &report.missing_env {
+            let sep = if m.descriptor.starts_with('(') {
+                ""
+            } else {
+                ":"
+            };
+            if let Some(caller) = &m.caller {
+                writeln!(
+                    out,
+                    "  [{}] {}->{}{}{} (from {}): {}",
+                    Safe(m.kind.as_str()),
+                    Safe(m.class.as_str()),
+                    Safe(m.name.as_str()),
+                    sep,
+                    Safe(m.descriptor.as_str()),
+                    Safe(caller.as_str()),
+                    Safe(m.reason.as_str()),
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "  [{}] {}->{}{}{}: {}",
+                    Safe(m.kind.as_str()),
+                    Safe(m.class.as_str()),
+                    Safe(m.name.as_str()),
+                    sep,
+                    Safe(m.descriptor.as_str()),
+                    Safe(m.reason.as_str()),
+                )?;
+            }
+            writeln!(out, "    suggest: {}", Safe(m.suggested_mock.as_str()))?;
         }
     }
     if !resp.mutated_statics.is_empty() {
@@ -1582,5 +3135,140 @@ mod tests {
                 .get("refusal")
                 .is_some_and(|v| matches!(v, JsonValue::Null))
         );
+    }
+
+    #[test]
+    fn overlay_java_filename_validation_enforces_identifier_stem() {
+        for ok in ["Hook.java", "_Probe1.java", "a.java", "A_B_2.java"] {
+            assert!(
+                validate_overlay_java_filename(ok).is_ok(),
+                "expected ok for {ok}"
+            );
+        }
+        for bad in [
+            "",
+            ".java",
+            "@arg.java",
+            "-bad.java",
+            "1Bad.java",
+            "Bad Name.java",
+            "Upper.JAVA",
+            "../Escape.java",
+            "dir/Hook.java",
+            "Hook.txt",
+        ] {
+            assert!(
+                validate_overlay_java_filename(bad).is_err(),
+                "expected err for {bad}"
+            );
+        }
+        assert!(parse_overlay_path("/tmp/@arg.java").is_err());
+        assert!(parse_overlay_path("/tmp/-bad.java").is_err());
+        assert!(parse_overlay_path("/tmp/Upper.JAVA").is_err());
+        assert!(parse_overlay_path("/tmp/Hook.java").is_ok());
+    }
+
+    #[cfg(feature = "vm")]
+    #[test]
+    fn sanitize_javac_diagnostics_redacts_source_lines_for_java_file() {
+        let java_file = Path::new("/tmp/dexrs-overlay-deadbeef/src/Secret.java");
+        let raw = "\
+/tmp/dexrs-overlay-deadbeef/src/Secret.java:3: error: ';' expected
+    private static final String TOKEN = \"TOP_SECRET_VALUE\"
+                                                          ^
+/tmp/dexrs-overlay-deadbeef/src/Secret.java:5: error: cannot find symbol
+    return missingSecretHelper();
+           ^
+  symbol:   method missingSecretHelper()
+  location: class Secret
+2 errors
+";
+        let redacted = sanitize_javac_diagnostics(raw, "Secret.java", java_file, true);
+        assert!(
+            redacted.contains("Secret.java:3: error: ';' expected"),
+            "{redacted}"
+        );
+        assert!(
+            redacted.contains("Secret.java:5: error: cannot find symbol"),
+            "{redacted}"
+        );
+        assert!(redacted.contains("2 errors"), "{redacted}");
+        assert!(!redacted.contains("TOP_SECRET_VALUE"), "{redacted}");
+        assert!(!redacted.contains("missingSecretHelper"), "{redacted}");
+        assert!(!redacted.contains("dexrs-overlay-deadbeef"), "{redacted}");
+    }
+
+    #[cfg(all(feature = "vm", unix))]
+    #[test]
+    fn overlay_temp_dir_is_exclusive_mode_700_and_cleaned_on_drop() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir_path = {
+            let tmp = OverlayTempDir::create().unwrap();
+            let p = tmp.path().to_path_buf();
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "expected 0700 mode, got {mode:o}");
+            let name = p.file_name().unwrap().to_str().unwrap();
+            assert!(
+                name.starts_with("dexrs-overlay-") && name.len() == "dexrs-overlay-".len() + 32,
+                "expected 128-bit hex suffix, got {name}"
+            );
+            p
+        };
+        assert!(!dir_path.exists());
+    }
+
+    #[cfg(all(feature = "vm", unix))]
+    #[test]
+    fn run_bounded_command_caps_output_and_enforces_timeout() {
+        use std::time::Duration;
+
+        // Output capping: emit 16 KiB, cap at 256 bytes without deadlock or OOM.
+        let mut big = std::process::Command::new("sh");
+        big.args(["-c", "dd if=/dev/zero bs=1024 count=16 2>/dev/null"]);
+        let out = run_bounded_command(&mut big, "dd", Duration::from_secs(5), 256).unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 256);
+
+        // Wall-clock timeout: kill a sleeping child promptly.
+        let mut slow = std::process::Command::new("sh");
+        slow.args(["-c", "sleep 10"]);
+        let err = run_bounded_command(&mut slow, "sleep", Duration::from_millis(100), 1024)
+            .err()
+            .unwrap();
+        assert!(err.contains("timed out"), "{err}");
+    }
+
+    #[test]
+    fn unicode_escape_helpers_and_escaped_cli_mock_wire_specs() {
+        assert_eq!(unescape_java_unicode("plain").unwrap(), "plain");
+        assert_eq!(
+            unescape_java_unicode(r"Lpkg/Target;->\u0435ay()I").unwrap(),
+            "Lpkg/Target;->\u{0435}ay()I"
+        );
+        assert_eq!(unescape_java_unicode(r"\uD83D\uDE00").unwrap(), "\u{1F600}");
+        assert_eq!(
+            escape_non_ascii_unicode("Lpkg/Target;->\u{0435}ay()I"),
+            r"Lpkg/Target;->\u0435ay()I"
+        );
+        assert_eq!(confusable_skeleton("\u{0435}ay"), "eay");
+        assert_eq!(confusable_skeleton("\u{03B1}\u{03C1}\u{03C4}"), "apt");
+
+        for bad in [r"\u12", r"\uGGGG", r"\uD800", r"\uDC00", r"\uD800\u0041"] {
+            assert!(unescape_java_unicode(bad).is_err(), "{bad}");
+        }
+
+        let m = parse_mock_spec(r"Lpkg/\u0412o;->\u0435ay()I=42").unwrap();
+        assert_eq!(m.member.class.as_ref(), "Lpkg/\u{0412}o;");
+        assert_eq!(m.member.name.as_ref(), "\u{0435}ay");
+        assert_eq!(m.return_value, WireValue::Int(42));
+
+        let w = parse_wire_spec(r"Lpkg/\u0412o;->\u0435ay()I=Lprobe/K;->\u0430bc()I").unwrap();
+        assert_eq!(w.target_class, "Lpkg/\u{0412}o;");
+        assert_eq!(w.target_name, "\u{0435}ay");
+        assert_eq!(w.replacement_name, "\u{0430}bc");
+
+        assert!(parse_mock_spec(r"Lpkg/A;->\u12()I=1").is_err());
+        assert!(parse_wire_spec(r"Lpkg/A;->\u12()I=Lprobe/K;->g()I").is_err());
     }
 }

@@ -4,6 +4,8 @@
 //! All types in this module are additive: the Protocol v1 [`JdkOracle`](crate::JdkOracle) API
 //! and every existing plugin hook remain unchanged.
 
+use std::path::PathBuf;
+
 use dexrs_json::{Element, JsonValue};
 
 use crate::error::{Error, Result};
@@ -328,6 +330,156 @@ pub struct EvalCallerOverride {
     pub line_number: i32,
 }
 
+/// A declarative method redirect (`target -> replacement`) applied during interactive sandbox
+/// evaluation without mutating target DEX bytecode.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EvalWire {
+    /// Target class descriptor (for example `Lcom/example/Target;`).
+    pub target_class: String,
+    /// Target method name.
+    pub target_name: String,
+    /// Target method prototype descriptor (for example `(I)I`).
+    pub target_descriptor: String,
+    /// Replacement class descriptor (for example `Lprobe/Hook;`).
+    pub replacement_class: String,
+    /// Replacement method name.
+    pub replacement_name: String,
+    /// Replacement method prototype descriptor (for example `(I)I`).
+    pub replacement_descriptor: String,
+}
+
+impl EvalWire {
+    /// Validates that both target and replacement are well-formed method member references.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`] when either side is not a valid method descriptor.
+    pub fn check(&self) -> Result<()> {
+        let target = MemberRef::new(
+            &self.target_class,
+            &self.target_name,
+            &self.target_descriptor,
+        );
+        target.check()?;
+        if !target.is_method() {
+            return Err(Error::decode(
+                "eval wire",
+                "wire target must be a method descriptor",
+            ));
+        }
+        let replacement = MemberRef::new(
+            &self.replacement_class,
+            &self.replacement_name,
+            &self.replacement_descriptor,
+        );
+        replacement.check()?;
+        if !replacement.is_method() {
+            return Err(Error::decode(
+                "eval wire",
+                "wire replacement must be a method descriptor",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Structured diagnostic for a missing environment method or field encountered during interactive
+/// sandbox evaluation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EvalMissingEnv {
+    /// Missing member kind (`"method"`, `"native_method"`, `"static_field"`, or `"instance_field"`).
+    pub kind: String,
+    /// Declaring or target class descriptor (for example `Landroid/provider/Settings$Secure;`).
+    pub class: String,
+    /// Member name.
+    pub name: String,
+    /// Method prototype descriptor or field type descriptor.
+    pub descriptor: String,
+    /// Short explanation of why execution could not proceed.
+    pub reason: String,
+    /// Calling method signature (`Lclass;->name(desc)`) when available from the call stack.
+    pub caller: Option<String>,
+    /// Suggested CLI `--mock` flag to unblock execution.
+    pub suggested_mock: String,
+}
+
+/// Non-mutating read-only overlay code joined in memory alongside the target APK/DEX for one
+/// interactive evaluation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EvalOverlay {
+    /// Pre-compiled `.dex` file on disk.
+    DexFile(PathBuf),
+    /// `.java` source file on disk compiled on the fly into an in-memory overlay `.dex`.
+    JavaFile(PathBuf),
+    /// Inline `.java` source text compiled on the fly into an in-memory overlay `.dex`.
+    JavaSource {
+        /// Basename ending in `.java` (no path separators or traversal).
+        filename: String,
+        /// Java source code.
+        source: String,
+    },
+}
+
+/// Read-only raw DEX entry exposed by [`EvalApkContext::dex_sources`] so an [`EvalService`] can
+/// build an ephemeral combined program with overlays without ever mutating the original APK/DEX.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalDexSource {
+    /// Display label (for example `classes.dex`).
+    pub label: String,
+    /// Raw bytes every offset of the DEX entry is relative to.
+    pub bytes: Vec<u8>,
+    /// Header offset within `bytes` (`0` for standalone DEX, section offset for v041 container).
+    pub header_offset: usize,
+    /// Whether ART would load this entry.
+    pub art_loadable: bool,
+}
+
+/// Target method override used when the entry method lives in an overlay class not present in
+/// the base target program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalMethodOverride {
+    /// Full DEX method descriptor (`Lcls;->name(desc)ret`).
+    FullDescriptor(String),
+    /// Class descriptor or dotted Java name + method name + optional prototype descriptor (`(I)I`).
+    ByClassAndName {
+        /// Class DEX descriptor (`Lprobe/Harness;`) or dotted Java name (`probe.Harness`).
+        class: String,
+        /// Method name.
+        name: String,
+        /// Optional method prototype descriptor (`(I)I`).
+        descriptor: Option<String>,
+    },
+}
+
+/// Extended sandbox options for [`EvalService::eval_method_with_options`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalOptions {
+    /// Minimum Android API level (`None` inherits manifest `minSdkVersion` or defaults to `21`).
+    pub min_sdk: Option<u32>,
+    /// Whether `android.util.Log`, `System.out`/`err`, and `Throwable.printStackTrace` are
+    /// silently stubbed (defaults to `true`).
+    pub silent_logging: bool,
+    /// Declarative method redirects (`target -> replacement`).
+    pub wires: Vec<EvalWire>,
+    /// Non-mutating overlays joined in memory alongside the target DEX files.
+    pub overlays: Vec<EvalOverlay>,
+    /// Optional target method selector when the entry method itself lives in an overlay class not
+    /// present in the base target program.
+    pub target_method_override: Option<EvalMethodOverride>,
+}
+
+impl Default for EvalOptions {
+    fn default() -> Self {
+        Self {
+            min_sdk: None,
+            silent_logging: true,
+            wires: Vec::new(),
+            overlays: Vec::new(),
+            target_method_override: None,
+        }
+    }
+}
+
 /// Read-only APK metadata and resources exposed to interactive sandbox evaluation
 /// (`docs/VM.md` §2–§3).
 pub trait EvalApkContext: Send + Sync {
@@ -342,6 +494,17 @@ pub trait EvalApkContext: Send + Sync {
 
     /// Reads a file from the APK's `assets/` directory by relative path.
     fn read_asset(&self, path: &str) -> Option<Vec<u8>>;
+
+    /// The APK's manifest `minSdkVersion`, if available.
+    fn min_sdk(&self) -> Option<u32> {
+        None
+    }
+
+    /// Read-only target DEX buffers for combining with in-memory overlays without mutating the
+    /// original APK/DEX.
+    fn dex_sources(&self) -> Option<Vec<EvalDexSource>> {
+        None
+    }
 }
 
 /// Inputs and limits for one interactive method evaluation (`docs/VM.md` §3).
@@ -423,6 +586,25 @@ pub struct EvalResponse {
     pub fuel_used: u64,
 }
 
+/// Rich result of one interactive method evaluation, pairing [`EvalResponse`] with structured
+/// [`EvalMissingEnv`] diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalReport {
+    /// Standard evaluation response.
+    pub response: EvalResponse,
+    /// Deduplicated missing-environment diagnostics collected during sandbox execution.
+    pub missing_env: Vec<EvalMissingEnv>,
+}
+
+impl From<EvalResponse> for EvalReport {
+    fn from(response: EvalResponse) -> Self {
+        Self {
+            response,
+            missing_env: Vec::new(),
+        }
+    }
+}
+
 /// Server-neutral evaluation bridge (`docs/VM.md` §3).
 ///
 /// Implemented by the `dexrs` binary over `dexrs-vm` so `dexrs-server` can serve interactive
@@ -438,6 +620,42 @@ pub trait EvalService: Send + Sync {
         apk_ctx: Option<&dyn EvalApkContext>,
         req: &EvalRequest,
     ) -> EvalResponse;
+
+    /// Evaluates `req.method` with extended sandbox options (`min_sdk`, `silent_logging`, `wires`,
+    /// `overlays`) and returns structured [`EvalMissingEnv`] diagnostics.
+    ///
+    /// The default implementation fails closed whenever `opts` requests overlays, wires, or a
+    /// target method override so backends that do not implement extended evaluation never silently
+    /// execute a placeholder method ID or ignore redirects.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable error message when extended options are unsupported by the
+    /// backend, overlay loading/compilation fails, or an overlay class collides with a target APK
+    /// class.
+    fn eval_method_with_options(
+        &self,
+        program: &dexrs_model::Program<'_>,
+        lift: &(
+             dyn Fn(dexrs_model::MethodId, &mut dexrs_ir::Fuel) -> Option<dexrs_ir::MethodIr> + Sync
+         ),
+        apk_ctx: Option<&dyn EvalApkContext>,
+        req: &EvalRequest,
+        opts: &EvalOptions,
+    ) -> std::result::Result<EvalReport, String> {
+        if !opts.overlays.is_empty()
+            || !opts.wires.is_empty()
+            || opts.target_method_override.is_some()
+        {
+            return Err(
+                "this eval backend does not support overlays, wires, or target overrides"
+                    .to_owned(),
+            );
+        }
+        Ok(EvalReport::from(
+            self.eval_method(program, lift, apk_ctx, req),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -568,5 +786,130 @@ mod tests {
         ] {
             assert!(SessionReply::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn eval_wire_and_options_defaults_validate() {
+        let good = EvalWire {
+            target_class: "Lcom/example/Target;".to_owned(),
+            target_name: "bad".to_owned(),
+            target_descriptor: "()I".to_owned(),
+            replacement_class: "Lprobe/Hook;".to_owned(),
+            replacement_name: "good".to_owned(),
+            replacement_descriptor: "()I".to_owned(),
+        };
+        assert!(good.check().is_ok());
+
+        let field_wire = EvalWire {
+            target_descriptor: "I".to_owned(),
+            ..good.clone()
+        };
+        assert!(field_wire.check().is_err());
+
+        let bad_repl = EvalWire {
+            replacement_class: "not_a_desc".to_owned(),
+            ..good
+        };
+        assert!(bad_repl.check().is_err());
+
+        let opts = EvalOptions::default();
+        assert!(opts.silent_logging);
+        assert!(opts.min_sdk.is_none());
+        assert!(opts.wires.is_empty());
+        assert!(opts.overlays.is_empty());
+        assert!(opts.target_method_override.is_none());
+    }
+
+    #[test]
+    fn default_eval_method_with_options_fails_closed_on_extended_options() {
+        struct LegacyService;
+
+        impl EvalService for LegacyService {
+            fn eval_method(
+                &self,
+                _program: &dexrs_model::Program<'_>,
+                _lift: &(
+                     dyn Fn(
+                    dexrs_model::MethodId,
+                    &mut dexrs_ir::Fuel,
+                ) -> Option<dexrs_ir::MethodIr>
+                         + Sync
+                 ),
+                _apk_ctx: Option<&dyn EvalApkContext>,
+                _req: &EvalRequest,
+            ) -> EvalResponse {
+                EvalResponse {
+                    status: EvalStatus::Void,
+                    value: None,
+                    threw_class: None,
+                    threw_message: None,
+                    stack_trace: Vec::new(),
+                    refusal: None,
+                    trace: Vec::new(),
+                    mutated_statics: Vec::new(),
+                    fuel_used: 1,
+                }
+            }
+        }
+
+        let program = dexrs_model::Program::new();
+        let lift = |_m: dexrs_model::MethodId, _f: &mut dexrs_ir::Fuel| None;
+        let req = EvalRequest {
+            method: dexrs_model::MethodId(0),
+            args: Vec::new(),
+            mocks: Vec::new(),
+            max_fuel: 100,
+            max_depth: 8,
+            use_jdk_helper: false,
+            trace_calls: false,
+            caller: None,
+        };
+        let svc = LegacyService;
+
+        assert!(
+            svc.eval_method_with_options(&program, &lift, None, &req, &EvalOptions::default())
+                .is_ok()
+        );
+
+        let with_overlay = EvalOptions {
+            overlays: vec![EvalOverlay::JavaSource {
+                filename: "K.java".to_owned(),
+                source: "class K {}".to_owned(),
+            }],
+            ..EvalOptions::default()
+        };
+        assert!(
+            svc.eval_method_with_options(&program, &lift, None, &req, &with_overlay)
+                .is_err()
+        );
+
+        let with_wire = EvalOptions {
+            wires: vec![EvalWire {
+                target_class: "La/A;".to_owned(),
+                target_name: "m".to_owned(),
+                target_descriptor: "()V".to_owned(),
+                replacement_class: "Lb/B;".to_owned(),
+                replacement_name: "n".to_owned(),
+                replacement_descriptor: "()V".to_owned(),
+            }],
+            ..EvalOptions::default()
+        };
+        assert!(
+            svc.eval_method_with_options(&program, &lift, None, &req, &with_wire)
+                .is_err()
+        );
+
+        let with_override = EvalOptions {
+            target_method_override: Some(EvalMethodOverride::ByClassAndName {
+                class: "probe.K".to_owned(),
+                name: "run".to_owned(),
+                descriptor: None,
+            }),
+            ..EvalOptions::default()
+        };
+        assert!(
+            svc.eval_method_with_options(&program, &lift, None, &req, &with_override)
+                .is_err()
+        );
     }
 }

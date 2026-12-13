@@ -12,8 +12,9 @@ import java.io.OutputStream;
 import java.io.Reader;
 import java.io.Writer;
 import java.lang.reflect.Array;
+import java.lang.reflect.Modifier;
 import java.math.BigInteger;
-import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.security.PrivateKey;
 import java.security.PublicKey;
@@ -1521,24 +1522,25 @@ final class SessionStore {
     }
 
     /**
-     * Returns the whitelisted JVM descriptor for {@code obj}, either its exact public runtime class
-     * or a whitelisted stream/key/collection interface it implements, or {@code null} when refused.
+     * Returns the most specific public whitelisted JVM descriptor for {@code obj}: walks up
+     * {@link Class#getSuperclass()} (stopping before {@link Object}, which is never allowed as a
+     * wildcard handle) to find the most specific public whitelisted API class, then falls back to
+     * the most specific whitelisted public interface {@code obj} implements, or {@code null} when
+     * refused.
      */
     static String whitelistedClassDescriptor(Object obj) {
-        Class<?> c = obj.getClass();
-        String exact = Wire.classDescriptor(c);
-        if (Whitelist.isTableClass(exact)) {
-            return exact;
+        for (Class<?> cur = obj.getClass(); cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+            if (Modifier.isPublic(cur.getModifiers())) {
+                String desc = Wire.classDescriptor(cur);
+                if (Whitelist.isTableClass(desc)) {
+                    return desc;
+                }
+            }
         }
         if (obj instanceof SecretKey) return "Ljavax/crypto/SecretKey;";
         if (obj instanceof PublicKey) return "Ljava/security/PublicKey;";
         if (obj instanceof PrivateKey) return "Ljava/security/PrivateKey;";
         if (obj instanceof Key) return "Ljava/security/Key;";
-        if (obj instanceof InputStream) return "Ljava/io/InputStream;";
-        if (obj instanceof OutputStream) return "Ljava/io/OutputStream;";
-        if (obj instanceof Reader) return "Ljava/io/Reader;";
-        if (obj instanceof Writer) return "Ljava/io/Writer;";
-        if (obj instanceof Charset) return "Ljava/nio/charset/Charset;";
         if (obj instanceof List) return "Ljava/util/List;";
         if (obj instanceof Map) return "Ljava/util/Map;";
         if (obj instanceof Set) return "Ljava/util/Set;";
@@ -1546,5 +1548,125 @@ final class SessionStore {
         if (obj instanceof Iterator) return "Ljava/util/Iterator;";
         if (obj instanceof Map.Entry) return "Ljava/util/Map$Entry;";
         return null;
+    }
+
+    /**
+     * Additional self-tests exercising superclass canonicalization ({@code MessageDigest$Delegate},
+     * {@code Charset}, non-wildcard {@code Object}) and {@code CRC32} through {@link SessionStore}.
+     */
+    static void runSelfTests(SelfTest.Result r) {
+        // Superclass canonicalization invariants: java.lang.Object and unwhitelisted classes are never handles.
+        recordCheck(r, whitelistedClassDescriptor(new Object()) == null,
+                "whitelistedClassDescriptor rejects java.lang.Object");
+        recordCheck(r, whitelistedClassDescriptor(new java.io.File("/tmp")) == null,
+                "whitelistedClassDescriptor rejects java.io.File");
+
+        SessionStore store = new SessionStore();
+        try {
+            Map<String, Object> openFrame = new LinkedHashMap<>();
+            openFrame.put("id", 101L);
+            openFrame.put("op", "session_open");
+            Map<String, Object> api = new LinkedHashMap<>();
+            api.put("min", 21L);
+            api.put("max", 37L);
+            openFrame.put("api", api);
+            Map<String, Object> opened = Server.handle(
+                    Json.write(openFrame).getBytes(StandardCharsets.US_ASCII), store);
+            if (!(opened.get("session") instanceof Long)) {
+                recordCheck(r, false, "SessionStore self-test failed to open session: " + opened);
+                return;
+            }
+            long sid = (Long) opened.get("session");
+
+            // MessageDigest.getInstance("MD5") -> update -> digest (canonicalizes Delegate$CloneableDelegate).
+            Map<String, Object> mdReply = selfTestCall(store, sid,
+                    "Ljava/security/MessageDigest;", "getInstance",
+                    "(Ljava/lang/String;)Ljava/security/MessageDigest;",
+                    null, Wire.string("MD5"));
+            Object mdHandle = "value".equals(mdReply.get("reply")) ? mdReply.get("value") : null;
+            recordCheck(r, mdHandle instanceof Map
+                    && "handle".equals(((Map<?, ?>) mdHandle).get("t"))
+                    && "Ljava/security/MessageDigest;".equals(((Map<?, ?>) mdHandle).get("class")),
+                    "session MessageDigest.getInstance(MD5) canonicalizes handle class: " + mdReply);
+            if (mdHandle != null) {
+                Map<String, Object> upd = selfTestCall(store, sid,
+                        "Ljava/security/MessageDigest;", "update", "([B)V",
+                        mdHandle, Wire.primArray("[B", "abc".getBytes(StandardCharsets.UTF_8)));
+                recordCheck(r, "void".equals(upd.get("reply")),
+                        "session MessageDigest.update returns void: " + upd);
+                Map<String, Object> digReply = selfTestCall(store, sid,
+                        "Ljava/security/MessageDigest;", "digest", "()[B", mdHandle);
+                Object digVal = "value".equals(digReply.get("reply")) ? digReply.get("value") : null;
+                byte[] wantMd5 = new byte[] {
+                        (byte) 0x90, 0x01, 0x50, (byte) 0x98, 0x3c, (byte) 0xd2, 0x4f, (byte) 0xb0,
+                        (byte) 0xd6, (byte) 0x96, 0x3f, 0x7d, 0x28, (byte) 0xe1, 0x7f, 0x72
+                };
+                recordCheck(r, Json.write(Wire.primArray("[B", wantMd5)).equals(Json.write(digVal)),
+                        "session MessageDigest(MD5) matches RFC 1321 vector: " + digReply);
+            }
+
+            // Charset.forName("UTF-8") canonicalizes provider subclass (sun.nio.cs.UTF_8) -> Charset.
+            Map<String, Object> csReply = selfTestCall(store, sid,
+                    "Ljava/nio/charset/Charset;", "forName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+                    null, Wire.string("UTF-8"));
+            Object csHandle = "value".equals(csReply.get("reply")) ? csReply.get("value") : null;
+            recordCheck(r, csHandle instanceof Map
+                    && "Ljava/nio/charset/Charset;".equals(((Map<?, ?>) csHandle).get("class")),
+                    "session Charset.forName(UTF-8) canonicalizes handle class: " + csReply);
+
+            // CRC32 -> update -> getValue -> reset -> getValue through SessionStore.
+            Map<String, Object> crcReply = selfTestCall(store, sid,
+                    "Ljava/util/zip/CRC32;", "<init>", "()V", null);
+            Object crcHandle = "value".equals(crcReply.get("reply")) ? crcReply.get("value") : null;
+            recordCheck(r, crcHandle instanceof Map
+                    && "Ljava/util/zip/CRC32;".equals(((Map<?, ?>) crcHandle).get("class")),
+                    "session CRC32.<init> returns CRC32 handle: " + crcReply);
+            if (crcHandle != null) {
+                Map<String, Object> crcUpd = selfTestCall(store, sid,
+                        "Ljava/util/zip/CRC32;", "update", "([B)V",
+                        crcHandle, Wire.primArray("[B", "123456789".getBytes(StandardCharsets.US_ASCII)));
+                recordCheck(r, "void".equals(crcUpd.get("reply")),
+                        "session CRC32.update returns void: " + crcUpd);
+                Map<String, Object> crcVal = selfTestCall(store, sid,
+                        "Ljava/util/zip/CRC32;", "getValue", "()J", crcHandle);
+                recordCheck(r, Json.write(Wire.prim("J", 0xCBF43926L))
+                        .equals(Json.write("value".equals(crcVal.get("reply")) ? crcVal.get("value") : null)),
+                        "session CRC32(123456789) equals 0xCBF43926: " + crcVal);
+                selfTestCall(store, sid, "Ljava/util/zip/CRC32;", "reset", "()V", crcHandle);
+                Map<String, Object> crcZero = selfTestCall(store, sid,
+                        "Ljava/util/zip/CRC32;", "getValue", "()J", crcHandle);
+                recordCheck(r, Json.write(Wire.prim("J", 0L))
+                        .equals(Json.write("value".equals(crcZero.get("reply")) ? crcZero.get("value") : null)),
+                        "session CRC32 after reset equals 0: " + crcZero);
+            }
+        } finally {
+            store.closeAll();
+        }
+    }
+
+    private static void recordCheck(SelfTest.Result r, boolean ok, String what) {
+        if (ok) {
+            r.passed++;
+        } else {
+            r.failed.add(what);
+        }
+    }
+
+    private static Map<String, Object> selfTestCall(
+            SessionStore store, long sid, String cls, String name, String desc, Object receiver, Object... args) {
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("id", 102L);
+        f.put("op", "session_call");
+        f.put("session", sid);
+        f.put("class", cls);
+        f.put("name", name);
+        f.put("descriptor", desc);
+        f.put("receiver", receiver);
+        List<Object> a = new ArrayList<>();
+        for (Object x : args) {
+            a.add(x);
+        }
+        f.put("args", a);
+        return Server.handle(Json.write(f).getBytes(StandardCharsets.US_ASCII), store);
     }
 }

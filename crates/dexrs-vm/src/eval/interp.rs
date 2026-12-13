@@ -1367,7 +1367,9 @@ impl<'a> Evaluator<'a, '_> {
             | "Ljava/lang/StringBuffer;"
             | "Ljava/util/Random;"
             | "Ljava/lang/Object;"
-            | "Ljava/io/ByteArrayInputStream;" => {
+            | "Ljava/io/ByteArrayInputStream;"
+            | "Ljava/util/zip/CRC32;"
+            | "Ljava/util/zip/Adler32;" => {
                 self.note_type_api(desc)?;
                 let class = self.class_name(ty);
                 let id = self.heap.alloc(Obj::Uninit(class))?;

@@ -52,8 +52,9 @@ use dexrs_plugin::WireValue;
 
 use crate::facts::EvalFacts;
 use crate::options::DeobfOptions;
-use crate::policy::VmPolicy;
+use crate::policy::{MemberKey, SandboxHookHost, SandboxPolicy, VmPolicy};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
+use crate::sandbox::{MissingEnv, MissingEnvKind};
 use crate::stack::StackFrame;
 use crate::value::{EvalValue, Exported, Heap, Obj, ObjId, OpaqueId, Origin};
 
@@ -435,6 +436,14 @@ pub struct Evaluator<'a, 'p> {
     pub(crate) pending_exception: Option<ObjId>,
     /// Per-run interactive sandbox state when executing via [`crate::eval_sandbox`].
     pub(crate) sandbox: Option<crate::sandbox::SandboxState<'a>>,
+    /// Optional external hook callback host in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox)
+    /// (always `None` in [`EvalMode::PureFold`](crate::EvalMode::PureFold)).
+    pub(crate) hook_host: Option<&'a mut dyn SandboxHookHost>,
+    /// Re-entry guard stack of actively redirected [`MethodWire`](crate::MethodWire) targets
+    /// (bounded by `policy.max_depth`), allowing replacements to call back into the original.
+    pub(crate) wired_active: Vec<MemberKey>,
+    /// Deduplicated, bounded missing-environment diagnostics recorded during sandbox runs.
+    pub(crate) missing_env: Vec<MissingEnv>,
 }
 
 impl std::fmt::Debug for Evaluator<'_, '_> {
@@ -502,7 +511,98 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             caller_frame: None,
             pending_exception: None,
             sandbox: None,
+            hook_host: None,
+            wired_active: Vec::new(),
+            missing_env: Vec::new(),
         }
+    }
+
+    /// Attaches an external [`SandboxHookHost`] callback consulted before method dispatch in
+    /// [`EvalMode::Sandbox`](crate::EvalMode::Sandbox).
+    #[must_use]
+    pub fn with_hook_host(mut self, host: &'a mut dyn SandboxHookHost) -> Self {
+        self.hook_host = Some(host);
+        self.clear_memo();
+        self
+    }
+
+    /// Updates the sandbox-only policy knobs on this evaluator.
+    #[must_use]
+    pub fn with_sandbox_policy(mut self, policy: SandboxPolicy) -> Self {
+        self.set_sandbox_policy(policy);
+        self
+    }
+
+    /// Sets the sandbox-only policy knobs on this evaluator.
+    pub fn set_sandbox_policy(&mut self, policy: SandboxPolicy) {
+        if self.policy.sandbox != policy {
+            self.policy.sandbox = policy;
+            self.clear_memo();
+        }
+    }
+
+    /// Returns the sandbox-only policy knobs currently configured on this evaluator.
+    #[must_use]
+    pub fn sandbox_policy(&self) -> &SandboxPolicy {
+        &self.policy.sandbox
+    }
+
+    /// Returns deduplicated missing-environment diagnostics collected during sandbox execution.
+    #[must_use]
+    pub fn missing_env(&self) -> &[MissingEnv] {
+        &self.missing_env
+    }
+
+    /// Records a deduplicated, bounded missing-environment diagnostic in sandbox mode.
+    pub(crate) fn record_missing_env(
+        &mut self,
+        kind: MissingEnvKind,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        reason: impl Into<String>,
+    ) {
+        if !self.policy.is_sandbox() {
+            return;
+        }
+        if self.missing_env.len() >= crate::sandbox::MAX_MISSING_ENV {
+            return;
+        }
+        if self.missing_env.iter().any(|entry| {
+            entry.kind == kind
+                && entry.class == class
+                && entry.name == name
+                && entry.descriptor == descriptor
+        }) {
+            return;
+        }
+        let caller = self.current_caller_signature();
+        let suggested_mock = crate::sandbox::suggest_mock(kind, class, name, descriptor);
+        self.missing_env.push(MissingEnv {
+            kind,
+            class: class.to_owned(),
+            name: name.to_owned(),
+            descriptor: descriptor.to_owned(),
+            reason: reason.into(),
+            caller,
+            suggested_mock,
+        });
+    }
+
+    /// Formats the innermost active calling method as `Lclass;->name(desc)` if known.
+    fn current_caller_signature(&self) -> Option<String> {
+        if let Some(&mid) = self.stack.last() {
+            let s = self.cx.program.symbols();
+            if let Some(sym) = s.get_method(mid) {
+                let class = s.type_desc(sym.class);
+                let name = s.get_string(sym.name).unwrap_or("?");
+                let desc = s.proto_descriptor(sym.proto);
+                return Some(format!("{class}->{name}{desc}"));
+            }
+        }
+        self.caller_frame
+            .as_ref()
+            .map(|cf| format!("{}->{}", cf.class_desc, cf.method_name))
     }
 
     /// Sets the optional synthetic caller frame appended beneath the active call stack
@@ -653,6 +753,8 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         self.pending_exception = None;
         self.guards.clear();
         self.reflect_depth = 0;
+        self.wired_active.clear();
+        self.missing_env.clear();
         self.helper.transcendentals = 0;
     }
 
@@ -753,17 +855,19 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     /// it), as §3.3 charges a JDK call's arguments and result.
     pub fn call(&mut self, call: &RootCall, fuel: &mut Fuel) -> CallOutcome {
         self.pending_exception = None;
-        if let Some(hit) = self.memo.get(call) {
-            let out = hit.clone();
-            if fuel.consume(out.fuel).is_err() {
-                return CallOutcome {
-                    result: Err(Refusal::budget()),
-                    effects: Effects::default(),
-                    fuel: out.fuel,
-                    range: None,
-                };
+        if self.hook_host.is_none() {
+            if let Some(hit) = self.memo.get(call) {
+                let out = hit.clone();
+                if fuel.consume(out.fuel).is_err() {
+                    return CallOutcome {
+                        result: Err(Refusal::budget()),
+                        effects: Effects::default(),
+                        fuel: out.fuel,
+                        range: None,
+                    };
+                }
+                return out;
             }
-            return out;
         }
         if let Some(out) = self.range_call(call, fuel) {
             return out;
@@ -779,9 +883,11 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             range: None,
         };
         // A refusal for lack of fuel depends on the budget left, not on the call, and a
-        // helper failure is not an answer: neither is memoised. Past the memo's bound
-        // nothing more is retained.
-        if !matches!(&out.result, Err(r) if matches!(r.reason, Reason::Budget | Reason::HelperFailure))
+        // helper failure is not an answer: neither is memoised. External hook hosts may be
+        // stateful, so calls with an active hook host are never memoised. Past the memo's
+        // bound nothing more is retained.
+        if self.hook_host.is_none()
+            && !matches!(&out.result, Err(r) if matches!(r.reason, Reason::Budget | Reason::HelperFailure))
         {
             let units = call
                 .args

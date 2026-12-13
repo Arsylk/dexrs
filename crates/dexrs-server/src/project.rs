@@ -41,8 +41,8 @@ use dexrs_model::{
     Resolution, Role, Site, TypeId,
 };
 use dexrs_plugin::{
-    EvalApkContext, EvalCallerOverride, EvalMock, EvalRequest, EvalResponse, PluginOptions,
-    WireValue,
+    EvalApkContext, EvalCallerOverride, EvalDexSource, EvalMethodOverride, EvalMock, EvalOptions,
+    EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalWire, PluginOptions, WireValue,
 };
 use dexrs_verify::Verdict;
 use sha2::{Digest, Sha256};
@@ -545,7 +545,8 @@ pub enum EvalMethodTarget {
     },
 }
 
-/// High-level interactive evaluation parameters passed to [`ProjectManager::eval_method`].
+/// High-level interactive evaluation parameters passed to [`ProjectManager::eval_method`]
+/// and [`ProjectManager::eval_method_report`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvalMethodParams {
     /// Target method selector.
@@ -564,6 +565,14 @@ pub struct EvalMethodParams {
     pub trace_calls: bool,
     /// Optional synthetic caller frame prepended to the call stack.
     pub caller: Option<EvalCallerOverride>,
+    /// Optional Android API minimum level (`None` inherits manifest `minSdkVersion` or `21`).
+    pub min_sdk: Option<u32>,
+    /// Whether `android.util.Log` and `System.out`/`err` are silently stubbed (default `true`).
+    pub silent_logging: bool,
+    /// Declarative method redirects (`target -> replacement`).
+    pub wires: Vec<EvalWire>,
+    /// Non-mutating read-only overlays joined in memory alongside the target DEX files.
+    pub overlays: Vec<EvalOverlay>,
 }
 
 /// Output encoding requested from [`ProjectManager::read_archive_entry`].
@@ -986,6 +995,7 @@ pub struct ProjectManager {
     keep_stage_irs: usize,
     fast_lane_threads: usize,
     compute_lane_threads: usize,
+    allow_host_overlay_paths: bool,
     access_seq: AtomicU64,
     registry: RwLock<ProjectRegistry>,
 }
@@ -1096,6 +1106,7 @@ impl ProjectManager {
             keep_stage_irs: DEFAULT_KEEP_STAGE_IRS,
             fast_lane_threads: DEFAULT_FAST_LANE_THREADS,
             compute_lane_threads: DEFAULT_COMPUTE_LANE_THREADS,
+            allow_host_overlay_paths: true,
             access_seq: AtomicU64::new(0),
             registry: RwLock::new(ProjectRegistry {
                 slots: HashMap::new(),
@@ -1138,6 +1149,21 @@ impl ProjectManager {
         self.fast_lane_threads = fast.clamp(1, 8);
         self.compute_lane_threads = compute.clamp(1, 8);
         self
+    }
+
+    /// Configures whether host filesystem overlay paths (`dex_path` / `java_path`) are permitted
+    /// during interactive sandbox evaluation (defaults to `true` for local sessions; disable for
+    /// untrusted or remote HTTP sessions to restrict overlays to inline `java_source`).
+    #[must_use]
+    pub const fn with_allow_host_overlay_paths(mut self, allow: bool) -> Self {
+        self.allow_host_overlay_paths = allow;
+        self
+    }
+
+    /// Returns whether host filesystem overlay paths (`dex_path` / `java_path`) are permitted.
+    #[must_use]
+    pub const fn allow_host_overlay_paths(&self) -> bool {
+        self.allow_host_overlay_paths
     }
 
     /// Returns the underlying persistent [`DiskCache`].
@@ -2492,8 +2518,30 @@ impl ProjectManager {
         params: EvalMethodParams,
         cancel: &AtomicBool,
     ) -> Result<EvalResponse, ProjectError> {
+        self.eval_method_report(id, params, cancel)
+            .map(|report| report.response)
+    }
+
+    /// Evaluates a DEX method interactively and returns the full [`EvalReport`] including
+    /// structured `missing_env` diagnostics.
+    pub fn eval_method_report(
+        &self,
+        id: &ProjectId,
+        params: EvalMethodParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalReport, ProjectError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(ProjectError::Cancelled);
+        }
+        if !self.allow_host_overlay_paths
+            && params
+                .overlays
+                .iter()
+                .any(|ov| matches!(ov, EvalOverlay::DexFile(_) | EvalOverlay::JavaFile(_)))
+        {
+            return Err(ProjectError::InvalidInput(
+                "host filesystem overlays (`dex_path` / `java_path`) are disabled; pass inline `java_source` instead".to_owned(),
+            ));
         }
         let actor = self.get_or_activate_actor(id)?;
         actor.eval_method(params, cancel)
@@ -3328,7 +3376,7 @@ enum ActorJob {
     EvalMethod {
         params: EvalMethodParams,
         cancel: Arc<AtomicBool>,
-        reply: Reply<EvalResponse>,
+        reply: Reply<EvalReport>,
     },
 }
 
@@ -4151,7 +4199,7 @@ impl ProjectActor {
         &self,
         params: EvalMethodParams,
         cancel: &AtomicBool,
-    ) -> Result<EvalResponse, ProjectError> {
+    ) -> Result<EvalReport, ProjectError> {
         self.call_compute_cancellable(cancel, |cancel, reply| ActorJob::EvalMethod {
             params,
             cancel,
@@ -7781,6 +7829,9 @@ impl ProjectContext<'_> {
         kind: RenameKind,
         target: &str,
     ) -> Result<String, ProjectError> {
+        let target_unescaped =
+            crate::eval_json::unescape_java_unicode(target).map_err(ProjectError::InvalidInput)?;
+        let target = target_unescaped.as_str();
         let symbols = self.program.symbols();
         match kind {
             RenameKind::Class => {
@@ -9074,7 +9125,7 @@ impl ProjectContext<'_> {
         &self,
         params: &EvalMethodParams,
         cancel: &AtomicBool,
-    ) -> Result<EvalResponse, ProjectError> {
+    ) -> Result<EvalReport, ProjectError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(ProjectError::Cancelled);
         }
@@ -9083,7 +9134,38 @@ impl ProjectContext<'_> {
                 "evaluation service is not available in this server build".to_owned(),
             ));
         };
-        let method = self.resolve_eval_method_target(&params.target)?;
+        let normalized_target = unescape_eval_target(&params.target)?;
+
+        let (method, target_method_override) =
+            match self.resolve_eval_method_target(&normalized_target) {
+                Ok(mid) => (mid, None),
+                Err(err @ ProjectError::SymbolNotFound(_)) if !params.overlays.is_empty() => {
+                    match &normalized_target {
+                        EvalMethodTarget::FullDescriptor(raw) if !raw.trim().is_empty() => (
+                            MethodId(0),
+                            Some(EvalMethodOverride::FullDescriptor(raw.trim().to_owned())),
+                        ),
+                        EvalMethodTarget::ByClassAndName {
+                            class,
+                            name,
+                            descriptor,
+                        } if !class.trim().is_empty() && !name.trim().is_empty() => (
+                            MethodId(0),
+                            Some(EvalMethodOverride::ByClassAndName {
+                                class: class.trim().to_owned(),
+                                name: name.trim().to_owned(),
+                                descriptor: descriptor
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned),
+                            }),
+                        ),
+                        _ => return Err(err),
+                    }
+                }
+                Err(err) => return Err(err),
+            };
         let max_fuel = if params.max_fuel == 0 {
             DEFAULT_EVAL_MAX_FUEL
         } else {
@@ -9104,11 +9186,100 @@ impl ProjectContext<'_> {
             trace_calls: params.trace_calls,
             caller: params.caller.clone(),
         };
+        let opts = EvalOptions {
+            min_sdk: params.min_sdk,
+            silent_logging: params.silent_logging,
+            wires: params.wires.clone(),
+            overlays: params.overlays.clone(),
+            target_method_override,
+        };
         let apk_ctx = ServerApkContext { ctx: self };
         let lift = |mid: MethodId, fuel: &mut Fuel| -> Option<dexrs_ir::MethodIr> {
             dexrs_lift::lift_method(self.program, mid, fuel).ok()
         };
-        Ok(eval_service.eval_method(self.program, &lift, Some(&apk_ctx), &req))
+        eval_service
+            .eval_method_with_options(self.program, &lift, Some(&apk_ctx), &req, &opts)
+            .map_err(ProjectError::InvalidInput)
+    }
+
+    fn resolve_renamed_class(
+        &self,
+        class_query: &str,
+        user_renames: &UserRenames,
+    ) -> Result<Option<ClassId>, ProjectError> {
+        if user_renames.classes.is_empty() {
+            return Ok(None);
+        }
+        let symbols = self.program.symbols();
+        let trimmed = class_query.trim();
+        let stripped = trimmed
+            .strip_prefix('L')
+            .and_then(|s| s.strip_suffix(';'))
+            .unwrap_or(trimmed);
+        let norm_query = stripped.replace('.', "/");
+        let query_is_simple = !norm_query.contains('/');
+
+        let mut exact_matches: Vec<ClassId> = Vec::new();
+        let mut simple_matches: Vec<ClassId> = Vec::new();
+
+        for (&cid, renamed_simple) in &user_renames.classes {
+            let Some(cd) = self.program.get_class_by_id(cid) else {
+                continue;
+            };
+            let orig_desc = symbols.type_desc(cd.ty);
+            let orig_internal = orig_desc
+                .strip_prefix('L')
+                .and_then(|s| s.strip_suffix(';'))
+                .unwrap_or(orig_desc);
+            let pkg_prefix = orig_internal
+                .rfind('/')
+                .map_or("", |pos| orig_internal.get(..=pos).unwrap_or(""));
+            let pkg_renamed = format!("{pkg_prefix}{renamed_simple}");
+            let mut matched_exact = norm_query == pkg_renamed;
+
+            if !matched_exact {
+                let tail = orig_internal.rfind('/').map_or(orig_internal, |pos| {
+                    orig_internal.get(pos + 1..).unwrap_or("")
+                });
+                if let Some(dollar_rel) = tail.rfind('$') {
+                    let outer_prefix_len = pkg_prefix.len() + dollar_rel + 1;
+                    let outer_prefix = orig_internal.get(..outer_prefix_len).unwrap_or("");
+                    let nested_dollar = format!("{outer_prefix}{renamed_simple}");
+                    let nested_slash =
+                        format!("{}{renamed_simple}", outer_prefix.replace('$', "/"));
+                    if norm_query == nested_dollar || norm_query == nested_slash {
+                        matched_exact = true;
+                    }
+                }
+            }
+
+            if matched_exact {
+                exact_matches.push(cid);
+            } else if query_is_simple && renamed_simple.as_ref() == norm_query {
+                simple_matches.push(cid);
+            }
+        }
+
+        let candidates = if exact_matches.is_empty() {
+            simple_matches
+        } else {
+            exact_matches
+        };
+        match candidates.as_slice() {
+            [] => Ok(None),
+            [cid] => Ok(Some(*cid)),
+            many => {
+                let descs: Vec<&str> = many
+                    .iter()
+                    .filter_map(|&cid| self.program.get_class_by_id(cid))
+                    .map(|cd| symbols.type_desc(cd.ty))
+                    .collect();
+                Err(ProjectError::InvalidInput(format!(
+                    "ambiguous renamed class `{class_query}` matches multiple classes: {}",
+                    descs.join(", ")
+                )))
+            }
+        }
     }
 
     fn resolve_eval_method_target(
@@ -9116,6 +9287,13 @@ impl ProjectContext<'_> {
         target: &EvalMethodTarget,
     ) -> Result<MethodId, ProjectError> {
         let symbols = self.program.symbols();
+        let user_renames = {
+            let active = self
+                .active_edits
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(&active.user_renames)
+        };
         match target {
             EvalMethodTarget::FullDescriptor(raw) => {
                 let desc = raw.trim();
@@ -9124,15 +9302,81 @@ impl ProjectContext<'_> {
                         "method descriptor must not be empty".to_owned(),
                     ));
                 }
-                let mid = symbols.lookup_method_desc(desc).ok_or_else(|| {
-                    ProjectError::SymbolNotFound(format!("method `{desc}` not found"))
-                })?;
-                if self.program.method_def(mid).is_none() {
-                    return Err(ProjectError::SymbolNotFound(format!(
-                        "method `{desc}` is not defined in DEX"
-                    )));
+                if let Some(mid) = symbols.lookup_method_desc(desc) {
+                    if self.program.method_def(mid).is_none() {
+                        return Err(ProjectError::SymbolNotFound(format!(
+                            "method `{desc}` is not defined in DEX"
+                        )));
+                    }
+                    return Ok(mid);
                 }
-                Ok(mid)
+
+                // Fallback: resolve via analyst-assigned class/method renames (preferring raw
+                // name matches over renamed matches and rejecting ambiguous collisions) and emit
+                // helpful Unicode/homoglyph suggestions when the class exists.
+                if let Some((class_part, rest)) = desc.split_once("->") {
+                    if let Some(paren) = rest.find('(') {
+                        if let Some((name_part, proto_part)) = rest.split_at_checked(paren) {
+                            let cid = self
+                                .level1
+                                .resolve_class(self.program, class_part)
+                                .map_or_else(
+                                    || self.resolve_renamed_class(class_part, &user_renames),
+                                    |c| Ok(Some(c)),
+                                )?;
+                            if let Some(cid) = cid {
+                                if let Some(cd) = self.program.get_class_by_id(cid) {
+                                    let mut raw_exact: Vec<MethodId> = Vec::new();
+                                    let mut renamed_exact: Vec<MethodId> = Vec::new();
+                                    for m in &cd.methods {
+                                        let Some(sym) = symbols.get_method(m.id) else {
+                                            continue;
+                                        };
+                                        if symbols.proto_descriptor(sym.proto) != proto_part {
+                                            continue;
+                                        }
+                                        if symbols.get_string(sym.name) == Some(name_part) {
+                                            raw_exact.push(m.id);
+                                        } else if user_renames.methods.get(&m.id).map(Box::as_ref)
+                                            == Some(name_part)
+                                        {
+                                            renamed_exact.push(m.id);
+                                        }
+                                    }
+                                    let exact = if raw_exact.is_empty() {
+                                        renamed_exact
+                                    } else {
+                                        raw_exact
+                                    };
+                                    match exact.as_slice() {
+                                        [mid] => return Ok(*mid),
+                                        [] => {}
+                                        many => {
+                                            let cands: Vec<String> = many
+                                                .iter()
+                                                .map(|mid| symbols.method_descriptor(*mid))
+                                                .collect();
+                                            return Err(ProjectError::InvalidInput(format!(
+                                                "ambiguous renamed method `{desc}`; matches: {}",
+                                                cands.join(", ")
+                                            )));
+                                        }
+                                    }
+                                    let hint =
+                                        format_eval_method_suggestions(self.program, cd, name_part)
+                                            .unwrap_or_default();
+                                    return Err(ProjectError::SymbolNotFound(format!(
+                                        "method `{desc}` not found{hint}"
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Err(ProjectError::SymbolNotFound(format!(
+                    "method `{desc}` not found"
+                )))
             }
             EvalMethodTarget::ByClassAndName {
                 class,
@@ -9141,17 +9385,26 @@ impl ProjectContext<'_> {
             } => {
                 let class_trimmed = class.trim();
                 let name_trimmed = name.trim();
+                let want_desc = descriptor
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
                 if class_trimmed.is_empty() || name_trimmed.is_empty() {
                     return Err(ProjectError::InvalidInput(
                         "`class` and `name` must be non-empty".to_owned(),
                     ));
                 }
-                let cid = self
-                    .level1
-                    .resolve_class(self.program, class_trimmed)
-                    .ok_or_else(|| {
-                        ProjectError::SymbolNotFound(format!("class `{class_trimmed}` not found"))
-                    })?;
+                let cid = match self.level1.resolve_class(self.program, class_trimmed) {
+                    Some(cid) => cid,
+                    None => self
+                        .resolve_renamed_class(class_trimmed, &user_renames)?
+                        .ok_or_else(|| {
+                            ProjectError::SymbolNotFound(format!(
+                                "class `{class_trimmed}` not found"
+                            ))
+                        })?,
+                };
                 let cd = self.program.get_class_by_id(cid).ok_or_else(|| {
                     ProjectError::SymbolNotFound(format!(
                         "class `{class_trimmed}` has no definition"
@@ -9159,27 +9412,67 @@ impl ProjectContext<'_> {
                 })?;
                 let class_desc = symbols.type_desc(cd.ty);
 
-                let mut matches: Vec<(MethodId, String)> = Vec::new();
+                let mut raw_exact: Vec<MethodId> = Vec::new();
+                let mut renamed_exact: Vec<MethodId> = Vec::new();
+                let mut raw_matches: Vec<(MethodId, String)> = Vec::new();
+                let mut renamed_matches: Vec<(MethodId, String)> = Vec::new();
                 for m in &cd.methods {
                     let Some(sym) = symbols.get_method(m.id) else {
                         continue;
                     };
-                    if symbols.get_string(sym.name) != Some(name_trimmed) {
+                    let is_raw = symbols.get_string(sym.name) == Some(name_trimmed);
+                    let is_renamed = !is_raw
+                        && user_renames.methods.get(&m.id).map(Box::as_ref) == Some(name_trimmed);
+                    if !is_raw && !is_renamed {
                         continue;
                     }
                     let proto = symbols.proto_descriptor(sym.proto);
-                    if let Some(want_desc) = descriptor.as_deref().map(str::trim) {
-                        if proto == want_desc {
-                            return Ok(m.id);
+                    if want_desc == Some(proto.as_str()) {
+                        if is_raw {
+                            raw_exact.push(m.id);
+                        } else {
+                            renamed_exact.push(m.id);
                         }
                     }
-                    matches.push((m.id, proto));
+                    if is_raw {
+                        raw_matches.push((m.id, proto));
+                    } else {
+                        renamed_matches.push((m.id, proto));
+                    }
                 }
+                if let Some(want) = want_desc {
+                    let exact = if raw_exact.is_empty() {
+                        renamed_exact
+                    } else {
+                        raw_exact
+                    };
+                    match exact.as_slice() {
+                        [mid] => return Ok(*mid),
+                        [] => {}
+                        many => {
+                            let cands: Vec<String> = many
+                                .iter()
+                                .map(|mid| symbols.method_descriptor(*mid))
+                                .collect();
+                            return Err(ProjectError::InvalidInput(format!(
+                                "ambiguous renamed method `{class_desc}->{name_trimmed}{want}`; matches: {}",
+                                cands.join(", ")
+                            )));
+                        }
+                    }
+                }
+                let matches = if raw_matches.is_empty() {
+                    renamed_matches
+                } else {
+                    raw_matches
+                };
 
-                if let Some(want_desc) = descriptor.as_deref().map(str::trim) {
+                if let Some(want) = want_desc {
                     if matches.is_empty() {
+                        let hint = format_eval_method_suggestions(self.program, cd, name_trimmed)
+                            .unwrap_or_default();
                         return Err(ProjectError::SymbolNotFound(format!(
-                            "method `{class_desc}->{name_trimmed}{want_desc}` not found"
+                            "method `{class_desc}->{name_trimmed}{want}` not found{hint}"
                         )));
                     }
                     let overloads: Vec<String> = matches
@@ -9187,15 +9480,19 @@ impl ProjectContext<'_> {
                         .map(|(mid, _)| symbols.method_descriptor(*mid))
                         .collect();
                     return Err(ProjectError::SymbolNotFound(format!(
-                        "method `{class_desc}->{name_trimmed}{want_desc}` not found; available overloads: {}",
+                        "method `{class_desc}->{name_trimmed}{want}` not found; available overloads: {}",
                         overloads.join(", ")
                     )));
                 }
 
                 match matches.as_slice() {
-                    [] => Err(ProjectError::SymbolNotFound(format!(
-                        "method `{name_trimmed}` not found on class `{class_desc}`"
-                    ))),
+                    [] => {
+                        let hint = format_eval_method_suggestions(self.program, cd, name_trimmed)
+                            .unwrap_or_default();
+                        Err(ProjectError::SymbolNotFound(format!(
+                            "method `{name_trimmed}` not found on class `{class_desc}`{hint}"
+                        )))
+                    }
                     [(mid, _)] => Ok(*mid),
                     many => {
                         let overloads: Vec<String> = many
@@ -10018,6 +10315,103 @@ fn compute_project_id(
     hasher.update(options_fp);
     let digest: [u8; 32] = hasher.finalize().into();
     ProjectId(hex_prefix_16(&digest).into_boxed_str())
+}
+
+fn unescape_eval_target(target: &EvalMethodTarget) -> Result<EvalMethodTarget, ProjectError> {
+    use crate::eval_json::unescape_java_unicode;
+    match target {
+        EvalMethodTarget::FullDescriptor(raw) => Ok(EvalMethodTarget::FullDescriptor(
+            unescape_java_unicode(raw).map_err(ProjectError::InvalidInput)?,
+        )),
+        EvalMethodTarget::ByClassAndName {
+            class,
+            name,
+            descriptor,
+        } => Ok(EvalMethodTarget::ByClassAndName {
+            class: unescape_java_unicode(class).map_err(ProjectError::InvalidInput)?,
+            name: unescape_java_unicode(name).map_err(ProjectError::InvalidInput)?,
+            descriptor: descriptor
+                .as_deref()
+                .map(unescape_java_unicode)
+                .transpose()
+                .map_err(ProjectError::InvalidInput)?,
+        }),
+    }
+}
+
+fn format_eval_method_suggestions(
+    program: &Program<'_>,
+    cd: &ClassDef,
+    queried_name: &str,
+) -> Option<String> {
+    use crate::eval_json::{confusable_skeleton, escape_non_ascii_unicode};
+
+    const MAX_SUGGESTIONS: usize = 5;
+    let symbols = program.symbols();
+    let want_skel = confusable_skeleton(queried_name);
+    let allow_special = queried_name.starts_with('<');
+
+    let mut skel_non_ascii: Vec<(MethodId, &str)> = Vec::new();
+    let mut skel_ascii: Vec<(MethodId, &str)> = Vec::new();
+    let mut other_non_ascii: Vec<(MethodId, &str)> = Vec::new();
+
+    for m in &cd.methods {
+        let Some(sym) = symbols.get_method(m.id) else {
+            continue;
+        };
+        let Some(m_name) = symbols.get_string(sym.name) else {
+            continue;
+        };
+        if !allow_special && (m_name == "<init>" || m_name == "<clinit>") {
+            continue;
+        }
+        let is_non_ascii = !m_name.is_ascii();
+        if confusable_skeleton(m_name) == want_skel {
+            if is_non_ascii {
+                skel_non_ascii.push((m.id, m_name));
+            } else {
+                skel_ascii.push((m.id, m_name));
+            }
+        } else if is_non_ascii && other_non_ascii.len() < MAX_SUGGESTIONS {
+            other_non_ascii.push((m.id, m_name));
+        }
+    }
+
+    let mut chosen: Vec<(MethodId, &str)> = Vec::new();
+    for item in skel_non_ascii.into_iter().chain(skel_ascii) {
+        if chosen.len() >= MAX_SUGGESTIONS {
+            break;
+        }
+        chosen.push(item);
+    }
+    if chosen.is_empty() {
+        chosen = other_non_ascii;
+    }
+    if chosen.is_empty() {
+        return None;
+    }
+
+    let formatted: Vec<String> = chosen
+        .into_iter()
+        .map(|(mid, m_name)| {
+            let full_desc = symbols.method_descriptor(mid);
+            let escaped = escape_non_ascii_unicode(&full_desc);
+            if m_name.is_ascii() {
+                escaped
+            } else {
+                let mut safe_preview = String::with_capacity(m_name.len());
+                for ch in m_name.chars() {
+                    if ch.is_control() {
+                        let _ = write!(safe_preview, "\\u{:04x}", u32::from(ch));
+                    } else {
+                        safe_preview.push(ch);
+                    }
+                }
+                format!("{escaped} (\"{safe_preview}\")")
+            }
+        })
+        .collect();
+    Some(format!("; did you mean: {}", formatted.join(", ")))
 }
 
 fn build_user_renames(program: &Program<'_>, edits: &ProjectEdits) -> UserRenames {
@@ -11728,6 +12122,26 @@ impl EvalApkContext for ServerApkContext<'_> {
 
     fn version_code(&self) -> Option<i64> {
         self.ctx.manifest.as_ref().and_then(|m| m.version_code)
+    }
+
+    fn min_sdk(&self) -> Option<u32> {
+        self.ctx.manifest.as_ref().and_then(|m| m.min_sdk)
+    }
+
+    fn dex_sources(&self) -> Option<Vec<EvalDexSource>> {
+        let mut out = Vec::new();
+        for art in self.ctx.artifacts {
+            let entries = art.dex_entries().ok()?;
+            for entry in entries {
+                out.push(EvalDexSource {
+                    label: entry.to_string(),
+                    bytes: entry.bytes().to_vec(),
+                    header_offset: entry.header_offset(),
+                    art_loadable: entry.is_art_loadable(),
+                });
+            }
+        }
+        Some(out)
     }
 
     fn string_resource(&self, res_id: u32) -> Option<String> {

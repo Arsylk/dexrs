@@ -63,7 +63,11 @@ public final class Main {
             case "self-test": {
                 // On a thread like the serve loop's, whose stack the regex bounds rely on.
                 SelfTest.Result[] result = new SelfTest.Result[1];
-                onServeStack(() -> result[0] = SelfTest.run(true));
+                onServeStack(() -> {
+                    SelfTest.Result r = SelfTest.run(true);
+                    SessionStore.runSelfTests(r);
+                    result[0] = r;
+                });
                 SelfTest.Result r = result[0];
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("passed", (long) r.passed);

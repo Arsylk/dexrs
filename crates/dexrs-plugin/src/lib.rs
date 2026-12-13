@@ -24,8 +24,9 @@
 //!   [`JdkFailure`].
 //! - **Stateful JVM sessions & interactive evaluation** (`docs/VM.md` §3): [`JdkSession`],
 //!   [`SessionValue`], [`SessionCall`], [`SessionReply`], [`EvalService`], [`EvalRequest`],
-//!   [`EvalResponse`], [`EvalStatus`], [`EvalMock`], [`EvalCallerOverride`], [`EvalApkContext`],
-//!   [`EvalTraceEntry`], [`EvalStaticChange`].
+//!   [`EvalOptions`], [`EvalMethodOverride`], [`EvalResponse`], [`EvalReport`], [`EvalStatus`],
+//!   [`EvalMock`], [`EvalWire`], [`EvalOverlay`], [`EvalMissingEnv`], [`EvalCallerOverride`],
+//!   [`EvalApkContext`], [`EvalDexSource`], [`EvalTraceEntry`], [`EvalStaticChange`].
 //! - **Replacement pipelines**: [`PipelineHost`], [`PipelineSpec`], [`PipelineMatcher`],
 //!   [`PipelineRequest`], [`PipelineResponse`], [`hello_frame`], [`parse_hello`].
 //! - **JSON**: the codec of `dexrs-json`, re-exported as [`json`], and the value form of
@@ -66,8 +67,9 @@ pub use dexrs_json as json;
 
 pub use error::{Error, Result};
 pub use eval::{
-    EvalApkContext, EvalCallerOverride, EvalMock, EvalRequest, EvalResponse, EvalService,
-    EvalStaticChange, EvalStatus, EvalTraceEntry, JdkSession, SessionCall, SessionReply,
+    EvalApkContext, EvalCallerOverride, EvalDexSource, EvalMethodOverride, EvalMissingEnv,
+    EvalMock, EvalOptions, EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalService,
+    EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, JdkSession, SessionCall, SessionReply,
     SessionValue,
 };
 pub use jdk::{JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest};

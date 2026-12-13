@@ -6,20 +6,46 @@
 //! [`EvalMock`], [`EvalCallerOverride`], [`EvalResponse`]).
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use dexrs_json::JsonValue;
 use dexrs_plugin::{
-    EvalCallerOverride, EvalMock, EvalResponse, EvalStaticChange, EvalStatus, EvalTraceEntry,
-    MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
+    EvalCallerOverride, EvalMissingEnv, EvalMock, EvalOverlay, EvalReport, EvalResponse,
+    EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, MemberRef, WireArray, WireValue,
+    is_reference_descriptor, is_type_descriptor,
 };
 
 use crate::index_ext::parse_hex_bytes_bounded;
+
+/// Default `use_jdk_helper` setting for MCP `eval_method` and LSP `dexrs/eval`.
+pub const DEFAULT_USE_JDK_HELPER: bool = true;
+
+/// Default `silent_logging` setting for MCP `eval_method` and LSP `dexrs/eval`.
+pub const DEFAULT_SILENT_LOGGING: bool = true;
 
 /// Maximum number of arguments accepted in a single evaluation request.
 pub const MAX_EVAL_ARGS: usize = 64;
 
 /// Maximum number of member mocks accepted in a single evaluation request.
 pub const MAX_EVAL_MOCKS: usize = 64;
+
+/// Maximum number of declarative method wires accepted in a single evaluation request.
+pub const MAX_EVAL_WIRES: usize = 64;
+
+/// Maximum number of non-mutating overlays accepted in a single evaluation request.
+pub const MAX_EVAL_OVERLAYS: usize = 8;
+
+/// Maximum byte length of an inline `.java` overlay source string (256 KiB).
+pub const MAX_EVAL_INLINE_JAVA_BYTES: usize = 256 * 1024;
+
+/// Minimum accepted Android API level for `min_sdk`.
+pub const MIN_EVAL_SDK: u32 = 1;
+
+/// Maximum accepted Android API level for `min_sdk`.
+pub const MAX_EVAL_SDK: u32 = 1000;
+
+/// Maximum missing-environment diagnostics rendered inline in an evaluation response.
+const MAX_INLINE_MISSING_ENV: usize = 64;
 
 /// Maximum UTF-16 code units accepted in a single input string argument (1 Mi code units).
 pub const MAX_EVAL_STRING_CHARS: usize = 1_048_576;
@@ -767,8 +793,138 @@ fn parse_f64_value(v: &JsonValue) -> Result<f64, String> {
     }
 }
 
+/// Decodes Java-style `\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) inside `s`.
+///
+/// Strings without `\u` pass through unchanged with a single allocation. Returns an error on
+/// truncated or non-hex `\u` escapes and unpaired UTF-16 surrogates.
+pub fn unescape_java_unicode(s: &str) -> Result<String, String> {
+    if !s.contains("\\u") {
+        return Ok(s.to_owned());
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(idx) = rest.find("\\u") {
+        let (prefix, after_prefix) = rest.split_at(idx);
+        out.push_str(prefix);
+        let hex_start = after_prefix.strip_prefix("\\u").unwrap_or("");
+        let (code, tail) = parse_unicode_hex4(hex_start, s)?;
+        if (0xD800..=0xDBFF).contains(&code) {
+            let Some(low_hex) = tail.strip_prefix("\\u") else {
+                return Err(format!(
+                    "malformed Unicode escape in `{s}`: unpaired high surrogate \\u{code:04x}"
+                ));
+            };
+            let (low, tail2) = parse_unicode_hex4(low_hex, s)?;
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err(format!(
+                    "malformed Unicode escape in `{s}`: expected low surrogate after \\u{code:04x}, got \\u{low:04x}"
+                ));
+            }
+            let cp = 0x10000 + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
+            let ch = char::from_u32(cp)
+                .ok_or_else(|| format!("invalid Unicode scalar value U+{cp:04X} in `{s}`"))?;
+            out.push(ch);
+            rest = tail2;
+        } else if (0xDC00..=0xDFFF).contains(&code) {
+            return Err(format!(
+                "malformed Unicode escape in `{s}`: unpaired low surrogate \\u{code:04x}"
+            ));
+        } else {
+            let ch = char::from_u32(u32::from(code))
+                .ok_or_else(|| format!("invalid Unicode code point \\u{code:04x} in `{s}`"))?;
+            out.push(ch);
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn parse_unicode_hex4<'a>(input: &'a str, orig: &str) -> Result<(u16, &'a str), String> {
+    let Some(hex) = input.get(..4) else {
+        return Err(format!(
+            "malformed `\\u` Unicode escape in `{orig}`: expected 4 hex digits"
+        ));
+    };
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "malformed `\\u{hex}` Unicode escape in `{orig}`: expected 4 hex digits"
+        ));
+    }
+    let code = u16::from_str_radix(hex, 16)
+        .map_err(|_| format!("malformed `\\u{hex}` Unicode escape in `{orig}`"))?;
+    Ok((code, input.get(4..).unwrap_or("")))
+}
+
+/// Formats non-ASCII and ASCII control characters in `s` as `\uXXXX` (using UTF-16 surrogate pairs
+/// for supplementary-plane scalar values).
+#[must_use]
+pub fn escape_non_ascii_unicode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii() && !ch.is_ascii_control() {
+            out.push(ch);
+        } else {
+            let mut buf = [0u16; 2];
+            for unit in ch.encode_utf16(&mut buf) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+    out
+}
+
+/// Maps common Cyrillic and Greek homoglyph lookalikes used by obfuscators (as well as ASCII
+/// letters) to a lowercase ASCII confusable skeleton for method-name suggestions.
+#[must_use]
+pub fn confusable_skeleton(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let mapped = match ch {
+            // Cyrillic & Greek homoglyph lookalikes grouped by lowercase ASCII target
+            '\u{0430}' | '\u{0410}' | '\u{0391}' | '\u{03B1}' => Some('a'), // а, А, Α, α
+            '\u{0412}' | '\u{0432}' | '\u{042C}' | '\u{044C}' | '\u{0411}' | '\u{0392}' => {
+                Some('b')
+            } // В, в, Ь, ь, Б, Β
+            '\u{0441}' | '\u{0421}' => Some('c'),                           // с, С
+            '\u{0414}' => Some('d'),                                        // Д
+            '\u{0435}' | '\u{0415}' | '\u{0395}' | '\u{03B5}' => Some('e'), // е, Е, Ε, ε
+            '\u{041D}' | '\u{043D}' | '\u{0397}' => Some('h'),              // Н, н, Η
+            '\u{0456}' | '\u{0406}' | '\u{0399}' | '\u{03B9}' => Some('i'), // і, І, Ι, ι
+            '\u{0458}' | '\u{0408}' => Some('j'),                           // ј, Ј
+            '\u{041A}' | '\u{043A}' | '\u{039A}' | '\u{03BA}' => Some('k'), // К, к, Κ, κ
+            '\u{041C}' | '\u{043C}' | '\u{039C}' => Some('m'),              // М, м, Μ
+            '\u{039D}' => Some('n'),                                        // Ν
+            '\u{043E}' | '\u{041E}' | '\u{039F}' | '\u{03BF}' => Some('o'), // о, О, Ο, ο
+            '\u{0440}' | '\u{0420}' | '\u{03A1}' | '\u{03C1}' => Some('p'), // р, Р, Ρ, ρ
+            '\u{0433}' => Some('r'),                                        // г
+            '\u{0455}' | '\u{0405}' => Some('s'),                           // ѕ, Ѕ
+            '\u{0422}' | '\u{0442}' | '\u{03A4}' | '\u{03C4}' => Some('t'), // Т, т, Τ, τ
+            '\u{03C5}' => Some('u'),                                        // υ
+            '\u{03BD}' => Some('v'),                                        // ν
+            '\u{03C9}' => Some('w'),                                        // ω
+            '\u{0445}' | '\u{0425}' | '\u{03A7}' | '\u{03C7}' => Some('x'), // х, Х, Χ, χ
+            '\u{0443}' | '\u{0423}' | '\u{03A5}' => Some('y'),              // у, У, Υ
+            '\u{0396}' => Some('z'),                                        // Ζ
+            '\u{0417}' | '\u{0437}' => Some('3'),                           // З, з
+            _ => None,
+        };
+        if let Some(ascii) = mapped {
+            out.push(ascii);
+        } else if ch.is_ascii() {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
 fn normalize_ref_descriptor(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
+    let unescaped = unescape_java_unicode(raw)?;
+    let trimmed = unescaped.trim();
     let candidate = if trimmed.starts_with('L') || trimmed.starts_with('[') {
         trimmed.to_owned()
     } else if !trimmed.is_empty() && !trimmed.contains(';') {
@@ -784,7 +940,8 @@ fn normalize_ref_descriptor(raw: &str) -> Result<String, String> {
 }
 
 fn normalize_type_descriptor(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
+    let unescaped = unescape_java_unicode(raw)?;
+    let trimmed = unescaped.trim();
     if is_type_descriptor(trimmed, true) {
         return Ok(trimmed.to_owned());
     }
@@ -843,14 +1000,16 @@ fn parse_one_mock(v: &JsonValue, budget: &mut EvalParseBudget) -> Result<EvalMoc
         .and_then(JsonValue::as_string)
         .ok_or_else(|| "mock requires string `class`".to_owned())?;
     let class = normalize_ref_descriptor(&raw_class)?;
-    let name = v
+    let raw_name = v
         .get("name")
         .and_then(JsonValue::as_string)
         .ok_or_else(|| "mock requires string `name`".to_owned())?;
-    let descriptor = v
+    let name = unescape_java_unicode(&raw_name)?;
+    let raw_descriptor = v
         .get("descriptor")
         .and_then(JsonValue::as_string)
         .ok_or_else(|| "mock requires string `descriptor`".to_owned())?;
+    let descriptor = unescape_java_unicode(&raw_descriptor)?;
     let member = MemberRef::new(&class, &name, &descriptor);
     member.check().map_err(|e| e.to_string())?;
 
@@ -886,10 +1045,12 @@ pub fn parse_eval_caller(v: &JsonValue) -> Result<EvalCallerOverride, String> {
     if !matches!(v, JsonValue::Object(_)) {
         return Err("`caller` must be a JSON object".to_owned());
     }
-    let class_name = first_nonempty_str(v, &["class", "className", "class_name"])
+    let raw_class_name = first_nonempty_str(v, &["class", "className", "class_name"])
         .ok_or_else(|| "`caller` requires non-empty string `class`".to_owned())?;
-    let method_name = first_nonempty_str(v, &["method", "methodName", "method_name"])
+    let class_name = unescape_java_unicode(&raw_class_name)?;
+    let raw_method_name = first_nonempty_str(v, &["method", "methodName", "method_name"])
         .ok_or_else(|| "`caller` requires non-empty string `method`".to_owned())?;
+    let method_name = unescape_java_unicode(&raw_method_name)?;
     let file_name = match first_present(v, &["file", "fileName", "file_name"]) {
         None | Some(JsonValue::Null) => None,
         Some(fv) => {
@@ -919,6 +1080,360 @@ pub fn parse_eval_caller(v: &JsonValue) -> Result<EvalCallerOverride, String> {
         file_name,
         line_number,
     })
+}
+
+/// Parses an optional `min_sdk` integer (`1..=1000`).
+pub fn parse_eval_min_sdk(v: &JsonValue) -> Result<u32, String> {
+    let n = v
+        .as_i64()
+        .ok_or_else(|| "`min_sdk` must be an integer".to_owned())?;
+    let sdk = u32::try_from(n)
+        .ok()
+        .filter(|sdk| (MIN_EVAL_SDK..=MAX_EVAL_SDK).contains(sdk))
+        .ok_or_else(|| {
+            format!("`min_sdk` must be between {MIN_EVAL_SDK} and {MAX_EVAL_SDK}, got {n}")
+        })?;
+    Ok(sdk)
+}
+
+/// Parses a JSON array of declarative method wires into [`EvalWire`]s.
+///
+/// Accepts either compact descriptor form:
+/// `{"target": "Lcls;->m(D)R", "replacement": "Lprobe/K;->impl(D)R"}`
+/// or structured fields:
+/// `{"target_class": "...", "target_name": "...", "target_descriptor": "...", "replacement_class": "...", "replacement_name": "...", "replacement_descriptor": "..."}`
+/// (as well as camelCase aliases).
+pub fn parse_eval_wires(v: &JsonValue) -> Result<Vec<EvalWire>, String> {
+    let Some(len) = json_array_len(v) else {
+        return Err("`wires` must be a JSON array".to_owned());
+    };
+    if len > MAX_EVAL_WIRES {
+        return Err(format!(
+            "`wires` length {len} exceeds limit of {MAX_EVAL_WIRES}"
+        ));
+    }
+    let items = v.items();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let wire =
+            parse_one_wire(item).map_err(|e| format!("invalid wire at `wires[{idx}]`: {e}"))?;
+        out.push(wire);
+    }
+    Ok(out)
+}
+
+const ALLOWED_WIRE_KEYS: &[&str] = &[
+    "target",
+    "target_class",
+    "targetClass",
+    "target_name",
+    "targetName",
+    "target_descriptor",
+    "targetDescriptor",
+    "replacement",
+    "replacement_class",
+    "replacementClass",
+    "replacement_name",
+    "replacementName",
+    "replacement_descriptor",
+    "replacementDescriptor",
+];
+
+const ALLOWED_OVERLAY_KEYS: &[&str] = &[
+    "dex_path",
+    "dexPath",
+    "java_path",
+    "javaPath",
+    "java_source",
+    "javaSource",
+    "filename",
+    "fileName",
+];
+
+fn reject_unknown_object_keys(v: &JsonValue, allowed: &[&str], kind: &str) -> Result<(), String> {
+    if let JsonValue::Object(members) = v {
+        for (key, _) in members {
+            if !allowed.contains(&key.as_str()) {
+                return Err(format!("unknown {kind} field `{key}`"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_one_wire(v: &JsonValue) -> Result<EvalWire, String> {
+    if !matches!(v, JsonValue::Object(_)) {
+        return Err("wire entry must be a JSON object".to_owned());
+    }
+    reject_unknown_object_keys(v, ALLOWED_WIRE_KEYS, "wire")?;
+
+    let compact_target = strict_opt_str_aliases(v, &["target"])?;
+    let structured_target_cls = strict_opt_str_aliases(v, &["target_class", "targetClass"])?;
+    let structured_target_name = strict_opt_str_aliases(v, &["target_name", "targetName"])?;
+    let structured_target_desc =
+        strict_opt_str_aliases(v, &["target_descriptor", "targetDescriptor"])?;
+
+    let (target_class, target_name, target_descriptor) = if let Some(target_str) = compact_target {
+        if structured_target_cls.is_some()
+            || structured_target_name.is_some()
+            || structured_target_desc.is_some()
+        {
+            return Err(
+                "wire must specify either `target` or structured `target_class`/`target_name`/`target_descriptor`, not both".to_owned(),
+            );
+        }
+        if target_str.trim().is_empty() {
+            return Err("wire `target` must be non-empty".to_owned());
+        }
+        parse_method_ref_triple(&target_str, "target")?
+    } else {
+        let raw_cls = structured_target_cls
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "wire requires `target` or `target_class`".to_owned())?;
+        let cls = normalize_ref_descriptor(&raw_cls)?;
+        let raw_name = structured_target_name
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "wire requires `target_name`".to_owned())?;
+        let name = unescape_java_unicode(&raw_name)?;
+        let raw_desc = structured_target_desc
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "wire requires `target_descriptor`".to_owned())?;
+        let desc = unescape_java_unicode(&raw_desc)?;
+        (cls, name, desc)
+    };
+
+    let compact_repl = strict_opt_str_aliases(v, &["replacement"])?;
+    let structured_repl_cls =
+        strict_opt_str_aliases(v, &["replacement_class", "replacementClass"])?;
+    let structured_repl_name = strict_opt_str_aliases(v, &["replacement_name", "replacementName"])?;
+    let structured_repl_desc =
+        strict_opt_str_aliases(v, &["replacement_descriptor", "replacementDescriptor"])?;
+
+    let (replacement_class, replacement_name, replacement_descriptor) = if let Some(repl_str) =
+        compact_repl
+    {
+        if structured_repl_cls.is_some()
+            || structured_repl_name.is_some()
+            || structured_repl_desc.is_some()
+        {
+            return Err(
+                    "wire must specify either `replacement` or structured `replacement_class`/`replacement_name`/`replacement_descriptor`, not both".to_owned(),
+                );
+        }
+        if repl_str.trim().is_empty() {
+            return Err("wire `replacement` must be non-empty".to_owned());
+        }
+        parse_method_ref_triple(&repl_str, "replacement")?
+    } else {
+        let raw_cls = structured_repl_cls
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "wire requires `replacement` or `replacement_class`".to_owned())?;
+        let cls = normalize_ref_descriptor(&raw_cls)?;
+        let raw_name = structured_repl_name
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "wire requires `replacement_name`".to_owned())?;
+        let name = unescape_java_unicode(&raw_name)?;
+        let raw_desc = structured_repl_desc
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "wire requires `replacement_descriptor`".to_owned())?;
+        let desc = unescape_java_unicode(&raw_desc)?;
+        (cls, name, desc)
+    };
+
+    let wire = EvalWire {
+        target_class,
+        target_name,
+        target_descriptor,
+        replacement_class,
+        replacement_name,
+        replacement_descriptor,
+    };
+    wire.check().map_err(|e| e.to_string())?;
+    Ok(wire)
+}
+
+fn parse_method_ref_triple(raw: &str, label: &str) -> Result<(String, String, String), String> {
+    let trimmed = raw.trim();
+    let Some((class_raw, rest)) = trimmed.split_once("->") else {
+        return Err(format!(
+            "invalid `{label}` `{raw}`: expected `<Lcls;->name(desc)ret>`"
+        ));
+    };
+    let Some(paren) = rest.find('(') else {
+        return Err(format!(
+            "invalid `{label}` `{raw}`: missing method descriptor `(...)ret`"
+        ));
+    };
+    let Some((name_raw, desc_raw)) = rest.split_at_checked(paren) else {
+        return Err(format!("invalid `{label}` `{raw}`"));
+    };
+    let class = normalize_ref_descriptor(class_raw)?;
+    let name = unescape_java_unicode(name_raw)?;
+    let desc = unescape_java_unicode(desc_raw)?;
+    if name.is_empty() {
+        return Err(format!("invalid `{label}` `{raw}`: empty method name"));
+    }
+    Ok((class, name, desc))
+}
+
+/// Parses a JSON array of non-mutating overlays into [`EvalOverlay`]s.
+///
+/// Each entry must specify exactly one of:
+/// - `{"dex_path": "..."}` (or `dexPath`)
+/// - `{"java_path": "..."}` (or `javaPath`)
+/// - `{"filename": "K.java", "java_source": "..."}` (or `javaSource`)
+pub fn parse_eval_overlays(v: &JsonValue) -> Result<Vec<EvalOverlay>, String> {
+    let Some(len) = json_array_len(v) else {
+        return Err("`overlays` must be a JSON array".to_owned());
+    };
+    if len > MAX_EVAL_OVERLAYS {
+        return Err(format!(
+            "`overlays` length {len} exceeds limit of {MAX_EVAL_OVERLAYS}"
+        ));
+    }
+    let items = v.items();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let ov = parse_one_overlay(item)
+            .map_err(|e| format!("invalid overlay at `overlays[{idx}]`: {e}"))?;
+        out.push(ov);
+    }
+    Ok(out)
+}
+
+fn parse_one_overlay(v: &JsonValue) -> Result<EvalOverlay, String> {
+    if !matches!(v, JsonValue::Object(_)) {
+        return Err("overlay entry must be a JSON object".to_owned());
+    }
+    reject_unknown_object_keys(v, ALLOWED_OVERLAY_KEYS, "overlay")?;
+    let dex_path = strict_opt_str_aliases(v, &["dex_path", "dexPath"])?;
+    let java_path = strict_opt_str_aliases(v, &["java_path", "javaPath"])?;
+    let java_source = strict_opt_str_aliases(v, &["java_source", "javaSource"])?;
+    let filename = strict_opt_str_aliases(v, &["filename", "fileName"])?;
+
+    let modes = usize::from(dex_path.is_some())
+        + usize::from(java_path.is_some())
+        + usize::from(java_source.is_some());
+    if modes == 0 {
+        return Err(
+            "overlay requires one of `dex_path`, `java_path`, or `java_source` (with `filename`)"
+                .to_owned(),
+        );
+    }
+    if modes > 1 {
+        return Err(
+            "overlay must specify only one of `dex_path`, `java_path`, or `java_source`".to_owned(),
+        );
+    }
+
+    if let Some(path) = dex_path {
+        if filename.is_some() {
+            return Err("`filename` is only valid with `java_source`".to_owned());
+        }
+        validate_overlay_path(&path, "dex", false, "dex_path")?;
+        return Ok(EvalOverlay::DexFile(PathBuf::from(path)));
+    }
+    if let Some(path) = java_path {
+        if filename.is_some() {
+            return Err("`filename` is only valid with `java_source`".to_owned());
+        }
+        validate_overlay_path(&path, "java", true, "java_path")?;
+        let fname = Path::new(&path)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| format!("`java_path` `{path}` has no valid UTF-8 filename"))?;
+        validate_inline_java_filename(fname)?;
+        return Ok(EvalOverlay::JavaFile(PathBuf::from(path)));
+    }
+    let source = java_source.unwrap_or_default();
+    if source.len() > MAX_EVAL_INLINE_JAVA_BYTES {
+        return Err(format!(
+            "`java_source` length {} exceeds limit of {MAX_EVAL_INLINE_JAVA_BYTES} bytes",
+            source.len()
+        ));
+    }
+    let fname = filename.ok_or_else(|| {
+        "inline `java_source` overlay requires a `filename` ending in `.java`".to_owned()
+    })?;
+    validate_inline_java_filename(&fname)?;
+    Ok(EvalOverlay::JavaSource {
+        filename: fname,
+        source,
+    })
+}
+
+fn strict_opt_str_aliases(obj: &JsonValue, keys: &[&str]) -> Result<Option<String>, String> {
+    let mut chosen: Option<(&str, String)> = None;
+    for &key in keys {
+        match obj.get(key) {
+            None | Some(JsonValue::Null) => {}
+            Some(v) => {
+                let s = v
+                    .as_string()
+                    .ok_or_else(|| format!("`{key}` must be a string"))?;
+                match &chosen {
+                    Some((prev_key, prev)) if prev != &s => {
+                        return Err(format!("conflicting values for `{prev_key}` and `{key}`"));
+                    }
+                    Some(_) => {}
+                    None => chosen = Some((key, s)),
+                }
+            }
+        }
+    }
+    Ok(chosen.map(|(_, s)| s))
+}
+
+fn validate_overlay_path(
+    path: &str,
+    expected_ext: &str,
+    exact_case: bool,
+    field: &str,
+) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err(format!("`{field}` must be non-empty"));
+    }
+    if path.contains('\0') {
+        return Err(format!("`{field}` must not contain NUL bytes"));
+    }
+    let has_ext = Path::new(path).extension().is_some_and(|ext| {
+        if exact_case {
+            ext == expected_ext
+        } else {
+            ext.eq_ignore_ascii_case(expected_ext)
+        }
+    });
+    if !has_ext {
+        return Err(format!(
+            "`{field}` must end with `.{expected_ext}`, got `{path}`"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_inline_java_filename(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 128 {
+        return Err("`filename` must be 1..=128 bytes".to_owned());
+    }
+    let Some(stem) = name.strip_suffix(".java") else {
+        return Err(format!(
+            "`filename` must match `[A-Za-z_][A-Za-z0-9_]*\\.java`, got `{name}`"
+        ));
+    };
+    let bytes = stem.as_bytes();
+    let valid = bytes
+        .first()
+        .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes
+            .iter()
+            .skip(1)
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid {
+        return Err(format!(
+            "`filename` must match `[A-Za-z_][A-Za-z0-9_]*\\.java`, got `{name}`"
+        ));
+    }
+    Ok(())
 }
 
 fn first_present<'a>(obj: &'a JsonValue, keys: &[&str]) -> Option<&'a JsonValue> {
@@ -1034,6 +1549,46 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
     }
 
     JsonValue::Object(members)
+}
+
+/// Serializes an [`EvalReport`] into a clean, bounded [`JsonValue`], appending `missing_env`
+/// whenever non-empty.
+#[must_use]
+pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
+    let mut obj = eval_response_to_json(&report.response);
+    if !report.missing_env.is_empty() {
+        if let JsonValue::Object(ref mut members) = obj {
+            let items: Vec<JsonValue> = report
+                .missing_env
+                .iter()
+                .take(MAX_INLINE_MISSING_ENV)
+                .map(missing_env_to_json)
+                .collect();
+            members.push(("missing_env".to_owned(), JsonValue::Array(items)));
+            if report.missing_env.len() > MAX_INLINE_MISSING_ENV {
+                members.push(("missingEnvTruncated".to_owned(), JsonValue::Bool(true)));
+            }
+        }
+    }
+    obj
+}
+
+fn missing_env_to_json(entry: &EvalMissingEnv) -> JsonValue {
+    JsonValue::object([
+        ("kind", JsonValue::str(&entry.kind)),
+        ("class", JsonValue::str(&entry.class)),
+        ("name", JsonValue::str(&entry.name)),
+        ("descriptor", JsonValue::str(&entry.descriptor)),
+        ("reason", JsonValue::str(&entry.reason)),
+        (
+            "caller",
+            entry
+                .caller
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::str),
+        ),
+        ("suggested_mock", JsonValue::str(&entry.suggested_mock)),
+    ])
 }
 
 fn trace_entry_to_json(entry: &EvalTraceEntry) -> JsonValue {
@@ -1835,5 +2390,249 @@ mod tests {
             WireValue::Double((-1.0_f64).to_bits())
         );
         assert!(parse_eval_arg(&parse_json(r#"{"type":"float","bits":"0x100000000"}"#)).is_err());
+    }
+
+    #[test]
+    fn parses_wires_overlays_min_sdk_and_serializes_missing_env() {
+        let wires = parse_eval_wires(&parse_json(
+            r#"[
+                {"target": "Lcom/example/Target;->bad()I", "replacement": "Lprobe/Hook;->good()I"},
+                {
+                    "target_class": "com.example.A",
+                    "target_name": "f",
+                    "target_descriptor": "(I)I",
+                    "replacement_class": "Lprobe/K;",
+                    "replacement_name": "g",
+                    "replacement_descriptor": "(I)I"
+                }
+            ]"#,
+        ))
+        .unwrap();
+        assert_eq!(wires.len(), 2);
+        assert_eq!(wires[0].target_class, "Lcom/example/Target;");
+        assert_eq!(wires[0].replacement_class, "Lprobe/Hook;");
+        assert_eq!(wires[1].target_class, "Lcom/example/A;");
+        assert!(
+            parse_eval_wires(&parse_json(
+                r#"[{"target":"bad","replacement":"Lprobe/K;->g()I"}]"#
+            ))
+            .is_err()
+        );
+        let too_many_wires = JsonValue::Array(vec![
+            parse_json(
+                r#"{"target":"La/A;->m()V","replacement":"Lb/B;->m()V"}"#
+            );
+            MAX_EVAL_WIRES + 1
+        ]);
+        assert!(parse_eval_wires(&too_many_wires).is_err());
+
+        let overlays = parse_eval_overlays(&parse_json(
+            r#"[
+                {"dex_path": "/tmp/probe.dex"},
+                {"java_path": "/tmp/Hook.java"},
+                {"filename": "K.java", "java_source": "package p; public class K { public static int x() { return 1; } }"}
+            ]"#,
+        ))
+        .unwrap();
+        assert_eq!(overlays.len(), 3);
+        assert_eq!(
+            overlays[0],
+            EvalOverlay::DexFile(PathBuf::from("/tmp/probe.dex"))
+        );
+        assert_eq!(
+            overlays[1],
+            EvalOverlay::JavaFile(PathBuf::from("/tmp/Hook.java"))
+        );
+        assert!(matches!(
+            &overlays[2],
+            EvalOverlay::JavaSource { filename, .. } if filename == "K.java"
+        ));
+
+        for bad in [
+            r#"[{"filename": "../Escape.java", "java_source": "class Escape {}"}]"#,
+            r#"[{"filename": "a/B.java", "java_source": "class B {}"}]"#,
+            r#"[{"filename": "B.txt", "java_source": "class B {}"}]"#,
+            r#"[{"filename": "@arg.java", "java_source": "class A {}"}]"#,
+            r#"[{"filename": "-bad.java", "java_source": "class B {}"}]"#,
+            r#"[{"filename": "1Bad.java", "java_source": "class B {}"}]"#,
+            r#"[{"filename": "Bad Name.java", "java_source": "class B {}"}]"#,
+            r#"[{"filename": "Upper.JAVA", "java_source": "class Upper {}"}]"#,
+            r#"[{"dex_path": "/tmp/a.dex", "java_path": "/tmp/b.java"}]"#,
+            r#"[{"dex_path": "/tmp/a.txt"}]"#,
+            r#"[{"java_path": "/tmp/Upper.JAVA"}]"#,
+            r#"[{"java_path": "/tmp/@arg.java"}]"#,
+            r#"[{"java_path": "/tmp/-bad.java"}]"#,
+            r#"[{"dex_path": "/tmp/a.dex", "extra": true}]"#,
+            r#"[{"filename": "K.java", "java_source": "class K {}", "unknown_key": 1}]"#,
+        ] {
+            assert!(parse_eval_overlays(&parse_json(bad)).is_err(), "{bad}");
+        }
+        for bad_wire in [
+            r#"[{"target": 123, "replacement": "Lprobe/K;->g()I"}]"#,
+            r#"[{"target": "Lcom/example/A;->f()I", "replacement": true}]"#,
+            r#"[{"target": "Lcom/example/A;->f()I", "replacement": "Lprobe/K;->g()I", "extra": 1}]"#,
+            r#"[{"target": "Lcom/example/A;->f()I", "target_class": "Lcom/example/A;", "replacement": "Lprobe/K;->g()I"}]"#,
+            r#"[{"target_class": 42, "target_name": "f", "target_descriptor": "()I", "replacement": "Lprobe/K;->g()I"}]"#,
+        ] {
+            assert!(
+                parse_eval_wires(&parse_json(bad_wire)).is_err(),
+                "{bad_wire}"
+            );
+        }
+        let too_many_overlays = JsonValue::Array(vec![
+            parse_json(r#"{"dex_path":"/tmp/a.dex"}"#);
+            MAX_EVAL_OVERLAYS + 1
+        ]);
+        assert!(parse_eval_overlays(&too_many_overlays).is_err());
+
+        assert_eq!(parse_eval_min_sdk(&parse_json("21")).unwrap(), 21);
+        assert!(parse_eval_min_sdk(&parse_json("0")).is_err());
+        assert!(parse_eval_min_sdk(&parse_json("1001")).is_err());
+        assert!(parse_eval_min_sdk(&parse_json(r#""21""#)).is_err());
+
+        let base_resp = EvalResponse {
+            status: EvalStatus::Refused,
+            value: None,
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: Some("unmodelled".into()),
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 5,
+        };
+        let empty_report_json = eval_report_to_json(&EvalReport::from(base_resp.clone()));
+        assert!(empty_report_json.get("missing_env").is_none());
+
+        let report_with_env = EvalReport {
+            response: base_resp,
+            missing_env: vec![EvalMissingEnv {
+                kind: "method".to_owned(),
+                class: "Landroid/provider/Settings$Secure;".to_owned(),
+                name: "getString".to_owned(),
+                descriptor:
+                    "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;"
+                        .to_owned(),
+                reason: "unmodelled method".to_owned(),
+                caller: Some("Lcom/example/App;->id()Ljava/lang/String;".to_owned()),
+                suggested_mock:
+                    "--mock 'Landroid/provider/Settings$Secure;->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;=str:0000000000000000'"
+                        .to_owned(),
+            }],
+        };
+        let env_json = eval_report_to_json(&report_with_env);
+        let env_items = env_json.get("missing_env").unwrap().items();
+        assert_eq!(env_items.len(), 1);
+        assert_eq!(
+            env_items[0]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("method")
+        );
+        assert_eq!(
+            env_items[0]
+                .get("caller")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("Lcom/example/App;->id()Ljava/lang/String;")
+        );
+    }
+
+    #[test]
+    fn unicode_escape_unescape_and_confusable_skeleton_helpers() {
+        assert_eq!(unescape_java_unicode("plain").unwrap(), "plain");
+        assert_eq!(
+            unescape_java_unicode(r"Lpkg/Vo;->\u0435ay()[B").unwrap(),
+            "Lpkg/Vo;->\u{0435}ay()[B"
+        );
+        // UTF-16 surrogate pair (U+1F600 😀 = \uD83D\uDE00)
+        assert_eq!(
+            unescape_java_unicode(r"x\uD83D\uDE00y").unwrap(),
+            "x\u{1F600}y"
+        );
+        assert_eq!(
+            escape_non_ascii_unicode("Lpkg/Vo;->\u{0435}ay()[B"),
+            r"Lpkg/Vo;->\u0435ay()[B"
+        );
+        assert_eq!(
+            escape_non_ascii_unicode("a\nb\u{1F600}"),
+            r"a\u000ab\ud83d\ude00"
+        );
+        assert_eq!(
+            unescape_java_unicode(&escape_non_ascii_unicode("a\nb\u{1F600}\u{0435}")).unwrap(),
+            "a\nb\u{1F600}\u{0435}"
+        );
+
+        for bad in [
+            r"\u12",
+            r"\uZZZZ",
+            r"\uD83D",
+            r"\uD83Dabc",
+            r"\uD83D\u0041",
+            r"\uDE00",
+        ] {
+            assert!(
+                unescape_java_unicode(bad).is_err(),
+                "expected err for {bad}"
+            );
+        }
+
+        // Confusable skeleton maps Cyrillic & Greek lookalikes to lowercase ASCII
+        assert_eq!(confusable_skeleton("\u{0435}ay"), "eay");
+        assert_eq!(confusable_skeleton("Eay"), "eay");
+        assert_eq!(
+            confusable_skeleton(
+                "\u{0410}\u{0412}\u{0415}\u{041A}\u{041C}\u{041D}\u{041E}\u{0420}\u{0421}\u{0422}\u{0425}"
+            ),
+            "abekmhopctx"
+        );
+        assert_eq!(
+            confusable_skeleton(
+                "\u{0391}\u{0392}\u{0395}\u{0397}\u{0399}\u{039A}\u{039C}\u{039D}\u{039F}\u{03A1}\u{03A4}\u{03A7}"
+            ),
+            "abehikmnoptx"
+        );
+        assert_eq!(
+            confusable_skeleton(
+                "\u{03B1}\u{03B5}\u{03B9}\u{03BA}\u{03BD}\u{03BF}\u{03C1}\u{03C4}\u{03C9}"
+            ),
+            "aeikvoptw"
+        );
+
+        // Mocks & wires decode literal `\uXXXX` escapes (e.g. `\\u0435` in JSON)
+        let mocks = parse_eval_mocks(&parse_json(
+            r#"[{"class":"Lpkg/\\u0412o;","name":"\\u0435ay","descriptor":"()Lpkg/\\u0412o;","return":null}]"#,
+        ))
+        .unwrap();
+        assert_eq!(mocks[0].member.class.as_ref(), "Lpkg/\u{0412}o;");
+        assert_eq!(mocks[0].member.name.as_ref(), "\u{0435}ay");
+        assert_eq!(mocks[0].member.descriptor.as_ref(), "()Lpkg/\u{0412}o;");
+
+        let wires = parse_eval_wires(&parse_json(
+            r#"[
+                {"target":"Lpkg/Vo;->\\u0435ay()I","replacement":"Lprobe/K;->impl()I"},
+                {"target_class":"Lpkg/\\u0412o;","target_name":"\\u0435ay","target_descriptor":"()I","replacement_class":"Lprobe/K;","replacement_name":"\\u0430bc","replacement_descriptor":"()I"}
+            ]"#,
+        ))
+        .unwrap();
+        assert_eq!(wires[0].target_name, "\u{0435}ay");
+        assert_eq!(wires[1].target_class, "Lpkg/\u{0412}o;");
+        assert_eq!(wires[1].target_name, "\u{0435}ay");
+        assert_eq!(wires[1].replacement_name, "\u{0430}bc");
+
+        // Malformed `\u` in mock or wire is rejected cleanly
+        assert!(
+            parse_eval_mocks(&parse_json(
+                r#"[{"class":"Lpkg/A;","name":"\\u12","descriptor":"()I","return":1}]"#
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_eval_wires(&parse_json(
+                r#"[{"target":"Lpkg/A;->\\uZZZZ()I","replacement":"Lprobe/K;->g()I"}]"#
+            ))
+            .is_err()
+        );
     }
 }

@@ -987,7 +987,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
         ),
         tool_def(
             "eval_method",
-            "Evaluate a DEX method in an isolated, fuel-bounded sandbox with optional typed arguments, member mocks, caller frame override, read-only APK manifest/resources/assets context, and optional allowlisted JVM helper delegation.",
+            "Evaluate a DEX method in an isolated, fuel-bounded sandbox with optional typed arguments, member mocks, declarative method wires, non-mutating `.dex`/`.java` overlays (Java overlays are compiled locally in an isolated workspace into ephemeral in-memory DEX without mutating the target APK/project, and may `import dexrs.Vm;` to invoke obfuscated/Unicode/keyword target APK methods and fields dynamically), caller frame override, silent logging stubs, read-only APK manifest/resources/assets context, allowlisted JVM helper delegation (enabled by default), and structured `missing_env` diagnostics. Supports `\\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) across `method`, `class`, `name`, `descriptor`, `wires`, and `mocks`, resolves analyst-renamed class/method names from `rename_symbol`, and suggests confusable homoglyph matches on method-not-found.",
             schema_obj(
                 vec![
                     ("project_id", prop_project_id()),
@@ -998,25 +998,25 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "method",
                         prop_str(
-                            "Full DEX method descriptor (e.g. `La/b/Foo;->decrypt(Ljava/lang/String;)Ljava/lang/String;`). Provide either `method` or `class` + `name`.",
+                            "Full DEX method descriptor (e.g. `La/b/Foo;->decrypt(Ljava/lang/String;)Ljava/lang/String;` or `\\uXXXX`-escaped non-ASCII names like `Lvdc/xf/ml/Vo;->\\u0435ay()[B`; also resolves analyst-renamed class/method names). Provide either `method` or `class` + `name`.",
                         ),
                     ),
                     (
                         "class",
                         prop_str(
-                            "Target class DEX descriptor (`La/b/Foo;`) or dotted Java name (`a.b.Foo`) when resolving by `class` + `name`.",
+                            "Target class DEX descriptor (`La/b/Foo;`), dotted Java name (`a.b.Foo`), `\\uXXXX`-escaped name, or analyst-renamed class name when resolving by `class` + `name`.",
                         ),
                     ),
                     (
                         "name",
                         prop_str(
-                            "Target method name (e.g. `decrypt`) when resolving by `class` + `name`.",
+                            "Target method name (e.g. `decrypt`, `\\u0435ay`, or analyst-assigned rename from `rename_symbol`) when resolving by `class` + `name`.",
                         ),
                     ),
                     (
                         "descriptor",
                         prop_str(
-                            "Optional method prototype descriptor (e.g. `(Ljava/lang/String;)Ljava/lang/String;`) to disambiguate overloaded methods when using `class` + `name`.",
+                            "Optional method prototype descriptor (e.g. `(Ljava/lang/String;)Ljava/lang/String;`; supports `\\uXXXX` escapes) to disambiguate overloaded methods when using `class` + `name`.",
                         ),
                     ),
                     (
@@ -1038,7 +1038,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                             (
                                 "description",
                                 JsonValue::str(
-                                    "Optional member mocks (`{\"class\":\"L...;\",\"name\":\"...\",\"descriptor\":\"...\",\"return\":<arg>}`).",
+                                    "Optional member mocks (`{\"class\":\"L...;\",\"name\":\"...\",\"descriptor\":\"...\",\"return\":<arg>}`). Supports `\\uXXXX` escapes in `class`, `name`, and `descriptor`.",
                                 ),
                             ),
                             (
@@ -1097,8 +1097,54 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "use_jdk_helper",
                         prop_bool(
-                            "Allow delegating allowlisted pure JDK calls to the sandboxed JVM helper (default: false).",
+                            "Allow delegating allowlisted pure JDK calls to the sandboxed JVM helper (default: true).",
                         ),
+                    ),
+                    (
+                        "min_sdk",
+                        prop_int_range(
+                            "Optional minimum Android API level (1..=1000); defaults to APK manifest minSdkVersion or 21.",
+                            1,
+                            1000,
+                        ),
+                    ),
+                    (
+                        "silent_logging",
+                        prop_bool(
+                            "Silently stub `android.util.Log`, `System.out`/`err`, and `Throwable.printStackTrace` calls unless explicitly mocked or wired (default: true).",
+                        ),
+                    ),
+                    (
+                        "wires",
+                        JsonValue::object([
+                            ("type", JsonValue::str("array")),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Optional declarative method redirects (max 64) applied without mutating target bytecode: `{\"target\":\"Lcls;->m(D)R\",\"replacement\":\"Lprobe/K;->impl(D)R\"}` or structured `{target_class, target_name, target_descriptor, replacement_class, replacement_name, replacement_descriptor}`. Supports `\\uXXXX` Unicode escapes.",
+                                ),
+                            ),
+                            (
+                                "items",
+                                JsonValue::object([("type", JsonValue::str("object"))]),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "overlays",
+                        JsonValue::object([
+                            ("type", JsonValue::str("array")),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Optional non-mutating read-only overlays joined in memory alongside the target APK/DEX (max 8; target classes are never modified or overwritten): `{\"dex_path\":\"...\"}`, `{\"java_path\":\"...\"}`, or `{\"filename\":\"K.java\",\"java_source\":\"...\"}` (inline Java <= 256 KiB; `filename` must match `[A-Za-z_][A-Za-z0-9_]*\\.java`). `.java` overlays are compiled locally via isolated `javac`/`d8` into ephemeral in-memory DEX and can `import dexrs.Vm;` (`callStatic`/`callVirtual`/`callDirect`/`newInstance`/`getStatic`/`setStatic`/`getField`/`setField`) to invoke obfuscated or non-ASCII target methods and fields from pure ASCII Java.",
+                                ),
+                            ),
+                            (
+                                "items",
+                                JsonValue::object([("type", JsonValue::str("object"))]),
+                            ),
+                        ]),
                     ),
                     (
                         "trace_calls",
@@ -1781,6 +1827,10 @@ pub(crate) fn allowed_tool_keys(name: &str) -> Option<&'static [&'static str]> {
             "max_fuel",
             "max_depth",
             "use_jdk_helper",
+            "min_sdk",
+            "silent_logging",
+            "wires",
+            "overlays",
             "trace_calls",
             "caller",
         ]),

@@ -22,8 +22,9 @@ use dexrs_ir::Fuel;
 use dexrs_json::JsonValue;
 use dexrs_model::{MethodId, Program};
 use dexrs_plugin::{
-    EvalApkContext, EvalCallerOverride, EvalMock, EvalRequest, EvalResponse, EvalService,
-    EvalStaticChange, EvalStatus, EvalTraceEntry, MemberRef, PluginOptions, WireArray, WireValue,
+    EvalApkContext, EvalCallerOverride, EvalMethodOverride, EvalMissingEnv, EvalMock, EvalOptions,
+    EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalService, EvalStaticChange, EvalStatus,
+    EvalTraceEntry, EvalWire, MemberRef, PluginOptions, WireArray, WireValue,
 };
 use dexrs_server::lsp::{LspOptions, serve_stream as serve_lsp_stream};
 use dexrs_server::mcp::{McpOptions, serve_stream as serve_mcp_stream};
@@ -341,6 +342,8 @@ struct ObservedCall {
     lifted_blocks: Option<usize>,
     package_name: Option<String>,
     version_code: Option<i64>,
+    apk_min_sdk: Option<u32>,
+    dex_sources_len: usize,
     res_string: Option<String>,
     res_missing: Option<String>,
     asset_config: Option<Vec<u8>>,
@@ -355,17 +358,26 @@ struct ObservedCall {
     use_jdk_helper: bool,
     trace_calls: bool,
     caller: Option<EvalCallerOverride>,
+    min_sdk: Option<u32>,
+    silent_logging: bool,
+    wires: Vec<EvalWire>,
+    overlays: Vec<EvalOverlay>,
+    target_method_override: Option<EvalMethodOverride>,
 }
 
 struct FakeEvalService {
-    responses: Mutex<VecDeque<EvalResponse>>,
+    reports: Mutex<VecDeque<EvalReport>>,
     calls: Mutex<Vec<ObservedCall>>,
 }
 
 impl FakeEvalService {
     fn new(responses: Vec<EvalResponse>) -> Self {
+        Self::with_reports(responses.into_iter().map(EvalReport::from).collect())
+    }
+
+    fn with_reports(reports: Vec<EvalReport>) -> Self {
         Self {
-            responses: Mutex::new(responses.into()),
+            reports: Mutex::new(reports.into()),
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -383,14 +395,37 @@ impl EvalService for FakeEvalService {
         apk_ctx: Option<&dyn EvalApkContext>,
         req: &EvalRequest,
     ) -> EvalResponse {
+        self.eval_method_with_options(program, lift, apk_ctx, req, &EvalOptions::default())
+            .unwrap()
+            .response
+    }
+
+    fn eval_method_with_options(
+        &self,
+        program: &Program<'_>,
+        lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<dexrs_ir::MethodIr> + Sync),
+        apk_ctx: Option<&dyn EvalApkContext>,
+        req: &EvalRequest,
+        opts: &EvalOptions,
+    ) -> Result<EvalReport, String> {
         let thread_name = thread::current().name().unwrap_or("").to_owned();
-        let method_desc = program.symbols().method_descriptor(req.method);
+        let method_desc = match &opts.target_method_override {
+            Some(EvalMethodOverride::FullDescriptor(desc)) => desc.clone(),
+            Some(EvalMethodOverride::ByClassAndName {
+                class,
+                name,
+                descriptor,
+            }) => format!("{class}->{name}{}", descriptor.as_deref().unwrap_or("")),
+            None => program.symbols().method_descriptor(req.method),
+        };
         let mut lift_fuel = Fuel::new(1_000_000);
         let lifted_blocks = lift(req.method, &mut lift_fuel).map(|ir| ir.blocks.len());
 
         let (
             package_name,
             version_code,
+            apk_min_sdk,
+            dex_sources_len,
             res_string,
             res_missing,
             asset_config,
@@ -402,6 +437,8 @@ impl EvalService for FakeEvalService {
             Some(ctx) => (
                 ctx.package_name().map(ToOwned::to_owned),
                 ctx.version_code(),
+                ctx.min_sdk(),
+                ctx.dex_sources().map_or(0, |v| v.len()),
                 ctx.string_resource(0x7f01_0000),
                 ctx.string_resource(0x7f01_9999),
                 ctx.read_asset("config.txt"),
@@ -410,7 +447,9 @@ impl EvalService for FakeEvalService {
                 ctx.read_asset("nested/../../AndroidManifest.xml"),
                 ctx.read_asset("huge.bin"),
             ),
-            None => (None, None, None, None, None, None, None, None, None),
+            None => (
+                None, None, None, 0, None, None, None, None, None, None, None,
+            ),
         };
 
         self.calls.lock().unwrap().push(ObservedCall {
@@ -419,6 +458,8 @@ impl EvalService for FakeEvalService {
             lifted_blocks,
             package_name,
             version_code,
+            apk_min_sdk,
+            dex_sources_len,
             res_string,
             res_missing,
             asset_config,
@@ -433,13 +474,15 @@ impl EvalService for FakeEvalService {
             use_jdk_helper: req.use_jdk_helper,
             trace_calls: req.trace_calls,
             caller: req.caller.clone(),
+            min_sdk: opts.min_sdk,
+            silent_logging: opts.silent_logging,
+            wires: opts.wires.clone(),
+            overlays: opts.overlays.clone(),
+            target_method_override: opts.target_method_override.clone(),
         });
 
-        self.responses
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| EvalResponse {
+        Ok(self.reports.lock().unwrap().pop_front().unwrap_or_else(|| {
+            EvalReport::from(EvalResponse {
                 status: EvalStatus::Void,
                 value: None,
                 threw_class: None,
@@ -450,6 +493,7 @@ impl EvalService for FakeEvalService {
                 mutated_statics: Vec::new(),
                 fuel_used: 1,
             })
+        }))
     }
 }
 
@@ -638,6 +682,10 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
                     file_name: Some("Main.java".into()),
                     line_number: 10,
                 }),
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: Vec::new(),
             },
             &cancel,
         )
@@ -662,6 +710,10 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
                 use_jdk_helper: false,
                 trace_calls: false,
                 caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: Vec::new(),
             },
             &cancel,
         )
@@ -685,6 +737,10 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
                 use_jdk_helper: false,
                 trace_calls: false,
                 caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: Vec::new(),
             },
             &cancel,
         )
@@ -707,6 +763,8 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
     );
     assert_eq!(c0.package_name.as_deref(), Some("com.example.evaltest"));
     assert_eq!(c0.version_code, Some(42));
+    assert_eq!(c0.apk_min_sdk, None);
+    assert_eq!(c0.dex_sources_len, 1);
     assert_eq!(c0.res_string.as_deref(), Some("secret-from-arsc"));
     assert_eq!(c0.res_missing, None);
     assert_eq!(c0.asset_config.as_deref(), Some(b"hello-asset".as_slice()));
@@ -770,6 +828,10 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
                 use_jdk_helper: false,
                 trace_calls: false,
                 caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: Vec::new(),
             },
             &cancel,
         )
@@ -804,6 +866,10 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
             use_jdk_helper: false,
             trace_calls: false,
             caller: None,
+            min_sdk: None,
+            silent_logging: true,
+            wires: Vec::new(),
+            overlays: Vec::new(),
         },
         &cancel,
     )
@@ -1517,6 +1583,10 @@ fn noop_hook_factory_returns_clean_error_without_panicking() {
                 use_jdk_helper: false,
                 trace_calls: false,
                 caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: Vec::new(),
             },
             &cancel,
         )
@@ -1719,6 +1789,10 @@ fn unpacked_dir_read_asset_rejects_intermediate_and_leaf_symlinks_and_bad_paths(
             use_jdk_helper: false,
             trace_calls: false,
             caller: None,
+            min_sdk: None,
+            silent_logging: true,
+            wires: Vec::new(),
+            overlays: Vec::new(),
         },
         &cancel,
     )
@@ -1827,4 +1901,1210 @@ fn lsp_dexrs_eval_rejects_malformed_param_types_and_conflicting_project_aliases(
     send_lsp_notif(&mut cli_w, "exit", None);
     drop(cli_w);
     srv_handle.join().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// 7. Wave 11A-3: default use_jdk_helper=true, wires, overlays, min_sdk,
+//    silent_logging, and missing_env round-trip across MCP & LSP
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mcp_and_lsp_eval_defaults_wires_overlays_min_sdk_and_missing_env_round_trip() {
+    let tmp = TempDir::new("eval-w11a3");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    let missing_entry = EvalMissingEnv {
+        kind: "method".to_owned(),
+        class: "Landroid/provider/Settings$Secure;".to_owned(),
+        name: "getString".to_owned(),
+        descriptor: "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;"
+            .to_owned(),
+        reason: "unmodelled method".to_owned(),
+        caller: Some("Lcom/example/App;->id()Ljava/lang/String;".to_owned()),
+        suggested_mock:
+            "--mock 'Landroid/provider/Settings$Secure;->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;=str:0000000000000000'"
+                .to_owned(),
+    };
+
+    let fake_eval = Arc::new(FakeEvalService::with_reports(vec![
+        // 1. MCP default call (use_jdk_helper omitted -> true, silent_logging omitted -> true)
+        EvalReport {
+            response: EvalResponse {
+                status: EvalStatus::Refused,
+                value: None,
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: Some("unmodelled".into()),
+                trace: Vec::new(),
+                mutated_statics: Vec::new(),
+                fuel_used: 11,
+            },
+            missing_env: vec![missing_entry.clone()],
+        },
+        // 2. MCP explicit options (use_jdk_helper: false, silent_logging: false, min_sdk: 26, wires, overlays)
+        EvalReport::from(EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(77)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 22,
+        }),
+        // 3. LSP default call (useJdkHelper omitted -> true, missing_env serialized)
+        EvalReport {
+            response: EvalResponse {
+                status: EvalStatus::Refused,
+                value: None,
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: Some("unmodelled".into()),
+                trace: Vec::new(),
+                mutated_statics: Vec::new(),
+                fuel_used: 33,
+            },
+            missing_env: vec![missing_entry],
+        },
+        // 4. LSP explicit camelCase options
+        EvalReport::from(EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(88)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 44,
+        }),
+    ]));
+
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+
+    // MCP calls
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let list_tools = mcp_req(2, "tools/list", None);
+    let mcp_default = mcp_req(
+        3,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::object([("method", JsonValue::str(&full_desc))]),
+            ),
+        ])),
+    );
+    let mcp_full = mcp_req(
+        4,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{
+                        "method": "{full_desc}",
+                        "use_jdk_helper": false,
+                        "min_sdk": 26,
+                        "silent_logging": false,
+                        "wires": [
+                            {{"target": "Lcom/example/A;->bad()I", "replacement": "Lprobe/K;->good()I"}}
+                        ],
+                        "overlays": [
+                            {{"dex_path": "/tmp/probe.dex"}},
+                            {{"filename": "K.java", "java_source": "package probe; public class K {{ public static int good() {{ return 77; }} }}"}}
+                        ]
+                    }}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+
+    let resps_1 = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), list_tools, mcp_default],
+    );
+    let resps_2 = run_mcp_lines(Arc::clone(&mgr), &[init, initialized, mcp_full]);
+
+    // Check MCP schema documents use_jdk_helper default true + new properties
+    let tools = by_id(&resps_1, 2)
+        .get("result")
+        .unwrap()
+        .get("tools")
+        .unwrap()
+        .items();
+    let eval_tool = tools
+        .iter()
+        .find(|t| t.get("name").and_then(JsonValue::as_string).as_deref() == Some("eval_method"))
+        .unwrap();
+    let props = eval_tool
+        .get("inputSchema")
+        .unwrap()
+        .get("properties")
+        .unwrap();
+    assert!(
+        props
+            .get("use_jdk_helper")
+            .and_then(|p| p.get("description"))
+            .and_then(JsonValue::as_string)
+            .unwrap()
+            .contains("default: true")
+    );
+    assert!(props.get("min_sdk").is_some());
+    assert!(props.get("silent_logging").is_some());
+    assert!(props.get("wires").is_some());
+    assert!(props.get("overlays").is_some());
+
+    // Check MCP response 1 has `missing_env`
+    let (is_err, payload1) = parse_mcp_tool_json(by_id(&resps_1, 3));
+    assert!(!is_err, "{payload1}");
+    let env1 = payload1.get("missing_env").unwrap().items();
+    assert_eq!(env1.len(), 1);
+    assert_eq!(
+        env1[0]
+            .get("class")
+            .and_then(JsonValue::as_string)
+            .as_deref(),
+        Some("Landroid/provider/Settings$Secure;")
+    );
+
+    // Check MCP response 2 omits empty `missing_env`
+    let (is_err, payload2) = parse_mcp_tool_json(by_id(&resps_2, 4));
+    assert!(!is_err, "{payload2}");
+    assert!(payload2.get("missing_env").is_none());
+
+    // LSP calls
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    send_lsp_req(
+        &mut cli_w,
+        2,
+        "dexrs/eval",
+        Some(JsonValue::object([("method", JsonValue::str(&full_desc))])),
+    );
+    let RpcResponse::Ok { result: lsp_r1, .. } = recv_lsp_response(&mut reader, 2) else {
+        panic!("expected LSP ok");
+    };
+    assert_eq!(lsp_r1.get("missing_env").unwrap().items().len(), 1);
+
+    send_lsp_req(
+        &mut cli_w,
+        3,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{
+                    "method": "{full_desc}",
+                    "useJdkHelper": false,
+                    "minSdk": 28,
+                    "silentLogging": false,
+                    "wires": [
+                        {{"targetClass": "Lcom/example/B;", "targetName": "x", "targetDescriptor": "()I", "replacementClass": "Lprobe/H;", "replacementName": "y", "replacementDescriptor": "()I"}}
+                    ],
+                    "overlays": [
+                        {{"javaPath": "/tmp/H.java"}}
+                    ]
+                }}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Ok { result: lsp_r2, .. } = recv_lsp_response(&mut reader, 3) else {
+        panic!("expected LSP ok");
+    };
+    assert!(lsp_r2.get("missing_env").is_none());
+
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    // Verify all 4 observed calls!
+    let calls = fake_eval.take_calls();
+    assert_eq!(calls.len(), 4);
+    // Call 0: MCP defaults
+    assert!(
+        calls[0].use_jdk_helper,
+        "MCP default use_jdk_helper must be true"
+    );
+    assert!(
+        calls[0].silent_logging,
+        "MCP default silent_logging must be true"
+    );
+    assert_eq!(calls[0].min_sdk, None);
+    assert!(calls[0].wires.is_empty());
+    assert!(calls[0].overlays.is_empty());
+
+    // Call 1: MCP explicit
+    assert!(!calls[1].use_jdk_helper);
+    assert!(!calls[1].silent_logging);
+    assert_eq!(calls[1].min_sdk, Some(26));
+    assert_eq!(calls[1].wires.len(), 1);
+    assert_eq!(calls[1].overlays.len(), 2);
+
+    // Call 2: LSP defaults
+    assert!(
+        calls[2].use_jdk_helper,
+        "LSP default use_jdk_helper must be true"
+    );
+    assert!(
+        calls[2].silent_logging,
+        "LSP default silent_logging must be true"
+    );
+    assert_eq!(calls[2].min_sdk, None);
+
+    // Call 3: LSP explicit camelCase
+    assert!(!calls[3].use_jdk_helper);
+    assert!(!calls[3].silent_logging);
+    assert_eq!(calls[3].min_sdk, Some(28));
+    assert_eq!(calls[3].wires.len(), 1);
+    assert_eq!(calls[3].wires[0].replacement_name, "y");
+    assert_eq!(
+        calls[3].overlays,
+        vec![EvalOverlay::JavaFile(PathBuf::from("/tmp/H.java"))]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 8. Wave 11 blind-review fixes: ByClassAndName overlay override, fail-closed
+//    default EvalService, host-path policy, and strict wire/overlay validation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn eval_overlay_by_class_and_name_override_and_host_path_policy() {
+    let tmp = TempDir::new("eval-w11-fixes");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(101)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 9,
+        },
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(202)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 10,
+        },
+    ]));
+
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap()
+        .with_allow_host_overlay_paths(false),
+    );
+    assert!(!mgr.allow_host_overlay_paths());
+
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    // 1. ByClassAndName targeting an overlay class forwards EvalMethodOverride::ByClassAndName!
+    let report = mgr
+        .eval_method_report(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::ByClassAndName {
+                    class: "probe.OverlayEntry".to_owned(),
+                    name: "run".to_owned(),
+                    descriptor: Some("(I)I".to_owned()),
+                },
+                args: vec![WireValue::Int(5)],
+                mocks: Vec::new(),
+                max_fuel: 1000,
+                max_depth: 8,
+                use_jdk_helper: false,
+                trace_calls: false,
+                caller: None,
+                min_sdk: Some(21),
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: vec![EvalOverlay::JavaSource {
+                    filename: "OverlayEntry.java".to_owned(),
+                    source: "package probe; public class OverlayEntry { public static int run(int x) { return x; } }".to_owned(),
+                }],
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(report.response.value, Some(WireValue::Int(101)));
+
+    // 2. Same ByClassAndName without descriptor also forwards cleanly.
+    let report2 = mgr
+        .eval_method_report(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::ByClassAndName {
+                    class: "Lprobe/OverlayEntry;".to_owned(),
+                    name: "run".to_owned(),
+                    descriptor: None,
+                },
+                args: Vec::new(),
+                mocks: Vec::new(),
+                max_fuel: 1000,
+                max_depth: 8,
+                use_jdk_helper: false,
+                trace_calls: false,
+                caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: vec![EvalOverlay::JavaSource {
+                    filename: "OverlayEntry.java".to_owned(),
+                    source: "package probe; public class OverlayEntry { public static int run() { return 202; } }".to_owned(),
+                }],
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(report2.response.value, Some(WireValue::Int(202)));
+
+    let calls = fake_eval.take_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].target_method_override,
+        Some(EvalMethodOverride::ByClassAndName {
+            class: "probe.OverlayEntry".to_owned(),
+            name: "run".to_owned(),
+            descriptor: Some("(I)I".to_owned()),
+        })
+    );
+    assert_eq!(
+        calls[1].target_method_override,
+        Some(EvalMethodOverride::ByClassAndName {
+            class: "Lprobe/OverlayEntry;".to_owned(),
+            name: "run".to_owned(),
+            descriptor: None,
+        })
+    );
+
+    // 3. Host filesystem overlays (`dex_path` / `java_path`) are refused when disabled.
+    for host_ov in [
+        EvalOverlay::DexFile(PathBuf::from("/tmp/probe.dex")),
+        EvalOverlay::JavaFile(PathBuf::from("/tmp/Probe.java")),
+    ] {
+        let err = mgr
+            .eval_method_report(
+                &summary.id,
+                EvalMethodParams {
+                    target: EvalMethodTarget::ByClassAndName {
+                        class: "probe.OverlayEntry".to_owned(),
+                        name: "run".to_owned(),
+                        descriptor: None,
+                    },
+                    args: Vec::new(),
+                    mocks: Vec::new(),
+                    max_fuel: 1000,
+                    max_depth: 8,
+                    use_jdk_helper: false,
+                    trace_calls: false,
+                    caller: None,
+                    min_sdk: None,
+                    silent_logging: true,
+                    wires: Vec::new(),
+                    overlays: vec![host_ov],
+                },
+                &cancel,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ProjectError::InvalidInput(ref msg) if msg.contains("host filesystem overlays")),
+            "{err}"
+        );
+    }
+
+    // 4. MCP rejects unknown keys in wires/overlays and invalid filenames (`@arg.java`, `-bad.java`).
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+    let bad_mcp_args = [
+        format!(
+            r#"{{"method":"{full_desc}","wires":[{{"target":"La/A;->m()V","replacement":"Lb/B;->n()V","extra":true}}]}}"#
+        ),
+        format!(
+            r#"{{"method":"{full_desc}","wires":[{{"target":123,"replacement":"Lb/B;->n()V"}}]}}"#
+        ),
+        format!(
+            r#"{{"method":"{full_desc}","overlays":[{{"filename":"@arg.java","java_source":"class A {{}}"}}]}}"#
+        ),
+        format!(
+            r#"{{"method":"{full_desc}","overlays":[{{"filename":"-bad.java","java_source":"class B {{}}"}}]}}"#
+        ),
+        format!(
+            r#"{{"method":"{full_desc}","overlays":[{{"filename":"K.java","java_source":"class K {{}}","extra":1}}]}}"#
+        ),
+    ];
+    for (idx, body) in bad_mcp_args.iter().enumerate() {
+        let req_id = 10 + idx as i64;
+        let call = mcp_req(
+            req_id,
+            "tools/call",
+            Some(JsonValue::object([
+                ("name", JsonValue::str("eval_method")),
+                ("arguments", JsonValue::parse(body).unwrap()),
+            ])),
+        );
+        let resps = run_mcp_lines(Arc::clone(&mgr), &[init.clone(), initialized.clone(), call]);
+        let resp = by_id(&resps, req_id);
+        let code = resp
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64);
+        assert_eq!(
+            code,
+            Some(-32602),
+            "expected -32602 for `{body}`, got {resp}"
+        );
+    }
+}
+
+#[test]
+fn legacy_eval_service_default_impl_fails_closed_through_project_manager() {
+    struct LegacyOnlyEvalService;
+
+    impl EvalService for LegacyOnlyEvalService {
+        fn eval_method(
+            &self,
+            _program: &Program<'_>,
+            _lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<dexrs_ir::MethodIr> + Sync),
+            _apk_ctx: Option<&dyn EvalApkContext>,
+            _req: &EvalRequest,
+        ) -> EvalResponse {
+            EvalResponse {
+                status: EvalStatus::Void,
+                value: None,
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: None,
+                trace: Vec::new(),
+                mutated_statics: Vec::new(),
+                fuel_used: 1,
+            }
+        }
+    }
+
+    struct LegacyFactory(LegacyOnlyEvalService);
+
+    impl HookFactory for LegacyFactory {
+        fn create(
+            &self,
+            _plugins: &[String],
+            _plugin_options: &[(String, String)],
+        ) -> Result<(PluginOptions, Box<dyn HookSession>), String> {
+            Ok((PluginOptions::new(), Box::new(NoopHookSession)))
+        }
+
+        fn eval_service(&self) -> Option<&dyn EvalService> {
+            Some(&self.0)
+        }
+    }
+
+    let tmp = TempDir::new("legacy-fail-closed");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(LegacyFactory(LegacyOnlyEvalService)),
+    )
+    .unwrap();
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+    let cancel = AtomicBool::new(false);
+
+    // Plain eval succeeds on legacy backend.
+    let ok = mgr
+        .eval_method_report(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::FullDescriptor(full_desc.clone()),
+                args: Vec::new(),
+                mocks: Vec::new(),
+                max_fuel: 1000,
+                max_depth: 8,
+                use_jdk_helper: false,
+                trace_calls: false,
+                caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: Vec::new(),
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(ok.response.status, EvalStatus::Void);
+
+    // Overlays targeting an overlay class fail closed instead of silently running MethodId(0)!
+    let err = mgr
+        .eval_method_report(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::ByClassAndName {
+                    class: "probe.OnlyOverlay".to_owned(),
+                    name: "run".to_owned(),
+                    descriptor: None,
+                },
+                args: Vec::new(),
+                mocks: Vec::new(),
+                max_fuel: 1000,
+                max_depth: 8,
+                use_jdk_helper: false,
+                trace_calls: false,
+                caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: vec![EvalOverlay::JavaSource {
+                    filename: "OnlyOverlay.java".to_owned(),
+                    source:
+                        "package probe; public class OnlyOverlay { public static void run() {} }"
+                            .to_owned(),
+                }],
+            },
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("does not support overlays, wires, or target overrides"),
+        "{err}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 9. Wave 11B-2: Unicode `\uXXXX` escapes, analyst rename resolution, and
+//    confusable homoglyph `did you mean:` suggestions
+// ---------------------------------------------------------------------------
+
+fn encode_uleb128(mut v: u32, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn build_unicode_method_dex(class_desc: &str, method_name: &str, return_value: u32) -> Vec<u8> {
+    let mut strings: Vec<&str> = vec!["I", "Ljava/lang/Object;", class_desc, method_name];
+    strings.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    strings.dedup();
+    let idx_of = |needle: &str| -> u32 {
+        strings
+            .iter()
+            .position(|&s| s == needle)
+            .expect("string in table") as u32
+    };
+    let s_i = idx_of("I");
+    let s_obj = idx_of("Ljava/lang/Object;");
+    let s_cls = idx_of(class_desc);
+    let s_method = idx_of(method_name);
+
+    let mut type_string_idxs = vec![s_i, s_obj, s_cls];
+    type_string_idxs.sort_unstable();
+    type_string_idxs.dedup();
+    let ty_of = |s_idx: u32| -> u32 {
+        type_string_idxs
+            .iter()
+            .position(|&x| x == s_idx)
+            .expect("type in table") as u32
+    };
+    let t_i = ty_of(s_i);
+    let t_obj = ty_of(s_obj);
+    let t_cls = ty_of(s_cls);
+
+    let mut buf = vec![0u8; 0x70];
+
+    let string_ids_off = buf.len() as u32;
+    buf.resize(buf.len() + strings.len() * 4, 0);
+
+    let type_ids_off = buf.len() as u32;
+    for &s_idx in &type_string_idxs {
+        buf.extend_from_slice(&s_idx.to_le_bytes());
+    }
+
+    let proto_ids_off = buf.len() as u32;
+    buf.extend_from_slice(&s_i.to_le_bytes()); // shorty_idx = "I"
+    buf.extend_from_slice(&t_i.to_le_bytes()); // return_type_idx = "I"
+    buf.extend_from_slice(&0u32.to_le_bytes()); // parameters_off = 0
+
+    let method_ids_off = buf.len() as u32;
+    buf.extend_from_slice(&(t_cls as u16).to_le_bytes()); // class_idx
+    buf.extend_from_slice(&0u16.to_le_bytes()); // proto_idx = ()I
+    buf.extend_from_slice(&s_method.to_le_bytes()); // name_idx
+
+    let class_defs_off = buf.len() as u32;
+    buf.resize(buf.len() + 32, 0);
+
+    let data_off = buf.len() as u32;
+
+    while buf.len() % 4 != 0 {
+        buf.push(0);
+    }
+    let code_off = buf.len() as u32;
+    buf.extend_from_slice(&1u16.to_le_bytes()); // registers_size
+    buf.extend_from_slice(&0u16.to_le_bytes()); // ins_size
+    buf.extend_from_slice(&0u16.to_le_bytes()); // outs_size
+    buf.extend_from_slice(&0u16.to_le_bytes()); // tries_size
+    buf.extend_from_slice(&0u32.to_le_bytes()); // debug_info_off
+    buf.extend_from_slice(&4u32.to_le_bytes()); // insns_size = 4 code units
+    buf.extend_from_slice(&0x0014u16.to_le_bytes()); // const v0, #+BBBBBBBB
+    buf.extend_from_slice(&((return_value & 0xFFFF) as u16).to_le_bytes());
+    buf.extend_from_slice(&((return_value >> 16) as u16).to_le_bytes());
+    buf.extend_from_slice(&0x000Fu16.to_le_bytes()); // return v0
+
+    let string_data_off = buf.len() as u32;
+    for (idx, s) in strings.iter().enumerate() {
+        let off = buf.len() as u32;
+        let slot = (string_ids_off as usize) + idx * 4;
+        buf[slot..slot + 4].copy_from_slice(&off.to_le_bytes());
+        encode_uleb128(s.encode_utf16().count() as u32, &mut buf);
+        buf.extend_from_slice(s.as_bytes());
+        buf.push(0);
+    }
+
+    let class_data_off = buf.len() as u32;
+    encode_uleb128(0, &mut buf); // static_fields_size
+    encode_uleb128(0, &mut buf); // instance_fields_size
+    encode_uleb128(1, &mut buf); // direct_methods_size
+    encode_uleb128(0, &mut buf); // virtual_methods_size
+    encode_uleb128(0, &mut buf); // method_idx_diff = 0
+    encode_uleb128(0x0009, &mut buf); // ACC_PUBLIC | ACC_STATIC
+    encode_uleb128(code_off, &mut buf);
+
+    let cd = class_defs_off as usize;
+    buf[cd..cd + 4].copy_from_slice(&t_cls.to_le_bytes());
+    buf[cd + 4..cd + 8].copy_from_slice(&0x0001u32.to_le_bytes()); // ACC_PUBLIC
+    buf[cd + 8..cd + 12].copy_from_slice(&t_obj.to_le_bytes());
+    buf[cd + 12..cd + 16].copy_from_slice(&0u32.to_le_bytes());
+    buf[cd + 16..cd + 20].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    buf[cd + 20..cd + 24].copy_from_slice(&0u32.to_le_bytes());
+    buf[cd + 24..cd + 28].copy_from_slice(&class_data_off.to_le_bytes());
+    buf[cd + 28..cd + 32].copy_from_slice(&0u32.to_le_bytes());
+
+    while buf.len() % 4 != 0 {
+        buf.push(0);
+    }
+    let map_off = buf.len() as u32;
+    let map_items: &[(u16, u32, u32)] = &[
+        (0x0000, 1, 0),
+        (0x0001, strings.len() as u32, string_ids_off),
+        (0x0002, type_string_idxs.len() as u32, type_ids_off),
+        (0x0003, 1, proto_ids_off),
+        (0x0005, 1, method_ids_off),
+        (0x0006, 1, class_defs_off),
+        (0x2001, 1, code_off),
+        (0x2002, strings.len() as u32, string_data_off),
+        (0x2000, 1, class_data_off),
+        (0x1000, 1, map_off),
+    ];
+    buf.extend_from_slice(&(map_items.len() as u32).to_le_bytes());
+    for &(ty, size, off) in map_items {
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+        buf.extend_from_slice(&off.to_le_bytes());
+    }
+
+    let file_size = buf.len() as u32;
+    let data_size = file_size - data_off;
+    buf[0..8].copy_from_slice(b"dex\n035\0");
+    buf[32..36].copy_from_slice(&file_size.to_le_bytes());
+    buf[36..40].copy_from_slice(&0x70u32.to_le_bytes());
+    buf[40..44].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    buf[52..56].copy_from_slice(&map_off.to_le_bytes());
+    buf[56..60].copy_from_slice(&(strings.len() as u32).to_le_bytes());
+    buf[60..64].copy_from_slice(&string_ids_off.to_le_bytes());
+    buf[64..68].copy_from_slice(&(type_string_idxs.len() as u32).to_le_bytes());
+    buf[68..72].copy_from_slice(&type_ids_off.to_le_bytes());
+    buf[72..76].copy_from_slice(&1u32.to_le_bytes());
+    buf[76..80].copy_from_slice(&proto_ids_off.to_le_bytes());
+    buf[88..92].copy_from_slice(&1u32.to_le_bytes());
+    buf[92..96].copy_from_slice(&method_ids_off.to_le_bytes());
+    buf[96..100].copy_from_slice(&1u32.to_le_bytes());
+    buf[100..104].copy_from_slice(&class_defs_off.to_le_bytes());
+    buf[104..108].copy_from_slice(&data_size.to_le_bytes());
+    buf[108..112].copy_from_slice(&data_off.to_le_bytes());
+
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for &byte in &buf[12..] {
+        a = (a + u32::from(byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    let checksum = (b << 16) | a;
+    buf[8..12].copy_from_slice(&checksum.to_le_bytes());
+    buf
+}
+
+#[test]
+fn eval_unicode_escapes_in_method_class_name_wires_and_mocks() {
+    let tmp = TempDir::new("eval-unicode-escapes");
+    let dex_path = tmp.0.join("unicode.dex");
+    // Cyrillic 'е' = U+0435
+    let cyr_method = "\u{0435}ay";
+    fs::write(
+        &dex_path,
+        build_unicode_method_dex("Lpkg/Target;", cyr_method, 42),
+    )
+    .unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(42)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 5,
+        },
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(42)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 5,
+        },
+    ]));
+
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&dex_path);
+    spec.project_file = Some(tmp.0.join("unicode.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+
+    // 1. MCP `eval_method` with double-escaped `\\u0435` (so JSON parser yields literal `\u0435`)
+    // in `method`, `wires`, and `mocks`.
+    let call_full = mcp_req(
+        2,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{
+                        "project": "{}",
+                        "method": "Lpkg/Target;->\\u0435ay()I",
+                        "wires": [
+                            {{"target": "Lpkg/Target;->\\u0435ay()I", "replacement": "Lprobe/Hook;->\\u0430lt()I"}}
+                        ],
+                        "mocks": [
+                            {{"class": "Lpkg/\\u0412ox;", "name": "\\u0435ay", "descriptor": "()I", "return": 7}}
+                        ]
+                    }}"#,
+                    summary.id.as_str()
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+
+    // 2. MCP `eval_method` with `class` + `name` using literal `\u0435`
+    let call_by_name = mcp_req(
+        3,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{
+                        "project": "{}",
+                        "class": "pkg.Target",
+                        "name": "\\u0435ay",
+                        "descriptor": "()I"
+                    }}"#,
+                    summary.id.as_str()
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+
+    let resps = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init, initialized, call_full, call_by_name],
+    );
+    let (err1, p1) = parse_mcp_tool_json(by_id(&resps, 2));
+    assert!(!err1, "{p1}");
+    let (err2, p2) = parse_mcp_tool_json(by_id(&resps, 3));
+    assert!(!err2, "{p2}");
+
+    let calls = fake_eval.take_calls();
+    assert_eq!(calls.len(), 2);
+    // MCP requests run concurrently on the compute lane, so find each call regardless of order.
+    let full_call = calls
+        .iter()
+        .find(|c| !c.wires.is_empty())
+        .expect("expected call_full with wire");
+    let by_name_call = calls
+        .iter()
+        .find(|c| c.wires.is_empty())
+        .expect("expected call_by_name without wires");
+    assert_eq!(full_call.method_desc, "Lpkg/Target;->\u{0435}ay()I");
+    assert_eq!(full_call.wires.len(), 1);
+    assert_eq!(full_call.wires[0].target_name, "\u{0435}ay");
+    assert_eq!(full_call.wires[0].replacement_name, "\u{0430}lt");
+    assert_eq!(full_call.mocks.len(), 1);
+    assert_eq!(full_call.mocks[0].member.class.as_ref(), "Lpkg/\u{0412}ox;");
+    assert_eq!(full_call.mocks[0].member.name.as_ref(), "\u{0435}ay");
+    assert_eq!(by_name_call.method_desc, "Lpkg/Target;->\u{0435}ay()I");
+}
+
+#[test]
+fn eval_resolves_analyst_renamed_class_and_method_symbols() {
+    let tmp = TempDir::new("eval-renamed-symbols");
+    let dex_path = tmp.0.join("unicode.dex");
+    fs::write(
+        &dex_path,
+        build_unicode_method_dex("Lpkg/Target;", "\u{0435}ay", 99),
+    )
+    .unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(99)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 3,
+        };
+        5
+    ]));
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&dex_path);
+    spec.project_file = Some(tmp.0.join("unicode.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    // 1. Rename method via `\u0435`-escaped descriptor -> ASCII `decryptKey`
+    mgr.apply_rename(
+        &summary.id,
+        dexrs_server::RenameKind::Method,
+        r"Lpkg/Target;->\u0435ay()I",
+        "decryptKey",
+    )
+    .unwrap();
+
+    // Resolve by (class, renamed_method)
+    mgr.eval_method(
+        &summary.id,
+        EvalMethodParams {
+            target: EvalMethodTarget::ByClassAndName {
+                class: "pkg.Target".to_owned(),
+                name: "decryptKey".to_owned(),
+                descriptor: None,
+            },
+            args: Vec::new(),
+            mocks: Vec::new(),
+            max_fuel: 1000,
+            max_depth: 8,
+            use_jdk_helper: false,
+            trace_calls: false,
+            caller: None,
+            min_sdk: None,
+            silent_logging: true,
+            wires: Vec::new(),
+            overlays: Vec::new(),
+        },
+        &cancel,
+    )
+    .unwrap();
+
+    // Resolve by FullDescriptor using renamed method name
+    mgr.eval_method(
+        &summary.id,
+        EvalMethodParams {
+            target: EvalMethodTarget::FullDescriptor("Lpkg/Target;->decryptKey()I".to_owned()),
+            args: Vec::new(),
+            mocks: Vec::new(),
+            max_fuel: 1000,
+            max_depth: 8,
+            use_jdk_helper: false,
+            trace_calls: false,
+            caller: None,
+            min_sdk: None,
+            silent_logging: true,
+            wires: Vec::new(),
+            overlays: Vec::new(),
+        },
+        &cancel,
+    )
+    .unwrap();
+
+    // 2. Also rename class `Lpkg/Target;` -> `CryptoBox`
+    mgr.apply_rename(
+        &summary.id,
+        dexrs_server::RenameKind::Class,
+        "Lpkg/Target;",
+        "CryptoBox",
+    )
+    .unwrap();
+
+    for target in [
+        EvalMethodTarget::ByClassAndName {
+            class: "pkg.CryptoBox".to_owned(),
+            name: "decryptKey".to_owned(),
+            descriptor: Some("()I".to_owned()),
+        },
+        EvalMethodTarget::ByClassAndName {
+            class: "CryptoBox".to_owned(),
+            name: "decryptKey".to_owned(),
+            descriptor: None,
+        },
+        EvalMethodTarget::FullDescriptor("Lpkg/CryptoBox;->decryptKey()I".to_owned()),
+    ] {
+        mgr.eval_method(
+            &summary.id,
+            EvalMethodParams {
+                target,
+                args: Vec::new(),
+                mocks: Vec::new(),
+                max_fuel: 1000,
+                max_depth: 8,
+                use_jdk_helper: false,
+                trace_calls: false,
+                caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: Vec::new(),
+            },
+            &cancel,
+        )
+        .unwrap();
+    }
+
+    let calls = fake_eval.take_calls();
+    assert_eq!(calls.len(), 5);
+    for c in &calls {
+        assert_eq!(c.method_desc, "Lpkg/Target;->\u{0435}ay()I");
+    }
+}
+
+#[test]
+fn eval_symbol_not_found_suggests_confusable_homoglyph_with_unicode_escape() {
+    let tmp = TempDir::new("eval-homoglyph-hint");
+    let dex_path = tmp.0.join("unicode.dex");
+    fs::write(
+        &dex_path,
+        build_unicode_method_dex("Lvdc/xf/ml/Vo;", "\u{0435}ay", 13),
+    )
+    .unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(Vec::new()));
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(FakeHookFactory { eval: fake_eval }),
+    )
+    .unwrap();
+    let mut spec = ProjectSpec::new(&dex_path);
+    spec.project_file = Some(tmp.0.join("unicode.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    for target in [
+        EvalMethodTarget::ByClassAndName {
+            class: "Lvdc/xf/ml/Vo;".to_owned(),
+            name: "eay".to_owned(),
+            descriptor: None,
+        },
+        EvalMethodTarget::ByClassAndName {
+            class: "vdc.xf.ml.Vo".to_owned(),
+            name: "eay".to_owned(),
+            descriptor: Some("()I".to_owned()),
+        },
+        EvalMethodTarget::FullDescriptor("Lvdc/xf/ml/Vo;->eay()I".to_owned()),
+    ] {
+        let err = mgr
+            .eval_method(
+                &summary.id,
+                EvalMethodParams {
+                    target,
+                    args: Vec::new(),
+                    mocks: Vec::new(),
+                    max_fuel: 1000,
+                    max_depth: 8,
+                    use_jdk_helper: false,
+                    trace_calls: false,
+                    caller: None,
+                    min_sdk: None,
+                    silent_logging: true,
+                    wires: Vec::new(),
+                    overlays: Vec::new(),
+                },
+                &cancel,
+            )
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            matches!(err, ProjectError::SymbolNotFound(_)),
+            "expected SymbolNotFound, got {err:?}"
+        );
+        assert!(
+            msg.contains("did you mean:")
+                && msg.contains(r"Lvdc/xf/ml/Vo;->\u0435ay()I")
+                && msg.contains("(\"\u{0435}ay\")"),
+            "unexpected hint message: {msg}"
+        );
+    }
 }

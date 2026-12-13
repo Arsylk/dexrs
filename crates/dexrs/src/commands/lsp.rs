@@ -26,7 +26,7 @@ pub fn run(opts: &LspCliOptions) -> Result<i32> {
         return Ok(0);
     }
 
-    let manager = build_manager(opts.cache_dir.as_deref(), opts.jdk.clone(), None)?;
+    let manager = build_manager(opts.cache_dir.as_deref(), opts.jdk.clone(), None, true)?;
     let initial_spec = build_initial_spec(opts);
     let lsp_opts = LspOptions {
         initial_spec,

@@ -16,7 +16,8 @@ use crate::axml::AndroidManifest;
 use crate::cache::CachedMethodVerdict;
 use crate::edits::{CommentKind, RenameKind};
 use crate::eval_json::{
-    eval_response_to_json, parse_eval_args, parse_eval_caller, parse_eval_mocks,
+    DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json, parse_eval_args,
+    parse_eval_caller, parse_eval_min_sdk, parse_eval_mocks, parse_eval_overlays, parse_eval_wires,
 };
 use crate::filter::BUILTIN_PRESETS;
 use crate::index::{
@@ -2613,11 +2614,24 @@ fn tool_eval_method(
     let max_fuel = opt_u64_clamped(args, "max_fuel", DEFAULT_EVAL_MAX_FUEL, 1, MAX_EVAL_FUEL)?;
     let max_depth =
         opt_usize_clamped(args, "max_depth", DEFAULT_EVAL_MAX_DEPTH, 1, MAX_EVAL_DEPTH)?;
-    let use_jdk_helper = opt_bool(args, "use_jdk_helper")?.unwrap_or(false);
+    let use_jdk_helper = opt_bool(args, "use_jdk_helper")?.unwrap_or(DEFAULT_USE_JDK_HELPER);
     let trace_calls = opt_bool(args, "trace_calls")?.unwrap_or(false);
     let caller = match args.get("caller") {
         None | Some(JsonValue::Null) => None,
         Some(v) => Some(parse_eval_caller(v).map_err(invalid_params)?),
+    };
+    let min_sdk = match args.get("min_sdk") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(parse_eval_min_sdk(v).map_err(invalid_params)?),
+    };
+    let silent_logging = opt_bool(args, "silent_logging")?.unwrap_or(DEFAULT_SILENT_LOGGING);
+    let wires = match args.get("wires") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_wires(v).map_err(invalid_params)?,
+    };
+    let overlays = match args.get("overlays") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
     };
 
     let params = EvalMethodParams {
@@ -2629,14 +2643,18 @@ fn tool_eval_method(
         use_jdk_helper,
         trace_calls,
         caller,
+        min_sdk,
+        silent_logging,
+        wires,
+        overlays,
     };
 
-    let resp = match manager.eval_method(&pid, params, cancel) {
+    let report = match manager.eval_method_report(&pid, params, cancel) {
         Ok(r) => r,
         Err(err) => return Ok(domain_error(err)),
     };
 
-    let mut payload = eval_response_to_json(&resp);
+    let mut payload = eval_report_to_json(&report);
     if let JsonValue::Object(ref mut members) = payload {
         members.insert(0, ("project_id".to_owned(), JsonValue::str(pid.as_str())));
     }

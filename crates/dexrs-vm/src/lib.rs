@@ -50,10 +50,16 @@ pub use facts::{
     WriteKind,
 };
 pub use options::DeobfOptions;
-pub use policy::{EvalMode, VmPolicy};
+pub use policy::{
+    EvalMode, HookAction, HookCall, MemberKey, MethodWire, SandboxHookHost, SandboxPolicy, VmPolicy,
+};
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use refusal::{EvalResult, Reason, Refusal, refuse};
-pub use sandbox::{MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL, MAX_TRACE_ENTRIES, eval_sandbox};
+pub use sandbox::{
+    MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL, MAX_TRACE_ENTRIES, MissingEnv,
+    MissingEnvKind, SandboxReport, SandboxRequest, escape_non_ascii_unicode, eval_sandbox,
+    eval_sandbox_report, unescape_java_unicode,
+};
 pub use stack::StackFrame;
 pub use statics::{ClinitState, StaticStore};
 pub use value::{

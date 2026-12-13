@@ -23,7 +23,12 @@ pub fn run(opts: &McpCliOptions) -> Result<()> {
         return proxy_unix_socket(socket);
     }
 
-    let manager = build_manager(opts.cache_dir.as_deref(), opts.jdk.clone(), None)?;
+    let manager = build_manager(
+        opts.cache_dir.as_deref(),
+        opts.jdk.clone(),
+        None,
+        !opts.allow_remote,
+    )?;
     let initial_spec = build_initial_spec(opts);
     let mcp_opts = McpOptions {
         initial_spec,

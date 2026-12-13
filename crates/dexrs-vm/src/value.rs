@@ -375,10 +375,14 @@ pub struct ScratchObj {
     pub fields: BTreeMap<FieldId, EvalValue>,
 }
 
-/// A `MessageDigest` algorithm the evaluator runs (`docs/DEOBF.md` §3.2: SHA-2 through
-/// `sha2`).
+/// A `MessageDigest` algorithm the evaluator runs (`docs/DEOBF.md` §3.2: pure-Rust MD5 and
+/// SHA-1, plus SHA-2 through `sha2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DigestAlg {
+    /// `MD5` (RFC 1321).
+    Md5,
+    /// `SHA-1` (FIPS 180-4).
+    Sha1,
     /// `SHA-224`.
     Sha224,
     /// `SHA-256`.
@@ -391,6 +395,35 @@ pub enum DigestAlg {
     Sha512_224,
     /// `SHA-512/256`.
     Sha512_256,
+}
+
+/// A `java.util.zip.Checksum` algorithm modelled in Rust (`CRC32` or `Adler32`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChecksumKind {
+    /// IEEE 802.3 CRC-32 (`java.util.zip.CRC32`).
+    Crc32,
+    /// RFC 1950 Adler-32 (`java.util.zip.Adler32`).
+    Adler32,
+}
+
+impl ChecksumKind {
+    /// The initial 32-bit checksum state after construction or `reset()`.
+    #[must_use]
+    pub const fn initial(self) -> u32 {
+        match self {
+            Self::Crc32 => 0,
+            Self::Adler32 => 1,
+        }
+    }
+
+    /// The class descriptor of this checksum implementation.
+    #[must_use]
+    pub const fn class(self) -> &'static str {
+        match self {
+            Self::Crc32 => "Ljava/util/zip/CRC32;",
+            Self::Adler32 => "Ljava/util/zip/Adler32;",
+        }
+    }
 }
 
 /// One of the six charsets of `docs/DEOBF.md` §3.2.
@@ -565,6 +598,13 @@ pub enum Obj {
         /// Current read position.
         pos: usize,
     },
+    /// A pure-Rust `java.util.zip.CRC32` or `java.util.zip.Adler32` instance.
+    Checksum {
+        /// The checksum algorithm (`CRC32` or `Adler32`).
+        kind: ChecksumKind,
+        /// Running unsigned 32-bit checksum state (`0` initially for CRC-32, `1` for Adler-32).
+        state: u32,
+    },
 }
 
 impl Obj {
@@ -598,7 +638,8 @@ impl Obj {
             | Self::Thread
             | Self::StackTraceElement(_)
             | Self::Remote { .. }
-            | Self::ByteArrayStream { .. } => true,
+            | Self::ByteArrayStream { .. }
+            | Self::Checksum { .. } => true,
         }
     }
 
@@ -633,6 +674,7 @@ impl Obj {
             Self::Thread => "Ljava/lang/Thread;",
             Self::StackTraceElement(_) => "Ljava/lang/StackTraceElement;",
             Self::ByteArrayStream { .. } => "Ljava/io/ByteArrayInputStream;",
+            Self::Checksum { kind, .. } => kind.class(),
         };
         Rc::from(fixed)
     }

@@ -89,9 +89,9 @@ public class G {
         return BigInteger.valueOf(v).toString();
     }
 
-    /** A digest fed one byte at a time: a recipe of n + 1 steps. */
+    /** A digest fed one byte at a time: a recipe of n + 1 steps (SHA-224 goes to helper at API 21). */
     public static int md(int n) throws Exception {
-        MessageDigest md = MessageDigest.getInstance("MD5");
+        MessageDigest md = MessageDigest.getInstance("SHA-224");
         for (int i = 0; i < n; i++) {
             md.update((byte) i);
         }

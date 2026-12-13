@@ -201,6 +201,7 @@ pub fn start_daemon(opts: &ServeCliOptions) -> Result<ServeHandle> {
         opts.cache_dir.as_deref(),
         opts.jdk.clone(),
         opts.max_projects,
+        !opts.allow_remote,
     )?;
 
     #[cfg(unix)]

@@ -16,7 +16,8 @@ use dexrs_verify::Verdict;
 use crate::axml::AndroidManifest;
 use crate::edits::CommentKind;
 use crate::eval_json::{
-    eval_response_to_json, parse_eval_args, parse_eval_caller, parse_eval_mocks,
+    DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json, parse_eval_args,
+    parse_eval_caller, parse_eval_min_sdk, parse_eval_mocks, parse_eval_overlays, parse_eval_wires,
 };
 use crate::filter::{BUILTIN_PRESETS, PackageFilterStats, SavedPreset};
 use crate::index::StringMatchMode;
@@ -2746,13 +2747,27 @@ pub(crate) fn handle_eval<W: Write + Send>(
                 .min(MAX_EVAL_DEPTH)
         }
     };
-    let use_jdk_helper =
-        strict_eval_bool_aliases(params, &["useJdkHelper", "use_jdk_helper"])?.unwrap_or(false);
+    let use_jdk_helper = strict_eval_bool_aliases(params, &["useJdkHelper", "use_jdk_helper"])?
+        .unwrap_or(DEFAULT_USE_JDK_HELPER);
     let trace_calls =
         strict_eval_bool_aliases(params, &["traceCalls", "trace_calls"])?.unwrap_or(false);
     let caller = match params.get("caller") {
         None | Some(JsonValue::Null) => None,
         Some(v) => Some(parse_eval_caller(v).map_err(invalid_params)?),
+    };
+    let min_sdk = match strict_eval_int_aliases(params, &["minSdk", "min_sdk"])? {
+        None => None,
+        Some(n) => Some(parse_eval_min_sdk(&JsonValue::int(n)).map_err(invalid_params)?),
+    };
+    let silent_logging = strict_eval_bool_aliases(params, &["silentLogging", "silent_logging"])?
+        .unwrap_or(DEFAULT_SILENT_LOGGING);
+    let wires = match params.get("wires") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_wires(v).map_err(invalid_params)?,
+    };
+    let overlays = match params.get("overlays") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
     };
 
     let eval_params = EvalMethodParams {
@@ -2764,14 +2779,18 @@ pub(crate) fn handle_eval<W: Write + Send>(
         use_jdk_helper,
         trace_calls,
         caller,
+        min_sdk,
+        silent_logging,
+        wires,
+        overlays,
     };
 
-    let resp = ctx
+    let report = ctx
         .manager
-        .eval_method(&pid, eval_params, cancel)
+        .eval_method_report(&pid, eval_params, cancel)
         .map_err(|e| project_err_to_rpc(&e))?;
 
-    let mut payload = eval_response_to_json(&resp);
+    let mut payload = eval_report_to_json(&report);
     if let JsonValue::Object(ref mut members) = payload {
         members.insert(0, ("projectId".to_owned(), JsonValue::str(pid.as_str())));
     }

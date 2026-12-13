@@ -922,20 +922,21 @@ fn builders_mutate_in_place_and_return_themselves() {
         Reason::Platform
     );
     // Receiver dispatch: CharSequence.length and Object.toString reach the builder's rows.
-    let row = lookup_dispatched("Ljava/lang/CharSequence;", SB, "length", "()I").unwrap();
+    let row = lookup_dispatched("Ljava/lang/CharSequence;", SB, "length", "()I", 21).unwrap();
     assert_eq!(row.class, SB);
     let row = lookup_dispatched(
         "Ljava/lang/Appendable;",
         SB,
         "append",
         "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;",
+        21,
     )
     .unwrap();
     assert_eq!(
         row.descriptor,
         "(Ljava/lang/CharSequence;)Ljava/lang/StringBuilder;"
     );
-    assert!(lookup_dispatched("Ljava/lang/Number;", S, "intValue", "()I").is_none());
+    assert!(lookup_dispatched("Ljava/lang/Number;", S, "intValue", "()I", 21).is_none());
 }
 
 #[test]
@@ -1634,7 +1635,7 @@ fn message_digests_run_sha2_by_android_table() {
             md,
             "getInstance",
             "(Ljava/lang/String;)Ljava/security/MessageDigest;",
-            [h_s(&mut h, "MD5")]
+            [h_s(&mut h, "MD2")]
         ),
         Reason::HelperAbsent
     );
@@ -1648,6 +1649,309 @@ fn message_digests_run_sha2_by_android_table() {
             [h_s(&mut old, "SHA-224")]
         ),
         Reason::HelperAbsent
+    );
+}
+
+fn hex_of(w: Option<WireValue>) -> String {
+    let Some(WireValue::Array(WireArray::Byte(b))) = w else {
+        panic!("expected byte[], got {w:?}");
+    };
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{:02x}", x as u8);
+    }
+    s
+}
+
+#[test]
+fn message_digests_md5_and_sha1_run_in_pure_rust() {
+    let mut h = TestHost::with_sdk(1);
+    let md = "Ljava/security/MessageDigest;";
+    let get = "(Ljava/lang/String;)Ljava/security/MessageDigest;";
+
+    // MD5 official RFC 1321 vectors, including incremental update(B)/update([BII)/reset().
+    let md5_name = h.s("MD5");
+    let md5 = h
+        .call(md, "getInstance", get, &[md5_name])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ok!(h, md, "getDigestLength", "()I", [md5.clone()]),
+        Some(WireValue::Int(16))
+    );
+    assert_eq!(
+        ok!(h, md, "getAlgorithm", "()Ljava/lang/String;", [md5.clone()]),
+        Some(ws("MD5"))
+    );
+    assert_eq!(
+        hex_of(ok!(h, md, "digest", "()[B", [md5.clone()])),
+        "d41d8cd98f00b204e9800998ecf8427e"
+    );
+    let abc = h.v(&bytes(b"abc"));
+    assert_eq!(
+        hex_of(ok!(h, md, "digest", "([B)[B", [md5.clone(), abc])),
+        "900150983cd24fb0d6963f7d28e17f72"
+    );
+    // Feed "message digest" via update(B), update([B), update([BII), reset(), then re-feed.
+    let garbage = h.v(&bytes(b"discard"));
+    h.call(md, "update", "([B)V", &[md5.clone(), garbage])
+        .unwrap();
+    h.call(md, "reset", "()V", std::slice::from_ref(&md5))
+        .unwrap();
+    h.call(md, "update", "(B)V", &[md5.clone(), i(i32::from(b'm'))])
+        .unwrap();
+    let msg = h.v(&bytes(b"xxessage digestyy"));
+    h.call(md, "update", "([BII)V", &[md5.clone(), msg, i(2), i(13)])
+        .unwrap();
+    assert_eq!(
+        hex_of(ok!(h, md, "digest", "()[B", [md5])),
+        "f96b697d7cb7938d525a2f31aaf161d0"
+    );
+
+    // SHA-1 official FIPS 180-4 vectors (documented API 1+ name "SHA-1", case-insensitive).
+    for alias in ["SHA-1", "sha-1"] {
+        let alias_val = h.s(alias);
+        let d = h
+            .call(md, "getInstance", get, &[alias_val])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ok!(h, md, "getDigestLength", "()I", [d.clone()]),
+            Some(WireValue::Int(20))
+        );
+        assert_eq!(
+            ok!(h, md, "getAlgorithm", "()Ljava/lang/String;", [d.clone()]),
+            Some(ws(alias))
+        );
+        assert_eq!(
+            hex_of(ok!(h, md, "digest", "()[B", [d.clone()])),
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        );
+        let abc = h.v(&bytes(b"abc"));
+        h.call(md, "update", "([B)V", &[d.clone(), abc]).unwrap();
+        assert_eq!(
+            hex_of(ok!(h, md, "digest", "()[B", [d])),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+    }
+
+    // Undocumented aliases ("SHA", "SHA1") refuse in PureFold (not in Android's documented table).
+    for undocumented in ["SHA", "SHA1", "sha", "sha1"] {
+        let val = h.s(undocumented);
+        assert_eq!(
+            why!(h, md, "getInstance", get, [val]),
+            Reason::HelperAbsent,
+            "undocumented alias {undocumented} must refuse"
+        );
+    }
+}
+
+#[test]
+fn crc32_and_adler32_run_in_pure_rust() {
+    const CRC32: &str = "Ljava/util/zip/CRC32;";
+    const ADLER32: &str = "Ljava/util/zip/Adler32;";
+    let mut h = TestHost::with_sdk(1);
+
+    let new_obj = |h: &mut TestHost, cls: &str| {
+        let id = h
+            .heap
+            .alloc(crate::value::Obj::Uninit(std::rc::Rc::from(cls)))
+            .unwrap();
+        let v = EvalValue::Ref(id);
+        h.call(cls, "<init>", "()V", std::slice::from_ref(&v))
+            .unwrap();
+        v
+    };
+
+    // CRC32: initial 0, "123456789" -> 0xCBF43926 (positive unsigned u32 widened to i64).
+    let crc = new_obj(&mut h, CRC32);
+    assert_eq!(
+        ok!(h, CRC32, "getValue", "()J", [crc.clone()]),
+        Some(WireValue::Long(0))
+    );
+    let digits = h.v(&bytes(b"123456789"));
+    h.call(CRC32, "update", "([B)V", &[crc.clone(), digits.clone()])
+        .unwrap();
+    assert_eq!(
+        ok!(h, CRC32, "getValue", "()J", [crc.clone()]),
+        Some(WireValue::Long(0xCBF4_3926))
+    );
+
+    // Reset + mixed update(I) (masking high bits) and update([BII).
+    h.call(CRC32, "reset", "()V", std::slice::from_ref(&crc))
+        .unwrap();
+    assert_eq!(
+        ok!(h, CRC32, "getValue", "()J", [crc.clone()]),
+        Some(WireValue::Long(0))
+    );
+    h.call(
+        CRC32,
+        "update",
+        "(I)V",
+        &[crc.clone(), i(0x1234_0000 | i32::from(b'1'))],
+    )
+    .unwrap();
+    h.call(
+        CRC32,
+        "update",
+        "([BII)V",
+        &[crc.clone(), digits.clone(), i(1), i(8)],
+    )
+    .unwrap();
+    assert_eq!(
+        ok!(h, CRC32, "getValue", "()J", [crc.clone()]),
+        Some(WireValue::Long(0xCBF4_3926))
+    );
+
+    // CRC32 getClass() and Checksum interface dispatch.
+    assert_eq!(
+        ok!(
+            h,
+            "Ljava/lang/Object;",
+            "getClass",
+            "()Ljava/lang/Class;",
+            [crc.clone()]
+        ),
+        Some(WireValue::Class(CRC32.into()))
+    );
+    assert_eq!(
+        lookup_dispatched("Ljava/util/zip/Checksum;", CRC32, "getValue", "()J", 1)
+            .unwrap()
+            .class,
+        CRC32
+    );
+    // Checksum.update([B)V was added in Android API 33; direct CRC32/Adler32.update([B)V is API 1.
+    for cls in [CRC32, ADLER32] {
+        assert!(
+            lookup_dispatched("Ljava/util/zip/Checksum;", cls, "update", "([B)V", 21).is_none()
+        );
+        assert!(
+            lookup_dispatched("Ljava/util/zip/Checksum;", cls, "update", "([B)V", 32).is_none()
+        );
+        assert_eq!(
+            lookup_dispatched("Ljava/util/zip/Checksum;", cls, "update", "([B)V", 33)
+                .unwrap()
+                .class,
+            cls
+        );
+        assert_eq!(
+            lookup_dispatched(cls, cls, "update", "([B)V", 1)
+                .unwrap()
+                .class,
+            cls
+        );
+        assert_eq!(
+            lookup_dispatched("Ljava/util/zip/Checksum;", cls, "update", "([BII)V", 1)
+                .unwrap()
+                .class,
+            cls
+        );
+        assert_eq!(
+            super::classify_jdk_throw(cls, "update", "range out of bounds"),
+            Some("Ljava/lang/ArrayIndexOutOfBoundsException;")
+        );
+        assert_eq!(
+            super::classify_jdk_throw(cls, "update", "negative offset"),
+            Some("Ljava/lang/ArrayIndexOutOfBoundsException;")
+        );
+    }
+
+    // Adler32: initial 1, "Wikipedia" -> 0x11E60398.
+    let adler = new_obj(&mut h, ADLER32);
+    assert_eq!(
+        ok!(h, ADLER32, "getValue", "()J", [adler.clone()]),
+        Some(WireValue::Long(1))
+    );
+    let wiki = h.v(&bytes(b"Wikipedia"));
+    h.call(ADLER32, "update", "([B)V", &[adler.clone(), wiki.clone()])
+        .unwrap();
+    assert_eq!(
+        ok!(h, ADLER32, "getValue", "()J", [adler.clone()]),
+        Some(WireValue::Long(0x11E6_0398))
+    );
+    h.call(ADLER32, "reset", "()V", std::slice::from_ref(&adler))
+        .unwrap();
+    assert_eq!(
+        ok!(h, ADLER32, "getValue", "()J", [adler.clone()]),
+        Some(WireValue::Long(1))
+    );
+    h.call(
+        ADLER32,
+        "update",
+        "(I)V",
+        &[adler.clone(), i(i32::from(b'W'))],
+    )
+    .unwrap();
+    h.call(
+        ADLER32,
+        "update",
+        "([BII)V",
+        &[adler.clone(), wiki.clone(), i(1), i(8)],
+    )
+    .unwrap();
+    assert_eq!(
+        ok!(h, ADLER32, "getValue", "()J", [adler.clone()]),
+        Some(WireValue::Long(0x11E6_0398))
+    );
+    assert_eq!(
+        ok!(
+            h,
+            "Ljava/lang/Object;",
+            "getClass",
+            "()Ljava/lang/Class;",
+            [adler.clone()]
+        ),
+        Some(WireValue::Class(ADLER32.into()))
+    );
+
+    // Null & OOB checks -> Reason::Throws for both CRC32 and Adler32.
+    for (cls, recv) in [(CRC32, crc.clone()), (ADLER32, adler.clone())] {
+        assert_eq!(
+            why!(h, cls, "update", "([B)V", [recv.clone(), EvalValue::Null]),
+            Reason::Throws
+        );
+        assert_eq!(
+            why!(
+                h,
+                cls,
+                "update",
+                "([BII)V",
+                [recv.clone(), EvalValue::Null, i(0), i(0)]
+            ),
+            Reason::Throws
+        );
+        for (off, len) in [(-1, 1), (0, -1), (5, 5), (10, 0), (i32::MAX, 1)] {
+            assert_eq!(
+                why!(
+                    h,
+                    cls,
+                    "update",
+                    "([BII)V",
+                    [recv.clone(), digits.clone(), i(off), i(len)]
+                ),
+                Reason::Throws,
+                "{cls} off={off} len={len}"
+            );
+        }
+        assert_eq!(
+            why!(h, cls, "getValue", "()J", [EvalValue::Null]),
+            Reason::Throws
+        );
+    }
+
+    // Fuel charging per byte updated and tight-budget refusal.
+    let big = h.v(&WireValue::Array(WireArray::Byte(vec![0x55; 4096])));
+    h.fuel = dexrs_ir::Fuel::new(u64::MAX / 2);
+    h.call(CRC32, "update", "([B)V", &[crc.clone(), big.clone()])
+        .unwrap();
+    let used = u64::MAX / 2 - h.fuel.remaining();
+    assert!(used >= 4096, "expected >= 4096 fuel, got {used}");
+
+    h.fuel = dexrs_ir::Fuel::new(100);
+    assert_eq!(
+        why!(h, ADLER32, "update", "([B)V", [adler, big]),
+        Reason::Budget
     );
 }
 

@@ -29,14 +29,18 @@
 //! instance field only of a scratch object. `Field.set*` refuses. With
 //! `fold-reflective-bridges` off nothing reflective is evaluated.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use dexrs_model::{AccessFlags, InvokeKind, TypeId};
 
-use super::{Evaluator, MAX_DEPTH, Missing};
+use super::{Evaluator, Missing};
 use crate::jdk::{self, JdkMember};
-use crate::reflect::{self, LookupScope, ReflectMethod, ReflectRefusal};
+use crate::reflect::{
+    self, LookupScope, ReflectField, ReflectMethod, ReflectOrigin, ReflectRefusal,
+};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
+use crate::sandbox::MissingEnvKind;
 use crate::value::{ArrData, BoxKind, EvalValue, MemberHandle, Obj, is_reference};
 
 /// The refusal of a resolution: the fuel, or why the lookup failed.
@@ -167,7 +171,7 @@ impl Evaluator<'_, '_> {
         if !self.cx.opts.fold_reflective_bridges {
             return refuse(Reason::Reflection, "fold-reflective-bridges is off");
         }
-        if self.depth() > MAX_DEPTH {
+        if self.depth() > self.policy.max_depth {
             return refuse(Reason::Depth, "reflective call depth");
         }
         self.reflect_depth += 1;
@@ -305,6 +309,10 @@ impl Evaluator<'_, '_> {
                     return Ok(Some(EvalValue::I32(params.len() as i32)));
                 }
                 jdk::new_array(self, "[Ljava/lang/Class;", ArrData::L(params))
+            }
+            (_, "getModifiers") if self.policy.is_sandbox() => {
+                let (h, _) = self.member_arg(args)?;
+                Ok(Some(EvalValue::I32(member_modifiers(&h))))
             }
             (_, "isVarArgs") => match self.member_arg(args)?.0 {
                 MemberHandle::Method(m) => Ok(Some(EvalValue::I32(i32::from(
@@ -676,13 +684,26 @@ impl Evaluator<'_, '_> {
                     .heap
                     .runtime_desc(recv)
                     .ok_or(Refusal::new(Reason::Unmodelled, "receiver class"))?;
-                jdk::lookup_dispatched(class, &runtime, &m.name, &m.descriptor)
+                jdk::lookup_dispatched(
+                    class,
+                    &runtime,
+                    &m.name,
+                    &m.descriptor,
+                    self.cx.opts.min_sdk,
+                )
             }
             None => jdk::lookup(class, &m.name, &m.descriptor),
         };
         // The lookup that returned the handle recorded what the member's absence throws.
         let Some(row) = row else {
             self.note_api(None, Missing::Nothing)?;
+            self.record_missing_env(
+                MissingEnvKind::Method,
+                class,
+                &m.name,
+                &m.descriptor,
+                "unmodelled framework method",
+            );
             return refuse(Reason::Unmodelled, "framework member");
         };
         self.note_api(Some(row.api), Missing::Nothing)?;
@@ -826,10 +847,22 @@ impl Evaluator<'_, '_> {
             self.receiver_type(recv)
         };
         self.check_access(accessible, f.declaring, f.home, f.access, receiver)?;
-        let id = f.id.ok_or(Refusal::new(
-            Reason::Unmodelled,
-            "field outside the program's references",
-        ))?;
+        let Some(id) = f.id else {
+            let kind = if f.is_static() {
+                MissingEnvKind::StaticField
+            } else {
+                MissingEnvKind::InstanceField
+            };
+            let class = self.desc(f.declaring).to_owned();
+            self.record_missing_env(
+                kind,
+                &class,
+                &f.name,
+                &f.ty,
+                "field outside the program's references",
+            );
+            return refuse(Reason::Unmodelled, "field outside the program's references");
+        };
         let v = if f.is_static() {
             let site = *self
                 .stack
@@ -857,6 +890,260 @@ impl Evaluator<'_, '_> {
             _ => return refuse(Reason::Throws, "IllegalArgumentException: field type"),
         };
         Ok(Some(widened))
+    }
+
+    /// Read-only program reflection on `java.lang.Class` in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox):
+    /// `getDeclaredMethods`, `getMethods`, `getDeclaredFields`, `getFields`.
+    ///
+    /// Returns `None` when not in sandbox mode, when the signature does not match, or when
+    /// the receiver names a non-program framework class (allowing fallback to `JdkSession` or
+    /// standard refusal).
+    pub(crate) fn try_sandbox_class_reflection(
+        &mut self,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        if !self.policy.is_sandbox() {
+            return None;
+        }
+        let is_methods = match (name, desc) {
+            ("getDeclaredMethods" | "getMethods", "()[Ljava/lang/reflect/Method;") => true,
+            ("getDeclaredFields" | "getFields", "()[Ljava/lang/reflect/Field;") => false,
+            _ => return None,
+        };
+        let class_desc = match Self::class_arg(args, 0) {
+            Ok(c) => c,
+            Err(r) => return Some(Err(r)),
+        };
+        let ty = self.cx.program.symbols().lookup_type(&class_desc)?;
+        if !self.is_program_class(ty) || self.cx.program.class(ty).is_none() {
+            return None;
+        }
+        if self.depth() > self.policy.max_depth {
+            return Some(refuse(Reason::Depth, "reflective call depth"));
+        }
+        let public_only = !name.starts_with("getDeclared");
+        self.reflect_depth += 1;
+        let out = if is_methods {
+            self.sandbox_class_methods(ty, public_only)
+        } else {
+            self.sandbox_class_fields(ty, public_only)
+        };
+        self.reflect_depth -= 1;
+        Some(out)
+    }
+
+    /// Read-only member metadata queries on `java.lang.reflect.Field` / `Method` / `Constructor`
+    /// in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) for members not listed in the pure-fold
+    /// JDK table (`Field.getDeclaringClass`, `Field.getModifiers`, `Method.getModifiers`,
+    /// `Constructor.getModifiers`).
+    pub(crate) fn try_sandbox_member_reflection(
+        &mut self,
+        runtime: &str,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        if !self.policy.is_sandbox() {
+            return None;
+        }
+        match (runtime, name, desc) {
+            ("Ljava/lang/reflect/Field;", "getDeclaringClass", "()Ljava/lang/Class;") => {
+                Some((|| {
+                    self.charge(1)?;
+                    let (h, _) = self.member_arg(args)?;
+                    let MemberHandle::Field(f) = h else {
+                        return refuse(Reason::Unmodelled, "getDeclaringClass");
+                    };
+                    Ok(Some(EvalValue::Class(Rc::from(self.desc(f.declaring)))))
+                })())
+            }
+            (
+                "Ljava/lang/reflect/Field;"
+                | "Ljava/lang/reflect/Method;"
+                | "Ljava/lang/reflect/Constructor;",
+                "getModifiers",
+                "()I",
+            ) => Some((|| {
+                self.charge(1)?;
+                let (h, _) = self.member_arg(args)?;
+                Ok(Some(EvalValue::I32(member_modifiers(&h))))
+            })()),
+            _ => None,
+        }
+    }
+
+    /// Collects program classes to inspect for `getDeclared*` (just `[ty]`) or `get*`
+    /// (`ty`, its program superclass chain, and any implemented program interfaces, bounded by
+    /// `MAX_SUPERCLASS_DEPTH`).
+    fn collect_program_hierarchy(
+        &mut self,
+        ty: TypeId,
+        include_supers: bool,
+    ) -> EvalResult<Vec<TypeId>> {
+        if !include_supers {
+            self.charge(1)?;
+            return Ok(vec![ty]);
+        }
+        let max_classes = crate::sandbox::MAX_SUPERCLASS_DEPTH;
+        let mut ordered = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut pending_ifaces: Vec<TypeId> = Vec::new();
+        let p = self.cx.program;
+        for c in std::iter::once(ty).chain(p.superclass_chain(ty)) {
+            if ordered.len() >= max_classes || !self.is_program_class(c) || !seen.insert(c) {
+                break;
+            }
+            self.charge(1)?;
+            ordered.push(c);
+            if let Some(cd) = p.class(c) {
+                pending_ifaces.extend(cd.interfaces.iter().copied());
+            }
+        }
+        let mut idx = 0;
+        while idx < pending_ifaces.len() && ordered.len() < max_classes {
+            let Some(&iface) = pending_ifaces.get(idx) else {
+                break;
+            };
+            idx += 1;
+            if !self.is_program_class(iface) || !seen.insert(iface) {
+                continue;
+            }
+            self.charge(1)?;
+            ordered.push(iface);
+            if let Some(cd) = p.class(iface) {
+                pending_ifaces.extend(cd.interfaces.iter().copied());
+            }
+        }
+        Ok(ordered)
+    }
+
+    fn sandbox_class_methods(
+        &mut self,
+        ty: TypeId,
+        public_only: bool,
+    ) -> EvalResult<Option<EvalValue>> {
+        let classes = self.collect_program_hierarchy(ty, public_only)?;
+        let p = self.cx.program;
+        let s = p.symbols();
+        let mut seen_sigs: BTreeSet<(Box<str>, Box<str>)> = BTreeSet::new();
+        let mut methods: Vec<ReflectMethod> = Vec::new();
+        for c in classes {
+            let Some(cd) = p.class(c) else {
+                continue;
+            };
+            let home = if cd.access.is_public() { cd.ty } else { ty };
+            for md in &cd.methods {
+                self.charge(1)?;
+                if public_only && !md.access.is_public() {
+                    continue;
+                }
+                if public_only && c != ty && cd.is_interface() && md.access.is_static() {
+                    continue;
+                }
+                let Some(sym) = s.get_method(md.id) else {
+                    continue;
+                };
+                let Some(name) = s.get_string(sym.name) else {
+                    continue;
+                };
+                if name == "<init>" || name == "<clinit>" {
+                    continue;
+                }
+                let desc = s.proto_descriptor(sym.proto);
+                let name_box: Box<str> = Box::from(name);
+                let desc_box: Box<str> = Box::from(desc);
+                if public_only && !seen_sigs.insert((name_box.clone(), desc_box.clone())) {
+                    continue;
+                }
+                methods.push(ReflectMethod {
+                    declaring: cd.ty,
+                    home,
+                    name: name_box,
+                    descriptor: desc_box,
+                    access: md.access,
+                    origin: ReflectOrigin::Program,
+                    id: Some(md.id),
+                });
+            }
+        }
+        let mut handles = Vec::with_capacity(methods.len());
+        for m in methods {
+            let id = self.heap.alloc(Obj::Member {
+                handle: MemberHandle::Method(m),
+                accessible: false,
+            })?;
+            handles.push(EvalValue::Ref(id));
+        }
+        jdk::new_array(self, "[Ljava/lang/reflect/Method;", ArrData::L(handles))
+    }
+
+    fn sandbox_class_fields(
+        &mut self,
+        ty: TypeId,
+        public_only: bool,
+    ) -> EvalResult<Option<EvalValue>> {
+        let classes = self.collect_program_hierarchy(ty, public_only)?;
+        let p = self.cx.program;
+        let s = p.symbols();
+        let mut seen_fields: BTreeSet<(TypeId, Box<str>)> = BTreeSet::new();
+        let mut fields: Vec<ReflectField> = Vec::new();
+        for c in classes {
+            let Some(cd) = p.class(c) else {
+                continue;
+            };
+            let home = if cd.access.is_public() { cd.ty } else { ty };
+            for fd in &cd.fields {
+                self.charge(1)?;
+                if public_only && !fd.access.is_public() {
+                    continue;
+                }
+                let Some(fs) = s.get_field(fd.id) else {
+                    continue;
+                };
+                let Some(name) = s.get_string(fs.name) else {
+                    continue;
+                };
+                let field_ty = s.type_desc(fs.ty);
+                let name_box: Box<str> = Box::from(name);
+                if public_only && !seen_fields.insert((cd.ty, name_box.clone())) {
+                    continue;
+                }
+                fields.push(ReflectField {
+                    declaring: cd.ty,
+                    home,
+                    name: name_box,
+                    ty: Box::from(field_ty),
+                    access: fd.access,
+                    origin: ReflectOrigin::Program,
+                    id: Some(fd.id),
+                });
+            }
+        }
+        let mut handles = Vec::with_capacity(fields.len());
+        for f in fields {
+            let id = self.heap.alloc(Obj::Member {
+                handle: MemberHandle::Field(f),
+                accessible: false,
+            })?;
+            handles.push(EvalValue::Ref(id));
+        }
+        jdk::new_array(self, "[Ljava/lang/reflect/Field;", ArrData::L(handles))
+    }
+}
+
+/// Converts DEX `AccessFlags` of a reflective handle to `java.lang.reflect.Modifier` bits.
+fn member_modifiers(handle: &MemberHandle) -> i32 {
+    match handle {
+        MemberHandle::Method(m) | MemberHandle::Constructor(m) => {
+            let mut bits = m.access.0 & 0xFFFF;
+            if m.access.contains(AccessFlags::DECLARED_SYNCHRONIZED) {
+                bits |= AccessFlags::SYNCHRONIZED.0;
+            }
+            bits as i32
+        }
+        MemberHandle::Field(f) => (f.access.0 & 0xFFFF) as i32,
     }
 }
 

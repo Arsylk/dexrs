@@ -40,8 +40,10 @@ use dexrs_plugin::{
     WireValue,
 };
 use dexrs_vm::{
-    CallArg, DeobfOptions, EvalCx, EvalFacts, Evaluator, Frame, MAX_TRACE_ENTRIES, Reason,
-    Returned, RootCall, StackFrame, VmPolicy, eval_sandbox,
+    CallArg, DeobfOptions, EvalCx, EvalFacts, Evaluator, Frame, HookAction, HookCall,
+    MAX_TRACE_ENTRIES, MemberKey, MethodWire, MissingEnvKind, Reason, Refusal, Returned, RootCall,
+    SandboxHookHost, SandboxRequest, StackFrame, VmPolicy, escape_non_ascii_unicode, eval_sandbox,
+    eval_sandbox_report, unescape_java_unicode,
 };
 
 /// Path to `smali-3.0.10.jar` from the local jadx installation.
@@ -2235,6 +2237,2342 @@ fn m7_and_m2_clinit_wraps_non_error_in_eiie_and_marks_failed() {
             assert_eq!(
                 r4.threw_class.as_deref(),
                 Some("Ljava/lang/ExceptionInInitializerError;")
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+// =========================================================================
+// Wave 11A-2: MethodWire, SandboxHookHost, Silent Logging, Reflection, MissingEnv
+// =========================================================================
+
+const METHOD_WIRE_SMALI: &str = r#".class public Ltest/WireTarget;
+.super Ljava/lang/Object;
+
+.field public base:I
+
+.method public constructor <init>(I)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput p1, p0, Ltest/WireTarget;->base:I
+    return-void
+.end method
+
+.method public static compute(I)I
+    .registers 2
+    add-int/lit8 v0, p0, 0xa
+    return v0
+.end method
+
+.method public static callCompute(I)I
+    .registers 2
+    invoke-static {p0}, Ltest/WireTarget;->compute(I)I
+    move-result v0
+    return v0
+.end method
+
+.method public static hookReplace(I)I
+    .registers 2
+    mul-int/lit8 v0, p0, 0x3
+    return v0
+.end method
+
+.method public static hookWrapOriginal(I)I
+    .registers 2
+    invoke-static {p0}, Ltest/WireTarget;->compute(I)I
+    move-result v0
+    mul-int/lit8 v0, v0, 0x2
+    return v0
+.end method
+
+.method public addBase(I)I
+    .registers 3
+    iget v0, p0, Ltest/WireTarget;->base:I
+    add-int/2addr v0, p1
+    return v0
+.end method
+
+.method public static staticInstanceHook(Ltest/WireTarget;I)I
+    .registers 3
+    invoke-virtual {p0, p1}, Ltest/WireTarget;->addBase(I)I
+    move-result v0
+    add-int/lit8 v0, v0, 0x64
+    return v0
+.end method
+
+.method public static runInstance(II)I
+    .registers 4
+    new-instance v0, Ltest/WireTarget;
+    invoke-direct {v0, p0}, Ltest/WireTarget;-><init>(I)V
+    invoke-virtual {v0, p1}, Ltest/WireTarget;->addBase(I)I
+    move-result v1
+    return v1
+.end method
+
+.method public static native nativeSecret()Ljava/lang/String;
+.end method
+
+.method public static fakeNativeSecret()Ljava/lang/String;
+    .registers 1
+    const-string v0, "wired-native-key"
+    return-object v0
+.end method
+
+.method public static callNative()Ljava/lang/String;
+    .registers 1
+    invoke-static {}, Ltest/WireTarget;->nativeSecret()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static fakeSettingsGetString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;
+    .registers 3
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "wired:"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static readAndroidId()Ljava/lang/String;
+    .registers 2
+    const/4 v0, 0x0
+    const-string v1, "android_id"
+    invoke-static {v0, v1}, Landroid/provider/Settings$Secure;->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w11a_method_wire_redirects_program_native_framework_and_reentry() {
+    with_smali(&[("WireTarget.smali", METHOD_WIRE_SMALI)], |p| {
+        let lift = lift_fn(p);
+
+        // 1. Direct static redirect: compute(5) -> hookReplace(5) = 15 (original is 15? wait: 5+10=15 vs 5*3=15; use 7: 7+10=17 vs 7*3=21).
+        let m_call = find_method(p, "Ltest/WireTarget;", "callCompute", "(I)I");
+        let rep_orig = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_call, vec![WireValue::Int(7)])),
+        );
+        assert_eq!(rep_orig.response.status, EvalStatus::Returned);
+        assert_eq!(rep_orig.response.value, Some(WireValue::Int(17)));
+
+        let rep_wired = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_call, vec![WireValue::Int(7)])).with_method_wire(
+                MethodWire::new(
+                    MemberKey::new("Ltest/WireTarget;", "compute", "(I)I"),
+                    MemberKey::new("Ltest/WireTarget;", "hookReplace", "(I)I"),
+                ),
+            ),
+        );
+        assert_eq!(rep_wired.response.status, EvalStatus::Returned);
+        assert_eq!(rep_wired.response.value, Some(WireValue::Int(21)));
+
+        // 2. Re-entry guard: hookWrapOriginal calls original compute(7)=17, then doubles -> 34.
+        let rep_reentry = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_call, vec![WireValue::Int(7)])).with_method_wire(
+                MethodWire::new(
+                    MemberKey::new("Ltest/WireTarget;", "compute", "(I)I"),
+                    MemberKey::new("Ltest/WireTarget;", "hookWrapOriginal", "(I)I"),
+                ),
+            ),
+        );
+        assert_eq!(
+            rep_reentry.response.status,
+            EvalStatus::Returned,
+            "{rep_reentry:?}"
+        );
+        assert_eq!(rep_reentry.response.value, Some(WireValue::Int(34)));
+
+        // 3. Instance method (I)I wired to static helper (Ltest/WireTarget;I)I taking `this` as arg 0
+        //    AND calling back into original instance method! (base=10, arg=5 -> 15 + 100 = 115).
+        let m_inst = find_method(p, "Ltest/WireTarget;", "runInstance", "(II)I");
+        let rep_inst = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(
+                m_inst,
+                vec![WireValue::Int(10), WireValue::Int(5)],
+            ))
+            .with_method_wire(MethodWire::new(
+                MemberKey::new("Ltest/WireTarget;", "addBase", "(I)I"),
+                MemberKey::new(
+                    "Ltest/WireTarget;",
+                    "staticInstanceHook",
+                    "(Ltest/WireTarget;I)I",
+                ),
+            )),
+        );
+        assert_eq!(
+            rep_inst.response.status,
+            EvalStatus::Returned,
+            "{rep_inst:?}"
+        );
+        assert_eq!(rep_inst.response.value, Some(WireValue::Int(115)));
+
+        // 4. Native method redirected to a program helper.
+        let m_native = find_method(p, "Ltest/WireTarget;", "callNative", "()Ljava/lang/String;");
+        let rep_native = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_native, vec![])).with_method_wire(MethodWire::new(
+                MemberKey::new("Ltest/WireTarget;", "nativeSecret", "()Ljava/lang/String;"),
+                MemberKey::new(
+                    "Ltest/WireTarget;",
+                    "fakeNativeSecret",
+                    "()Ljava/lang/String;",
+                ),
+            )),
+        );
+        assert_eq!(
+            rep_native.response.status,
+            EvalStatus::Returned,
+            "{rep_native:?}"
+        );
+        assert_eq!(
+            wire_text(rep_native.response.value.as_ref().unwrap()),
+            "wired-native-key"
+        );
+        assert!(rep_native.missing_env.is_empty());
+
+        // 5. Unmodelled framework method redirected to a program helper.
+        let m_fw = find_method(
+            p,
+            "Ltest/WireTarget;",
+            "readAndroidId",
+            "()Ljava/lang/String;",
+        );
+        let rep_fw = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_fw, vec![])).with_method_wire(MethodWire::new(
+                MemberKey::new(
+                    "Landroid/provider/Settings$Secure;",
+                    "getString",
+                    "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
+                ),
+                MemberKey::new(
+                    "Ltest/WireTarget;",
+                    "fakeSettingsGetString",
+                    "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
+                ),
+            )),
+        );
+        assert_eq!(rep_fw.response.status, EvalStatus::Returned, "{rep_fw:?}");
+        assert_eq!(
+            wire_text(rep_fw.response.value.as_ref().unwrap()),
+            "wired:android_id"
+        );
+        assert!(rep_fw.missing_env.is_empty());
+    })
+    .expect("smali test ran");
+}
+
+const HOOK_HOST_SMALI: &str = r#".class public Ltest/Hooked;
+.super Ljava/lang/Object;
+
+.method public static inner(Ljava/lang/String;)Ljava/lang/String;
+    .registers 2
+    const-string v0, "real:"
+    invoke-virtual {v0, p0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static outer(Ljava/lang/String;)Ljava/lang/String;
+    .registers 2
+    :try_start
+    invoke-static {p0}, Ltest/Hooked;->inner(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :try_end
+    .catch Ljava/lang/IllegalStateException; {:try_start .. :try_end} :caught
+    :caught
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w11a_sandbox_hook_host_return_proceed_throw_and_evaluator_builder() {
+    struct ScriptHost<'a> {
+        mode: &'static str,
+        seen: &'a mut Vec<String>,
+    }
+
+    impl SandboxHookHost for ScriptHost<'_> {
+        fn on_call(&mut self, call: &HookCall) -> Result<HookAction, Refusal> {
+            self.seen.push(format!("{}->{}", call.class, call.name));
+            if call.class == "Ltest/Hooked;" && call.name == "inner" {
+                match self.mode {
+                    "return" => Ok(HookAction::Return(Some(WireValue::string("hooked-val")))),
+                    "throw_caught" => Ok(HookAction::Throw {
+                        class: "Ljava/lang/IllegalStateException;".to_owned(),
+                        message: Some("hook-caught-msg".to_owned()),
+                    }),
+                    "throw_uncaught" => Ok(HookAction::Throw {
+                        class: "Ljava/lang/SecurityException;".to_owned(),
+                        message: Some("hook-denied".to_owned()),
+                    }),
+                    _ => Ok(HookAction::Proceed),
+                }
+            } else {
+                Ok(HookAction::Proceed)
+            }
+        }
+    }
+
+    with_smali(&[("Hooked.smali", HOOK_HOST_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let m_outer = find_method(
+            p,
+            "Ltest/Hooked;",
+            "outer",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+        );
+
+        // 1. HookAction::Return
+        let mut seen = Vec::new();
+        let mut host = ScriptHost {
+            mode: "return",
+            seen: &mut seen,
+        };
+        let rep = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_outer, vec![WireValue::string("x")]))
+                .with_hook_host(&mut host),
+        );
+        assert_eq!(rep.response.status, EvalStatus::Returned);
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "hooked-val"
+        );
+        assert!(seen.iter().any(|s| s == "Ltest/Hooked;->inner"));
+
+        // 2. HookAction::Proceed
+        let mut seen2 = Vec::new();
+        let mut host2 = ScriptHost {
+            mode: "proceed",
+            seen: &mut seen2,
+        };
+        let rep2 = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_outer, vec![WireValue::string("abc")]))
+                .with_hook_host(&mut host2),
+        );
+        assert_eq!(rep2.response.status, EvalStatus::Returned);
+        assert_eq!(wire_text(rep2.response.value.as_ref().unwrap()), "real:abc");
+
+        // 3. HookAction::Throw caught by DEX try/catch
+        let mut seen3 = Vec::new();
+        let mut host3 = ScriptHost {
+            mode: "throw_caught",
+            seen: &mut seen3,
+        };
+        let rep3 = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_outer, vec![WireValue::string("x")]))
+                .with_hook_host(&mut host3),
+        );
+        assert_eq!(rep3.response.status, EvalStatus::Returned, "{rep3:?}");
+        assert_eq!(
+            wire_text(rep3.response.value.as_ref().unwrap()),
+            "hook-caught-msg"
+        );
+
+        // 4. HookAction::Throw uncaught -> EvalStatus::Threw
+        let mut seen4 = Vec::new();
+        let mut host4 = ScriptHost {
+            mode: "throw_uncaught",
+            seen: &mut seen4,
+        };
+        let rep4 = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_outer, vec![WireValue::string("x")]))
+                .with_hook_host(&mut host4),
+        );
+        assert_eq!(rep4.response.status, EvalStatus::Threw, "{rep4:?}");
+        assert_eq!(
+            rep4.response.threw_class.as_deref(),
+            Some("Ljava/lang/SecurityException;")
+        );
+        assert_eq!(rep4.response.threw_message.as_deref(), Some("hook-denied"));
+
+        // 5. Direct Evaluator::with_hook_host builder in Sandbox mode.
+        let facts = EvalFacts::new();
+        let opts = DeobfOptions::default();
+        let cx = EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts,
+            lift: &lift,
+        };
+        let mut seen5 = Vec::new();
+        let mut host5 = ScriptHost {
+            mode: "return",
+            seen: &mut seen5,
+        };
+        let mut ev = Evaluator::new(cx).with_hook_host(&mut host5);
+        ev.set_policy(VmPolicy::sandbox());
+        let mut fuel = Fuel::new(100_000);
+        let outcome = ev.call(
+            &RootCall {
+                site: m_outer,
+                kind: InvokeKind::Static,
+                method: m_outer,
+                args: vec![CallArg::new(WireValue::string("z"))],
+            },
+            &mut fuel,
+        );
+        match outcome.result {
+            Ok(Returned::Value { value, .. }) => assert_eq!(wire_text(&value), "hooked-val"),
+            other => panic!("expected hooked-val, got {other:?}"),
+        }
+    })
+    .expect("smali test ran");
+}
+
+const SILENT_LOG_SMALI: &str = r#".class public Ltest/Logging;
+.super Ljava/lang/Object;
+
+.method public static logAndDecrypt()Ljava/lang/String;
+    .registers 4
+    const-string v0, "TAG"
+    const-string v1, "msg"
+    invoke-static {v0, v1}, Landroid/util/Log;->v(Ljava/lang/String;Ljava/lang/String;)I
+    invoke-static {v0, v1}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
+    move-result v2
+    invoke-static {v0, v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+    invoke-static {v0, v1}, Landroid/util/Log;->w(Ljava/lang/String;Ljava/lang/String;)I
+    invoke-static {v0, v1}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
+    invoke-static {v0, v1}, Landroid/util/Log;->wtf(Ljava/lang/String;Ljava/lang/String;)I
+    const/4 v3, 0x3
+    invoke-static {v3, v0, v1}, Landroid/util/Log;->println(ILjava/lang/String;Ljava/lang/String;)I
+    invoke-static {v0, v3}, Landroid/util/Log;->isLoggable(Ljava/lang/String;I)Z
+    move-result v3
+    new-instance v3, Ljava/lang/RuntimeException;
+    const-string v1, "trace-test"
+    invoke-direct {v3, v1}, Ljava/lang/RuntimeException;-><init>(Ljava/lang/String;)V
+    invoke-static {v3}, Landroid/util/Log;->getStackTraceString(Ljava/lang/Throwable;)Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v3}, Ljava/lang/Throwable;->printStackTrace()V
+    sget-object v0, Ljava/lang/System;->out:Ljava/io/PrintStream;
+    const-string v3, "hello stdout"
+    invoke-virtual {v0, v3}, Ljava/io/PrintStream;->println(Ljava/lang/String;)V
+    invoke-virtual {v0}, Ljava/io/PrintStream;->flush()V
+    sget-object v0, Ljava/lang/System;->err:Ljava/io/PrintStream;
+    const/4 v3, 0x0
+    invoke-virtual {v0, v1, v3}, Ljava/io/PrintStream;->printf(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintStream;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/io/PrintStream;->println()V
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v3, "ok:"
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static onlyLogD()I
+    .registers 2
+    const-string v0, "TAG"
+    const-string v1, "hi"
+    invoke-static {v0, v1}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
+    move-result v0
+    return v0
+.end method
+"#;
+
+#[test]
+fn w11a_silent_logging_defaults_mock_override_and_pure_fold_isolation() {
+    with_smali(&[("Logging.smali", SILENT_LOG_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let m = find_method(p, "Ltest/Logging;", "logAndDecrypt", "()Ljava/lang/String;");
+
+        // 1. Default SandboxPolicy has silent_logging = true -> runs cleanly with zero mocks.
+        let rep = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m, vec![])),
+        );
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), "ok:0");
+        assert!(rep.missing_env.is_empty());
+
+        // 2. Explicit user --mock on Log.d overrides silent stub!
+        let mut req_mocked = base_req(m, vec![]);
+        req_mocked.mocks.push(EvalMock {
+            member: MemberRef::new(
+                "Landroid/util/Log;",
+                "d",
+                "(Ljava/lang/String;Ljava/lang/String;)I",
+            ),
+            return_value: WireValue::Int(42),
+        });
+        let rep_mocked = eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(req_mocked));
+        assert_eq!(
+            rep_mocked.response.status,
+            EvalStatus::Returned,
+            "{rep_mocked:?}"
+        );
+        assert_eq!(
+            wire_text(rep_mocked.response.value.as_ref().unwrap()),
+            "ok:42"
+        );
+
+        // 3. Disabling silent_logging causes Log.d to refuse and report MissingEnv.
+        let m_log_d = find_method(p, "Ltest/Logging;", "onlyLogD", "()I");
+        let rep_strict = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_log_d, vec![])).with_silent_logging(false),
+        );
+        assert_eq!(rep_strict.response.status, EvalStatus::Refused);
+        assert!(rep_strict.missing_env.iter().any(|e| {
+            e.kind == MissingEnvKind::Method && e.class == "Landroid/util/Log;" && e.name == "d"
+        }));
+
+        // 4. PureFold is 100% untouched: Log.d still refuses in PureFold!
+        let facts = EvalFacts::new();
+        let opts = DeobfOptions::default();
+        let cx = EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts,
+            lift: &lift,
+        };
+        let mut ev = Evaluator::new(cx);
+        let mut fuel = Fuel::new(100_000);
+        let pf = ev.call(
+            &RootCall {
+                site: m_log_d,
+                kind: InvokeKind::Static,
+                method: m_log_d,
+                args: vec![],
+            },
+            &mut fuel,
+        );
+        assert!(
+            matches!(pf.result, Err(r) if r.reason == Reason::Unmodelled),
+            "PureFold must still refuse Log.d, got {:?}",
+            pf.result
+        );
+    })
+    .expect("smali test ran");
+}
+
+const REFLECT_BASE_SMALI: &str = r#".class public Ltest/ReflBase;
+.super Ljava/lang/Object;
+
+.field public basePub:I
+.field private basePriv:Ljava/lang/String;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public inheritedPub()Ljava/lang/String;
+    .registers 1
+    const-string v0, "base"
+    return-object v0
+.end method
+
+.method private inheritedPriv()V
+    .registers 1
+    return-void
+.end method
+"#;
+
+const REFLECT_SUB_SMALI: &str = r##".class public Ltest/ReflSub;
+.super Ltest/ReflBase;
+
+.field public static final TAG:Ljava/lang/String; = "sub"
+.field private secret:I
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ltest/ReflBase;-><init>()V
+    return-void
+.end method
+
+.method public static alpha(ILjava/lang/String;)Z
+    .registers 3
+    const/4 v0, 0x1
+    return v0
+.end method
+
+.method private hidden()V
+    .registers 1
+    return-void
+.end method
+
+.method public static inspectDeclaredMethods()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ltest/ReflSub;
+    invoke-virtual {v0}, Ljava/lang/Class;->getDeclaredMethods()[Ljava/lang/reflect/Method;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    array-length v2, v0
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v2, :done
+    aget-object v4, v0, v3
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, ":"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getReturnType()Ljava/lang/Class;
+    move-result-object v5
+    invoke-virtual {v5}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, "/"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getParameterTypes()[Ljava/lang/Class;
+    move-result-object v5
+    array-length v5, v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v5, "#"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getModifiers()I
+    move-result v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v5, ";"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static inspectPublicMethods()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ltest/ReflSub;
+    invoke-virtual {v0}, Ljava/lang/Class;->getMethods()[Ljava/lang/reflect/Method;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    array-length v2, v0
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v2, :done
+    aget-object v4, v0, v3
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getDeclaringClass()Ljava/lang/Class;
+    move-result-object v5
+    invoke-virtual {v5}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, "."
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, ";"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static inspectDeclaredFields()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ltest/ReflSub;
+    invoke-virtual {v0}, Ljava/lang/Class;->getDeclaredFields()[Ljava/lang/reflect/Field;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    array-length v2, v0
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v2, :done
+    aget-object v4, v0, v3
+    invoke-virtual {v4}, Ljava/lang/reflect/Field;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, ":"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Field;->getType()Ljava/lang/Class;
+    move-result-object v5
+    invoke-virtual {v5}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, "#"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Field;->getModifiers()I
+    move-result v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v5, "@"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Field;->getDeclaringClass()Ljava/lang/Class;
+    move-result-object v5
+    invoke-virtual {v5}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, ";"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static inspectPublicFields()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ltest/ReflSub;
+    invoke-virtual {v0}, Ljava/lang/Class;->getFields()[Ljava/lang/reflect/Field;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    array-length v2, v0
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v2, :done
+    aget-object v4, v0, v3
+    invoke-virtual {v4}, Ljava/lang/reflect/Field;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, ";"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"##;
+
+#[test]
+fn w11a_sandbox_read_only_program_reflection() {
+    with_smali(
+        &[
+            ("ReflBase.smali", REFLECT_BASE_SMALI),
+            ("ReflSub.smali", REFLECT_SUB_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+
+            // 1. Class.getDeclaredMethods + Method.getName/getReturnType/getParameterTypes/getModifiers
+            let m_dm = find_method(
+                p,
+                "Ltest/ReflSub;",
+                "inspectDeclaredMethods",
+                "()Ljava/lang/String;",
+            );
+            let r_dm = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_dm, vec![])),
+            );
+            assert_eq!(r_dm.response.status, EvalStatus::Returned, "{r_dm:?}");
+            let dm_text = wire_text(r_dm.response.value.as_ref().unwrap());
+            // public static = 0x1 | 0x8 = 9; private = 0x2 = 2. Constructors excluded!
+            assert!(dm_text.contains("alpha:boolean/2#9;"), "{dm_text}");
+            assert!(dm_text.contains("hidden:void/0#2;"), "{dm_text}");
+            assert!(!dm_text.contains("<init>"), "{dm_text}");
+            assert!(!dm_text.contains("<clinit>"), "{dm_text}");
+
+            // 2. Class.getMethods walks public superclass methods and skips private ones.
+            let m_pm = find_method(
+                p,
+                "Ltest/ReflSub;",
+                "inspectPublicMethods",
+                "()Ljava/lang/String;",
+            );
+            let r_pm = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_pm, vec![])),
+            );
+            assert_eq!(r_pm.response.status, EvalStatus::Returned, "{r_pm:?}");
+            let pm_text = wire_text(r_pm.response.value.as_ref().unwrap());
+            assert!(pm_text.contains("test.ReflSub.alpha;"), "{pm_text}");
+            assert!(pm_text.contains("test.ReflBase.inheritedPub;"), "{pm_text}");
+            assert!(!pm_text.contains("hidden"), "{pm_text}");
+            assert!(!pm_text.contains("inheritedPriv"), "{pm_text}");
+
+            // 3. Class.getDeclaredFields + Field.getName/getType/getModifiers/getDeclaringClass
+            let m_df = find_method(
+                p,
+                "Ltest/ReflSub;",
+                "inspectDeclaredFields",
+                "()Ljava/lang/String;",
+            );
+            let r_df = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_df, vec![])),
+            );
+            assert_eq!(r_df.response.status, EvalStatus::Returned, "{r_df:?}");
+            let df_text = wire_text(r_df.response.value.as_ref().unwrap());
+            // public static final = 0x1 | 0x8 | 0x10 = 25; private = 2.
+            assert!(
+                df_text.contains("TAG:java.lang.String#25@test.ReflSub;"),
+                "{df_text}"
+            );
+            assert!(df_text.contains("secret:int#2@test.ReflSub;"), "{df_text}");
+
+            // 4. Class.getFields walks public superclass fields and excludes private ones.
+            let m_pf = find_method(
+                p,
+                "Ltest/ReflSub;",
+                "inspectPublicFields",
+                "()Ljava/lang/String;",
+            );
+            let r_pf = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_pf, vec![])),
+            );
+            assert_eq!(r_pf.response.status, EvalStatus::Returned, "{r_pf:?}");
+            let pf_text = wire_text(r_pf.response.value.as_ref().unwrap());
+            assert!(pf_text.contains("TAG;"), "{pf_text}");
+            assert!(pf_text.contains("basePub;"), "{pf_text}");
+            assert!(!pf_text.contains("secret"), "{pf_text}");
+            assert!(!pf_text.contains("basePriv"), "{pf_text}");
+
+            // 5. PureFold still refuses Class.getDeclaredMethods (100% untouched!).
+            let facts = EvalFacts::new();
+            let opts = DeobfOptions::default();
+            let cx = EvalCx {
+                program: p,
+                facts: &facts,
+                opts: &opts,
+                lift: &lift,
+            };
+            let mut ev = Evaluator::new(cx);
+            let mut fuel = Fuel::new(100_000);
+            let pf = ev.call(
+                &RootCall {
+                    site: m_dm,
+                    kind: InvokeKind::Static,
+                    method: m_dm,
+                    args: vec![],
+                },
+                &mut fuel,
+            );
+            assert!(
+                pf.result.is_err(),
+                "PureFold must not run sandbox getDeclaredMethods, got {:?}",
+                pf.result
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+const MISSING_ENV_SMALI: &str = r#".class public Ltest/MissingEnvTarget;
+.super Ljava/lang/Object;
+
+.method public static readDeviceId()Ljava/lang/String;
+    .registers 2
+    const/4 v0, 0x0
+    const-string v1, "android_id"
+    invoke-static {v0, v1}, Landroid/provider/Settings$Secure;->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static native decryptBytes([B)[B
+.end method
+
+.method public static callNativeBytes()[B
+    .registers 1
+    const/4 v0, 0x0
+    invoke-static {v0}, Ltest/MissingEnvTarget;->decryptBytes([B)[B
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w11a_missing_env_diagnostics_in_sandbox_report() {
+    with_smali(&[("MissingEnvTarget.smali", MISSING_ENV_SMALI)], |p| {
+        let lift = lift_fn(p);
+
+        // 1. Unmodelled framework method produces MissingEnvKind::Method with exact descriptor & suggested_mock.
+        let m_fw = find_method(
+            p,
+            "Ltest/MissingEnvTarget;",
+            "readDeviceId",
+            "()Ljava/lang/String;",
+        );
+        let rep = eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(base_req(m_fw, vec![])));
+        assert_eq!(rep.response.status, EvalStatus::Refused, "{rep:?}");
+        assert_eq!(rep.missing_env.len(), 1, "{:?}", rep.missing_env);
+        let diag = &rep.missing_env[0];
+        assert_eq!(diag.kind, MissingEnvKind::Method);
+        assert_eq!(diag.class, "Landroid/provider/Settings$Secure;");
+        assert_eq!(diag.name, "getString");
+        assert_eq!(
+            diag.descriptor,
+            "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;"
+        );
+        assert_eq!(
+            diag.caller.as_deref(),
+            Some("Ltest/MissingEnvTarget;->readDeviceId()Ljava/lang/String;")
+        );
+        assert_eq!(
+            diag.suggested_mock,
+            "--mock 'Landroid/provider/Settings$Secure;->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;=str:0000000000000000'"
+        );
+
+        // 2. Native program method produces MissingEnvKind::NativeMethod with `[B` -> `bytes:hex:` suggestion.
+        let m_nat = find_method(p, "Ltest/MissingEnvTarget;", "callNativeBytes", "()[B");
+        let rep_nat =
+            eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(base_req(m_nat, vec![])));
+        assert_eq!(rep_nat.response.status, EvalStatus::Refused, "{rep_nat:?}");
+        assert_eq!(rep_nat.missing_env.len(), 1, "{:?}", rep_nat.missing_env);
+        let nd = &rep_nat.missing_env[0];
+        assert_eq!(nd.kind, MissingEnvKind::NativeMethod);
+        assert_eq!(nd.class, "Ltest/MissingEnvTarget;");
+        assert_eq!(nd.name, "decryptBytes");
+        assert_eq!(nd.descriptor, "([B)[B");
+        assert_eq!(
+            nd.caller.as_deref(),
+            Some("Ltest/MissingEnvTarget;->callNativeBytes()[B")
+        );
+        assert_eq!(
+            nd.suggested_mock,
+            "--mock 'Ltest/MissingEnvTarget;->decryptBytes([B)[B=bytes:hex:'"
+        );
+    })
+    .expect("smali test ran");
+}
+
+// =========================================================================
+// Wave 11 Review Fixes: MAJOR #6, MAJOR #7, MINOR #8
+// =========================================================================
+
+const WIRE_BASE_SMALI: &str = r#".class public Ltest/WireBase;
+.super Ljava/lang/Object;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public tag()Ljava/lang/String;
+    .registers 1
+    const-string v0, "base"
+    return-object v0
+.end method
+"#;
+
+const WIRE_SUB_SMALI: &str = r#".class public Ltest/WireSub;
+.super Ltest/WireBase;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ltest/WireBase;-><init>()V
+    return-void
+.end method
+
+.method public tag()Ljava/lang/String;
+    .registers 3
+    invoke-super {p0}, Ltest/WireBase;->tag()Ljava/lang/String;
+    move-result-object v0
+    const-string v1, "+sub"
+    invoke-virtual {v0, v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public callSuperDirectly()Ljava/lang/String;
+    .registers 2
+    invoke-super {p0}, Ltest/WireBase;->tag()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static hookSubTag(Ltest/WireSub;)Ljava/lang/String;
+    .registers 1
+    const-string v0, "wired-sub"
+    return-object v0
+.end method
+
+.method public static invokeVirtualViaBase()Ljava/lang/String;
+    .registers 1
+    new-instance v0, Ltest/WireSub;
+    invoke-direct {v0}, Ltest/WireSub;-><init>()V
+    invoke-virtual {v0}, Ltest/WireBase;->tag()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static invokeSuperViaSub()Ljava/lang/String;
+    .registers 1
+    new-instance v0, Ltest/WireSub;
+    invoke-direct {v0}, Ltest/WireSub;-><init>()V
+    invoke-virtual {v0}, Ltest/WireSub;->callSuperDirectly()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static fmt(I)Ljava/lang/String;
+    .registers 2
+    const-string v0, "ok"
+    return-object v0
+.end method
+
+.method public static callFmt(I)Ljava/lang/String;
+    .registers 2
+    invoke-static {p0}, Ltest/WireSub;->fmt(I)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static badLongToInt(J)I
+    .registers 3
+    const/4 v0, 0x7
+    return v0
+.end method
+
+.method public static badIntToInt(I)I
+    .registers 2
+    const/4 v0, 0x7
+    return v0
+.end method
+
+.method public static badLongToStr(J)Ljava/lang/String;
+    .registers 3
+    const-string v0, "bad"
+    return-object v0
+.end method
+
+.method public instanceInt(I)I
+    .registers 2
+    return p1
+.end method
+
+.method public static badNonRefRecv(II)I
+    .registers 3
+    add-int v0, p0, p1
+    return v0
+.end method
+
+.method public static callInstanceInt(I)I
+    .registers 3
+    new-instance v0, Ltest/WireSub;
+    invoke-direct {v0}, Ltest/WireSub;-><init>()V
+    invoke-virtual {v0, p0}, Ltest/WireSub;->instanceInt(I)I
+    move-result v1
+    return v1
+.end method
+"#;
+
+#[test]
+fn w11_major6_wire_gates_super_direct_and_validates_types() {
+    with_smali(
+        &[
+            ("WireBase.smali", WIRE_BASE_SMALI),
+            ("WireSub.smali", WIRE_SUB_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let sub_tag_wire = MethodWire::new(
+                MemberKey::new("Ltest/WireSub;", "tag", "()Ljava/lang/String;"),
+                MemberKey::new(
+                    "Ltest/WireSub;",
+                    "hookSubTag",
+                    "(Ltest/WireSub;)Ljava/lang/String;",
+                ),
+            );
+
+            // (a1) invoke-virtual through base class DOES hit subclass wire on runtime class WireSub.
+            let m_virt = find_method(
+                p,
+                "Ltest/WireSub;",
+                "invokeVirtualViaBase",
+                "()Ljava/lang/String;",
+            );
+            let rep_virt = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_virt, vec![]))
+                    .with_method_wire(sub_tag_wire.clone()),
+            );
+            assert_eq!(
+                rep_virt.response.status,
+                EvalStatus::Returned,
+                "{rep_virt:?}"
+            );
+            assert_eq!(
+                wire_text(rep_virt.response.value.as_ref().unwrap()),
+                "wired-sub"
+            );
+
+            // (a2) invoke-super on WireSub receiver is NOT hijacked by WireSub's wire.
+            let m_super = find_method(
+                p,
+                "Ltest/WireSub;",
+                "invokeSuperViaSub",
+                "()Ljava/lang/String;",
+            );
+            let rep_super = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_super, vec![])).with_method_wire(sub_tag_wire),
+            );
+            assert_eq!(
+                rep_super.response.status,
+                EvalStatus::Returned,
+                "{rep_super:?}"
+            );
+            assert_eq!(
+                wire_text(rep_super.response.value.as_ref().unwrap()),
+                "base"
+            );
+
+            // (b) Mismatched param/return types refuse cleanly with Unmodelled.
+            let m_fmt = find_method(p, "Ltest/WireSub;", "callFmt", "(I)Ljava/lang/String;");
+            for (repl_name, repl_desc) in [
+                ("badLongToInt", "(J)I"),
+                ("badIntToInt", "(I)I"),
+                ("badLongToStr", "(J)Ljava/lang/String;"),
+            ] {
+                let rep = eval_sandbox_report(
+                    p,
+                    &lift,
+                    None,
+                    None,
+                    SandboxRequest::new(base_req(m_fmt, vec![WireValue::Int(5)])).with_method_wire(
+                        MethodWire::new(
+                            MemberKey::new("Ltest/WireSub;", "fmt", "(I)Ljava/lang/String;"),
+                            MemberKey::new("Ltest/WireSub;", repl_name, repl_desc),
+                        ),
+                    ),
+                );
+                assert_eq!(
+                    rep.response.status,
+                    EvalStatus::Refused,
+                    "{repl_name}{repl_desc} must refuse: {rep:?}"
+                );
+            }
+
+            // Instance (I)I wired to static (II)I where slot 0 is primitive I instead of reference.
+            let m_inst = find_method(p, "Ltest/WireSub;", "callInstanceInt", "(I)I");
+            let rep_nonref = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_inst, vec![WireValue::Int(3)])).with_method_wire(
+                    MethodWire::new(
+                        MemberKey::new("Ltest/WireSub;", "instanceInt", "(I)I"),
+                        MemberKey::new("Ltest/WireSub;", "badNonRefRecv", "(II)I"),
+                    ),
+                ),
+            );
+            assert_eq!(
+                rep_nonref.response.status,
+                EvalStatus::Refused,
+                "non-ref receiver slot 0 must refuse: {rep_nonref:?}"
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+const R1_PUB_IFACE_SMALI: &str = r#".class public interface abstract Ltest/r1/PubIface;
+.super Ljava/lang/Object;
+
+.method public static ifaceStatic()Ljava/lang/String;
+    .registers 1
+    const-string v0, "iface-static"
+    return-object v0
+.end method
+
+.method public abstract ifaceInst()Ljava/lang/String;
+.end method
+"#;
+
+const R1_PUB_BASE_SMALI: &str = r#".class public Ltest/r1/PubBase;
+.super Ljava/lang/Object;
+
+.field public shadow:I
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public baseHello()Ljava/lang/String;
+    .registers 1
+    const-string v0, "from-base"
+    return-object v0
+.end method
+
+.method public static makeSub()Ljava/lang/Object;
+    .registers 1
+    new-instance v0, Ltest/r1/PkgSub;
+    invoke-direct {v0}, Ltest/r1/PkgSub;-><init>()V
+    return-object v0
+.end method
+"#;
+
+const R1_PKG_SUB_SMALI: &str = r#".class Ltest/r1/PkgSub;
+.super Ltest/r1/PubBase;
+.implements Ltest/r1/PubIface;
+
+.field public shadow:I
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ltest/r1/PubBase;-><init>()V
+    return-void
+.end method
+
+.method private constructor <init>(I)V
+    .registers 2
+    invoke-direct {p0}, Ltest/r1/PubBase;-><init>()V
+    return-void
+.end method
+
+.method protected constructor <init>(Ljava/lang/String;)V
+    .registers 2
+    invoke-direct {p0}, Ltest/r1/PubBase;-><init>()V
+    return-void
+.end method
+
+.method public ifaceInst()Ljava/lang/String;
+    .registers 1
+    const-string v0, "impl"
+    return-object v0
+.end method
+"#;
+
+const R2_CALLER_SMALI: &str = r#".class public Ltest/r2/ReflectCaller;
+.super Ljava/lang/Object;
+
+.method public static subMethods()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ltest/r1/PkgSub;
+    invoke-virtual {v0}, Ljava/lang/Class;->getMethods()[Ljava/lang/reflect/Method;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    array-length v2, v0
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v2, :done
+    aget-object v4, v0, v3
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getDeclaringClass()Ljava/lang/Class;
+    move-result-object v5
+    invoke-virtual {v5}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, "."
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, ";"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static ifaceOwnMethods()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ltest/r1/PubIface;
+    invoke-virtual {v0}, Ljava/lang/Class;->getMethods()[Ljava/lang/reflect/Method;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    array-length v2, v0
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v2, :done
+    aget-object v4, v0, v3
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getDeclaringClass()Ljava/lang/Class;
+    move-result-object v5
+    invoke-virtual {v5}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, "."
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, ";"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static subShadowedFields()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ltest/r1/PkgSub;
+    invoke-virtual {v0}, Ljava/lang/Class;->getFields()[Ljava/lang/reflect/Field;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    array-length v2, v0
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v2, :done
+    aget-object v4, v0, v3
+    invoke-virtual {v4}, Ljava/lang/reflect/Field;->getDeclaringClass()Ljava/lang/Class;
+    move-result-object v5
+    invoke-virtual {v5}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, "."
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/reflect/Field;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, ";"
+    invoke-virtual {v1, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static invokeInheritedOnPkgSub()Ljava/lang/String;
+    .registers 6
+    invoke-static {}, Ltest/r1/PubBase;->makeSub()Ljava/lang/Object;
+    move-result-object v0
+    const-class v1, Ltest/r1/PkgSub;
+    invoke-virtual {v1}, Ljava/lang/Class;->getMethods()[Ljava/lang/reflect/Method;
+    move-result-object v1
+    array-length v2, v1
+    const/4 v3, 0x0
+    :loop
+    if-ge v3, v2, :not_found
+    aget-object v4, v1, v3
+    invoke-virtual {v4}, Ljava/lang/reflect/Method;->getName()Ljava/lang/String;
+    move-result-object v5
+    const-string v2, "baseHello"
+    invoke-virtual {v5, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v5
+    if-eqz v5, :next
+    const/4 v5, 0x0
+    new-array v5, v5, [Ljava/lang/Object;
+    invoke-virtual {v4, v0, v5}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v0
+    check-cast v0, Ljava/lang/String;
+    return-object v0
+    :next
+    array-length v2, v1
+    add-int/lit8 v3, v3, 0x1
+    goto :loop
+    :not_found
+    const-string v0, "missing"
+    return-object v0
+.end method
+
+.method public static ctorModifiers()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ltest/r1/PkgSub;
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+
+    const/4 v2, 0x0
+    new-array v2, v2, [Ljava/lang/Class;
+    invoke-virtual {v0, v2}, Ljava/lang/Class;->getDeclaredConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    move-result-object v2
+    invoke-virtual {v2}, Ljava/lang/reflect/Constructor;->getModifiers()I
+    move-result v2
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v2, ","
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const/4 v2, 0x1
+    new-array v2, v2, [Ljava/lang/Class;
+    const/4 v3, 0x0
+    sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    aput-object v4, v2, v3
+    invoke-virtual {v0, v2}, Ljava/lang/Class;->getDeclaredConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    move-result-object v2
+    invoke-virtual {v2}, Ljava/lang/reflect/Constructor;->getModifiers()I
+    move-result v2
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v2, ","
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const/4 v2, 0x1
+    new-array v2, v2, [Ljava/lang/Class;
+    const/4 v3, 0x0
+    const-class v4, Ljava/lang/String;
+    aput-object v4, v2, v3
+    invoke-virtual {v0, v2}, Ljava/lang/Class;->getDeclaredConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    move-result-object v2
+    invoke-virtual {v2}, Ljava/lang/reflect/Constructor;->getModifiers()I
+    move-result v2
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w11_major7_sandbox_reflection_interface_static_shadowed_fields_rehoming_ctor_mods() {
+    with_smali(
+        &[
+            ("PubIface.smali", R1_PUB_IFACE_SMALI),
+            ("PubBase.smali", R1_PUB_BASE_SMALI),
+            ("PkgSub.smali", R1_PKG_SUB_SMALI),
+            ("ReflectCaller.smali", R2_CALLER_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+
+            // 1. Superinterface public static methods are excluded from implementing class getMethods(),
+            //    while the interface's own getMethods() retains them.
+            let m_sub_methods = find_method(
+                p,
+                "Ltest/r2/ReflectCaller;",
+                "subMethods",
+                "()Ljava/lang/String;",
+            );
+            let r_sub = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_sub_methods, vec![])),
+            );
+            assert_eq!(r_sub.response.status, EvalStatus::Returned, "{r_sub:?}");
+            let sub_text = wire_text(r_sub.response.value.as_ref().unwrap());
+            assert!(
+                !sub_text.contains("ifaceStatic"),
+                "superinterface static method must be excluded: {sub_text}"
+            );
+            assert!(sub_text.contains("test.r1.PkgSub.ifaceInst;"), "{sub_text}");
+            assert!(
+                sub_text.contains("test.r1.PubBase.baseHello;"),
+                "{sub_text}"
+            );
+
+            let m_iface_methods = find_method(
+                p,
+                "Ltest/r2/ReflectCaller;",
+                "ifaceOwnMethods",
+                "()Ljava/lang/String;",
+            );
+            let r_iface = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_iface_methods, vec![])),
+            );
+            assert_eq!(r_iface.response.status, EvalStatus::Returned, "{r_iface:?}");
+            let iface_text = wire_text(r_iface.response.value.as_ref().unwrap());
+            assert!(
+                iface_text.contains("test.r1.PubIface.ifaceStatic;"),
+                "{iface_text}"
+            );
+
+            // 2. Shadowed superclass public fields are both returned by getFields().
+            let m_fields = find_method(
+                p,
+                "Ltest/r2/ReflectCaller;",
+                "subShadowedFields",
+                "()Ljava/lang/String;",
+            );
+            let r_fields = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_fields, vec![])),
+            );
+            assert_eq!(
+                r_fields.response.status,
+                EvalStatus::Returned,
+                "{r_fields:?}"
+            );
+            let fields_text = wire_text(r_fields.response.value.as_ref().unwrap());
+            assert!(
+                fields_text.contains("test.r1.PkgSub.shadow;"),
+                "{fields_text}"
+            );
+            assert!(
+                fields_text.contains("test.r1.PubBase.shadow;"),
+                "{fields_text}"
+            );
+
+            // 3. Re-homed public superclass method on package-private subclass is invocable
+            //    from another package without IllegalAccessException.
+            let m_invoke = find_method(
+                p,
+                "Ltest/r2/ReflectCaller;",
+                "invokeInheritedOnPkgSub",
+                "()Ljava/lang/String;",
+            );
+            let r_invoke = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_invoke, vec![])),
+            );
+            assert_eq!(
+                r_invoke.response.status,
+                EvalStatus::Returned,
+                "{r_invoke:?}"
+            );
+            assert_eq!(
+                wire_text(r_invoke.response.value.as_ref().unwrap()),
+                "from-base"
+            );
+
+            // 4. Constructor.getModifiers() returns Modifier bits (public=1, private=2, protected=4).
+            let m_ctor = find_method(
+                p,
+                "Ltest/r2/ReflectCaller;",
+                "ctorModifiers",
+                "()Ljava/lang/String;",
+            );
+            let r_ctor = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_ctor, vec![])),
+            );
+            assert_eq!(r_ctor.response.status, EvalStatus::Returned, "{r_ctor:?}");
+            assert_eq!(wire_text(r_ctor.response.value.as_ref().unwrap()), "1,2,4");
+        },
+    )
+    .expect("smali test ran");
+}
+
+const ZIP_API_SMALI: &str = r#".class public Ltest/ZipApi;
+.super Ljava/lang/Object;
+
+.method public static checksumUpdateBytes()J
+    .registers 3
+    new-instance v0, Ljava/util/zip/CRC32;
+    invoke-direct {v0}, Ljava/util/zip/CRC32;-><init>()V
+    const-string v1, "123456789"
+    const-string v2, "UTF-8"
+    invoke-virtual {v1, v2}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
+    move-result-object v1
+    invoke-interface {v0, v1}, Ljava/util/zip/Checksum;->update([B)V
+    invoke-interface {v0}, Ljava/util/zip/Checksum;->getValue()J
+    move-result-wide v0
+    return-wide v0
+.end method
+
+.method public static directCrcUpdateBytes()J
+    .registers 3
+    new-instance v0, Ljava/util/zip/CRC32;
+    invoke-direct {v0}, Ljava/util/zip/CRC32;-><init>()V
+    const-string v1, "123456789"
+    const-string v2, "UTF-8"
+    invoke-virtual {v1, v2}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/util/zip/CRC32;->update([B)V
+    invoke-virtual {v0}, Ljava/util/zip/CRC32;->getValue()J
+    move-result-wide v0
+    return-wide v0
+.end method
+
+.method public static catchCrcOob()Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ljava/util/zip/CRC32;
+    invoke-direct {v0}, Ljava/util/zip/CRC32;-><init>()V
+    const/4 v1, 0x4
+    new-array v1, v1, [B
+    const/4 v2, 0x2
+    const/4 v3, 0x5
+    :try_start
+    invoke-virtual {v0, v1, v2, v3}, Ljava/util/zip/CRC32;->update([BII)V
+    :try_end
+    .catch Ljava/lang/ArrayIndexOutOfBoundsException; {:try_start .. :try_end} :aioobe
+    const-string v0, "no-throw"
+    return-object v0
+    :aioobe
+    move-exception v0
+    const-string v0, "caught-crc-aioobe"
+    return-object v0
+.end method
+
+.method public static catchAdlerNegOff()Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ljava/util/zip/Adler32;
+    invoke-direct {v0}, Ljava/util/zip/Adler32;-><init>()V
+    const/4 v1, 0x4
+    new-array v1, v1, [B
+    const/4 v2, -0x1
+    const/4 v3, 0x1
+    :try_start
+    invoke-virtual {v0, v1, v2, v3}, Ljava/util/zip/Adler32;->update([BII)V
+    :try_end
+    .catch Ljava/lang/ArrayIndexOutOfBoundsException; {:try_start .. :try_end} :aioobe
+    const-string v0, "no-throw"
+    return-object v0
+    :aioobe
+    move-exception v0
+    const-string v0, "caught-adler-aioobe"
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w11_minor8_checksum_api33_and_crc32_oob_aioobe() {
+    with_smali(&[("ZipApi.smali", ZIP_API_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let m_iface = find_method(p, "Ltest/ZipApi;", "checksumUpdateBytes", "()J");
+        let m_direct = find_method(p, "Ltest/ZipApi;", "directCrcUpdateBytes", "()J");
+        let m_crc_oob = find_method(p, "Ltest/ZipApi;", "catchCrcOob", "()Ljava/lang/String;");
+        let m_adler_oob = find_method(
+            p,
+            "Ltest/ZipApi;",
+            "catchAdlerNegOff",
+            "()Ljava/lang/String;",
+        );
+
+        // 1. Checksum.update([B)V refuses at min_sdk = 21 and folds at min_sdk = 33 (Sandbox).
+        let rep_21 = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_iface, vec![])).with_min_sdk(21),
+        );
+        assert_eq!(
+            rep_21.response.status,
+            EvalStatus::Refused,
+            "Checksum.update([B)V must refuse at API 21: {rep_21:?}"
+        );
+
+        let rep_33 = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_iface, vec![])).with_min_sdk(33),
+        );
+        assert_eq!(rep_33.response.status, EvalStatus::Returned, "{rep_33:?}");
+        assert_eq!(rep_33.response.value, Some(WireValue::Long(0xCBF4_3926)));
+
+        // Direct CRC32.update([B)V still folds at min_sdk = 21.
+        let rep_direct_21 = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_direct, vec![])).with_min_sdk(21),
+        );
+        assert_eq!(
+            rep_direct_21.response.status,
+            EvalStatus::Returned,
+            "{rep_direct_21:?}"
+        );
+        assert_eq!(
+            rep_direct_21.response.value,
+            Some(WireValue::Long(0xCBF4_3926))
+        );
+
+        // Same API 33 check in PureFold.
+        let facts = EvalFacts::new();
+        let opts_21 = DeobfOptions {
+            min_sdk: 21,
+            ..DeobfOptions::default()
+        };
+        let mut ev_21 = Evaluator::new(EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts_21,
+            lift: &lift,
+        });
+        let pf_21 = ev_21.call(
+            &RootCall {
+                site: m_iface,
+                kind: InvokeKind::Static,
+                method: m_iface,
+                args: vec![],
+            },
+            &mut Fuel::new(200_000),
+        );
+        assert!(
+            pf_21.result.is_err(),
+            "Checksum.update([B)V must refuse in PureFold at API 21: {pf_21:?}"
+        );
+
+        let opts_33 = DeobfOptions {
+            min_sdk: 33,
+            ..DeobfOptions::default()
+        };
+        let mut ev_33 = Evaluator::new(EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts_33,
+            lift: &lift,
+        });
+        let pf_33 = ev_33.call(
+            &RootCall {
+                site: m_iface,
+                kind: InvokeKind::Static,
+                method: m_iface,
+                args: vec![],
+            },
+            &mut Fuel::new(200_000),
+        );
+        match pf_33.result {
+            Ok(Returned::Value { value, .. }) => assert_eq!(value, WireValue::Long(0xCBF4_3926)),
+            other => panic!("Checksum.update([B)V should fold at API 33: {other:?}"),
+        }
+
+        // 2. CRC32.update([BII)V and Adler32.update([BII)V OOB match catch(ArrayIndexOutOfBoundsException).
+        for (m, expected) in [
+            (m_crc_oob, "caught-crc-aioobe"),
+            (m_adler_oob, "caught-adler-aioobe"),
+        ] {
+            let rep = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m, vec![])),
+            );
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), expected);
+
+            let pf = ev_21.call(
+                &RootCall {
+                    site: m,
+                    kind: InvokeKind::Static,
+                    method: m,
+                    args: vec![],
+                },
+                &mut Fuel::new(200_000),
+            );
+            match pf.result {
+                Ok(Returned::Value { value, .. }) => assert_eq!(wire_text(&value), expected),
+                other => panic!("expected {expected} in PureFold, got {other:?}"),
+            }
+        }
+    })
+    .expect("smali test ran");
+}
+
+// =========================================================================
+// Wave 11B-1: Unicode Escapes & Ldexrs/Vm; Sandbox Intrinsics
+// =========================================================================
+
+#[test]
+fn w11b_unicode_escape_and_unescape_helpers() {
+    // Plain ASCII and non-\u backslashes are left completely untouched.
+    assert_eq!(
+        unescape_java_unicode("plain_ascii_123").unwrap(),
+        "plain_ascii_123"
+    );
+    assert_eq!(
+        unescape_java_unicode(r"keep\n\t\\trailing\").unwrap(),
+        r"keep\n\t\\trailing\"
+    );
+
+    // BMP escapes (Cyrillic, Greek, Arabic, mixed hex case).
+    assert_eq!(unescape_java_unicode(r"\u0435ay").unwrap(), "\u{0435}ay");
+    assert_eq!(unescape_java_unicode(r"\u03a4s").unwrap(), "\u{03a4}s");
+    assert_eq!(unescape_java_unicode(r"\u03A4s").unwrap(), "\u{03a4}s");
+    assert_eq!(
+        unescape_java_unicode(r"Lpkg/\u0633;").unwrap(),
+        "Lpkg/\u{0633};"
+    );
+
+    // UTF-16 surrogate pairs combine into a single supplementary scalar value.
+    assert_eq!(
+        unescape_java_unicode(r"hi_\ud83d\ude00_end").unwrap(),
+        "hi_\u{1F600}_end"
+    );
+    assert_eq!(unescape_java_unicode(r"\uD835\uDC00").unwrap(), "\u{1D400}");
+
+    // Malformed \u escapes fail cleanly with Err.
+    for bad in [
+        r"\u",
+        r"\u1",
+        r"\u12",
+        r"\u123",
+        r"\u123g",
+        r"\uZZZZ",
+        r"prefix\u04x5",
+    ] {
+        assert!(
+            unescape_java_unicode(bad).is_err(),
+            "expected Err for malformed escape {bad:?}"
+        );
+    }
+
+    // Unpaired surrogates fail cleanly with Err.
+    for bad in [
+        r"\ud800",
+        r"\ud83dX",
+        r"\ud83d\u0041",
+        r"\ud83d\ud800",
+        r"\udc00",
+        r"ok\udfff",
+    ] {
+        assert!(
+            unescape_java_unicode(bad).is_err(),
+            "expected Err for unpaired surrogate {bad:?}"
+        );
+    }
+
+    // escape_non_ascii_unicode preserves printable ASCII (0x20..=0x7E) verbatim and encodes
+    // control characters and non-ASCII characters via lowercase UTF-16 \uXXXX code units.
+    assert_eq!(escape_non_ascii_unicode("Hello, ~! 09"), "Hello, ~! 09");
+    assert_eq!(
+        escape_non_ascii_unicode("\x00\n\r\t\x1f\x7f"),
+        r"\u0000\u000a\u000d\u0009\u001f\u007f"
+    );
+    assert_eq!(escape_non_ascii_unicode("\u{0435}ay"), r"\u0435ay");
+    assert_eq!(escape_non_ascii_unicode("\u{03a4}s"), r"\u03a4s");
+    assert_eq!(escape_non_ascii_unicode("\u{1F600}"), r"\ud83d\ude00");
+
+    // Round-trip across ASCII, control chars, Cyrillic, Greek, Arabic, and emoji.
+    let mixed = "abc \n\t\u{0435}ay \u{03a4}s \u{0633} \u{1F600} ~";
+    let escaped = escape_non_ascii_unicode(mixed);
+    assert!(escaped.is_ascii());
+    assert_eq!(unescape_java_unicode(&escaped).unwrap(), mixed);
+}
+
+const W11B_IFACE_SMALI: &str = ".class public interface abstract Lpkg/Iface;
+.super Ljava/lang/Object;
+
+.method public abstract greet(Ljava/lang/String;)Ljava/lang/String;
+.end method
+";
+
+const W11B_VO_SMALI: &str = ".class public Lpkg/Vo;
+.super Ljava/lang/Object;
+.implements Lpkg/Iface;
+
+.field public static short:[S
+.field public static final SEED:I = 0x2a
+.field private static \u{0633}:I
+.field private label:Ljava/lang/String;
+.field private count:I
+
+.method static constructor <clinit>()V
+    .registers 3
+    const/4 v0, 0x3
+    new-array v0, v0, [S
+    const/4 v1, 0x0
+    const/16 v2, 0xb
+    aput-short v2, v0, v1
+    const/4 v1, 0x1
+    const/16 v2, 0x16
+    aput-short v2, v0, v1
+    const/4 v1, 0x2
+    const/16 v2, 0x21
+    aput-short v2, v0, v1
+    sput-object v0, Lpkg/Vo;->short:[S
+    const/4 v0, 0x7
+    sput v0, Lpkg/Vo;->\u{0633}:I
+    return-void
+.end method
+
+.method public constructor <init>(Ljava/lang/String;I)V
+    .registers 3
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Lpkg/Vo;->label:Ljava/lang/String;
+    iput p2, p0, Lpkg/Vo;->count:I
+    return-void
+.end method
+
+.method public static \u{0435}ay()[B
+    .registers 3
+    const/4 v0, 0x3
+    new-array v0, v0, [B
+    const/4 v1, 0x0
+    const/16 v2, 0x41
+    aput-byte v2, v0, v1
+    const/4 v1, 0x1
+    const/16 v2, 0x42
+    aput-byte v2, v0, v1
+    const/4 v1, 0x2
+    const/16 v2, 0x43
+    aput-byte v2, v0, v1
+    return-object v0
+.end method
+
+.method public static addNums(IJ)J
+    .registers 5
+    int-to-long v0, p0
+    add-long/2addr v0, p1
+    return-wide v0
+.end method
+
+.method private \u{03a4}s(Ljava/lang/String;)Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    iget-object v1, p0, Lpkg/Vo;->label:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, \":\"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget v2, p0, Lpkg/Vo;->count:I
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public greet(Ljava/lang/String;)Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, \"hi-\"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, \"-\"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget v1, p0, Lpkg/Vo;->count:I
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+const W11B_DRIVER_SMALI: &str = r#".class public Ltest/VmBridgeDriver;
+.super Ljava/lang/Object;
+
+.method public static exerciseAll()Ljava/lang/String;
+    .registers 9
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+
+    # 1. callStatic: Cyrillic method name via pure-ASCII \u0435ay + dotted class name + null varargs
+    const-string v1, "pkg.Vo"
+    const-string v2, "\\u0435ay"
+    const-string v3, "()[B"
+    const/4 v4, 0x0
+    invoke-static {v1, v2, v3, v4}, Ldexrs/Vm;->callStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v5
+    check-cast v5, [B
+    new-instance v6, Ljava/lang/String;
+    invoke-direct {v6, v5}, Ljava/lang/String;-><init>([B)V
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v6, "|"
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 2. callStatic with primitive boxing/unboxing: addNums(5, 100L) -> 105L
+    const-string v1, "Lpkg/Vo;"
+    const-string v2, "addNums"
+    const-string v3, "(IJ)J"
+    const/4 v4, 0x2
+    new-array v4, v4, [Ljava/lang/Object;
+    const/4 v5, 0x5
+    invoke-static {v5}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v5
+    const/4 v7, 0x0
+    aput-object v5, v4, v7
+    const-wide/16 v7, 0x64
+    invoke-static {v7, v8}, Ljava/lang/Long;->valueOf(J)Ljava/lang/Long;
+    move-result-object v5
+    const/4 v7, 0x1
+    aput-object v5, v4, v7
+    invoke-static {v1, v2, v3, v4}, Ldexrs/Vm;->callStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v5
+    check-cast v5, Ljava/lang/Long;
+    invoke-virtual {v5}, Ljava/lang/Long;->longValue()J
+    move-result-wide v7
+    invoke-virtual {v0, v7, v8}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 3. getStatic on keyword static field `short:[S` (initialized by <clinit>)
+    const-string v1, "Lpkg/Vo;"
+    const-string v2, "short"
+    const-string v3, "[S"
+    invoke-static {v1, v2, v3}, Ldexrs/Vm;->getStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, [S
+    const/4 v5, 0x0
+    aget-short v5, v4, v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v5, ","
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const/4 v7, 0x2
+    aget-short v7, v4, v7
+    invoke-virtual {v0, v7}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 4. setStatic on keyword field `short:[S` and read back
+    const/4 v4, 0x2
+    new-array v4, v4, [S
+    const/4 v5, 0x0
+    const/16 v7, 0x63
+    aput-short v7, v4, v5
+    const/4 v5, 0x1
+    const/16 v7, 0x58
+    aput-short v7, v4, v5
+    const-string v1, "pkg.Vo"
+    invoke-static {v1, v2, v3, v4}, Ldexrs/Vm;->setStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V
+    invoke-static {v1, v2, v3}, Ldexrs/Vm;->getStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, [S
+    const/4 v5, 0x0
+    aget-short v5, v4, v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 5. getStatic on encoded constant SEED:I and Arabic static field \u0633:I, then setStatic \u0633
+    const-string v2, "SEED"
+    const-string v3, "I"
+    invoke-static {v1, v2, v3}, Ldexrs/Vm;->getStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, Ljava/lang/Integer;
+    invoke-virtual {v4}, Ljava/lang/Integer;->intValue()I
+    move-result v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const-string v2, "\\u0633"
+    invoke-static {v1, v2, v3}, Ldexrs/Vm;->getStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, Ljava/lang/Integer;
+    invoke-virtual {v4}, Ljava/lang/Integer;->intValue()I
+    move-result v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const/16 v4, 0x4d
+    invoke-static {v4}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v4
+    invoke-static {v1, v2, v3, v4}, Ldexrs/Vm;->setStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 6. newInstance: new pkg.Vo("init", 7)
+    const-string v2, "(Ljava/lang/String;I)V"
+    const/4 v3, 0x2
+    new-array v3, v3, [Ljava/lang/Object;
+    const/4 v4, 0x0
+    const-string v5, "init"
+    aput-object v5, v3, v4
+    const/4 v4, 0x1
+    const/4 v5, 0x7
+    invoke-static {v5}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v5
+    aput-object v5, v3, v4
+    invoke-static {v1, v2, v3}, Ldexrs/Vm;->newInstance(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v4
+
+    # 7. getField & setField on private instance fields `label` and `count`
+    const-string v2, "count"
+    const-string v3, "I"
+    invoke-static {v4, v1, v2, v3}, Ldexrs/Vm;->getField(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v5
+    check-cast v5, Ljava/lang/Integer;
+    invoke-virtual {v5}, Ljava/lang/Integer;->intValue()I
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const/16 v5, 0x2a
+    invoke-static {v5}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v5
+    invoke-static {v4, v1, v2, v3, v5}, Ldexrs/Vm;->setField(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V
+
+    const-string v2, "label"
+    const-string v3, "Ljava/lang/String;"
+    const-string v5, "mut"
+    invoke-static {v4, v1, v2, v3, v5}, Ldexrs/Vm;->setField(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V
+
+    # 8. callDirect on private Greek method \u03a4s(String)String
+    const-string v2, "\\u03a4s"
+    const-string v3, "(Ljava/lang/String;)Ljava/lang/String;"
+    const/4 v5, 0x1
+    new-array v5, v5, [Ljava/lang/Object;
+    const/4 v7, 0x0
+    const-string v8, "ok"
+    aput-object v8, v5, v7
+    invoke-static {v4, v1, v2, v3, v5}, Ldexrs/Vm;->callDirect(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v7
+    check-cast v7, Ljava/lang/String;
+    invoke-virtual {v0, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 9. callVirtual via interface Lpkg/Iface; -> dispatches to Lpkg/Vo;->greet
+    const-string v1, "pkg.Iface"
+    const-string v2, "greet"
+    const-string v3, "(Ljava/lang/String;)Ljava/lang/String;"
+    const/4 v5, 0x1
+    new-array v5, v5, [Ljava/lang/Object;
+    const/4 v7, 0x0
+    const-string v8, "world"
+    aput-object v8, v5, v7
+    invoke-static {v4, v1, v2, v3, v5}, Ldexrs/Vm;->callVirtual(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v7
+    check-cast v7, Ljava/lang/String;
+    invoke-virtual {v0, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static callMissing()Ljava/lang/Object;
+    .registers 4
+    const-string v0, "pkg.Vo"
+    const-string v1, "doesNotExist"
+    const-string v2, "()V"
+    const/4 v3, 0x0
+    invoke-static {v0, v1, v2, v3}, Ldexrs/Vm;->callStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static callWrongArgType()Ljava/lang/Object;
+    .registers 5
+    const-string v0, "Lpkg/Vo;"
+    const-string v1, "addNums"
+    const-string v2, "(IJ)J"
+    const/4 v3, 0x2
+    new-array v3, v3, [Ljava/lang/Object;
+    const/4 v4, 0x0
+    const-string v0, "not-an-int"
+    aput-object v0, v3, v4
+    const/4 v4, 0x1
+    const-wide/16 v0, 0x1
+    invoke-static {v0, v1}, Ljava/lang/Long;->valueOf(J)Ljava/lang/Long;
+    move-result-object v0
+    aput-object v0, v3, v4
+    const-string v0, "Lpkg/Vo;"
+    const-string v1, "addNums"
+    invoke-static {v0, v1, v2, v3}, Ldexrs/Vm;->callStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static callCyrillicOnly()[B
+    .registers 4
+    const-string v0, "pkg.Vo"
+    const-string v1, "\\u0435ay"
+    const-string v2, "()[B"
+    const/4 v3, 0x0
+    invoke-static {v0, v1, v2, v3}, Ldexrs/Vm;->callStatic(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v0
+    check-cast v0, [B
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w11b_dexrs_vm_bridge_calls_unicode_methods_and_keyword_fields() {
+    with_smali(
+        &[
+            ("Iface.smali", W11B_IFACE_SMALI),
+            ("Vo.smali", W11B_VO_SMALI),
+            ("VmBridgeDriver.smali", W11B_DRIVER_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+
+            // 1. Full exercise of all 8 Ldexrs/Vm; intrinsics in Sandbox mode.
+            let m_all = find_method(
+                p,
+                "Ltest/VmBridgeDriver;",
+                "exerciseAll",
+                "()Ljava/lang/String;",
+            );
+            let rep = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_all, vec![])),
+            );
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(
+                wire_text(rep.response.value.as_ref().unwrap()),
+                "ABC|105|11,33|99|42|7|7|mut:42:ok|hi-world-42"
+            );
+
+            // Verify static mutations made through Ldexrs/Vm;->setStatic appear in mutated_statics.
+            let mutated: HashMap<&str, &WireValue> = rep
+                .response
+                .mutated_statics
+                .iter()
+                .map(|c| (&*c.field, &c.value))
+                .collect();
+            assert_eq!(
+                mutated.get("Lpkg/Vo;->short:[S"),
+                Some(&&WireValue::Array(WireArray::Short(vec![99, 88])))
+            );
+            assert_eq!(
+                mutated.get("Lpkg/Vo;->\u{0633}:I"),
+                Some(&&WireValue::Int(77))
+            );
+
+            // 2. Missing method refuses cleanly.
+            let m_missing = find_method(
+                p,
+                "Ltest/VmBridgeDriver;",
+                "callMissing",
+                "()Ljava/lang/Object;",
+            );
+            let rep_missing = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_missing, vec![])),
+            );
+            assert_eq!(rep_missing.response.status, EvalStatus::Refused);
+
+            // 3. Mismatched primitive/reference argument type refuses cleanly.
+            let m_bad = find_method(
+                p,
+                "Ltest/VmBridgeDriver;",
+                "callWrongArgType",
+                "()Ljava/lang/Object;",
+            );
+            let rep_bad = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_bad, vec![])),
+            );
+            assert_eq!(rep_bad.response.status, EvalStatus::Refused);
+
+            // 4. Explicit --mock override on Ldexrs/Vm; takes precedence over the intrinsic.
+            let m_cyr = find_method(p, "Ltest/VmBridgeDriver;", "callCyrillicOnly", "()[B");
+            let mut req_mock = base_req(m_cyr, vec![]);
+            req_mock.mocks.push(EvalMock {
+                member: MemberRef::new(
+                    "Ldexrs/Vm;",
+                    "callStatic",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+                ),
+                return_value: WireValue::Array(WireArray::Byte(vec![9, 8])),
+            });
+            let rep_mock =
+                eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(req_mock));
+            assert_eq!(
+                rep_mock.response.status,
+                EvalStatus::Returned,
+                "{rep_mock:?}"
+            );
+            assert_eq!(
+                rep_mock.response.value,
+                Some(WireValue::Array(WireArray::Byte(vec![9, 8])))
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+#[test]
+fn w11b_dexrs_vm_bridge_refuses_in_pure_fold() {
+    with_smali(
+        &[
+            ("Iface.smali", W11B_IFACE_SMALI),
+            ("Vo.smali", W11B_VO_SMALI),
+            ("VmBridgeDriver.smali", W11B_DRIVER_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let facts = EvalFacts::new();
+            let opts = DeobfOptions::default();
+            let mut ev = Evaluator::new(EvalCx {
+                program: p,
+                facts: &facts,
+                opts: &opts,
+                lift: &lift,
+            });
+            let m_cyr = find_method(p, "Ltest/VmBridgeDriver;", "callCyrillicOnly", "()[B");
+            let pf = ev.call(
+                &RootCall {
+                    site: m_cyr,
+                    kind: InvokeKind::Static,
+                    method: m_cyr,
+                    args: vec![],
+                },
+                &mut Fuel::new(200_000),
+            );
+            assert!(
+                pf.result.is_err(),
+                "Ldexrs/Vm; MUST NEVER fire under EvalMode::PureFold, got {:?}",
+                pf.result
             );
         },
     )

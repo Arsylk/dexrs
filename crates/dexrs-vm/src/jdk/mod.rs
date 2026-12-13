@@ -43,6 +43,7 @@ pub mod ranges;
 pub(crate) mod stack;
 mod strings;
 mod table;
+mod zip;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -275,17 +276,27 @@ pub const DISPATCH_BY_RECEIVER: [&str; 5] = [
 ];
 
 /// The row an instance call of `name` with `descriptor`, declared on `named`, reaches on a
-/// receiver of the modelled class `runtime`: the row of `named` itself when it is not one of
-/// [`DISPATCH_BY_RECEIVER`], else the row of `runtime` with the same name and parameters
-/// (its return type may be covariant: `Appendable.append` returns `Appendable`,
-/// `StringBuilder.append` a `StringBuilder`).
+/// receiver of the modelled class `runtime` at Android API level `min_sdk`: the row of `named`
+/// itself when it is not one of [`DISPATCH_BY_RECEIVER`], else the row of `runtime` with the same
+/// name and parameters (its return type may be covariant: `Appendable.append` returns
+/// `Appendable`, `StringBuilder.append` a `StringBuilder`).
 #[must_use]
 pub fn lookup_dispatched(
     named: &str,
     runtime: &str,
     name: &str,
     descriptor: &str,
+    min_sdk: u32,
 ) -> Option<&'static JdkMember> {
+    // `Checksum.update(byte[])` was added as a default method in Android API 33 (Java 9);
+    // direct `CRC32.update(byte[])` and `Adler32.update(byte[])` remain API 1.
+    if named == "Ljava/util/zip/Checksum;"
+        && name == "update"
+        && descriptor == "([B)V"
+        && min_sdk < 33
+    {
+        return None;
+    }
     if named == runtime || !DISPATCH_BY_RECEIVER.contains(&named) {
         if let Some(m) = lookup(named, name, descriptor) {
             return Some(m);
@@ -331,6 +342,7 @@ pub fn jdk_supertypes(class: &str) -> &'static [&'static str] {
         "Ljava/util/Random;" | "Ljava/lang/StackTraceElement;" | "Ljava/lang/Throwable;" => {
             &[SERIAL]
         }
+        "Ljava/util/zip/CRC32;" | "Ljava/util/zip/Adler32;" => &["Ljava/util/zip/Checksum;"],
         // `java.lang.Class` implements these from API 1 (`Constable` and the
         // `TypeDescriptor`s only in recent releases, so they are not listed).
         "Ljava/lang/Class;" => &[
@@ -813,7 +825,8 @@ pub fn equals(host: &mut dyn Host, a: &EvalValue, b: &EvalValue) -> EvalResult<b
             | Obj::Random(_)
             | Obj::Digest { .. }
             | Obj::Exception { .. }
-            | Obj::ByteArrayStream { .. },
+            | Obj::ByteArrayStream { .. }
+            | Obj::Checksum { .. },
         ) => EqualsBy::Identity,
         Some(
             Obj::B64Encoder { .. }

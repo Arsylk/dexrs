@@ -11,6 +11,7 @@
 //! - Bounded call tracing (`EvalTraceEntry`, capped at [`MAX_TRACE_ENTRIES`]).
 //! - Strict fuel and call-depth caps.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use dexrs_ir::{Fuel, MethodIr};
@@ -24,11 +25,11 @@ use dexrs_plugin::{
 use crate::eval::{EvalCx, Evaluator, MethodNames};
 use crate::facts::EvalFacts;
 use crate::options::DeobfOptions;
-use crate::policy::VmPolicy;
+use crate::policy::{MethodWire, SandboxHookHost, SandboxPolicy, VmPolicy};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::stack::StackFrame;
 use crate::statics::{ClinitState, StaticStore};
-use crate::value::{EvalValue, Exported, Obj, ObjId, Origin, is_reference, wire_units};
+use crate::value::{EvalValue, Exported, Obj, ObjId, Origin, ScratchObj, is_reference, wire_units};
 
 /// Upper bound on sandbox fuel budget (`req.max_fuel` is clamped to this).
 pub const MAX_SANDBOX_FUEL: u64 = 10_000_000;
@@ -39,8 +40,272 @@ pub const MAX_SANDBOX_DEPTH: usize = 64;
 /// Upper bound on recorded [`EvalTraceEntry`] records per sandbox evaluation.
 pub const MAX_TRACE_ENTRIES: usize = 512;
 
+/// Upper bound on recorded [`MissingEnv`] diagnostics per sandbox evaluation.
+pub const MAX_MISSING_ENV: usize = 64;
+
 /// Maximum superclass chain depth walked during lazy `<clinit>` initialization.
 pub const MAX_SUPERCLASS_DEPTH: usize = 64;
+
+/// Kind of missing environment symbol encountered during [`EvalMode::Sandbox`](crate::EvalMode::Sandbox)
+/// execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MissingEnvKind {
+    /// Unmodelled or unavailable Java/Android method.
+    Method,
+    /// Native (`ACC_NATIVE`) method with no DEX implementation.
+    NativeMethod,
+    /// Unmodelled or unavailable static field.
+    StaticField,
+    /// Unmodelled or unavailable instance field.
+    InstanceField,
+}
+
+/// Structured diagnostic for a missing environment method or field encountered during
+/// [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingEnv {
+    /// Whether the missing symbol is a regular method, native method, static field, or instance field.
+    pub kind: MissingEnvKind,
+    /// Declaring or target class descriptor (for example `"Landroid/provider/Settings$Secure;"`).
+    pub class: String,
+    /// Member name (for example `"getString"`).
+    pub name: String,
+    /// Method proto descriptor or field type descriptor.
+    pub descriptor: String,
+    /// Short explanation of why execution could not proceed.
+    pub reason: String,
+    /// Calling method signature (`Lclass;->name(desc)`) when available from the call stack.
+    pub caller: Option<String>,
+    /// Suggested CLI `--mock` flag to unblock execution.
+    pub suggested_mock: String,
+}
+
+/// Extended interactive sandbox execution request supporting [`SandboxPolicy`]
+/// (declarative [`MethodWire`] redirects and silent logging toggle) and an optional
+/// [`SandboxHookHost`] callback.
+pub struct SandboxRequest<'h> {
+    /// Base evaluation request (target method, arguments, mocks, limits, trace, caller).
+    pub eval: EvalRequest,
+    /// Sandbox-specific policy options (method wires, silent logging).
+    pub policy: SandboxPolicy,
+    /// Optional external method hook host consulted before dispatch in `EvalMode::Sandbox`.
+    pub hook_host: Option<&'h mut dyn SandboxHookHost>,
+}
+
+impl<'h> SandboxRequest<'h> {
+    /// Wraps an [`EvalRequest`] with [`SandboxPolicy::default`] and no hook host.
+    #[must_use]
+    pub fn new(eval: EvalRequest) -> Self {
+        Self {
+            eval,
+            policy: SandboxPolicy::default(),
+            hook_host: None,
+        }
+    }
+
+    /// Replaces the [`SandboxPolicy`] applied during this sandbox evaluation.
+    #[must_use]
+    pub fn with_policy(mut self, policy: SandboxPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Adds one declarative [`MethodWire`] redirect (`target -> replacement`).
+    #[must_use]
+    pub fn with_method_wire(mut self, wire: MethodWire) -> Self {
+        self.policy.add_wire(wire);
+        self
+    }
+
+    /// Enables or disables default silent logging stubs (`android.util.Log`, `System.out`/`err`).
+    #[must_use]
+    pub const fn with_silent_logging(mut self, enabled: bool) -> Self {
+        self.policy.silent_logging = enabled;
+        self
+    }
+
+    /// Sets the effective Android API level (`min_sdk`) for sandbox JDK emulation.
+    #[must_use]
+    pub const fn with_min_sdk(mut self, min_sdk: u32) -> Self {
+        self.policy.min_sdk = min_sdk;
+        self
+    }
+
+    /// Attaches an external [`SandboxHookHost`] callback for method interception.
+    #[must_use]
+    pub fn with_hook_host(mut self, host: &'h mut dyn SandboxHookHost) -> Self {
+        self.hook_host = Some(host);
+        self
+    }
+}
+
+/// Rich outcome of a sandbox evaluation, combining [`EvalResponse`] with structured
+/// [`MissingEnv`] diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxReport {
+    /// Standard evaluation response (status, value, exception, trace, mutated statics, fuel).
+    pub response: EvalResponse,
+    /// Deduplicated, bounded (`<= MAX_MISSING_ENV`) missing-environment diagnostics.
+    pub missing_env: Vec<MissingEnv>,
+}
+
+/// Decodes Java `\uXXXX` Unicode escape sequences anywhere in `input`, combining valid UTF-16
+/// surrogate pairs (`\uD800`–`\uDBFF` immediately followed by `\uDC00`–`\uDFFF`) into single
+/// Unicode scalar values.
+///
+/// All other characters and non-`\u` backslashes (such as `\n`, `\\`, or a trailing `\`) are
+/// preserved verbatim. Returns `Err` on a malformed `\u` escape (fewer than 4 hex digits or
+/// non-hex characters) or an unpaired high/low UTF-16 surrogate.
+pub fn unescape_java_unicode(input: &str) -> Result<String, String> {
+    if !input.contains("\\u") {
+        return Ok(input.to_owned());
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' && bytes.get(i + 1) == Some(&b'u') {
+            let code = parse_hex_u16(bytes, i + 2)?;
+            let start = i;
+            i += 6;
+            if (0xD800..=0xDBFF).contains(&code) {
+                if bytes.get(i) != Some(&b'\\') || bytes.get(i + 1) != Some(&b'u') {
+                    return Err(format!(
+                        "unpaired high surrogate \\u{code:04x} at byte offset {start}"
+                    ));
+                }
+                let low = parse_hex_u16(bytes, i + 2)?;
+                if !(0xDC00..=0xDFFF).contains(&low) {
+                    return Err(format!(
+                        "expected low surrogate after \\u{code:04x} at byte offset {start}, got \\u{low:04x}"
+                    ));
+                }
+                i += 6;
+                let cp = 0x1_0000 + ((u32::from(code) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+                let ch = char::from_u32(cp).ok_or_else(|| {
+                    format!(
+                        "invalid surrogate pair \\u{code:04x}\\u{low:04x} at byte offset {start}"
+                    )
+                })?;
+                out.push(ch);
+            } else if (0xDC00..=0xDFFF).contains(&code) {
+                return Err(format!(
+                    "unpaired low surrogate \\u{code:04x} at byte offset {start}"
+                ));
+            } else {
+                let ch = char::from_u32(u32::from(code)).ok_or_else(|| {
+                    format!("invalid unicode scalar \\u{code:04x} at byte offset {start}")
+                })?;
+                out.push(ch);
+            }
+        } else {
+            let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    Ok(out)
+}
+
+fn parse_hex_u16(bytes: &[u8], start: usize) -> Result<u16, String> {
+    let Some(slice) = bytes.get(start..start.saturating_add(4)) else {
+        return Err(format!(
+            "malformed \\u escape at byte offset {}: expected 4 hex digits",
+            start.saturating_sub(2)
+        ));
+    };
+    let mut acc: u16 = 0;
+    for &b in slice {
+        let digit = match b {
+            b'0'..=b'9' => u16::from(b - b'0'),
+            b'a'..=b'f' => u16::from(b - b'a') + 10,
+            b'A'..=b'F' => u16::from(b - b'A') + 10,
+            _ => {
+                return Err(format!(
+                    "malformed \\u escape at byte offset {}: invalid hex digit",
+                    start.saturating_sub(2)
+                ));
+            }
+        };
+        acc = (acc << 4) | digit;
+    }
+    Ok(acc)
+}
+
+/// Encodes every non-ASCII or control character in `input` using lowercase UTF-16 `\uXXXX`
+/// escapes while preserving printable ASCII (`0x20..=0x7E`) verbatim.
+#[must_use]
+pub fn escape_non_ascii_unicode(input: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let code = ch as u32;
+        if (0x20..=0x7E).contains(&code) {
+            out.push(ch);
+        } else {
+            let mut buf = [0u16; 2];
+            for unit in ch.encode_utf16(&mut buf) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+    out
+}
+
+/// Builds a ready-to-paste CLI `--mock` suggestion for a missing environment symbol.
+#[must_use]
+pub(crate) fn suggest_mock(
+    kind: MissingEnvKind,
+    class: &str,
+    name: &str,
+    descriptor: &str,
+) -> String {
+    match kind {
+        MissingEnvKind::Method | MissingEnvKind::NativeMethod => {
+            let ret = descriptor
+                .rsplit_once(')')
+                .map_or("Ljava/lang/Object;", |(_, r)| r);
+            let val = default_mock_value_for_member(class, name, ret);
+            format!("--mock '{class}->{name}{descriptor}={val}'")
+        }
+        MissingEnvKind::StaticField | MissingEnvKind::InstanceField => {
+            let val = default_mock_value_for_type(descriptor);
+            format!("--mock '{class}->{name}:{descriptor}={val}'")
+        }
+    }
+}
+
+fn default_mock_value_for_member(class: &str, name: &str, ret: &str) -> String {
+    if class == "Landroid/provider/Settings$Secure;"
+        && name == "getString"
+        && ret == "Ljava/lang/String;"
+    {
+        return "str:0000000000000000".to_owned();
+    }
+    default_mock_value_for_type(ret)
+}
+
+fn default_mock_value_for_type(ty: &str) -> String {
+    match ty {
+        "V" => "void".to_owned(),
+        "Z" => "false".to_owned(),
+        "B" => "b:0".to_owned(),
+        "S" => "s:0".to_owned(),
+        "C" => "c:0".to_owned(),
+        "I" => "0".to_owned(),
+        "J" => "j:0".to_owned(),
+        "F" => "f:0.0".to_owned(),
+        "D" => "d:0.0".to_owned(),
+        "Ljava/lang/String;" => "str:".to_owned(),
+        "[B" => "bytes:hex:".to_owned(),
+        "[I" => "ints:".to_owned(),
+        other if is_reference(other) => format!("null:{other}"),
+        _ => "0".to_owned(),
+    }
+}
 
 /// RAII guard for an open Protocol v2 JVM session: guarantees [`JdkSession::close_session`]
 /// is called when the sandbox evaluation ends, even on fuel exhaustion or exception unwind.
@@ -130,9 +395,39 @@ pub fn eval_sandbox(
     apk_ctx: Option<&dyn EvalApkContext>,
     req: &EvalRequest,
 ) -> EvalResponse {
+    eval_sandbox_report(
+        program,
+        lift,
+        session,
+        apk_ctx,
+        SandboxRequest::new(req.clone()),
+    )
+    .response
+}
+
+/// Evaluates `req.eval.method` interactively in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox)
+/// with custom [`SandboxPolicy`], optional [`SandboxHookHost`], and structured [`MissingEnv`]
+/// diagnostics returned in [`SandboxReport`].
+///
+/// Any Protocol v2 [`JdkSession`] opened during execution is guaranteed to be closed via RAII
+/// before this function returns, regardless of normal return, uncaught exception, or budget
+/// exhaustion.
+#[must_use]
+pub fn eval_sandbox_report(
+    program: &Program<'_>,
+    lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<MethodIr> + Sync),
+    session: Option<&dyn JdkSession>,
+    apk_ctx: Option<&dyn EvalApkContext>,
+    req: SandboxRequest<'_>,
+) -> SandboxReport {
+    let SandboxRequest {
+        eval: eval_req,
+        policy: sandbox_policy,
+        mut hook_host,
+    } = req;
     let facts = EvalFacts::new();
     let opts = DeobfOptions {
-        min_sdk: 37,
+        min_sdk: sandbox_policy.min_sdk,
         ..DeobfOptions::default()
     };
     let cx = EvalCx {
@@ -142,26 +437,34 @@ pub fn eval_sandbox(
         lift,
     };
 
-    let budget = req.max_fuel.min(MAX_SANDBOX_FUEL);
-    let max_depth = req.max_depth.clamp(1, MAX_SANDBOX_DEPTH);
+    let budget = eval_req.max_fuel.min(MAX_SANDBOX_FUEL);
+    let max_depth = eval_req.max_depth.clamp(1, MAX_SANDBOX_DEPTH);
     let mut policy = VmPolicy::sandbox();
     policy.max_depth = max_depth;
+    policy.sandbox = sandbox_policy;
 
     let mut ev = Evaluator::new(cx);
     ev.policy = policy;
-    if let Some(caller) = &req.caller {
+    if let Some(host) = hook_host.as_mut() {
+        ev = ev.with_hook_host(host);
+    }
+    if let Some(caller) = &eval_req.caller {
         ev.set_caller_frame(Some(StackFrame::from_override(caller)));
     }
-    let active_session = if req.use_jdk_helper { session } else { None };
+    let active_session = if eval_req.use_jdk_helper {
+        session
+    } else {
+        None
+    };
     ev.sandbox = Some(SandboxState::new(
         active_session,
         apk_ctx,
-        &req.mocks,
-        req.trace_calls,
+        &eval_req.mocks,
+        eval_req.trace_calls,
     ));
     ev.fuel = Fuel::new(budget);
 
-    let outcome = run_sandbox_root(&mut ev, program, req);
+    let outcome = run_sandbox_root(&mut ev, program, &eval_req);
     let fuel_used = budget.saturating_sub(ev.fuel.remaining());
     let mutated_statics = collect_mutated_statics(&ev, program);
     let trace = ev
@@ -169,8 +472,9 @@ pub fn eval_sandbox(
         .as_mut()
         .map_or_else(Vec::new, |s| std::mem::take(&mut s.trace));
     let refusal_detail = ev.sandbox.as_mut().and_then(|s| s.refusal_detail.take());
+    let missing_env = std::mem::take(&mut ev.missing_env);
 
-    match outcome {
+    let response = match outcome {
         Ok(SandboxRootResult::Void) => EvalResponse {
             status: EvalStatus::Void,
             value: None,
@@ -202,16 +506,19 @@ pub fn eval_sandbox(
                             .iter()
                             .map(|f| f.to_string().into_boxed_str())
                             .collect();
-                        return EvalResponse {
-                            status: EvalStatus::Threw,
-                            value: None,
-                            threw_class: Some(info.class),
-                            threw_message: info.message,
-                            stack_trace: frames,
-                            refusal: None,
-                            trace,
-                            mutated_statics,
-                            fuel_used,
+                        return SandboxReport {
+                            response: EvalResponse {
+                                status: EvalStatus::Threw,
+                                value: None,
+                                threw_class: Some(info.class),
+                                threw_message: info.message,
+                                stack_trace: frames,
+                                refusal: None,
+                                trace,
+                                mutated_statics,
+                                fuel_used,
+                            },
+                            missing_env,
                         };
                     }
                 }
@@ -229,6 +536,11 @@ pub fn eval_sandbox(
                 fuel_used,
             }
         }
+    };
+
+    SandboxReport {
+        response,
+        missing_env,
     }
 }
 
@@ -743,30 +1055,47 @@ impl Evaluator<'_, '_> {
         Ok(Some(v))
     }
 
-    /// Checks user-supplied [`EvalMock`] entries for a static field read.
+    /// Checks user-supplied [`EvalMock`] entries for a static field read, falling back to
+    /// sandbox silent-logging `System.out`/`System.err` streams when enabled.
     pub(crate) fn try_mock_field(
         &mut self,
         class: &str,
         name: &str,
         ty: &str,
     ) -> Option<EvalResult<EvalValue>> {
-        let mocks = self.sandbox.as_ref()?.mocks;
-        if mocks.is_empty() {
-            return None;
+        let matched = self.sandbox.as_ref().and_then(|sb| {
+            sb.mocks
+                .iter()
+                .find(|m| {
+                    !m.member.is_method()
+                        && &*m.member.class == class
+                        && &*m.member.name == name
+                        && &*m.member.descriptor == ty
+                })
+                .map(|m| m.return_value.clone())
+        });
+        if let Some(matched) = matched {
+            return Some((|| {
+                self.charge(1u64.saturating_add(wire_units(&matched) as u64))?;
+                self.import(&matched, Origin::Fresh)
+            })());
         }
-        let matched = mocks
-            .iter()
-            .find(|m| {
-                !m.member.is_method()
-                    && &*m.member.class == class
-                    && &*m.member.name == name
-                    && &*m.member.descriptor == ty
-            })
-            .map(|m| m.return_value.clone())?;
-        Some((|| {
-            self.charge(1u64.saturating_add(wire_units(&matched) as u64))?;
-            self.import(&matched, Origin::Fresh)
-        })())
+        if self.policy.is_sandbox()
+            && self.policy.sandbox.silent_logging
+            && class == "Ljava/lang/System;"
+            && matches!(name, "out" | "err")
+            && ty == "Ljava/io/PrintStream;"
+        {
+            return Some((|| {
+                self.charge(1)?;
+                let id = self.heap.alloc(Obj::Scratch(ScratchObj {
+                    class: Rc::from("Ljava/io/PrintStream;"),
+                    fields: BTreeMap::new(),
+                }))?;
+                Ok(EvalValue::Ref(id))
+            })());
+        }
+        None
     }
 
     /// Handles read-only [`EvalApkContext`] hooks in sandbox mode (`Context.getPackageName`,
@@ -802,13 +1131,19 @@ impl Evaluator<'_, '_> {
             let pkg = ctx.package_name().map(str::to_owned);
             return Some((|| {
                 self.charge(1)?;
-                match pkg {
-                    Some(p) => {
-                        let units: Vec<u16> = p.encode_utf16().collect();
-                        self.charge(units.len() as u64)?;
-                        self.heap.string(units).map(Some)
-                    }
-                    None => refuse(Reason::Unmodelled, "APK context has no package_name"),
+                if let Some(p) = pkg {
+                    let units: Vec<u16> = p.encode_utf16().collect();
+                    self.charge(units.len() as u64)?;
+                    self.heap.string(units).map(Some)
+                } else {
+                    self.record_missing_env(
+                        MissingEnvKind::Method,
+                        class,
+                        name,
+                        desc,
+                        "APK context has no package_name",
+                    );
+                    refuse(Reason::Unmodelled, "APK context has no package_name")
                 }
             })());
         }
@@ -955,6 +1290,13 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
         if !self.has_sandbox_session() {
+            self.record_missing_env(
+                MissingEnvKind::Method,
+                class,
+                name,
+                desc,
+                "JVM helper session absent",
+            );
             return refuse(Reason::HelperAbsent, "no JdkSession");
         }
         let (params, ret) = dexrs_ir::split_method_descriptor(desc)
@@ -1020,6 +1362,13 @@ impl Evaluator<'_, '_> {
 
         match reply {
             SessionReply::Refused(reason) => {
+                self.record_missing_env(
+                    MissingEnvKind::Method,
+                    &member_class,
+                    name,
+                    desc,
+                    reason.as_ref(),
+                );
                 if let Some(sb) = &mut self.sandbox {
                     sb.refusal_detail = Some(reason);
                 }
