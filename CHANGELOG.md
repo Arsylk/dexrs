@@ -2,6 +2,26 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.4.1] - 2026-12-13
+
+Wave 10 release: NP Manager interprocedural deobfuscation crack, in-source `R.*` resource annotations (LSP / MCP / CLI `--resolve-resources`), Wave 9B Kotlin Compose & verifier rejection push (`-25.8%` rejections on `mobywatel`), and `O(N)` placement tail fix (`4.45×` faster on 8k unplaced classes).
+
+### Highlights
+
+- **NP Manager & `cfg-deobf` deobfuscation (`dexrs-vm`, `dexrs-deobf`)**
+  - Exact small-set `StaticIntRange` (`≤ 8` values) + `KnownBits32` exact-image evaluation.
+  - Interprocedural read-only static array getter verification (`§4.4`, `cfg-deobf`-gated, fail-closed on subclass `MethodHandle`/reflection/mutating callers) + sound per-field pre-store `during` refinement (`strict_field_during` callback provenance).
+  - `StrConst` phi bridge unflattening in `cfg/unflatten.rs` (guarded by `<clinit>`-chain purity, `is_reducible`, and `dexrs_ir::verify`).
+  - On real NP Manager APK (`com.zasmvbx.android.*`): `MainActivity` shrank `2,456 → 1,114` lines (`switch` `34 → 6`, `35` strings decrypted), `FirebaseService` shrank `1,512 → 1,080` lines (`switch` `15 → 7`, `41` strings decrypted), **0** `irreducible`/`malformed`/Tier-3 fallbacks across all 1,481 units.
+- **In-source `R.*` resource annotations (`dexrs-ast`, `dexrs-decompile`, `dexrs-server`, `dexrs`)**
+  - Added compact sorted `ResourceAnnotations` (`MAX_RESOURCE_ID = 0x7FFF_FFFF`, 32 MiB OOM cap, BiDi/nested-`/*`/`\uXXXX` sanitized, verifier-invariant, `--no-default-features` neutral) emitting `0x7f010000 /* R.string.api_key = "hello" */` in Java and Kotlin.
+  - Auto-enabled in `dexrs-server` (LSP + MCP, with `CACHE_FORMAT_VERSION = 2` / `dxu-v2` cache invalidation) and via `--resolve-resources` on CLI `dexrs decompile` and `dexrs export`.
+- **Wave 9B Kotlin Compose & verifier push (`dexrs-kotlin`, `dexrs-verify`)**
+  - On `mobywatel` (`--target kotlin --verify report`): total `verify.rejected` dropped `14,521 → 10,774` (**`-25.8%`**), Kotlin Tier-1 rejections dropped `7.03% → 4.70%` (**`-33.1%`**), hidden absorbed **`-60.1%`**, hidden regenerated **`-44.1%`**, Java Tier-1 **`-12.8%`**; 100% mutation kill rate and all K01/`hink` invariants preserved.
+- **`dexrs-decompile` placement tail & `dexrs-idioms` scaling (`finish.rs`, `anonymous.rs`)**
+  - `FastPlacementIndex` + incremental `ReachGraph` + batched `retype_all` cut 8,000-unplaced-class scaling from `31.87×` (`11.40 s`) to **`8.15×` (`2.56 s`, 4.45× faster)** and `anon-many-held` by **`-39.7%`** with 0 regressions across 545,793 checked bodies.
+- **Verification**: full `./scripts/check.sh --apk` green (`3,300/3,300` dev, `254/254` release oracle/deobf, `63/63` real-APK, `192/192` neutrality, 0 clippy/rustdoc warnings).
+
 ## [0.4.0] - 2026-12-12
 
 Wave 9A verifier accuracy push, extracted pure-Rust SSA sandbox (`dexrs-vm`), control-flow deobfuscation plugin (`cfg-deobf`), `jdkhelper` Protocol v2 sessions, interactive `dexrs eval` (CLI / MCP #29 / LSP `dexrs/eval`), manifest-driven `min-sdk`, and real-world [`examples/`](examples/README.md) showcase.
