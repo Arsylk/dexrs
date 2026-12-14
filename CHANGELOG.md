@@ -2,6 +2,27 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.6.0] - 2026-12-14
+
+Waves 12–14A release: bidirectional DEX ↔ ARM64 `.so` JNI co-emulation via `runidbg`, stateful `SandboxSession`, pure-Rust APK signing cert extraction, in-memory VFS & `ZipFile`, dynamic stage-2 DEX/JAR capture (`--dump-artifacts`, `captured_artifacts`), live ART `ClassLoader`/`DexPathList`/`DexFile` contract + guest-memory DEX scanner, reflective framework invocation & `Field.set*`, malware environment models, unlimited/filtered call tracing, and full typed array CLI literals.
+
+### Highlights
+
+- **Bidirectional DEX ↔ ARM64 `.so` Co-Emulation (`dexrs-vm`, `dexrs-plugin`, `dexrs-server`, `dexrs`)**
+  - Added `JniBridgeHost` / `JniVmView` in `dexrs-vm` and `RunidbgBridge` (`crates/dexrs/src/commands/runidbg.rs`, zero `unsafe`, zero new crates) driving `runidbg-cli` over private mode-`0600` POSIX FIFOs inside an exclusive mode-`0700` workspace (`--runidbg`, `--runidbg-path`, MCP/LSP `use_runidbg` gated off on remote HTTP sessions).
+  - Supports `System.loadLibrary` / `System.load` + `ACC_NATIVE` (`RegisterNatives` & `Java_*`), synchronous re-entrant ARM64 → DEX JNI callbacks on the live heap & statics, exact 64-bit `BigInt` `long` register preservation, exact overload dispatch, fail-closed FP ABI checks, automatic O(1) generation-checked VFS mirroring (with `vfs_unlink` and mode-`0600` host staging for files `> 4 MiB`), `base.apk` mounting in `emu.vfs`, and post-call SIMD guest-memory `dex\n035`–`041` scanning (header + Adler-32 verified in JS and Rust).
+- **In-Memory Virtual Filesystem, Pure-Rust `ZipFile`, & Dynamic Stage-2 DEX Capture**
+  - Added `SandboxVfs` (`crates/dexrs-vm/src/vfs.rs`, `Rc<[u8]>` zero-copy buffers, `128` files / `32 MiB` cap, `/data/data/<pkg>` ↔ `/data/user/0/<pkg>` aliasing, fuel-bounded zip-bomb protection): `File`, `FileOutputStream`, `FileInputStream`, `BufferedInputStream`/`BufferedOutputStream`, pure-Rust `ByteArrayOutputStream`, `File.toPath()` + `Files.{readAllBytes,exists}` + `Paths.get`, `ZipFile`/`ZipEntry` (stored + DEFLATE via workspace `miniz_oxide`), virtual APK mount at `getPackageCodePath()`, `Resources.openRawResource`, and metadata-only `apk_entry_size`.
+  - Added `InMemoryDexClassLoader`, `DexClassLoader`, `PathClassLoader`, `BaseDexClassLoader`, and `DexFile` capture into `EvalReport::artifacts`, atomic symlink-safe CLI `--dump-artifacts <dir>` (mode `0700`, `create_new` + `rename`, flat sanitized filenames), and MCP/LSP `captured_artifacts` (with `2 MiB` cumulative inline Base64 cap).
+- **Live ART `DexFile` Contract, Reflective Framework Invocation, & Malware Environment (`EvalMode::Sandbox` only)**
+  - Added live ART `ClassLoader` → `DexPathList` (`pathList`) → `DexPathList$Element[]` (`dexElements`) → `DexFile` (`dexFile`, `mFileName`, `mCookie: long[]`, `getName()`, `entries()Ljava/util/Enumeration;`) graph accessible from Java reflection, `iget`, and JNI, plus `ActivityThread` and `UserHandle`.
+  - Added stateful `SandboxSession` (`--setup-call` / MCP `setup_calls`), `DeviceProfile` (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`), pure-Rust v2/v3 + v1 PKCS#7 APK signing cert extraction (`crates/dexrs-plugin/src/apk_cert.rs`), core Android models (`Build`, `Context`, `Application`, `PackageManager`/`PackageInfo`/`Signature`, `SharedPreferences`, bounded `JSONObject`/`JSONArray`, `Bundle`, `Intent`, `Uri`, `Settings$Secure`, `Debug`, `Process`, `SystemProperties`, deterministic virtual clock, inline `Thread.start()`/`Handler.post()`, pure-Rust `ArrayList`/`Iterator`/`Arrays.sort`).
+  - Added reflective framework `Method.invoke` / `Constructor.newInstance`, `Field.set*` (with `final` & receiver checks and catchable `pending_exception`), `Class.forName(name, true, loader)` `<clinit>`, `Class` introspection helpers, and fixed remote `JdkSession` `InputStream.read([B)` copy-back via `readNBytes(I)[B`.
+- **Analyst Ergonomics: Unlimited/Filtered Tracing, Typed Array Prefixes, & Invoke Diagnostics**
+  - Raised default trace cap `512 → 8,192`, added unlimited local `--trace-limit <N|0|none|unlimited>` (remote HTTP capped at `32,768`; 1 fuel/entry), pre-buffer `--trace-program-only`, `--trace-include`, and `--trace-exclude` across CLI/MCP/LSP, and unified CLI `--trace` `"args"` parity with MCP `trace_calls`.
+  - Added typed CLI array prefixes (`longs:`, `shorts:`, `chars:`, `chars:codes:`, `booleans:`, `floats:`, `doubles:`, `strings:`) for `--arg`/`--mock` and actionable `invoke-virtual` on `private`/`static` diagnostics.
+- **Verification**: full `./scripts/check.sh --apk` green (`3,398` dev nextest + doctests, `265/265` release oracles/deobf, `63/63` real-APK, `192/192` neutrality, 0 clippy/rustdoc warnings), plus live end-to-end unpack of a real RC4+ZIP+`InMemoryDexClassLoader` APK and live NDK ARM64 ↔ DEX `interface5(DexFile)` guest-heap DEX recovery.
+
 ## [0.5.0] - 2026-12-13
 
 Wave 11 release: `dexrs-vm` sandbox supercharge with pure-Rust `MD5`/`SHA-1`/`CRC32`/`Adler32`, `jdkhelper` JCE superclass canonicalization, non-mutating `--overlay` (`.dex`/`.java`) + `--wire` method wiring, `Ldexrs/Vm;` bridge intrinsics, universal `\uXXXX`/renamed-symbol/homoglyph resolution, structured `missing_env` diagnostics, and full MCP/LSP `eval_method` parity.
