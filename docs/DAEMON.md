@@ -251,7 +251,7 @@ Concurrency and safety guarantees:
   - `project_id` omission: 0 projects -> `isError` telling model to call `open_project`; 1 project -> auto-select; 2+ projects -> `isError` listing all open `{ project_id, input, target }`.
   - All class-taking tools accept both DEX descriptors (`Lcom/foo/Bar;`) and dotted names (`com.foo.Bar`).
 
-### 5.2 MCP tool catalog (28 focused, token-bounded tools)
+### 5.2 MCP tool catalog (32 focused, token-bounded tools)
 
 | Tool | Read-Only | Inputs | Output |
 |---|---|---|---|
@@ -283,6 +283,10 @@ Concurrency and safety guarantees:
 | `set_filters` | No | `project_id?`, `active_presets?`, `include?`, `exclude?`, `toggle_preset?`, `add_exclude_package?`, `exact_only?`, `reset?` | Updates & persists per-package Thompson NFA filters, returns updated `FilterState` |
 | `import_mappings` | No | `project_id?`, `path?`, `content?`, `format?` (`auto`\|`proguard`\|`tiny2`\|`tiny_v2`\|`jobf`), `overwrite?` | Imports ProGuard/R8, Tiny v2, or JOBF renames into `.dexrs-project.json`, replans aliases, returns import report |
 | `export_mappings` | Yes | `project_id?`, `format?` (`proguard`\|`tiny2`\|`tiny_v2`\|`jobf`) | Exports active user renames in ProGuard, Tiny v2 (`tiny_v2`), or JOBF format |
+| `eval_method` | Yes | `project_id?`, `method`, `args?`, `mocks?`, `overlays?`, `wires?`, `setup_calls?`, `capture_calls?`, `http_mocks?`, `device_profile?`, `use_jdk_helper?`, `use_runidbg?`, `trace_calls?`, `trace_limit?`, `trace_include?`, `trace_exclude?`, `trace_program_only?`, `max_fuel?`, `max_depth?` | One-shot sandboxed DEX (and optional ARM64 `runidbg`) execution returning value/exception, trace, `captured_artifacts`, `captured_events`, `missing_env`, and fuel used |
+| `eval_session_open` | No | `project_id?`, `overlays?`, `wires?`, `mocks?`, `http_mocks?`, `capture_calls?`, `device_profile?`, `use_jdk_helper?`, `use_runidbg?`, `max_fuel?`, `max_depth?` | Opens a persistent local sandbox eval session (`EvalSessionPool`, max 8 sessions, 10-min idle reap; disabled on remote HTTP) returning `session_id` |
+| `eval_session_call` | No | `session_id`, `method`, `args?`, `trace_calls?`, `trace_limit?`, `trace_include?`, `trace_exclude?`, `trace_program_only?`, `max_fuel?`, `max_depth?` | Calls a method on an open persistent eval session preserving heap, statics, `SandboxVfs`, and `runidbg` state across turns |
+| `eval_session_close` | No | `session_id` | Closes a persistent eval session and joins its worker thread cleanly |
 
 ### 5.3 MCP resources, templates, and prompts
 

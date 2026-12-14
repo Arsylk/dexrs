@@ -27,14 +27,20 @@ dexrs info app.apk
 # Disassemble a class to reassemblable smali with DEX code-unit offsets
 dexrs disasm app.apk --class com.example.Auth --offsets
 
-# Decompile a class to Java with string decryption, CFG deobfuscation, and smart naming
+# Decompile a class to Java with string decryption, CFG deobfuscation, smart naming, and inline R.* comments
 dexrs decompile app.apk --class com.example.Auth \
-  --plugins string-decrypt,cfg-deobf,smart-naming
+  --plugins string-decrypt,cfg-deobf,smart-naming --resolve-resources
 
-# Evaluate a decryptor or helper method directly in the sandboxed VM
+# Unpack a stage-2 DEX dropper headlessly in one command (pure Rust, zero overlays)
+dexrs unpack dropper.apk -o ./unpacked
+
+# Evaluate a decryptor or native JNI entrypoint in the sandboxed VM (with optional ARM64 runidbg co-emulation)
 dexrs eval app.apk \
   --method "Lcom/example/Crypto;->dec(Ljava/lang/String;)Ljava/lang/String;" \
   --arg "str:aGVsbG8="
+
+dexrs eval protected.apk --runidbg --dump-artifacts ./recovered \
+  --method "Lcom/example/Loader;->init(Landroid/content/Context;)V" --arg "context:"
 
 # Export an APK to Kotlin (falling back to Java per unit when needed)
 dexrs export app.apk -o ./out --target kotlin
@@ -52,11 +58,13 @@ dexrs plugins
 - **Java and Kotlin decompilation.** Infers types, structures control flow from the dominance tree, and recovers Java or Kotlin declarations. Under `--target kotlin`, it decodes `kotlin.Metadata`, recognizes R8-obfuscated Kotlin, coroutine, and Compose runtime calls by bytecode shape, elides Compose compiler boilerplate (`--compose-plain` turns this off), and inverts coroutine state machines.
 - **Re-lowering verifier.** Re-lowers emitted Java and Kotlin AST back to SSA and checks simulation equivalence against the original IR (`--verify off|report|enforce`, defaulting to `off` for Java and `enforce` for Kotlin). Methods that fail degrade through explicit fallback tiers instead of emitting broken code. Packer-hollowed and ART-rejected bodies get a distinct placeholder comment.
 - **Optional plugins.** Compiled behind Cargo features (`--no-default-features` strips them) and inert unless passed with `--plugins`:
-  - `string-decrypt` folds constants, `<clinit>` key tables, cipher/digest helpers, and `Class.forName`/`Method.invoke` reflection chains under deterministic fuel limits (auto-reading `minSdkVersion` from binary `AndroidManifest.xml` on APKs).
-  - `cfg-deobf` eliminates opaque predicates (including whole-program `StaticIntRange` analysis across decoy static writes) and unflattens switch-dispatcher state machines with fail-closed IR verification.
+  - `string-decrypt` folds constants, `<clinit>` key tables, cipher/digest/zlib helpers, exact Android utilities (`PointF.length`, `TextUtils.indexOf`, hibyte `String`), and `Class.forName`/`Method.invoke` reflection chains under deterministic fuel limits (auto-reading `minSdkVersion` from binary `AndroidManifest.xml` on APKs).
+  - `cfg-deobf` eliminates opaque predicates (whole-program `StaticIntRange`, 2-counter parity, MBA `(x & y) + (x | y)`), slices provably dead-junk static/instance field arithmetic (`% 128` DexGuard counters), and unflattens switch-dispatcher state machines with fail-closed IR verification.
   - `smart-naming` renames locals, fields, classes, and trivial accessors from types and class hierarchy.
-- **Sandboxed VM evaluator.** `dexrs eval` (plus MCP `eval_method` and LSP `dexrs/eval`) runs any target DEX method interactively inside `dexrs-vm` with fuel limits, on-demand `<clinit>`, mockable framework calls, and zero host execution of target bytecode.
-- **LSP and MCP servers.** `dexrs lsp`, `dexrs mcp`, and `dexrs serve` share an on-demand engine that indexes symbols, strings, xrefs, call graphs, binary `AndroidManifest.xml`, and `resources.arsc` upfront, then decompiles classes lazily into a disk cache. Renames, comments, and package filters persist in `<input>.dexrs-project.json`.
+- **Headless sandboxed VM, malware unpacker, & ARM64 JNI co-emulation.**
+  - `dexrs unpack <apk> -o <dir>` auto-discovers `Application` / `appComponentFactory` from binary `AndroidManifest.xml`, runs `attachBaseContext` (and optional `--run-on-create`) inside `dexrs-vm`, models the empirical Android Packer SDK (`ActivityThread`, `LoadedApk`, `ContextImpl`, `PackageManager`/`SigningInfo`, `Resources.getIdentifier`, `AssetManager`, `SandboxVfs`, pure-Rust `ZipFile` & collections), and atomically dumps recovered stage-2 DEX/JAR artifacts plus `unpack-report.json`.
+  - `dexrs eval` (plus MCP `eval_method` / `eval_session_{open,call,close}` and LSP `dexrs/eval` / `dexrs/evalSession*`) supports non-mutating `--overlay` (`.dex`/`.java` with built-in `Ldexrs/Vm;` bridge), `--wire` method redirects, `--mock` / `--mock-http`, `--capture-call`, offline C2/DNS/Socket/`Runtime.exec` capture (`captured_events`), unlimited filtered call traces, and optional bidirectional DEX ↔ ARM64 `.so` co-emulation via `--runidbg` (including `base.apk` VFS mounting and SIMD guest-heap DEX scanning).
+- **LSP and MCP servers.** `dexrs lsp`, `dexrs mcp` (**32 MCP tools**, including persistent multi-turn sandbox eval sessions), and `dexrs serve` share an on-demand engine that indexes symbols, strings, xrefs, call graphs, binary `AndroidManifest.xml`, and `resources.arsc` upfront (with inline `R.*` annotations), then decompiles classes lazily into a disk cache. Renames, comments, and package filters persist in `<input>.dexrs-project.json`.
 - **Deterministic output.** Passes use fuel budgets rather than wall-clock timeouts. Exports are byte-identical from 1 to 16 threads, and `export --nav` emits `nav.jsonl` cross-references with zero overhead when off.
 
 ## LSP and MCP
@@ -115,6 +123,9 @@ See [`examples/`](examples/README.md) for full before-and-after decompilation sh
 - [**Alien (`byte[]` XOR loops)**](examples/alien-xor-loop.md): auto-reads `minSdkVersion` from `AndroidManifest.xml` and collapses a 45-line multi-loop decryptor to `return "cuvudshdhdfhdfh";`.
 - [**Vultur (`char[]` arrays)**](examples/vultur-char-arrays.md): folds `fill-array-data` `char[]` strings and drops dead calls across 167 methods.
 - [**Anubis / NP Manager (CFG flattening + `dexrs eval`)**](examples/anubis-np-manager-cfg.md): prunes decoy-write opaque predicates, partially unflattens the switch dispatcher, and decrypts live payloads via `dexrs eval`.
+- [**DexGuard / Heavy Obfuscation**](examples/dexguard-heavy-obfuscation.md): slices dead-junk `% 128` counters (`-93.6%` to `-100%`), folds `PointF.length` / `TextUtils.indexOf` reflection tables, and eliminates `103 -> 0` enum and `100%` of irreducible CFG fallbacks on `heavy-obfuscate11.dex`.
+- [**Headless Malware Unpacking (`dexrs unpack`)**](examples/headless-apk-unpacker.md): one-command pure-Rust unpack of an RC4 + ZIP stage-2 dropper (`e985cac8fa7d`), plus offline C2/process capture and `--overlay`/`--wire` recipes.
+- [**DEX ↔ ARM64 `.so` Co-Emulation (`--runidbg`)**](examples/dex-arm64-runidbg-coemulation.md): bidirectional JNI co-emulation with `base.apk` VFS mounting, live ART `DexFile` access, and SIMD guest-heap DEX recovery.
 - [**Kotlin & Coroutines**](examples/kotlin-and-coroutines.md): recovered Kotlin classes, properties, `suspend` functions, and `iterator` builders under `--target kotlin`.
 
 ## Numbers
@@ -124,17 +135,18 @@ Tested against `dexdump`, `baksmali`, `javap`, `javac`, `kotlinc 2.4.21`, JVM ex
 | Check | Result |
 |---|---|
 | Disassembly parity | 100% match with `dexdump -d` across 7.0M real-APK instructions; 100% `baksmali`/`smali` round-trip |
-| Re-lowering verifier | 100% tier-1 pass on Java (`1,733/1,733`) and Kotlin (`332/332` d8, `360/360` R8, `23/23` Compose) fixtures; 100% mutation kills |
+| Re-lowering verifier | 100% tier-1 pass on Java (`1,733/1,733`) and Kotlin (`332/332` d8, `360/360` R8, `23/23` Compose) fixtures; `1.75%` tier-1 rejection on 454k-method `mobywatel` (`-49.9%` since v0.4); `1,905/1,905` mutation kills (`0` surviving) |
 | Kotlin recompilation | `95.2%` d8 (`414/435`) and `94.1%` R8 (`413/439`) fixture methods recompile with `kotlinc 2.4.21`; 0 execution diffs |
 | Coroutine inversion | `88/90` fixture machines; `8,475/11,187` (`75.8%`) on a 151 MB R8 Kotlin APK (`90.5%` Kotlin units, 0 raw state machines in `.kt`) |
+| Heavy-obfuscation DEX suite | `0` `structure: irreducible` across all 5 `heavy-obfuscate*.dex` samples; `heavy-obfuscate11.dex`: `0` enum & tier-3 type fallbacks (`103 -> 0`), `% 128` counters `-100%` |
 | 321-APK corpus | `0.079%` Java fallback (`5,071 / 6.39M` methods), `0.409%` Kotlin fallback (`25,652 / 6.27M`), 0 crashes or timeouts |
 | Batch export speed | 151 MB / 112,887-class APK exported to Kotlin in ~52 s (`~81 s` verified) on 8 threads; 0 byte diffs between 1 and 16 threads |
 | Interactive server (112,887 classes) | Cold open `1.70 s`, `workspace/symbol` `5.51 ms`, `get_xrefs` `0.51 ms`, cold decompile median `2.81 ms`, live rename `44.7 ms` |
 
 ## Limitations
 
-- **No GUI.** Use the CLI, connect an LSP editor, or pair it with an MCP client.
-- **Static analysis only.** `dexrs` does not unpack encrypted or method-extracting shells at runtime. Dump the DEX from memory first and pass the dump in.
+- **No GUI.** Use the CLI, connect an LSP editor (such as [dexrs.nvim](https://github.com/Arsylk/dexrs.nvim)), or pair it with an MCP client.
+- **Headless function/packer emulation only (no full Android OS/UI or `libart.so` internals).** `dexrs unpack` and `dexrs eval` (with optional `--runidbg`) handle pure-Java/Kotlin droppers, reflection loaders, and ARM64 JNI libraries headlessly, but native packers that hook `libart.so` C++ internals (e.g. Dobby/ART runtime method-body extraction shells) still require a live device memory dump first.
 - **No APK repackaging or ODEX/VDEX/CDEX.** Binary `AndroidManifest.xml`, binary XML files, and `resources.arsc` lookups are built in, while full APK resource reconstruction and smali re-patching are not.
 - **Conservative Kotlin recovery.** On heavily R8-obfuscated APKs, around a quarter of complex coroutine machines and inlined Compose calls fall back to Java rather than emitting unverified Kotlin. APKs stripped with `-dontkeepkotlinmetadata` require `--kotlin-stripped=auto`.
 

@@ -2,6 +2,31 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.8.0] - 2026-12-14
+
+Waves 16–17 release: empirical Android Packer SDK & anti-emulator surface (`android_packer_sdk.rs`, lazy `O(log n)` `Resources.getIdentifier`, JNI field parity), DexGuard / heavy-obfuscation deobfuscation & fallback elimination (`103 -> 0` enum fallbacks and `0` irreducible CFG fallbacks across all 5 `heavy-obfuscate*.dex` samples, `% 128` counters `-93.6%` to `-100%`), and another `-23.2%` sound verifier push (`mobywatel` Tier-1 rejections `10,403 -> 7,985`, `1.75%`, with `0` surviving mutations).
+
+### Highlights
+
+- **Empirical Android Packer SDK & JNI Parity (`dexrs-vm`, `dexrs-plugin`, `dexrs-server`, `dexrs`)**
+  - Added `crates/dexrs-vm/src/android_packer_sdk.rs` prioritized from 510 live Android device JNI traces (47 apps): `ActivityThread`/`AppGlobals`/`LoadedApk`/`ContextImpl`/`ApplicationPackageManager`/`AppBindData`/`Instrumentation`/`WeakReference`/`ArrayMap`/`SparseArray`, `SigningInfo` + API 33 flags, `Process.isIsolated()`, `VMRuntime.setHiddenApiExemptions()`, `DexFile.getClassNameList`, `BinderInternal`/`ServiceManager`/`IPackageManager$Stub`, `AssetManager.list`, `DisplayMetrics`, `SensorManager`/`Sensor`, `ActivityManager`, `ConnectivityManager`/`NetworkCapabilities`, `TelephonyManager`, `Settings$Global`, `Environment`, `Intent` extras/setters, `TextUtils`, `Pair`, `ComponentName`, `Build` extras, `UUID.randomUUID()`, and `SecureRandom`.
+  - Added lazy `OnceLock` `O(log n)` `ResourceTable::lookup_identifier` (`crates/dexrs-server/src/arsc.rs`) powering `Resources.getIdentifier(name, defType, defPackage)` across CLI, MCP, and LSP.
+  - Added full JNI `get_field`/`set_field` parity on `ContextImpl`/`Application`/`ActivityThread`/`LoadedApk` in `JniVmView`.
+- **DexGuard & Heavy-Obfuscation Deobfuscation (`dexrs-vm`, `dexrs-deobf`)**
+  - Ported exact `android.graphics.PointF.length(FF)F` (axis-aligned, `0`, `Inf`, `NaN`), `TextUtils.indexOf`/`lastIndexOf` empty-string fast paths, and deprecated hibyte `String([BI)V` / `([BIII)V` constructors.
+  - Fixed static-array null-check immutability (`scan/`), commutative bitwise parity (`scan/junk.rs`), and loop-carried constant phis (`stage/fold.rs`).
+  - Added DexGuard 2-counter parity + MBA `(x & y) + (x | y)` opaque predicates (`cfg/opaque.rs`) and verifier-gated dead-junk field-arithmetic slicing (`cfg/junk_fields.rs`, excluding `volatile` fields).
+  - Measured across `/opt/github/jadx/samples/heavy-obfuscate*.dex`: `heavy-obfuscate11.dex` cleaned `370 -> 555`, `% 128` counters `59 -> 0` (`-100%`), `PointF.length` `2 -> 0`; `heavy-obfuscate18.dex` cleaned `4,215 -> 9,466` (`+124%`), `folds.branch` `2,946 -> 9,988`, `% 128` counters `18,170 -> 1,163` (`-93.6%`), `PointF.length` `284 -> 0`.
+- **Zero Enum, Type, & Irreducible Fallbacks on Heavy-Obfuscation Targets (`dexrs-idioms`, `dexrs-types`, `dexrs-structure`)**
+  - Recognized external `kotlin.enums.EnumEntriesKt.enumEntries`, narrowed integral ordinal literals, and R8-stripped enum constructor parameters (`CtorDrop` with erased signature collision checks) — cutting `heavy-obfuscate11.dex` `class-level fallback: enum` `103 -> 0` (`-100%`).
+  - Upgraded `dexrs-structure` `split_sccs` to linear-growth Controlled Node Splitting + inner-loop irreducible peeling — eliminating `100%` of `structure: irreducible` fallbacks across all 5 `heavy-obfuscate*.dex` samples (`5 -> 0` on `ho11`, `2 -> 0` on `ho18`, `1 -> 0` on `ho6`).
+  - Fixed stale parameter ranges overriding external classes (preserving supertype/widened-`Object` guards), tail-recursive `@0000` parameter loop phis, `aget-boolean` in `or-int` (`LOGIC` priority), and chained interface `Phi` specialization — cutting `heavy-obfuscate11.dex` Tier-3 `types` `18 -> 0` (`-100%`).
+- **Sound Verifier Accuracy Push (`dexrs-verify`)**
+  - Added lock-step catch-free `Goto` stepping and acyclic pure-only `Goto` trampoline stepping in `sim.rs`, D8/Kotlin lambda forwarder unboxing & capture alignment, pure Kotlin `Companion`/`object INSTANCE` `class_is_init_free`, multi-op accessor inlining with strict `<clinit>` ordering, `class_ctors_always_init_owner` + coinductive owner-capture proofs, phi-arm & Java-only null-guarded `CheckCast` canonicalization, `String.toString()` & adjacent constant `StringBuilder` append merging, constant `NewArray` sinking, and merged `Object.<init>` hoisting.
+  - Cut `mobywatel` Tier-1 `verify.rejected` `10,403 -> 7,985` (`-23.2%`, `1.75%`, `-49.9%` since v0.4), `hink` `975 -> 594` (`-39.1%`), `heavy-obfuscate11.dex` `903 -> 555` (`-38.5%`, hidden absorbed `539 -> 59`), and `kotlin_fixtures_r8_under_java` `29 -> 7` — with **`0` surviving mutations** across `1,261` Java + `644` Kotlin mutations.
+- **Docs & Examples**: updated `README.md`, `docs/VM.md`, `docs/DAEMON.md`, and added 3 new real-world showcases in `examples/` (`headless-apk-unpacker.md`, `dex-arm64-runidbg-coemulation.md`, `dexguard-heavy-obfuscation.md`).
+- **Verification**: full `./scripts/check.sh --apk` green (`3,477/3,477` dev, `267/267` release oracles/deobf/mutation, `63/63` real-APK = **`3,807/3,807` passed, 0 failed**, `192/192` neutrality, 0 clippy/rustdoc warnings).
+
 ## [0.7.0] - 2026-12-14
 
 Wave 15 release: one-command `dexrs unpack <apk> -o <dir>`, pure-Rust sandbox collections (`HashMap`/`LinkedHashMap`/`HashSet`/`LinkedList`), offline C2 & process capture sinks (`captured_events`), `--capture-call` buffer tap, persistent multi-turn MCP/LSP eval sessions (32 MCP tools), and a `-34.7%` sound `mobywatel` verifier rejection push.
