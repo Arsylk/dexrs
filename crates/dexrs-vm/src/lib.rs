@@ -44,7 +44,10 @@ pub mod value;
 pub mod vfs;
 
 pub use android_sandbox::{MAX_ANDROID_JSON_NODES, PrefValue};
-pub use dexrs_plugin::{EvalArtifact, EvalArtifactKind, StageFacts, WireArray, WireValue};
+pub use dexrs_plugin::{
+    EvalArtifact, EvalArtifactKind, EvalCapturedEvent, EvalEventKind, EvalHttpMock, StageFacts,
+    WireArray, WireValue,
+};
 pub use eval::{
     CallArg, CallOutcome, Effects, EvalCx, Evaluator, Frame, MAX_DEPTH, MEMO_LIMIT,
     OutParamOutcome, Provenance, Returned, RootCall, arith,
@@ -62,9 +65,10 @@ pub use policy::{
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use refusal::{EvalResult, Reason, Refusal, refuse};
 pub use sandbox::{
-    MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL, MAX_TRACE_ENTRIES, MissingEnv,
-    MissingEnvKind, SandboxReport, SandboxRequest, escape_non_ascii_unicode, eval_sandbox,
-    eval_sandbox_report, unescape_java_unicode,
+    MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MAX_MISSING_ENV, MAX_SANDBOX_DEPTH,
+    MAX_SANDBOX_FUEL, MAX_TOTAL_EVENT_BODY_BYTES, MAX_TRACE_ENTRIES, MissingEnv, MissingEnvKind,
+    SandboxReport, SandboxRequest, escape_non_ascii_unicode, eval_sandbox, eval_sandbox_report,
+    unescape_java_unicode,
 };
 pub use session::SandboxSession;
 pub use stack::StackFrame;

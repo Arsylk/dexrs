@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 
 use dexrs_json::JsonValue;
 use dexrs_plugin::{
-    EvalArtifact, EvalCallerOverride, EvalMethodOverride, EvalMissingEnv, EvalMock, EvalOverlay,
-    EvalReport, EvalResponse, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry,
-    EvalWire, MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
+    EvalArtifact, EvalCallerOverride, EvalCapturedEvent, EvalHttpMock, EvalMethodOverride,
+    EvalMissingEnv, EvalMock, EvalOverlay, EvalReport, EvalResponse, EvalSessionCloseResult,
+    EvalSessionOpenResult, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire,
+    MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
 };
 
 use crate::index_ext::parse_hex_bytes_bounded;
@@ -80,6 +81,30 @@ pub const MAX_INLINE_ARTIFACT_B64_BYTES: usize = 256 * 1024;
 /// single evaluation response (2 MiB); once exhausted, subsequent payloads omit `"base64"` and
 /// set `"base64_truncated": true`.
 pub const MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum captured runtime events rendered inline in an evaluation response.
+pub const MAX_INLINE_EVENTS: usize = 128;
+
+/// Maximum raw byte length of a single captured event body inlined as `"body_base64"` (64 KiB);
+/// larger payloads omit `"body_base64"` and set `"body_base64_truncated": true`.
+pub const MAX_INLINE_EVENT_BODY_BYTES: usize = 64 * 1024;
+
+/// Maximum cumulative raw byte length across all captured event bodies inlined as `"body_base64"`
+/// in a single evaluation response (1 MiB); once exhausted, subsequent payloads omit
+/// `"body_base64"` and set `"body_base64_truncated": true`.
+pub const MAX_TOTAL_INLINE_EVENT_BODY_BYTES: usize = 1024 * 1024;
+
+/// Maximum number of `capture_calls` method descriptor/substring patterns accepted per request.
+pub const MAX_CAPTURE_CALL_PATTERNS: usize = 32;
+
+/// Maximum number of `http_mocks` entries accepted per request.
+pub const MAX_HTTP_MOCKS: usize = 32;
+
+/// Maximum response body byte length accepted for a single `http_mocks` entry (256 KiB).
+pub const MAX_HTTP_MOCK_BODY_BYTES: usize = 256 * 1024;
+
+/// Maximum byte length accepted for an HTTP mock `url_prefix` string.
+const MAX_HTTP_MOCK_URL_PREFIX_BYTES: usize = 4096;
 
 /// Maximum UTF-16 code units accepted in a single input string argument (1 Mi code units).
 pub const MAX_EVAL_STRING_CHARS: usize = 1_048_576;
@@ -1183,6 +1208,15 @@ const ALLOWED_OVERLAY_KEYS: &[&str] = &[
 
 const ALLOWED_SETUP_CALL_KEYS: &[&str] = &["method", "class", "name", "descriptor", "args"];
 
+const ALLOWED_HTTP_MOCK_KEYS: &[&str] = &[
+    "url_prefix",
+    "urlPrefix",
+    "status",
+    "body",
+    "body_base64",
+    "bodyBase64",
+];
+
 fn reject_unknown_object_keys(v: &JsonValue, allowed: &[&str], kind: &str) -> Result<(), String> {
     if let JsonValue::Object(members) = v {
         for (key, _) in members {
@@ -1598,6 +1632,128 @@ fn parse_one_setup_call(v: &JsonValue) -> Result<EvalSetupCall, String> {
     Ok(EvalSetupCall { target, args })
 }
 
+/// Parses an optional bounded array (`<= MAX_CAPTURE_CALL_PATTERNS`) of non-empty method
+/// descriptor/substring patterns for `capture_calls` (decoding Java `\uXXXX` escapes once).
+pub fn parse_eval_capture_calls(val: Option<&JsonValue>) -> Result<Vec<String>, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(len) = json_array_len(v) else {
+        return Err("`capture_calls` must be a JSON array of strings".to_owned());
+    };
+    if len > MAX_CAPTURE_CALL_PATTERNS {
+        return Err(format!(
+            "`capture_calls` length {len} exceeds limit of {MAX_CAPTURE_CALL_PATTERNS}"
+        ));
+    }
+    let items = v.items();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let raw = item
+            .as_string()
+            .ok_or_else(|| format!("`capture_calls[{idx}]` must be a string"))?;
+        if raw.len() > MAX_EVAL_TRACE_FILTER_LEN {
+            return Err(format!(
+                "`capture_calls[{idx}]` length {} exceeds limit of {MAX_EVAL_TRACE_FILTER_LEN} bytes",
+                raw.len()
+            ));
+        }
+        let decoded = unescape_java_unicode(&raw)
+            .map_err(|e| format!("invalid `capture_calls[{idx}]`: {e}"))?;
+        if decoded.trim().is_empty() {
+            return Err(format!("`capture_calls[{idx}]` must be non-empty"));
+        }
+        out.push(decoded);
+    }
+    Ok(out)
+}
+
+/// Parses an optional bounded array (`<= MAX_HTTP_MOCKS`) of offline [`EvalHttpMock`] entries.
+///
+/// Each item must be a JSON object allowing ONLY:
+/// - `url_prefix` / `urlPrefix`: optional string (default `""` matching any URL)
+/// - `status`: optional integer `100..=599` (default `200`)
+/// - `body`: optional UTF-8 string (`<= 256 KiB`), mutually exclusive with `body_base64`
+/// - `body_base64` / `bodyBase64`: optional RFC 4648 Base64 string (`<= 256 KiB` decoded)
+pub fn parse_eval_http_mocks(val: Option<&JsonValue>) -> Result<Vec<EvalHttpMock>, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(len) = json_array_len(v) else {
+        return Err("`http_mocks` must be a JSON array".to_owned());
+    };
+    if len > MAX_HTTP_MOCKS {
+        return Err(format!(
+            "`http_mocks` length {len} exceeds limit of {MAX_HTTP_MOCKS}"
+        ));
+    }
+    let items = v.items();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let mock = parse_one_http_mock(item)
+            .map_err(|e| format!("invalid http mock at `http_mocks[{idx}]`: {e}"))?;
+        out.push(mock);
+    }
+    Ok(out)
+}
+
+fn parse_one_http_mock(v: &JsonValue) -> Result<EvalHttpMock, String> {
+    if !matches!(v, JsonValue::Object(_)) {
+        return Err("http mock entry must be a JSON object".to_owned());
+    }
+    reject_unknown_object_keys(v, ALLOWED_HTTP_MOCK_KEYS, "http mock")?;
+
+    let url_prefix = strict_opt_str_aliases(v, &["url_prefix", "urlPrefix"])?.unwrap_or_default();
+    if url_prefix.len() > MAX_HTTP_MOCK_URL_PREFIX_BYTES {
+        return Err(format!(
+            "`url_prefix` length {} exceeds limit of {MAX_HTTP_MOCK_URL_PREFIX_BYTES} bytes",
+            url_prefix.len()
+        ));
+    }
+    if url_prefix.contains('\0') {
+        return Err("`url_prefix` must not contain NUL bytes".to_owned());
+    }
+
+    let status = match v.get("status") {
+        None | Some(JsonValue::Null) => 200u16,
+        Some(sv) => {
+            let n = sv
+                .as_i64()
+                .ok_or_else(|| "`status` must be an integer between 100 and 599".to_owned())?;
+            u16::try_from(n)
+                .ok()
+                .filter(|&code| (100..=599).contains(&code))
+                .ok_or_else(|| format!("`status` must be between 100 and 599, got {n}"))?
+        }
+    };
+
+    let body_text = strict_opt_str_aliases(v, &["body"])?;
+    let body_b64 = strict_opt_str_aliases(v, &["body_base64", "bodyBase64"])?;
+    if body_text.is_some() && body_b64.is_some() {
+        return Err("http mock must specify either `body` or `body_base64`, not both".to_owned());
+    }
+
+    let body = if let Some(text) = body_text {
+        if text.len() > MAX_HTTP_MOCK_BODY_BYTES {
+            return Err(format!(
+                "`body` length {} exceeds limit of {MAX_HTTP_MOCK_BODY_BYTES} bytes",
+                text.len()
+            ));
+        }
+        text.into_bytes()
+    } else if let Some(b64) = body_b64 {
+        decode_base64(&b64, MAX_HTTP_MOCK_BODY_BYTES)?
+    } else {
+        Vec::new()
+    };
+
+    Ok(EvalHttpMock {
+        url_prefix: url_prefix.into_boxed_str(),
+        status,
+        body,
+    })
+}
+
 fn strict_opt_str_aliases(obj: &JsonValue, keys: &[&str]) -> Result<Option<String>, String> {
     let mut chosen: Option<(&str, String)> = None;
     for &key in keys {
@@ -1774,8 +1930,8 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
     JsonValue::Object(members)
 }
 
-/// Serializes an [`EvalReport`] into a clean, bounded [`JsonValue`], appending `missing_env`
-/// and `captured_artifacts` whenever non-empty.
+/// Serializes an [`EvalReport`] into a clean, bounded [`JsonValue`], appending `missing_env`,
+/// `captured_artifacts`, and `captured_events` whenever non-empty.
 #[must_use]
 pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
     let mut obj = eval_response_to_json(&report.response);
@@ -1793,23 +1949,121 @@ pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
             }
         }
         if !report.artifacts.is_empty() {
-            let mut remaining_inline_bytes = MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES;
-            let items: Vec<JsonValue> = report
-                .artifacts
-                .iter()
-                .take(MAX_INLINE_ARTIFACTS)
-                .map(|art| artifact_to_json(art, &mut remaining_inline_bytes))
-                .collect();
+            let (items, truncated) = artifacts_to_json(&report.artifacts);
             members.push(("captured_artifacts".to_owned(), JsonValue::Array(items)));
-            if report.artifacts.len() > MAX_INLINE_ARTIFACTS {
+            if truncated {
                 members.push((
                     "captured_artifacts_truncated".to_owned(),
                     JsonValue::Bool(true),
                 ));
             }
         }
+        if !report.events.is_empty() {
+            let (items, truncated) = events_to_json(&report.events);
+            members.push(("captured_events".to_owned(), JsonValue::Array(items)));
+            if truncated {
+                members.push((
+                    "captured_events_truncated".to_owned(),
+                    JsonValue::Bool(true),
+                ));
+            }
+        }
     }
     obj
+}
+
+/// Serializes an [`EvalSessionOpenResult`] into a clean, bounded [`JsonValue`]:
+/// `{"session_id": "...", "setup_reports": [...]}`.
+#[must_use]
+pub fn eval_session_open_to_json(res: &EvalSessionOpenResult) -> JsonValue {
+    let setup_reports: Vec<JsonValue> = res.setup_reports.iter().map(eval_report_to_json).collect();
+    JsonValue::object([
+        ("session_id", JsonValue::str(&res.session_id)),
+        ("setup_reports", JsonValue::Array(setup_reports)),
+    ])
+}
+
+/// Serializes an [`EvalSessionCloseResult`] into a clean, bounded [`JsonValue`]:
+/// `{"closed": bool, "total_calls": u64, "total_fuel": u64, "captured_artifacts": [...], "captured_events": [...]}`.
+#[must_use]
+pub fn eval_session_close_to_json(res: &EvalSessionCloseResult) -> JsonValue {
+    let (artifacts, artifacts_truncated) = artifacts_to_json(&res.artifacts);
+    let (events, events_truncated) = events_to_json(&res.events);
+    let mut members = vec![
+        ("closed".to_owned(), JsonValue::Bool(res.closed)),
+        (
+            "total_calls".to_owned(),
+            JsonValue::Number(res.total_calls.to_string()),
+        ),
+        (
+            "total_fuel".to_owned(),
+            JsonValue::Number(res.total_fuel.to_string()),
+        ),
+        ("captured_artifacts".to_owned(), JsonValue::Array(artifacts)),
+    ];
+    if artifacts_truncated {
+        members.push((
+            "captured_artifacts_truncated".to_owned(),
+            JsonValue::Bool(true),
+        ));
+    }
+    members.push(("captured_events".to_owned(), JsonValue::Array(events)));
+    if events_truncated {
+        members.push((
+            "captured_events_truncated".to_owned(),
+            JsonValue::Bool(true),
+        ));
+    }
+    JsonValue::Object(members)
+}
+
+fn artifacts_to_json(artifacts: &[EvalArtifact]) -> (Vec<JsonValue>, bool) {
+    let mut remaining_inline_bytes = MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES;
+    let items: Vec<JsonValue> = artifacts
+        .iter()
+        .take(MAX_INLINE_ARTIFACTS)
+        .map(|art| artifact_to_json(art, &mut remaining_inline_bytes))
+        .collect();
+    (items, artifacts.len() > MAX_INLINE_ARTIFACTS)
+}
+
+fn events_to_json(events: &[EvalCapturedEvent]) -> (Vec<JsonValue>, bool) {
+    let mut remaining_inline_bytes = MAX_TOTAL_INLINE_EVENT_BODY_BYTES;
+    let items: Vec<JsonValue> = events
+        .iter()
+        .take(MAX_INLINE_EVENTS)
+        .map(|ev| event_to_json(ev, &mut remaining_inline_bytes))
+        .collect();
+    (items, events.len() > MAX_INLINE_EVENTS)
+}
+
+fn event_to_json(event: &EvalCapturedEvent, remaining_inline_bytes: &mut usize) -> JsonValue {
+    let mut members = vec![
+        ("kind".to_owned(), JsonValue::str(event.kind.as_str())),
+        ("target".to_owned(), JsonValue::str(&event.target)),
+        ("detail".to_owned(), JsonValue::str(&event.detail)),
+    ];
+    if let Some(body) = &event.body {
+        let head = body.get(..16).unwrap_or(body);
+        members.push((
+            "body_size".to_owned(),
+            JsonValue::Number(body.len().to_string()),
+        ));
+        members.push((
+            "body_head_hex".to_owned(),
+            JsonValue::str(&encode_hex(head)),
+        ));
+        if body.len() <= MAX_INLINE_EVENT_BODY_BYTES && body.len() <= *remaining_inline_bytes {
+            *remaining_inline_bytes -= body.len();
+            members.push((
+                "body_base64".to_owned(),
+                JsonValue::str(&encode_base64(body)),
+            ));
+        } else {
+            members.push(("body_base64_truncated".to_owned(), JsonValue::Bool(true)));
+        }
+    }
+    JsonValue::Object(members)
 }
 
 fn artifact_to_json(artifact: &EvalArtifact, remaining_inline_bytes: &mut usize) -> JsonValue {
@@ -2784,6 +3038,7 @@ mod tests {
                         .to_owned(),
             }],
             artifacts: Vec::new(),
+            events: Vec::new(),
         };
         let env_json = eval_report_to_json(&report_with_env);
         let env_items = env_json.get("missing_env").unwrap().items();
@@ -3149,6 +3404,7 @@ mod tests {
                     bytes: oversized,
                 },
             ],
+            events: Vec::new(),
         };
 
         let json = eval_report_to_json(&report);
@@ -3256,6 +3512,7 @@ mod tests {
             response: base_resp,
             missing_env: Vec::new(),
             artifacts: many,
+            events: Vec::new(),
         });
         assert_eq!(
             capped.get("captured_artifacts").unwrap().items().len(),
@@ -3267,5 +3524,334 @@ mod tests {
                 .and_then(JsonValue::as_bool),
             Some(true)
         );
+    }
+
+    #[test]
+    fn parses_capture_calls_and_http_mocks() {
+        // capture_calls: None/null -> empty, unescapes \uXXXX strictly once, enforces <= 32 non-empty
+        assert_eq!(
+            parse_eval_capture_calls(None).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_eval_capture_calls(Some(&JsonValue::Null)).unwrap(),
+            Vec::<String>::new()
+        );
+        let parsed = parse_eval_capture_calls(Some(&parse_json(
+            r#"["Ljavax/crypto/Cipher;->doFinal", "Lpkg/\\u0412ox;->\\u0435ay", "Lpkg/Once;->\\u005cu0435"]"#,
+        )))
+        .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                "Ljavax/crypto/Cipher;->doFinal".to_owned(),
+                "Lpkg/\u{0412}ox;->\u{0435}ay".to_owned(),
+                r"Lpkg/Once;->\u0435".to_owned(),
+            ]
+        );
+        let max_pats = JsonValue::Array(vec![JsonValue::str("a"); MAX_CAPTURE_CALL_PATTERNS]);
+        assert_eq!(
+            parse_eval_capture_calls(Some(&max_pats)).unwrap().len(),
+            MAX_CAPTURE_CALL_PATTERNS
+        );
+        let too_many_pats =
+            JsonValue::Array(vec![JsonValue::str("a"); MAX_CAPTURE_CALL_PATTERNS + 1]);
+        assert!(parse_eval_capture_calls(Some(&too_many_pats)).is_err());
+        for bad in [
+            r#""not-array""#,
+            r#"[""]"#,
+            r#"["   "]"#,
+            r"[123]",
+            r#"["\\uZZZZ"]"#,
+        ] {
+            assert!(
+                parse_eval_capture_calls(Some(&parse_json(bad))).is_err(),
+                "expected error for capture_calls `{bad}`"
+            );
+        }
+
+        // http_mocks: defaults, body, body_base64, camelCase aliases, strict bounds & unknown-key rejection
+        assert_eq!(parse_eval_http_mocks(None).unwrap(), Vec::new());
+        assert_eq!(
+            parse_eval_http_mocks(Some(&JsonValue::Null)).unwrap(),
+            Vec::new()
+        );
+        let mocks = parse_eval_http_mocks(Some(&parse_json(
+            r#"[
+                {},
+                {"url_prefix": "https://c2.example/api", "status": 201, "body": "{\"ok\":true}"},
+                {"urlPrefix": "https://cdn.example/bin", "status": 200, "bodyBase64": "AQID"},
+                {"url_prefix": "", "status": 599, "body_base64": "dead"}
+            ]"#,
+        )))
+        .unwrap();
+        assert_eq!(mocks.len(), 4);
+        assert_eq!(mocks[0].url_prefix.as_ref(), "");
+        assert_eq!(mocks[0].status, 200);
+        assert!(mocks[0].body.is_empty());
+        assert_eq!(mocks[1].url_prefix.as_ref(), "https://c2.example/api");
+        assert_eq!(mocks[1].status, 201);
+        assert_eq!(mocks[1].body, br#"{"ok":true}"#);
+        assert_eq!(mocks[2].url_prefix.as_ref(), "https://cdn.example/bin");
+        assert_eq!(mocks[2].body, vec![1, 2, 3]);
+        assert_eq!(mocks[3].status, 599);
+
+        let max_mocks = JsonValue::Array(vec![parse_json("{}"); MAX_HTTP_MOCKS]);
+        assert_eq!(
+            parse_eval_http_mocks(Some(&max_mocks)).unwrap().len(),
+            MAX_HTTP_MOCKS
+        );
+        let too_many_mocks = JsonValue::Array(vec![parse_json("{}"); MAX_HTTP_MOCKS + 1]);
+        assert!(parse_eval_http_mocks(Some(&too_many_mocks)).is_err());
+
+        let exact_body = "x".repeat(MAX_HTTP_MOCK_BODY_BYTES);
+        assert_eq!(
+            parse_eval_http_mocks(Some(&JsonValue::Array(vec![JsonValue::object([(
+                "body",
+                JsonValue::str(&exact_body),
+            )])])))
+            .unwrap()[0]
+                .body
+                .len(),
+            MAX_HTTP_MOCK_BODY_BYTES
+        );
+        let huge_body = "x".repeat(MAX_HTTP_MOCK_BODY_BYTES + 1);
+        assert!(
+            parse_eval_http_mocks(Some(&JsonValue::Array(vec![JsonValue::object([(
+                "body",
+                JsonValue::str(&huge_body),
+            )])])))
+            .is_err()
+        );
+
+        for bad in [
+            r#""not-array""#,
+            r"[123]",
+            r#"[{"status": 99}]"#,
+            r#"[{"status": 600}]"#,
+            r#"[{"status": "200"}]"#,
+            r#"[{"body": "hi", "body_base64": "aGk="}]"#,
+            r#"[{"body": "hi", "bodyBase64": "aGk="}]"#,
+            r#"[{"body_base64": "not-valid-b64!"}]"#,
+            r#"[{"url_prefix": "a", "urlPrefix": "b"}]"#,
+            r#"[{"unknown_key": 1}]"#,
+        ] {
+            assert!(
+                parse_eval_http_mocks(Some(&parse_json(bad))).is_err(),
+                "expected error for http_mocks `{bad}`"
+            );
+        }
+    }
+
+    #[test]
+    fn serializes_captured_events_and_session_open_close_with_cumulative_1mib_cap() {
+        use dexrs_plugin::EvalEventKind;
+
+        let base_resp = EvalResponse {
+            status: EvalStatus::Void,
+            value: None,
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 10,
+        };
+
+        let empty = eval_report_to_json(&EvalReport::from(base_resp.clone()));
+        assert!(empty.get("captured_events").is_none());
+        assert!(empty.get("captured_events_truncated").is_none());
+
+        // Single event without body, with small body, with exact 64 KiB body, and oversized 64 KiB + 1 body.
+        let small_body = b"beacon=1&token=xyz".to_vec();
+        let exact_body = vec![0x42u8; MAX_INLINE_EVENT_BODY_BYTES];
+        let over_body = vec![0xEEu8; MAX_INLINE_EVENT_BODY_BYTES + 1];
+        let report = EvalReport {
+            response: base_resp.clone(),
+            missing_env: Vec::new(),
+            artifacts: Vec::new(),
+            events: vec![
+                EvalCapturedEvent {
+                    kind: EvalEventKind::DnsLookup,
+                    target: "c2.example.org".into(),
+                    detail: "getByName".into(),
+                    body: None,
+                },
+                EvalCapturedEvent {
+                    kind: EvalEventKind::HttpRequest,
+                    target: "https://c2.example.org/checkin".into(),
+                    detail: "POST".into(),
+                    body: Some(small_body.clone()),
+                },
+                EvalCapturedEvent {
+                    kind: EvalEventKind::CallCapture,
+                    target: "Ljavax/crypto/Cipher;->doFinal([B)[B".into(),
+                    detail: "ret=byte[65536]".into(),
+                    body: Some(exact_body),
+                },
+                EvalCapturedEvent {
+                    kind: EvalEventKind::ProcessExec,
+                    target: "/system/bin/sh".into(),
+                    detail: "sh -c id".into(),
+                    body: Some(over_body),
+                },
+            ],
+        };
+        let json = eval_report_to_json(&report);
+        assert!(json.get("captured_events_truncated").is_none());
+        let evs = json.get("captured_events").unwrap().items();
+        assert_eq!(evs.len(), 4);
+
+        // 0: DnsLookup without body
+        assert_eq!(
+            evs[0].get("kind").and_then(JsonValue::as_string).as_deref(),
+            Some("dns_lookup")
+        );
+        assert!(evs[0].get("body_size").is_none());
+        assert!(evs[0].get("body_base64").is_none());
+        assert!(evs[0].get("body_base64_truncated").is_none());
+
+        // 1: HttpRequest with small body
+        assert_eq!(
+            evs[1].get("kind").and_then(JsonValue::as_string).as_deref(),
+            Some("http_request")
+        );
+        assert_eq!(
+            evs[1].get("body_size").and_then(JsonValue::as_u64),
+            Some(small_body.len() as u64)
+        );
+        assert_eq!(
+            evs[1]
+                .get("body_head_hex")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some(&encode_hex(&small_body[..16])[..])
+        );
+        let decoded = decode_base64(
+            &evs[1]
+                .get("body_base64")
+                .and_then(JsonValue::as_string)
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        assert_eq!(decoded, small_body);
+        assert!(evs[1].get("body_base64_truncated").is_none());
+
+        // 2: exact 64 KiB boundary inlined
+        assert!(evs[2].get("body_base64").is_some());
+        assert!(evs[2].get("body_base64_truncated").is_none());
+
+        // 3: 64 KiB + 1 truncated
+        assert!(evs[3].get("body_base64").is_none());
+        assert_eq!(
+            evs[3]
+                .get("body_base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
+        );
+
+        // Cumulative 1 MiB cap: 17 events * 64 KiB = 1088 KiB -> first 16 inlined (1024 KiB), 17th truncated!
+        let seventeen: Vec<EvalCapturedEvent> = (0..17)
+            .map(|i| EvalCapturedEvent {
+                kind: EvalEventKind::CallCapture,
+                target: format!("Lpkg/C;->m{i}()V").into(),
+                detail: "tap".into(),
+                body: Some(vec![i as u8; MAX_INLINE_EVENT_BODY_BYTES]),
+            })
+            .collect();
+        let cum_json = eval_report_to_json(&EvalReport {
+            response: base_resp.clone(),
+            missing_env: Vec::new(),
+            artifacts: Vec::new(),
+            events: seventeen,
+        });
+        let cum_evs = cum_json.get("captured_events").unwrap().items();
+        assert_eq!(cum_evs.len(), 17);
+        for item in &cum_evs[..16] {
+            assert!(item.get("body_base64").is_some());
+            assert!(item.get("body_base64_truncated").is_none());
+        }
+        assert!(cum_evs[16].get("body_base64").is_none());
+        assert_eq!(
+            cum_evs[16]
+                .get("body_base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
+        );
+
+        // > MAX_INLINE_EVENTS (129) truncates list and sets `captured_events_truncated: true`
+        let many: Vec<EvalCapturedEvent> = (0..=MAX_INLINE_EVENTS)
+            .map(|i| EvalCapturedEvent {
+                kind: EvalEventKind::SocketConnect,
+                target: format!("10.0.0.1:{i}").into(),
+                detail: "connect".into(),
+                body: None,
+            })
+            .collect();
+        let capped = eval_report_to_json(&EvalReport {
+            response: base_resp.clone(),
+            missing_env: Vec::new(),
+            artifacts: Vec::new(),
+            events: many,
+        });
+        assert_eq!(
+            capped.get("captured_events").unwrap().items().len(),
+            MAX_INLINE_EVENTS
+        );
+        assert_eq!(
+            capped
+                .get("captured_events_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
+        );
+
+        // Session open & close serializers
+        let open_json = eval_session_open_to_json(&EvalSessionOpenResult {
+            session_id: "sess-42".into(),
+            setup_reports: vec![EvalReport::from(base_resp)],
+        });
+        assert_eq!(
+            open_json
+                .get("session_id")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("sess-42")
+        );
+        assert_eq!(open_json.get("setup_reports").unwrap().items().len(), 1);
+
+        let close_json = eval_session_close_to_json(&EvalSessionCloseResult {
+            closed: true,
+            total_calls: 3,
+            total_fuel: 999,
+            artifacts: Vec::new(),
+            events: vec![EvalCapturedEvent {
+                kind: EvalEventKind::HttpRequest,
+                target: "https://c2.example/ping".into(),
+                detail: "GET".into(),
+                body: None,
+            }],
+        });
+        assert_eq!(
+            close_json.get("closed").and_then(JsonValue::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            close_json.get("total_calls").and_then(JsonValue::as_u64),
+            Some(3)
+        );
+        assert_eq!(
+            close_json.get("total_fuel").and_then(JsonValue::as_u64),
+            Some(999)
+        );
+        assert!(
+            close_json
+                .get("captured_artifacts")
+                .unwrap()
+                .items()
+                .is_empty()
+        );
+        assert_eq!(close_json.get("captured_events").unwrap().items().len(), 1);
     }
 }

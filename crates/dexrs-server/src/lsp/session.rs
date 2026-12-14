@@ -1542,6 +1542,9 @@ fn dispatch_request<W: Write + Send>(
         "dexrs/findCalls" => custom::handle_find_calls(ctx, params, cancel),
         "dexrs/findCallPath" => custom::handle_find_call_path(ctx, params, cancel),
         "dexrs/eval" => custom::handle_eval(ctx, params, cancel),
+        "dexrs/evalSessionOpen" => custom::handle_eval_session_open(ctx, params, cancel),
+        "dexrs/evalSessionCall" => custom::handle_eval_session_call(ctx, params, cancel),
+        "dexrs/evalSessionClose" => custom::handle_eval_session_close(ctx, params),
 
         _ => Err(RpcErrorObject::new(
             METHOD_NOT_FOUND,

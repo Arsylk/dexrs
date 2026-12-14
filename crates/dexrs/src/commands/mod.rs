@@ -22,6 +22,7 @@ pub mod runidbg;
 pub mod serve;
 #[cfg(feature = "server")]
 pub mod server_hooks;
+pub mod unpack;
 
 pub use classset::{
     ClassSetOptions, ClassSetProblem, ClassSetProblemKind, ClassSetSummary, InputKind,
@@ -42,3 +43,6 @@ pub use serve::{ServeHandle, start_daemon};
 pub use server_hooks::CliEvalService;
 #[cfg(feature = "server")]
 pub use server_hooks::{CliHookFactory, CliHookSession};
+pub use unpack::{
+    DEFAULT_UNPACK_FUEL, MAX_UNPACK_FUEL, RecoveredDexSummary, UnpackArgs, UnpackSummary, unpack,
+};

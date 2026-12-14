@@ -111,6 +111,7 @@ pub(crate) fn verify_kotlin_unit(
         input.program,
         input.unit,
         input.reference,
+        input.aliases,
         Some(kp),
         Some(k_in.inversions),
         &mut unit_fuel,

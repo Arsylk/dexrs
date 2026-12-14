@@ -17,9 +17,9 @@ use std::rc::Rc;
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{FieldId, InvokeKind, MethodId, Program, ProgramValue, TypeId};
 use dexrs_plugin::{
-    BuildStep, EvalApkContext, EvalArtifact, EvalMock, EvalRequest, EvalResponse, EvalStaticChange,
-    EvalTraceEntry, JdkSession, MemberRef, SessionCall, SessionReply, SessionValue, WireArray,
-    WireValue,
+    BuildStep, EvalApkContext, EvalArtifact, EvalCapturedEvent, EvalEventKind, EvalHttpMock,
+    EvalMock, EvalRequest, EvalResponse, EvalStaticChange, EvalTraceEntry, JdkSession, MemberRef,
+    SessionCall, SessionReply, SessionValue, WireArray, WireValue,
 };
 
 use crate::android_sandbox::{AndroidObj, AndroidSandboxState};
@@ -48,6 +48,43 @@ pub const MAX_TRACE_ENTRIES: usize = DEFAULT_TRACE_LIMIT;
 
 /// Upper bound on recorded [`MissingEnv`] diagnostics per sandbox evaluation.
 pub const MAX_MISSING_ENV: usize = 64;
+
+/// Upper bound on recorded [`EvalCapturedEvent`] entries per sandbox session.
+pub const MAX_CAPTURED_EVENTS: usize = 256;
+
+/// Upper bound on raw `body` bytes retained for any single [`EvalCapturedEvent`] (256 KiB).
+pub const MAX_CAPTURED_EVENT_BODY_BYTES: usize = 256 * 1024;
+
+/// Upper bound on cumulative raw `body` bytes retained across all [`EvalCapturedEvent`]s in one
+/// sandbox session (4 MiB).
+pub const MAX_TOTAL_EVENT_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Upper bound on UTF-8 byte length retained for [`EvalCapturedEvent::target`] (4 KiB).
+pub const MAX_EVENT_TARGET_BYTES: usize = 4 * 1024;
+
+/// Upper bound on UTF-8 byte length retained for [`EvalCapturedEvent::detail`] (8 KiB).
+pub const MAX_EVENT_DETAIL_BYTES: usize = 8 * 1024;
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes on a valid character boundary.
+#[must_use]
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.get(..end).unwrap_or("")
+}
+
+fn bound_box_str(s: Box<str>, max_bytes: usize) -> Box<str> {
+    if s.len() <= max_bytes {
+        s
+    } else {
+        Box::from(truncate_utf8_bytes(&s, max_bytes))
+    }
+}
 
 /// Maximum superclass chain depth walked during lazy `<clinit>` initialization.
 pub const MAX_SUPERCLASS_DEPTH: usize = 64;
@@ -155,6 +192,20 @@ impl<'h> SandboxRequest<'h> {
         self
     }
 
+    /// Configures method descriptor/substring patterns tapped into [`SandboxReport::events`].
+    #[must_use]
+    pub fn with_capture_calls(mut self, capture_calls: Vec<String>) -> Self {
+        self.policy.capture_calls = capture_calls;
+        self
+    }
+
+    /// Configures canned offline HTTP responses served by `HttpURLConnection` in sandbox mode.
+    #[must_use]
+    pub fn with_http_mocks(mut self, http_mocks: Vec<EvalHttpMock>) -> Self {
+        self.policy.http_mocks = http_mocks;
+        self
+    }
+
     /// Attaches an external [`SandboxHookHost`] callback for method interception.
     #[must_use]
     pub fn with_hook_host(mut self, host: &'h mut dyn SandboxHookHost) -> Self {
@@ -171,7 +222,8 @@ impl<'h> SandboxRequest<'h> {
 }
 
 /// Rich outcome of a sandbox evaluation, combining [`EvalResponse`] with structured
-/// [`MissingEnv`] diagnostics and captured [`EvalArtifact`] payloads.
+/// [`MissingEnv`] diagnostics, captured [`EvalArtifact`] payloads, and captured
+/// [`EvalCapturedEvent`] records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SandboxReport {
     /// Standard evaluation response (status, value, exception, trace, mutated statics, fuel).
@@ -181,6 +233,8 @@ pub struct SandboxReport {
     /// Binary artifacts captured during sandbox execution (dropped VFS files and dynamically
     /// loaded stage-2 DEX/JAR payloads).
     pub artifacts: Vec<EvalArtifact>,
+    /// Offline C2, DNS, socket, command-exec, and tapped-call events captured during this call.
+    pub events: Vec<EvalCapturedEvent>,
 }
 
 /// Decodes Java `\uXXXX` Unicode escape sequences anywhere in `input`, combining valid UTF-16
@@ -401,6 +455,13 @@ pub(crate) struct SandboxState<'a> {
     pub clock_ms: i64,
     /// Deterministic monotonic virtual uptime timestamp in milliseconds.
     pub uptime_ms: i64,
+    /// Session-wide captured runtime events (bounded by [`MAX_CAPTURED_EVENTS`]).
+    pub events: Vec<EvalCapturedEvent>,
+    /// Cumulative raw `body` bytes retained across `events` (bounded by [`MAX_TOTAL_EVENT_BODY_BYTES`]).
+    pub event_body_bytes: usize,
+    /// Persistent named heap objects saved via `"save_new:<key>:<Lpkg/Cls;>"` and retrieved via
+    /// `"reuse:<key>"` across [`SandboxSession::call`](crate::SandboxSession::call) invocations.
+    pub saved_objects: BTreeMap<String, ObjId>,
 }
 
 impl<'a> SandboxState<'a> {
@@ -426,7 +487,94 @@ impl<'a> SandboxState<'a> {
             vfs: SandboxVfs::new(pkg),
             clock_ms: INITIAL_VIRTUAL_CLOCK_MS,
             uptime_ms: INITIAL_VIRTUAL_UPTIME_MS,
+            events: Vec::new(),
+            event_body_bytes: 0,
+            saved_objects: BTreeMap::new(),
         }
+    }
+
+    /// Records a bounded runtime event into `self.events`, enforcing [`MAX_CAPTURED_EVENTS`],
+    /// [`MAX_EVENT_TARGET_BYTES`], [`MAX_EVENT_DETAIL_BYTES`], [`MAX_CAPTURED_EVENT_BODY_BYTES`],
+    /// and [`MAX_TOTAL_EVENT_BODY_BYTES`].
+    ///
+    /// Returns the index of the recorded event in `self.events`, or `None` when the event cap
+    /// has already been reached.
+    pub(crate) fn record_event(
+        &mut self,
+        kind: EvalEventKind,
+        target: impl Into<Box<str>>,
+        detail: impl Into<Box<str>>,
+        body: Option<Vec<u8>>,
+    ) -> Option<usize> {
+        if self.events.len() >= MAX_CAPTURED_EVENTS {
+            return None;
+        }
+        let bounded_body = body.and_then(|mut b| {
+            if b.len() > MAX_CAPTURED_EVENT_BODY_BYTES {
+                b.truncate(MAX_CAPTURED_EVENT_BODY_BYTES);
+            }
+            if b.is_empty() {
+                return Some(b);
+            }
+            let rem = MAX_TOTAL_EVENT_BODY_BYTES.saturating_sub(self.event_body_bytes);
+            if rem == 0 {
+                return None;
+            }
+            if b.len() > rem {
+                b.truncate(rem);
+            }
+            self.event_body_bytes = self.event_body_bytes.saturating_add(b.len());
+            Some(b)
+        });
+        let idx = self.events.len();
+        self.events.push(EvalCapturedEvent {
+            kind,
+            target: bound_box_str(target.into(), MAX_EVENT_TARGET_BYTES),
+            detail: bound_box_str(detail.into(), MAX_EVENT_DETAIL_BYTES),
+            body: bounded_body,
+        });
+        Some(idx)
+    }
+
+    /// Updates the `target` (when `Some`) and `detail` (when `Some`) of an already-recorded
+    /// event at `idx`, enforcing [`MAX_EVENT_TARGET_BYTES`] and [`MAX_EVENT_DETAIL_BYTES`]
+    /// without panicking.
+    pub(crate) fn update_event(&mut self, idx: usize, target: Option<&str>, detail: Option<&str>) {
+        let Some(ev) = self.events.get_mut(idx) else {
+            return;
+        };
+        if let Some(t) = target {
+            ev.target = Box::from(truncate_utf8_bytes(t, MAX_EVENT_TARGET_BYTES));
+        }
+        if let Some(d) = detail {
+            ev.detail = Box::from(truncate_utf8_bytes(d, MAX_EVENT_DETAIL_BYTES));
+        }
+    }
+
+    /// Appends `slice` incrementally to the `body` of an already-recorded event at `idx` in
+    /// `O(slice.len())` time, enforcing [`MAX_CAPTURED_EVENT_BODY_BYTES`] and
+    /// [`MAX_TOTAL_EVENT_BODY_BYTES`].
+    pub(crate) fn append_event_body(&mut self, idx: usize, slice: &[u8]) {
+        if slice.is_empty() {
+            return;
+        }
+        let Some(ev) = self.events.get_mut(idx) else {
+            return;
+        };
+        let cur_len = ev.body.as_ref().map_or(0, Vec::len);
+        let rem_event = MAX_CAPTURED_EVENT_BODY_BYTES.saturating_sub(cur_len);
+        let rem_total = MAX_TOTAL_EVENT_BODY_BYTES.saturating_sub(self.event_body_bytes);
+        let take = slice.len().min(rem_event).min(rem_total);
+        if take == 0 {
+            return;
+        }
+        let Some(accepted) = slice.get(..take) else {
+            return;
+        };
+        ev.body
+            .get_or_insert_with(Vec::new)
+            .extend_from_slice(accepted);
+        self.event_body_bytes = self.event_body_bytes.saturating_add(accepted.len());
     }
 
     /// Reads the current virtual wall-clock milliseconds and advances both clocks by 1 ms.
@@ -535,10 +683,11 @@ pub(crate) enum SandboxRootResult {
     Value(WireValue),
 }
 
-pub(crate) fn run_sandbox_root(
+pub(crate) fn run_sandbox_root_with_constructed(
     ev: &mut Evaluator<'_, '_>,
     program: &Program<'_>,
     req: &EvalRequest,
+    construct_args: &[(usize, String)],
 ) -> EvalResult<SandboxRootResult> {
     let names = ev.names(req.method)?;
     let kind = if let Some((cd, idx)) = program.method_def(req.method) {
@@ -563,6 +712,53 @@ pub(crate) fn run_sandbox_root(
 
     let mut args = Vec::with_capacity(req.args.len());
     for (i, w) in req.args.iter().enumerate() {
+        if let Some((_, cls_desc)) = construct_args.iter().find(|(idx, _)| *idx == i) {
+            let val = if cls_desc == "Landroid/content/Context;" {
+                ev.alloc_sandbox_context()?
+            } else if let Some(existing_idx) = cls_desc
+                .strip_prefix("same_arg:")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                args.get(existing_idx)
+                    .cloned()
+                    .ok_or(Refusal::new(Reason::Unmodelled, "same_arg index"))?
+            } else if let Some(rest) = cls_desc.strip_prefix("save_new:") {
+                let Some((key, target_cls)) = rest.split_once(':') else {
+                    return refuse(Reason::Unmodelled, "save_new syntax");
+                };
+                if key.is_empty() || target_cls.is_empty() {
+                    return refuse(Reason::Unmodelled, "save_new empty key or class");
+                }
+                let constructed = if target_cls == "Landroid/content/Context;" {
+                    ev.alloc_sandbox_context()?
+                } else {
+                    ev.construct_zero_arg_instance(target_cls)?
+                };
+                let EvalValue::Ref(id) = constructed else {
+                    return refuse(Reason::Unmodelled, "save_new non-object");
+                };
+                if let Some(sb) = ev.sandbox.as_mut() {
+                    sb.saved_objects.insert(key.to_owned(), id);
+                }
+                constructed
+            } else if let Some(key) = cls_desc.strip_prefix("reuse:") {
+                let Some(id) = ev
+                    .sandbox
+                    .as_ref()
+                    .and_then(|sb| sb.saved_objects.get(key).copied())
+                else {
+                    return refuse(Reason::Unmodelled, "reuse key not found");
+                };
+                if ev.heap.get(id).is_none() {
+                    return refuse(Reason::Unmodelled, "reuse dangling object");
+                }
+                EvalValue::Ref(id)
+            } else {
+                ev.construct_zero_arg_instance(cls_desc)?
+            };
+            args.push(val);
+            continue;
+        }
         let slot = u16::try_from(i).map_err(|_| Refusal::new(Reason::Unmodelled, "arity"))?;
         ev.charge(wire_units(w) as u64)?;
         let origin = Origin::Arg {
@@ -706,8 +902,9 @@ fn summarize_val(heap: &crate::value::Heap, v: &EvalValue) -> String {
         EvalValue::Par(_) => "<par>".to_owned(),
         EvalValue::Ref(id) => match heap.get(*id) {
             Some(Obj::Str(u)) => {
-                let text = String::from_utf16_lossy(u);
-                if text.chars().count() > 24 {
+                let prefix_units = u.get(..u.len().min(50)).unwrap_or(&[]);
+                let text = String::from_utf16_lossy(prefix_units);
+                if u.len() > 50 || text.chars().count() > 24 {
                     let prefix: String = text.chars().take(24).collect();
                     format!("\"{prefix}...\"")
                 } else {
@@ -737,6 +934,38 @@ fn summarize_args(heap: &crate::value::Heap, args: &[EvalValue]) -> Box<str> {
         out.push_str(&summarize_val(heap, a));
     }
     out.into_boxed_str()
+}
+
+/// Extracts bounded raw bytes (`byte[]` or UTF-8 `String`) for `EvalEventKind::CallCapture`.
+fn extract_capture_body(heap: &crate::value::Heap, v: &EvalValue) -> Option<Vec<u8>> {
+    let EvalValue::Ref(id) = v else {
+        return None;
+    };
+    match heap.get(*id)? {
+        Obj::Array(a) => {
+            let ArrData::B(bytes) = &a.data else {
+                return None;
+            };
+            Some(
+                bytes
+                    .iter()
+                    .take(MAX_CAPTURED_EVENT_BODY_BYTES)
+                    .map(|&b| b as u8)
+                    .collect(),
+            )
+        }
+        Obj::Str(units) => {
+            let prefix = units
+                .get(..units.len().min(MAX_CAPTURED_EVENT_BODY_BYTES))
+                .unwrap_or(&[]);
+            let text = String::from_utf16_lossy(prefix);
+            let keep_len = truncate_utf8_bytes(&text, MAX_CAPTURED_EVENT_BODY_BYTES).len();
+            let mut bytes = text.into_bytes();
+            bytes.truncate(keep_len);
+            Some(bytes)
+        }
+        _ => None,
+    }
 }
 
 impl Evaluator<'_, '_> {
@@ -825,6 +1054,63 @@ impl Evaluator<'_, '_> {
         };
         if let Some(entry) = self.sandbox.as_mut().and_then(|s| s.trace.get_mut(idx)) {
             entry.outcome = outcome;
+        }
+    }
+
+    /// Taps a completed method call into `SandboxState::events` as [`EvalEventKind::CallCapture`]
+    /// when `self.is_sandbox()` and `self.policy.sandbox.capture_calls` matches the call signature.
+    pub(crate) fn maybe_capture_call(
+        &mut self,
+        names: &MethodNames,
+        args: &[EvalValue],
+        ret_opt: Option<&EvalValue>,
+    ) {
+        if !self.is_sandbox() || self.policy.sandbox.capture_calls.is_empty() {
+            return;
+        }
+        if self
+            .sandbox
+            .as_ref()
+            .is_some_and(|sb| sb.events.len() >= MAX_CAPTURED_EVENTS)
+        {
+            return;
+        }
+        let full_sig = format!("{}->{}{}", names.class, names.name, names.desc);
+        let dotted_class = names
+            .class
+            .strip_prefix('L')
+            .and_then(|s| s.strip_suffix(';'))
+            .map(|s| s.replace('/', "."));
+        let dotted_name = dotted_class
+            .as_deref()
+            .map(|dc| format!("{dc}.{}", names.name));
+        let matched = self.policy.sandbox.capture_calls.iter().any(|pat| {
+            !pat.is_empty()
+                && (full_sig.contains(pat.as_str())
+                    || dotted_name
+                        .as_deref()
+                        .is_some_and(|dn| dn.contains(pat.as_str())))
+        });
+        if !matched {
+            return;
+        }
+        if self.fuel.consume(1).is_err() {
+            return;
+        }
+        let body = ret_opt
+            .and_then(|v| extract_capture_body(&self.heap, v))
+            .or_else(|| {
+                args.iter()
+                    .find_map(|a| extract_capture_body(&self.heap, a))
+            });
+        let args_summary = summarize_args(&self.heap, args);
+        let ret_summary = match ret_opt {
+            Some(v) => summarize_val(&self.heap, v),
+            None => "void".to_owned(),
+        };
+        let detail = format!("args=({args_summary}) -> {ret_summary}");
+        if let Some(sb) = self.sandbox.as_mut() {
+            sb.record_event(EvalEventKind::CallCapture, full_sig, detail, body);
         }
     }
 
@@ -1366,6 +1652,55 @@ impl Evaluator<'_, '_> {
             self.charge(b.len() as u64)?;
         }
         Ok(bytes)
+    }
+
+    /// Allocates a live sandbox `android.content.Context` object (`AndroidObj::Context`).
+    pub(crate) fn alloc_sandbox_context(&mut self) -> EvalResult<EvalValue> {
+        self.charge(1)?;
+        let id = self.heap.alloc(Obj::Scratch(ScratchObj {
+            class: Rc::from("Landroid/content/Context;"),
+            fields: BTreeMap::new(),
+        }))?;
+        if let Some(sb) = &mut self.sandbox {
+            sb.android
+                .objects
+                .insert(id, crate::android_sandbox::AndroidObj::Context);
+        }
+        Ok(EvalValue::Ref(id))
+    }
+
+    /// Instantiates a 0-arg program class `class_desc` (`new-instance` + `<init>()V`) inside the
+    /// live sandbox heap (without needing `javac`/`d8` overlays).
+    pub(crate) fn construct_zero_arg_instance(
+        &mut self,
+        class_desc: &str,
+    ) -> EvalResult<EvalValue> {
+        let p = self.cx.program;
+        let syms = p.symbols();
+        let Some(ty) = syms.lookup_type(class_desc) else {
+            return refuse(Reason::Unmodelled, "new: class not found in program");
+        };
+        if !self.is_program_class(ty) {
+            return refuse(Reason::Unmodelled, "new: class is not a program class");
+        }
+        self.ensure_clinit(ty)?;
+        let Some(init_name) = syms.lookup_string("<init>") else {
+            return refuse(Reason::Unmodelled, "new: <init>()V not found");
+        };
+        let Some(void_proto) = syms.lookup_proto_desc("()V") else {
+            return refuse(Reason::Unmodelled, "new: <init>()V not found");
+        };
+        let Some(ctor_id) = syms.find_method(ty, init_name, void_proto) else {
+            return refuse(Reason::Unmodelled, "new: 0-arg <init>()V not found");
+        };
+        self.charge(1)?;
+        let id = self.heap.alloc(Obj::Scratch(ScratchObj {
+            class: Rc::from(class_desc),
+            fields: BTreeMap::new(),
+        }))?;
+        let recv = EvalValue::Ref(id);
+        self.invoke_inner(InvokeKind::Direct, ctor_id, std::slice::from_ref(&recv))?;
+        Ok(recv)
     }
 
     /// Wraps `bytes` in a sandbox `InputStream` (`Obj::ByteArrayStream`).

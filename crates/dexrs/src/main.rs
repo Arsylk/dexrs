@@ -61,6 +61,7 @@ fn main() -> ExitCode {
         }
         Command::Plugins => run(|out| dexrs::plugins::list(out)),
         Command::Eval(options) => run(|out| dexrs::commands::eval(&options, out).map(|_| ())),
+        Command::Unpack(options) => run(|out| dexrs::commands::unpack(&options, out).map(|_| ())),
         Command::Export(options) => run(|out| {
             dexrs::commands::export(&options, out).and_then(|r| {
                 verdict(r.first_error().map(|e| match e {

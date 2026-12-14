@@ -2386,7 +2386,18 @@ impl<'a> MethodLowerer<'a, '_> {
                 if is_suspend_tail {
                     self.in_tail_return = true;
                 }
-                let res = lower_expr_to_type(self, e, &ret_ty, fuel);
+                let res = if !self.is_suspend
+                    && self.cx.kotlin.is_none()
+                    && e.ty.is_reference()
+                    && matches!(
+                        &ret_ty,
+                        JType::Class { ty, args, .. }
+                            if *ty == self.cx.program.object_type() && args.is_empty()
+                    ) {
+                    super::expr::lower_expr_no_erasure(self, e, fuel)
+                } else {
+                    lower_expr_to_type(self, e, &ret_ty, fuel)
+                };
                 self.in_tail_return = prev;
                 Some(res?)
             }
@@ -3770,6 +3781,29 @@ pub(crate) fn lower_clinit_from_class<'a>(
     lowerer.ssa.finish(fuel).map_err(ssa_to_unverified)
 }
 
+fn stmts_build_array(stmts: &[Stmt]) -> bool {
+    let mut exprs: Vec<&Expr> = Vec::new();
+    let mut stack: Vec<&[Stmt]> = vec![stmts];
+    while let Some(list) = stack.pop() {
+        for s in list {
+            super::push_stmt_exprs(s, &mut exprs);
+            for child in s.child_lists() {
+                stack.push(child);
+            }
+        }
+    }
+    while let Some(e) = exprs.pop() {
+        if matches!(
+            e.kind,
+            ExprKind::NewArray { .. } | ExprKind::ArrayLit { .. }
+        ) {
+            return true;
+        }
+        super::push_expr_children(e, &mut exprs);
+    }
+    false
+}
+
 fn lower_enum_clinit_prefix<'a>(
     lowerer: &mut MethodLowerer<'a, '_>,
     class: &'a ClassAst,
@@ -3786,11 +3820,15 @@ fn lower_enum_clinit_prefix<'a>(
     for (ord, ec) in class.enum_constants_in_order().enumerate() {
         let field_opt = ec.field();
         let name_str: String = if let Some(fid) = field_opt {
-            symbols
-                .get_field(fid)
-                .and_then(|fs| symbols.get_string(fs.name))
-                .unwrap_or("")
-                .to_owned()
+            if let Some(aliases) = lowerer.cx.aliases {
+                aliases.field_name(symbols, fid).to_owned()
+            } else {
+                symbols
+                    .get_field(fid)
+                    .and_then(|fs| symbols.get_string(fs.name))
+                    .unwrap_or("")
+                    .to_owned()
+            }
         } else {
             ec.name().unwrap_or("").to_owned()
         };
@@ -3974,8 +4012,10 @@ fn lower_enum_clinit_prefix<'a>(
                 .is_some_and(|fs| Some(fs.ty) == arr_ty)
     });
     if let Some(vf) = values_field {
-        // Check if `$values()` static method exists (javac 17 generates `$values()`!).
-        let values_helper = class.methods().find(|hm| {
+        // Check if `$values()` static helper exists (javac 17 / kotlinc generates `$values()`,
+        // which R8 may rename to e.g. `a()`). Distinguish it from `values()` (which clones
+        // `$VALUES`) by checking for `$values` or an AST body containing `NewArray`/`ArrayInit`.
+        let is_values_helper_candidate = |hm: &&MethodAst| -> bool {
             hm.hidden
                 .as_ref()
                 .is_some_and(|h| matches!(h.why, HideKind::EnumSupport))
@@ -3983,9 +4023,28 @@ fn lower_enum_clinit_prefix<'a>(
                 && hm.params.is_empty()
                 && symbols
                     .get_method(hm.id)
-                    .and_then(|ms| symbols.get_string(ms.name))
-                    .is_some_and(|n| n == "$values")
-        });
+                    .and_then(|ms| symbols.get_proto(ms.proto))
+                    .is_some_and(|pr| Some(pr.ret) == arr_ty)
+        };
+        let values_helper = class
+            .methods()
+            .find(|hm| {
+                is_values_helper_candidate(hm)
+                    && symbols
+                        .get_method(hm.id)
+                        .and_then(|ms| symbols.get_string(ms.name))
+                        == Some("$values")
+            })
+            .or_else(|| {
+                class.methods().find(|hm| {
+                    is_values_helper_candidate(hm)
+                        && symbols
+                            .get_method(hm.id)
+                            .and_then(|ms| symbols.get_string(ms.name))
+                            != Some("values")
+                        && stmts_build_array(&hm.body.stmts)
+                })
+            });
         let arr_val = if let Some(vh) = values_helper {
             lowerer
                 .ssa
@@ -4413,98 +4472,120 @@ pub(crate) fn find_switch_map(
         cx.switch_map_cache.borrow_mut().insert(enum_ty, None);
         return Ok(None);
     };
-    let mut result = None;
-    'outer: for c in &cx.unit.classes {
-        fuel.consume(1).map_err(|_| Unverified::Budget)?;
-        let is_switch_map_cls = c
-            .hidden
+    let is_switch_map_holder = |c: &ClassAst| -> bool {
+        if c.hidden
             .as_ref()
-            .is_some_and(|h| matches!(h.why, HideKind::Pass("enum switch")));
-        if !is_switch_map_cls {
-            continue;
+            .is_some_and(|h| matches!(h.why, HideKind::Pass("enum switch")))
+        {
+            return true;
         }
-        let Some(clinit) = c.methods().find(|m| m.kind == MethodKind::StaticInit) else {
-            continue;
-        };
-        let Some(ir) = (cx.reference)(clinit.id) else {
-            continue;
-        };
-        // Parse `map[E.CONST.ordinal()] = K` from `<clinit>` IR.
-        for f in c.fields() {
-            if symbols.get_field(f.id).map(|fs| fs.ty) != Some(int_arr) {
+        // A `$WhenMappings` / `$SwitchMap` class holding maps for multiple enums cannot be
+        // hidden when some maps are still used by non-switch code (e.g. if-else chains).
+        c.access.is_synthetic()
+            && c.fields()
+                .any(|f| symbols.get_field(f.id).map(|fs| fs.ty) == Some(int_arr))
+    };
+    let mut result = None;
+    for pass in [true, false] {
+        'outer: for c in &cx.unit.classes {
+            fuel.consume(1).map_err(|_| Unverified::Budget)?;
+            let is_hidden_map = c
+                .hidden
+                .as_ref()
+                .is_some_and(|h| matches!(h.why, HideKind::Pass("enum switch")));
+            if pass {
+                if !is_hidden_map {
+                    continue;
+                }
+            } else if is_hidden_map || !is_switch_map_holder(c) {
                 continue;
             }
-            let mut mapping = BTreeMap::new();
-            let mut static_enum_field: BTreeMap<dexrs_ir::ValueId, FieldId> = BTreeMap::new();
-            let mut ordinal_of_field: BTreeMap<dexrs_ir::ValueId, FieldId> = BTreeMap::new();
-            let mut const_int: BTreeMap<dexrs_ir::ValueId, i32> = BTreeMap::new();
-            let mut arr_vals = std::collections::BTreeSet::new();
-            for inst in &ir.insts {
-                fuel.consume(1).map_err(|_| Unverified::Budget)?;
-                match inst.op {
-                    dexrs_ir::Op::Const {
-                        dst,
-                        value: ConstValue::I32(k),
-                    } => {
-                        const_int.insert(dst, k);
-                    }
-                    dexrs_ir::Op::StaticGet {
-                        dst,
-                        field: dexrs_ir::FieldTarget::Field(fid),
-                        ..
-                    } => {
-                        if fid == f.id {
-                            arr_vals.insert(dst);
-                        } else if symbols.get_field(fid).map(|fs| fs.class) == Some(enum_ty) {
-                            static_enum_field.insert(dst, fid);
-                        }
-                    }
-                    dexrs_ir::Op::StaticPut { field, value, .. } if field == f.id => {
-                        arr_vals.insert(value);
-                    }
-                    _ => {}
+            let Some(clinit) = c.methods().find(|m| m.kind == MethodKind::StaticInit) else {
+                continue;
+            };
+            let Some(ir) = (cx.reference)(clinit.id) else {
+                continue;
+            };
+            // Parse `map[E.CONST.ordinal()] = K` from `<clinit>` IR.
+            for f in c.fields() {
+                if symbols.get_field(f.id).map(|fs| fs.ty) != Some(int_arr) {
+                    continue;
                 }
-            }
-            for inst in &ir.insts {
-                fuel.consume(1).map_err(|_| Unverified::Budget)?;
-                match inst.op {
-                    dexrs_ir::Op::Invoke {
-                        dst: Some(dst),
-                        target: InvokeTarget::Method(mid),
-                        args,
-                        ..
-                    } => {
-                        if symbols
-                            .get_method(mid)
-                            .and_then(|ms| symbols.get_string(ms.name))
-                            == Some("ordinal")
-                        {
-                            if let Some(&recv) = ir.operands_of(args).first() {
-                                if let Some(&ef) = static_enum_field.get(&recv) {
-                                    ordinal_of_field.insert(dst, ef);
+                let mut mapping = BTreeMap::new();
+                let mut static_enum_field: BTreeMap<dexrs_ir::ValueId, FieldId> = BTreeMap::new();
+                let mut ordinal_of_field: BTreeMap<dexrs_ir::ValueId, FieldId> = BTreeMap::new();
+                let mut const_int: BTreeMap<dexrs_ir::ValueId, i32> = BTreeMap::new();
+                let mut arr_vals = std::collections::BTreeSet::new();
+                for inst in &ir.insts {
+                    fuel.consume(1).map_err(|_| Unverified::Budget)?;
+                    match inst.op {
+                        dexrs_ir::Op::Const {
+                            dst,
+                            value: ConstValue::I32(k),
+                        } => {
+                            const_int.insert(dst, k);
+                        }
+                        dexrs_ir::Op::StaticGet {
+                            dst,
+                            field: dexrs_ir::FieldTarget::Field(fid),
+                            ..
+                        } => {
+                            if fid == f.id {
+                                arr_vals.insert(dst);
+                            } else if symbols.get_field(fid).map(|fs| fs.class) == Some(enum_ty) {
+                                static_enum_field.insert(dst, fid);
+                            }
+                        }
+                        dexrs_ir::Op::StaticPut { field, value, .. } if field == f.id => {
+                            arr_vals.insert(value);
+                        }
+                        _ => {}
+                    }
+                }
+                for inst in &ir.insts {
+                    fuel.consume(1).map_err(|_| Unverified::Budget)?;
+                    match inst.op {
+                        dexrs_ir::Op::Invoke {
+                            dst: Some(dst),
+                            target: InvokeTarget::Method(mid),
+                            args,
+                            ..
+                        } => {
+                            if symbols
+                                .get_method(mid)
+                                .and_then(|ms| symbols.get_string(ms.name))
+                                == Some("ordinal")
+                            {
+                                if let Some(&recv) = ir.operands_of(args).first() {
+                                    if let Some(&ef) = static_enum_field.get(&recv) {
+                                        ordinal_of_field.insert(dst, ef);
+                                    }
                                 }
                             }
                         }
-                    }
-                    dexrs_ir::Op::ArrayPut {
-                        array,
-                        index,
-                        value,
-                        ..
-                    } if arr_vals.contains(&array) => {
-                        if let (Some(&ef), Some(&k)) =
-                            (ordinal_of_field.get(&index), const_int.get(&value))
-                        {
-                            mapping.insert(ef, k);
+                        dexrs_ir::Op::ArrayPut {
+                            array,
+                            index,
+                            value,
+                            ..
+                        } if arr_vals.contains(&array) => {
+                            if let (Some(&ef), Some(&k)) =
+                                (ordinal_of_field.get(&index), const_int.get(&value))
+                            {
+                                mapping.insert(ef, k);
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
+                }
+                if !mapping.is_empty() {
+                    result = Some((f.id, mapping));
+                    break 'outer;
                 }
             }
-            if !mapping.is_empty() {
-                result = Some((f.id, mapping));
-                break 'outer;
-            }
+        }
+        if result.is_some() {
+            break;
         }
     }
     cx.switch_map_cache

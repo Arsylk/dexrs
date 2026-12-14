@@ -12,7 +12,8 @@ use std::sync::OnceLock;
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{MethodId, Program};
 use dexrs_plugin::{
-    EvalApkContext, EvalArtifact, EvalRequest, EvalResponse, EvalStatus, JdkSession,
+    EvalApkContext, EvalArtifact, EvalCapturedEvent, EvalRequest, EvalResponse, EvalStatus,
+    JdkSession,
 };
 
 use crate::eval::{Effects, EvalCx, Evaluator};
@@ -22,7 +23,7 @@ use crate::policy::{JniBridgeHost, SandboxHookHost, SandboxPolicy, VmPolicy};
 use crate::refusal::Reason;
 use crate::sandbox::{
     MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL, MissingEnv, SandboxReport,
-    SandboxRootResult, SandboxState, collect_mutated_statics, run_sandbox_root,
+    SandboxRootResult, SandboxState, collect_mutated_statics, run_sandbox_root_with_constructed,
 };
 use crate::stack::StackFrame;
 use crate::vfs::MAX_CAPTURED_ARTIFACTS;
@@ -139,11 +140,43 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             .map_or_else(Vec::new, |sb| sb.vfs.all_artifacts())
     }
 
+    /// Returns all runtime events captured across this session so far (HTTP, DNS, socket,
+    /// command execution, and tapped `capture_calls` events).
+    #[must_use]
+    pub fn events(&self) -> &[EvalCapturedEvent] {
+        self.ev.sandbox.as_ref().map_or(&[], |sb| &sb.events)
+    }
+
+    /// Updates per-call trace, call-capture, and HTTP mock policy on this persistent session.
+    pub fn update_call_policy(
+        &mut self,
+        trace: crate::TraceConfig,
+        capture_calls: Vec<String>,
+        http_mocks: Vec<dexrs_plugin::EvalHttpMock>,
+    ) {
+        self.ev.policy.sandbox.trace = trace;
+        self.ev.policy.sandbox.capture_calls = capture_calls;
+        self.ev.policy.sandbox.http_mocks = http_mocks;
+    }
+
     /// Invokes `req.method` with `req.args` inside this live sandbox session, preserving heap
     /// objects, initialized classes, mutated statics, `SharedPreferences`, loaded native
     /// libraries, and any active Protocol v2 [`JdkSession`].
     #[must_use]
     pub fn call(&mut self, req: &EvalRequest) -> SandboxReport {
+        self.call_with_constructed_args(req, &[])
+    }
+
+    /// Like [`Self::call`], but constructs live 0-arg instances (or sandbox `Context` objects,
+    /// `"same_arg:<idx>"` aliases, `"save_new:<key>:<Lpkg/Cls;>"` saved handles, or
+    /// `"reuse:<key>"` persisted handles) for the specified argument indices before invoking
+    /// `req.method`.
+    #[must_use]
+    pub fn call_with_constructed_args(
+        &mut self,
+        req: &EvalRequest,
+        construct_args: &[(usize, String)],
+    ) -> SandboxReport {
         let budget = req.max_fuel.min(MAX_SANDBOX_FUEL);
         let max_depth = req.max_depth.clamp(1, MAX_SANDBOX_DEPTH);
 
@@ -164,6 +197,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         self.ev.in_jni_bridge = false;
         self.ev.caller_frame = req.caller.as_ref().map(StackFrame::from_override);
 
+        let call_event_start = self.ev.sandbox.as_ref().map_or(0, |sb| sb.events.len());
         if let Some(sb) = &mut self.ev.sandbox {
             sb.mocks.clone_from(&req.mocks);
             sb.trace_calls = req.trace_calls;
@@ -177,7 +211,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         }
 
         let program = self.ev.cx.program;
-        let outcome = run_sandbox_root(&mut self.ev, program, req);
+        let outcome = run_sandbox_root_with_constructed(&mut self.ev, program, req, construct_args);
         let fuel_used = budget.saturating_sub(self.ev.fuel.remaining());
         let mutated_statics = collect_mutated_statics(&self.ev, program);
         let trace = self
@@ -209,6 +243,12 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             .as_ref()
             .map_or_else(Vec::new, |s| s.vfs.all_artifacts());
         merge_artifacts(&mut artifacts, bridge_artifacts);
+        let events = self
+            .ev
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.events.get(call_event_start..))
+            .map_or_else(Vec::new, <[EvalCapturedEvent]>::to_vec);
 
         let response = match outcome {
             Ok(SandboxRootResult::Void) => EvalResponse {
@@ -256,6 +296,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
                                 },
                                 missing_env,
                                 artifacts,
+                                events,
                             };
                         }
                     }
@@ -279,6 +320,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             response,
             missing_env,
             artifacts,
+            events,
         }
     }
 }

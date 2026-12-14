@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use dexrs_plugin::{MemberRef, WireValue};
+use dexrs_plugin::{EvalHttpMock, MemberRef, WireValue};
 
 use crate::refusal::Refusal;
 
@@ -388,6 +388,13 @@ pub struct SandboxPolicy {
     pub device: DeviceProfile,
     /// Call-trace recording limit and pre-buffer filters applied when `trace_calls` is enabled.
     pub trace: TraceConfig,
+    /// Method descriptor/substring patterns whose arguments and return values are tapped into
+    /// [`SandboxReport::events`](crate::SandboxReport::events) as
+    /// [`EvalEventKind::CallCapture`](dexrs_plugin::EvalEventKind::CallCapture) records.
+    pub capture_calls: Vec<String>,
+    /// Optional canned offline HTTP responses matched by URL prefix/substring when sandboxed
+    /// code reads from `HttpURLConnection` / `URLConnection` (never touches a real network).
+    pub http_mocks: Vec<EvalHttpMock>,
 }
 
 impl Default for SandboxPolicy {
@@ -407,6 +414,8 @@ impl SandboxPolicy {
             min_sdk: 37,
             device: DeviceProfile::Pixel8Pro,
             trace: TraceConfig::new(),
+            capture_calls: Vec::new(),
+            http_mocks: Vec::new(),
         }
     }
 
@@ -419,6 +428,8 @@ impl SandboxPolicy {
             min_sdk: 37,
             device: DeviceProfile::Pixel8Pro,
             trace: TraceConfig::new(),
+            capture_calls: Vec::new(),
+            http_mocks: Vec::new(),
         }
     }
 
@@ -452,6 +463,20 @@ impl SandboxPolicy {
     #[must_use]
     pub fn with_trace(mut self, trace: TraceConfig) -> Self {
         self.trace = trace;
+        self
+    }
+
+    /// Builder helper configuring method patterns whose calls are tapped into `SandboxReport::events`.
+    #[must_use]
+    pub fn with_capture_calls(mut self, capture_calls: Vec<String>) -> Self {
+        self.capture_calls = capture_calls;
+        self
+    }
+
+    /// Builder helper configuring canned offline HTTP responses for `HttpURLConnection`.
+    #[must_use]
+    pub fn with_http_mocks(mut self, http_mocks: Vec<EvalHttpMock>) -> Self {
+        self.http_mocks = http_mocks;
         self
     }
 }
@@ -735,10 +760,18 @@ mod tests {
         let sp = SandboxPolicy::default()
             .with_wire(MethodWire::new(target.clone(), replacement.clone()))
             .with_silent_logging(false)
-            .with_device(DeviceProfile::S24Ultra);
+            .with_device(DeviceProfile::S24Ultra)
+            .with_capture_calls(vec!["Base64.decode".to_owned()])
+            .with_http_mocks(vec![EvalHttpMock {
+                url_prefix: "https://c2.test".into(),
+                status: 200,
+                body: b"ok".to_vec(),
+            }]);
         assert!(!sp.silent_logging);
         assert_eq!(sp.device, DeviceProfile::S24Ultra);
         assert_eq!(sp.method_wires.get(&target), Some(&replacement));
+        assert_eq!(sp.capture_calls, vec!["Base64.decode".to_owned()]);
+        assert_eq!(sp.http_mocks.len(), 1);
     }
 
     #[test]

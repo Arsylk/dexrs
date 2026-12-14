@@ -5,6 +5,7 @@
 //! and every existing plugin hook remain unchanged.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use dexrs_json::{Element, JsonValue};
 
@@ -504,6 +505,12 @@ pub struct EvalOptions {
     /// Exclude patterns (substring against DEX method descriptor or dotted class name; wins over
     /// `trace_include`) applied before consuming `trace_limit`.
     pub trace_exclude: Vec<String>,
+    /// Method descriptor/substring patterns whose arguments and return values are tapped into
+    /// [`EvalReport::events`] as [`EvalEventKind::CallCapture`] records.
+    pub capture_calls: Vec<String>,
+    /// Optional canned offline HTTP responses matched by URL prefix/substring when sandboxed
+    /// code reads from `HttpURLConnection.getInputStream()`.
+    pub http_mocks: Vec<EvalHttpMock>,
 }
 
 impl Default for EvalOptions {
@@ -522,8 +529,22 @@ impl Default for EvalOptions {
             trace_program_only: false,
             trace_include: Vec::new(),
             trace_exclude: Vec::new(),
+            capture_calls: Vec::new(),
+            http_mocks: Vec::new(),
         }
     }
+}
+
+/// One canned offline HTTP response for sandboxed `HttpURLConnection` calls (never opens a real
+/// network socket).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalHttpMock {
+    /// URL prefix or substring to match (empty string matches any URL).
+    pub url_prefix: Box<str>,
+    /// HTTP status code returned by `getResponseCode()` (defaults to `200`).
+    pub status: u16,
+    /// Raw response body bytes served by `getInputStream()`.
+    pub body: Vec<u8>,
 }
 
 /// Read-only APK metadata and resources exposed to interactive sandbox evaluation
@@ -720,8 +741,101 @@ pub struct EvalArtifact {
     pub bytes: Vec<u8>,
 }
 
+/// Category of a runtime event captured by an offline sandbox sink or call tap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EvalEventKind {
+    /// An offline `HttpURLConnection` / `URLConnection` request (method, URL, headers, body).
+    HttpRequest,
+    /// An offline `InetAddress.getByName` / `getAllByName` DNS lookup.
+    DnsLookup,
+    /// An offline `Socket` connection attempt (`host:port`).
+    SocketConnect,
+    /// An offline `Runtime.exec` or `ProcessBuilder.start` command invocation.
+    ProcessExec,
+    /// A tapped method call matching `EvalOptions::capture_calls` (arguments + return value).
+    CallCapture,
+}
+
+impl EvalEventKind {
+    /// Stable lowercase wire label used in CLI JSON and MCP/LSP responses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HttpRequest => "http_request",
+            Self::DnsLookup => "dns_lookup",
+            Self::SocketConnect => "socket_connect",
+            Self::ProcessExec => "process_exec",
+            Self::CallCapture => "call_capture",
+        }
+    }
+}
+
+/// One structured runtime event captured during offline sandbox execution (C2 URL/beacon, DNS
+/// query, socket connect, shell command, or tapped call buffer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalCapturedEvent {
+    /// Event category.
+    pub kind: EvalEventKind,
+    /// Target identifier (URL, hostname, `host:port`, executable, or method descriptor).
+    pub target: Box<str>,
+    /// Human-readable summary (HTTP method + headers, command args, or call args/return).
+    pub detail: Box<str>,
+    /// Optional raw payload bytes (for example HTTP POST body or tapped `byte[]` return/arg).
+    pub body: Option<Vec<u8>>,
+}
+
+/// Result returned when opening a persistent stateful evaluation session via
+/// [`EvalService::open_eval_session`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalSessionOpenResult {
+    /// Opaque session identifier passed to subsequent `call_eval_session` / `close_eval_session`.
+    pub session_id: Box<str>,
+    /// Reports for any `setup_calls` executed while initializing the session.
+    pub setup_reports: Vec<EvalReport>,
+}
+
+/// Per-call parameters for invoking a method inside an open persistent evaluation session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalSessionCallRequest {
+    /// Target method selector (`FullDescriptor` or `ByClassAndName`).
+    pub target: EvalMethodOverride,
+    /// Arguments in declaration order.
+    pub args: Vec<WireValue>,
+    /// User-supplied member mocks applied for this call.
+    pub mocks: Vec<EvalMock>,
+    /// Maximum fuel budget for this call.
+    pub max_fuel: u64,
+    /// Maximum call-stack depth for this call.
+    pub max_depth: usize,
+    /// Whether the JVM helper may be consulted.
+    pub use_jdk_helper: bool,
+    /// Whether to record a call trace.
+    pub trace_calls: bool,
+    /// Optional synthetic caller frame override.
+    pub caller: Option<EvalCallerOverride>,
+    /// Per-call trace / capture / HTTP mock overrides.
+    pub options: EvalOptions,
+}
+
+/// Summary returned when closing a persistent evaluation session via
+/// [`EvalService::close_eval_session`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalSessionCloseResult {
+    /// Whether the session existed and was closed.
+    pub closed: bool,
+    /// Total method calls executed during the session.
+    pub total_calls: u64,
+    /// Total fuel consumed across all calls in the session.
+    pub total_fuel: u64,
+    /// All binary artifacts captured across the session.
+    pub artifacts: Vec<EvalArtifact>,
+    /// All runtime events captured across the session.
+    pub events: Vec<EvalCapturedEvent>,
+}
+
 /// Rich result of one interactive method evaluation, pairing [`EvalResponse`] with structured
-/// [`EvalMissingEnv`] diagnostics and captured [`EvalArtifact`] payloads.
+/// [`EvalMissingEnv`] diagnostics, captured [`EvalArtifact`] payloads, and captured
+/// [`EvalCapturedEvent`] records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvalReport {
     /// Standard evaluation response.
@@ -731,6 +845,8 @@ pub struct EvalReport {
     /// Binary artifacts captured during sandbox execution (dropped VFS files and dynamically
     /// loaded stage-2 DEX/JAR payloads).
     pub artifacts: Vec<EvalArtifact>,
+    /// Offline C2, DNS, socket, command-exec, and tapped-call events captured during execution.
+    pub events: Vec<EvalCapturedEvent>,
 }
 
 impl From<EvalResponse> for EvalReport {
@@ -739,6 +855,7 @@ impl From<EvalResponse> for EvalReport {
             response,
             missing_env: Vec::new(),
             artifacts: Vec::new(),
+            events: Vec::new(),
         }
     }
 }
@@ -788,15 +905,59 @@ pub trait EvalService: Send + Sync {
             || !opts.setup_calls.is_empty()
             || opts.use_runidbg
             || opts.runidbg_path.is_some()
+            || !opts.capture_calls.is_empty()
+            || !opts.http_mocks.is_empty()
         {
             return Err(
-                "this eval backend does not support overlays, wires, target overrides, setup calls, or runidbg"
+                "this eval backend does not support overlays, wires, target overrides, setup calls, runidbg, capture_calls, or http_mocks"
                     .to_owned(),
             );
         }
         Ok(EvalReport::from(
             self.eval_method(program, lift, apk_ctx, req),
         ))
+    }
+
+    /// Opens a persistent stateful sandbox session bound to `apk_ctx` and `opts` (retaining live
+    /// heap, initialized statics, `SharedPreferences`, VFS, `JdkSession`, and optional `runidbg`
+    /// ARM64 process across subsequent [`Self::call_eval_session`] calls).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if stateful sessions are unsupported, the session limit is reached,
+    /// overlays fail to compile, or a setup call fails.
+    fn open_eval_session(
+        &self,
+        _apk_ctx: Arc<dyn EvalApkContext>,
+        _opts: &EvalOptions,
+    ) -> std::result::Result<EvalSessionOpenResult, String> {
+        Err("stateful eval sessions are not supported by this EvalService backend".to_owned())
+    }
+
+    /// Executes one method call inside an open persistent evaluation session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `session_id` is unknown/expired or method resolution fails.
+    fn call_eval_session(
+        &self,
+        _session_id: &str,
+        _req: &EvalSessionCallRequest,
+    ) -> std::result::Result<EvalReport, String> {
+        Err("stateful eval sessions are not supported by this EvalService backend".to_owned())
+    }
+
+    /// Closes an open persistent evaluation session, releasing its heap, JVM helper, and native
+    /// emulator resources and returning final session statistics and captured artifacts/events.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `session_id` is unknown or already closed.
+    fn close_eval_session(
+        &self,
+        _session_id: &str,
+    ) -> std::result::Result<EvalSessionCloseResult, String> {
+        Err("stateful eval sessions are not supported by this EvalService backend".to_owned())
     }
 }
 

@@ -370,8 +370,8 @@ mod server_enabled {
         let tools = list_res.get("tools").unwrap().items();
         assert_eq!(
             tools.len(),
-            29,
-            "expected exactly 29 MCP tools, got {}",
+            32,
+            "expected exactly 32 MCP tools, got {}",
             tools.len()
         );
 

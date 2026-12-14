@@ -370,14 +370,14 @@ fn stdio_handshake_capabilities_tools_annotations_resources_and_prompts() {
     assert!(caps.get("resources").is_some());
     assert!(caps.get("prompts").is_some());
 
-    // tools/list: all 29 tools with annotations!
+    // tools/list: all 32 tools with annotations!
     let tools = by_id(&resps, &JsonValue::int(2))
         .get("result")
         .unwrap()
         .get("tools")
         .unwrap()
         .items();
-    assert_eq!(tools.len(), 29);
+    assert_eq!(tools.len(), 32);
     let expected_tools = [
         ("open_project", false, true),
         ("list_projects", true, true),
@@ -408,6 +408,9 @@ fn stdio_handshake_capabilities_tools_annotations_resources_and_prompts() {
         ("get_edits", true, true),
         ("resolve_resource", true, true),
         ("eval_method", true, false),
+        ("eval_session_open", false, false),
+        ("eval_session_call", false, false),
+        ("eval_session_close", false, true),
     ];
     for (name, expected_ro, expected_idempotent) in expected_tools {
         let tool = tools

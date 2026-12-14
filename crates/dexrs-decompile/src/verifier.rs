@@ -47,6 +47,7 @@ pub(crate) fn run(
         passes,
         budget: cx.opts.budgets.verify,
         kotlin,
+        aliases: Some(cx.plan.aliases()),
     })
 }
 

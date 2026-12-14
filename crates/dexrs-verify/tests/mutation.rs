@@ -968,6 +968,7 @@ fn mutation_sensitivity_java_d8_fixtures() {
                 passes: &passes,
                 budget: 5_000_000,
                 kotlin: None,
+                aliases: Some(plan.aliases()),
             });
             let base_rejected: std::collections::BTreeSet<MethodId> = base_verdicts
                 .methods
@@ -1030,6 +1031,7 @@ fn mutation_sensitivity_java_d8_fixtures() {
                             passes: &passes,
                             budget: 5_000_000,
                             kotlin: None,
+                            aliases: Some(plan.aliases()),
                         });
                         let any_new_rejected = verdicts.methods.iter().any(|v| {
                             !base_rejected.contains(&v.method)
@@ -1176,6 +1178,7 @@ fn mutation_sensitivity_kotlin_d8_fixtures() {
                     inversions: &empty_invs,
                     stage_added_refs: None,
                 }),
+                aliases: Some(plan.aliases()),
             });
             let base_accepted: std::collections::BTreeSet<MethodId> = base_verdicts
                 .methods
@@ -1229,6 +1232,7 @@ fn mutation_sensitivity_kotlin_d8_fixtures() {
                                 inversions: &empty_invs,
                                 stage_added_refs: None,
                             }),
+                            aliases: Some(plan.aliases()),
                         });
                         let verdict = verdicts.get(mid).map(|v| &v.verdict);
                         if matches!(verdict, Some(Verdict::Rejected(_))) {

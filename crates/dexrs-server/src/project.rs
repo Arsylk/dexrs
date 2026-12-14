@@ -41,8 +41,9 @@ use dexrs_model::{
     Resolution, Role, Site, TypeId,
 };
 use dexrs_plugin::{
-    EvalApkContext, EvalCallerOverride, EvalDexSource, EvalMethodOverride, EvalMock, EvalOptions,
-    EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalSetupCall, EvalWire, PluginOptions,
+    EvalApkContext, EvalCallerOverride, EvalDexSource, EvalHttpMock, EvalMethodOverride, EvalMock,
+    EvalOptions, EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalSessionCallRequest,
+    EvalSessionCloseResult, EvalSessionOpenResult, EvalSetupCall, EvalWire, PluginOptions,
     WireValue, extract_apk_sig_block_certs, extract_pkcs7_certs,
 };
 use dexrs_verify::Verdict;
@@ -631,6 +632,12 @@ pub struct EvalMethodParams {
     pub trace_include: Vec<String>,
     /// Substring exclude filters applied before buffering trace entries (wins over `trace_include`).
     pub trace_exclude: Vec<String>,
+    /// Method descriptor/substring patterns whose arguments and return values are tapped into
+    /// [`EvalReport::events`] as `call_capture` records.
+    pub capture_calls: Vec<String>,
+    /// Optional canned offline HTTP responses matched by URL prefix/substring when sandboxed
+    /// code reads from `HttpURLConnection.getInputStream()`.
+    pub http_mocks: Vec<EvalHttpMock>,
 }
 
 impl Default for EvalMethodParams {
@@ -656,6 +663,109 @@ impl Default for EvalMethodParams {
             trace_program_only: false,
             trace_include: Vec::new(),
             trace_exclude: Vec::new(),
+            capture_calls: Vec::new(),
+            http_mocks: Vec::new(),
+        }
+    }
+}
+
+/// Parameters for opening a persistent stateful evaluation session via
+/// [`ProjectManager::eval_session_open`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalSessionOpenParams {
+    /// Optional Android API minimum level (`None` inherits manifest `minSdkVersion` or `21`).
+    pub min_sdk: Option<u32>,
+    /// Whether `android.util.Log` and `System.out`/`err` are silently stubbed (default `true`).
+    pub silent_logging: bool,
+    /// Declarative method redirects (`target -> replacement`).
+    pub wires: Vec<EvalWire>,
+    /// Non-mutating read-only overlays joined in memory alongside the target DEX files.
+    pub overlays: Vec<EvalOverlay>,
+    /// Optional Android device profile preset (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`).
+    pub device: Option<String>,
+    /// Whether to bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli`
+    /// ARM64 emulator subprocess (disabled when `allow_host_overlay_paths` is `false`).
+    pub use_runidbg: bool,
+    /// Optional explicit path to the `runidbg-cli` binary (auto-discovered when `None`;
+    /// disabled when `allow_host_overlay_paths` is `false`).
+    pub runidbg_path: Option<PathBuf>,
+    /// Ordered setup calls run inside the new stateful session before returning.
+    pub setup_calls: Vec<EvalSetupCall>,
+    /// Session-wide method descriptor/substring patterns tapped into `captured_events`.
+    pub capture_calls: Vec<String>,
+    /// Session-wide canned offline HTTP responses matched by URL prefix/substring.
+    pub http_mocks: Vec<EvalHttpMock>,
+}
+
+impl Default for EvalSessionOpenParams {
+    fn default() -> Self {
+        Self {
+            min_sdk: None,
+            silent_logging: crate::eval_json::DEFAULT_SILENT_LOGGING,
+            wires: Vec::new(),
+            overlays: Vec::new(),
+            device: None,
+            use_runidbg: false,
+            runidbg_path: None,
+            setup_calls: Vec::new(),
+            capture_calls: Vec::new(),
+            http_mocks: Vec::new(),
+        }
+    }
+}
+
+/// Parameters for executing one method call inside an open persistent evaluation session via
+/// [`ProjectManager::eval_session_call`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalSessionCallParams {
+    /// Target method selector.
+    pub target: EvalMethodTarget,
+    /// Arguments in declaration order (receiver first for instance methods).
+    pub args: Vec<WireValue>,
+    /// User-supplied member mocks applied during this call.
+    pub mocks: Vec<EvalMock>,
+    /// Maximum fuel budget (`0` defaults to [`DEFAULT_EVAL_MAX_FUEL`], clamped to [`MAX_EVAL_FUEL`]).
+    pub max_fuel: u64,
+    /// Maximum call-stack depth (`0` defaults to [`DEFAULT_EVAL_MAX_DEPTH`], clamped to [`MAX_EVAL_DEPTH`]).
+    pub max_depth: usize,
+    /// Whether the JVM helper may be consulted for allowlisted JDK members.
+    pub use_jdk_helper: bool,
+    /// Whether to record a call trace in [`EvalResponse::trace`].
+    pub trace_calls: bool,
+    /// Optional synthetic caller frame prepended to the call stack.
+    pub caller: Option<EvalCallerOverride>,
+    /// Maximum call-trace entries recorded (`None` = unlimited on local sessions; defaults to
+    /// `Some(dexrs_plugin::DEFAULT_EVAL_TRACE_LIMIT)` = `Some(8_192)`).
+    pub trace_limit: Option<usize>,
+    /// When `true`, only record calls targeting program/overlay DEX methods (skip JDK/framework).
+    pub trace_program_only: bool,
+    /// Substring include filters applied before buffering trace entries (OR-matched).
+    pub trace_include: Vec<String>,
+    /// Substring exclude filters applied before buffering trace entries (wins over `trace_include`).
+    pub trace_exclude: Vec<String>,
+    /// Per-call method descriptor/substring patterns tapped into `captured_events`.
+    pub capture_calls: Vec<String>,
+    /// Per-call canned offline HTTP responses matched by URL prefix/substring.
+    pub http_mocks: Vec<EvalHttpMock>,
+}
+
+impl Default for EvalSessionCallParams {
+    fn default() -> Self {
+        Self {
+            target: EvalMethodTarget::FullDescriptor(String::new()),
+            args: Vec::new(),
+            mocks: Vec::new(),
+            max_fuel: DEFAULT_EVAL_MAX_FUEL,
+            max_depth: DEFAULT_EVAL_MAX_DEPTH,
+            use_jdk_helper: crate::eval_json::DEFAULT_USE_JDK_HELPER,
+            trace_calls: false,
+            caller: None,
+            trace_limit: Some(dexrs_plugin::DEFAULT_EVAL_TRACE_LIMIT),
+            trace_program_only: false,
+            trace_include: Vec::new(),
+            trace_exclude: Vec::new(),
+            capture_calls: Vec::new(),
+            http_mocks: Vec::new(),
         }
     }
 }
@@ -1083,6 +1193,7 @@ pub struct ProjectManager {
     allow_host_overlay_paths: bool,
     access_seq: AtomicU64,
     registry: RwLock<ProjectRegistry>,
+    session_project: Mutex<BTreeMap<String, ProjectId>>,
 }
 
 impl fmt::Debug for ProjectManager {
@@ -1196,6 +1307,7 @@ impl ProjectManager {
             registry: RwLock::new(ProjectRegistry {
                 slots: HashMap::new(),
             }),
+            session_project: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -1449,6 +1561,28 @@ impl ProjectManager {
             reg.slots.remove(id)
         };
         let existed = removed.is_some();
+        let bound_sessions: Vec<String> = {
+            let mut sessions = self
+                .session_project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sids: Vec<String> = sessions
+                .iter()
+                .filter(|(_, pid)| *pid == id)
+                .map(|(sid, _)| sid.clone())
+                .collect();
+            for sid in &sids {
+                sessions.remove(sid);
+            }
+            sids
+        };
+        if !bound_sessions.is_empty() {
+            if let Some(eval_service) = self.hook_factory.eval_service() {
+                for sid in &bound_sessions {
+                    let _ = eval_service.close_eval_session(sid);
+                }
+            }
+        }
         drop(removed);
         Ok(existed)
     }
@@ -2648,6 +2782,144 @@ impl ProjectManager {
         actor.eval_method(params, cancel)
     }
 
+    /// Opens a persistent stateful sandbox evaluation session bound to project `id` on the
+    /// compute lane, returning an opaque `session_id` and any `setup_reports`.
+    pub fn eval_session_open(
+        &self,
+        id: &ProjectId,
+        params: EvalSessionOpenParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalSessionOpenResult, ProjectError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ProjectError::Cancelled);
+        }
+        if !self.allow_host_overlay_paths {
+            return Err(ProjectError::InvalidInput(
+                "persistent eval sessions are disabled on remote servers; use single-shot eval_method with setup_calls".to_owned(),
+            ));
+        }
+        let actor = self.get_or_activate_actor(id)?;
+        let result = actor.eval_session_open(params, cancel)?;
+        let registered = {
+            let reg = self
+                .registry
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if reg.slots.contains_key(id) {
+                let mut sessions = self
+                    .session_project
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                sessions.insert(result.session_id.to_string(), id.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if !registered {
+            if let Some(eval_service) = self.hook_factory.eval_service() {
+                let _ = eval_service.close_eval_session(&result.session_id);
+            }
+            return Err(ProjectError::NotFound(id.clone()));
+        }
+        Ok(result)
+    }
+
+    /// Executes one method call inside an open persistent evaluation session, resolving analyst
+    /// renames from the owning project and enforcing remote `trace_limit` caps.
+    pub fn eval_session_call(
+        &self,
+        session_id: &str,
+        params: EvalSessionCallParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalReport, ProjectError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ProjectError::Cancelled);
+        }
+        if session_id.trim().is_empty() {
+            return Err(ProjectError::InvalidInput(
+                "`session_id` must not be empty".to_owned(),
+            ));
+        }
+        if !self.allow_host_overlay_paths
+            && params
+                .trace_limit
+                .is_none_or(|n| n > MAX_REMOTE_TRACE_LIMIT)
+        {
+            return Err(ProjectError::InvalidInput(format!(
+                "unlimited or oversized trace_limit (> {MAX_REMOTE_TRACE_LIMIT}) is disabled on remote servers"
+            )));
+        }
+        let Some(eval_service) = self.hook_factory.eval_service() else {
+            return Err(ProjectError::Plugin(
+                "evaluation service is not available in this server build".to_owned(),
+            ));
+        };
+        let project_id = {
+            let sessions = self
+                .session_project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions.get(session_id).cloned()
+        };
+        let res = if let Some(pid) = project_id {
+            if let Ok(actor) = self.get_or_activate_actor(&pid) {
+                actor.eval_session_call(session_id.to_owned(), params, cancel)
+            } else {
+                let normalized_target = unescape_eval_target(&params.target)?;
+                let target_override = eval_target_to_override(&normalized_target)?;
+                let req = build_eval_session_call_request(target_override, &params);
+                eval_service
+                    .call_eval_session(session_id, &req)
+                    .map_err(ProjectError::InvalidInput)
+            }
+        } else {
+            let normalized_target = unescape_eval_target(&params.target)?;
+            let target_override = eval_target_to_override(&normalized_target)?;
+            let req = build_eval_session_call_request(target_override, &params);
+            eval_service
+                .call_eval_session(session_id, &req)
+                .map_err(ProjectError::InvalidInput)
+        };
+        if let Err(ProjectError::InvalidInput(ref msg)) = res {
+            if is_dead_eval_session_error(msg) {
+                let mut sessions = self
+                    .session_project
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                sessions.remove(session_id);
+            }
+        }
+        res
+    }
+
+    /// Closes an open persistent evaluation session, returning final session statistics and
+    /// captured artifacts/events and removing its project mapping.
+    pub fn eval_session_close(
+        &self,
+        session_id: &str,
+    ) -> Result<EvalSessionCloseResult, ProjectError> {
+        if session_id.trim().is_empty() {
+            return Err(ProjectError::InvalidInput(
+                "`session_id` must not be empty".to_owned(),
+            ));
+        }
+        let Some(eval_service) = self.hook_factory.eval_service() else {
+            return Err(ProjectError::Plugin(
+                "evaluation service is not available in this server build".to_owned(),
+            ));
+        };
+        let res = eval_service
+            .close_eval_session(session_id)
+            .map_err(ProjectError::InvalidInput);
+        let mut sessions = self
+            .session_project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.remove(session_id);
+        res
+    }
+
     // -----------------------------------------------------------------------
     // Internal registry & actor management
     // -----------------------------------------------------------------------
@@ -3479,6 +3751,17 @@ enum ActorJob {
         cancel: Arc<AtomicBool>,
         reply: Reply<EvalReport>,
     },
+    EvalSessionOpen {
+        params: Box<EvalSessionOpenParams>,
+        cancel: Arc<AtomicBool>,
+        reply: Reply<EvalSessionOpenResult>,
+    },
+    EvalSessionCall {
+        session_id: String,
+        params: Box<EvalSessionCallParams>,
+        cancel: Arc<AtomicBool>,
+        reply: Reply<EvalReport>,
+    },
 }
 
 /// Bridges a borrowed `&AtomicBool` cancellation flag into a request-scoped `Arc<AtomicBool>`
@@ -4307,6 +4590,32 @@ impl ProjectActor {
             reply,
         })
     }
+
+    fn eval_session_open(
+        &self,
+        params: EvalSessionOpenParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalSessionOpenResult, ProjectError> {
+        self.call_compute_cancellable(cancel, |cancel, reply| ActorJob::EvalSessionOpen {
+            params: Box::new(params),
+            cancel,
+            reply,
+        })
+    }
+
+    fn eval_session_call(
+        &self,
+        session_id: String,
+        params: EvalSessionCallParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalReport, ProjectError> {
+        self.call_compute_cancellable(cancel, |cancel, reply| ActorJob::EvalSessionCall {
+            session_id,
+            params: Box::new(params),
+            cancel,
+            reply,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4806,12 +5115,8 @@ struct ProjectContext<'a> {
     base_opts: DecompileOptions,
     program: &'a Program<'a>,
     level1: &'a Level1Index,
-    artifacts: &'a [Artifact],
-    manifest: Option<AndroidManifest>,
-    signing_certs: OnceLock<Vec<Vec<u8>>>,
-    resources: OnceLock<Result<Option<ResourceTable>, Box<str>>>,
+    apk_ctx: Arc<ServerApkContext>,
     resource_annotations: OnceLock<Option<Arc<ResourceAnnotations>>>,
-    resources_ready: &'a AtomicBool,
     constant_index: OnceLock<ConstantIndex>,
     constant_index_ready: &'a AtomicBool,
     alt_plans: Mutex<HashMap<(OutputTarget, bool, bool), Arc<Plan>>>,
@@ -4838,10 +5143,10 @@ struct ProjectContext<'a> {
 
 fn run_project_supervisor(init: SupervisorInit) {
     // 1. Build immutable Artifact storage on the supervisor stack (never live-path mmap).
-    let mut artifacts: Vec<Artifact> = Vec::with_capacity(init.loaded.snapshots.len());
+    let mut artifacts_vec: Vec<Artifact> = Vec::with_capacity(init.loaded.snapshots.len());
     for (path, snap) in init.loaded.snapshots {
         match Artifact::from_bytes(&path, snap.bytes) {
-            Ok(art) => artifacts.push(art),
+            Ok(art) => artifacts_vec.push(art),
             Err(err) => {
                 let _ = init
                     .ready_tx
@@ -4850,13 +5155,14 @@ fn run_project_supervisor(init: SupervisorInit) {
             }
         }
     }
+    let artifacts: Arc<[Artifact]> = artifacts_vec.into();
 
     // 2. Collect DexEntries borrowing `&artifacts`, ZIP archive inventory, and binary
     // `AndroidManifest.xml` (from APK/ZIP or unpacked APK directory).
     let mut entries: Vec<DexEntry<'_>> = Vec::new();
     let mut archive_entries: Vec<ArchiveEntry> = Vec::new();
     let mut manifest: Option<AndroidManifest> = None;
-    for art in &artifacts {
+    for art in &*artifacts {
         if art.kind() == ArtifactKind::Zip {
             if manifest.is_none() {
                 if let Some(Ok(parsed)) = parse_manifest_from_artifact(art) {
@@ -4993,6 +5299,15 @@ fn run_project_supervisor(init: SupervisorInit) {
     let compute_q = init.compute_queue;
     let export_q = init.export_queue;
 
+    let apk_ctx = Arc::new(ServerApkContext {
+        artifacts: Arc::clone(&artifacts),
+        canonical_input: init.loaded.canonical_input.clone(),
+        manifest,
+        signing_certs: OnceLock::new(),
+        resources: OnceLock::new(),
+        resources_ready: Arc::clone(&init.resources_ready),
+    });
+
     let ctx = ProjectContext {
         project_id: init.project_id,
         spec: init.spec,
@@ -5004,12 +5319,8 @@ fn run_project_supervisor(init: SupervisorInit) {
         base_opts,
         program: &program,
         level1: &level1,
-        artifacts: &artifacts,
-        manifest,
-        signing_certs: OnceLock::new(),
-        resources: OnceLock::new(),
+        apk_ctx,
         resource_annotations: OnceLock::new(),
-        resources_ready: &init.resources_ready,
         constant_index: OnceLock::new(),
         constant_index_ready: &init.constant_index_ready,
         alt_plans: Mutex::new(HashMap::new()),
@@ -5730,6 +6041,21 @@ impl ProjectContext<'_> {
             } => {
                 let _ = reply.send(self.handle_eval_method(&params, &cancel));
             }
+            ActorJob::EvalSessionOpen {
+                params,
+                cancel,
+                reply,
+            } => {
+                let _ = reply.send(self.handle_eval_session_open(&params, &cancel));
+            }
+            ActorJob::EvalSessionCall {
+                session_id,
+                params,
+                cancel,
+                reply,
+            } => {
+                let _ = reply.send(self.handle_eval_session_call(&session_id, &params, &cancel));
+            }
         }
     }
 
@@ -6093,6 +6419,7 @@ impl ProjectContext<'_> {
         {
             Ok(Some(table)) => {
                 let nsc = self
+                    .apk_ctx
                     .manifest
                     .as_ref()
                     .and_then(|m| m.network_security_config)
@@ -6113,7 +6440,7 @@ impl ProjectContext<'_> {
             archive_entries,
             android_components: self.level1.android_components().to_vec(),
             native_methods,
-            manifest: self.manifest.clone(),
+            manifest: self.apk_ctx.manifest.clone(),
             network_security_config_resource,
             resource_count,
         }
@@ -8191,6 +8518,7 @@ impl ProjectContext<'_> {
         let new_stamp = SidecarStatStamp::of(&active_path);
         let recompiled_filter = filters_changed.then(|| {
             let app_pkg = self
+                .apk_ctx
                 .manifest
                 .as_ref()
                 .map(|m| m.package.as_ref())
@@ -8412,7 +8740,8 @@ impl ProjectContext<'_> {
     // -----------------------------------------------------------------------
 
     fn app_package(&self) -> Option<&str> {
-        self.manifest
+        self.apk_ctx
+            .manifest
             .as_ref()
             .map(|m| m.package.as_ref())
             .filter(|p| !p.is_empty())
@@ -8991,7 +9320,7 @@ impl ProjectContext<'_> {
 
         // 1. Search snapshotted ZIP/APK artifacts in load order.
         let mut found_raw: Option<(Vec<u8>, u64, bool)> = None;
-        for art in self.artifacts {
+        for art in &*self.apk_ctx.artifacts {
             if art.kind() != ArtifactKind::Zip {
                 continue;
             }
@@ -9143,162 +9472,11 @@ impl ProjectContext<'_> {
     /// Lazily parses `resources.arsc` once per project from snapshotted APK/ZIP artifacts or an
     /// unpacked directory (zero startup overhead on Level-1 open).
     fn resource_table_result(&self) -> Result<Option<&ResourceTable>, &str> {
-        let cell = self.resources.get_or_init(|| {
-            let res = (|| {
-                for art in self.artifacts {
-                    if art.kind() == ArtifactKind::Zip {
-                        if let Some(parsed) = parse_resources_from_artifact(art) {
-                            return parsed.map(Some).map_err(|e| e.to_string().into_boxed_str());
-                        }
-                    }
-                }
-                if self.canonical_input.is_dir() {
-                    let arsc_path = self.canonical_input.join("resources.arsc");
-                    if arsc_path.exists() {
-                        return match read_bounded_regular_file(&arsc_path, MAX_ARSC_BYTES) {
-                            Ok(raw) => parse_arsc(&raw)
-                                .map(Some)
-                                .map_err(|e| e.to_string().into_boxed_str()),
-                            Err(e) => Err(e.to_string().into_boxed_str()),
-                        };
-                    }
-                }
-                Ok(None)
-            })();
-            self.resources_ready.store(true, Ordering::Release);
-            res
-        });
-        match cell {
-            Ok(opt) => Ok(opt.as_ref()),
-            Err(e) => Err(e.as_ref()),
-        }
+        self.apk_ctx.resource_table_result()
     }
 
     fn resource_table(&self) -> Option<&ResourceTable> {
-        self.resource_table_result().ok().flatten()
-    }
-
-    /// Lazily extracts and caches DER-encoded X.509 signing certificates once per project.
-    fn signing_certs(&self) -> &[Vec<u8>] {
-        self.signing_certs
-            .get_or_init(|| self.extract_signing_certs())
-    }
-
-    fn extract_signing_certs(&self) -> Vec<Vec<u8>> {
-        // 1. Inspect open immutable APK/ZIP Artifact snapshots: prefer APK Signature Scheme
-        //    v2/v3, falling back to v1 JAR signing (`META-INF/*.RSA` / `*.DSA` / `*.EC`).
-        for art in self.artifacts {
-            if art.kind() != ArtifactKind::Zip {
-                continue;
-            }
-            let Some(zip) = art.zip() else {
-                continue;
-            };
-            let cd_offset = zip.central_directory().start;
-            let v2_v3 = extract_apk_sig_block_certs(art.bytes(), cd_offset);
-            if !v2_v3.is_empty() {
-                return v2_v3;
-            }
-
-            let mut v1_certs: Vec<Vec<u8>> = Vec::new();
-            let mut scanned = 0usize;
-            for entry in zip.entries().flatten() {
-                if entry.is_dir() {
-                    continue;
-                }
-                let name = entry.name();
-                if !is_v1_sig_archive_entry(&name) {
-                    continue;
-                }
-                scanned += 1;
-                if scanned > MAX_SIGNING_CERT_FILES {
-                    break;
-                }
-                if entry.uncompressed_size() > MAX_SIGNING_CERT_ENTRY_BYTES as u64 {
-                    continue;
-                }
-                let mut budget = MAX_SIGNING_CERT_ENTRY_BYTES as u64;
-                let Ok(data) = entry.read_within(&mut budget) else {
-                    continue;
-                };
-                if data.len() > MAX_SIGNING_CERT_ENTRY_BYTES {
-                    continue;
-                }
-                for cert in extract_pkcs7_certs(&data) {
-                    if v1_certs.len() >= MAX_SIGNING_CERTS {
-                        return v1_certs;
-                    }
-                    if !v1_certs.contains(&cert) {
-                        v1_certs.push(cert);
-                    }
-                }
-            }
-            if !v1_certs.is_empty() {
-                return v1_certs;
-            }
-        }
-
-        // 2. Fallback for unpacked APK directories (`META-INF/*.RSA` / `*.DSA` / `*.EC`),
-        //    rejecting symlinks and bounding each read to 1 MiB.
-        if self.canonical_input.is_dir() {
-            let meta_inf = self.canonical_input.join("META-INF");
-            let Ok(root_meta) = fs::symlink_metadata(&meta_inf) else {
-                return Vec::new();
-            };
-            if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
-                return Vec::new();
-            }
-            let Ok(canonical_meta_inf) = fs::canonicalize(&meta_inf) else {
-                return Vec::new();
-            };
-            let Ok(rd) = fs::read_dir(&canonical_meta_inf) else {
-                return Vec::new();
-            };
-            let mut candidates: BTreeSet<String> = BTreeSet::new();
-            for entry in rd.flatten() {
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                if is_pkcs7_sig_filename(&name) {
-                    push_capped_sorted(&mut candidates, &name, MAX_SIGNING_CERT_FILES);
-                }
-            }
-            let mut certs: Vec<Vec<u8>> = Vec::new();
-            for name in candidates {
-                let full = meta_inf.join(&name);
-                let Ok(meta) = fs::symlink_metadata(&full) else {
-                    continue;
-                };
-                if meta.file_type().is_symlink()
-                    || !meta.file_type().is_file()
-                    || meta.len() > MAX_SIGNING_CERT_ENTRY_BYTES as u64
-                {
-                    continue;
-                }
-                let Ok(canonical_full) = fs::canonicalize(&full) else {
-                    continue;
-                };
-                if !canonical_full.starts_with(&canonical_meta_inf) {
-                    continue;
-                }
-                let Ok(raw) =
-                    read_bounded_regular_file(&canonical_full, MAX_SIGNING_CERT_ENTRY_BYTES)
-                else {
-                    continue;
-                };
-                for cert in extract_pkcs7_certs(&raw) {
-                    if certs.len() >= MAX_SIGNING_CERTS {
-                        return certs;
-                    }
-                    if !certs.contains(&cert) {
-                        certs.push(cert);
-                    }
-                }
-            }
-            return certs;
-        }
-
-        Vec::new()
+        self.apk_ctx.resource_table()
     }
 
     /// Lazily builds sanitized [`ResourceAnnotations`] once per project from [`resource_table`].
@@ -9434,13 +9612,92 @@ impl ProjectContext<'_> {
             trace_program_only: params.trace_program_only,
             trace_include: params.trace_include.clone(),
             trace_exclude: params.trace_exclude.clone(),
+            capture_calls: params.capture_calls.clone(),
+            http_mocks: params.http_mocks.clone(),
         };
-        let apk_ctx = ServerApkContext { ctx: self };
         let lift = |mid: MethodId, fuel: &mut Fuel| -> Option<dexrs_ir::MethodIr> {
             dexrs_lift::lift_method(self.program, mid, fuel).ok()
         };
         eval_service
-            .eval_method_with_options(self.program, &lift, Some(&apk_ctx), &req, &opts)
+            .eval_method_with_options(
+                self.program,
+                &lift,
+                Some(self.apk_ctx.as_ref() as &dyn EvalApkContext),
+                &req,
+                &opts,
+            )
+            .map_err(ProjectError::InvalidInput)
+    }
+
+    fn handle_eval_session_open(
+        &self,
+        params: &EvalSessionOpenParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalSessionOpenResult, ProjectError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ProjectError::Cancelled);
+        }
+        let Some(eval_service) = self.hook_factory.eval_service() else {
+            return Err(ProjectError::Plugin(
+                "evaluation service is not available in this server build".to_owned(),
+            ));
+        };
+        let setup_calls: Vec<EvalSetupCall> = params
+            .setup_calls
+            .iter()
+            .map(|sc| EvalSetupCall {
+                target: self.resolve_setup_call_target(&sc.target),
+                args: sc.args.clone(),
+            })
+            .collect();
+        let opts = EvalOptions {
+            min_sdk: params.min_sdk,
+            silent_logging: params.silent_logging,
+            wires: params.wires.clone(),
+            overlays: params.overlays.clone(),
+            target_method_override: None,
+            device: params.device.clone(),
+            use_runidbg: params.use_runidbg,
+            runidbg_path: params.runidbg_path.clone(),
+            setup_calls,
+            trace_limit: Some(dexrs_plugin::DEFAULT_EVAL_TRACE_LIMIT),
+            trace_program_only: false,
+            trace_include: Vec::new(),
+            trace_exclude: Vec::new(),
+            capture_calls: params.capture_calls.clone(),
+            http_mocks: params.http_mocks.clone(),
+        };
+        eval_service
+            .open_eval_session(Arc::clone(&self.apk_ctx) as Arc<dyn EvalApkContext>, &opts)
+            .map_err(ProjectError::InvalidInput)
+    }
+
+    fn handle_eval_session_call(
+        &self,
+        session_id: &str,
+        params: &EvalSessionCallParams,
+        cancel: &AtomicBool,
+    ) -> Result<EvalReport, ProjectError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ProjectError::Cancelled);
+        }
+        let Some(eval_service) = self.hook_factory.eval_service() else {
+            return Err(ProjectError::Plugin(
+                "evaluation service is not available in this server build".to_owned(),
+            ));
+        };
+        let normalized_target = unescape_eval_target(&params.target)?;
+        let raw_override = eval_target_to_override(&normalized_target)?;
+        let resolved_target = match self.resolve_eval_method_target(&normalized_target) {
+            Ok(mid) => {
+                EvalMethodOverride::FullDescriptor(self.program.symbols().method_descriptor(mid))
+            }
+            Err(err @ ProjectError::InvalidInput(_)) => return Err(err),
+            Err(_) => raw_override,
+        };
+        let req = build_eval_session_call_request(resolved_target, params);
+        eval_service
+            .call_eval_session(session_id, &req)
             .map_err(ProjectError::InvalidInput)
     }
 
@@ -12380,38 +12637,289 @@ fn format_local_key(method_desc: &str, span: &CachedLocalNavSpan) -> String {
     format!("{method_desc}#local:{}", span.local.0)
 }
 
-/// Read-only APK metadata, `resources.arsc`, and `assets/` view exposed to
-/// [`dexrs_plugin::EvalService`] during interactive sandbox evaluation (`docs/VM.md` §2–§3).
-struct ServerApkContext<'a> {
-    ctx: &'a ProjectContext<'a>,
+fn is_dead_eval_session_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    (lower.contains("eval session")
+        && (lower.contains("unknown")
+            || lower.contains("expired")
+            || lower.contains("closed")
+            || lower.contains("terminated")))
+        || lower.contains("session expired")
+        || lower.contains("session closed")
+        || lower.contains("unknown session")
 }
 
-impl EvalApkContext for ServerApkContext<'_> {
+fn eval_target_to_override(target: &EvalMethodTarget) -> Result<EvalMethodOverride, ProjectError> {
+    match target {
+        EvalMethodTarget::FullDescriptor(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(ProjectError::InvalidInput(
+                    "method descriptor must not be empty".to_owned(),
+                ));
+            }
+            Ok(EvalMethodOverride::FullDescriptor(trimmed.to_owned()))
+        }
+        EvalMethodTarget::ByClassAndName {
+            class,
+            name,
+            descriptor,
+        } => {
+            let cls = class.trim();
+            let nm = name.trim();
+            if cls.is_empty() || nm.is_empty() {
+                return Err(ProjectError::InvalidInput(
+                    "method target `class` and `name` must not be empty".to_owned(),
+                ));
+            }
+            let desc = descriptor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Ok(EvalMethodOverride::ByClassAndName {
+                class: cls.to_owned(),
+                name: nm.to_owned(),
+                descriptor: desc,
+            })
+        }
+    }
+}
+
+fn build_eval_session_call_request(
+    target: EvalMethodOverride,
+    params: &EvalSessionCallParams,
+) -> EvalSessionCallRequest {
+    let max_fuel = if params.max_fuel == 0 {
+        DEFAULT_EVAL_MAX_FUEL
+    } else {
+        params.max_fuel.min(MAX_EVAL_FUEL)
+    };
+    let max_depth = if params.max_depth == 0 {
+        DEFAULT_EVAL_MAX_DEPTH
+    } else {
+        params.max_depth.min(MAX_EVAL_DEPTH)
+    };
+    EvalSessionCallRequest {
+        target,
+        args: params.args.clone(),
+        mocks: params.mocks.clone(),
+        max_fuel,
+        max_depth,
+        use_jdk_helper: params.use_jdk_helper,
+        trace_calls: params.trace_calls,
+        caller: params.caller.clone(),
+        options: EvalOptions {
+            trace_limit: params.trace_limit,
+            trace_program_only: params.trace_program_only,
+            trace_include: params.trace_include.clone(),
+            trace_exclude: params.trace_exclude.clone(),
+            capture_calls: params.capture_calls.clone(),
+            http_mocks: params.http_mocks.clone(),
+            ..EvalOptions::default()
+        },
+    }
+}
+
+/// Owned, read-only APK metadata, `resources.arsc`, and `assets/` view exposed to
+/// [`dexrs_plugin::EvalService`] during interactive sandbox evaluation and persistent sessions
+/// (`docs/VM.md` §2–§3).
+struct ServerApkContext {
+    artifacts: Arc<[Artifact]>,
+    canonical_input: PathBuf,
+    manifest: Option<AndroidManifest>,
+    signing_certs: OnceLock<Vec<Vec<u8>>>,
+    resources: OnceLock<Result<Option<ResourceTable>, Box<str>>>,
+    resources_ready: Arc<AtomicBool>,
+}
+
+impl ServerApkContext {
+    /// Lazily parses `resources.arsc` once per project from snapshotted APK/ZIP artifacts or an
+    /// unpacked directory (zero startup overhead on Level-1 open).
+    fn resource_table_result(&self) -> Result<Option<&ResourceTable>, &str> {
+        let cell = self.resources.get_or_init(|| {
+            let res = (|| {
+                for art in &*self.artifacts {
+                    if art.kind() == ArtifactKind::Zip {
+                        if let Some(parsed) = parse_resources_from_artifact(art) {
+                            return parsed.map(Some).map_err(|e| e.to_string().into_boxed_str());
+                        }
+                    }
+                }
+                if self.canonical_input.is_dir() {
+                    let arsc_path = self.canonical_input.join("resources.arsc");
+                    if arsc_path.exists() {
+                        return match read_bounded_regular_file(&arsc_path, MAX_ARSC_BYTES) {
+                            Ok(raw) => parse_arsc(&raw)
+                                .map(Some)
+                                .map_err(|e| e.to_string().into_boxed_str()),
+                            Err(e) => Err(e.to_string().into_boxed_str()),
+                        };
+                    }
+                }
+                Ok(None)
+            })();
+            self.resources_ready.store(true, Ordering::Release);
+            res
+        });
+        match cell {
+            Ok(opt) => Ok(opt.as_ref()),
+            Err(e) => Err(e.as_ref()),
+        }
+    }
+
+    fn resource_table(&self) -> Option<&ResourceTable> {
+        self.resource_table_result().ok().flatten()
+    }
+
+    /// Lazily extracts and caches DER-encoded X.509 signing certificates once per project.
+    fn signing_certs_cached(&self) -> &[Vec<u8>] {
+        self.signing_certs
+            .get_or_init(|| self.extract_signing_certs())
+    }
+
+    fn extract_signing_certs(&self) -> Vec<Vec<u8>> {
+        // 1. Inspect open immutable APK/ZIP Artifact snapshots: prefer APK Signature Scheme
+        //    v2/v3, falling back to v1 JAR signing (`META-INF/*.RSA` / `*.DSA` / `*.EC`).
+        for art in &*self.artifacts {
+            if art.kind() != ArtifactKind::Zip {
+                continue;
+            }
+            let Some(zip) = art.zip() else {
+                continue;
+            };
+            let cd_offset = zip.central_directory().start;
+            let v2_v3 = extract_apk_sig_block_certs(art.bytes(), cd_offset);
+            if !v2_v3.is_empty() {
+                return v2_v3;
+            }
+
+            let mut v1_certs: Vec<Vec<u8>> = Vec::new();
+            let mut scanned = 0usize;
+            for entry in zip.entries().flatten() {
+                if entry.is_dir() {
+                    continue;
+                }
+                let name = entry.name();
+                if !is_v1_sig_archive_entry(&name) {
+                    continue;
+                }
+                scanned += 1;
+                if scanned > MAX_SIGNING_CERT_FILES {
+                    break;
+                }
+                if entry.uncompressed_size() > MAX_SIGNING_CERT_ENTRY_BYTES as u64 {
+                    continue;
+                }
+                let mut budget = MAX_SIGNING_CERT_ENTRY_BYTES as u64;
+                let Ok(data) = entry.read_within(&mut budget) else {
+                    continue;
+                };
+                if data.len() > MAX_SIGNING_CERT_ENTRY_BYTES {
+                    continue;
+                }
+                for cert in extract_pkcs7_certs(&data) {
+                    if v1_certs.len() >= MAX_SIGNING_CERTS {
+                        return v1_certs;
+                    }
+                    if !v1_certs.contains(&cert) {
+                        v1_certs.push(cert);
+                    }
+                }
+            }
+            if !v1_certs.is_empty() {
+                return v1_certs;
+            }
+        }
+
+        // 2. Fallback for unpacked APK directories (`META-INF/*.RSA` / `*.DSA` / `*.EC`),
+        //    rejecting symlinks and bounding each read to 1 MiB.
+        if self.canonical_input.is_dir() {
+            let meta_inf = self.canonical_input.join("META-INF");
+            let Ok(root_meta) = fs::symlink_metadata(&meta_inf) else {
+                return Vec::new();
+            };
+            if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+                return Vec::new();
+            }
+            let Ok(canonical_meta_inf) = fs::canonicalize(&meta_inf) else {
+                return Vec::new();
+            };
+            let Ok(rd) = fs::read_dir(&canonical_meta_inf) else {
+                return Vec::new();
+            };
+            let mut candidates: BTreeSet<String> = BTreeSet::new();
+            for entry in rd.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if is_pkcs7_sig_filename(&name) {
+                    push_capped_sorted(&mut candidates, &name, MAX_SIGNING_CERT_FILES);
+                }
+            }
+            let mut certs: Vec<Vec<u8>> = Vec::new();
+            for name in candidates {
+                let full = meta_inf.join(&name);
+                let Ok(meta) = fs::symlink_metadata(&full) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink()
+                    || !meta.file_type().is_file()
+                    || meta.len() > MAX_SIGNING_CERT_ENTRY_BYTES as u64
+                {
+                    continue;
+                }
+                let Ok(canonical_full) = fs::canonicalize(&full) else {
+                    continue;
+                };
+                if !canonical_full.starts_with(&canonical_meta_inf) {
+                    continue;
+                }
+                let Ok(raw) =
+                    read_bounded_regular_file(&canonical_full, MAX_SIGNING_CERT_ENTRY_BYTES)
+                else {
+                    continue;
+                };
+                for cert in extract_pkcs7_certs(&raw) {
+                    if certs.len() >= MAX_SIGNING_CERTS {
+                        return certs;
+                    }
+                    if !certs.contains(&cert) {
+                        certs.push(cert);
+                    }
+                }
+            }
+            return certs;
+        }
+
+        Vec::new()
+    }
+}
+
+impl EvalApkContext for ServerApkContext {
     fn package_name(&self) -> Option<&str> {
-        self.ctx
-            .manifest
+        self.manifest
             .as_ref()
             .map(|m| m.package.as_ref())
             .filter(|p| !p.is_empty())
     }
 
     fn version_code(&self) -> Option<i64> {
-        self.ctx.manifest.as_ref().and_then(|m| m.version_code)
+        self.manifest.as_ref().and_then(|m| m.version_code)
     }
 
     fn min_sdk(&self) -> Option<u32> {
-        self.ctx.manifest.as_ref().and_then(|m| m.min_sdk)
+        self.manifest.as_ref().and_then(|m| m.min_sdk)
     }
 
     fn version_name(&self) -> Option<&str> {
-        self.ctx
-            .manifest
+        self.manifest
             .as_ref()
             .and_then(|m| m.version_name.as_deref())
     }
 
     fn signing_certs(&self) -> Vec<Vec<u8>> {
-        self.ctx.signing_certs().to_vec()
+        self.signing_certs_cached().to_vec()
     }
 
     fn native_lib(&self, filename: &str) -> Option<Vec<u8>> {
@@ -12421,7 +12929,7 @@ impl EvalApkContext for ServerApkContext<'_> {
         let archive_entry = format!("lib/arm64-v8a/{filename}");
 
         // 1. Read from open immutable APK/ZIP Artifact snapshots.
-        for art in self.ctx.artifacts {
+        for art in &*self.artifacts {
             if art.kind() != ArtifactKind::Zip {
                 continue;
             }
@@ -12444,8 +12952,8 @@ impl EvalApkContext for ServerApkContext<'_> {
 
         // 2. Fallback for unpacked APK directories (`lib/arm64-v8a/<filename>`), rejecting
         //    symlinks at every directory/file level.
-        if self.ctx.canonical_input.is_dir() {
-            let lib_dir = self.ctx.canonical_input.join("lib");
+        if self.canonical_input.is_dir() {
+            let lib_dir = self.canonical_input.join("lib");
             let lib_meta = fs::symlink_metadata(&lib_dir).ok()?;
             if lib_meta.file_type().is_symlink() || !lib_meta.file_type().is_dir() {
                 return None;
@@ -12478,7 +12986,7 @@ impl EvalApkContext for ServerApkContext<'_> {
         let mut libs: BTreeSet<String> = BTreeSet::new();
 
         // 1. Scan open immutable APK/ZIP Artifact snapshots.
-        for art in self.ctx.artifacts {
+        for art in &*self.artifacts {
             if art.kind() != ArtifactKind::Zip {
                 continue;
             }
@@ -12502,8 +13010,8 @@ impl EvalApkContext for ServerApkContext<'_> {
         }
 
         // 2. Fallback for unpacked APK directories (`lib/arm64-v8a/`).
-        if self.ctx.canonical_input.is_dir() {
-            let lib_dir = self.ctx.canonical_input.join("lib");
+        if self.canonical_input.is_dir() {
+            let lib_dir = self.canonical_input.join("lib");
             let Ok(lib_meta) = fs::symlink_metadata(&lib_dir) else {
                 return Vec::new();
             };
@@ -12545,7 +13053,7 @@ impl EvalApkContext for ServerApkContext<'_> {
     }
 
     fn raw_resource(&self, res_id: u32) -> Option<Vec<u8>> {
-        let table = self.ctx.resource_table()?;
+        let table = self.resource_table()?;
         let mut cur_id = res_id;
         for _ in 0..8 {
             let val = table.get(cur_id)?.value.as_deref()?;
@@ -12569,7 +13077,7 @@ impl EvalApkContext for ServerApkContext<'_> {
         let normalized = validate_apk_entry_path(entry_path)?;
 
         // 1. Read from open immutable APK/ZIP Artifact snapshots.
-        for art in self.ctx.artifacts {
+        for art in &*self.artifacts {
             if art.kind() != ArtifactKind::Zip {
                 continue;
             }
@@ -12591,11 +13099,11 @@ impl EvalApkContext for ServerApkContext<'_> {
         }
 
         // 2. Fallback for unpacked APK directories, rejecting symlinks at every level.
-        if self.ctx.canonical_input.is_dir() {
-            let canonical_root = fs::canonicalize(&self.ctx.canonical_input).ok()?;
+        if self.canonical_input.is_dir() {
+            let canonical_root = fs::canonicalize(&self.canonical_input).ok()?;
             let segments: Vec<&str> = normalized.split('/').collect();
             let last_idx = segments.len().checked_sub(1)?;
-            let mut full = self.ctx.canonical_input.clone();
+            let mut full = self.canonical_input.clone();
             for (idx, seg) in segments.iter().enumerate() {
                 full.push(seg);
                 let meta = fs::symlink_metadata(&full).ok()?;
@@ -12624,7 +13132,7 @@ impl EvalApkContext for ServerApkContext<'_> {
         let normalized = validate_apk_entry_path(entry_path)?;
 
         // 1. Read uncompressed size directly from ZIP central directory metadata (zero decompression).
-        for art in self.ctx.artifacts {
+        for art in &*self.artifacts {
             if art.kind() != ArtifactKind::Zip {
                 continue;
             }
@@ -12642,11 +13150,11 @@ impl EvalApkContext for ServerApkContext<'_> {
 
         // 2. Fallback for unpacked APK directories: walk segments rejecting symlinks, canonicalize
         //    and prefix-check, then return filesystem metadata length (zero file reading).
-        if self.ctx.canonical_input.is_dir() {
-            let canonical_root = fs::canonicalize(&self.ctx.canonical_input).ok()?;
+        if self.canonical_input.is_dir() {
+            let canonical_root = fs::canonicalize(&self.canonical_input).ok()?;
             let segments: Vec<&str> = normalized.split('/').collect();
             let last_idx = segments.len().checked_sub(1)?;
-            let mut full = self.ctx.canonical_input.clone();
+            let mut full = self.canonical_input.clone();
             let mut leaf_len = 0u64;
             for (idx, seg) in segments.iter().enumerate() {
                 full.push(seg);
@@ -12678,7 +13186,7 @@ impl EvalApkContext for ServerApkContext<'_> {
         let mut entries: BTreeSet<String> = BTreeSet::new();
 
         // 1. Scan open immutable APK/ZIP Artifact snapshots.
-        for art in self.ctx.artifacts {
+        for art in &*self.artifacts {
             if art.kind() != ArtifactKind::Zip {
                 continue;
             }
@@ -12699,8 +13207,8 @@ impl EvalApkContext for ServerApkContext<'_> {
         }
 
         // 2. Fallback for unpacked APK directories (symlink-safe recursive walk, depth <= 32).
-        if self.ctx.canonical_input.is_dir() {
-            if let Ok(canonical_root) = fs::canonicalize(&self.ctx.canonical_input) {
+        if self.canonical_input.is_dir() {
+            if let Ok(canonical_root) = fs::canonicalize(&self.canonical_input) {
                 walk_unpacked_apk_entries(&canonical_root, &canonical_root, "", 0, &mut entries);
             }
         }
@@ -12709,7 +13217,7 @@ impl EvalApkContext for ServerApkContext<'_> {
     }
 
     fn apk_bytes(&self) -> Option<&[u8]> {
-        for art in self.ctx.artifacts {
+        for art in &*self.artifacts {
             if art.kind() == ArtifactKind::Zip && art.zip().is_some() {
                 let bytes = art.bytes();
                 if bytes.len() <= MAX_MOUNTED_APK_BYTES {
@@ -12722,7 +13230,7 @@ impl EvalApkContext for ServerApkContext<'_> {
 
     fn dex_sources(&self) -> Option<Vec<EvalDexSource>> {
         let mut out = Vec::new();
-        for art in self.ctx.artifacts {
+        for art in &*self.artifacts {
             let entries = art.dex_entries().ok()?;
             for entry in entries {
                 out.push(EvalDexSource {
@@ -12737,7 +13245,7 @@ impl EvalApkContext for ServerApkContext<'_> {
     }
 
     fn string_resource(&self, res_id: u32) -> Option<String> {
-        let entry = self.ctx.resource_table()?.get(res_id)?;
+        let entry = self.resource_table()?.get(res_id)?;
         entry.value.as_deref().map(ToOwned::to_owned)
     }
 
@@ -12745,7 +13253,7 @@ impl EvalApkContext for ServerApkContext<'_> {
         let (archive_entry, rel_parts) = normalize_eval_asset_path(path)?;
 
         // 1. Read from the open immutable APK/ZIP Artifact snapshot(s).
-        for art in self.ctx.artifacts {
+        for art in &*self.artifacts {
             if art.kind() != ArtifactKind::Zip {
                 continue;
             }
@@ -12767,8 +13275,8 @@ impl EvalApkContext for ServerApkContext<'_> {
         }
 
         // 2. Fallback for unpacked APK directories (strictly regular files under `assets/`).
-        if self.ctx.canonical_input.is_dir() {
-            let assets_root = self.ctx.canonical_input.join("assets");
+        if self.canonical_input.is_dir() {
+            let assets_root = self.canonical_input.join("assets");
             let root_meta = fs::symlink_metadata(&assets_root).ok()?;
             if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
                 return None;

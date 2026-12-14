@@ -340,6 +340,7 @@ fn bench_fixture(name: &'static str, framework: &ClassSet, iters: usize) -> Fixt
                 passes,
                 budget: verify_budget,
                 kotlin: None,
+                aliases: Some(java_plan.aliases()),
             });
             checked += verdicts.methods.len();
             black_box(verdicts);

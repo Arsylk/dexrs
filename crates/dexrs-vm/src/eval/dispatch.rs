@@ -294,6 +294,9 @@ impl Evaluator<'_, '_> {
         let trace_idx = self.trace_begin(kind, m, &names, args);
         let res = self.invoke_dispatch(kind, m, &names, args);
         self.trace_end(trace_idx, &res);
+        if let Ok(ref ret_opt) = res {
+            self.maybe_capture_call(&names, args, ret_opt.as_ref());
+        }
         res
     }
 

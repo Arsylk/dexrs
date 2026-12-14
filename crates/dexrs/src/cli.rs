@@ -14,13 +14,15 @@ use crate::commands::decompile::{DecompileArgs, FrameworkChoice};
 use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
 use crate::commands::eval::{
-    DEFAULT_DEPTH, DEFAULT_FUEL, DEFAULT_TRACE_LIMIT, EvalArgs, MAX_DEPTH, MAX_FUEL,
-    parse_caller_spec, parse_device_preset, parse_mock_spec, parse_overlay_path,
-    parse_setup_call_spec, parse_trace_limit, parse_wire_spec, unescape_java_unicode,
-    validate_cli_arg,
+    DEFAULT_DEPTH, DEFAULT_FUEL, DEFAULT_TRACE_LIMIT, EvalArgs, MAX_CAPTURE_CALL_PATTERNS,
+    MAX_DEPTH, MAX_FUEL, MAX_HTTP_MOCKS, normalize_class_descriptor, parse_caller_spec,
+    parse_capture_call_spec, parse_device_preset, parse_http_mock_spec, parse_mock_spec,
+    parse_overlay_path, parse_setup_call_spec, parse_trace_limit, parse_wire_spec,
+    unescape_java_unicode, validate_cli_arg,
 };
 use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
+use crate::commands::unpack::{DEFAULT_UNPACK_FUEL, MAX_UNPACK_FUEL, UnpackArgs};
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
 use dexrs_decompile::{OutputTarget, StrippedKotlinMode, VerifyMode};
@@ -41,6 +43,8 @@ commands:
                  Java or Kotlin source of every class as files, with source maps
   eval <file> --method <ref>
                  evaluate a DEX method in the fuel-bounded sandbox
+  unpack <apk> -o <dir>
+                 unpack stage-2 DEX/JAR/VFS payloads from a packed APK
   plugins        the plugins compiled into this build, with their options
   lsp [options]  LSP 3.17 language server (stdio or --connect)
   mcp [options]  MCP 2025-03-26 server (stdio, --http, or --connect)
@@ -296,11 +300,12 @@ options:
   --name <method>          target method name (requires `--class`; supports `\\uXXXX`)
   --sig <proto>            method prototype descriptor (e.g. `(I)Ljava/lang/String;`)
   --arg <val>              argument value in declaration order (repeatable): bare
-                           literal (`true`, `false`, `null`, `\"...\"`, `<int>`) or
-                           typed prefix (`null`, `z:`, `b:`, `s:`, `c:`, `i:`, `j:`,
-                           `f:`, `d:`, `str:`, `bytes:hex:`, `bytes:b64:`, `ints:`,
-                           `longs:`, `shorts:`, `chars:`, `chars:codes:`, `booleans:`,
-                           `floats:`, `doubles:`, `strings:`)
+                           literal (`true`, `false`, `null`, `\"...\"`, `<int>`), typed
+                           prefix (`null`, `z:`, `b:`, `s:`, `c:`, `i:`, `j:`, `f:`, `d:`,
+                           `str:`, `bytes:hex:`, `bytes:b64:`, `ints:`, `longs:`, `shorts:`,
+                           `chars:`, `chars:codes:`, `booleans:`, `floats:`, `doubles:`,
+                           `strings:`), live sandbox context (`context:`, `ctx:`), or
+                           0-arg instance (`new:<Lpkg/Cls;>`, `new:<pkg.Cls>`)
   --mock <member>=<val>    stub a method or static field (`Lcls;->m(I)I=42`; repeatable;
                            supports `\\uXXXX` escapes)
   --overlay <path>         join a non-mutating `.dex` or `.java` overlay in memory
@@ -308,6 +313,11 @@ options:
                            overlays may `import dexrs.Vm;`)
   --wire <target>=<repl>   redirect method calls (`Ltarget;->m(D)R=Lprobe/K;->impl(D)R`;
                            repeatable; supports `\\uXXXX` escapes)
+  --capture-call <pat>     tap matching method calls' args & return values into
+                           `captured_events` (repeatable; supports `\\uXXXX` escapes)
+  --mock-http <spec>       canned offline HTTP response for `HttpURLConnection`
+                           (`[url_prefix=]body`, `[url_prefix=]b64:...`, or
+                           `[url_prefix=]status:body`; repeatable)
   --no-silent-logging      disable default silent `android.util.Log` and `System.out`/`err`
                            stubs (strict mode)
   --fuel <N>               fuel budget (default: 500000, max: 10000000)
@@ -338,6 +348,52 @@ options:
   --dump-artifacts <dir>   write captured VFS files and dynamically loaded DEX/JAR
                            artifacts into <dir> using flat sanitized filenames (mode 0700)
   --ignore-checksum        accept a DEX file whose checksum does not match
+  -h, --help               this text";
+
+/// The usage text of `unpack`.
+pub const UNPACK_USAGE: &str = "\
+usage: dexrs unpack [options] <apk> -o <dir>
+
+Automatically discovers the APK's custom `Application` subclass (or
+`appComponentFactory`) from `AndroidManifest.xml`, instantiates it inside the
+fuel-bounded sandbox without needing `javac`/`d8`, runs
+`attachBaseContext(Landroid/content/Context;)V` (and optionally `onCreate()V`),
+atomically dumps all recovered stage-2 DEX/JAR/VFS payloads into `<dir>`, and
+writes `<dir>/unpack-report.json` with DEX class/method counts, SHA-256 digests,
+captured C2/exec events, and `missing_env` hints.
+
+options:
+  -o, --output <dir>       output directory for recovered payloads and
+                           `unpack-report.json` (required)
+  --app-class <Lpkg/App;>  override the discovered `Application` class
+                           (accepts `Lpkg/App;` or dotted `pkg.App`)
+  --run-on-create          also invoke `onCreate()V` in the same stateful session
+                           after `attachBaseContext(Context)`
+  --fuel <N>               fuel budget per lifecycle call (default: 50000000,
+                           max: 250000000)
+  --depth <N>              maximum call-stack depth (default: 16, max: 64)
+  --jdk <path>             JDK 17+ home or java executable for stateful JVM calls
+  --no-jdk-helper          run without the JVM helper
+  --min-sdk <N>            minimum Android API level (1..=1000)
+  --device <preset>        emulated Android device profile (`pixel8pro`, `pixel5`,
+                           `s24ultra`, `xiaomi14`; default: `pixel8pro`)
+  --runidbg                co-emulate `System.loadLibrary` and `ACC_NATIVE` methods via
+                           `runidbg-cli` with bidirectional JNI callbacks
+  --runidbg-path <path>    explicit path to `runidbg-cli` binary (implies `--runidbg`)
+  --mock <member>=<val>    stub a method or static field (`Lcls;->m(I)I=42`; repeatable)
+  --wire <target>=<repl>   redirect method calls (`Ltarget;->m(D)R=Lprobe/K;->impl(D)R`;
+                           repeatable)
+  --overlay <path>         join a non-mutating `.dex` or `.java` overlay in memory
+                           (repeatable)
+  --capture-call <pat>     tap matching method calls' args & return values into
+                           `captured_events` (repeatable)
+  --mock-http <spec>       canned offline HTTP response for `HttpURLConnection`
+                           (`[url_prefix=]body`, `[url_prefix=]b64:...`, or
+                           `[url_prefix=]status:body`; repeatable)
+  --no-silent-logging      disable default silent `android.util.Log` and `System.out`/`err`
+                           stubs (strict mode)
+  --ignore-checksum        accept a DEX file whose checksum does not match
+  --json                   emit JSON unpack report to standard output
   -h, --help               this text";
 
 /// The usage text of `plugins`.
@@ -554,6 +610,7 @@ pub struct ServeCliOptions {
 }
 
 /// What the command line asks for.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Print the usage text and exit successfully.
@@ -574,6 +631,8 @@ pub enum Command {
     Export(ExportArgs),
     /// Run `eval`.
     Eval(EvalArgs),
+    /// Run `unpack`.
+    Unpack(UnpackArgs),
     /// List the plugins of this build.
     Plugins,
     /// Run the LSP 3.17 server (`dexrs lsp`).
@@ -604,6 +663,7 @@ where
         "decompile" => parse_decompile(rest),
         "export" => parse_export(rest),
         "eval" => parse_eval(rest),
+        "unpack" => parse_unpack(rest),
         "plugins" => parse_plugins(rest),
         "lsp" => parse_lsp(rest),
         "mcp" => parse_mcp(rest),
@@ -1138,6 +1198,8 @@ fn parse_eval(args: &[String]) -> Result<Command> {
     let mut use_runidbg = false;
     let mut runidbg_path: Option<PathBuf> = None;
     let mut setup_calls = Vec::new();
+    let mut capture_calls = Vec::new();
+    let mut http_mocks = Vec::new();
     let mut dump_artifacts: Option<PathBuf> = None;
     let mut ignore_checksum = false;
     let mut positional_only = false;
@@ -1335,6 +1397,24 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                 let v = take_value(name, inline, &mut rest)?;
                 setup_calls.push(parse_setup_call_spec(v)?);
             }
+            "--capture-call" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if capture_calls.len() >= MAX_CAPTURE_CALL_PATTERNS {
+                    return Err(usage(format!(
+                        "too many `--capture-call` patterns (max {MAX_CAPTURE_CALL_PATTERNS})"
+                    )));
+                }
+                capture_calls.push(parse_capture_call_spec(v)?);
+            }
+            "--mock-http" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if http_mocks.len() >= MAX_HTTP_MOCKS {
+                    return Err(usage(format!(
+                        "too many `--mock-http` entries (max {MAX_HTTP_MOCKS})"
+                    )));
+                }
+                http_mocks.push(parse_http_mock_spec(v)?);
+            }
             "--dump-artifacts" => {
                 let v = take_value(name, inline, &mut rest)?;
                 if v.is_empty() || v.contains('\0') {
@@ -1399,8 +1479,206 @@ fn parse_eval(args: &[String]) -> Result<Command> {
         use_runidbg,
         runidbg_path,
         setup_calls,
+        capture_calls,
+        http_mocks,
         dump_artifacts,
         ignore_checksum,
+    }))
+}
+
+fn parse_unpack(args: &[String]) -> Result<Command> {
+    let mut path = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut app_class: Option<String> = None;
+    let mut run_on_create = false;
+    let mut fuel: Option<u64> = None;
+    let mut depth: Option<usize> = None;
+    let mut jdk: Option<JdkChoice> = None;
+    let mut min_sdk: Option<u32> = None;
+    let mut device: Option<String> = None;
+    let mut use_runidbg = false;
+    let mut runidbg_path: Option<PathBuf> = None;
+    let mut mocks = Vec::new();
+    let mut wires = Vec::new();
+    let mut overlays = Vec::new();
+    let mut capture_calls = Vec::new();
+    let mut http_mocks = Vec::new();
+    let mut silent_logging = true;
+    let mut ignore_checksum = false;
+    let mut json = false;
+    let mut positional_only = false;
+    let mut rest = args.iter().map(String::as_str);
+
+    while let Some(arg) = rest.next() {
+        if positional_only || !is_option(arg) {
+            set_path(&mut path, arg)?;
+            continue;
+        }
+        let (name, inline) = split_option(arg);
+        match name {
+            "--" => positional_only = true,
+            "-h" | "--help" => return Ok(Command::Help(UNPACK_USAGE)),
+            "-o" | "--output" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() || v.contains('\0') {
+                    return Err(usage("-o / --output needs a non-empty directory path"));
+                }
+                if out_dir.replace(PathBuf::from(v)).is_some() {
+                    return Err(usage("give `-o` / `--output` once"));
+                }
+            }
+            "--app-class" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let normalized = normalize_class_descriptor(v, "--app-class")?;
+                if app_class.replace(normalized).is_some() {
+                    return Err(usage("give `--app-class` once"));
+                }
+            }
+            "--run-on-create" => {
+                no_value(name, inline)?;
+                run_on_create = true;
+            }
+            "--fuel" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let n: u64 =
+                    v.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
+                        usage(format!("--fuel needs a positive integer, not `{v}`"))
+                    })?;
+                if fuel.replace(n.min(MAX_UNPACK_FUEL)).is_some() {
+                    return Err(usage("give `--fuel` once"));
+                }
+            }
+            "--depth" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let n: usize =
+                    v.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
+                        usage(format!("--depth needs a positive integer, not `{v}`"))
+                    })?;
+                if depth.replace(n.min(MAX_DEPTH)).is_some() {
+                    return Err(usage("give `--depth` once"));
+                }
+            }
+            "--jdk" | "--no-jdk-helper" => {
+                let choice = if name == "--jdk" {
+                    let v = take_value(name, inline, &mut rest)?;
+                    if v.is_empty() {
+                        return Err(usage("--jdk needs the path of a JDK"));
+                    }
+                    JdkChoice::Jdk(PathBuf::from(v))
+                } else {
+                    no_value(name, inline)?;
+                    JdkChoice::Off
+                };
+                if jdk.is_some() {
+                    return Err(usage("give one of --jdk and --no-jdk-helper, once"));
+                }
+                jdk = Some(choice);
+            }
+            "--min-sdk" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let n: u32 = v
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=1000).contains(n))
+                    .ok_or_else(|| {
+                        usage(format!(
+                            "--min-sdk needs an integer from 1 to 1000, not `{v}`"
+                        ))
+                    })?;
+                if min_sdk.replace(n).is_some() {
+                    return Err(usage("give `--min-sdk` once"));
+                }
+            }
+            "--device" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let canonical = parse_device_preset(v)?;
+                if device.replace(canonical).is_some() {
+                    return Err(usage("give `--device` once"));
+                }
+            }
+            "--runidbg" => {
+                no_value(name, inline)?;
+                use_runidbg = true;
+            }
+            "--runidbg-path" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--runidbg-path needs a non-empty binary path"));
+                }
+                if runidbg_path.replace(PathBuf::from(v)).is_some() {
+                    return Err(usage("give `--runidbg-path` once"));
+                }
+                use_runidbg = true;
+            }
+            "--mock" => {
+                let v = take_value(name, inline, &mut rest)?;
+                mocks.push(parse_mock_spec(v)?);
+            }
+            "--wire" => {
+                let v = take_value(name, inline, &mut rest)?;
+                wires.push(parse_wire_spec(v)?);
+            }
+            "--overlay" => {
+                let v = take_value(name, inline, &mut rest)?;
+                overlays.push(parse_overlay_path(v)?);
+            }
+            "--capture-call" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if capture_calls.len() >= MAX_CAPTURE_CALL_PATTERNS {
+                    return Err(usage(format!(
+                        "too many `--capture-call` patterns (max {MAX_CAPTURE_CALL_PATTERNS})"
+                    )));
+                }
+                capture_calls.push(parse_capture_call_spec(v)?);
+            }
+            "--mock-http" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if http_mocks.len() >= MAX_HTTP_MOCKS {
+                    return Err(usage(format!(
+                        "too many `--mock-http` entries (max {MAX_HTTP_MOCKS})"
+                    )));
+                }
+                http_mocks.push(parse_http_mock_spec(v)?);
+            }
+            "--no-silent-logging" => {
+                no_value(name, inline)?;
+                silent_logging = false;
+            }
+            "--ignore-checksum" => {
+                no_value(name, inline)?;
+                ignore_checksum = true;
+            }
+            "--json" => {
+                no_value(name, inline)?;
+                json = true;
+            }
+            _ => return Err(usage(format!("unknown option `{name}` for unpack"))),
+        }
+    }
+
+    let path = path.ok_or_else(|| usage("unpack needs an APK or DEX file"))?;
+    let out_dir = out_dir.ok_or_else(|| usage("unpack needs -o <dir>"))?;
+
+    Ok(Command::Unpack(UnpackArgs {
+        path,
+        out_dir,
+        app_class,
+        run_on_create,
+        fuel: fuel.unwrap_or(DEFAULT_UNPACK_FUEL),
+        depth: depth.unwrap_or(DEFAULT_DEPTH),
+        jdk: jdk.unwrap_or_default(),
+        min_sdk,
+        device,
+        use_runidbg,
+        runidbg_path,
+        mocks,
+        wires,
+        overlays,
+        capture_calls,
+        http_mocks,
+        silent_logging,
+        ignore_checksum,
+        json,
     }))
 }
 
@@ -3276,5 +3554,129 @@ mod tests {
         );
         assert!(DECOMPILE_USAGE.contains("--resolve-resources"));
         assert!(EXPORT_USAGE.contains("--resolve-resources"));
+    }
+
+    #[test]
+    fn eval_wave15_flags_and_unpack_arguments() {
+        let Command::Eval(e) = parse_ok(&[
+            "eval",
+            "app.apk",
+            "--method",
+            "Lpkg/Bot;->run(Landroid/content/Context;)Ljava/lang/String;",
+            "--arg",
+            "new:Lpkg/Bot;",
+            "--arg",
+            "context:",
+            "--arg",
+            "ctx:",
+            "--arg",
+            "new:pkg.Helper",
+            "--capture-call",
+            "Base64.decode",
+            "--capture-call=Cipher.doFinal",
+            "--mock-http",
+            r#"https://c2.test/cmd={"ok":true}"#,
+            "--mock-http=https://c2.test/bin=201:b64:SGVsbG8=",
+        ]) else {
+            panic!("eval w15");
+        };
+        assert_eq!(
+            e.args,
+            vec!["new:Lpkg/Bot;", "context:", "ctx:", "new:pkg.Helper"]
+        );
+        assert_eq!(e.capture_calls, vec!["Base64.decode", "Cipher.doFinal"]);
+        assert_eq!(e.http_mocks.len(), 2);
+        assert_eq!(e.http_mocks[0].url_prefix.as_ref(), "https://c2.test/cmd");
+        assert_eq!(e.http_mocks[0].status, 200);
+        assert_eq!(e.http_mocks[0].body, br#"{"ok":true}"#);
+        assert_eq!(e.http_mocks[1].url_prefix.as_ref(), "https://c2.test/bin");
+        assert_eq!(e.http_mocks[1].status, 201);
+        assert_eq!(e.http_mocks[1].body, b"Hello");
+
+        assert!(EVAL_USAGE.contains("--capture-call"));
+        assert!(EVAL_USAGE.contains("--mock-http"));
+        assert!(EVAL_USAGE.contains("context:"));
+        assert!(EVAL_USAGE.contains("new:<Lpkg/Cls;>"));
+
+        assert_eq!(parse_ok(&["unpack", "--help"]), Command::Help(UNPACK_USAGE));
+        assert_eq!(parse_ok(&["unpack", "-h"]), Command::Help(UNPACK_USAGE));
+        assert!(USAGE.contains("unpack <apk> -o <dir>"));
+
+        let Command::Unpack(u) = parse_ok(&["unpack", "packed.apk", "-o", "out"]) else {
+            panic!("unpack defaults");
+        };
+        assert_eq!(u, UnpackArgs::new("packed.apk", "out"));
+        assert_eq!(u.fuel, DEFAULT_UNPACK_FUEL);
+        assert_eq!(u.depth, DEFAULT_DEPTH);
+        assert!(!u.run_on_create);
+        assert!(u.silent_logging);
+        assert!(!u.json);
+
+        let Command::Unpack(full) = parse_ok(&[
+            "unpack",
+            "packed.apk",
+            "--output=stage2_out",
+            "--app-class",
+            "pkg.PackerApp",
+            "--run-on-create",
+            "--fuel",
+            "999999999",
+            "--depth=32",
+            "--no-jdk-helper",
+            "--min-sdk",
+            "28",
+            "--device",
+            "xiaomi14",
+            "--runidbg-path",
+            "/opt/runidbg-cli",
+            "--mock",
+            "Lpkg/A;->f()I=1",
+            "--wire",
+            "Lpkg/A;->x()V=Lprobe/B;->y()V",
+            "--overlay",
+            "extra.dex",
+            "--capture-call",
+            "Base64.decode",
+            "--mock-http",
+            "https://c2.test/cfg=ok",
+            "--no-silent-logging",
+            "--ignore-checksum",
+            "--json",
+        ]) else {
+            panic!("unpack full");
+        };
+        assert_eq!(full.path, PathBuf::from("packed.apk"));
+        assert_eq!(full.out_dir, PathBuf::from("stage2_out"));
+        assert_eq!(full.app_class.as_deref(), Some("Lpkg/PackerApp;"));
+        assert!(full.run_on_create);
+        assert_eq!(full.fuel, MAX_UNPACK_FUEL);
+        assert_eq!(full.depth, 32);
+        assert_eq!(full.jdk, JdkChoice::Off);
+        assert_eq!(full.min_sdk, Some(28));
+        assert_eq!(full.device.as_deref(), Some("xiaomi14"));
+        assert!(full.use_runidbg);
+        assert_eq!(full.runidbg_path, Some(PathBuf::from("/opt/runidbg-cli")));
+        assert_eq!(full.mocks.len(), 1);
+        assert_eq!(full.wires.len(), 1);
+        assert_eq!(full.overlays.len(), 1);
+        assert_eq!(full.capture_calls, vec!["Base64.decode"]);
+        assert_eq!(full.http_mocks.len(), 1);
+        assert!(!full.silent_logging);
+        assert!(full.ignore_checksum);
+        assert!(full.json);
+
+        assert_eq!(parse_err(&["unpack"]), "unpack needs an APK or DEX file");
+        assert_eq!(
+            parse_err(&["unpack", "packed.apk"]),
+            "unpack needs -o <dir>"
+        );
+        assert_eq!(
+            parse_err(&["unpack", "packed.apk", "-o", "out", "--run-on-create=1"]),
+            "option `--run-on-create` takes no value"
+        );
+        assert!(
+            parse_err(&["unpack", "packed.apk", "-o", "out", "--app-class", ""])
+                .contains("--app-class")
+        );
     }
 }

@@ -17,9 +17,10 @@ use crate::axml::AndroidManifest;
 use crate::edits::CommentKind;
 use crate::eval_json::{
     DEFAULT_EVAL_TRACE_LIMIT, DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json,
-    parse_eval_args, parse_eval_caller, parse_eval_device, parse_eval_min_sdk, parse_eval_mocks,
-    parse_eval_overlays, parse_eval_runidbg_path, parse_eval_setup_calls, parse_eval_trace_filters,
-    parse_eval_trace_limit, parse_eval_wires,
+    eval_session_close_to_json, eval_session_open_to_json, parse_eval_args, parse_eval_caller,
+    parse_eval_capture_calls, parse_eval_device, parse_eval_http_mocks, parse_eval_min_sdk,
+    parse_eval_mocks, parse_eval_overlays, parse_eval_runidbg_path, parse_eval_setup_calls,
+    parse_eval_trace_filters, parse_eval_trace_limit, parse_eval_wires,
 };
 use crate::filter::{BUILTIN_PRESETS, PackageFilterStats, SavedPreset};
 use crate::index::StringMatchMode;
@@ -44,8 +45,9 @@ use crate::lsp::session::{
 use crate::mappings::{DEFAULT_MAX_MAPPING_BYTES, MappingFormat, MappingImportOptions};
 use crate::project::{
     BufferDecompileOverrides, CursorTarget, DEFAULT_EVAL_MAX_DEPTH, DEFAULT_EVAL_MAX_FUEL,
-    DisasmFormat, EvalMethodParams, EvalMethodTarget, FallbackScope, FilterState, MAX_EVAL_DEPTH,
-    MAX_EVAL_FUEL, ProjectId, ProjectInputKind, XrefDirection,
+    DisasmFormat, EvalMethodParams, EvalMethodTarget, EvalSessionCallParams, EvalSessionOpenParams,
+    FallbackScope, FilterState, MAX_EVAL_DEPTH, MAX_EVAL_FUEL, ProjectId, ProjectInputKind,
+    XrefDirection,
 };
 use crate::rpc::{INTERNAL_ERROR, RpcErrorObject};
 use crate::uri::path_to_uri;
@@ -2810,6 +2812,10 @@ pub(crate) fn handle_eval<W: Write + Send>(
     };
     let setup_calls_val = strict_eval_json_aliases(params, "setupCalls", "setup_calls")?;
     let setup_calls = parse_eval_setup_calls(setup_calls_val).map_err(invalid_params)?;
+    let capture_calls_val = strict_eval_json_aliases(params, "captureCalls", "capture_calls")?;
+    let capture_calls = parse_eval_capture_calls(capture_calls_val).map_err(invalid_params)?;
+    let http_mocks_val = strict_eval_json_aliases(params, "httpMocks", "http_mocks")?;
+    let http_mocks = parse_eval_http_mocks(http_mocks_val).map_err(invalid_params)?;
 
     let eval_params = EvalMethodParams {
         target,
@@ -2832,6 +2838,8 @@ pub(crate) fn handle_eval<W: Write + Send>(
         trace_program_only,
         trace_include,
         trace_exclude,
+        capture_calls,
+        http_mocks,
     };
 
     let report = ctx
@@ -2842,6 +2850,254 @@ pub(crate) fn handle_eval<W: Write + Send>(
     let mut payload = eval_report_to_json(&report);
     if let JsonValue::Object(ref mut members) = payload {
         members.insert(0, ("projectId".to_owned(), JsonValue::str(pid.as_str())));
+    }
+    Ok(payload)
+}
+
+pub(crate) fn handle_eval_session_open<W: Write + Send>(
+    ctx: &Arc<LspContext<W>>,
+    params: Option<&JsonValue>,
+    cancel: &AtomicBool,
+) -> Result<JsonValue, RpcErrorObject> {
+    let empty_obj = JsonValue::Object(Vec::new());
+    let params = match params {
+        None | Some(JsonValue::Null) => &empty_obj,
+        Some(v) if matches!(v, JsonValue::Object(_)) => v,
+        Some(_) => {
+            return Err(invalid_params(
+                "`dexrs/evalSessionOpen` parameters must be a JSON object",
+            ));
+        }
+    };
+    let explicit_pid = strict_eval_string_aliases(params, &["projectId", "project_id", "project"])?
+        .map(ProjectId::parse)
+        .transpose()
+        .map_err(|e| project_err_to_rpc(&e))?;
+    let pid = ctx
+        .manager
+        .resolve_default_project(explicit_pid.as_ref())
+        .map_err(|e| project_err_to_rpc(&e))?;
+
+    let min_sdk = match strict_eval_int_aliases(params, &["minSdk", "min_sdk"])? {
+        None => None,
+        Some(n) => Some(parse_eval_min_sdk(&JsonValue::int(n)).map_err(invalid_params)?),
+    };
+    let silent_logging = strict_eval_bool_aliases(params, &["silentLogging", "silent_logging"])?
+        .unwrap_or(DEFAULT_SILENT_LOGGING);
+    let wires = match params.get("wires") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_wires(v).map_err(invalid_params)?,
+    };
+    let overlays = match params.get("overlays") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
+    };
+    let device = parse_eval_device(params.get("device")).map_err(invalid_params)?;
+    let use_runidbg =
+        strict_eval_bool_aliases(params, &["useRunidbg", "use_runidbg"])?.unwrap_or(false);
+    let runidbg_path = match strict_eval_string_aliases(params, &["runidbgPath", "runidbg_path"])? {
+        None => None,
+        Some(s) => parse_eval_runidbg_path(Some(&JsonValue::str(&s))).map_err(invalid_params)?,
+    };
+    let setup_calls_val = strict_eval_json_aliases(params, "setupCalls", "setup_calls")?;
+    let setup_calls = parse_eval_setup_calls(setup_calls_val).map_err(invalid_params)?;
+    let capture_calls_val = strict_eval_json_aliases(params, "captureCalls", "capture_calls")?;
+    let capture_calls = parse_eval_capture_calls(capture_calls_val).map_err(invalid_params)?;
+    let http_mocks_val = strict_eval_json_aliases(params, "httpMocks", "http_mocks")?;
+    let http_mocks = parse_eval_http_mocks(http_mocks_val).map_err(invalid_params)?;
+
+    let open_params = EvalSessionOpenParams {
+        min_sdk,
+        silent_logging,
+        wires,
+        overlays,
+        device,
+        use_runidbg,
+        runidbg_path,
+        setup_calls,
+        capture_calls,
+        http_mocks,
+    };
+
+    let res = ctx
+        .manager
+        .eval_session_open(&pid, open_params, cancel)
+        .map_err(|e| project_err_to_rpc(&e))?;
+
+    let mut payload = eval_session_open_to_json(&res);
+    if let JsonValue::Object(ref mut members) = payload {
+        members.insert(0, ("projectId".to_owned(), JsonValue::str(pid.as_str())));
+    }
+    Ok(payload)
+}
+
+pub(crate) fn handle_eval_session_call<W: Write + Send>(
+    ctx: &Arc<LspContext<W>>,
+    params: Option<&JsonValue>,
+    cancel: &AtomicBool,
+) -> Result<JsonValue, RpcErrorObject> {
+    let params =
+        params.ok_or_else(|| invalid_params("missing `dexrs/evalSessionCall` parameters"))?;
+    if !matches!(params, JsonValue::Object(_)) {
+        return Err(invalid_params(
+            "`dexrs/evalSessionCall` parameters must be a JSON object",
+        ));
+    }
+    let session_id = strict_eval_string_aliases(params, &["sessionId", "session_id"])?
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            invalid_params("`dexrs/evalSessionCall` requires non-empty string `sessionId`")
+        })?;
+
+    let method = strict_eval_opt_string(params, "method")?.filter(|s| !s.trim().is_empty());
+    let class = strict_eval_opt_string(params, "class")?.filter(|s| !s.trim().is_empty());
+    let name = strict_eval_opt_string(params, "name")?.filter(|s| !s.trim().is_empty());
+    let descriptor = strict_eval_opt_string(params, "descriptor")?.filter(|s| !s.trim().is_empty());
+
+    let target = match (method, class, name) {
+        (Some(m), None, None) if descriptor.is_none() => EvalMethodTarget::FullDescriptor(m),
+        (Some(_), _, _) => {
+            return Err(invalid_params(
+                "`dexrs/evalSessionCall`: provide either `method` OR `class` + `name` (with optional `descriptor`), not both",
+            ));
+        }
+        (None, Some(cls), Some(n)) => EvalMethodTarget::ByClassAndName {
+            class: cls,
+            name: n,
+            descriptor,
+        },
+        (None, _, _) => {
+            return Err(invalid_params(
+                "`dexrs/evalSessionCall` requires either `method` (full DEX descriptor `La/b;->name(desc)ret`) or both `class` and `name`",
+            ));
+        }
+    };
+
+    let eval_args = match params.get("args") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_args(v).map_err(invalid_params)?,
+    };
+    let mocks = match params.get("mocks") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
+    };
+    let max_fuel = match strict_eval_int_aliases(params, &["maxFuel", "max_fuel"])? {
+        None => DEFAULT_EVAL_MAX_FUEL,
+        Some(n) => {
+            if n < 1 {
+                return Err(invalid_params(format!("`maxFuel` must be >= 1, got {n}")));
+            }
+            (n as u64).min(MAX_EVAL_FUEL)
+        }
+    };
+    let max_depth = match strict_eval_int_aliases(params, &["maxDepth", "max_depth"])? {
+        None => DEFAULT_EVAL_MAX_DEPTH,
+        Some(n) => {
+            if n < 1 {
+                return Err(invalid_params(format!("`maxDepth` must be >= 1, got {n}")));
+            }
+            usize::try_from(n)
+                .unwrap_or(MAX_EVAL_DEPTH)
+                .min(MAX_EVAL_DEPTH)
+        }
+    };
+    let use_jdk_helper = strict_eval_bool_aliases(params, &["useJdkHelper", "use_jdk_helper"])?
+        .unwrap_or(DEFAULT_USE_JDK_HELPER);
+    let explicit_trace_calls = strict_eval_bool_aliases(params, &["traceCalls", "trace_calls"])?;
+    let (trace_limit, trace_limit_set) = match (params.get("traceLimit"), params.get("trace_limit"))
+    {
+        (Some(a), Some(b)) => {
+            let parsed_a = parse_eval_trace_limit(a).map_err(invalid_params)?;
+            let parsed_b = parse_eval_trace_limit(b).map_err(invalid_params)?;
+            if parsed_a != parsed_b {
+                return Err(invalid_params(
+                    "conflicting values for `traceLimit` and `trace_limit`",
+                ));
+            }
+            (parsed_a, true)
+        }
+        (Some(v), None) | (None, Some(v)) => {
+            (parse_eval_trace_limit(v).map_err(invalid_params)?, true)
+        }
+        (None, None) => (Some(DEFAULT_EVAL_TRACE_LIMIT), false),
+    };
+    let trace_program_only =
+        strict_eval_bool_aliases(params, &["traceProgramOnly", "trace_program_only"])?
+            .unwrap_or(false);
+    let trace_include_val = strict_eval_json_aliases(params, "traceInclude", "trace_include")?;
+    let trace_include =
+        parse_eval_trace_filters(trace_include_val, "traceInclude").map_err(invalid_params)?;
+    let trace_exclude_val = strict_eval_json_aliases(params, "traceExclude", "trace_exclude")?;
+    let trace_exclude =
+        parse_eval_trace_filters(trace_exclude_val, "traceExclude").map_err(invalid_params)?;
+    let any_trace_opt = trace_limit_set
+        || trace_program_only
+        || !trace_include.is_empty()
+        || !trace_exclude.is_empty();
+    let trace_calls = explicit_trace_calls.unwrap_or(any_trace_opt);
+    let caller = match params.get("caller") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(parse_eval_caller(v).map_err(invalid_params)?),
+    };
+    let capture_calls_val = strict_eval_json_aliases(params, "captureCalls", "capture_calls")?;
+    let capture_calls = parse_eval_capture_calls(capture_calls_val).map_err(invalid_params)?;
+    let http_mocks_val = strict_eval_json_aliases(params, "httpMocks", "http_mocks")?;
+    let http_mocks = parse_eval_http_mocks(http_mocks_val).map_err(invalid_params)?;
+
+    let call_params = EvalSessionCallParams {
+        target,
+        args: eval_args,
+        mocks,
+        max_fuel,
+        max_depth,
+        use_jdk_helper,
+        trace_calls,
+        caller,
+        trace_limit,
+        trace_program_only,
+        trace_include,
+        trace_exclude,
+        capture_calls,
+        http_mocks,
+    };
+
+    let report = ctx
+        .manager
+        .eval_session_call(&session_id, call_params, cancel)
+        .map_err(|e| project_err_to_rpc(&e))?;
+
+    let mut payload = eval_report_to_json(&report);
+    if let JsonValue::Object(ref mut members) = payload {
+        members.insert(0, ("sessionId".to_owned(), JsonValue::str(&session_id)));
+    }
+    Ok(payload)
+}
+
+pub(crate) fn handle_eval_session_close<W: Write + Send>(
+    ctx: &Arc<LspContext<W>>,
+    params: Option<&JsonValue>,
+) -> Result<JsonValue, RpcErrorObject> {
+    let params =
+        params.ok_or_else(|| invalid_params("missing `dexrs/evalSessionClose` parameters"))?;
+    if !matches!(params, JsonValue::Object(_)) {
+        return Err(invalid_params(
+            "`dexrs/evalSessionClose` parameters must be a JSON object",
+        ));
+    }
+    let session_id = strict_eval_string_aliases(params, &["sessionId", "session_id"])?
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            invalid_params("`dexrs/evalSessionClose` requires non-empty string `sessionId`")
+        })?;
+
+    let res = ctx
+        .manager
+        .eval_session_close(&session_id)
+        .map_err(|e| project_err_to_rpc(&e))?;
+
+    let mut payload = eval_session_close_to_json(&res);
+    if let JsonValue::Object(ref mut members) = payload {
+        members.insert(0, ("sessionId".to_owned(), JsonValue::str(&session_id)));
     }
     Ok(payload)
 }

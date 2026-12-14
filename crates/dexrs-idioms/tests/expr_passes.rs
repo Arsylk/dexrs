@@ -1702,6 +1702,71 @@ fn generic_casts_drop_restated_erasures_only() {
     });
 }
 
+#[test]
+fn generic_casts_keeps_erasure_cast_in_null_comparison_and_object_slot() {
+    with("java-generics", "Lfx/java/generics/Generics;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let list = h.ty("Ljava/util/List;");
+        let string = h.string();
+        let object = h.class("Ljava/lang/Object;");
+        let list_s = JType::generic(list, vec![JTypeArg::Type(string.clone())]);
+        let get = h.m("Ljava/util/List;->get(I)Ljava/lang/Object;");
+        let m = h.m("Lfx/java/generics/Generics;->fill(Ljava/util/List;I)V");
+        let got = || {
+            call(
+                get,
+                InvokeKind::Interface,
+                Some(local(0, list_s.clone())),
+                vec![int(0)],
+                object.clone(),
+            )
+        };
+        let eq_null = Expr::new(
+            ExprKind::Binary {
+                op: dexrs_ast::JBinOp::Eq,
+                l: Box::new(cast(string.clone(), got())),
+                r: Box::new(Expr::lit(Literal::Null, JType::Null)),
+            },
+            JType::BOOLEAN,
+            None,
+        );
+        let stmts = vec![
+            Stmt::If {
+                cond: eq_null,
+                then: vec![Stmt::Return(Some(int(1)))],
+                else_: vec![],
+            },
+            declare(1, cast(string.clone(), got())),
+            declare(2, cast(string.clone(), got())),
+            Stmt::Return(Some(int(0))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![list_s.clone()],
+            vec![object, string],
+            stmts,
+        );
+        assert!(run("generic casts", &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(
+            java.contains("if (((String) list.get(0)) == null)")
+                || java.contains("if ((String) list.get(0) == null)"),
+            "erasure cast in == null must stay so javac keeps checkcast: {java}"
+        );
+        assert!(
+            java.contains("Object obj = (String) list.get(0);"),
+            "erasure cast in Object slot must stay so javac keeps checkcast: {java}"
+        );
+        assert!(
+            java.contains("String str = list.get(0);"),
+            "erasure cast in String slot is still dropped because javac re-emits checkcast: {java}"
+        );
+    });
+}
+
 // ---------------------------------------------------------------------------------------
 // Legalise
 

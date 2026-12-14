@@ -11,7 +11,7 @@ use dexrs_ir::{
     BinOp, CmpOp, Cond, ConstValue, ElemKind, ExternField, ExternMethod, FieldTarget, Fuel,
     InvokeKind, InvokeTarget, NumKind, TypeHint, UnOp,
 };
-use dexrs_model::{FieldId, MethodId, Prim, Subtype, Symbols, TypeId};
+use dexrs_model::{ClassId, FieldId, MethodId, Prim, Subtype, Symbols, TypeId};
 use dexrs_types::signature::{
     ClassSignature, MethodSignature, SigClass, SigType, SigTypeArg, parse_class, parse_field,
     parse_method,
@@ -19,7 +19,7 @@ use dexrs_types::signature::{
 
 use super::lower::MethodLowerer;
 use super::{
-    PendingLambda, elem_kind_of_jtype, erase_jtype, field_elem_kind, jdk_invoke_target,
+    JavaUnitCx, PendingLambda, elem_kind_of_jtype, erase_jtype, field_elem_kind, jdk_invoke_target,
     lookup_ctor, prim_desc, ssa_to_unverified, type_hint_of_jtype, type_hint_of_type_id,
 };
 use crate::Unverified;
@@ -1898,28 +1898,108 @@ fn lower_literal(
         .map_err(ssa_to_unverified)
 }
 
+/// Returns `true` iff `target_ty` is an actual enclosing ancestor of `start_cls` reachable
+/// through non-static enclosing scopes (no static nested class or static enclosing method along
+/// the path).
+fn is_enclosing_ancestor(
+    cx: &JavaUnitCx<'_>,
+    start_cls: ClassId,
+    start_ty: TypeId,
+    target_ty: TypeId,
+) -> bool {
+    let symbols = cx.symbols();
+    let mut cur_cls = Some(start_cls);
+    let mut cur_ty = start_ty;
+    for _ in 0..32 {
+        if cur_cls.is_some_and(|cid| cx.placed_in_static.contains(&cid)) {
+            return false;
+        }
+        let decl = cx.program.class_decl(cur_ty);
+        if decl.as_ref().is_some_and(|d| d.access.is_static()) {
+            return false;
+        }
+        let encl_ty = match decl.as_ref().map(|d| d.enclosing) {
+            Some(dexrs_model::Enclosing::Class(t)) => Some(t),
+            Some(dexrs_model::Enclosing::Method(m)) => {
+                if cx
+                    .program
+                    .method_def(m)
+                    .and_then(|(cd, idx)| cd.methods.get(idx))
+                    .is_some_and(|md| md.access.is_static())
+                {
+                    return false;
+                }
+                symbols.get_method(m).map(|ms| ms.class)
+            }
+            Some(dexrs_model::Enclosing::None) | None => cur_cls
+                .and_then(|cid| cx.enclosing_class.get(&cid))
+                .and_then(|eid| cx.class_by_id.get(eid))
+                .map(|c| c.ty),
+        };
+        let Some(next_ty) = encl_ty else {
+            return false;
+        };
+        if next_ty == cur_ty {
+            return false;
+        }
+        if next_ty == target_ty
+            || cx
+                .program
+                .class(next_ty)
+                .is_some_and(|cd| cd.interfaces.contains(&target_ty))
+        {
+            return true;
+        }
+        cur_ty = next_ty;
+        cur_cls = cx.class_by_ty.get(&next_ty).map(|c| c.id);
+    }
+    false
+}
+
 fn lower_outer_this(
     low: &mut MethodLowerer<'_, '_>,
     target_ty: TypeId,
     prov: Option<Provenance>,
     fuel: &mut Fuel,
 ) -> Result<DraftVal, Unverified> {
-    let mut cur_val = low
+    let this_val = low
         .this_val
         .ok_or_else(|| Unverified::NoLowering("OuterThis in static method".into()))?;
-    let mut cur_cls = low.class.id;
-    let mut cur_ty = low.class.ty;
+    // First determine whether the `outer_field` (`this$N`) chain reaches `target_ty` (standard
+    // javac nested inner classes). Only fall back to a direct ancestor `HideKind::InnerClassField`
+    // (`Synthetic::Enclosing(target_ty)`, used by kotlinc/R8 when intermediate `this$1` is absent)
+    // when the `outer_field` chain does not reach `target_ty`.
+    let mut chain: Vec<(FieldId, TypeId)> = Vec::new();
+    let mut probe_cls = low.class.id;
+    let mut probe_ty = low.class.ty;
+    let mut reached = false;
     for _ in 0..32 {
-        if cur_ty == target_ty {
-            return Ok(cur_val);
+        if probe_ty == target_ty {
+            reached = true;
+            break;
         }
-        // Check if `target_ty` is a direct superinterface of `cur_ty` (`Iface.super.m()`).
-        if let Some(cd) = low.cx.program.get_class_by_id(cur_cls) {
+        if let Some(cd) = low.cx.program.get_class_by_id(probe_cls) {
             if cd.interfaces.contains(&target_ty) {
-                return Ok(cur_val);
+                reached = true;
+                break;
             }
         }
-        if let Some(&(fid, next_ty)) = low.cx.outer_field.get(&cur_cls) {
+        if let Some(&(fid, next_ty)) = low.cx.outer_field.get(&probe_cls) {
+            chain.push((fid, next_ty));
+            probe_ty = next_ty;
+            if let Some(next_c) = low.cx.class_by_ty.get(&next_ty) {
+                probe_cls = next_c.id;
+            } else {
+                reached = next_ty == target_ty;
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    if reached {
+        let mut cur_val = this_val;
+        for (fid, next_ty) in chain {
             cur_val = low
                 .ssa
                 .emit_val(TypeHint::Exact(next_ty), Some(next_ty), prov, fuel, |dst| {
@@ -1931,17 +2011,112 @@ fn lower_outer_this(
                     }
                 })
                 .map_err(ssa_to_unverified)?;
-            cur_ty = next_ty;
-            if let Some(next_c) = low.cx.class_by_ty.get(&next_ty) {
-                cur_cls = next_c.id;
-            } else {
-                break;
-            }
-        } else {
-            break;
         }
+        return Ok(cur_val);
+    }
+    // Direct ancestor capture fallback (`Synthetic::Enclosing(target_ty)`).
+    let symbols = low.cx.symbols();
+    let in_static_context = low.cx.placed_in_static.contains(&low.class.id)
+        || low.class.access.is_static()
+        || low
+            .cx
+            .program
+            .class_decl(low.class.ty)
+            .is_some_and(|d| d.access.is_static());
+    let direct_encl = if !in_static_context
+        && is_enclosing_ancestor(low.cx, low.class.id, low.class.ty, target_ty)
+    {
+        let class_captured = low.cx.all_captured_fields.get(&low.class.id);
+        low.class
+            .fields()
+            .find(|f| {
+                f.hidden
+                    .as_ref()
+                    .is_some_and(|h| matches!(h.why, dexrs_ast::HideKind::InnerClassField))
+                    && symbols.get_field(f.id).map(|fs| fs.ty) == Some(target_ty)
+                    && symbols
+                        .get_field(f.id)
+                        .and_then(|fs| symbols.get_string(fs.name))
+                        .is_none_or(|n| !n.starts_with("val$") && !n.starts_with("arg$"))
+                    && !low.captured_map.values().any(|&cf| cf == f.id)
+                    && !class_captured.is_some_and(|s| s.contains(&f.id))
+            })
+            .map(|f| f.id)
+    } else {
+        None
+    };
+    if let Some(fid) = direct_encl {
+        return low
+            .ssa
+            .emit_val(
+                TypeHint::Exact(target_ty),
+                Some(target_ty),
+                prov,
+                fuel,
+                |dst| DraftOp::InstanceGet {
+                    dst,
+                    kind: ElemKind::Object,
+                    obj: this_val,
+                    field: fid,
+                },
+            )
+            .map_err(ssa_to_unverified);
+    }
+    // Partial chain fallback (preserves previous behaviour when `target_ty` is not in the unit).
+    let mut cur_val = this_val;
+    for (fid, next_ty) in chain {
+        cur_val = low
+            .ssa
+            .emit_val(TypeHint::Exact(next_ty), Some(next_ty), prov, fuel, |dst| {
+                DraftOp::InstanceGet {
+                    dst,
+                    kind: ElemKind::Object,
+                    obj: cur_val,
+                    field: fid,
+                }
+            })
+            .map_err(ssa_to_unverified)?;
     }
     Ok(cur_val)
+}
+
+/// Returns `true` iff parameter `idx` of `target` is declared as plain `java.lang.Object` (not a
+/// generic type variable `T`), in which case `javac` (`TransTypes.retype`) emits no erasure
+/// `CheckCast` on the argument expression.
+fn is_plain_object_param(
+    low: &MethodLowerer<'_, '_>,
+    target: InvokeTarget,
+    kind: InvokeKind,
+    idx: usize,
+) -> bool {
+    let InvokeTarget::Method(mid) = target else {
+        return false;
+    };
+    let obj_ty = low.cx.program.object_type();
+    if let Some((_, m_ast)) = low.cx.method_by_id.get(&mid) {
+        if let Some(p) = m_ast.params.get(idx) {
+            if let Some(decl) = m_ast.body.local(p.local) {
+                return matches!(
+                    &decl.ty,
+                    JType::Class { ty, args, .. } if *ty == obj_ty && args.is_empty()
+                );
+            }
+        }
+    }
+    match cached_method_sig(low, mid, kind) {
+        None => true,
+        Some((_, msig)) => match msig.params.get(idx) {
+            Some(SigType::Class(sc)) => {
+                sc.package.as_ref() == "java/lang"
+                    && sc.parts.len() == 1
+                    && sc
+                        .parts
+                        .first()
+                        .is_some_and(|p| p.name.as_ref() == "Object" && p.args.is_empty())
+            }
+            _ => false,
+        },
+    }
 }
 
 #[allow(
@@ -2202,7 +2377,11 @@ fn lower_call<'a>(
         };
         for (i, a) in args.iter().enumerate() {
             let v = if let Some(&pt) = param_types.get(i) {
-                if is_obj_sink_call && pt == low.cx.program.object_type() && a.ty.is_reference() {
+                if pt == low.cx.program.object_type()
+                    && a.ty.is_reference()
+                    && (is_obj_sink_call
+                        || (low.cx.kotlin.is_none() && is_plain_object_param(low, target, kind, i)))
+                {
                     lower_expr_no_erasure(low, a, fuel)?
                 } else {
                     crate::kotlin::expr::lower_call_arg_to_type_id(
@@ -2322,14 +2501,12 @@ fn lower_synth_call<'a>(
             return lower_expr(low, a, true, fuel);
         }
     }
-    // Synthesised enum `values()` call (when R8 removed `values()`).
+    // Synthesised enum `values()` call (when R8 removed or renamed `values()`).
     if name == "values" && recv.is_none() && args.is_empty() {
-        if let Some(proto) = low
-            .cx
-            .symbols()
-            .lookup_proto_desc(&format!("()[{}", low.cx.symbols().type_desc(class)))
+        let symbols = low.cx.symbols();
+        if let Some(proto) = symbols.lookup_proto_desc(&format!("()[{}", symbols.type_desc(class)))
         {
-            if let Some(mid) = low.cx.symbols().lookup_method(class, "values", proto) {
+            if let Some(mid) = symbols.lookup_method(class, "values", proto) {
                 return lower_call(
                     low,
                     None,
@@ -2344,6 +2521,67 @@ fn lower_synth_call<'a>(
                     prov,
                     fuel,
                 );
+            }
+        }
+        // R8 removed or renamed `values()`: javac compiles `values()` in an enum class to
+        // `(E[]) $VALUES.clone()`.
+        let arr_ty = symbols.array_of(class);
+        if let Some(cls) = low.cx.class_by_ty.get(&class) {
+            if let Some(vf) = cls.fields().find(|f| {
+                f.hidden
+                    .as_ref()
+                    .is_some_and(|h| matches!(h.why, dexrs_ast::HideKind::EnumSupport))
+                    && symbols
+                        .get_field(f.id)
+                        .is_some_and(|fs| Some(fs.ty) == arr_ty)
+            }) {
+                let arr_v = low
+                    .ssa
+                    .emit_val(
+                        arr_ty.map_or(TypeHint::Ref, TypeHint::Exact),
+                        arr_ty,
+                        prov,
+                        fuel,
+                        |dst| DraftOp::StaticGet {
+                            dst,
+                            kind: ElemKind::Object,
+                            field: dexrs_ir::FieldTarget::Field(vf.id),
+                        },
+                    )
+                    .map_err(ssa_to_unverified)?;
+                if let Some(clone_target) = jdk_invoke_target(
+                    low.cx,
+                    &mut low.ssa,
+                    "Ljava/lang/Object;",
+                    "clone",
+                    "()Ljava/lang/Object;",
+                ) {
+                    let obj_ty = low.cx.program.object_type();
+                    let cloned = low
+                        .ssa
+                        .emit_val(TypeHint::Exact(obj_ty), Some(obj_ty), prov, fuel, |dst| {
+                            DraftOp::Invoke {
+                                dst: Some(dst),
+                                kind: InvokeKind::Virtual,
+                                target: clone_target,
+                                args: vec![arr_v],
+                            }
+                        })
+                        .map_err(ssa_to_unverified)?;
+                    if let Some(at) = arr_ty {
+                        return low
+                            .ssa
+                            .emit_val(TypeHint::Exact(at), Some(at), prov, fuel, |dst| {
+                                DraftOp::CheckCast {
+                                    dst,
+                                    obj: cloned,
+                                    ty: at,
+                                }
+                            })
+                            .map_err(ssa_to_unverified);
+                    }
+                    return Ok(cloned);
+                }
             }
         }
     }

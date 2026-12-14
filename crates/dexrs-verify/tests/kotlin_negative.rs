@@ -174,6 +174,7 @@ fn run_verify_with_ref<'a>(
             inversions,
             stage_added_refs: None,
         }),
+        aliases: None,
     });
     v.get(mid)
         .unwrap_or_else(|| panic!("no verdict for {mid:?}"))

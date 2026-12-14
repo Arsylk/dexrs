@@ -1003,6 +1003,7 @@ mod tests {
             passes: &passes,
             budget: 1_000_000,
             kotlin: None,
+            aliases: None,
         });
         assert_eq!(
             verdicts.get(m_t1).unwrap().checked,

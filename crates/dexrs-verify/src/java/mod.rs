@@ -75,6 +75,13 @@ pub(crate) struct JavaUnitCx<'a> {
     /// Outer-instance synthetic field (`this$N`) per inner class, found from `ctor_folds` or
     /// hidden `InnerClassField` fields.
     pub(crate) outer_field: BTreeMap<ClassId, (FieldId, TypeId)>,
+    /// Lexically enclosing class per nested/local/anonymous class in the unit.
+    pub(crate) enclosing_class: BTreeMap<ClassId, ClassId>,
+    /// Local/anonymous classes declared inside a static method or static initializer.
+    pub(crate) placed_in_static: BTreeSet<ClassId>,
+    /// Class-wide set of hidden `InnerClassField`s matched to `LocalRole::Captured(_)` locals
+    /// across all methods of each class.
+    pub(crate) all_captured_fields: BTreeMap<ClassId, BTreeSet<FieldId>>,
     /// Cached `$SwitchMap` lookups per enum type.
     pub(crate) switch_map_cache: RefCell<BTreeMap<TypeId, Option<SwitchMapEntry>>>,
     /// Cached enum ordinal tables per enum type.
@@ -89,6 +96,8 @@ pub(crate) struct JavaUnitCx<'a> {
     pub(crate) method_sig_cache: RefCell<MethodSigCache>,
     /// Cached parsed generic field signatures (`Program::field_decl` -> `parse_field`).
     pub(crate) field_sig_cache: RefCell<FieldSigCache>,
+    /// Optional printed-name alias table (`Plan::aliases`).
+    pub(crate) aliases: Option<&'a dexrs_ast::AliasTable>,
     /// Optional Kotlin program plan when verifying a Kotlin unit (`docs/VERIFY.md` §2.2).
     pub(crate) kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
     /// Optional coroutine inversions when verifying a Kotlin unit (`docs/VERIFY.md` §6.1).
@@ -96,19 +105,21 @@ pub(crate) struct JavaUnitCx<'a> {
 }
 
 impl<'a> JavaUnitCx<'a> {
+    #[cfg(test)]
     pub(crate) fn new(
         program: &'a Program<'a>,
         unit: &'a UnitAst,
         reference: &'a (dyn Fn(MethodId) -> Option<MethodIr> + Sync),
         unit_fuel: &mut Fuel,
     ) -> Self {
-        Self::new_with_kotlin(program, unit, reference, None, None, unit_fuel)
+        Self::new_with_kotlin(program, unit, reference, None, None, None, unit_fuel)
     }
 
     pub(crate) fn new_with_kotlin(
         program: &'a Program<'a>,
         unit: &'a UnitAst,
         reference: &'a (dyn Fn(MethodId) -> Option<MethodIr> + Sync),
+        aliases: Option<&'a dexrs_ast::AliasTable>,
         kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
         inversions: Option<&'a BTreeMap<MethodId, dexrs_kotlin::Inversion>>,
         unit_fuel: &mut Fuel,
@@ -177,12 +188,24 @@ impl<'a> JavaUnitCx<'a> {
             }
         }
 
-        // Also discover enclosing classes from `ClassDecl::enclosing` / `New { body }` / `Stmt::LocalClass`.
+        // Also discover enclosing classes from `ClassDecl::enclosing` / `New { body }` / `Stmt::LocalClass`,
+        // tracking whether a local/anonymous class is declared in a static method (which has no
+        // enclosing `this`, so any hidden `InnerClassField` of the enclosing type is a captured
+        // local variable rather than `this$0`).
+        let mut placed_in_static: BTreeSet<ClassId> = BTreeSet::new();
+        let mut placed_in_instance: BTreeSet<ClassId> = BTreeSet::new();
         for c in &unit.classes {
             if let Some(decl) = program.class_decl(c.ty) {
                 let encl_ty = match decl.enclosing {
                     dexrs_model::Enclosing::Class(t) => Some(t),
                     dexrs_model::Enclosing::Method(m) => {
+                        if program
+                            .method_def(m)
+                            .and_then(|(cd, idx)| cd.methods.get(idx))
+                            .is_some_and(|md| md.access.is_static())
+                        {
+                            placed_in_static.insert(c.id);
+                        }
                         program.symbols().get_method(m).map(|ms| ms.class)
                     }
                     dexrs_model::Enclosing::None => None,
@@ -194,10 +217,14 @@ impl<'a> JavaUnitCx<'a> {
                 }
             }
             for m in c.methods() {
+                let m_is_static = matches!(m.kind, MethodKind::Static | MethodKind::StaticInit);
                 if collect_nested_enclosing_iter(
                     &m.body.stmts,
                     c.id,
+                    m_is_static,
                     &mut enclosing_class,
+                    &mut placed_in_static,
+                    &mut placed_in_instance,
                     unit_fuel,
                 )
                 .is_none()
@@ -208,47 +235,150 @@ impl<'a> JavaUnitCx<'a> {
         }
 
         // Identify outer-instance synthetic fields (`this$N`) from hidden `InnerClassField`s.
+        let symbols = program.symbols();
         for c in &unit.classes {
+            // Local/anonymous classes declared in a static method have no enclosing `this`
+            // instance; any hidden `InnerClassField` of the enclosing type is a captured local
+            // (`LocalRole::Captured`), never `outer_field`. Note: kotlinc may set `ACC_STATIC`
+            // on anonymous classes declared inside an instance method/constructor that still
+            // capture `this$0` (`OuterThis`), so only treat `ACC_STATIC` as excluding `this$0`
+            // when the class is NOT placed in an instance method.
+            if (placed_in_static.contains(&c.id) && !placed_in_instance.contains(&c.id))
+                || (c.access.is_static() && !placed_in_instance.contains(&c.id))
+            {
+                continue;
+            }
             let encl_ty = enclosing_class
                 .get(&c.id)
                 .and_then(|eid| class_by_id.get(eid))
                 .map(|ec| ec.ty);
             if let Some(et) = encl_ty {
-                // Check ctor_folds first (mandated first dropped param storing enclosing type).
-                let mut found = None;
+                // Collect hidden `InnerClassField`s of type `et`.
+                let et_fields: Vec<FieldId> = c
+                    .fields()
+                    .filter(|f| {
+                        f.hidden
+                            .as_ref()
+                            .is_some_and(|h| matches!(h.why, HideKind::InnerClassField))
+                            && symbols.get_field(f.id).map(|fs| fs.ty) == Some(et)
+                    })
+                    .map(|f| f.id)
+                    .collect();
+                // Count distinct captured outer locals (`LocalRole::Captured(outer_l)`) whose
+                // erased type is `et`. Since `inner.rs` rewrites `Synthetic::Outer` reads to
+                // `ExprKind::OuterThis` (never `LocalRole::Captured`) and `Synthetic::Capture`
+                // reads to `LocalRole::Captured`, if every hidden `InnerClassField` of type `et`
+                // is accounted for by a `LocalRole::Captured`, none of them is `outer_field`.
+                let mut cap_et_locals: BTreeSet<LocalId> = BTreeSet::new();
+                for m in c.methods() {
+                    for decl in &m.body.locals {
+                        if let dexrs_ast::LocalRole::Captured(outer_l) = decl.role {
+                            if erase_jtype(symbols, &decl.ty) == Some(et) {
+                                cap_et_locals.insert(outer_l);
+                            }
+                        }
+                    }
+                }
+                if !et_fields.is_empty() && cap_et_locals.len() >= et_fields.len() {
+                    continue;
+                }
+                // Check ctor_folds first (mandated first dropped param storing enclosing type),
+                // preferring `this$*` (and avoiding `val$*`) when multiple fields have type `et`.
+                let mut fold_et_fields: Vec<FieldId> = Vec::new();
                 for fold in &c.folds {
                     if let JavaFold::CtorParams { stores, .. } = fold {
                         for &fid in stores {
-                            if let Some(fsym) = program.symbols().get_field(fid) {
-                                if fsym.ty == et {
-                                    found = Some((fid, et));
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if found.is_some() {
-                        break;
-                    }
-                }
-                if found.is_none() {
-                    for f in c.fields() {
-                        if f.hidden
-                            .as_ref()
-                            .is_some_and(|h| matches!(h.why, HideKind::InnerClassField))
-                        {
-                            if let Some(fsym) = program.symbols().get_field(f.id) {
-                                if fsym.ty == et {
-                                    found = Some((f.id, et));
-                                    break;
-                                }
+                            if symbols.get_field(fid).map(|fs| fs.ty) == Some(et)
+                                && !fold_et_fields.contains(&fid)
+                            {
+                                fold_et_fields.push(fid);
                             }
                         }
                     }
                 }
+                let pick_outer = |candidates: &[FieldId]| -> Option<FieldId> {
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|&fid| {
+                            symbols
+                                .get_field(fid)
+                                .and_then(|fs| symbols.get_string(fs.name))
+                                .is_some_and(|n| n.starts_with("this$"))
+                        })
+                        .or_else(|| {
+                            candidates.iter().copied().find(|&fid| {
+                                symbols
+                                    .get_field(fid)
+                                    .and_then(|fs| symbols.get_string(fs.name))
+                                    .is_none_or(|n| !n.starts_with("val$"))
+                            })
+                        })
+                        .or_else(|| candidates.first().copied())
+                };
+                let found = pick_outer(&fold_et_fields)
+                    .or_else(|| pick_outer(&et_fields))
+                    .map(|fid| (fid, et));
                 if let Some(pair) = found {
                     outer_field.insert(c.id, pair);
                 }
+            }
+        }
+
+        // Class-wide set of hidden `InnerClassField`s referenced as `LocalRole::Captured(_)` by
+        // any method of the class (so `lower_outer_this`'s `direct_encl` fallback never mistakes
+        // a captured local field used in another method for a direct enclosing-instance field).
+        let mut all_captured_fields: BTreeMap<ClassId, BTreeSet<FieldId>> = BTreeMap::new();
+        for c in &unit.classes {
+            let outer_fid = outer_field.get(&c.id).map(|&(f, _)| f);
+            let cap_fields: Vec<FieldId> = c
+                .fields()
+                .filter(|f| {
+                    Some(f.id) != outer_fid
+                        && f.hidden
+                            .as_ref()
+                            .is_some_and(|h| matches!(h.why, HideKind::InnerClassField))
+                })
+                .map(|f| f.id)
+                .collect();
+            if cap_fields.is_empty() {
+                continue;
+            }
+            let mut captured: BTreeSet<FieldId> = BTreeSet::new();
+            let mut distinct_caps: BTreeSet<(LocalId, Option<TypeId>)> = BTreeSet::new();
+            for m in c.methods() {
+                let mut used = vec![false; cap_fields.len()];
+                for decl in &m.body.locals {
+                    let dexrs_ast::LocalRole::Captured(outer_l) = decl.role else {
+                        continue;
+                    };
+                    let lty = erase_jtype(symbols, &decl.ty);
+                    distinct_caps.insert((outer_l, lty));
+                    if let Some((pos, &fid)) = cap_fields.iter().enumerate().find(|&(idx, &fid)| {
+                        !used.get(idx).copied().unwrap_or(true)
+                            && symbols.get_field(fid).map(|fs| fs.ty) == lty
+                    }) {
+                        if let Some(u) = used.get_mut(pos) {
+                            *u = true;
+                        }
+                        captured.insert(fid);
+                    }
+                }
+            }
+            let mut used_all = vec![false; cap_fields.len()];
+            for &(_, lty) in &distinct_caps {
+                if let Some((pos, &fid)) = cap_fields.iter().enumerate().find(|&(idx, &fid)| {
+                    !used_all.get(idx).copied().unwrap_or(true)
+                        && symbols.get_field(fid).map(|fs| fs.ty) == lty
+                }) {
+                    if let Some(u) = used_all.get_mut(pos) {
+                        *u = true;
+                    }
+                    captured.insert(fid);
+                }
+            }
+            if !captured.is_empty() {
+                all_captured_fields.insert(c.id, captured);
             }
         }
 
@@ -265,6 +395,9 @@ impl<'a> JavaUnitCx<'a> {
             field_inits_for,
             enum_folds,
             outer_field,
+            enclosing_class,
+            placed_in_static,
+            all_captured_fields,
             switch_map_cache: RefCell::new(BTreeMap::new()),
             enum_ordinals_cache: RefCell::new(BTreeMap::new()),
             lambda_classes_cache: RefCell::new(None),
@@ -272,6 +405,7 @@ impl<'a> JavaUnitCx<'a> {
             class_sig_cache: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
             method_sig_cache: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
             field_sig_cache: RefCell::new(HashMap::with_hasher(FxBuildHasher)),
+            aliases,
             kotlin,
             inversions,
         }
@@ -493,7 +627,10 @@ pub(crate) fn push_expr_children<'a>(
 fn collect_nested_enclosing_iter(
     root_stmts: &[Stmt],
     parent: ClassId,
+    in_static_method: bool,
     map: &mut BTreeMap<ClassId, ClassId>,
+    placed_in_static: &mut BTreeSet<ClassId>,
+    placed_in_instance: &mut BTreeSet<ClassId>,
     fuel: &mut Fuel,
 ) -> Option<()> {
     enum Work<'a> {
@@ -509,6 +646,11 @@ fn collect_nested_enclosing_iter(
                 for s in stmts {
                     if let Stmt::LocalClass(cid) = s {
                         map.entry(*cid).or_insert(parent);
+                        if in_static_method {
+                            placed_in_static.insert(*cid);
+                        } else {
+                            placed_in_instance.insert(*cid);
+                        }
                     }
                     expr_buf.clear();
                     push_stmt_exprs(s, &mut expr_buf);
@@ -526,6 +668,11 @@ fn collect_nested_enclosing_iter(
                 } = &e.kind
                 {
                     map.entry(*cid).or_insert(parent);
+                    if in_static_method {
+                        placed_in_static.insert(*cid);
+                    } else {
+                        placed_in_instance.insert(*cid);
+                    }
                 }
                 expr_buf.clear();
                 push_expr_children(e, &mut expr_buf);
@@ -563,12 +710,21 @@ pub(crate) fn lower_java_unit(
     unit: &UnitAst,
     printed_classes: &BTreeSet<ClassId>,
     reference: &(dyn Fn(MethodId) -> Option<MethodIr> + Sync),
+    aliases: Option<&dexrs_ast::AliasTable>,
     unit_cache: &crate::canon::UnitCanonCache,
     budget: u64,
 ) -> LoweredJavaUnit {
     let unit_budget = budget.saturating_mul((unit.classes.len() as u64).max(1));
     let mut unit_fuel = Fuel::new(unit_budget);
-    let cx = JavaUnitCx::new(program, unit, reference, &mut unit_fuel);
+    let cx = JavaUnitCx::new_with_kotlin(
+        program,
+        unit,
+        reference,
+        aliases,
+        None,
+        None,
+        &mut unit_fuel,
+    );
     let mut methods: BTreeMap<MethodId, (Result<LoweredMethod, Unverified>, Fuel)> =
         BTreeMap::new();
     let mut lambda_tasks: Vec<PendingLambda<'_>> = Vec::new();
@@ -2323,6 +2479,178 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i.op, Op::CheckCast { ty, .. } if ty == str_ty)),
             "bridge method with narrowed String parameter for JVM Object param must emit entry CheckCast(String)"
+        );
+    }
+
+    #[test]
+    fn local_class_in_static_method_captures_outer_type_without_outer_field_collision() {
+        let fw = dexrs_decompile::embedded_framework().expect("embedded framework");
+        let path = dexrs_testkit::fixtures_dir().join("java-inner.dex");
+        let artifact = dexrs_container::Artifact::open(&path).unwrap();
+        let entries = artifact.dex_entries().unwrap();
+        let mut prog = Program::new();
+        prog.set_framework(&fw).unwrap();
+        for entry in &entries {
+            let dex = entry.open().unwrap();
+            prog.add_dex(&entry.to_string(), dex, dexrs_model::Role::Primary)
+                .unwrap();
+        }
+        prog.finish().unwrap();
+        let syms = prog.symbols();
+        // Find any inner class with an instance field of its outer class type.
+        let (outer_ty, inner_ty, cap_fid) = syms
+            .field_ids()
+            .find_map(|fid| {
+                let fs = syms.get_field(fid)?;
+                let (cd, idx) = prog.field_def(fid)?;
+                let fd = cd.fields.get(idx)?;
+                if fd.is_static || fs.class == fs.ty {
+                    return None;
+                }
+                prog.class(fs.ty)?;
+                Some((fs.ty, fs.class, fid))
+            })
+            .expect("java-inner should have an instance field pointing to another program class");
+
+        // Outer class has a STATIC method that declares local class `inner_cls` via `Stmt::LocalClass`.
+        let outer_cid = ClassId(100);
+        let inner_cid = ClassId(101);
+        let mut outer_cls = ClassAst::new(outer_cid, outer_ty, AccessFlags::PUBLIC);
+        let mut static_m = MethodAst::new(
+            MethodId(0),
+            MethodKind::Static,
+            AccessFlags::PUBLIC | AccessFlags::STATIC,
+            JType::VOID,
+        );
+        let p_outer = static_m
+            .body
+            .add_local(LocalDecl::param(JType::class(outer_ty)))
+            .unwrap();
+        static_m.params.push(JParam {
+            local: p_outer,
+            annotations: Vec::new(),
+        });
+        static_m.body.stmts.push(Stmt::LocalClass(inner_cid));
+        outer_cls.members.push(MemberAst::Method(static_m));
+
+        // Inner local class has a hidden `InnerClassField` of type `outer_ty` and a method reading
+        // it via `LocalRole::Captured(p_outer)`.
+        let mut inner_cls = ClassAst::new(inner_cid, inner_ty, AccessFlags::FINAL);
+        let mut cap_field = FieldAst::new(
+            cap_fid,
+            AccessFlags::FINAL | AccessFlags::SYNTHETIC,
+            JType::class(outer_ty),
+        );
+        cap_field.hidden = Some(dexrs_ast::HiddenReason::new(HideKind::InnerClassField));
+        inner_cls.members.push(MemberAst::Field(cap_field));
+
+        let mut run_m = MethodAst::new(
+            MethodId(1),
+            MethodKind::Instance,
+            AccessFlags::PUBLIC,
+            JType::class(outer_ty),
+        );
+        let mut cap_decl = LocalDecl::var(JType::class(outer_ty));
+        cap_decl.role = dexrs_ast::LocalRole::Captured(p_outer);
+        let cap_local = run_m.body.add_local(cap_decl).unwrap();
+        run_m.body.stmts.push(Stmt::Return(Some(Expr::new(
+            ExprKind::Local(cap_local),
+            JType::class(outer_ty),
+            None,
+        ))));
+        inner_cls.members.push(MemberAst::Method(run_m));
+
+        let unit = UnitAst::new(outer_cid, vec![outer_cls, inner_cls]);
+        let no_ref = |_: MethodId| None;
+        let mut unit_fuel = Fuel::new(100_000);
+        let cx = JavaUnitCx::new(&prog, &unit, &no_ref, &mut unit_fuel);
+        assert!(
+            !cx.outer_field.contains_key(&inner_cid),
+            "local class declared in a static method must NOT classify captured outer-type field as outer_field"
+        );
+        let inner_ref = unit.class(inner_cid).unwrap();
+        let run_ref = inner_ref.method(MethodId(1)).unwrap();
+        let mut tasks = Vec::new();
+        let mut fuel = Fuel::new(100_000);
+        let lowered = lower::lower_method(&cx, inner_ref, run_ref, &mut tasks, &mut fuel).unwrap();
+        assert!(
+            lowered
+                .ir
+                .insts
+                .iter()
+                .any(|i| matches!(i.op, Op::InstanceGet { field, .. } if field == cap_fid)),
+            "captured outer-type local in static-method local class must lower to InstanceGet of capture field"
+        );
+    }
+
+    #[test]
+    fn direct_ancestor_outer_this_falls_back_to_hidden_inner_field() {
+        let fw = dexrs_decompile::embedded_framework().expect("embedded framework");
+        let path = dexrs_testkit::fixtures_dir().join("java-inner.dex");
+        let artifact = dexrs_container::Artifact::open(&path).unwrap();
+        let entries = artifact.dex_entries().unwrap();
+        let mut prog = Program::new();
+        prog.set_framework(&fw).unwrap();
+        for entry in &entries {
+            let dex = entry.open().unwrap();
+            prog.add_dex(&entry.to_string(), dex, dexrs_model::Role::Primary)
+                .unwrap();
+        }
+        prog.finish().unwrap();
+        let syms = prog.symbols();
+        let (grand_ty, leaf_ty, encl_fid) = syms
+            .field_ids()
+            .find_map(|fid| {
+                let fs = syms.get_field(fid)?;
+                let (cd, idx) = prog.field_def(fid)?;
+                let fd = cd.fields.get(idx)?;
+                if fd.is_static || fs.class == fs.ty {
+                    return None;
+                }
+                prog.class(fs.ty)?;
+                Some((fs.ty, fs.class, fid))
+            })
+            .expect("java-inner should have an instance field");
+
+        let leaf_cid = ClassId(200);
+        let mut leaf_cls = ClassAst::new(leaf_cid, leaf_ty, AccessFlags::FINAL);
+        let mut encl_field = FieldAst::new(
+            encl_fid,
+            AccessFlags::FINAL | AccessFlags::SYNTHETIC,
+            JType::class(grand_ty),
+        );
+        encl_field.hidden = Some(dexrs_ast::HiddenReason::new(HideKind::InnerClassField));
+        leaf_cls.members.push(MemberAst::Field(encl_field));
+
+        let mut get_outer = MethodAst::new(
+            MethodId(2),
+            MethodKind::Instance,
+            AccessFlags::PUBLIC,
+            JType::class(grand_ty),
+        );
+        get_outer.body.stmts.push(Stmt::Return(Some(Expr::new(
+            ExprKind::OuterThis(grand_ty),
+            JType::class(grand_ty),
+            None,
+        ))));
+        leaf_cls.members.push(MemberAst::Method(get_outer));
+
+        let unit = UnitAst::new(leaf_cid, vec![leaf_cls]);
+        let no_ref = |_: MethodId| None;
+        let mut unit_fuel = Fuel::new(100_000);
+        let cx = JavaUnitCx::new(&prog, &unit, &no_ref, &mut unit_fuel);
+        let leaf_ref = unit.class(leaf_cid).unwrap();
+        let m_ref = leaf_ref.method(MethodId(2)).unwrap();
+        let mut tasks = Vec::new();
+        let mut fuel = Fuel::new(100_000);
+        let lowered = lower::lower_method(&cx, leaf_ref, m_ref, &mut tasks, &mut fuel).unwrap();
+        assert!(
+            lowered
+                .ir
+                .insts
+                .iter()
+                .any(|i| matches!(i.op, Op::InstanceGet { field, .. } if field == encl_fid)),
+            "OuterThis(grand_ty) without outer_field chain must fall back to direct hidden InnerClassField"
         );
     }
 }

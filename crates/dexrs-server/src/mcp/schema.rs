@@ -43,7 +43,7 @@ pub(crate) const DEFAULT_HIERARCHY_MAX_NODES: usize = 200;
 /// Maximum nodes per direction returned by `get_type_hierarchy`.
 pub(crate) const MAX_HIERARCHY_MAX_NODES: usize = 500;
 
-/// Builds the full MCP `tools/list` catalog (all 29 tools with JSON Schemas and
+/// Builds the full MCP `tools/list` catalog (all 32 tools with JSON Schemas and
 /// MCP `2025-03-26` tool annotations).
 #[must_use]
 pub(crate) fn tool_definitions() -> Vec<JsonValue> {
@@ -1279,35 +1279,158 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                             ),
                         ]),
                     ),
-                    (
-                        "caller",
-                        JsonValue::object([
-                            ("type", JsonValue::str("object")),
-                            (
-                                "description",
-                                JsonValue::str(
-                                    "Optional synthetic caller frame (`{\"class\":\"com.example.Main\",\"method\":\"onCreate\",\"file\":\"Main.java\",\"line\":1}`).",
-                                ),
-                            ),
-                            (
-                                "properties",
-                                JsonValue::object([
-                                    ("class", prop_str("Binary caller class name.")),
-                                    ("method", prop_str("Caller method name.")),
-                                    ("file", prop_str("Optional source file name.")),
-                                    (
-                                        "line",
-                                        prop_int_min("Optional 1-based line number (or -1).", -1),
-                                    ),
-                                ]),
-                            ),
-                            ("required", JsonValue::strs(["class", "method"])),
-                        ]),
-                    ),
+                    ("caller", prop_eval_caller()),
+                    ("capture_calls", prop_eval_capture_calls()),
+                    ("http_mocks", prop_eval_http_mocks()),
                 ],
                 &[],
             ),
             annotations_readonly_non_idempotent(),
+        ),
+        tool_def(
+            "eval_session_open",
+            "Open a persistent stateful sandbox evaluation session bound to a project (retaining live heap, initialized statics, SharedPreferences, VFS, allowlisted JVM helper session, and optional local runidbg ARM64 process across subsequent eval_session_call invocations). Returns an opaque session_id and any setup_reports.",
+            schema_obj(
+                vec![
+                    ("project_id", prop_project_id()),
+                    (
+                        "project",
+                        prop_str("Optional alias for `project_id` (16-hex project identifier)."),
+                    ),
+                    (
+                        "min_sdk",
+                        prop_int_range(
+                            "Optional minimum Android API level (1..=1000); defaults to APK manifest minSdkVersion or 21.",
+                            1,
+                            1000,
+                        ),
+                    ),
+                    (
+                        "silent_logging",
+                        prop_bool(
+                            "Silently stub `android.util.Log`, `System.out`/`err`, and `Throwable.printStackTrace` calls unless explicitly mocked or wired (default: true).",
+                        ),
+                    ),
+                    ("wires", prop_eval_wires()),
+                    ("overlays", prop_eval_overlays()),
+                    (
+                        "device",
+                        prop_enum(
+                            "Optional Android device profile preset (case-insensitive; configures android.os.Build.* fields and system properties).",
+                            &["pixel8pro", "pixel5", "s24ultra", "xiaomi14"],
+                        ),
+                    ),
+                    (
+                        "use_runidbg",
+                        prop_bool(
+                            "Bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli` ARM64 emulator subprocess with bidirectional JNI callbacks (default: false; disabled on remote HTTP sessions).",
+                        ),
+                    ),
+                    (
+                        "runidbg_path",
+                        prop_str(
+                            "Optional explicit path to the `runidbg-cli` binary when `use_runidbg` is enabled (auto-discovered when omitted; disabled on remote HTTP sessions).",
+                        ),
+                    ),
+                    ("setup_calls", prop_eval_setup_calls()),
+                    ("capture_calls", prop_eval_capture_calls()),
+                    ("http_mocks", prop_eval_http_mocks()),
+                ],
+                &[],
+            ),
+            annotations_mutating_non_idempotent(),
+        ),
+        tool_def(
+            "eval_session_call",
+            "Invoke a method inside an open persistent evaluation session created by `eval_session_open`, preserving heap, statics, SharedPreferences, VFS, and native state across calls. Supports `\\uXXXX` Unicode escapes and analyst-renamed symbols from `rename_symbol`.",
+            schema_obj(
+                vec![
+                    (
+                        "session_id",
+                        prop_str("Opaque session identifier returned by `eval_session_open`."),
+                    ),
+                    (
+                        "method",
+                        prop_str(
+                            "Full DEX method descriptor (e.g. `La/b/Foo;->decrypt(Ljava/lang/String;)Ljava/lang/String;`; supports `\\uXXXX` escapes and analyst-renamed symbols). Provide either `method` or `class` + `name`.",
+                        ),
+                    ),
+                    (
+                        "class",
+                        prop_str(
+                            "Target class DEX descriptor (`La/b/Foo;`), dotted Java name (`a.b.Foo`), `\\uXXXX`-escaped name, or analyst-renamed class name when resolving by `class` + `name`.",
+                        ),
+                    ),
+                    (
+                        "name",
+                        prop_str(
+                            "Target method name (e.g. `decrypt`, `\\u0435ay`, or analyst-assigned rename) when resolving by `class` + `name`.",
+                        ),
+                    ),
+                    (
+                        "descriptor",
+                        prop_str(
+                            "Optional method prototype descriptor (e.g. `(Ljava/lang/String;)Ljava/lang/String;`) to disambiguate overloaded methods when using `class` + `name`.",
+                        ),
+                    ),
+                    ("args", prop_eval_args()),
+                    ("mocks", prop_eval_mocks()),
+                    (
+                        "max_fuel",
+                        prop_int_range(
+                            "Maximum execution fuel budget for this call (default: 100000, max: 10000000).",
+                            1,
+                            MAX_EVAL_FUEL as i64,
+                        ),
+                    ),
+                    (
+                        "max_depth",
+                        prop_int_range(
+                            "Maximum call-stack depth for this call (default: 32, max: 64).",
+                            1,
+                            MAX_EVAL_DEPTH as i64,
+                        ),
+                    ),
+                    (
+                        "use_jdk_helper",
+                        prop_bool(
+                            "Allow delegating allowlisted pure JDK calls to the sandboxed JVM helper (default: true).",
+                        ),
+                    ),
+                    (
+                        "trace_calls",
+                        prop_bool(
+                            "Record an execution call trace in the response (default: false; auto-enabled when any trace filter/limit is provided unless explicitly false).",
+                        ),
+                    ),
+                    ("trace_limit", prop_eval_trace_limit()),
+                    (
+                        "trace_program_only",
+                        prop_bool(
+                            "When true, only record calls targeting program/overlay DEX methods before consuming trace_limit (default: false). Implies trace_calls unless explicitly false.",
+                        ),
+                    ),
+                    ("trace_include", prop_eval_trace_include()),
+                    ("trace_exclude", prop_eval_trace_exclude()),
+                    ("caller", prop_eval_caller()),
+                    ("capture_calls", prop_eval_capture_calls()),
+                    ("http_mocks", prop_eval_http_mocks()),
+                ],
+                &["session_id"],
+            ),
+            annotations_mutating_non_idempotent(),
+        ),
+        tool_def(
+            "eval_session_close",
+            "Close an open persistent evaluation session created by `eval_session_open`, releasing its heap, JVM helper, and native emulator resources and returning final call/fuel statistics and captured artifacts/events.",
+            schema_obj(
+                vec![(
+                    "session_id",
+                    prop_str("Opaque session identifier returned by `eval_session_open`."),
+                )],
+                &["session_id"],
+            ),
+            annotations_mutating(),
         ),
     ]
 }
@@ -1480,6 +1603,285 @@ fn prop_str_map(desc: &str) -> JsonValue {
         (
             "additionalProperties",
             JsonValue::object([("type", JsonValue::str("string"))]),
+        ),
+    ])
+}
+
+fn prop_eval_args() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        (
+            "description",
+            JsonValue::str(
+                "Method arguments in declaration order (receiver first for instance methods; max 64). Supports JSON primitives, typed scalar/array objects, and canonical `dexrs-plugin` scalar/array wire objects.",
+            ),
+        ),
+    ])
+}
+
+fn prop_eval_mocks() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        (
+            "description",
+            JsonValue::str(
+                "Optional member mocks (`{\"class\":\"L...;\",\"name\":\"...\",\"descriptor\":\"...\",\"return\":<arg>}`). Supports `\\uXXXX` escapes in `class`, `name`, and `descriptor`.",
+            ),
+        ),
+        (
+            "items",
+            JsonValue::object([
+                ("type", JsonValue::str("object")),
+                (
+                    "properties",
+                    JsonValue::object([
+                        ("class", prop_str("Declaring class descriptor (`L...;`).")),
+                        ("name", prop_str("Method or field name.")),
+                        (
+                            "descriptor",
+                            prop_str(
+                                "Method prototype descriptor (`(...)...`) or field type descriptor.",
+                            ),
+                        ),
+                        (
+                            "return",
+                            JsonValue::object([(
+                                "description",
+                                JsonValue::str(
+                                    "Mock return/field value using the same argument encoding as `args`.",
+                                ),
+                            )]),
+                        ),
+                    ]),
+                ),
+                (
+                    "required",
+                    JsonValue::strs(["class", "name", "descriptor", "return"]),
+                ),
+            ]),
+        ),
+    ])
+}
+
+fn prop_eval_wires() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        (
+            "description",
+            JsonValue::str(
+                "Optional declarative method redirects (max 64) applied without mutating target bytecode: `{\"target\":\"Lcls;->m(D)R\",\"replacement\":\"Lprobe/K;->impl(D)R\"}` or structured fields. Supports `\\uXXXX` Unicode escapes.",
+            ),
+        ),
+        (
+            "items",
+            JsonValue::object([("type", JsonValue::str("object"))]),
+        ),
+    ])
+}
+
+fn prop_eval_overlays() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        (
+            "description",
+            JsonValue::str(
+                "Optional non-mutating read-only overlays joined in memory alongside the target APK/DEX (max 8): `{\"dex_path\":\"...\"}`, `{\"java_path\":\"...\"}`, or `{\"filename\":\"K.java\",\"java_source\":\"...\"}` (inline Java <= 256 KiB).",
+            ),
+        ),
+        (
+            "items",
+            JsonValue::object([("type", JsonValue::str("object"))]),
+        ),
+    ])
+}
+
+fn prop_eval_setup_calls() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        (
+            "description",
+            JsonValue::str(
+                "Optional ordered setup calls (max 16) executed in the same stateful sandbox session before returning/calling. Each entry accepts `method` OR `class` + `name` (with optional `descriptor`), plus optional `args`.",
+            ),
+        ),
+        (
+            "items",
+            JsonValue::object([
+                ("type", JsonValue::str("object")),
+                (
+                    "properties",
+                    JsonValue::object([
+                        (
+                            "method",
+                            prop_str(
+                                "Full DEX method descriptor (e.g. `La/b/Foo;->init()V`). Mutually exclusive with `class`/`name`/`descriptor`.",
+                            ),
+                        ),
+                        (
+                            "class",
+                            prop_str(
+                                "Target class DEX descriptor (`La/b/Foo;`) or dotted Java name (`a.b.Foo`).",
+                            ),
+                        ),
+                        ("name", prop_str("Target method name.")),
+                        (
+                            "descriptor",
+                            prop_str(
+                                "Optional method prototype descriptor (e.g. `(I)V`) to disambiguate overloads.",
+                            ),
+                        ),
+                        (
+                            "args",
+                            JsonValue::object([
+                                ("type", JsonValue::str("array")),
+                                (
+                                    "description",
+                                    JsonValue::str(
+                                        "Arguments for the setup call using the same encoding as top-level `args`.",
+                                    ),
+                                ),
+                            ]),
+                        ),
+                    ]),
+                ),
+                ("additionalProperties", JsonValue::Bool(false)),
+            ]),
+        ),
+    ])
+}
+
+fn prop_eval_trace_limit() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::strs(["integer", "null"])),
+        ("minimum", JsonValue::int(0)),
+        (
+            "description",
+            JsonValue::str(
+                "Maximum call-trace entries recorded (default: 8192; 0 or null = unlimited on local sessions, bounded only by max_fuel). Implies trace_calls unless explicitly false.",
+            ),
+        ),
+    ])
+}
+
+fn prop_eval_trace_include() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        (
+            "items",
+            JsonValue::object([("type", JsonValue::str("string"))]),
+        ),
+        ("maxItems", JsonValue::int(32)),
+        (
+            "description",
+            JsonValue::str(
+                "Optional substring include patterns (<= 32; OR-matched against DEX method descriptor or dotted class name) applied before consuming trace_limit. Implies trace_calls unless explicitly false.",
+            ),
+        ),
+    ])
+}
+
+fn prop_eval_trace_exclude() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        (
+            "items",
+            JsonValue::object([("type", JsonValue::str("string"))]),
+        ),
+        ("maxItems", JsonValue::int(32)),
+        (
+            "description",
+            JsonValue::str(
+                "Optional substring exclude patterns (<= 32; wins over trace_include) applied before consuming trace_limit. Implies trace_calls unless explicitly false.",
+            ),
+        ),
+    ])
+}
+
+fn prop_eval_caller() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("object")),
+        (
+            "description",
+            JsonValue::str(
+                "Optional synthetic caller frame (`{\"class\":\"com.example.Main\",\"method\":\"onCreate\",\"file\":\"Main.java\",\"line\":1}`).",
+            ),
+        ),
+        (
+            "properties",
+            JsonValue::object([
+                ("class", prop_str("Binary caller class name.")),
+                ("method", prop_str("Caller method name.")),
+                ("file", prop_str("Optional source file name.")),
+                (
+                    "line",
+                    prop_int_min("Optional 1-based line number (or -1).", -1),
+                ),
+            ]),
+        ),
+        ("required", JsonValue::strs(["class", "method"])),
+    ])
+}
+
+fn prop_eval_capture_calls() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        (
+            "items",
+            JsonValue::object([("type", JsonValue::str("string"))]),
+        ),
+        ("maxItems", JsonValue::int(32)),
+        (
+            "description",
+            JsonValue::str(
+                "Optional method descriptor/substring patterns (<= 32; supports `\\uXXXX` escapes) whose arguments and return values are tapped into `captured_events` as `call_capture` records.",
+            ),
+        ),
+    ])
+}
+
+fn prop_eval_http_mocks() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        ("maxItems", JsonValue::int(32)),
+        (
+            "description",
+            JsonValue::str(
+                "Optional canned offline HTTP responses (<= 32) matched by `url_prefix` when sandboxed code reads from `HttpURLConnection.getInputStream()`: `{url_prefix?, status?: 100..=599 (default 200), body?: string | body_base64?: string}` (<= 256 KiB).",
+            ),
+        ),
+        (
+            "items",
+            JsonValue::object([
+                ("type", JsonValue::str("object")),
+                (
+                    "properties",
+                    JsonValue::object([
+                        (
+                            "url_prefix",
+                            prop_str(
+                                "URL prefix or substring to match (defaults to `\"\"` matching any URL).",
+                            ),
+                        ),
+                        (
+                            "status",
+                            prop_int_range("HTTP status code (default: 200).", 100, 599),
+                        ),
+                        (
+                            "body",
+                            prop_str(
+                                "UTF-8 response body text (<= 256 KiB; mutually exclusive with `body_base64`).",
+                            ),
+                        ),
+                        (
+                            "body_base64",
+                            prop_str(
+                                "RFC 4648 Base64-encoded binary response body (<= 256 KiB decoded; mutually exclusive with `body`).",
+                            ),
+                        ),
+                    ]),
+                ),
+                ("additionalProperties", JsonValue::Bool(false)),
+            ]),
         ),
     ])
 }
@@ -1968,7 +2370,44 @@ pub(crate) fn allowed_tool_keys(name: &str) -> Option<&'static [&'static str]> {
             "trace_include",
             "trace_exclude",
             "caller",
+            "capture_calls",
+            "http_mocks",
         ]),
+        "eval_session_open" => Some(&[
+            "project_id",
+            "project",
+            "min_sdk",
+            "silent_logging",
+            "wires",
+            "overlays",
+            "device",
+            "use_runidbg",
+            "runidbg_path",
+            "setup_calls",
+            "capture_calls",
+            "http_mocks",
+        ]),
+        "eval_session_call" => Some(&[
+            "session_id",
+            "method",
+            "class",
+            "name",
+            "descriptor",
+            "args",
+            "mocks",
+            "max_fuel",
+            "max_depth",
+            "use_jdk_helper",
+            "trace_calls",
+            "trace_limit",
+            "trace_program_only",
+            "trace_include",
+            "trace_exclude",
+            "caller",
+            "capture_calls",
+            "http_mocks",
+        ]),
+        "eval_session_close" => Some(&["session_id"]),
         _ => None,
     }
 }
@@ -2005,7 +2444,7 @@ mod tests {
     #[test]
     fn allowed_tool_keys_match_input_schema_properties() {
         let defs = tool_definitions();
-        assert_eq!(defs.len(), 29);
+        assert_eq!(defs.len(), 32);
         for def in &defs {
             let name = def.get("name").and_then(JsonValue::as_string).unwrap();
             let allowed = allowed_tool_keys(&name)

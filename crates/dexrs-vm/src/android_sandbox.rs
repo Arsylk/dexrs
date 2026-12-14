@@ -10,12 +10,16 @@ use std::rc::Rc;
 
 use dexrs_json::JsonValue;
 use dexrs_model::{FieldId, InvokeKind};
-use dexrs_plugin::{EvalArtifactKind, MemberRef, SessionCall, SessionReply, SessionValue};
+use dexrs_plugin::{
+    EvalArtifactKind, EvalEventKind, MemberRef, SessionCall, SessionReply, SessionValue,
+};
 
 use crate::eval::{Evaluator, MethodNames};
 use crate::jdk::{self, java_hash};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
-use crate::sandbox::MissingEnvKind;
+use crate::sandbox::{
+    MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MissingEnvKind, truncate_utf8_bytes,
+};
 use crate::value::{ArrData, BoxKind, EvalValue, Obj, ObjId, ScratchObj, is_reference};
 use crate::vfs::{self, MAX_VFS_TOTAL_BYTES};
 
@@ -90,6 +94,65 @@ pub(crate) enum AndroidObj {
     ListIter {
         list_id: ObjId,
         idx: usize,
+    },
+    HashMap {
+        entries: Vec<(EvalValue, EvalValue)>,
+    },
+    HashSet {
+        items: Vec<EvalValue>,
+    },
+    MapEntry {
+        map_id: Option<ObjId>,
+        key: EvalValue,
+        value: EvalValue,
+    },
+    CollectionIter {
+        items: Vec<EvalValue>,
+        idx: usize,
+    },
+    Url(String),
+    HttpConn {
+        url: String,
+        method: String,
+        headers: BTreeMap<String, String>,
+        header_bytes: usize,
+        req_body: Vec<u8>,
+        event_idx: Option<usize>,
+    },
+    HttpReqStream {
+        conn_id: ObjId,
+        closed: bool,
+    },
+    InetAddr {
+        host: String,
+        ip: String,
+    },
+    InetSocketAddr {
+        host: String,
+        port: i32,
+    },
+    Socket {
+        host: String,
+        port: i32,
+        out_buf: Vec<u8>,
+        connected: bool,
+        closed: bool,
+        event_idx: Option<usize>,
+    },
+    SocketOutStream {
+        socket_id: ObjId,
+        closed: bool,
+    },
+    Runtime,
+    ProcessBuilder {
+        cmd: Vec<String>,
+        redirect_error: bool,
+    },
+    Process {
+        cmd: Vec<String>,
+    },
+    SinkOutputStream {
+        closed: bool,
     },
     FileOutputStream {
         path: String,
@@ -167,6 +230,12 @@ pub(crate) enum AndroidObj {
 /// Maximum cumulative Android JSON nodes created, parsed, cloned, or resized per sandbox session.
 pub const MAX_ANDROID_JSON_NODES: usize = 65_536;
 
+/// Maximum retained byte length for any single `HttpURLConnection` request header value (4 KiB).
+pub const MAX_HTTP_HEADER_VALUE_BYTES: usize = 4 * 1024;
+
+/// Maximum cumulative retained byte length across all request headers on one `HttpURLConnection` (16 KiB).
+pub const MAX_HTTP_TOTAL_HEADER_BYTES: usize = 16 * 1024;
+
 /// Maximum number of class binary names enumerated by `DexFile.entries()`.
 const MAX_DEX_FILE_ENTRIES: usize = 16_384;
 
@@ -210,6 +279,11 @@ pub(crate) fn is_constructible_android_class(desc: &str) -> bool {
             | "Landroid/content/Intent;"
             | "Ljava/io/File;"
             | "Ljava/util/ArrayList;"
+            | "Ljava/util/LinkedList;"
+            | "Ljava/util/HashMap;"
+            | "Ljava/util/LinkedHashMap;"
+            | "Ljava/util/HashSet;"
+            | "Ljava/util/LinkedHashSet;"
             | "Ljava/io/FileOutputStream;"
             | "Ljava/io/FileInputStream;"
             | "Ljava/io/BufferedInputStream;"
@@ -226,10 +300,16 @@ pub(crate) fn is_constructible_android_class(desc: &str) -> bool {
             | "Ljava/lang/Thread;"
             | "Landroid/os/Handler;"
             | "Landroid/content/pm/Signature;"
+            | "Ljava/net/URL;"
+            | "Ljava/net/Socket;"
+            | "Ljava/net/InetSocketAddress;"
+            | "Ljava/lang/ProcessBuilder;"
             | "Lorg/json/JSONException;"
             | "Landroid/content/pm/PackageManager$NameNotFoundException;"
             | "Landroid/content/res/Resources$NotFoundException;"
             | "Landroid/util/AndroidException;"
+            | "Ljava/net/MalformedURLException;"
+            | "Ljava/net/UnknownHostException;"
     )
 }
 
@@ -276,6 +356,27 @@ pub(crate) fn is_known_sandbox_class(desc: &str) -> bool {
                 | "Ljava/io/OutputStream;"
                 | "Ljava/io/Closeable;"
                 | "Ljava/io/Flushable;"
+                | "Ljava/util/Map;"
+                | "Ljava/util/AbstractMap;"
+                | "Ljava/util/Map$Entry;"
+                | "Ljava/util/Set;"
+                | "Ljava/util/AbstractSet;"
+                | "Ljava/util/List;"
+                | "Ljava/util/AbstractList;"
+                | "Ljava/util/AbstractSequentialList;"
+                | "Ljava/util/AbstractCollection;"
+                | "Ljava/util/Collection;"
+                | "Ljava/util/Queue;"
+                | "Ljava/util/Deque;"
+                | "Ljava/util/Collections;"
+                | "Ljava/util/Iterator;"
+                | "Ljava/net/URLConnection;"
+                | "Ljava/net/HttpURLConnection;"
+                | "Ljavax/net/ssl/HttpsURLConnection;"
+                | "Ljava/net/InetAddress;"
+                | "Ljava/net/SocketAddress;"
+                | "Ljava/lang/Runtime;"
+                | "Ljava/lang/Process;"
         )
 }
 
@@ -301,7 +402,9 @@ pub(crate) fn is_android_exception_subtype(exc_class: &str, catch_desc: &str) ->
                 | "Ljava/lang/Object;"
                 | "Ljava/io/Serializable;"
         ),
-        "Ljava/util/zip/ZipException;" => matches!(
+        "Ljava/util/zip/ZipException;"
+        | "Ljava/net/MalformedURLException;"
+        | "Ljava/net/UnknownHostException;" => matches!(
             catch_desc,
             "Ljava/io/IOException;"
                 | "Ljava/lang/Exception;"
@@ -375,13 +478,80 @@ pub(crate) fn is_android_sandbox_subtype(sub: &str, sup: &str) -> bool {
                 | "Ljava/lang/Cloneable;"
                 | "Ljava/io/Serializable;"
         ),
-        "Ljava/util/Iterator;"
+        "Ljava/util/LinkedList;" => matches!(
+            sup,
+            "Ljava/util/AbstractSequentialList;"
+                | "Ljava/util/AbstractList;"
+                | "Ljava/util/AbstractCollection;"
+                | "Ljava/util/List;"
+                | "Ljava/util/Deque;"
+                | "Ljava/util/Queue;"
+                | "Ljava/util/Collection;"
+                | "Ljava/lang/Iterable;"
+                | "Ljava/lang/Cloneable;"
+                | "Ljava/io/Serializable;"
+        ),
+        "Ljava/util/HashMap;" => matches!(
+            sup,
+            "Ljava/util/AbstractMap;"
+                | "Ljava/util/Map;"
+                | "Ljava/lang/Cloneable;"
+                | "Ljava/io/Serializable;"
+        ),
+        "Ljava/util/LinkedHashMap;" => matches!(
+            sup,
+            "Ljava/util/HashMap;"
+                | "Ljava/util/AbstractMap;"
+                | "Ljava/util/Map;"
+                | "Ljava/lang/Cloneable;"
+                | "Ljava/io/Serializable;"
+        ),
+        "Ljava/util/HashSet;" => matches!(
+            sup,
+            "Ljava/util/AbstractSet;"
+                | "Ljava/util/AbstractCollection;"
+                | "Ljava/util/Set;"
+                | "Ljava/util/Collection;"
+                | "Ljava/lang/Iterable;"
+                | "Ljava/lang/Cloneable;"
+                | "Ljava/io/Serializable;"
+        ),
+        "Ljava/util/LinkedHashSet;" => matches!(
+            sup,
+            "Ljava/util/HashSet;"
+                | "Ljava/util/AbstractSet;"
+                | "Ljava/util/AbstractCollection;"
+                | "Ljava/util/Set;"
+                | "Ljava/util/Collection;"
+                | "Ljava/lang/Iterable;"
+                | "Ljava/lang/Cloneable;"
+                | "Ljava/io/Serializable;"
+        ),
+        "Ljava/util/Map$Entry;"
+        | "Ljava/lang/Runtime;"
+        | "Ljava/lang/ProcessBuilder;"
+        | "Ljava/lang/Process;"
+        | "Ljava/util/Iterator;"
         | "Ldalvik/system/DexPathList;"
         | "Ldalvik/system/DexPathList$Element;"
         | "Ldalvik/system/DexFile;"
         | "Ljava/util/Enumeration;"
         | "Landroid/app/ActivityThread;"
         | "Landroid/os/UserHandle;" => sup == "Ljava/lang/Object;",
+        "Ljava/net/URL;" | "Ljava/net/InetAddress;" => sup == "Ljava/io/Serializable;",
+        "Ljava/net/InetSocketAddress;" => {
+            matches!(sup, "Ljava/net/SocketAddress;" | "Ljava/io/Serializable;")
+        }
+        "Ljava/net/HttpURLConnection;" => sup == "Ljava/net/URLConnection;",
+        "Ljavax/net/ssl/HttpsURLConnection;" => matches!(
+            sup,
+            "Ljava/net/HttpURLConnection;" | "Ljava/net/URLConnection;"
+        ),
+        "Ljava/net/Socket;" => matches!(sup, "Ljava/io/Closeable;" | "Ljava/lang/AutoCloseable;"),
+        "Ljava/io/OutputStream;" => matches!(
+            sup,
+            "Ljava/io/Closeable;" | "Ljava/io/Flushable;" | "Ljava/lang/AutoCloseable;"
+        ),
         "Ljava/io/FileOutputStream;"
         | "Ljava/io/BufferedOutputStream;"
         | "Ljava/io/ByteArrayOutputStream;" => matches!(
@@ -1067,6 +1237,8 @@ impl Evaluator<'_, '_> {
                     | "Landroid/content/res/Resources$NotFoundException;"
                     | "Landroid/util/AndroidException;"
                     | "Ljava/util/zip/ZipException;"
+                    | "Ljava/net/MalformedURLException;"
+                    | "Ljava/net/UnknownHostException;"
             )
         {
             return Some(self.handle_android_exception_init(class, desc, args));
@@ -1081,6 +1253,21 @@ impl Evaluator<'_, '_> {
                 "Landroid/content/Intent;" => return Some(self.handle_intent_init(desc, args)),
                 "Ljava/io/File;" => return Some(self.handle_file_init(desc, args)),
                 "Ljava/util/ArrayList;" => return Some(self.handle_array_list_init(desc, args)),
+                "Ljava/util/LinkedList;" => return Some(self.handle_linked_list_init(desc, args)),
+                "Ljava/util/HashMap;" | "Ljava/util/LinkedHashMap;" => {
+                    return Some(self.handle_hash_map_init(class, desc, args));
+                }
+                "Ljava/util/HashSet;" | "Ljava/util/LinkedHashSet;" => {
+                    return Some(self.handle_hash_set_init(class, desc, args));
+                }
+                "Ljava/net/URL;" => return Some(self.handle_url_init(desc, args)),
+                "Ljava/net/InetSocketAddress;" => {
+                    return Some(self.handle_inet_socket_addr_init(desc, args));
+                }
+                "Ljava/net/Socket;" => return Some(self.handle_socket_init(desc, args)),
+                "Ljava/lang/ProcessBuilder;" => {
+                    return Some(self.handle_process_builder_init(desc, args));
+                }
                 "Ljava/io/FileOutputStream;" => {
                     return Some(self.handle_file_output_stream_init(desc, args));
                 }
@@ -1245,7 +1432,13 @@ impl Evaluator<'_, '_> {
         }
         let aobj = self.android_obj_by_id(obj)?.clone();
         let text = match aobj {
-            AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::ZipEntry { name: s, .. } => s,
+            AndroidObj::Uri(s)
+            | AndroidObj::File(s)
+            | AndroidObj::Url(s)
+            | AndroidObj::ZipEntry { name: s, .. } => s,
+            AndroidObj::InetAddr { host, ip } => format!("{host}/{ip}"),
+            AndroidObj::InetSocketAddr { host, port } => format!("{host}:{port}"),
+            AndroidObj::Process { cmd } => format!("Process[cmd={}]", cmd.join(" ")),
             AndroidObj::ByteArrayOutputStream { buf } => String::from_utf8_lossy(&buf).into_owned(),
             AndroidObj::JsonObject(map) => json_object_to_value(&map).to_json(),
             AndroidObj::JsonArray(items) => JsonValue::Array(items).to_json(),
@@ -1283,7 +1476,10 @@ impl Evaluator<'_, '_> {
         let eq = match (&aobj, other_obj) {
             (AndroidObj::Signature(a), AndroidObj::Signature(b)) => a == b,
             (AndroidObj::Uri(a), AndroidObj::Uri(b))
-            | (AndroidObj::File(a), AndroidObj::File(b)) => a == b,
+            | (AndroidObj::File(a), AndroidObj::File(b))
+            | (AndroidObj::Path(a), AndroidObj::Path(b))
+            | (AndroidObj::Url(a), AndroidObj::Url(b))
+            | (AndroidObj::InetAddr { ip: a, .. }, AndroidObj::InetAddr { ip: b, .. }) => a == b,
             (AndroidObj::JsonNull, AndroidObj::JsonNull) => true,
             _ => obj == other_id,
         };
@@ -1298,8 +1494,12 @@ impl Evaluator<'_, '_> {
         let aobj = self.android_obj_by_id(obj)?;
         let h = match aobj {
             AndroidObj::Signature(bytes) => java_bytes_hash_code(bytes),
-            AndroidObj::Uri(s) | AndroidObj::File(s) => {
+            AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::Path(s) | AndroidObj::Url(s) => {
                 let units: Vec<u16> = s.encode_utf16().collect();
+                java_hash(&units)
+            }
+            AndroidObj::InetAddr { ip, .. } => {
+                let units: Vec<u16> = ip.encode_utf16().collect();
                 java_hash(&units)
             }
             AndroidObj::JsonNull => 0,
@@ -1713,6 +1913,18 @@ impl Evaluator<'_, '_> {
                 let arr_arg = args.first()?.clone();
                 self.try_sandbox_arrays_sort_objects(&arr_arg)
             }
+            ("Ljava/util/Arrays;", "asList", "([Ljava/lang/Object;)Ljava/util/List;") => {
+                let arr_arg = args.first()?.clone();
+                Some(self.handle_arrays_as_list(&arr_arg))
+            }
+            ("Ljava/util/Collections;", _, _) => self.try_collections_static_call(name, desc, args),
+            ("Ljava/net/InetAddress;", _, _) => self.try_inet_address_static_call(name, desc, args),
+            ("Ljava/lang/Runtime;", "getRuntime", "()Ljava/lang/Runtime;") => {
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_android_obj("Ljava/lang/Runtime;", AndroidObj::Runtime)
+                        .map(Some)
+                }))
+            }
             (
                 "Ldalvik/system/DexFile;",
                 "loadDex",
@@ -1777,9 +1989,8 @@ impl Evaluator<'_, '_> {
         let recv = args.first()?.clone();
         match (name, desc) {
             ("<init>", "()V" | "(Landroid/content/Context;)V")
-            | ("attachBaseContext", "(Landroid/content/Context;)V") => {
-                Some(self.charge(1).map(|()| None))
-            }
+            | ("attachBaseContext", "(Landroid/content/Context;)V")
+            | ("onCreate", "()V") => Some(self.charge(1).map(|()| None)),
             ("getPackageName", "()Ljava/lang/String;") => {
                 let has_apk_ctx = self.sandbox.as_ref().is_some_and(|s| s.apk_ctx.is_some());
                 let pkg = self
@@ -2069,6 +2280,31 @@ impl Evaluator<'_, '_> {
             AndroidObj::Path(path) => self.try_nio_path_call(path, name, desc),
             AndroidObj::ArrayList(_) => self.try_array_list_call(recv_id, name, desc, args),
             AndroidObj::ListIter { .. } => self.try_list_iter_call(recv_id, name, desc),
+            AndroidObj::HashMap { .. } => self.try_hash_map_call(recv_id, name, desc, args),
+            AndroidObj::HashSet { .. } => self.try_hash_set_call(recv_id, name, desc, args),
+            AndroidObj::MapEntry { .. } => self.try_map_entry_call(recv_id, name, desc, args),
+            AndroidObj::CollectionIter { .. } => self.try_collection_iter_call(recv_id, name, desc),
+            AndroidObj::Url(raw) => self.try_url_call(raw, name, desc),
+            AndroidObj::HttpConn { .. } => self.try_http_conn_call(recv_id, name, desc, args),
+            AndroidObj::HttpReqStream { .. } => {
+                self.try_http_req_stream_call(recv_id, name, desc, args)
+            }
+            AndroidObj::InetAddr { host, ip } => self.try_inet_addr_call(host, ip, name, desc),
+            AndroidObj::InetSocketAddr { host, port } => {
+                self.try_inet_socket_addr_call(host, *port, name, desc)
+            }
+            AndroidObj::Socket { .. } => self.try_socket_call(recv_id, name, desc, args),
+            AndroidObj::SocketOutStream { .. } => {
+                self.try_socket_out_stream_call(recv_id, name, desc, args)
+            }
+            AndroidObj::Runtime => self.try_runtime_call(name, desc, args),
+            AndroidObj::ProcessBuilder { .. } => {
+                self.try_process_builder_call(recv_id, name, desc, args)
+            }
+            AndroidObj::Process { .. } => self.try_process_call(recv_id, name, desc, args),
+            AndroidObj::SinkOutputStream { .. } => {
+                self.try_sink_output_stream_call(recv_id, name, desc, args)
+            }
             AndroidObj::FileOutputStream { .. } => {
                 self.try_file_output_stream_call(recv_id, name, desc, args)
             }
@@ -5380,20 +5616,43 @@ impl Evaluator<'_, '_> {
         let EvalValue::Ref(inner_id) = inner else {
             return refuse(Reason::Unmodelled, "BufferedOutputStream inner stream");
         };
-        if let Some(AndroidObj::FileOutputStream { path, closed }) =
-            self.android_obj_by_id(*inner_id).cloned()
-        {
-            self.init_android_obj(
-                &recv,
-                "Ljava/io/BufferedOutputStream;",
-                AndroidObj::FileOutputStream { path, closed },
-            )?;
-            Ok(None)
-        } else {
-            refuse(
+        match self.android_obj_by_id(*inner_id).cloned() {
+            Some(AndroidObj::FileOutputStream { path, closed }) => {
+                self.init_android_obj(
+                    &recv,
+                    "Ljava/io/BufferedOutputStream;",
+                    AndroidObj::FileOutputStream { path, closed },
+                )?;
+                Ok(None)
+            }
+            Some(AndroidObj::HttpReqStream { conn_id, closed }) => {
+                self.init_android_obj(
+                    &recv,
+                    "Ljava/io/BufferedOutputStream;",
+                    AndroidObj::HttpReqStream { conn_id, closed },
+                )?;
+                Ok(None)
+            }
+            Some(AndroidObj::SocketOutStream { socket_id, closed }) => {
+                self.init_android_obj(
+                    &recv,
+                    "Ljava/io/BufferedOutputStream;",
+                    AndroidObj::SocketOutStream { socket_id, closed },
+                )?;
+                Ok(None)
+            }
+            Some(AndroidObj::SinkOutputStream { closed }) => {
+                self.init_android_obj(
+                    &recv,
+                    "Ljava/io/BufferedOutputStream;",
+                    AndroidObj::SinkOutputStream { closed },
+                )?;
+                Ok(None)
+            }
+            _ => refuse(
                 Reason::Unmodelled,
                 "BufferedOutputStream unsupported inner stream",
-            )
+            ),
         }
     }
 
@@ -5554,12 +5813,14 @@ impl Evaluator<'_, '_> {
                     );
                 }
                 if let EvalValue::Ref(cid) = coll {
-                    if let Some(AndroidObj::ArrayList(src)) = self.android_obj_by_id(*cid).cloned()
-                    {
-                        self.charge(src.len() as u64)?;
-                        items = src;
-                    } else {
-                        return refuse(Reason::Unmodelled, "ArrayList(Collection) unsupported");
+                    match self.android_obj_by_id(*cid).cloned() {
+                        Some(AndroidObj::ArrayList(src) | AndroidObj::HashSet { items: src }) => {
+                            self.charge(src.len() as u64)?;
+                            items = src;
+                        }
+                        _ => {
+                            return refuse(Reason::Unmodelled, "ArrayList(Collection) unsupported");
+                        }
                     }
                 } else {
                     return refuse(Reason::Unmodelled, "ArrayList(Collection) unsupported");
@@ -5568,6 +5829,56 @@ impl Evaluator<'_, '_> {
             _ => return refuse(Reason::Unmodelled, "ArrayList constructor"),
         }
         self.init_android_obj(&recv, "Ljava/util/ArrayList;", AndroidObj::ArrayList(items))?;
+        Ok(None)
+    }
+
+    fn handle_linked_list_init(
+        &mut self,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "LinkedList.<init> receiver");
+        };
+        let mut items = Vec::new();
+        match desc {
+            "()V" => {}
+            "(Ljava/util/Collection;)V" => {
+                let Some(coll) = args.get(1) else {
+                    return refuse(Reason::Unmodelled, "LinkedList(Collection) arg");
+                };
+                if coll.is_null() {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        Some("null Collection"),
+                        "LinkedList(null)",
+                    );
+                }
+                if let EvalValue::Ref(cid) = coll {
+                    match self.android_obj_by_id(*cid).cloned() {
+                        Some(AndroidObj::ArrayList(src) | AndroidObj::HashSet { items: src }) => {
+                            self.charge(src.len() as u64)?;
+                            items = src;
+                        }
+                        _ => {
+                            return refuse(
+                                Reason::Unmodelled,
+                                "LinkedList(Collection) unsupported",
+                            );
+                        }
+                    }
+                } else {
+                    return refuse(Reason::Unmodelled, "LinkedList(Collection) unsupported");
+                }
+            }
+            _ => return refuse(Reason::Unmodelled, "LinkedList constructor"),
+        }
+        self.init_android_obj(
+            &recv,
+            "Ljava/util/LinkedList;",
+            AndroidObj::ArrayList(items),
+        )?;
         Ok(None)
     }
 
@@ -5599,21 +5910,26 @@ impl Evaluator<'_, '_> {
                 let val = args.get(2)?.clone();
                 Some((|| {
                     self.charge(1)?;
-                    let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
-                    else {
-                        return refuse(Reason::Unmodelled, "not an ArrayList");
+                    let len = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::ArrayList(items)) => items.len(),
+                        _ => return refuse(Reason::Unmodelled, "not an ArrayList"),
                     };
-                    if idx < 0 || (idx as usize) > items.len() {
+                    if idx < 0 || (idx as usize) > len {
                         return self.throw_runtime(
                             "Ljava/lang/IndexOutOfBoundsException;",
                             Some("ArrayList index out of bounds"),
                             "ArrayList.add index",
                         );
                     }
-                    if items.len() >= MAX_LIST_ITEMS {
+                    if len >= MAX_LIST_ITEMS {
                         return refuse(Reason::Budget, "ArrayList item limit exceeded");
                     }
-                    items.insert(idx as usize, val);
+                    let shift = len.saturating_sub(idx as usize);
+                    self.charge(shift as u64)?;
+                    if let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
+                    {
+                        items.insert(idx as usize, val);
+                    }
                     Ok(None)
                 })())
             }
@@ -5662,17 +5978,23 @@ impl Evaluator<'_, '_> {
                 let idx = args.get(1)?.as_i32()?;
                 Some((|| {
                     self.charge(1)?;
-                    let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
-                    else {
-                        return refuse(Reason::Unmodelled, "not an ArrayList");
+                    let len = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::ArrayList(items)) => items.len(),
+                        _ => return refuse(Reason::Unmodelled, "not an ArrayList"),
                     };
-                    if idx < 0 || (idx as usize) >= items.len() {
+                    if idx < 0 || (idx as usize) >= len {
                         return self.throw_runtime(
                             "Ljava/lang/IndexOutOfBoundsException;",
                             Some("ArrayList index out of bounds"),
                             "ArrayList.remove index",
                         );
                     }
+                    let shift = len.saturating_sub((idx as usize).saturating_add(1));
+                    self.charge(shift as u64)?;
+                    let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
+                    else {
+                        return refuse(Reason::Unmodelled, "not an ArrayList");
+                    };
                     let old = items.remove(idx as usize);
                     Ok(Some(old))
                 })())
@@ -5760,6 +6082,269 @@ impl Evaluator<'_, '_> {
                 )
                 .map(Some)
             })),
+            ("contains", "(Ljava/lang/Object;)Z") => {
+                let needle = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let items = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::ArrayList(items)) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(items.len() as u64)?;
+                    let found = items.iter().any(|x| self.sandbox_value_eq(x, &needle));
+                    Ok(Some(EvalValue::boolean(found)))
+                })())
+            }
+            ("indexOf", "(Ljava/lang/Object;)I") => {
+                let needle = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let items = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::ArrayList(items)) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(items.len() as u64)?;
+                    let pos = items
+                        .iter()
+                        .position(|x| self.sandbox_value_eq(x, &needle))
+                        .map_or(-1, |i| i as i32);
+                    Ok(Some(EvalValue::I32(pos)))
+                })())
+            }
+            ("lastIndexOf", "(Ljava/lang/Object;)I") => {
+                let needle = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let items = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::ArrayList(items)) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(items.len() as u64)?;
+                    let pos = items
+                        .iter()
+                        .rposition(|x| self.sandbox_value_eq(x, &needle))
+                        .map_or(-1, |i| i as i32);
+                    Ok(Some(EvalValue::I32(pos)))
+                })())
+            }
+            ("remove", "(Ljava/lang/Object;)Z") => {
+                let needle = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let items = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::ArrayList(items)) => items.clone(),
+                        _ => return Ok(Some(EvalValue::boolean(false))),
+                    };
+                    self.charge(items.len() as u64)?;
+                    let pos = items.iter().position(|x| self.sandbox_value_eq(x, &needle));
+                    if let Some(idx) = pos {
+                        if let Some(AndroidObj::ArrayList(list)) =
+                            self.android_obj_by_id_mut(recv_id)
+                        {
+                            list.remove(idx);
+                        }
+                        Ok(Some(EvalValue::boolean(true)))
+                    } else {
+                        Ok(Some(EvalValue::boolean(false)))
+                    }
+                })())
+            }
+            ("addAll", "(Ljava/util/Collection;)Z") => {
+                let coll = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if coll.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            Some("addAll(null)"),
+                            "List.addAll(null)",
+                        );
+                    }
+                    let extra = self.read_sandbox_collection_items(&coll)?;
+                    self.charge(extra.len() as u64)?;
+                    if extra.is_empty() {
+                        return Ok(Some(EvalValue::boolean(false)));
+                    }
+                    let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
+                    else {
+                        return refuse(Reason::Unmodelled, "not an ArrayList");
+                    };
+                    if items.len().saturating_add(extra.len()) > MAX_LIST_ITEMS {
+                        return refuse(Reason::Budget, "ArrayList item limit exceeded");
+                    }
+                    items.extend(extra);
+                    Ok(Some(EvalValue::boolean(true)))
+                })())
+            }
+            // LinkedList / Deque / Queue operations
+            ("addFirst" | "push", "(Ljava/lang/Object;)V") => {
+                let val = args.get(1)?.clone();
+                Some((|| {
+                    let len = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::ArrayList(items)) => items.len(),
+                        _ => 0,
+                    };
+                    self.charge(1u64.saturating_add(len as u64))?;
+                    if let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
+                    {
+                        if items.len() >= MAX_LIST_ITEMS {
+                            return refuse(Reason::Budget, "LinkedList item limit exceeded");
+                        }
+                        items.insert(0, val);
+                    }
+                    Ok(None)
+                })())
+            }
+            ("addLast", "(Ljava/lang/Object;)V") => {
+                let val = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
+                    {
+                        if items.len() >= MAX_LIST_ITEMS {
+                            return refuse(Reason::Budget, "LinkedList item limit exceeded");
+                        }
+                        items.push(val);
+                    }
+                    Ok(None)
+                })())
+            }
+            ("offer" | "offerLast", "(Ljava/lang/Object;)Z") => {
+                let val = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
+                    {
+                        if items.len() >= MAX_LIST_ITEMS {
+                            return refuse(Reason::Budget, "LinkedList item limit exceeded");
+                        }
+                        items.push(val);
+                    }
+                    Ok(Some(EvalValue::boolean(true)))
+                })())
+            }
+            ("offerFirst", "(Ljava/lang/Object;)Z") => {
+                let val = args.get(1)?.clone();
+                Some((|| {
+                    let len = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::ArrayList(items)) => items.len(),
+                        _ => 0,
+                    };
+                    self.charge(1u64.saturating_add(len as u64))?;
+                    if let Some(AndroidObj::ArrayList(items)) = self.android_obj_by_id_mut(recv_id)
+                    {
+                        if items.len() >= MAX_LIST_ITEMS {
+                            return refuse(Reason::Budget, "LinkedList item limit exceeded");
+                        }
+                        items.insert(0, val);
+                    }
+                    Ok(Some(EvalValue::boolean(true)))
+                })())
+            }
+            ("removeFirst" | "pop" | "remove", "()Ljava/lang/Object;") => Some((|| {
+                let len = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) => items.len(),
+                    _ => 0,
+                };
+                self.charge(1u64.saturating_add(len as u64))?;
+                let removed = match self.android_obj_by_id_mut(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) if !items.is_empty() => {
+                        Some(items.remove(0))
+                    }
+                    _ => None,
+                };
+                match removed {
+                    Some(v) => Ok(Some(v)),
+                    None => self.throw_runtime(
+                        "Ljava/util/NoSuchElementException;",
+                        Some("LinkedList is empty"),
+                        "LinkedList.removeFirst empty",
+                    ),
+                }
+            })()),
+            ("removeLast", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let removed = match self.android_obj_by_id_mut(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) => items.pop(),
+                    _ => None,
+                };
+                match removed {
+                    Some(v) => Ok(Some(v)),
+                    None => self.throw_runtime(
+                        "Ljava/util/NoSuchElementException;",
+                        Some("LinkedList is empty"),
+                        "LinkedList.removeLast empty",
+                    ),
+                }
+            })()),
+            ("getFirst" | "element", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let first = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) => items.first().cloned(),
+                    _ => None,
+                };
+                match first {
+                    Some(v) => Ok(Some(v)),
+                    None => self.throw_runtime(
+                        "Ljava/util/NoSuchElementException;",
+                        Some("LinkedList is empty"),
+                        "LinkedList.getFirst empty",
+                    ),
+                }
+            })()),
+            ("getLast", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let last = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) => items.last().cloned(),
+                    _ => None,
+                };
+                match last {
+                    Some(v) => Ok(Some(v)),
+                    None => self.throw_runtime(
+                        "Ljava/util/NoSuchElementException;",
+                        Some("LinkedList is empty"),
+                        "LinkedList.getLast empty",
+                    ),
+                }
+            })()),
+            ("peek" | "peekFirst", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let first = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) => items.first().cloned(),
+                    _ => None,
+                };
+                Ok(Some(first.unwrap_or(EvalValue::Null)))
+            })()),
+            ("peekLast", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let last = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) => items.last().cloned(),
+                    _ => None,
+                };
+                Ok(Some(last.unwrap_or(EvalValue::Null)))
+            })()),
+            ("poll" | "pollFirst", "()Ljava/lang/Object;") => Some((|| {
+                let len = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) => items.len(),
+                    _ => 0,
+                };
+                self.charge(1u64.saturating_add(len as u64))?;
+                let first = match self.android_obj_by_id_mut(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) if !items.is_empty() => {
+                        Some(items.remove(0))
+                    }
+                    _ => None,
+                };
+                Ok(Some(first.unwrap_or(EvalValue::Null)))
+            })()),
+            ("pollLast", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let last = match self.android_obj_by_id_mut(recv_id) {
+                    Some(AndroidObj::ArrayList(items)) => items.pop(),
+                    _ => None,
+                };
+                Ok(Some(last.unwrap_or(EvalValue::Null)))
+            })()),
             _ => None,
         }
     }
@@ -5804,6 +6389,2475 @@ impl Evaluator<'_, '_> {
                         "Iterator.next",
                     ),
                 }
+            })()),
+            _ => None,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Pure-Rust Sandbox Collections (HashMap, LinkedHashMap, HashSet,
+    // LinkedHashSet, Map$Entry, CollectionIter, Collections.*, Arrays.asList)
+    // -----------------------------------------------------------------------
+
+    fn sandbox_value_eq(&self, a: &EvalValue, b: &EvalValue) -> bool {
+        match (a, b) {
+            (EvalValue::Null, EvalValue::Null) => true,
+            (EvalValue::I32(x), EvalValue::I32(y)) => x == y,
+            (EvalValue::I64(x), EvalValue::I64(y)) => x == y,
+            (EvalValue::Class(x), EvalValue::Class(y)) => x == y,
+            (EvalValue::Ref(id1), EvalValue::Ref(id2)) => {
+                if id1 == id2 {
+                    return true;
+                }
+                match (self.heap.get(*id1), self.heap.get(*id2)) {
+                    (Some(Obj::Str(u1)), Some(Obj::Str(u2))) => u1 == u2,
+                    (Some(Obj::Boxed(k1, b1)), Some(Obj::Boxed(k2, b2))) => k1 == k2 && b1 == b2,
+                    (Some(Obj::Locale(l1)), Some(Obj::Locale(l2))) => l1 == l2,
+                    (Some(Obj::Charset(c1)), Some(Obj::Charset(c2))) => c1 == c2,
+                    (Some(Obj::Scratch(_)), Some(Obj::Scratch(_))) => {
+                        match (self.android_obj_by_id(*id1), self.android_obj_by_id(*id2)) {
+                            (Some(AndroidObj::File(x)), Some(AndroidObj::File(y)))
+                            | (Some(AndroidObj::Path(x)), Some(AndroidObj::Path(y)))
+                            | (Some(AndroidObj::Uri(x)), Some(AndroidObj::Uri(y)))
+                            | (Some(AndroidObj::Url(x)), Some(AndroidObj::Url(y)))
+                            | (
+                                Some(AndroidObj::InetAddr { ip: x, .. }),
+                                Some(AndroidObj::InetAddr { ip: y, .. }),
+                            ) => x == y,
+                            (Some(AndroidObj::Signature(x)), Some(AndroidObj::Signature(y))) => {
+                                x == y
+                            }
+                            (Some(AndroidObj::JsonNull), Some(AndroidObj::JsonNull)) => true,
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn read_sandbox_collection_items(&self, coll: &EvalValue) -> EvalResult<Vec<EvalValue>> {
+        let EvalValue::Ref(cid) = coll else {
+            return refuse(Reason::Unmodelled, "unsupported Collection argument");
+        };
+        match self.android_obj_by_id(*cid) {
+            Some(AndroidObj::ArrayList(items) | AndroidObj::HashSet { items }) => Ok(items.clone()),
+            _ => refuse(Reason::Unmodelled, "unsupported Collection argument"),
+        }
+    }
+
+    fn handle_arrays_as_list(&mut self, arr_arg: &EvalValue) -> EvalResult<Option<EvalValue>> {
+        const MAX_COLLECTION_ITEMS: usize = 65_536;
+        self.charge(1)?;
+        if arr_arg.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                Some("Arrays.asList(null)"),
+                "Arrays.asList(null)",
+            );
+        }
+        let items = {
+            let Some(arr) = self.heap.array_of(arr_arg)? else {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    Some("Arrays.asList(null)"),
+                    "Arrays.asList(null)",
+                );
+            };
+            let ArrData::L(elems) = &arr.data else {
+                return refuse(Reason::Unmodelled, "Arrays.asList non-object array");
+            };
+            if elems.len() > MAX_COLLECTION_ITEMS {
+                return refuse(Reason::Budget, "Arrays.asList item limit exceeded");
+            }
+            elems.clone()
+        };
+        self.charge(items.len() as u64)?;
+        self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(items))
+            .map(Some)
+    }
+
+    fn try_collections_static_call(
+        &mut self,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("emptyList", "()Ljava/util/List;") => Some(self.charge(1).and_then(|()| {
+                self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(Vec::new()))
+                    .map(Some)
+            })),
+            ("emptyMap", "()Ljava/util/Map;") => Some(self.charge(1).and_then(|()| {
+                self.alloc_android_obj(
+                    "Ljava/util/HashMap;",
+                    AndroidObj::HashMap {
+                        entries: Vec::new(),
+                    },
+                )
+                .map(Some)
+            })),
+            ("emptySet", "()Ljava/util/Set;") => Some(self.charge(1).and_then(|()| {
+                self.alloc_android_obj(
+                    "Ljava/util/HashSet;",
+                    AndroidObj::HashSet { items: Vec::new() },
+                )
+                .map(Some)
+            })),
+            ("singletonList", "(Ljava/lang/Object;)Ljava/util/List;") => {
+                let item = args.first()?.clone();
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_android_obj(
+                        "Ljava/util/ArrayList;",
+                        AndroidObj::ArrayList(vec![item]),
+                    )
+                    .map(Some)
+                }))
+            }
+            ("singleton", "(Ljava/lang/Object;)Ljava/util/Set;") => {
+                let item = args.first()?.clone();
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_android_obj(
+                        "Ljava/util/HashSet;",
+                        AndroidObj::HashSet { items: vec![item] },
+                    )
+                    .map(Some)
+                }))
+            }
+            ("singletonMap", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Map;") => {
+                let k = args.first()?.clone();
+                let v = args.get(1)?.clone();
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_android_obj(
+                        "Ljava/util/HashMap;",
+                        AndroidObj::HashMap {
+                            entries: vec![(k, v)],
+                        },
+                    )
+                    .map(Some)
+                }))
+            }
+            ("unmodifiableList" | "synchronizedList", "(Ljava/util/List;)Ljava/util/List;")
+            | ("unmodifiableMap" | "synchronizedMap", "(Ljava/util/Map;)Ljava/util/Map;")
+            | ("unmodifiableSet" | "synchronizedSet", "(Ljava/util/Set;)Ljava/util/Set;") => {
+                let arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if arg.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            Some("null collection"),
+                            "Collections wrapper(null)",
+                        );
+                    }
+                    Ok(Some(arg))
+                })())
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_hash_map_init(
+        &mut self,
+        class: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        const MAX_MAP_ENTRIES: usize = 65_536;
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "HashMap.<init> receiver");
+        };
+        let mut entries = Vec::new();
+        match desc {
+            "()V" => {}
+            "(I)V" | "(IF)V" | "(IFZ)V" => {
+                if let Some(EvalValue::I32(cap)) = args.get(1) {
+                    if *cap < 0 {
+                        return self.throw_runtime(
+                            "Ljava/lang/IllegalArgumentException;",
+                            Some("Illegal initial capacity"),
+                            "HashMap negative capacity",
+                        );
+                    }
+                }
+            }
+            "(Ljava/util/Map;)V" => {
+                let Some(src) = args.get(1) else {
+                    return refuse(Reason::Unmodelled, "HashMap(Map) arg");
+                };
+                if src.is_null() {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        Some("null Map"),
+                        "HashMap(null)",
+                    );
+                }
+                if let EvalValue::Ref(mid) = src {
+                    if let Some(AndroidObj::HashMap {
+                        entries: src_entries,
+                    }) = self.android_obj_by_id(*mid).cloned()
+                    {
+                        if src_entries.len() > MAX_MAP_ENTRIES {
+                            return refuse(Reason::Budget, "HashMap entry limit exceeded");
+                        }
+                        self.charge(src_entries.len() as u64)?;
+                        entries = src_entries;
+                    } else {
+                        return refuse(Reason::Unmodelled, "HashMap(Map) unsupported");
+                    }
+                } else {
+                    return refuse(Reason::Unmodelled, "HashMap(Map) unsupported");
+                }
+            }
+            _ => return refuse(Reason::Unmodelled, "HashMap constructor"),
+        }
+        self.init_android_obj(&recv, class, AndroidObj::HashMap { entries })?;
+        Ok(None)
+    }
+
+    fn try_hash_map_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        const MAX_MAP_ENTRIES: usize = 65_536;
+        match (name, desc) {
+            ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
+                let key = args.get(1)?.clone();
+                let val = args.get(2)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let entries_snapshot = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                        _ => return refuse(Reason::Unmodelled, "not a HashMap"),
+                    };
+                    self.charge(entries_snapshot.len() as u64)?;
+                    let existing_idx = entries_snapshot
+                        .iter()
+                        .position(|(k, _)| self.sandbox_value_eq(k, &key));
+                    if let Some(idx) = existing_idx {
+                        let Some(AndroidObj::HashMap { entries }) =
+                            self.android_obj_by_id_mut(recv_id)
+                        else {
+                            return refuse(Reason::Unmodelled, "not a HashMap");
+                        };
+                        let old = entries
+                            .get_mut(idx)
+                            .map_or(EvalValue::Null, |slot| std::mem::replace(&mut slot.1, val));
+                        Ok(Some(old))
+                    } else {
+                        let Some(AndroidObj::HashMap { entries }) =
+                            self.android_obj_by_id_mut(recv_id)
+                        else {
+                            return refuse(Reason::Unmodelled, "not a HashMap");
+                        };
+                        if entries.len() >= MAX_MAP_ENTRIES {
+                            return refuse(Reason::Budget, "HashMap entry limit exceeded");
+                        }
+                        entries.push((key, val));
+                        Ok(Some(EvalValue::Null))
+                    }
+                })())
+            }
+            ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
+                let key = args.get(1)?.clone();
+                let val = args.get(2)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let entries_snapshot = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                        _ => return refuse(Reason::Unmodelled, "not a HashMap"),
+                    };
+                    self.charge(entries_snapshot.len() as u64)?;
+                    if let Some(idx) = entries_snapshot
+                        .iter()
+                        .position(|(k, _)| self.sandbox_value_eq(k, &key))
+                    {
+                        let cur = entries_snapshot
+                            .get(idx)
+                            .map_or(EvalValue::Null, |(_, v)| v.clone());
+                        if !cur.is_null() {
+                            return Ok(Some(cur));
+                        }
+                        if let Some(AndroidObj::HashMap { entries }) =
+                            self.android_obj_by_id_mut(recv_id)
+                        {
+                            if let Some(slot) = entries.get_mut(idx) {
+                                slot.1 = val;
+                            }
+                        }
+                        return Ok(Some(EvalValue::Null));
+                    }
+                    let Some(AndroidObj::HashMap { entries }) = self.android_obj_by_id_mut(recv_id)
+                    else {
+                        return refuse(Reason::Unmodelled, "not a HashMap");
+                    };
+                    if entries.len() >= MAX_MAP_ENTRIES {
+                        return refuse(Reason::Budget, "HashMap entry limit exceeded");
+                    }
+                    entries.push((key, val));
+                    Ok(Some(EvalValue::Null))
+                })())
+            }
+            ("putAll", "(Ljava/util/Map;)V") => {
+                let src = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if src.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            Some("putAll(null)"),
+                            "HashMap.putAll(null)",
+                        );
+                    }
+                    let EvalValue::Ref(src_id) = src else {
+                        return refuse(Reason::Unmodelled, "HashMap.putAll unsupported");
+                    };
+                    let Some(AndroidObj::HashMap {
+                        entries: src_entries,
+                    }) = self.android_obj_by_id(src_id).cloned()
+                    else {
+                        return refuse(Reason::Unmodelled, "HashMap.putAll unsupported");
+                    };
+                    for (k, v) in src_entries {
+                        let cur_entries = match self.android_obj_by_id(recv_id) {
+                            Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                            _ => return refuse(Reason::Unmodelled, "not a HashMap"),
+                        };
+                        self.charge(1u64.saturating_add(cur_entries.len() as u64))?;
+                        let pos = cur_entries
+                            .iter()
+                            .position(|(ek, _)| self.sandbox_value_eq(ek, &k));
+                        let Some(AndroidObj::HashMap { entries }) =
+                            self.android_obj_by_id_mut(recv_id)
+                        else {
+                            return refuse(Reason::Unmodelled, "not a HashMap");
+                        };
+                        if let Some(idx) = pos {
+                            if let Some(slot) = entries.get_mut(idx) {
+                                slot.1 = v;
+                            }
+                        } else {
+                            if entries.len() >= MAX_MAP_ENTRIES {
+                                return refuse(Reason::Budget, "HashMap entry limit exceeded");
+                            }
+                            entries.push((k, v));
+                        }
+                    }
+                    Ok(None)
+                })())
+            }
+            ("get", "(Ljava/lang/Object;)Ljava/lang/Object;") => {
+                let key = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let entries = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(entries.len() as u64)?;
+                    let val = entries
+                        .iter()
+                        .find(|(k, _)| self.sandbox_value_eq(k, &key))
+                        .map_or(EvalValue::Null, |(_, v)| v.clone());
+                    Ok(Some(val))
+                })())
+            }
+            ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
+                let key = args.get(1)?.clone();
+                let default_val = args.get(2)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let entries = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(entries.len() as u64)?;
+                    let val = entries
+                        .iter()
+                        .find(|(k, _)| self.sandbox_value_eq(k, &key))
+                        .map_or(default_val, |(_, v)| v.clone());
+                    Ok(Some(val))
+                })())
+            }
+            ("containsKey", "(Ljava/lang/Object;)Z") => {
+                let key = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let entries = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(entries.len() as u64)?;
+                    let found = entries.iter().any(|(k, _)| self.sandbox_value_eq(k, &key));
+                    Ok(Some(EvalValue::boolean(found)))
+                })())
+            }
+            ("containsValue", "(Ljava/lang/Object;)Z") => {
+                let target = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let entries = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(entries.len() as u64)?;
+                    let found = entries
+                        .iter()
+                        .any(|(_, v)| self.sandbox_value_eq(v, &target));
+                    Ok(Some(EvalValue::boolean(found)))
+                })())
+            }
+            ("remove", "(Ljava/lang/Object;)Ljava/lang/Object;") => {
+                let key = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let entries_snapshot = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(entries_snapshot.len() as u64)?;
+                    let pos = entries_snapshot
+                        .iter()
+                        .position(|(k, _)| self.sandbox_value_eq(k, &key));
+                    if let Some(idx) = pos {
+                        let old = match self.android_obj_by_id_mut(recv_id) {
+                            Some(AndroidObj::HashMap { entries }) if idx < entries.len() => {
+                                entries.remove(idx).1
+                            }
+                            _ => EvalValue::Null,
+                        };
+                        Ok(Some(old))
+                    } else {
+                        Ok(Some(EvalValue::Null))
+                    }
+                })())
+            }
+            ("remove", "(Ljava/lang/Object;Ljava/lang/Object;)Z") => {
+                let key = args.get(1)?.clone();
+                let val = args.get(2)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let entries_snapshot = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(entries_snapshot.len() as u64)?;
+                    let pos = entries_snapshot.iter().position(|(k, v)| {
+                        self.sandbox_value_eq(k, &key) && self.sandbox_value_eq(v, &val)
+                    });
+                    if let Some(idx) = pos {
+                        if let Some(AndroidObj::HashMap { entries }) =
+                            self.android_obj_by_id_mut(recv_id)
+                        {
+                            if idx < entries.len() {
+                                entries.remove(idx);
+                            }
+                        }
+                        Ok(Some(EvalValue::boolean(true)))
+                    } else {
+                        Ok(Some(EvalValue::boolean(false)))
+                    }
+                })())
+            }
+            ("size", "()I") => Some((|| {
+                self.charge(1)?;
+                let len = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashMap { entries }) => entries.len() as i32,
+                    _ => 0,
+                };
+                Ok(Some(EvalValue::I32(len)))
+            })()),
+            ("isEmpty", "()Z") => Some((|| {
+                self.charge(1)?;
+                let empty = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashMap { entries }) => entries.is_empty(),
+                    _ => true,
+                };
+                Ok(Some(EvalValue::boolean(empty)))
+            })()),
+            ("clear", "()V") => Some((|| {
+                self.charge(1)?;
+                if let Some(AndroidObj::HashMap { entries }) = self.android_obj_by_id_mut(recv_id) {
+                    entries.clear();
+                }
+                Ok(None)
+            })()),
+            ("keySet", "()Ljava/util/Set;") => Some((|| {
+                self.charge(1)?;
+                let keys: Vec<EvalValue> = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashMap { entries }) => {
+                        entries.iter().map(|(k, _)| k.clone()).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                self.charge(keys.len() as u64)?;
+                self.alloc_android_obj(
+                    "Ljava/util/LinkedHashSet;",
+                    AndroidObj::HashSet { items: keys },
+                )
+                .map(Some)
+            })()),
+            ("values", "()Ljava/util/Collection;") => Some((|| {
+                self.charge(1)?;
+                let vals: Vec<EvalValue> = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashMap { entries }) => {
+                        entries.iter().map(|(_, v)| v.clone()).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                self.charge(vals.len() as u64)?;
+                self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(vals))
+                    .map(Some)
+            })()),
+            ("entrySet", "()Ljava/util/Set;") => Some((|| {
+                self.charge(1)?;
+                let entries = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                    _ => Vec::new(),
+                };
+                self.charge(entries.len() as u64)?;
+                let mut entry_objs = Vec::with_capacity(entries.len());
+                for (key, value) in entries {
+                    let obj = self.alloc_android_obj(
+                        "Ljava/util/Map$Entry;",
+                        AndroidObj::MapEntry {
+                            map_id: Some(recv_id),
+                            key,
+                            value,
+                        },
+                    )?;
+                    entry_objs.push(obj);
+                }
+                self.alloc_android_obj(
+                    "Ljava/util/LinkedHashSet;",
+                    AndroidObj::HashSet { items: entry_objs },
+                )
+                .map(Some)
+            })()),
+            _ => None,
+        }
+    }
+
+    fn try_map_entry_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("getKey", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let key = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::MapEntry { key, .. }) => key.clone(),
+                    _ => EvalValue::Null,
+                };
+                Ok(Some(key))
+            })()),
+            ("getValue", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let val = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::MapEntry { value, .. }) => value.clone(),
+                    _ => EvalValue::Null,
+                };
+                Ok(Some(val))
+            })()),
+            ("setValue", "(Ljava/lang/Object;)Ljava/lang/Object;") => {
+                let new_val = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let (map_id, key, old_val) = match self.android_obj_by_id_mut(recv_id) {
+                        Some(AndroidObj::MapEntry { map_id, key, value }) => {
+                            let old = std::mem::replace(value, new_val.clone());
+                            (*map_id, key.clone(), old)
+                        }
+                        _ => return refuse(Reason::Unmodelled, "not a Map.Entry"),
+                    };
+                    if let Some(mid) = map_id {
+                        let entries_snapshot = match self.android_obj_by_id(mid) {
+                            Some(AndroidObj::HashMap { entries }) => entries.clone(),
+                            _ => Vec::new(),
+                        };
+                        self.charge(entries_snapshot.len() as u64)?;
+                        if let Some(idx) = entries_snapshot
+                            .iter()
+                            .position(|(k, _)| self.sandbox_value_eq(k, &key))
+                        {
+                            if let Some(AndroidObj::HashMap { entries }) =
+                                self.android_obj_by_id_mut(mid)
+                            {
+                                if let Some(slot) = entries.get_mut(idx) {
+                                    slot.1 = new_val;
+                                }
+                            }
+                        }
+                    }
+                    Ok(Some(old_val))
+                })())
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_hash_set_init(
+        &mut self,
+        class: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        const MAX_SET_ITEMS: usize = 65_536;
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "HashSet.<init> receiver");
+        };
+        let mut items: Vec<EvalValue> = Vec::new();
+        match desc {
+            "()V" => {}
+            "(I)V" | "(IF)V" => {
+                if let Some(EvalValue::I32(cap)) = args.get(1) {
+                    if *cap < 0 {
+                        return self.throw_runtime(
+                            "Ljava/lang/IllegalArgumentException;",
+                            Some("Illegal initial capacity"),
+                            "HashSet negative capacity",
+                        );
+                    }
+                }
+            }
+            "(Ljava/util/Collection;)V" => {
+                let Some(coll) = args.get(1) else {
+                    return refuse(Reason::Unmodelled, "HashSet(Collection) arg");
+                };
+                if coll.is_null() {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        Some("null Collection"),
+                        "HashSet(null)",
+                    );
+                }
+                let src = self.read_sandbox_collection_items(coll)?;
+                for item in src {
+                    self.charge(1u64.saturating_add(items.len() as u64))?;
+                    if !items
+                        .iter()
+                        .any(|existing| self.sandbox_value_eq(existing, &item))
+                    {
+                        if items.len() >= MAX_SET_ITEMS {
+                            return refuse(Reason::Budget, "HashSet item limit exceeded");
+                        }
+                        items.push(item);
+                    }
+                }
+            }
+            _ => return refuse(Reason::Unmodelled, "HashSet constructor"),
+        }
+        self.init_android_obj(&recv, class, AndroidObj::HashSet { items })?;
+        Ok(None)
+    }
+
+    fn try_hash_set_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        const MAX_SET_ITEMS: usize = 65_536;
+        match (name, desc) {
+            ("add", "(Ljava/lang/Object;)Z") => {
+                let val = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let snapshot = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashSet { items }) => items.clone(),
+                        _ => return refuse(Reason::Unmodelled, "not a HashSet"),
+                    };
+                    self.charge(snapshot.len() as u64)?;
+                    if snapshot.iter().any(|x| self.sandbox_value_eq(x, &val)) {
+                        return Ok(Some(EvalValue::boolean(false)));
+                    }
+                    let Some(AndroidObj::HashSet { items }) = self.android_obj_by_id_mut(recv_id)
+                    else {
+                        return refuse(Reason::Unmodelled, "not a HashSet");
+                    };
+                    if items.len() >= MAX_SET_ITEMS {
+                        return refuse(Reason::Budget, "HashSet item limit exceeded");
+                    }
+                    items.push(val);
+                    Ok(Some(EvalValue::boolean(true)))
+                })())
+            }
+            ("addAll", "(Ljava/util/Collection;)Z") => {
+                let coll = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if coll.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            Some("addAll(null)"),
+                            "HashSet.addAll(null)",
+                        );
+                    }
+                    let extra = self.read_sandbox_collection_items(&coll)?;
+                    let mut changed = false;
+                    for val in extra {
+                        let snapshot = match self.android_obj_by_id(recv_id) {
+                            Some(AndroidObj::HashSet { items }) => items.clone(),
+                            _ => return refuse(Reason::Unmodelled, "not a HashSet"),
+                        };
+                        self.charge(1u64.saturating_add(snapshot.len() as u64))?;
+                        if snapshot.iter().any(|x| self.sandbox_value_eq(x, &val)) {
+                            continue;
+                        }
+                        let Some(AndroidObj::HashSet { items }) =
+                            self.android_obj_by_id_mut(recv_id)
+                        else {
+                            return refuse(Reason::Unmodelled, "not a HashSet");
+                        };
+                        if items.len() >= MAX_SET_ITEMS {
+                            return refuse(Reason::Budget, "HashSet item limit exceeded");
+                        }
+                        items.push(val);
+                        changed = true;
+                    }
+                    Ok(Some(EvalValue::boolean(changed)))
+                })())
+            }
+            ("remove", "(Ljava/lang/Object;)Z") => {
+                let val = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let snapshot = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashSet { items }) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(snapshot.len() as u64)?;
+                    let pos = snapshot.iter().position(|x| self.sandbox_value_eq(x, &val));
+                    if let Some(idx) = pos {
+                        if let Some(AndroidObj::HashSet { items }) =
+                            self.android_obj_by_id_mut(recv_id)
+                        {
+                            if idx < items.len() {
+                                items.remove(idx);
+                            }
+                        }
+                        Ok(Some(EvalValue::boolean(true)))
+                    } else {
+                        Ok(Some(EvalValue::boolean(false)))
+                    }
+                })())
+            }
+            ("contains", "(Ljava/lang/Object;)Z") => {
+                let val = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let snapshot = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashSet { items }) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(snapshot.len() as u64)?;
+                    let found = snapshot.iter().any(|x| self.sandbox_value_eq(x, &val));
+                    Ok(Some(EvalValue::boolean(found)))
+                })())
+            }
+            ("size", "()I") => Some((|| {
+                self.charge(1)?;
+                let len = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashSet { items }) => items.len() as i32,
+                    _ => 0,
+                };
+                Ok(Some(EvalValue::I32(len)))
+            })()),
+            ("isEmpty", "()Z") => Some((|| {
+                self.charge(1)?;
+                let empty = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashSet { items }) => items.is_empty(),
+                    _ => true,
+                };
+                Ok(Some(EvalValue::boolean(empty)))
+            })()),
+            ("clear", "()V") => Some((|| {
+                self.charge(1)?;
+                if let Some(AndroidObj::HashSet { items }) = self.android_obj_by_id_mut(recv_id) {
+                    items.clear();
+                }
+                Ok(None)
+            })()),
+            ("iterator", "()Ljava/util/Iterator;") => Some((|| {
+                self.charge(1)?;
+                let items = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashSet { items }) => items.clone(),
+                    _ => Vec::new(),
+                };
+                self.charge(items.len() as u64)?;
+                self.alloc_android_obj(
+                    "Ljava/util/Iterator;",
+                    AndroidObj::CollectionIter { items, idx: 0 },
+                )
+                .map(Some)
+            })()),
+            ("toArray", "()[Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let items = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HashSet { items }) => items.clone(),
+                    _ => Vec::new(),
+                };
+                self.charge(items.len() as u64)?;
+                self.heap
+                    .array("[Ljava/lang/Object;", ArrData::L(items))
+                    .map(Some)
+            })()),
+            ("toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;") => {
+                let dst_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if dst_arg.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            Some("toArray(null)"),
+                            "HashSet.toArray(null)",
+                        );
+                    }
+                    let items = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HashSet { items }) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    self.charge(items.len() as u64)?;
+                    let EvalValue::Ref(dst_id) = dst_arg else {
+                        return refuse(Reason::Unmodelled, "HashSet.toArray target");
+                    };
+                    let (dst_ty, dst_len) = match self.heap.get(dst_id) {
+                        Some(Obj::Array(a)) => (a.ty.clone(), a.data.len()),
+                        _ => return refuse(Reason::Unmodelled, "HashSet.toArray non-array"),
+                    };
+                    if dst_len >= items.len() {
+                        let arr = self.heap.array_mut(&dst_arg)?;
+                        if let ArrData::L(dst) = &mut arr.data {
+                            for (slot, v) in dst.iter_mut().zip(items.iter()) {
+                                *slot = v.clone();
+                            }
+                            if let Some(term) = dst.get_mut(items.len()) {
+                                *term = EvalValue::Null;
+                            }
+                        }
+                        Ok(Some(dst_arg))
+                    } else {
+                        self.heap.array(&dst_ty, ArrData::L(items)).map(Some)
+                    }
+                })())
+            }
+            _ => None,
+        }
+    }
+
+    fn try_collection_iter_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("hasNext", "()Z") => Some((|| {
+                self.charge(1)?;
+                let has = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::CollectionIter { items, idx }) => *idx < items.len(),
+                    _ => false,
+                };
+                Ok(Some(EvalValue::boolean(has)))
+            })()),
+            ("next", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let item = match self.android_obj_by_id_mut(recv_id) {
+                    Some(AndroidObj::CollectionIter { items, idx }) => {
+                        if let Some(v) = items.get(*idx).cloned() {
+                            *idx += 1;
+                            Some(v)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                match item {
+                    Some(v) => Ok(Some(v)),
+                    None => self.throw_runtime(
+                        "Ljava/util/NoSuchElementException;",
+                        Some("iterator exhausted"),
+                        "Iterator.next",
+                    ),
+                }
+            })()),
+            ("remove", "()V") => Some(self.charge(1).map(|()| None)),
+            _ => None,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Offline C2 & Process Capture Sinks (EvalMode::Sandbox ONLY — ZERO real
+    // network sockets or OS subprocesses!)
+    // -----------------------------------------------------------------------
+
+    fn lookup_http_mock(&self, url: &str) -> (u16, Vec<u8>) {
+        for mock in &self.policy.sandbox.http_mocks {
+            if mock.url_prefix.is_empty() || url.contains(&*mock.url_prefix) {
+                return (mock.status, mock.body.clone());
+            }
+        }
+        (200, Vec::new())
+    }
+
+    fn record_or_update_http_conn(&mut self, conn_id: ObjId) {
+        let Some(sb) = self.sandbox.as_mut() else {
+            return;
+        };
+        let (url, detail, event_idx) = match sb.android.objects.get(&conn_id) {
+            Some(AndroidObj::HttpConn {
+                url,
+                method,
+                headers,
+                event_idx,
+                ..
+            }) => {
+                let detail = if headers.is_empty() {
+                    method.clone()
+                } else {
+                    let hdrs = headers
+                        .iter()
+                        .map(|(k, v)| format!("{k}: {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{method} headers={{{hdrs}}}")
+                };
+                (url.clone(), detail, *event_idx)
+            }
+            _ => return,
+        };
+        if let Some(idx) = event_idx {
+            sb.update_event(idx, None, Some(&detail));
+        } else if sb.events.len() < MAX_CAPTURED_EVENTS {
+            let body_opt = match sb.android.objects.get(&conn_id) {
+                Some(AndroidObj::HttpConn { req_body, .. }) if !req_body.is_empty() => {
+                    Some(req_body.clone())
+                }
+                _ => None,
+            };
+            let idx = sb.record_event(EvalEventKind::HttpRequest, url, detail, body_opt);
+            if let Some(AndroidObj::HttpConn {
+                event_idx: slot, ..
+            }) = sb.android.objects.get_mut(&conn_id)
+            {
+                *slot = idx;
+            }
+        }
+    }
+
+    fn handle_url_init(&mut self, desc: &str, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "URL.<init> receiver");
+        };
+        let raw_url = match desc {
+            "(Ljava/lang/String;)V" => {
+                let Some(spec_arg) = args.get(1) else {
+                    return refuse(Reason::Unmodelled, "URL(String) arg");
+                };
+                let Some(spec) = self.read_str_opt(spec_arg)? else {
+                    return self.throw_runtime(
+                        "Ljava/net/MalformedURLException;",
+                        Some("null URL"),
+                        "URL(null)",
+                    );
+                };
+                let parsed = ParsedUri::parse(&spec);
+                if parsed.scheme.is_none() {
+                    return self.throw_runtime(
+                        "Ljava/net/MalformedURLException;",
+                        Some(&format!("no protocol: {spec}")),
+                        "URL missing protocol",
+                    );
+                }
+                spec
+            }
+            "(Ljava/net/URL;Ljava/lang/String;)V" => {
+                let Some(base_arg) = args.get(1) else {
+                    return refuse(Reason::Unmodelled, "URL(URL, String) base");
+                };
+                let Some(spec_arg) = args.get(2) else {
+                    return refuse(Reason::Unmodelled, "URL(URL, String) spec");
+                };
+                let Some(spec) = self.read_str_opt(spec_arg)? else {
+                    return self.throw_runtime(
+                        "Ljava/net/MalformedURLException;",
+                        Some("null spec"),
+                        "URL(base, null)",
+                    );
+                };
+                let base_str = if base_arg.is_null() {
+                    None
+                } else if let EvalValue::Ref(bid) = base_arg {
+                    match self.android_obj_by_id(*bid) {
+                        Some(AndroidObj::Url(u)) => Some(u.clone()),
+                        _ => return refuse(Reason::Unmodelled, "URL(URL, String) base type"),
+                    }
+                } else {
+                    return refuse(Reason::Unmodelled, "URL(URL, String) base type");
+                };
+                let resolved = resolve_relative_url(base_str.as_deref(), &spec);
+                if ParsedUri::parse(&resolved).scheme.is_none() {
+                    return self.throw_runtime(
+                        "Ljava/net/MalformedURLException;",
+                        Some(&format!("no protocol: {resolved}")),
+                        "URL missing protocol",
+                    );
+                }
+                resolved
+            }
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V" => {
+                let proto = args
+                    .get(1)
+                    .map(|v| self.read_str_opt(v))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default();
+                let host = args
+                    .get(2)
+                    .map(|v| self.read_str_opt(v))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default();
+                let file = args
+                    .get(3)
+                    .map(|v| self.read_str_opt(v))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default();
+                if proto.is_empty() {
+                    return self.throw_runtime(
+                        "Ljava/net/MalformedURLException;",
+                        Some("empty protocol"),
+                        "URL empty protocol",
+                    );
+                }
+                if file.is_empty() || file.starts_with('/') {
+                    format!("{proto}://{host}{file}")
+                } else {
+                    format!("{proto}://{host}/{file}")
+                }
+            }
+            "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;)V" => {
+                let proto = args
+                    .get(1)
+                    .map(|v| self.read_str_opt(v))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default();
+                let host = args
+                    .get(2)
+                    .map(|v| self.read_str_opt(v))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default();
+                let port = args.get(3).and_then(EvalValue::as_i32).unwrap_or(-1);
+                let file = args
+                    .get(4)
+                    .map(|v| self.read_str_opt(v))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default();
+                if proto.is_empty() {
+                    return self.throw_runtime(
+                        "Ljava/net/MalformedURLException;",
+                        Some("empty protocol"),
+                        "URL empty protocol",
+                    );
+                }
+                let host_port = if port >= 0 {
+                    format!("{host}:{port}")
+                } else {
+                    host
+                };
+                if file.is_empty() || file.starts_with('/') {
+                    format!("{proto}://{host_port}{file}")
+                } else {
+                    format!("{proto}://{host_port}/{file}")
+                }
+            }
+            _ => return refuse(Reason::Unmodelled, "URL constructor"),
+        };
+        self.init_android_obj(&recv, "Ljava/net/URL;", AndroidObj::Url(raw_url))?;
+        Ok(None)
+    }
+
+    fn try_url_call(
+        &mut self,
+        raw: &str,
+        name: &str,
+        desc: &str,
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        let raw_owned = raw.to_owned();
+        match (name, desc) {
+            ("toExternalForm" | "toString", "()Ljava/lang/String;") => Some(
+                self.charge(1)
+                    .and_then(|()| self.alloc_str(&raw_owned).map(Some)),
+            ),
+            ("getProtocol", "()Ljava/lang/String;") => Some((|| {
+                self.charge(1)?;
+                let proto = ParsedUri::parse(&raw_owned)
+                    .scheme
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                self.alloc_str(&proto).map(Some)
+            })()),
+            ("getHost", "()Ljava/lang/String;") => Some((|| {
+                self.charge(1)?;
+                let host = ParsedUri::parse(&raw_owned).host.unwrap_or("").to_owned();
+                self.alloc_str(&host).map(Some)
+            })()),
+            ("getPort", "()I") => Some((|| {
+                self.charge(1)?;
+                let port = ParsedUri::parse(&raw_owned).port;
+                Ok(Some(EvalValue::I32(port)))
+            })()),
+            ("getDefaultPort", "()I") => Some((|| {
+                self.charge(1)?;
+                let port = match ParsedUri::parse(&raw_owned)
+                    .scheme
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("http") => 80,
+                    Some("https") => 443,
+                    Some("ftp") => 21,
+                    _ => -1,
+                };
+                Ok(Some(EvalValue::I32(port)))
+            })()),
+            ("getPath", "()Ljava/lang/String;") => Some((|| {
+                self.charge(1)?;
+                let path = ParsedUri::parse(&raw_owned).path.unwrap_or("").to_owned();
+                self.alloc_str(&path).map(Some)
+            })()),
+            ("getFile", "()Ljava/lang/String;") => Some((|| {
+                self.charge(1)?;
+                let parsed = ParsedUri::parse(&raw_owned);
+                let path = parsed.path.unwrap_or("");
+                let file = match parsed.query {
+                    Some(q) => format!("{path}?{q}"),
+                    None => path.to_owned(),
+                };
+                self.alloc_str(&file).map(Some)
+            })()),
+            ("getQuery", "()Ljava/lang/String;") => Some((|| {
+                self.charge(1)?;
+                match ParsedUri::parse(&raw_owned).query {
+                    Some(q) => self.alloc_str(q).map(Some),
+                    None => Ok(Some(EvalValue::Null)),
+                }
+            })()),
+            ("openConnection", "()Ljava/net/URLConnection;") => Some((|| {
+                self.charge(1)?;
+                let is_https = ParsedUri::parse(&raw_owned)
+                    .scheme
+                    .is_some_and(|s| s.eq_ignore_ascii_case("https"));
+                let conn_cls = if is_https {
+                    "Ljavax/net/ssl/HttpsURLConnection;"
+                } else {
+                    "Ljava/net/HttpURLConnection;"
+                };
+                self.alloc_android_obj(
+                    conn_cls,
+                    AndroidObj::HttpConn {
+                        url: raw_owned,
+                        method: "GET".to_owned(),
+                        headers: BTreeMap::new(),
+                        header_bytes: 0,
+                        req_body: Vec::new(),
+                        event_idx: None,
+                    },
+                )
+                .map(Some)
+            })()),
+            ("openStream", "()Ljava/io/InputStream;") => Some((|| {
+                self.charge(1)?;
+                let (status, body) = self.lookup_http_mock(&raw_owned);
+                if let Some(sb) = self.sandbox.as_mut() {
+                    sb.record_event(EvalEventKind::HttpRequest, raw_owned, "GET", None);
+                }
+                if status >= 400 {
+                    return self.throw_runtime(
+                        "Ljava/io/IOException;",
+                        Some(&format!("HTTP error status {status}")),
+                        "URL.openStream HTTP error",
+                    );
+                }
+                self.charge(body.len() as u64)?;
+                self.wrap_sandbox_input_stream(body).map(Some)
+            })()),
+            _ => None,
+        }
+    }
+
+    fn try_http_conn_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("setRequestMethod", "(Ljava/lang/String;)V") => {
+                let method_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let method =
+                        self.read_str_req(&method_arg, "HttpURLConnection.setRequestMethod(null)")?;
+                    if let Some(AndroidObj::HttpConn { method: slot, .. }) =
+                        self.android_obj_by_id_mut(recv_id)
+                    {
+                        *slot = method;
+                    }
+                    Ok(None)
+                })())
+            }
+            ("getRequestMethod", "()Ljava/lang/String;") => Some((|| {
+                self.charge(1)?;
+                let method = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HttpConn { method, .. }) => method.clone(),
+                    _ => "GET".to_owned(),
+                };
+                self.alloc_str(&method).map(Some)
+            })()),
+            ("setRequestProperty", "(Ljava/lang/String;Ljava/lang/String;)V") => {
+                let key_arg = args.get(1)?.clone();
+                let val_arg = args.get(2)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let key =
+                        self.read_str_req(&key_arg, "URLConnection.setRequestProperty(null)")?;
+                    let val = self.read_str_opt(&val_arg)?.unwrap_or_default();
+                    self.charge(
+                        1u64.saturating_add(key.len() as u64)
+                            .saturating_add(val.len() as u64),
+                    )?;
+                    if let Some(AndroidObj::HttpConn {
+                        headers,
+                        header_bytes,
+                        ..
+                    }) = self.android_obj_by_id_mut(recv_id)
+                    {
+                        if let Some(existing) = headers.get_mut(&key) {
+                            let base = header_bytes.saturating_sub(existing.len());
+                            let rem_total = MAX_HTTP_TOTAL_HEADER_BYTES.saturating_sub(base);
+                            let allowed = MAX_HTTP_HEADER_VALUE_BYTES.min(rem_total);
+                            let capped_val = truncate_utf8_bytes(&val, allowed);
+                            *header_bytes = base.saturating_add(capped_val.len());
+                            existing.clear();
+                            existing.push_str(capped_val);
+                        } else if headers.len() < 128 && key.len() <= MAX_HTTP_HEADER_VALUE_BYTES {
+                            if let Some(rem_val) = MAX_HTTP_TOTAL_HEADER_BYTES
+                                .saturating_sub(*header_bytes)
+                                .checked_sub(key.len())
+                            {
+                                let allowed = MAX_HTTP_HEADER_VALUE_BYTES.min(rem_val);
+                                let capped_val = truncate_utf8_bytes(&val, allowed);
+                                *header_bytes = header_bytes
+                                    .saturating_add(key.len())
+                                    .saturating_add(capped_val.len());
+                                headers.insert(key, capped_val.to_owned());
+                            }
+                        }
+                    }
+                    Ok(None)
+                })())
+            }
+            ("addRequestProperty", "(Ljava/lang/String;Ljava/lang/String;)V") => {
+                let key_arg = args.get(1)?.clone();
+                let val_arg = args.get(2)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let key =
+                        self.read_str_req(&key_arg, "URLConnection.addRequestProperty(null)")?;
+                    let val = self.read_str_opt(&val_arg)?.unwrap_or_default();
+                    self.charge(
+                        1u64.saturating_add(key.len() as u64)
+                            .saturating_add(val.len() as u64),
+                    )?;
+                    if let Some(AndroidObj::HttpConn {
+                        headers,
+                        header_bytes,
+                        ..
+                    }) = self.android_obj_by_id_mut(recv_id)
+                    {
+                        if let Some(existing) = headers.get_mut(&key) {
+                            let rem_val =
+                                MAX_HTTP_HEADER_VALUE_BYTES.saturating_sub(existing.len());
+                            let rem_total =
+                                MAX_HTTP_TOTAL_HEADER_BYTES.saturating_sub(*header_bytes);
+                            let avail = rem_val.min(rem_total);
+                            if let Some(after_sep) = avail.checked_sub(2) {
+                                let capped_val = truncate_utf8_bytes(&val, after_sep);
+                                if !capped_val.is_empty() || val.is_empty() {
+                                    existing.push_str(", ");
+                                    existing.push_str(capped_val);
+                                    *header_bytes = header_bytes
+                                        .saturating_add(2)
+                                        .saturating_add(capped_val.len());
+                                }
+                            }
+                        } else if headers.len() < 128 && key.len() <= MAX_HTTP_HEADER_VALUE_BYTES {
+                            if let Some(rem_val) = MAX_HTTP_TOTAL_HEADER_BYTES
+                                .saturating_sub(*header_bytes)
+                                .checked_sub(key.len())
+                            {
+                                let allowed = MAX_HTTP_HEADER_VALUE_BYTES.min(rem_val);
+                                let capped_val = truncate_utf8_bytes(&val, allowed);
+                                *header_bytes = header_bytes
+                                    .saturating_add(key.len())
+                                    .saturating_add(capped_val.len());
+                                headers.insert(key, capped_val.to_owned());
+                            }
+                        }
+                    }
+                    Ok(None)
+                })())
+            }
+            ("getRequestProperty", "(Ljava/lang/String;)Ljava/lang/String;") => {
+                let key_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let Some(key) = self.read_str_opt(&key_arg)? else {
+                        return Ok(Some(EvalValue::Null));
+                    };
+                    let val = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HttpConn { headers, .. }) => headers.get(&key).cloned(),
+                        _ => None,
+                    };
+                    match val {
+                        Some(v) => self.alloc_str(&v).map(Some),
+                        None => Ok(Some(EvalValue::Null)),
+                    }
+                })())
+            }
+            (
+                "setDoOutput" | "setDoInput" | "setUseCaches" | "setInstanceFollowRedirects",
+                "(Z)V",
+            )
+            | (
+                "setConnectTimeout"
+                | "setReadTimeout"
+                | "setChunkedStreamingMode"
+                | "setFixedLengthStreamingMode",
+                "(I)V",
+            )
+            | ("setFixedLengthStreamingMode", "(J)V") => Some(self.charge(1).map(|()| None)),
+            ("getURL", "()Ljava/net/URL;") => Some((|| {
+                self.charge(1)?;
+                let url = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HttpConn { url, .. }) => url.clone(),
+                    _ => String::new(),
+                };
+                self.alloc_android_obj("Ljava/net/URL;", AndroidObj::Url(url))
+                    .map(Some)
+            })()),
+            ("getOutputStream", "()Ljava/io/OutputStream;") => Some((|| {
+                self.charge(1)?;
+                self.alloc_android_obj(
+                    "Ljava/io/OutputStream;",
+                    AndroidObj::HttpReqStream {
+                        conn_id: recv_id,
+                        closed: false,
+                    },
+                )
+                .map(Some)
+            })()),
+            ("connect", "()V") => Some((|| {
+                self.charge(1)?;
+                self.record_or_update_http_conn(recv_id);
+                Ok(None)
+            })()),
+            ("getResponseCode", "()I") => Some((|| {
+                self.charge(1)?;
+                self.record_or_update_http_conn(recv_id);
+                let url = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HttpConn { url, .. }) => url.clone(),
+                    _ => String::new(),
+                };
+                let (status, _) = self.lookup_http_mock(&url);
+                Ok(Some(EvalValue::I32(i32::from(status))))
+            })()),
+            ("getResponseMessage", "()Ljava/lang/String;") => Some((|| {
+                self.charge(1)?;
+                self.record_or_update_http_conn(recv_id);
+                let url = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HttpConn { url, .. }) => url.clone(),
+                    _ => String::new(),
+                };
+                let (status, _) = self.lookup_http_mock(&url);
+                let msg = match status {
+                    201 => "Created",
+                    204 => "No Content",
+                    301 => "Moved Permanently",
+                    302 => "Found",
+                    400 => "Bad Request",
+                    401 => "Unauthorized",
+                    403 => "Forbidden",
+                    404 => "Not Found",
+                    500 => "Internal Server Error",
+                    _ => "OK",
+                };
+                self.alloc_str(msg).map(Some)
+            })()),
+            ("getInputStream", "()Ljava/io/InputStream;") => Some((|| {
+                self.charge(1)?;
+                self.record_or_update_http_conn(recv_id);
+                let url = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HttpConn { url, .. }) => url.clone(),
+                    _ => String::new(),
+                };
+                let (status, body) = self.lookup_http_mock(&url);
+                if status >= 400 {
+                    return self.throw_runtime(
+                        "Ljava/io/IOException;",
+                        Some(&format!("HTTP response code: {status}")),
+                        "HttpURLConnection.getInputStream HTTP error",
+                    );
+                }
+                self.charge(body.len() as u64)?;
+                self.wrap_sandbox_input_stream(body).map(Some)
+            })()),
+            ("getErrorStream", "()Ljava/io/InputStream;") => Some((|| {
+                self.charge(1)?;
+                self.record_or_update_http_conn(recv_id);
+                let url = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HttpConn { url, .. }) => url.clone(),
+                    _ => String::new(),
+                };
+                let (status, body) = self.lookup_http_mock(&url);
+                if status < 400 {
+                    return Ok(Some(EvalValue::Null));
+                }
+                self.charge(body.len() as u64)?;
+                self.wrap_sandbox_input_stream(body).map(Some)
+            })()),
+            ("getContentLength", "()I") => Some((|| {
+                self.charge(1)?;
+                let url = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HttpConn { url, .. }) => url.clone(),
+                    _ => String::new(),
+                };
+                let (_, body) = self.lookup_http_mock(&url);
+                Ok(Some(EvalValue::I32(
+                    i32::try_from(body.len()).unwrap_or(-1),
+                )))
+            })()),
+            ("getContentLengthLong", "()J") => Some((|| {
+                self.charge(1)?;
+                let url = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::HttpConn { url, .. }) => url.clone(),
+                    _ => String::new(),
+                };
+                let (_, body) = self.lookup_http_mock(&url);
+                Ok(Some(EvalValue::I64(body.len() as i64)))
+            })()),
+            ("getHeaderField", "(Ljava/lang/String;)Ljava/lang/String;") => {
+                let hdr_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let Some(hdr) = self.read_str_opt(&hdr_arg)? else {
+                        return Ok(Some(EvalValue::Null));
+                    };
+                    let url = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::HttpConn { url, .. }) => url.clone(),
+                        _ => String::new(),
+                    };
+                    let (_, body) = self.lookup_http_mock(&url);
+                    if hdr.eq_ignore_ascii_case("content-length") {
+                        self.alloc_str(&body.len().to_string()).map(Some)
+                    } else if hdr.eq_ignore_ascii_case("content-type") {
+                        self.alloc_str("application/octet-stream").map(Some)
+                    } else {
+                        Ok(Some(EvalValue::Null))
+                    }
+                })())
+            }
+            ("disconnect", "()V") => Some((|| {
+                self.charge(1)?;
+                self.record_or_update_http_conn(recv_id);
+                Ok(None)
+            })()),
+            _ => None,
+        }
+    }
+
+    fn try_http_req_stream_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("write", "(I)V") => {
+                let b = args.get(1)?.as_i32()?;
+                Some(self.http_req_stream_write(recv_id, &[b as u8]))
+            }
+            ("write", "([B)V") => {
+                let arr_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let bytes = self.read_byte_array_slice(&arr_arg, None, None)?;
+                    self.http_req_stream_write(recv_id, &bytes)
+                })())
+            }
+            ("write", "([BII)V") => {
+                let arr_arg = args.get(1)?.clone();
+                let off = args.get(2)?.as_i32()?;
+                let len = args.get(3)?.as_i32()?;
+                Some((|| {
+                    self.charge(1)?;
+                    let bytes = self.read_byte_array_slice(&arr_arg, Some(off), Some(len))?;
+                    self.http_req_stream_write(recv_id, &bytes)
+                })())
+            }
+            ("flush", "()V") => Some(self.charge(1).map(|()| None)),
+            ("close", "()V") => Some((|| {
+                self.charge(1)?;
+                if let Some(AndroidObj::HttpReqStream { closed, .. }) =
+                    self.android_obj_by_id_mut(recv_id)
+                {
+                    *closed = true;
+                }
+                Ok(None)
+            })()),
+            _ => None,
+        }
+    }
+
+    fn http_req_stream_write(
+        &mut self,
+        recv_id: ObjId,
+        data: &[u8],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1u64.saturating_add(data.len() as u64))?;
+        let (conn_id, closed) = match self.android_obj_by_id(recv_id) {
+            Some(AndroidObj::HttpReqStream { conn_id, closed }) => (*conn_id, *closed),
+            _ => return refuse(Reason::Unmodelled, "not an HttpReqStream"),
+        };
+        if closed {
+            return self.throw_runtime(
+                "Ljava/io/IOException;",
+                Some("Stream closed"),
+                "HttpURLConnection OutputStream closed",
+            );
+        }
+        if let Some(sb) = self.sandbox.as_mut() {
+            let (event_idx, accepted_len) = match sb.android.objects.get_mut(&conn_id) {
+                Some(AndroidObj::HttpConn {
+                    req_body,
+                    event_idx,
+                    ..
+                }) => {
+                    if req_body.len() >= MAX_CAPTURED_EVENT_BODY_BYTES {
+                        return Ok(None);
+                    }
+                    let rem = MAX_CAPTURED_EVENT_BODY_BYTES.saturating_sub(req_body.len());
+                    let take = data.len().min(rem);
+                    if let Some(slice) = data.get(..take) {
+                        req_body.extend_from_slice(slice);
+                        (*event_idx, slice.len())
+                    } else {
+                        (None, 0)
+                    }
+                }
+                _ => (None, 0),
+            };
+            if let Some(idx) = event_idx {
+                if let Some(slice) = data.get(..accepted_len) {
+                    sb.append_event_body(idx, slice);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn try_inet_address_static_call(
+        &mut self,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        const SYNTHETIC_IP: &str = "198.51.100.1";
+        match (name, desc) {
+            ("getByName", "(Ljava/lang/String;)Ljava/net/InetAddress;") => {
+                let host_arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let host = self
+                        .read_str_opt(&host_arg)?
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "localhost".to_owned());
+                    if let Some(sb) = self.sandbox.as_mut() {
+                        sb.record_event(
+                            EvalEventKind::DnsLookup,
+                            host.clone(),
+                            format!("A {SYNTHETIC_IP}"),
+                            None,
+                        );
+                    }
+                    self.alloc_android_obj(
+                        "Ljava/net/InetAddress;",
+                        AndroidObj::InetAddr {
+                            host,
+                            ip: SYNTHETIC_IP.to_owned(),
+                        },
+                    )
+                    .map(Some)
+                })())
+            }
+            ("getAllByName", "(Ljava/lang/String;)[Ljava/net/InetAddress;") => {
+                let host_arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let host = self
+                        .read_str_opt(&host_arg)?
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "localhost".to_owned());
+                    if let Some(sb) = self.sandbox.as_mut() {
+                        sb.record_event(
+                            EvalEventKind::DnsLookup,
+                            host.clone(),
+                            format!("A {SYNTHETIC_IP}"),
+                            None,
+                        );
+                    }
+                    let addr = self.alloc_android_obj(
+                        "Ljava/net/InetAddress;",
+                        AndroidObj::InetAddr {
+                            host,
+                            ip: SYNTHETIC_IP.to_owned(),
+                        },
+                    )?;
+                    self.heap
+                        .array("[Ljava/net/InetAddress;", ArrData::L(vec![addr]))
+                        .map(Some)
+                })())
+            }
+            ("getLocalHost" | "getLoopbackAddress", "()Ljava/net/InetAddress;") => {
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_android_obj(
+                        "Ljava/net/InetAddress;",
+                        AndroidObj::InetAddr {
+                            host: "localhost".to_owned(),
+                            ip: "127.0.0.1".to_owned(),
+                        },
+                    )
+                    .map(Some)
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    fn try_inet_addr_call(
+        &mut self,
+        host: &str,
+        ip: &str,
+        name: &str,
+        desc: &str,
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        let host_owned = host.to_owned();
+        let ip_owned = ip.to_owned();
+        match (name, desc) {
+            ("getHostAddress", "()Ljava/lang/String;") => Some(
+                self.charge(1)
+                    .and_then(|()| self.alloc_str(&ip_owned).map(Some)),
+            ),
+            ("getHostName" | "getCanonicalHostName", "()Ljava/lang/String;") => Some(
+                self.charge(1)
+                    .and_then(|()| self.alloc_str(&host_owned).map(Some)),
+            ),
+            ("getAddress", "()[B") => Some((|| {
+                self.charge(1)?;
+                let octets: Vec<i8> = if ip_owned == "127.0.0.1" {
+                    vec![127, 0, 0, 1]
+                } else {
+                    vec![198u8 as i8, 51, 100, 1]
+                };
+                self.heap.array("[B", ArrData::B(octets)).map(Some)
+            })()),
+            ("isReachable", "(I)Z") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(true))))
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_inet_socket_addr_init(
+        &mut self,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "InetSocketAddress.<init> receiver");
+        };
+        let (host, port) = match desc {
+            "(Ljava/lang/String;I)V" => {
+                let Some(h_arg) = args.get(1) else {
+                    return refuse(Reason::Unmodelled, "InetSocketAddress host");
+                };
+                let host = self.read_str_req(h_arg, "InetSocketAddress(null)")?;
+                let port = args.get(2).and_then(EvalValue::as_i32).unwrap_or(0);
+                (host, port)
+            }
+            "(Ljava/net/InetAddress;I)V" => {
+                let port = args.get(2).and_then(EvalValue::as_i32).unwrap_or(0);
+                let host = match args.get(1) {
+                    Some(EvalValue::Ref(id)) => match self.android_obj_by_id(*id) {
+                        Some(AndroidObj::InetAddr { host, .. }) => host.clone(),
+                        _ => "198.51.100.1".to_owned(),
+                    },
+                    _ => "0.0.0.0".to_owned(),
+                };
+                (host, port)
+            }
+            "(I)V" => {
+                let port = args.get(1).and_then(EvalValue::as_i32).unwrap_or(0);
+                ("0.0.0.0".to_owned(), port)
+            }
+            _ => return refuse(Reason::Unmodelled, "InetSocketAddress constructor"),
+        };
+        self.init_android_obj(
+            &recv,
+            "Ljava/net/InetSocketAddress;",
+            AndroidObj::InetSocketAddr { host, port },
+        )?;
+        Ok(None)
+    }
+
+    fn try_inet_socket_addr_call(
+        &mut self,
+        host: &str,
+        port: i32,
+        name: &str,
+        desc: &str,
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        let host_owned = host.to_owned();
+        match (name, desc) {
+            ("getHostName" | "getHostString", "()Ljava/lang/String;") => Some(
+                self.charge(1)
+                    .and_then(|()| self.alloc_str(&host_owned).map(Some)),
+            ),
+            ("getPort", "()I") => Some(self.charge(1).map(|()| Some(EvalValue::I32(port)))),
+            ("getAddress", "()Ljava/net/InetAddress;") => Some(self.charge(1).and_then(|()| {
+                self.alloc_android_obj(
+                    "Ljava/net/InetAddress;",
+                    AndroidObj::InetAddr {
+                        host: host_owned,
+                        ip: "198.51.100.1".to_owned(),
+                    },
+                )
+                .map(Some)
+            })),
+            _ => None,
+        }
+    }
+
+    fn record_or_update_socket_event(&mut self, socket_id: ObjId) {
+        let Some(sb) = self.sandbox.as_mut() else {
+            return;
+        };
+        let (connected, event_idx, target, detail) = match sb.android.objects.get(&socket_id) {
+            Some(AndroidObj::Socket {
+                host,
+                port,
+                connected,
+                event_idx,
+                ..
+            }) => (
+                *connected,
+                *event_idx,
+                format!("{host}:{port}"),
+                format!("connect {host}:{port}"),
+            ),
+            _ => return,
+        };
+        if !connected {
+            return;
+        }
+        if let Some(idx) = event_idx {
+            sb.update_event(idx, Some(&target), Some(&detail));
+        } else if sb.events.len() < MAX_CAPTURED_EVENTS {
+            let body_opt = match sb.android.objects.get(&socket_id) {
+                Some(AndroidObj::Socket { out_buf, .. }) if !out_buf.is_empty() => {
+                    Some(out_buf.clone())
+                }
+                _ => None,
+            };
+            let idx = sb.record_event(EvalEventKind::SocketConnect, target, detail, body_opt);
+            if let Some(AndroidObj::Socket {
+                event_idx: slot, ..
+            }) = sb.android.objects.get_mut(&socket_id)
+            {
+                *slot = idx;
+            }
+        }
+    }
+
+    fn handle_socket_init(
+        &mut self,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "Socket.<init> receiver");
+        };
+        let (host, port, connected) = match desc {
+            "()V" => (String::new(), 0, false),
+            "(Ljava/lang/String;I)V" => {
+                let Some(h_arg) = args.get(1) else {
+                    return refuse(Reason::Unmodelled, "Socket(String, int) host");
+                };
+                let host = self
+                    .read_str_opt(h_arg)?
+                    .unwrap_or_else(|| "127.0.0.1".to_owned());
+                let port = args.get(2).and_then(EvalValue::as_i32).unwrap_or(0);
+                (host, port, true)
+            }
+            "(Ljava/net/InetAddress;I)V" => {
+                let Some(addr_arg) = args.get(1) else {
+                    return refuse(Reason::Unmodelled, "Socket(InetAddress, int) addr");
+                };
+                if addr_arg.is_null() {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        Some("null InetAddress"),
+                        "Socket(null, port)",
+                    );
+                }
+                let host = match addr_arg {
+                    EvalValue::Ref(id) => match self.android_obj_by_id(*id) {
+                        Some(AndroidObj::InetAddr { host, .. }) => host.clone(),
+                        _ => "198.51.100.1".to_owned(),
+                    },
+                    _ => "198.51.100.1".to_owned(),
+                };
+                let port = args.get(2).and_then(EvalValue::as_i32).unwrap_or(0);
+                (host, port, true)
+            }
+            _ => return refuse(Reason::Unmodelled, "Socket constructor"),
+        };
+        self.init_android_obj(
+            &recv,
+            "Ljava/net/Socket;",
+            AndroidObj::Socket {
+                host,
+                port,
+                out_buf: Vec::new(),
+                connected,
+                closed: false,
+                event_idx: None,
+            },
+        )?;
+        if connected {
+            if let EvalValue::Ref(sid) = recv {
+                self.record_or_update_socket_event(sid);
+            }
+        }
+        Ok(None)
+    }
+
+    fn try_socket_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("connect", "(Ljava/net/SocketAddress;)V" | "(Ljava/net/SocketAddress;I)V") => {
+                let addr_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if addr_arg.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/IllegalArgumentException;",
+                            Some("null SocketAddress"),
+                            "Socket.connect(null)",
+                        );
+                    }
+                    let (host, port) = match addr_arg {
+                        EvalValue::Ref(id) => match self.android_obj_by_id(id) {
+                            Some(AndroidObj::InetSocketAddr { host, port }) => {
+                                (host.clone(), *port)
+                            }
+                            _ => {
+                                return refuse(
+                                    Reason::Unmodelled,
+                                    "Socket.connect unsupported SocketAddress",
+                                );
+                            }
+                        },
+                        _ => {
+                            return refuse(
+                                Reason::Unmodelled,
+                                "Socket.connect unsupported SocketAddress",
+                            );
+                        }
+                    };
+                    if let Some(AndroidObj::Socket {
+                        host: h_slot,
+                        port: p_slot,
+                        connected,
+                        ..
+                    }) = self.android_obj_by_id_mut(recv_id)
+                    {
+                        *h_slot = host;
+                        *p_slot = port;
+                        *connected = true;
+                    }
+                    self.record_or_update_socket_event(recv_id);
+                    Ok(None)
+                })())
+            }
+            ("getOutputStream", "()Ljava/io/OutputStream;") => Some((|| {
+                self.charge(1)?;
+                self.alloc_android_obj(
+                    "Ljava/io/OutputStream;",
+                    AndroidObj::SocketOutStream {
+                        socket_id: recv_id,
+                        closed: false,
+                    },
+                )
+                .map(Some)
+            })()),
+            ("getInputStream", "()Ljava/io/InputStream;") => Some((|| {
+                self.charge(1)?;
+                self.wrap_sandbox_input_stream(Vec::new()).map(Some)
+            })()),
+            ("close", "()V") => Some((|| {
+                self.charge(1)?;
+                if let Some(AndroidObj::Socket { closed, .. }) = self.android_obj_by_id_mut(recv_id)
+                {
+                    *closed = true;
+                }
+                self.record_or_update_socket_event(recv_id);
+                Ok(None)
+            })()),
+            ("shutdownOutput", "()V") => Some((|| {
+                self.charge(1)?;
+                self.record_or_update_socket_event(recv_id);
+                Ok(None)
+            })()),
+            ("shutdownInput", "()V")
+            | ("setSoTimeout", "(I)V")
+            | ("setTcpNoDelay" | "setKeepAlive", "(Z)V") => Some(self.charge(1).map(|()| None)),
+            ("isConnected", "()Z") => Some((|| {
+                self.charge(1)?;
+                let connected = matches!(
+                    self.android_obj_by_id(recv_id),
+                    Some(AndroidObj::Socket {
+                        connected: true,
+                        ..
+                    })
+                );
+                Ok(Some(EvalValue::boolean(connected)))
+            })()),
+            ("isClosed", "()Z") => Some((|| {
+                self.charge(1)?;
+                let closed = matches!(
+                    self.android_obj_by_id(recv_id),
+                    Some(AndroidObj::Socket { closed: true, .. })
+                );
+                Ok(Some(EvalValue::boolean(closed)))
+            })()),
+            ("getPort", "()I") => Some((|| {
+                self.charge(1)?;
+                let port = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::Socket { port, .. }) => *port,
+                    _ => 0,
+                };
+                Ok(Some(EvalValue::I32(port)))
+            })()),
+            ("getInetAddress", "()Ljava/net/InetAddress;") => Some((|| {
+                self.charge(1)?;
+                let host = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::Socket { host, .. }) => host.clone(),
+                    _ => "198.51.100.1".to_owned(),
+                };
+                self.alloc_android_obj(
+                    "Ljava/net/InetAddress;",
+                    AndroidObj::InetAddr {
+                        host,
+                        ip: "198.51.100.1".to_owned(),
+                    },
+                )
+                .map(Some)
+            })()),
+            _ => None,
+        }
+    }
+
+    fn try_socket_out_stream_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("write", "(I)V") => {
+                let b = args.get(1)?.as_i32()?;
+                Some(self.socket_out_stream_write(recv_id, &[b as u8]))
+            }
+            ("write", "([B)V") => {
+                let arr_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let bytes = self.read_byte_array_slice(&arr_arg, None, None)?;
+                    self.socket_out_stream_write(recv_id, &bytes)
+                })())
+            }
+            ("write", "([BII)V") => {
+                let arr_arg = args.get(1)?.clone();
+                let off = args.get(2)?.as_i32()?;
+                let len = args.get(3)?.as_i32()?;
+                Some((|| {
+                    self.charge(1)?;
+                    let bytes = self.read_byte_array_slice(&arr_arg, Some(off), Some(len))?;
+                    self.socket_out_stream_write(recv_id, &bytes)
+                })())
+            }
+            ("flush", "()V") => Some(self.charge(1).map(|()| None)),
+            ("close", "()V") => Some((|| {
+                self.charge(1)?;
+                if let Some(AndroidObj::SocketOutStream { closed, .. }) =
+                    self.android_obj_by_id_mut(recv_id)
+                {
+                    *closed = true;
+                }
+                Ok(None)
+            })()),
+            _ => None,
+        }
+    }
+
+    fn socket_out_stream_write(
+        &mut self,
+        recv_id: ObjId,
+        data: &[u8],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1u64.saturating_add(data.len() as u64))?;
+        let (socket_id, closed) = match self.android_obj_by_id(recv_id) {
+            Some(AndroidObj::SocketOutStream { socket_id, closed }) => (*socket_id, *closed),
+            _ => return refuse(Reason::Unmodelled, "not a SocketOutStream"),
+        };
+        if closed {
+            return self.throw_runtime(
+                "Ljava/io/IOException;",
+                Some("Stream closed"),
+                "Socket OutputStream closed",
+            );
+        }
+        if let Some(sb) = self.sandbox.as_mut() {
+            let (event_idx, accepted_len) = match sb.android.objects.get_mut(&socket_id) {
+                Some(AndroidObj::Socket {
+                    out_buf, event_idx, ..
+                }) => {
+                    if out_buf.len() >= MAX_CAPTURED_EVENT_BODY_BYTES {
+                        return Ok(None);
+                    }
+                    let rem = MAX_CAPTURED_EVENT_BODY_BYTES.saturating_sub(out_buf.len());
+                    let take = data.len().min(rem);
+                    if let Some(slice) = data.get(..take) {
+                        out_buf.extend_from_slice(slice);
+                        (*event_idx, slice.len())
+                    } else {
+                        (None, 0)
+                    }
+                }
+                _ => (None, 0),
+            };
+            if let Some(idx) = event_idx {
+                if let Some(slice) = data.get(..accepted_len) {
+                    sb.append_event_body(idx, slice);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_string_array_arg(&mut self, arr_arg: &EvalValue) -> EvalResult<Vec<String>> {
+        if arr_arg.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                Some("null command array"),
+                "exec(null)",
+            );
+        }
+        let elems = {
+            let Some(arr) = self.heap.array_of(arr_arg)? else {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    Some("null command array"),
+                    "exec(null)",
+                );
+            };
+            let ArrData::L(elems) = &arr.data else {
+                return refuse(Reason::Unmodelled, "expected String[]");
+            };
+            elems.clone()
+        };
+        self.charge(elems.len() as u64)?;
+        let mut out = Vec::with_capacity(elems.len());
+        for item in &elems {
+            if let Some(s) = self.read_str_opt(item)? {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
+    fn record_process_exec(&mut self, cmd: Vec<String>) -> EvalResult<Option<EvalValue>> {
+        let exe = cmd.first().cloned().unwrap_or_default();
+        let full_cmd = cmd.join(" ");
+        if let Some(sb) = self.sandbox.as_mut() {
+            sb.record_event(EvalEventKind::ProcessExec, exe, full_cmd, None);
+        }
+        self.alloc_android_obj("Ljava/lang/Process;", AndroidObj::Process { cmd })
+            .map(Some)
+    }
+
+    fn try_runtime_call(
+        &mut self,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            (
+                "exec",
+                "(Ljava/lang/String;)Ljava/lang/Process;"
+                | "(Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;"
+                | "(Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+            ) => {
+                let cmd_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let cmd_str = self.read_str_req(&cmd_arg, "Runtime.exec(null)")?;
+                    let tokens: Vec<String> =
+                        cmd_str.split_whitespace().map(str::to_owned).collect();
+                    let exe = tokens.first().cloned().unwrap_or_default();
+                    if let Some(sb) = self.sandbox.as_mut() {
+                        sb.record_event(EvalEventKind::ProcessExec, exe, cmd_str, None);
+                    }
+                    self.alloc_android_obj(
+                        "Ljava/lang/Process;",
+                        AndroidObj::Process { cmd: tokens },
+                    )
+                    .map(Some)
+                })())
+            }
+            (
+                "exec",
+                "([Ljava/lang/String;)Ljava/lang/Process;"
+                | "([Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;"
+                | "([Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+            ) => {
+                let arr_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let cmd = self.read_string_array_arg(&arr_arg)?;
+                    self.record_process_exec(cmd)
+                })())
+            }
+            ("availableProcessors", "()I") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::I32(8))))
+            }
+            ("maxMemory", "()J") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::I64(536_870_912))))
+            }
+            ("totalMemory", "()J") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::I64(67_108_864))))
+            }
+            ("freeMemory", "()J") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::I64(33_554_432))))
+            }
+            ("gc", "()V") => Some(self.charge(1).map(|()| None)),
+            _ => None,
+        }
+    }
+
+    fn handle_process_builder_init(
+        &mut self,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "ProcessBuilder.<init> receiver");
+        };
+        let cmd = match desc {
+            "([Ljava/lang/String;)V" => {
+                let Some(arr_arg) = args.get(1).cloned() else {
+                    return refuse(Reason::Unmodelled, "ProcessBuilder(String[]) arg");
+                };
+                self.read_string_array_arg(&arr_arg)?
+            }
+            "(Ljava/util/List;)V" => {
+                let Some(list_arg) = args.get(1).cloned() else {
+                    return refuse(Reason::Unmodelled, "ProcessBuilder(List) arg");
+                };
+                if list_arg.is_null() {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        Some("null command list"),
+                        "ProcessBuilder(null)",
+                    );
+                }
+                let raw_items = self.read_sandbox_collection_items(&list_arg)?;
+                self.charge(raw_items.len() as u64)?;
+                let mut out = Vec::with_capacity(raw_items.len());
+                for item in &raw_items {
+                    if let Some(s) = self.read_str_opt(item)? {
+                        out.push(s);
+                    }
+                }
+                out
+            }
+            _ => return refuse(Reason::Unmodelled, "ProcessBuilder constructor"),
+        };
+        self.init_android_obj(
+            &recv,
+            "Ljava/lang/ProcessBuilder;",
+            AndroidObj::ProcessBuilder {
+                cmd,
+                redirect_error: false,
+            },
+        )?;
+        Ok(None)
+    }
+
+    fn try_process_builder_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("command", "([Ljava/lang/String;)Ljava/lang/ProcessBuilder;") => {
+                let arr_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let cmd = self.read_string_array_arg(&arr_arg)?;
+                    if let Some(AndroidObj::ProcessBuilder { cmd: slot, .. }) =
+                        self.android_obj_by_id_mut(recv_id)
+                    {
+                        *slot = cmd;
+                    }
+                    Ok(Some(EvalValue::Ref(recv_id)))
+                })())
+            }
+            ("command", "(Ljava/util/List;)Ljava/lang/ProcessBuilder;") => {
+                let list_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if list_arg.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            Some("null command list"),
+                            "ProcessBuilder.command(null)",
+                        );
+                    }
+                    let raw_items = self.read_sandbox_collection_items(&list_arg)?;
+                    self.charge(raw_items.len() as u64)?;
+                    let mut out = Vec::with_capacity(raw_items.len());
+                    for item in &raw_items {
+                        if let Some(s) = self.read_str_opt(item)? {
+                            out.push(s);
+                        }
+                    }
+                    if let Some(AndroidObj::ProcessBuilder { cmd: slot, .. }) =
+                        self.android_obj_by_id_mut(recv_id)
+                    {
+                        *slot = out;
+                    }
+                    Ok(Some(EvalValue::Ref(recv_id)))
+                })())
+            }
+            ("command", "()Ljava/util/List;") => Some((|| {
+                self.charge(1)?;
+                let cmd = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::ProcessBuilder { cmd, .. }) => cmd.clone(),
+                    _ => Vec::new(),
+                };
+                let mut items = Vec::with_capacity(cmd.len());
+                for part in &cmd {
+                    items.push(self.alloc_str(part)?);
+                }
+                self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(items))
+                    .map(Some)
+            })()),
+            ("redirectErrorStream", "(Z)Ljava/lang/ProcessBuilder;") => {
+                let flag = args.get(1)?.as_i32()? != 0;
+                Some((|| {
+                    self.charge(1)?;
+                    if let Some(AndroidObj::ProcessBuilder { redirect_error, .. }) =
+                        self.android_obj_by_id_mut(recv_id)
+                    {
+                        *redirect_error = flag;
+                    }
+                    Ok(Some(EvalValue::Ref(recv_id)))
+                })())
+            }
+            ("redirectErrorStream", "()Z") => Some((|| {
+                self.charge(1)?;
+                let flag = matches!(
+                    self.android_obj_by_id(recv_id),
+                    Some(AndroidObj::ProcessBuilder {
+                        redirect_error: true,
+                        ..
+                    })
+                );
+                Ok(Some(EvalValue::boolean(flag)))
+            })()),
+            ("directory", "(Ljava/io/File;)Ljava/lang/ProcessBuilder;") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::Ref(recv_id))))
+            }
+            ("environment", "()Ljava/util/Map;") => Some(self.charge(1).and_then(|()| {
+                self.alloc_android_obj(
+                    "Ljava/util/HashMap;",
+                    AndroidObj::HashMap {
+                        entries: Vec::new(),
+                    },
+                )
+                .map(Some)
+            })),
+            ("start", "()Ljava/lang/Process;") => Some((|| {
+                self.charge(1)?;
+                let cmd = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::ProcessBuilder { cmd, .. }) => cmd.clone(),
+                    _ => Vec::new(),
+                };
+                self.record_process_exec(cmd)
+            })()),
+            _ => None,
+        }
+    }
+
+    fn try_process_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        _args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("getInputStream" | "getErrorStream", "()Ljava/io/InputStream;") => Some((|| {
+                self.charge(1)?;
+                self.wrap_sandbox_input_stream(Vec::new()).map(Some)
+            })(
+            )),
+            ("getOutputStream", "()Ljava/io/OutputStream;") => Some((|| {
+                self.charge(1)?;
+                self.alloc_android_obj(
+                    "Ljava/io/OutputStream;",
+                    AndroidObj::SinkOutputStream { closed: false },
+                )
+                .map(Some)
+            })()),
+            ("waitFor" | "exitValue", "()I") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::I32(0))))
+            }
+            ("waitFor", "(JLjava/util/concurrent/TimeUnit;)Z") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(true))))
+            }
+            ("isAlive", "()Z") => Some(self.charge(1).map(|()| Some(EvalValue::boolean(false)))),
+            ("destroy", "()V") => Some(self.charge(1).map(|()| None)),
+            ("destroyForcibly", "()Ljava/lang/Process;") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::Ref(recv_id))))
+            }
+            _ => None,
+        }
+    }
+
+    fn try_sink_output_stream_call(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("write", "(I)V") => Some((|| {
+                self.charge(1)?;
+                if matches!(
+                    self.android_obj_by_id(recv_id),
+                    Some(AndroidObj::SinkOutputStream { closed: true })
+                ) {
+                    return self.throw_runtime(
+                        "Ljava/io/IOException;",
+                        Some("Stream closed"),
+                        "OutputStream closed",
+                    );
+                }
+                Ok(None)
+            })()),
+            ("write", "([B)V") => {
+                let arr_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if matches!(
+                        self.android_obj_by_id(recv_id),
+                        Some(AndroidObj::SinkOutputStream { closed: true })
+                    ) {
+                        return self.throw_runtime(
+                            "Ljava/io/IOException;",
+                            Some("Stream closed"),
+                            "OutputStream closed",
+                        );
+                    }
+                    let _ = self.read_byte_array_slice(&arr_arg, None, None)?;
+                    Ok(None)
+                })())
+            }
+            ("write", "([BII)V") => {
+                let arr_arg = args.get(1)?.clone();
+                let off = args.get(2)?.as_i32()?;
+                let len = args.get(3)?.as_i32()?;
+                Some((|| {
+                    self.charge(1)?;
+                    if matches!(
+                        self.android_obj_by_id(recv_id),
+                        Some(AndroidObj::SinkOutputStream { closed: true })
+                    ) {
+                        return self.throw_runtime(
+                            "Ljava/io/IOException;",
+                            Some("Stream closed"),
+                            "OutputStream closed",
+                        );
+                    }
+                    let _ = self.read_byte_array_slice(&arr_arg, Some(off), Some(len))?;
+                    Ok(None)
+                })())
+            }
+            ("flush", "()V") => Some(self.charge(1).map(|()| None)),
+            ("close", "()V") => Some((|| {
+                self.charge(1)?;
+                if let Some(AndroidObj::SinkOutputStream { closed }) =
+                    self.android_obj_by_id_mut(recv_id)
+                {
+                    *closed = true;
+                }
+                Ok(None)
             })()),
             _ => None,
         }
@@ -8626,6 +11680,14 @@ fn sandbox_framework_superclass(cls: &str) -> Option<&'static str> {
             Some("Landroid/content/ContextWrapper;")
         }
         "Landroid/content/ContextWrapper;" => Some("Landroid/content/Context;"),
+        "Ljava/util/LinkedHashMap;" => Some("Ljava/util/HashMap;"),
+        "Ljava/util/HashMap;" => Some("Ljava/util/AbstractMap;"),
+        "Ljava/util/LinkedHashSet;" => Some("Ljava/util/HashSet;"),
+        "Ljava/util/HashSet;" => Some("Ljava/util/AbstractSet;"),
+        "Ljava/util/LinkedList;" => Some("Ljava/util/AbstractSequentialList;"),
+        "Ljavax/net/ssl/HttpsURLConnection;" => Some("Ljava/net/HttpURLConnection;"),
+        "Ljava/net/HttpURLConnection;" => Some("Ljava/net/URLConnection;"),
+        "Ljava/net/InetSocketAddress;" => Some("Ljava/net/SocketAddress;"),
         _ => None,
     }
 }
@@ -8873,6 +11935,32 @@ impl<'a> ParsedUri<'a> {
             fragment,
         }
     }
+}
+
+fn resolve_relative_url(base: Option<&str>, spec: &str) -> String {
+    if ParsedUri::parse(spec).scheme.is_some() {
+        return spec.to_owned();
+    }
+    let Some(base_raw) = base else {
+        return spec.to_owned();
+    };
+    let base_parsed = ParsedUri::parse(base_raw);
+    let Some(scheme) = base_parsed.scheme else {
+        return spec.to_owned();
+    };
+    let authority = base_parsed.authority.unwrap_or("");
+    if spec.starts_with("//") {
+        return format!("{scheme}:{spec}");
+    }
+    if spec.starts_with('/') {
+        return format!("{scheme}://{authority}{spec}");
+    }
+    let base_path = base_parsed.path.unwrap_or("/");
+    let dir = match base_path.rfind('/') {
+        Some(idx) => base_path.get(..=idx).unwrap_or("/"),
+        None => "/",
+    };
+    format!("{scheme}://{authority}{dir}{spec}")
 }
 
 fn parse_host_port(auth: &str) -> (Option<&str>, i32) {

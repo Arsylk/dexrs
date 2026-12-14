@@ -70,9 +70,11 @@ pub use apk_cert::{extract_apk_sig_block_certs, extract_pkcs7_certs};
 pub use error::{Error, Result};
 pub use eval::{
     DEFAULT_EVAL_TRACE_LIMIT, EvalApkContext, EvalArtifact, EvalArtifactKind, EvalCallerOverride,
-    EvalDexSource, EvalMethodOverride, EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay,
-    EvalReport, EvalRequest, EvalResponse, EvalService, EvalSetupCall, EvalStaticChange,
-    EvalStatus, EvalTraceEntry, EvalWire, JdkSession, SessionCall, SessionReply, SessionValue,
+    EvalCapturedEvent, EvalDexSource, EvalEventKind, EvalHttpMock, EvalMethodOverride,
+    EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay, EvalReport, EvalRequest, EvalResponse,
+    EvalService, EvalSessionCallRequest, EvalSessionCloseResult, EvalSessionOpenResult,
+    EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, JdkSession, SessionCall,
+    SessionReply, SessionValue,
 };
 pub use jdk::{JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest};
 pub use naming::{Accessor, LocalNameProvider, NameProvider, NameView};

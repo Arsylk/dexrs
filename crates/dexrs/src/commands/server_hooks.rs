@@ -46,8 +46,9 @@ impl HookSession for CliHookSession {
 #[cfg(feature = "vm")]
 const MAX_CACHED_JDK_SESSIONS: usize = 4;
 
-/// Sandbox evaluation service bridging `dexrs-vm` and a per-`min_sdk` cache of lazily-started
-/// Protocol v2 [`JdkHelper`] sessions into `dexrs-server` (`docs/VM.md` §3).
+/// Sandbox evaluation service bridging `dexrs-vm`, a per-`min_sdk` cache of lazily-started
+/// Protocol v2 [`JdkHelper`] sessions, and a zero-`unsafe` bounded background persistent session
+/// worker pool into `dexrs-server` (`docs/VM.md` §3).
 #[cfg(feature = "vm")]
 #[derive(Debug)]
 pub struct CliEvalService {
@@ -55,6 +56,7 @@ pub struct CliEvalService {
     sessions: std::sync::Mutex<
         std::collections::BTreeMap<u32, Arc<crate::commands::eval::LazyJdkSession>>,
     >,
+    eval_pool: crate::commands::eval::EvalSessionPool,
 }
 
 #[cfg(feature = "vm")]
@@ -65,9 +67,11 @@ impl CliEvalService {
     /// invokes a stateful Protocol v2 JDK member.
     #[must_use]
     pub fn new(jdk: JdkChoice) -> Self {
+        let eval_pool = crate::commands::eval::EvalSessionPool::new(jdk.clone());
         Self {
             jdk,
             sessions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            eval_pool,
         }
     }
 
@@ -155,6 +159,29 @@ impl dexrs_plugin::EvalService for CliEvalService {
         crate::commands::eval::run_sandbox_with_options(
             program, lift, session, apk_ctx, req, opts, &self.jdk,
         )
+    }
+
+    fn open_eval_session(
+        &self,
+        apk_ctx: Arc<dyn dexrs_plugin::EvalApkContext>,
+        opts: &dexrs_plugin::EvalOptions,
+    ) -> std::result::Result<dexrs_plugin::EvalSessionOpenResult, String> {
+        self.eval_pool.open(apk_ctx, opts)
+    }
+
+    fn call_eval_session(
+        &self,
+        session_id: &str,
+        req: &dexrs_plugin::EvalSessionCallRequest,
+    ) -> std::result::Result<dexrs_plugin::EvalReport, String> {
+        self.eval_pool.call(session_id, req)
+    }
+
+    fn close_eval_session(
+        &self,
+        session_id: &str,
+    ) -> std::result::Result<dexrs_plugin::EvalSessionCloseResult, String> {
+        self.eval_pool.close(session_id)
     }
 }
 

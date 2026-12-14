@@ -1,4 +1,4 @@
-//! Implementation of all 29 MCP tools (`docs/DAEMON.md` §5.2, `docs/VM.md` §3) wired directly to
+//! Implementation of all 32 MCP tools (`docs/DAEMON.md` §5.2, `docs/VM.md` §3) wired directly to
 //! [`ProjectManager`].
 
 use std::collections::HashMap;
@@ -17,9 +17,10 @@ use crate::cache::CachedMethodVerdict;
 use crate::edits::{CommentKind, RenameKind};
 use crate::eval_json::{
     DEFAULT_EVAL_TRACE_LIMIT, DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json,
-    parse_eval_args, parse_eval_caller, parse_eval_device, parse_eval_min_sdk, parse_eval_mocks,
-    parse_eval_overlays, parse_eval_runidbg_path, parse_eval_setup_calls, parse_eval_trace_filters,
-    parse_eval_trace_limit, parse_eval_wires,
+    eval_session_close_to_json, eval_session_open_to_json, parse_eval_args, parse_eval_caller,
+    parse_eval_capture_calls, parse_eval_device, parse_eval_http_mocks, parse_eval_min_sdk,
+    parse_eval_mocks, parse_eval_overlays, parse_eval_runidbg_path, parse_eval_setup_calls,
+    parse_eval_trace_filters, parse_eval_trace_limit, parse_eval_wires,
 };
 use crate::filter::BUILTIN_PRESETS;
 use crate::index::{
@@ -44,9 +45,9 @@ use crate::mcp::schema::{
 use crate::project::{
     ArchiveEntryEncoding, BufferDecompileOverrides, DEFAULT_ARCHIVE_READ_BYTES,
     DEFAULT_EVAL_MAX_DEPTH, DEFAULT_EVAL_MAX_FUEL, DisasmFormat, EvalMethodParams,
-    EvalMethodTarget, FallbackScope, FilterState, HierarchyDirection, MAX_ARCHIVE_READ_BYTES,
-    MAX_EVAL_DEPTH, MAX_EVAL_FUEL, ProjectError, ProjectId, ProjectInputKind, ProjectManager,
-    ProjectSpec, ProjectSummary, XrefDirection,
+    EvalMethodTarget, EvalSessionCallParams, EvalSessionOpenParams, FallbackScope, FilterState,
+    HierarchyDirection, MAX_ARCHIVE_READ_BYTES, MAX_EVAL_DEPTH, MAX_EVAL_FUEL, ProjectError,
+    ProjectId, ProjectInputKind, ProjectManager, ProjectSpec, ProjectSummary, XrefDirection,
 };
 use crate::rpc::RpcErrorObject;
 
@@ -101,6 +102,9 @@ pub(crate) fn call_tool(
         "get_edits" => tool_get_edits(manager, args),
         "resolve_resource" => tool_resolve_resource(manager, args),
         "eval_method" => tool_eval_method(manager, args, cancel),
+        "eval_session_open" => tool_eval_session_open(manager, args, cancel),
+        "eval_session_call" => tool_eval_session_call(manager, args, cancel),
+        "eval_session_close" => tool_eval_session_close(manager, args),
         _ => Err(invalid_params(format!("unknown tool `{name}`"))),
     }
 }
@@ -2653,6 +2657,9 @@ fn tool_eval_method(
     let use_runidbg = opt_bool(args, "use_runidbg")?.unwrap_or(false);
     let runidbg_path = parse_eval_runidbg_path(args.get("runidbg_path")).map_err(invalid_params)?;
     let setup_calls = parse_eval_setup_calls(args.get("setup_calls")).map_err(invalid_params)?;
+    let capture_calls =
+        parse_eval_capture_calls(args.get("capture_calls")).map_err(invalid_params)?;
+    let http_mocks = parse_eval_http_mocks(args.get("http_mocks")).map_err(invalid_params)?;
 
     let params = EvalMethodParams {
         target,
@@ -2675,6 +2682,8 @@ fn tool_eval_method(
         trace_program_only,
         trace_include,
         trace_exclude,
+        capture_calls,
+        http_mocks,
     };
 
     let report = match manager.eval_method_report(&pid, params, cancel) {
@@ -2685,6 +2694,193 @@ fn tool_eval_method(
     let mut payload = eval_report_to_json(&report);
     if let JsonValue::Object(ref mut members) = payload {
         members.insert(0, ("project_id".to_owned(), JsonValue::str(pid.as_str())));
+    }
+    Ok(tool_ok(&payload))
+}
+
+// ---------------------------------------------------------------------------
+// 30. eval_session_open
+// ---------------------------------------------------------------------------
+
+fn tool_eval_session_open(
+    manager: &ProjectManager,
+    args: &JsonValue,
+    cancel: &AtomicBool,
+) -> Result<JsonValue, RpcErrorObject> {
+    let pid = match resolve_eval_project_id(manager, args)? {
+        Ok(id) => id,
+        Err(err_val) => return Ok(err_val),
+    };
+
+    let min_sdk = match args.get("min_sdk") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(parse_eval_min_sdk(v).map_err(invalid_params)?),
+    };
+    let silent_logging = opt_bool(args, "silent_logging")?.unwrap_or(DEFAULT_SILENT_LOGGING);
+    let wires = match args.get("wires") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_wires(v).map_err(invalid_params)?,
+    };
+    let overlays = match args.get("overlays") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
+    };
+    let device = parse_eval_device(args.get("device")).map_err(invalid_params)?;
+    let use_runidbg = opt_bool(args, "use_runidbg")?.unwrap_or(false);
+    let runidbg_path = parse_eval_runidbg_path(args.get("runidbg_path")).map_err(invalid_params)?;
+    let setup_calls = parse_eval_setup_calls(args.get("setup_calls")).map_err(invalid_params)?;
+    let capture_calls =
+        parse_eval_capture_calls(args.get("capture_calls")).map_err(invalid_params)?;
+    let http_mocks = parse_eval_http_mocks(args.get("http_mocks")).map_err(invalid_params)?;
+
+    let params = EvalSessionOpenParams {
+        min_sdk,
+        silent_logging,
+        wires,
+        overlays,
+        device,
+        use_runidbg,
+        runidbg_path,
+        setup_calls,
+        capture_calls,
+        http_mocks,
+    };
+
+    let res = match manager.eval_session_open(&pid, params, cancel) {
+        Ok(r) => r,
+        Err(err) => return Ok(domain_error(err)),
+    };
+
+    let mut payload = eval_session_open_to_json(&res);
+    if let JsonValue::Object(ref mut members) = payload {
+        members.insert(0, ("project_id".to_owned(), JsonValue::str(pid.as_str())));
+    }
+    Ok(tool_ok(&payload))
+}
+
+// ---------------------------------------------------------------------------
+// 31. eval_session_call
+// ---------------------------------------------------------------------------
+
+fn tool_eval_session_call(
+    manager: &ProjectManager,
+    args: &JsonValue,
+    cancel: &AtomicBool,
+) -> Result<JsonValue, RpcErrorObject> {
+    let session_id = req_str(args, "session_id")?;
+    if session_id.trim().is_empty() {
+        return Err(invalid_params("argument `session_id` must be non-empty"));
+    }
+
+    let method = opt_str(args, "method")?.filter(|s| !s.trim().is_empty());
+    let class = opt_str(args, "class")?.filter(|s| !s.trim().is_empty());
+    let name = opt_str(args, "name")?.filter(|s| !s.trim().is_empty());
+    let descriptor = opt_str(args, "descriptor")?.filter(|s| !s.trim().is_empty());
+
+    let target = match (method, class, name) {
+        (Some(m), None, None) if descriptor.is_none() => EvalMethodTarget::FullDescriptor(m),
+        (Some(_), _, _) => {
+            return Err(invalid_params(
+                "provide either full `method` descriptor OR `class` + `name` (with optional `descriptor`), not both",
+            ));
+        }
+        (None, Some(cls), Some(n)) => EvalMethodTarget::ByClassAndName {
+            class: cls,
+            name: n,
+            descriptor,
+        },
+        (None, _, _) => {
+            return Err(invalid_params(
+                "`eval_session_call` requires either `method` (full DEX descriptor `La/b;->name(desc)ret`) or both `class` and `name`",
+            ));
+        }
+    };
+
+    let eval_args = match args.get("args") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_args(v).map_err(invalid_params)?,
+    };
+    let mocks = match args.get("mocks") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
+    };
+    let max_fuel = opt_u64_clamped(args, "max_fuel", DEFAULT_EVAL_MAX_FUEL, 1, MAX_EVAL_FUEL)?;
+    let max_depth =
+        opt_usize_clamped(args, "max_depth", DEFAULT_EVAL_MAX_DEPTH, 1, MAX_EVAL_DEPTH)?;
+    let use_jdk_helper = opt_bool(args, "use_jdk_helper")?.unwrap_or(DEFAULT_USE_JDK_HELPER);
+    let explicit_trace_calls = opt_bool(args, "trace_calls")?;
+    let (trace_limit, trace_limit_set) = match args.get("trace_limit") {
+        None => (Some(DEFAULT_EVAL_TRACE_LIMIT), false),
+        Some(v) => (parse_eval_trace_limit(v).map_err(invalid_params)?, true),
+    };
+    let trace_program_only = opt_bool(args, "trace_program_only")?.unwrap_or(false);
+    let trace_include = parse_eval_trace_filters(args.get("trace_include"), "trace_include")
+        .map_err(invalid_params)?;
+    let trace_exclude = parse_eval_trace_filters(args.get("trace_exclude"), "trace_exclude")
+        .map_err(invalid_params)?;
+    let any_trace_opt = trace_limit_set
+        || trace_program_only
+        || !trace_include.is_empty()
+        || !trace_exclude.is_empty();
+    let trace_calls = explicit_trace_calls.unwrap_or(any_trace_opt);
+    let caller = match args.get("caller") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(parse_eval_caller(v).map_err(invalid_params)?),
+    };
+    let capture_calls =
+        parse_eval_capture_calls(args.get("capture_calls")).map_err(invalid_params)?;
+    let http_mocks = parse_eval_http_mocks(args.get("http_mocks")).map_err(invalid_params)?;
+
+    let params = EvalSessionCallParams {
+        target,
+        args: eval_args,
+        mocks,
+        max_fuel,
+        max_depth,
+        use_jdk_helper,
+        trace_calls,
+        caller,
+        trace_limit,
+        trace_program_only,
+        trace_include,
+        trace_exclude,
+        capture_calls,
+        http_mocks,
+    };
+
+    let report = match manager.eval_session_call(&session_id, params, cancel) {
+        Ok(r) => r,
+        Err(err) => return Ok(domain_error(err)),
+    };
+
+    let mut payload = eval_report_to_json(&report);
+    if let JsonValue::Object(ref mut members) = payload {
+        members.insert(0, ("session_id".to_owned(), JsonValue::str(&session_id)));
+    }
+    Ok(tool_ok(&payload))
+}
+
+// ---------------------------------------------------------------------------
+// 32. eval_session_close
+// ---------------------------------------------------------------------------
+
+fn tool_eval_session_close(
+    manager: &ProjectManager,
+    args: &JsonValue,
+) -> Result<JsonValue, RpcErrorObject> {
+    let session_id = req_str(args, "session_id")?;
+    if session_id.trim().is_empty() {
+        return Err(invalid_params("argument `session_id` must be non-empty"));
+    }
+
+    let res = match manager.eval_session_close(&session_id) {
+        Ok(r) => r,
+        Err(err) => return Ok(domain_error(err)),
+    };
+
+    let mut payload = eval_session_close_to_json(&res);
+    if let JsonValue::Object(ref mut members) = payload {
+        members.insert(0, ("session_id".to_owned(), JsonValue::str(&session_id)));
     }
     Ok(tool_ok(&payload))
 }

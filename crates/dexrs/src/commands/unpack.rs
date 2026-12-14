@@ -1,0 +1,1029 @@
+//! `dexrs unpack`: one-command sandbox unpacker for packed Android APKs.
+//!
+//! Discovers the APK's `<application android:name>` (and optional `android:appComponentFactory`)
+//! from `AndroidManifest.xml`, instantiates the discovered `Application` subclass directly in
+//! `dexrs-vm`'s stateful [`dexrs_vm::SandboxSession`] using
+//! [`dexrs_vm::SandboxSession::call_with_constructed_args`] (`save_new:app:<AppClass>`,
+//! `same_arg:0`, and `reuse:app` — requiring zero `javac`/`d8` overlays), executes
+//! `attachBaseContext(Landroid/content/Context;)V` (and optionally `onCreate()V` on the exact same
+//! `Application` instance when `--run-on-create` is passed), atomically dumps all
+//! recovered stage-2 DEX/JAR/VFS artifacts into `-o <dir>`, parses each recovered `.dex` with
+//! [`dexrs_format::Dex::open`] for class/method counts and SHA-256 digests, and writes an atomic
+//! `<dir>/unpack-report.json`.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use dexrs_plugin::{
+    EvalArtifact, EvalArtifactKind, EvalCapturedEvent, EvalHttpMock, EvalMissingEnv, EvalMock,
+    EvalOverlay, EvalStatus, EvalWire,
+};
+
+use crate::commands::eval::DEFAULT_DEPTH;
+use crate::jdkhelper::JdkChoice;
+use crate::{Error, Result};
+
+/// Default fuel budget for `dexrs unpack` (`50_000_000`).
+pub const DEFAULT_UNPACK_FUEL: u64 = 50_000_000;
+
+/// Maximum fuel budget allowed for `dexrs unpack` (`250_000_000`, matching `dexrs-vm`).
+pub const MAX_UNPACK_FUEL: u64 = 250_000_000;
+
+/// Options of `dexrs unpack <apk> -o <dir>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpackArgs {
+    /// Input APK (or DEX/container) path.
+    pub path: PathBuf,
+    /// Output directory where recovered artifacts and `unpack-report.json` are written.
+    pub out_dir: PathBuf,
+    /// Optional explicit `Application` class override (`Lpkg/App;` or `pkg.App`).
+    pub app_class: Option<String>,
+    /// Also invoke `onCreate()V` in the same stateful session after `attachBaseContext`.
+    pub run_on_create: bool,
+    /// Fuel budget per lifecycle call (default [`DEFAULT_UNPACK_FUEL`], capped at [`MAX_UNPACK_FUEL`]).
+    pub fuel: u64,
+    /// Call-stack depth limit (default [`DEFAULT_DEPTH`], capped at [`crate::commands::eval::MAX_DEPTH`]).
+    pub depth: usize,
+    /// JVM helper selection (`--jdk <path>` or `--no-jdk-helper`).
+    pub jdk: JdkChoice,
+    /// Optional Android API minimum level (`--min-sdk <N>`).
+    pub min_sdk: Option<u32>,
+    /// Optional Android device profile preset (`--device`).
+    pub device: Option<String>,
+    /// Bridge `System.loadLibrary` and `ACC_NATIVE` calls to `runidbg-cli` (`--runidbg`).
+    pub use_runidbg: bool,
+    /// Optional explicit path to `runidbg-cli` (`--runidbg-path`, implies `--runidbg`).
+    pub runidbg_path: Option<PathBuf>,
+    /// Parsed `--mock` member stubs.
+    pub mocks: Vec<EvalMock>,
+    /// Declarative `--wire` method redirects (`target -> replacement`).
+    pub wires: Vec<EvalWire>,
+    /// Non-mutating `--overlay` `.dex` / `.java` files joined in memory.
+    pub overlays: Vec<EvalOverlay>,
+    /// Method descriptor/substring patterns tapped into `captured_events` (`--capture-call`).
+    pub capture_calls: Vec<String>,
+    /// Canned offline HTTP responses served by `HttpURLConnection` (`--mock-http`).
+    pub http_mocks: Vec<EvalHttpMock>,
+    /// Whether `android.util.Log` and `System.out`/`err` are silently stubbed (default `true`).
+    pub silent_logging: bool,
+    /// Accept a DEX file whose header checksum does not match its bytes (`--ignore-checksum`).
+    pub ignore_checksum: bool,
+    /// Emit the JSON unpack report to standard output (`--json`).
+    pub json: bool,
+}
+
+impl UnpackArgs {
+    /// Creates default unpack options for `path` writing into `out_dir`.
+    pub fn new(path: impl Into<PathBuf>, out_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            out_dir: out_dir.into(),
+            app_class: None,
+            run_on_create: false,
+            fuel: DEFAULT_UNPACK_FUEL,
+            depth: DEFAULT_DEPTH,
+            jdk: JdkChoice::Auto,
+            min_sdk: None,
+            device: None,
+            use_runidbg: false,
+            runidbg_path: None,
+            mocks: Vec::new(),
+            wires: Vec::new(),
+            overlays: Vec::new(),
+            capture_calls: Vec::new(),
+            http_mocks: Vec::new(),
+            silent_logging: true,
+            ignore_checksum: false,
+            json: false,
+        }
+    }
+}
+
+/// Summary statistics for one recovered DEX file parsed via [`dexrs_format::Dex::open`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveredDexSummary {
+    /// 0-based index within the captured artifacts list.
+    pub index: usize,
+    /// Artifact category (`dynamic_dex`, `vfs_file`, etc.).
+    pub kind: EvalArtifactKind,
+    /// Virtual path or sandbox artifact label.
+    pub path: Box<str>,
+    /// On-disk path written inside `-o <dir>`.
+    pub dumped_path: PathBuf,
+    /// Raw byte length of the recovered DEX payload.
+    pub size: usize,
+    /// Lowercase hex SHA-256 digest of the raw DEX bytes.
+    pub sha256: String,
+    /// Parsed DEX version string (e.g. `"035"`).
+    pub dex_version: String,
+    /// Number of class definitions in the recovered DEX.
+    pub class_count: u32,
+    /// Number of method IDs in the recovered DEX.
+    pub method_count: u32,
+    /// Number of string IDs in the recovered DEX.
+    pub string_count: u32,
+}
+
+/// Summary returned by [`unpack`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpackSummary {
+    /// Manifest package name, if discovered.
+    pub package_name: Option<String>,
+    /// Resolved DEX descriptor of the executed `Application` / factory class.
+    pub application_class: String,
+    /// Resolved DEX descriptor of `<application android:appComponentFactory>`, if discovered.
+    pub app_component_factory: Option<String>,
+    /// DEX method descriptors executed during unpacking (e.g. `attachBaseContext`, `onCreate`).
+    pub entry_methods: Vec<String>,
+    /// Final execution status of the unpack run.
+    pub status: EvalStatus,
+    /// Exception class if the final executed lifecycle method threw.
+    pub threw_class: Option<Box<str>>,
+    /// Exception message if the final executed lifecycle method threw.
+    pub threw_message: Option<Box<str>>,
+    /// Refusal reason if the final executed lifecycle method refused.
+    pub refusal: Option<Box<str>>,
+    /// Cumulative fuel consumed across executed lifecycle methods.
+    pub fuel_used: u64,
+    /// Valid DEX files parsed from the recovered artifacts.
+    pub recovered_dexes: Vec<RecoveredDexSummary>,
+    /// All binary artifacts captured and dumped to disk.
+    pub artifacts: Vec<EvalArtifact>,
+    /// On-disk paths corresponding 1:1 with `artifacts`.
+    pub dumped_paths: Vec<PathBuf>,
+    /// All runtime events captured during unpacking (HTTP, DNS, socket, exec, call captures).
+    pub events: Vec<EvalCapturedEvent>,
+    /// Deduplicated missing-environment diagnostics encountered during unpacking.
+    pub missing_env: Vec<EvalMissingEnv>,
+    /// Path to the atomically written `<dir>/unpack-report.json`.
+    pub report_path: PathBuf,
+}
+
+/// Runs `dexrs unpack`, dumping recovered stage-2 artifacts and `<dir>/unpack-report.json`, and
+/// writes either a crisp terminal summary or JSON (`--json`) to `out`.
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when the `vm` feature is disabled or when no unpackable `Application`
+/// entry class/method can be discovered; returns [`Error::Open`], [`Error::ChecksumMismatch`],
+/// [`Error::ClassNotFound`], [`Error::ClassSetInput`], or [`Error::Io`] on input/output failures.
+#[cfg(feature = "vm")]
+pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
+    use std::collections::HashSet;
+
+    use dexrs_container::Artifact;
+    use dexrs_model::{Program, Role};
+    use dexrs_plugin::{EvalApkContext, EvalOptions, EvalRequest, JdkSession, WireValue};
+
+    use crate::commands::eval::{
+        ArtifactApkContext, DEFAULT_SANDBOX_MIN_SDK, LazyJdkSession, MAX_DEPTH,
+        atomic_write_in_dir, build_sandbox_policy, cached_embedded_framework,
+        check_overlay_collisions, collect_dex_class_descriptors, convert_missing_env,
+        dump_artifacts_to_dir, ensure_symlink_safe_dump_dir, load_overlays, merge_artifacts,
+        merge_events, merge_missing_env, normalize_class_descriptor,
+    };
+    use crate::jdkhelper::{ApiRange, CLASS_SET_API};
+
+    let set = cached_embedded_framework().map_err(|reason| Error::ClassSetInput {
+        input: "the embedded framework class set".to_owned(),
+        reason,
+    })?;
+    let artifact = Artifact::open(&args.path)?;
+    let entries = artifact.dex_entries()?;
+    let apk_ctx = ArtifactApkContext::new(&artifact);
+    let manifest_info = extract_manifest_app_info(&artifact);
+
+    let effective_min_sdk = args
+        .min_sdk
+        .or(manifest_info.min_sdk)
+        .or_else(|| apk_ctx.min_sdk())
+        .unwrap_or(DEFAULT_SANDBOX_MIN_SDK);
+
+    let overlay_dexes = if args.overlays.is_empty() {
+        Vec::new()
+    } else {
+        load_overlays(&args.overlays, effective_min_sdk, &args.jdk).map_err(|reason| {
+            Error::ClassSetInput {
+                input: args.path.display().to_string(),
+                reason,
+            }
+        })?
+    };
+
+    let mut program = Program::new();
+    let model_error = |label: String, source: dexrs_model::Error| Error::ClassSet {
+        path: label,
+        source,
+    };
+    program
+        .set_framework(set)
+        .map_err(|e| model_error(args.path.display().to_string(), e))?;
+    let mut target_classes = HashSet::new();
+    for entry in &entries {
+        let label = entry.to_string();
+        let dex = entry.open().map_err(Error::Open)?;
+        if !args.ignore_checksum {
+            let stored = dex.header().checksum;
+            let computed = dex.compute_checksum();
+            if stored != computed {
+                return Err(Error::ChecksumMismatch {
+                    entry: label,
+                    stored,
+                    computed,
+                });
+            }
+        }
+        if !overlay_dexes.is_empty() {
+            collect_dex_class_descriptors(&dex, &mut target_classes);
+        }
+        program
+            .add_dex_with(&label, dex, Role::Primary, entry.is_art_loadable())
+            .map_err(|e| model_error(label.clone(), e))?;
+    }
+    if !overlay_dexes.is_empty() {
+        check_overlay_collisions(&target_classes, &overlay_dexes).map_err(|reason| {
+            Error::ClassSetInput {
+                input: args.path.display().to_string(),
+                reason,
+            }
+        })?;
+        for (label, bytes) in &overlay_dexes {
+            let dex = dexrs_format::Dex::open(bytes).map_err(|e| Error::ClassSetInput {
+                input: label.clone(),
+                reason: format!("invalid overlay DEX: {e}"),
+            })?;
+            program
+                .add_dex_with(label, dex, Role::Primary, true)
+                .map_err(|e| model_error(label.clone(), e))?;
+        }
+    }
+    program
+        .finish()
+        .map_err(|e| model_error(args.path.display().to_string(), e))?;
+
+    let app_component_factory_desc = manifest_info
+        .app_component_factory
+        .as_deref()
+        .and_then(|name| normalize_class_descriptor(name, "appComponentFactory").ok());
+
+    let app_class_desc = resolve_unpack_app_class(
+        &program,
+        args.app_class.as_deref(),
+        manifest_info.application_name.as_deref(),
+        app_component_factory_desc.as_deref(),
+    )?;
+
+    let attach_mid = find_method_in_hierarchy(
+        &program,
+        &app_class_desc,
+        "attachBaseContext",
+        "(Landroid/content/Context;)V",
+    );
+    let on_create_mid = find_method_in_hierarchy(&program, &app_class_desc, "onCreate", "()V");
+    let instantiate_cl_mid = find_method_in_hierarchy(
+        &program,
+        &app_class_desc,
+        "instantiateClassLoader",
+        "(Ljava/lang/ClassLoader;Landroid/content/pm/ApplicationInfo;)Ljava/lang/ClassLoader;",
+    );
+
+    if attach_mid.is_none() && on_create_mid.is_none() && instantiate_cl_mid.is_none() {
+        return Err(Error::Usage(format!(
+            "class `{app_class_desc}` defines neither `attachBaseContext(Landroid/content/Context;)V` \
+             nor `onCreate()V`; pass `--app-class <Lpkg/App;>` to select another class"
+        )));
+    }
+
+    let eval_opts = EvalOptions {
+        min_sdk: Some(effective_min_sdk),
+        silent_logging: args.silent_logging,
+        wires: args.wires.clone(),
+        overlays: Vec::new(),
+        target_method_override: None,
+        device: args.device.clone(),
+        use_runidbg: args.use_runidbg,
+        runidbg_path: args.runidbg_path.clone(),
+        setup_calls: Vec::new(),
+        trace_limit: Some(crate::commands::eval::DEFAULT_TRACE_LIMIT),
+        trace_program_only: false,
+        trace_include: Vec::new(),
+        trace_exclude: Vec::new(),
+        capture_calls: args.capture_calls.clone(),
+        http_mocks: args.http_mocks.clone(),
+    };
+    let (policy, device) =
+        build_sandbox_policy(&eval_opts, effective_min_sdk).map_err(Error::Usage)?;
+
+    let use_jdk = args.jdk != JdkChoice::Off;
+    let api = ApiRange {
+        min: effective_min_sdk,
+        max: CLASS_SET_API.max(effective_min_sdk),
+    };
+    let lazy_session = LazyJdkSession::new(args.jdk.clone(), api, args.json);
+    let session: Option<&dyn JdkSession> = use_jdk.then_some(&lazy_session as &dyn JdkSession);
+
+    let mut runidbg_bridge = if args.use_runidbg || args.runidbg_path.is_some() {
+        Some(
+            crate::commands::runidbg::RunidbgBridge::spawn(
+                args.runidbg_path.as_deref(),
+                Some(&apk_ctx),
+                device,
+            )
+            .map_err(Error::Usage)?,
+        )
+    } else {
+        None
+    };
+
+    let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
+        dexrs_lift::lift_method(&program, m, fuel).ok()
+    };
+    let mut sb_session =
+        dexrs_vm::SandboxSession::new(&program, &lift, session, Some(&apk_ctx), policy);
+    if let Some(bridge) = runidbg_bridge.as_mut() {
+        sb_session = sb_session.with_jni_bridge(bridge);
+    }
+
+    let fuel_budget = args.fuel.min(MAX_UNPACK_FUEL);
+    let max_depth = args.depth.clamp(1, MAX_DEPTH);
+
+    let mut entry_methods: Vec<String> = Vec::new();
+    let mut acc_missing_env: Vec<dexrs_vm::MissingEnv> = Vec::new();
+    let mut acc_artifacts: Vec<EvalArtifact> = Vec::new();
+    let mut acc_events: Vec<EvalCapturedEvent> = Vec::new();
+    let mut total_fuel: u64 = 0;
+    let mut last_status = EvalStatus::Void;
+    let mut last_threw_class: Option<Box<str>> = None;
+    let mut last_threw_message: Option<Box<str>> = None;
+    let mut last_refusal: Option<Box<str>> = None;
+
+    {
+        let mut run_phase = |mid: dexrs_model::MethodId,
+                             call_args: Vec<WireValue>,
+                             construct: &[(usize, String)]| {
+            let desc = program.symbols().method_descriptor(mid);
+            entry_methods.push(desc);
+            let req = EvalRequest {
+                method: mid,
+                args: call_args,
+                mocks: args.mocks.clone(),
+                max_fuel: fuel_budget,
+                max_depth,
+                use_jdk_helper: use_jdk,
+                trace_calls: false,
+                caller: None,
+            };
+            let report = sb_session.call_with_constructed_args(&req, construct);
+            total_fuel = total_fuel.saturating_add(report.response.fuel_used);
+            last_status = report.response.status;
+            last_threw_class = report.response.threw_class;
+            last_threw_message = report.response.threw_message;
+            last_refusal = report.response.refusal;
+            merge_missing_env(&mut acc_missing_env, report.missing_env);
+            merge_artifacts(&mut acc_artifacts, report.artifacts);
+            merge_events(&mut acc_events, report.events);
+        };
+
+        if let Some(mid) = attach_mid {
+            run_phase(
+                mid,
+                vec![
+                    WireValue::Null(app_class_desc.as_str().into()),
+                    WireValue::Null("Landroid/content/Context;".into()),
+                ],
+                &[
+                    (0, format!("save_new:app:{app_class_desc}")),
+                    (1, "same_arg:0".to_owned()),
+                ],
+            );
+            if args.run_on_create {
+                if let Some(oc_mid) = on_create_mid {
+                    run_phase(
+                        oc_mid,
+                        vec![WireValue::Null(app_class_desc.as_str().into())],
+                        &[(0, "reuse:app".to_owned())],
+                    );
+                }
+            }
+        } else if let Some(oc_mid) = on_create_mid {
+            run_phase(
+                oc_mid,
+                vec![WireValue::Null(app_class_desc.as_str().into())],
+                &[(0, app_class_desc.clone())],
+            );
+        } else if let Some(cl_mid) = instantiate_cl_mid {
+            run_phase(
+                cl_mid,
+                vec![
+                    WireValue::Null(app_class_desc.as_str().into()),
+                    WireValue::Null("Ljava/lang/ClassLoader;".into()),
+                    WireValue::Null("Landroid/content/pm/ApplicationInfo;".into()),
+                ],
+                &[(0, app_class_desc.clone())],
+            );
+        }
+    }
+
+    drop(sb_session);
+    if let Some(bridge) = runidbg_bridge.as_mut() {
+        merge_artifacts(
+            &mut acc_artifacts,
+            dexrs_vm::JniBridgeHost::take_artifacts(bridge),
+        );
+    }
+
+    ensure_symlink_safe_dump_dir(&args.out_dir)?;
+    let dumped_paths = if acc_artifacts.is_empty() {
+        Vec::new()
+    } else {
+        dump_artifacts_to_dir(&args.out_dir, &acc_artifacts)?
+    };
+
+    let mut recovered_dexes = Vec::new();
+    for (idx, artifact_item) in acc_artifacts.iter().enumerate() {
+        let is_dex_candidate = artifact_item.kind == EvalArtifactKind::DynamicDex
+            || artifact_item.bytes.starts_with(b"dex\n")
+            || artifact_item.path.ends_with(".dex");
+        if !is_dex_candidate {
+            continue;
+        }
+        if let Ok(dex) = dexrs_format::Dex::open(&artifact_item.bytes) {
+            let dumped_path = dumped_paths
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| args.out_dir.join(artifact_item.path.as_ref()));
+            recovered_dexes.push(RecoveredDexSummary {
+                index: idx,
+                kind: artifact_item.kind,
+                path: artifact_item.path.clone(),
+                dumped_path,
+                size: artifact_item.bytes.len(),
+                sha256: sha256_hex(&artifact_item.bytes),
+                dex_version: dex.header().version.to_string(),
+                class_count: dex.class_defs().len(),
+                method_count: dex.method_ids().len(),
+                string_count: dex.string_ids().len(),
+            });
+        }
+    }
+
+    let missing_env = convert_missing_env(acc_missing_env);
+    let report_path = args.out_dir.join("unpack-report.json");
+    let summary = UnpackSummary {
+        package_name: manifest_info
+            .package_name
+            .or_else(|| apk_ctx.package_name().map(str::to_owned)),
+        application_class: app_class_desc,
+        app_component_factory: app_component_factory_desc,
+        entry_methods,
+        status: last_status,
+        threw_class: last_threw_class,
+        threw_message: last_threw_message,
+        refusal: last_refusal,
+        fuel_used: total_fuel,
+        recovered_dexes,
+        artifacts: acc_artifacts,
+        dumped_paths,
+        events: acc_events,
+        missing_env,
+        report_path,
+    };
+
+    let report_json = unpack_summary_to_json(args, &summary);
+    let report_bytes = format!("{}\n", report_json.to_pretty());
+    let _ = atomic_write_in_dir(&args.out_dir, "unpack-report.json", report_bytes.as_bytes())?;
+
+    if args.json {
+        writeln!(out, "{}", report_json.to_json())?;
+    } else {
+        write_unpack_human(args, &summary, out)?;
+    }
+
+    Ok(summary)
+}
+
+/// Stub when compiled without the `vm` feature (`--no-default-features`).
+#[cfg(not(feature = "vm"))]
+pub fn unpack(_args: &UnpackArgs, _out: &mut dyn Write) -> Result<UnpackSummary> {
+    Err(Error::Usage(
+        "the `unpack` command requires the `vm` cargo feature".to_owned(),
+    ))
+}
+
+#[cfg(feature = "vm")]
+#[derive(Debug, Default)]
+struct ManifestAppInfo {
+    package_name: Option<String>,
+    application_name: Option<String>,
+    app_component_factory: Option<String>,
+    min_sdk: Option<u32>,
+}
+
+#[cfg(feature = "vm")]
+fn extract_manifest_app_info(artifact: &dexrs_container::Artifact) -> ManifestAppInfo {
+    #[cfg(feature = "server")]
+    {
+        let mut info = ManifestAppInfo::default();
+        if let Some(Ok(manifest)) = dexrs_server::parse_manifest_from_artifact(artifact) {
+            if !manifest.package.is_empty() {
+                info.package_name = Some(manifest.package.to_string());
+            }
+            info.application_name = manifest.application_name.as_deref().map(str::to_owned);
+            info.min_sdk = manifest.min_sdk;
+        }
+        if let Some(zip) = artifact.zip() {
+            if let Ok(Some(entry)) = zip.find(b"AndroidManifest.xml") {
+                const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+                if !entry.is_dir() && entry.uncompressed_size() <= MAX_MANIFEST_BYTES {
+                    let mut budget = MAX_MANIFEST_BYTES;
+                    if let Ok(raw) = entry.read_within(&mut budget) {
+                        if let Ok(xml) = dexrs_server::decode_axml_to_xml(&raw) {
+                            info.app_component_factory = extract_app_component_factory_from_xml(
+                                &xml,
+                                info.package_name.as_deref(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        info
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        let _ = artifact;
+        ManifestAppInfo::default()
+    }
+}
+
+/// Extracts `appComponentFactory` from decoded `AndroidManifest.xml` text on `<application ...>`,
+/// resolving relative class names (`.Factory` or `Factory`) against `package`.
+#[cfg(any(feature = "vm", test))]
+fn extract_app_component_factory_from_xml(xml: &str, package: Option<&str>) -> Option<String> {
+    let mut rest = xml;
+    while let Some(pos) = rest.find("<application") {
+        let after = rest.get(pos + "<application".len()..)?;
+        let next = after.as_bytes().first().copied();
+        if !matches!(next, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')) {
+            rest = after;
+            continue;
+        }
+        let end = after.find('>')?;
+        let tag_body = after.get(..end)?;
+        let raw_val = find_xml_attr_value(tag_body, "appComponentFactory")?;
+        let trimmed = raw_val.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return Some(resolve_manifest_class_name(trimmed, package));
+    }
+    None
+}
+
+#[cfg(any(feature = "vm", test))]
+fn find_xml_attr_value<'a>(tag_body: &'a str, attr_local_name: &str) -> Option<&'a str> {
+    let needle = format!("{attr_local_name}=\"");
+    let mut search = tag_body;
+    while let Some(idx) = search.find(&needle) {
+        let prev = idx
+            .checked_sub(1)
+            .and_then(|p| search.as_bytes().get(p))
+            .copied();
+        let boundary_ok = matches!(prev, None | Some(b':' | b' ' | b'\t' | b'\n' | b'\r'));
+        let val_start = idx + needle.len();
+        if boundary_ok {
+            let tail = search.get(val_start..)?;
+            let close = tail.find('"')?;
+            return tail.get(..close);
+        }
+        search = search.get(val_start..)?;
+    }
+    None
+}
+
+#[cfg(any(feature = "vm", test))]
+fn resolve_manifest_class_name(raw: &str, package: Option<&str>) -> String {
+    if let Some(pkg) = package.filter(|p| !p.is_empty()) {
+        if raw.starts_with('.') {
+            return format!("{pkg}{raw}");
+        }
+        if !raw.contains('.') {
+            return format!("{pkg}.{raw}");
+        }
+    }
+    raw.to_owned()
+}
+
+#[cfg(feature = "vm")]
+fn resolve_unpack_app_class(
+    program: &dexrs_model::Program<'_>,
+    explicit_override: Option<&str>,
+    manifest_application: Option<&str>,
+    manifest_factory_desc: Option<&str>,
+) -> Result<String> {
+    use crate::commands::decompile::find_class;
+    use crate::commands::eval::normalize_class_descriptor;
+
+    if let Some(raw) = explicit_override {
+        let desc = normalize_class_descriptor(raw, "--app-class")?;
+        if find_class(program, &desc).is_none() {
+            return Err(Error::ClassNotFound { class: desc });
+        }
+        return Ok(desc);
+    }
+
+    if let Some(app_name) = manifest_application {
+        if let Ok(desc) = normalize_class_descriptor(app_name, "manifest application android:name")
+        {
+            if find_class(program, &desc).is_some() {
+                return Ok(desc);
+            }
+        }
+    }
+
+    if let Some(factory_desc) = manifest_factory_desc {
+        if find_class(program, factory_desc).is_some() {
+            return Ok(factory_desc.to_owned());
+        }
+    }
+
+    // Fallback: scan program classes for a concrete subclass of `android.app.Application`
+    // (useful for DEX-only inputs or builds without the `server` AXML parser).
+    let mut app_subclasses: Vec<String> = Vec::new();
+    for cd in program.classes() {
+        let desc = program.symbols().type_desc(cd.ty);
+        if inherits_from_framework_class(program, desc, "Landroid/app/Application;") {
+            app_subclasses.push(desc.to_owned());
+        }
+    }
+    if app_subclasses.len() == 1 {
+        if let Some(only) = app_subclasses.pop() {
+            return Ok(only);
+        }
+    }
+    if !app_subclasses.is_empty() {
+        return Err(Error::Usage(format!(
+            "multiple Application subclasses found in DEX ({}); specify `--app-class <Lpkg/App;>`",
+            app_subclasses.join(", ")
+        )));
+    }
+
+    Err(Error::Usage(
+        "could not discover a custom `Application` subclass from `AndroidManifest.xml` or DEX; \
+         specify `--app-class <Lpkg/App;>`"
+            .to_owned(),
+    ))
+}
+
+#[cfg(feature = "vm")]
+fn inherits_from_framework_class(
+    program: &dexrs_model::Program<'_>,
+    class_desc: &str,
+    target_super: &str,
+) -> bool {
+    let syms = program.symbols();
+    let mut cur = class_desc.to_owned();
+    for _ in 0..32 {
+        let Some(cid) = crate::commands::decompile::find_class(program, &cur) else {
+            return false;
+        };
+        let cd = program.class_by_id(cid);
+        let Some(sup_ty) = cd.superclass else {
+            return false;
+        };
+        let sup_desc = syms.type_desc(sup_ty);
+        if sup_desc == target_super {
+            return true;
+        }
+        sup_desc.clone_into(&mut cur);
+    }
+    false
+}
+
+#[cfg(feature = "vm")]
+fn find_method_in_hierarchy(
+    program: &dexrs_model::Program<'_>,
+    class_desc: &str,
+    method_name: &str,
+    proto_desc: &str,
+) -> Option<dexrs_model::MethodId> {
+    let syms = program.symbols();
+    let mut cur = class_desc.to_owned();
+    for _ in 0..32 {
+        let cid = crate::commands::decompile::find_class(program, &cur)?;
+        let cd = program.class_by_id(cid);
+        for md in &cd.methods {
+            let Some(ms) = syms.get_method(md.id) else {
+                continue;
+            };
+            if syms.get_string(ms.name) == Some(method_name)
+                && syms.proto_descriptor(ms.proto) == proto_desc
+            {
+                return Some(md.id);
+            }
+        }
+        let sup_ty = cd.superclass?;
+        syms.type_desc(sup_ty).clone_into(&mut cur);
+    }
+    None
+}
+
+#[cfg(feature = "vm")]
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(bytes);
+    crate::commands::eval::encode_hex(&digest)
+}
+
+#[cfg(feature = "vm")]
+fn status_str(status: EvalStatus) -> &'static str {
+    match status {
+        EvalStatus::Returned => "returned",
+        EvalStatus::Void => "void",
+        EvalStatus::Threw => "threw",
+        EvalStatus::Refused => "refused",
+    }
+}
+
+#[cfg(feature = "vm")]
+fn unpack_summary_to_json(
+    args: &UnpackArgs,
+    summary: &UnpackSummary,
+) -> dexrs_plugin::json::JsonValue {
+    use dexrs_plugin::json::JsonValue;
+
+    use crate::commands::eval::{
+        MAX_INLINE_ARTIFACTS, MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES, artifact_to_json,
+        events_to_json, missing_env_item_to_json,
+    };
+
+    let dex_items: Vec<JsonValue> = summary
+        .recovered_dexes
+        .iter()
+        .map(|d| {
+            JsonValue::object([
+                ("index", JsonValue::Number(d.index.to_string())),
+                ("kind", JsonValue::str(d.kind.as_str())),
+                ("path", JsonValue::str(&d.path)),
+                (
+                    "dumped_path",
+                    JsonValue::str(&d.dumped_path.to_string_lossy()),
+                ),
+                ("size", JsonValue::Number(d.size.to_string())),
+                ("sha256", JsonValue::str(&d.sha256)),
+                ("dex_version", JsonValue::str(&d.dex_version)),
+                ("class_count", JsonValue::Number(d.class_count.to_string())),
+                (
+                    "method_count",
+                    JsonValue::Number(d.method_count.to_string()),
+                ),
+                (
+                    "string_count",
+                    JsonValue::Number(d.string_count.to_string()),
+                ),
+            ])
+        })
+        .collect();
+
+    let mut remaining_inline_bytes = MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES;
+    let artifact_items: Vec<JsonValue> = summary
+        .artifacts
+        .iter()
+        .take(MAX_INLINE_ARTIFACTS)
+        .enumerate()
+        .map(|(idx, art)| {
+            let mut obj = artifact_to_json(
+                art,
+                summary.dumped_paths.get(idx).map(PathBuf::as_path),
+                &mut remaining_inline_bytes,
+            );
+            if let JsonValue::Object(ref mut m) = obj {
+                m.push(("sha256".to_owned(), JsonValue::str(&sha256_hex(&art.bytes))));
+            }
+            obj
+        })
+        .collect();
+
+    let (event_items, events_truncated) = events_to_json(&summary.events);
+    let missing_env_items: Vec<JsonValue> = summary
+        .missing_env
+        .iter()
+        .map(missing_env_item_to_json)
+        .collect();
+
+    let mut members = vec![
+        (
+            "input".to_owned(),
+            JsonValue::str(&args.path.to_string_lossy()),
+        ),
+        (
+            "output_dir".to_owned(),
+            JsonValue::str(&args.out_dir.to_string_lossy()),
+        ),
+        (
+            "report_path".to_owned(),
+            JsonValue::str(&summary.report_path.to_string_lossy()),
+        ),
+        (
+            "package_name".to_owned(),
+            summary
+                .package_name
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::str),
+        ),
+        (
+            "application_class".to_owned(),
+            JsonValue::str(&summary.application_class),
+        ),
+        (
+            "app_component_factory".to_owned(),
+            summary
+                .app_component_factory
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::str),
+        ),
+        (
+            "entry_methods".to_owned(),
+            JsonValue::strs(&summary.entry_methods),
+        ),
+        (
+            "status".to_owned(),
+            JsonValue::str(status_str(summary.status)),
+        ),
+        (
+            "threw_class".to_owned(),
+            summary
+                .threw_class
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::str),
+        ),
+        (
+            "threw_message".to_owned(),
+            summary
+                .threw_message
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::str),
+        ),
+        (
+            "refusal".to_owned(),
+            summary
+                .refusal
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::str),
+        ),
+        (
+            "fuel_used".to_owned(),
+            JsonValue::Number(summary.fuel_used.to_string()),
+        ),
+        ("recovered_dexes".to_owned(), JsonValue::Array(dex_items)),
+        (
+            "captured_artifacts".to_owned(),
+            JsonValue::Array(artifact_items),
+        ),
+        ("captured_events".to_owned(), JsonValue::Array(event_items)),
+        (
+            "missing_env".to_owned(),
+            JsonValue::Array(missing_env_items),
+        ),
+    ];
+    if summary.artifacts.len() > MAX_INLINE_ARTIFACTS {
+        members.push((
+            "captured_artifacts_truncated".to_owned(),
+            JsonValue::Bool(true),
+        ));
+    }
+    if events_truncated {
+        members.push((
+            "captured_events_truncated".to_owned(),
+            JsonValue::Bool(true),
+        ));
+    }
+    JsonValue::Object(members)
+}
+
+#[cfg(feature = "vm")]
+fn write_unpack_human(
+    args: &UnpackArgs,
+    summary: &UnpackSummary,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use crate::commands::eval::{encode_hex, write_captured_events_human, write_missing_env_human};
+    use crate::commands::render::Safe;
+
+    writeln!(out, "apk: {}", Safe(args.path.display()))?;
+    if let Some(pkg) = &summary.package_name {
+        writeln!(out, "package: {}", Safe(pkg.as_str()))?;
+    }
+    writeln!(
+        out,
+        "application: {}",
+        Safe(summary.application_class.as_str())
+    )?;
+    if let Some(factory) = &summary.app_component_factory {
+        writeln!(out, "app_component_factory: {}", Safe(factory.as_str()))?;
+    }
+    writeln!(out, "status: {}", status_str(summary.status))?;
+    match summary.status {
+        EvalStatus::Threw => {
+            let cls = summary.threw_class.as_deref().unwrap_or("<unknown>");
+            if let Some(msg) = &summary.threw_message {
+                writeln!(out, "threw: {}: {}", Safe(cls), Safe(msg.as_ref()))?;
+            } else {
+                writeln!(out, "threw: {}", Safe(cls))?;
+            }
+        }
+        EvalStatus::Refused => {
+            let reason = summary.refusal.as_deref().unwrap_or("refused");
+            writeln!(out, "refusal: {}", Safe(reason))?;
+        }
+        EvalStatus::Returned | EvalStatus::Void => {}
+    }
+
+    if summary.recovered_dexes.is_empty() {
+        writeln!(out, "recovered_dexes: none")?;
+    } else {
+        writeln!(out, "recovered_dexes ({}):", summary.recovered_dexes.len())?;
+        for dex in &summary.recovered_dexes {
+            let sha_short = dex.sha256.get(..16).unwrap_or(&dex.sha256);
+            writeln!(
+                out,
+                "  [{:02}] {} ({} bytes, dex v{}, {} classes, {} methods, sha256={sha_short}..)",
+                dex.index,
+                Safe(dex.dumped_path.display()),
+                dex.size,
+                Safe(dex.dex_version.as_str()),
+                dex.class_count,
+                dex.method_count,
+            )?;
+        }
+    }
+
+    let non_dex_indices: Vec<usize> = (0..summary.artifacts.len())
+        .filter(|i| !summary.recovered_dexes.iter().any(|d| d.index == *i))
+        .collect();
+    if !non_dex_indices.is_empty() {
+        writeln!(out, "captured_artifacts:")?;
+        for idx in non_dex_indices {
+            if let Some(art) = summary.artifacts.get(idx) {
+                let head = art.bytes.get(..16).unwrap_or(&art.bytes);
+                let head_hex = encode_hex(head);
+                if let Some(dumped) = summary.dumped_paths.get(idx) {
+                    writeln!(
+                        out,
+                        "  [{idx:02}] {} {} ({} bytes, head={head_hex}) -> {}",
+                        Safe(art.kind.as_str()),
+                        Safe(art.path.as_ref()),
+                        art.bytes.len(),
+                        Safe(dumped.display()),
+                    )?;
+                }
+            }
+        }
+    }
+
+    if !summary.events.is_empty() {
+        write_captured_events_human(&summary.events, out)?;
+    }
+
+    if !summary.missing_env.is_empty() {
+        write_missing_env_human(&summary.missing_env, out)?;
+    }
+
+    writeln!(out, "report: {}", Safe(summary.report_path.display()))?;
+    writeln!(out, "fuel_used: {}", summary.fuel_used)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_app_component_factory_from_decoded_manifest_xml() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.pack">
+    <application android:name=".StubApp" android:appComponentFactory=".StubFactory">
+        <activity android:name=".MainActivity"/>
+    </application>
+</manifest>
+"#;
+        assert_eq!(
+            extract_app_component_factory_from_xml(xml, Some("com.example.pack")).as_deref(),
+            Some("com.example.pack.StubFactory")
+        );
+
+        let xml_fq = r#"<manifest package="com.example.pack"><application android:appComponentFactory="org.packer.Factory"/></manifest>"#;
+        assert_eq!(
+            extract_app_component_factory_from_xml(xml_fq, Some("com.example.pack")).as_deref(),
+            Some("org.packer.Factory")
+        );
+
+        let xml_none =
+            r#"<manifest package="com.example.pack"><application android:name=".App"/></manifest>"#;
+        assert_eq!(
+            extract_app_component_factory_from_xml(xml_none, Some("com.example.pack")),
+            None
+        );
+    }
+}

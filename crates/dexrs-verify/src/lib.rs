@@ -225,6 +225,9 @@ pub struct VerifyInput<'a> {
     pub budget: u64,
     /// Optional Kotlin plan and coroutine inversions for Kotlin units (`docs/VERIFY.md` §2.2, §6).
     pub kotlin: Option<KotlinVerifyInput<'a>>,
+    /// Optional printed-name alias table (`Plan::aliases`), used so enum constant names match the
+    /// identifiers javac compiles rather than R8-obfuscated DEX field names.
+    pub aliases: Option<&'a dexrs_ast::AliasTable>,
 }
 
 impl fmt::Debug for VerifyInput<'_> {
@@ -283,6 +286,7 @@ pub fn verify_unit(input: &VerifyInput<'_>) -> UnitVerdicts {
         input.unit,
         &printed,
         input.reference,
+        input.aliases,
         &unit_cache,
         input.budget,
     );

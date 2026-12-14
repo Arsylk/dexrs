@@ -8,10 +8,12 @@
 //! `dexrs_vm::eval_sandbox`.
 
 #[cfg(feature = "vm")]
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "vm")]
+use std::sync::Arc;
 #[cfg(any(feature = "vm", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,9 +21,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dexrs_plugin::EvalMissingEnv;
 use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{
-    EvalArtifact, EvalCallerOverride, EvalMethodOverride, EvalMock, EvalOverlay, EvalReport,
-    EvalResponse, EvalSetupCall, EvalStatus, EvalWire, MemberRef, WireArray, WireValue,
-    is_reference_descriptor, is_type_descriptor,
+    EvalArtifact, EvalCallerOverride, EvalCapturedEvent, EvalHttpMock, EvalMethodOverride,
+    EvalMock, EvalOverlay, EvalReport, EvalResponse, EvalSetupCall, EvalStatus, EvalWire,
+    MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
 };
 
 #[cfg(feature = "vm")]
@@ -66,6 +68,29 @@ pub const MAX_OVERLAY_DEX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Maximum byte length of a single `.java` overlay source (256 KiB).
 pub const MAX_OVERLAY_JAVA_BYTES: usize = 256 * 1024;
+
+/// Maximum number of `--capture-call` method descriptor/substring patterns accepted per run.
+pub const MAX_CAPTURE_CALL_PATTERNS: usize = 32;
+
+/// Maximum byte length of a single `--capture-call` pattern.
+const MAX_CAPTURE_CALL_PATTERN_BYTES: usize = 512;
+
+/// Maximum number of `--mock-http` canned responses accepted per run.
+pub const MAX_HTTP_MOCKS: usize = 32;
+
+/// Maximum byte length of a single `--mock-http` response body (256 KiB).
+pub const MAX_HTTP_MOCK_BODY_BYTES: usize = 256 * 1024;
+
+/// Maximum byte length of a single `--mock-http` URL prefix.
+const MAX_HTTP_MOCK_URL_PREFIX_BYTES: usize = 4096;
+
+/// Maximum number of live persistent eval session worker threads per `EvalSessionPool`.
+#[cfg(feature = "vm")]
+pub const MAX_LIVE_EVAL_SESSIONS: usize = 8;
+
+/// Inactivity timeout after which a persistent eval session worker shuts down cleanly.
+#[cfg(feature = "vm")]
+pub const SESSION_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Options of `dexrs eval`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +146,10 @@ pub struct EvalArgs {
     pub runidbg_path: Option<PathBuf>,
     /// Ordered setup calls run in the same stateful `SandboxSession` before `--method` (`--setup-call`).
     pub setup_calls: Vec<EvalSetupCall>,
+    /// Method descriptor/substring patterns tapped into `captured_events` (`--capture-call`, repeatable).
+    pub capture_calls: Vec<String>,
+    /// Canned offline HTTP responses served by `HttpURLConnection` (`--mock-http`, repeatable).
+    pub http_mocks: Vec<EvalHttpMock>,
     /// Optional directory where captured VFS files and dynamic DEX/JAR artifacts are dumped
     /// using flat sanitized filenames (`--dump-artifacts <dir>`).
     pub dump_artifacts: Option<PathBuf>,
@@ -157,6 +186,8 @@ impl EvalArgs {
             use_runidbg: false,
             runidbg_path: None,
             setup_calls: Vec::new(),
+            capture_calls: Vec::new(),
+            http_mocks: Vec::new(),
             dump_artifacts: None,
             ignore_checksum: false,
         }
@@ -266,9 +297,15 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
     let method = resolve_target_method(&program, args)?;
     let param_types = expected_arg_types(&program, method);
     let mut parsed_args = Vec::with_capacity(args.args.len());
+    let mut construct_args: Vec<(usize, String)> = Vec::new();
     for (idx, raw) in args.args.iter().enumerate() {
-        let expected = param_types.get(idx).map(String::as_str);
-        parsed_args.push(parse_arg_value(raw, expected)?);
+        if let Some(cls_desc) = parse_constructed_arg(raw)? {
+            parsed_args.push(WireValue::Null(cls_desc.as_str().into()));
+            construct_args.push((idx, cls_desc));
+        } else {
+            let expected = param_types.get(idx).map(String::as_str);
+            parsed_args.push(parse_arg_value(raw, expected)?);
+        }
     }
 
     let use_jdk = args.jdk != JdkChoice::Off;
@@ -305,12 +342,14 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
         trace_program_only: args.trace_program_only,
         trace_include: args.trace_include.clone(),
         trace_exclude: args.trace_exclude.clone(),
+        capture_calls: args.capture_calls.clone(),
+        http_mocks: args.http_mocks.clone(),
     };
 
     let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
         dexrs_lift::lift_method(&program, m, fuel).ok()
     };
-    let report = run_sandbox_with_options(
+    let report = run_sandbox_with_options_and_constructed(
         &program,
         &lift,
         session,
@@ -318,6 +357,7 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
         &req,
         &opts,
         &args.jdk,
+        &construct_args,
     )
     .map_err(Error::Usage)?;
 
@@ -505,7 +545,7 @@ const MAX_SIGNING_CERTS: usize = 16;
 /// Lightweight read-only [`dexrs_plugin::EvalApkContext`] backed directly by a
 /// [`dexrs_container::Artifact`].
 #[cfg(feature = "vm")]
-struct ArtifactApkContext<'a> {
+pub(crate) struct ArtifactApkContext<'a> {
     artifact: &'a dexrs_container::Artifact,
     package_name: Option<String>,
     version_code: Option<i64>,
@@ -518,7 +558,7 @@ struct ArtifactApkContext<'a> {
 
 #[cfg(feature = "vm")]
 impl<'a> ArtifactApkContext<'a> {
-    fn new(artifact: &'a dexrs_container::Artifact) -> Self {
+    pub(crate) fn new(artifact: &'a dexrs_container::Artifact) -> Self {
         #[cfg(feature = "server")]
         {
             let manifest = dexrs_server::parse_manifest_from_artifact(artifact)
@@ -1201,20 +1241,190 @@ fn expected_arg_types(
     out
 }
 
+/// Normalizes a class descriptor (`Lpkg/Cls;`) or dotted class name (`pkg.Cls`) into a validated
+/// DEX object descriptor `Lpkg/Cls;` (decoding Java `\uXXXX` Unicode escapes).
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when `raw` is empty, malformed, an array/primitive descriptor, or
+/// contains invalid Unicode escapes or whitespace/NUL bytes.
+pub fn normalize_class_descriptor(raw: &str, flag_context: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Usage(format!(
+            "invalid {flag_context}: expected a class descriptor (`Lpkg/Cls;`) or dotted class name (`pkg.Cls`)"
+        )));
+    }
+    let decoded = unescape_java_unicode(trimmed)
+        .map_err(|e| Error::Usage(format!("invalid {flag_context}: {e}")))?;
+    if decoded.contains('\0') || decoded.chars().any(char::is_whitespace) {
+        return Err(Error::Usage(format!(
+            "invalid {flag_context} `{raw}`: class name must not contain whitespace or NUL"
+        )));
+    }
+    let desc = if decoded.starts_with('L') && decoded.ends_with(';') {
+        decoded
+    } else if decoded.starts_with('[') || decoded.starts_with('L') && decoded.contains('/') {
+        return Err(Error::Usage(format!(
+            "invalid {flag_context} `{raw}`: expected a class descriptor (`Lpkg/Cls;`) or dotted class name (`pkg.Cls`)"
+        )));
+    } else {
+        format!("L{};", decoded.replace('.', "/"))
+    };
+    if !desc.starts_with('L')
+        || !desc.ends_with(';')
+        || !is_reference_descriptor(&desc)
+        || desc.len() <= 2
+        || desc.contains("//")
+        || desc.starts_with("L/")
+        || desc.ends_with("/;")
+    {
+        return Err(Error::Usage(format!(
+            "invalid {flag_context} `{raw}`: expected a class descriptor (`Lpkg/Cls;`) or dotted class name (`pkg.Cls`)"
+        )));
+    }
+    Ok(desc)
+}
+
+/// Parses a live-constructed CLI `--arg` specification (`context:`, `ctx:`, or
+/// `new:<Lpkg/Cls;>` / `new:<pkg.Cls>`), returning `Ok(Some(class_desc))` when `raw` requests
+/// in-sandbox construction or `Ok(None)` for ordinary literal arguments.
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when `raw` starts with `context:`, `ctx:`, or `new:` with an invalid
+/// suffix or malformed class descriptor.
+pub fn parse_constructed_arg(raw: &str) -> Result<Option<String>> {
+    if raw == "context:" || raw == "ctx:" {
+        return Ok(Some("Landroid/content/Context;".to_owned()));
+    }
+    if raw.starts_with("context:") || raw.starts_with("ctx:") {
+        return Err(Error::Usage(format!(
+            "invalid context argument `{raw}`: expected `context:` or `ctx:` with no suffix"
+        )));
+    }
+    if let Some(rest) = raw.strip_prefix("new:") {
+        let desc = normalize_class_descriptor(rest, "--arg new:")?;
+        return Ok(Some(desc));
+    }
+    Ok(None)
+}
+
+/// Parses `--capture-call <pattern>` into a validated, `\uXXXX`-unescaped method capture pattern.
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when `raw` is empty, exceeds 512 bytes, or has malformed `\uXXXX`
+/// escapes.
+pub fn parse_capture_call_spec(raw: &str) -> Result<String> {
+    if raw.len() > MAX_CAPTURE_CALL_PATTERN_BYTES {
+        return Err(Error::Usage(format!(
+            "--capture-call pattern length {} exceeds limit of {MAX_CAPTURE_CALL_PATTERN_BYTES} bytes",
+            raw.len()
+        )));
+    }
+    let decoded = unescape_java_unicode(raw)
+        .map_err(|e| Error::Usage(format!("invalid --capture-call `{raw}`: {e}")))?;
+    if decoded.trim().is_empty() {
+        return Err(Error::Usage(
+            "--capture-call needs a non-empty method descriptor or substring pattern".to_owned(),
+        ));
+    }
+    Ok(decoded)
+}
+
+fn has_http_status_prefix(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 4
+        && bytes
+            .get(..3)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+        && bytes.get(3) == Some(&b':')
+}
+
+/// Parses `--mock-http <[url_prefix=]body | [url_prefix=]b64:... | [url_prefix=]status:body>`
+/// into an offline [`EvalHttpMock`].
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when the URL prefix contains NUL / exceeds 4 KiB, status is outside
+/// `100..=599`, Base64 is malformed, or the body exceeds 256 KiB.
+pub fn parse_http_mock_spec(raw: &str) -> Result<EvalHttpMock> {
+    let (url_prefix, rhs) = if raw.starts_with("b64:") || has_http_status_prefix(raw) {
+        ("", raw)
+    } else if let Some((prefix, rest)) = raw.split_once('=') {
+        (prefix, rest)
+    } else {
+        ("", raw)
+    };
+    if url_prefix.len() > MAX_HTTP_MOCK_URL_PREFIX_BYTES {
+        return Err(Error::Usage(format!(
+            "--mock-http URL prefix length {} exceeds limit of {MAX_HTTP_MOCK_URL_PREFIX_BYTES} bytes",
+            url_prefix.len()
+        )));
+    }
+    if url_prefix.contains('\0') {
+        return Err(Error::Usage(
+            "--mock-http URL prefix must not contain NUL bytes".to_owned(),
+        ));
+    }
+
+    let (status, body_spec) = if has_http_status_prefix(rhs) {
+        let code_str = rhs.get(..3).unwrap_or("");
+        let rest = rhs.get(4..).unwrap_or("");
+        let code: u16 = code_str.parse().map_err(|_| {
+            Error::Usage(format!(
+                "invalid --mock-http status `{code_str}`: expected 100..=599"
+            ))
+        })?;
+        if !(100..=599).contains(&code) {
+            return Err(Error::Usage(format!(
+                "invalid --mock-http status `{code}`: expected 100..=599"
+            )));
+        }
+        (code, rest)
+    } else {
+        (200u16, rhs)
+    };
+
+    let body = if let Some(b64) = body_spec.strip_prefix("b64:") {
+        decode_base64(b64, MAX_HTTP_MOCK_BODY_BYTES)
+            .map_err(|reason| Error::Usage(format!("invalid --mock-http base64 body: {reason}")))?
+    } else {
+        if body_spec.len() > MAX_HTTP_MOCK_BODY_BYTES {
+            return Err(Error::Usage(format!(
+                "--mock-http body length {} exceeds limit of {MAX_HTTP_MOCK_BODY_BYTES} bytes",
+                body_spec.len()
+            )));
+        }
+        body_spec.as_bytes().to_vec()
+    };
+
+    Ok(EvalHttpMock {
+        url_prefix: url_prefix.into(),
+        status,
+        body,
+    })
+}
+
 /// Pre-validates a CLI `--arg` literal before the target method's parameter descriptors are
 /// resolved.
 ///
 /// Explicit typed prefixes (`z:`, `b:`, `s:`, `c:`, `i:`, `j:`, `f:`, `d:`, `str:`, `bytes:hex:`,
-/// `bytes:b64:`, `ints:`, `null:`, `unknown:`) and quoted strings are validated strictly right
-/// away; bare literals that depend on the resolved parameter type (such as bare floats `1.5`,
-/// bare longs `3000000000`, or bare/single-quoted chars `'A'`) are accepted here if they are valid
-/// for at least one primitive type and then strictly checked against `expected_ty` in [`eval`].
+/// `bytes:b64:`, `ints:`, `null:`, `unknown:`, `context:`, `ctx:`, `new:`) and quoted strings are
+/// validated strictly right away; bare literals that depend on the resolved parameter type (such as
+/// bare floats `1.5`, bare longs `3000000000`, or bare/single-quoted chars `'A'`) are accepted here
+/// if they are valid for at least one primitive type and then strictly checked against
+/// `expected_ty` in [`eval`].
 ///
 /// # Errors
 ///
 /// Returns [`Error::Usage`] when `raw` has an invalid explicit prefix or cannot be parsed under
 /// any supported bare literal type.
 pub fn validate_cli_arg(raw: &str) -> Result<()> {
+    if parse_constructed_arg(raw)?.is_some() {
+        return Ok(());
+    }
     if raw == "null" || raw.starts_with('"') || has_explicit_arg_prefix(raw) {
         let _ = parse_arg_value(raw, None)?;
         return Ok(());
@@ -1896,7 +2106,7 @@ const STRIPPED_JAVA_ENV_VARS: &[&str] = &[
 
 /// Returns the process-wide cached embedded Android framework [`dexrs_model::classset::ClassSet`].
 #[cfg(feature = "vm")]
-fn cached_embedded_framework()
+pub(crate) fn cached_embedded_framework()
 -> std::result::Result<&'static dexrs_model::classset::ClassSet, String> {
     static EMBEDDED_FRAMEWORK: std::sync::OnceLock<
         std::result::Result<dexrs_model::classset::ClassSet, String>,
@@ -2173,7 +2383,10 @@ fn resolve_method_override(
 }
 
 #[cfg(feature = "vm")]
-fn merge_missing_env(acc: &mut Vec<dexrs_vm::MissingEnv>, incoming: Vec<dexrs_vm::MissingEnv>) {
+pub(crate) fn merge_missing_env(
+    acc: &mut Vec<dexrs_vm::MissingEnv>,
+    incoming: Vec<dexrs_vm::MissingEnv>,
+) {
     for entry in incoming {
         if acc.len() >= dexrs_vm::MAX_MISSING_ENV {
             break;
@@ -2191,7 +2404,7 @@ fn merge_missing_env(acc: &mut Vec<dexrs_vm::MissingEnv>, incoming: Vec<dexrs_vm
 }
 
 #[cfg(feature = "vm")]
-fn merge_artifacts(acc: &mut Vec<EvalArtifact>, incoming: Vec<EvalArtifact>) {
+pub(crate) fn merge_artifacts(acc: &mut Vec<EvalArtifact>, incoming: Vec<EvalArtifact>) {
     for artifact in incoming {
         if let Some(existing) = acc
             .iter_mut()
@@ -2202,6 +2415,96 @@ fn merge_artifacts(acc: &mut Vec<EvalArtifact>, incoming: Vec<EvalArtifact>) {
             acc.push(artifact);
         }
     }
+}
+
+#[cfg(feature = "vm")]
+pub(crate) fn merge_events(acc: &mut Vec<EvalCapturedEvent>, incoming: Vec<EvalCapturedEvent>) {
+    for ev in incoming {
+        if acc.len() >= dexrs_vm::MAX_CAPTURED_EVENTS {
+            break;
+        }
+        acc.push(ev);
+    }
+}
+
+#[cfg(feature = "vm")]
+pub(crate) fn convert_missing_env(items: Vec<dexrs_vm::MissingEnv>) -> Vec<EvalMissingEnv> {
+    items
+        .into_iter()
+        .map(|m| {
+            let kind = match m.kind {
+                dexrs_vm::MissingEnvKind::Method => "method",
+                dexrs_vm::MissingEnvKind::NativeMethod => "native_method",
+                dexrs_vm::MissingEnvKind::StaticField => "static_field",
+                dexrs_vm::MissingEnvKind::InstanceField => "instance_field",
+            };
+            EvalMissingEnv {
+                kind: kind.to_owned(),
+                class: m.class,
+                name: m.name,
+                descriptor: m.descriptor,
+                reason: m.reason,
+                caller: m.caller,
+                suggested_mock: m.suggested_mock,
+            }
+        })
+        .collect()
+}
+
+#[cfg(feature = "vm")]
+pub(crate) fn convert_sandbox_report(vm_report: dexrs_vm::SandboxReport) -> EvalReport {
+    EvalReport {
+        response: vm_report.response,
+        missing_env: convert_missing_env(vm_report.missing_env),
+        artifacts: vm_report.artifacts,
+        events: vm_report.events,
+    }
+}
+
+#[cfg(feature = "vm")]
+pub(crate) fn build_sandbox_policy(
+    opts: &dexrs_plugin::EvalOptions,
+    effective_min_sdk: u32,
+) -> std::result::Result<(dexrs_vm::SandboxPolicy, dexrs_vm::DeviceProfile), String> {
+    use dexrs_vm::{DeviceProfile, MemberKey, MethodWire, SandboxPolicy};
+
+    let device = match opts.device.as_deref() {
+        Some(name) => DeviceProfile::from_name(name).ok_or_else(|| {
+            format!(
+                "unknown device profile `{name}`: expected one of pixel8pro, pixel5, s24ultra, xiaomi14"
+            )
+        })?,
+        None => DeviceProfile::default(),
+    };
+
+    let mut policy = SandboxPolicy::new()
+        .with_silent_logging(opts.silent_logging)
+        .with_device(device)
+        .with_trace(dexrs_vm::TraceConfig {
+            limit: opts.trace_limit,
+            program_only: opts.trace_program_only,
+            include: opts.trace_include.clone(),
+            exclude: opts.trace_exclude.clone(),
+        })
+        .with_capture_calls(opts.capture_calls.clone())
+        .with_http_mocks(opts.http_mocks.clone());
+    policy.min_sdk = effective_min_sdk;
+    for wire in &opts.wires {
+        wire.check().map_err(|e| format!("invalid wire: {e}"))?;
+        policy.add_wire(MethodWire::new(
+            MemberKey::new(
+                &wire.target_class,
+                &wire.target_name,
+                &wire.target_descriptor,
+            ),
+            MemberKey::new(
+                &wire.replacement_class,
+                &wire.replacement_name,
+                &wire.replacement_descriptor,
+            ),
+        ));
+    }
+    Ok((policy, device))
 }
 
 #[cfg(feature = "vm")]
@@ -2217,6 +2520,7 @@ fn execute_in_sandbox_session(
     mut runidbg_bridge: Option<crate::commands::runidbg::RunidbgBridge>,
     main_req: &dexrs_plugin::EvalRequest,
     setup_calls: &[EvalSetupCall],
+    construct_args: &[(usize, String)],
 ) -> std::result::Result<dexrs_vm::SandboxReport, String> {
     let trace_limit = policy.trace.limit;
     let mut sb_session = dexrs_vm::SandboxSession::new(program, lift, session, apk_ctx, policy);
@@ -2227,6 +2531,7 @@ fn execute_in_sandbox_session(
     let mut acc_missing_env: Vec<dexrs_vm::MissingEnv> = Vec::new();
     let mut acc_trace: Vec<dexrs_plugin::EvalTraceEntry> = Vec::new();
     let mut acc_artifacts: Vec<EvalArtifact> = Vec::new();
+    let mut acc_events: Vec<EvalCapturedEvent> = Vec::new();
 
     for (idx, setup) in setup_calls.iter().enumerate() {
         let setup_mid = resolve_method_override(program, &setup.target)?;
@@ -2244,6 +2549,7 @@ fn execute_in_sandbox_session(
         let setup_report = sb_session.call(&setup_req);
         merge_missing_env(&mut acc_missing_env, setup_report.missing_env);
         merge_artifacts(&mut acc_artifacts, setup_report.artifacts);
+        merge_events(&mut acc_events, setup_report.events);
         if main_req.trace_calls && !setup_report.response.trace.is_empty() {
             acc_trace.extend(setup_report.response.trace);
             if let Some(limit) = trace_limit {
@@ -2283,10 +2589,11 @@ fn execute_in_sandbox_session(
         }
     }
 
-    let mut main_report = sb_session.call(main_req);
+    let mut main_report = sb_session.call_with_constructed_args(main_req, construct_args);
     merge_missing_env(&mut acc_missing_env, main_report.missing_env);
     main_report.missing_env = acc_missing_env;
     merge_artifacts(&mut acc_artifacts, main_report.artifacts);
+    merge_events(&mut acc_events, main_report.events);
     drop(sb_session);
     if let Some(bridge) = runidbg_bridge.as_mut() {
         merge_artifacts(
@@ -2295,6 +2602,7 @@ fn execute_in_sandbox_session(
         );
     }
     main_report.artifacts = acc_artifacts;
+    main_report.events = acc_events;
     if main_req.trace_calls && !acc_trace.is_empty() {
         acc_trace.extend(main_report.response.trace);
         if let Some(limit) = trace_limit {
@@ -2317,49 +2625,31 @@ pub(crate) fn run_sandbox_with_options(
     opts: &dexrs_plugin::EvalOptions,
     jdk: &JdkChoice,
 ) -> std::result::Result<EvalReport, String> {
-    use dexrs_vm::{DeviceProfile, MemberKey, MethodWire, MissingEnvKind, SandboxPolicy};
+    run_sandbox_with_options_and_constructed(program, lift, session, apk_ctx, req, opts, jdk, &[])
+}
 
+#[cfg(feature = "vm")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_sandbox_with_options_and_constructed(
+    program: &dexrs_model::Program<'_>,
+    lift: &(
+         dyn Fn(dexrs_model::MethodId, &mut dexrs_ir::Fuel) -> Option<dexrs_ir::MethodIr> + Sync
+     ),
+    session: Option<&dyn dexrs_plugin::JdkSession>,
+    apk_ctx: Option<&dyn dexrs_plugin::EvalApkContext>,
+    req: &dexrs_plugin::EvalRequest,
+    opts: &dexrs_plugin::EvalOptions,
+    jdk: &JdkChoice,
+    construct_args: &[(usize, String)],
+) -> std::result::Result<EvalReport, String> {
     let effective_min_sdk = opts
         .min_sdk
         .or_else(|| apk_ctx.and_then(dexrs_plugin::EvalApkContext::min_sdk))
         .unwrap_or(DEFAULT_SANDBOX_MIN_SDK);
 
-    let device = match opts.device.as_deref() {
-        Some(name) => DeviceProfile::from_name(name).ok_or_else(|| {
-            format!(
-                "unknown device profile `{name}`: expected one of pixel8pro, pixel5, s24ultra, xiaomi14"
-            )
-        })?,
-        None => DeviceProfile::default(),
-    };
+    let (policy, device) = build_sandbox_policy(opts, effective_min_sdk)?;
 
-    let mut policy = SandboxPolicy::new()
-        .with_silent_logging(opts.silent_logging)
-        .with_device(device)
-        .with_trace(dexrs_vm::TraceConfig {
-            limit: opts.trace_limit,
-            program_only: opts.trace_program_only,
-            include: opts.trace_include.clone(),
-            exclude: opts.trace_exclude.clone(),
-        });
-    policy.min_sdk = effective_min_sdk;
-    for wire in &opts.wires {
-        wire.check().map_err(|e| format!("invalid wire: {e}"))?;
-        policy.add_wire(MethodWire::new(
-            MemberKey::new(
-                &wire.target_class,
-                &wire.target_name,
-                &wire.target_descriptor,
-            ),
-            MemberKey::new(
-                &wire.replacement_class,
-                &wire.replacement_name,
-                &wire.replacement_descriptor,
-            ),
-        ));
-    }
-
-    let runidbg_bridge = if opts.use_runidbg {
+    let runidbg_bridge = if opts.use_runidbg || opts.runidbg_path.is_some() {
         Some(crate::commands::runidbg::RunidbgBridge::spawn(
             opts.runidbg_path.as_deref(),
             apk_ctx,
@@ -2383,6 +2673,7 @@ pub(crate) fn run_sandbox_with_options(
             runidbg_bridge,
             &run_req,
             &opts.setup_calls,
+            construct_args,
         )?
     } else {
         let overlay_dexes = load_overlays(&opts.overlays, effective_min_sdk, jdk)?;
@@ -2453,40 +2744,664 @@ pub(crate) fn run_sandbox_with_options(
             runidbg_bridge,
             &combined_req,
             &opts.setup_calls,
+            construct_args,
         )?
     };
 
-    let missing_env = vm_report
-        .missing_env
-        .into_iter()
-        .map(|m| {
-            let kind = match m.kind {
-                MissingEnvKind::Method => "method",
-                MissingEnvKind::NativeMethod => "native_method",
-                MissingEnvKind::StaticField => "static_field",
-                MissingEnvKind::InstanceField => "instance_field",
-            };
-            EvalMissingEnv {
-                kind: kind.to_owned(),
-                class: m.class,
-                name: m.name,
-                descriptor: m.descriptor,
-                reason: m.reason,
-                caller: m.caller,
-                suggested_mock: m.suggested_mock,
-            }
-        })
-        .collect();
+    Ok(convert_sandbox_report(vm_report))
+}
 
-    Ok(EvalReport {
-        response: vm_report.response,
-        missing_env,
-        artifacts: vm_report.artifacts,
-    })
+// ---------------------------------------------------------------------------
+// Persistent multi-turn eval session worker pool (zero-unsafe stack ownership)
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "vm")]
+static EVAL_SESSION_THREAD_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Commands sent from [`EvalSessionPool`] callers to a live background session worker thread.
+#[cfg(feature = "vm")]
+enum EvalSessionCmd {
+    Call {
+        req: Box<dexrs_plugin::EvalSessionCallRequest>,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<EvalReport, String>>,
+    },
+    Close {
+        reply: std::sync::mpsc::SyncSender<dexrs_plugin::EvalSessionCloseResult>,
+    },
+}
+
+/// Handle to one live background eval session worker thread.
+#[cfg(feature = "vm")]
+struct LiveEvalSessionHandle {
+    tx: std::sync::mpsc::Sender<EvalSessionCmd>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Drop guard marking a session worker as exited even on early error return.
+#[cfg(feature = "vm")]
+struct SessionAliveGuard(Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(feature = "vm")]
+impl Drop for SessionAliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Zero-`unsafe` bounded pool of background persistent [`dexrs_vm::SandboxSession`] worker threads.
+///
+/// Each worker thread owns its `Arc<dyn EvalApkContext>`, target & overlay DEX buffers,
+/// [`dexrs_model::Program`], [`dexrs_vm::SandboxSession`], [`LazyJdkSession`], and optional
+/// [`crate::commands::runidbg::RunidbgBridge`] directly on its stack, persisting live heap,
+/// statics, `SharedPreferences`, VFS, `JdkSession`, and warm ARM64 `runidbg` memory across
+/// multi-turn calls.
+#[cfg(feature = "vm")]
+pub(crate) struct EvalSessionPool {
+    jdk: JdkChoice,
+    sessions: std::sync::Mutex<HashMap<String, LiveEvalSessionHandle>>,
 }
 
 #[cfg(feature = "vm")]
-fn collect_dex_class_descriptors(dex: &dexrs_format::Dex<'_>, out: &mut HashSet<String>) {
+impl std::fmt::Debug for EvalSessionPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.sessions.try_lock().ok().map_or(0, |map| map.len());
+        f.debug_struct("EvalSessionPool")
+            .field("jdk", &self.jdk)
+            .field("live_sessions", &count)
+            .finish()
+    }
+}
+
+#[cfg(feature = "vm")]
+impl EvalSessionPool {
+    /// Creates a new empty bounded eval session pool.
+    #[must_use]
+    pub(crate) fn new(jdk: JdkChoice) -> Self {
+        Self {
+            jdk,
+            sessions: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Reaps any exited session handles from `map` and returns their join handles so the caller
+    /// can join them after releasing the pool mutex.
+    fn reap_dead_handles(
+        map: &mut HashMap<String, LiveEvalSessionHandle>,
+    ) -> Vec<std::thread::JoinHandle<()>> {
+        let dead_ids: Vec<String> = map
+            .iter()
+            .filter(|(_, handle)| !handle.alive.load(Ordering::Acquire))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut joins = Vec::with_capacity(dead_ids.len());
+        for id in dead_ids {
+            if let Some(mut handle) = map.remove(&id) {
+                drop(handle.tx);
+                if let Some(join) = handle.join.take() {
+                    joins.push(join);
+                }
+            }
+        }
+        joins
+    }
+
+    /// Spawns a persistent sandbox worker thread for `apk_ctx` and `opts`, running any
+    /// `opts.setup_calls` before returning the opaque `session_id` and `setup_reports`.
+    pub(crate) fn open(
+        &self,
+        apk_ctx: Arc<dyn dexrs_plugin::EvalApkContext>,
+        opts: &dexrs_plugin::EvalOptions,
+    ) -> std::result::Result<dexrs_plugin::EvalSessionOpenResult, String> {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<EvalSessionCmd>();
+        let (init_tx, init_rx) =
+            std::sync::mpsc::sync_channel::<std::result::Result<Vec<EvalReport>, String>>(1);
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let session_id = format!("eval-sess-{}", generate_overlay_entropy_hex());
+
+        let (reaped_joins, at_capacity) = {
+            let mut map = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let reaped = Self::reap_dead_handles(&mut map);
+            if map.len() >= MAX_LIVE_EVAL_SESSIONS {
+                (reaped, true)
+            } else {
+                map.insert(
+                    session_id.clone(),
+                    LiveEvalSessionHandle {
+                        tx: cmd_tx,
+                        alive: Arc::clone(&alive),
+                        join: None,
+                    },
+                );
+                (reaped, false)
+            }
+        };
+        for join in reaped_joins {
+            let _ = join.join();
+        }
+        if at_capacity {
+            return Err(format!(
+                "maximum live eval sessions ({MAX_LIVE_EVAL_SESSIONS}) reached; close an existing session first"
+            ));
+        }
+
+        let worker_opts = opts.clone();
+        let worker_jdk = self.jdk.clone();
+        let thread_seq = EVAL_SESSION_THREAD_SEQ.fetch_add(1, Ordering::Relaxed);
+        let spawn_res = std::thread::Builder::new()
+            .name(format!("dexrs-eval-sess-{thread_seq}"))
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                run_eval_session_worker(
+                    &apk_ctx,
+                    &worker_opts,
+                    &worker_jdk,
+                    &cmd_rx,
+                    &init_tx,
+                    alive,
+                );
+            });
+
+        let join_handle = match spawn_res {
+            Ok(join) => join,
+            Err(err) => {
+                let mut map = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.remove(&session_id);
+                return Err(format!("failed to spawn eval session worker thread: {err}"));
+            }
+        };
+
+        match init_rx.recv() {
+            Ok(Ok(setup_reports)) => {
+                let leftover_join = {
+                    let mut map = self
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(handle) = map.get_mut(&session_id) {
+                        handle.join = Some(join_handle);
+                        None
+                    } else {
+                        Some(join_handle)
+                    }
+                };
+                if let Some(join) = leftover_join {
+                    let _ = join.join();
+                }
+                Ok(dexrs_plugin::EvalSessionOpenResult {
+                    session_id: session_id.into_boxed_str(),
+                    setup_reports,
+                })
+            }
+            Ok(Err(err)) => {
+                let removed = {
+                    let mut map = self
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    map.remove(&session_id)
+                };
+                drop(removed);
+                let _ = join_handle.join();
+                Err(err)
+            }
+            Err(_) => {
+                let removed = {
+                    let mut map = self
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    map.remove(&session_id)
+                };
+                drop(removed);
+                let _ = join_handle.join();
+                Err("eval session worker exited unexpectedly during initialization".to_owned())
+            }
+        }
+    }
+
+    /// Executes one method call inside the live persistent session `session_id`.
+    pub(crate) fn call(
+        &self,
+        session_id: &str,
+        req: &dexrs_plugin::EvalSessionCallRequest,
+    ) -> std::result::Result<EvalReport, String> {
+        let (tx_opt, reaped_joins) = {
+            let mut map = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let reaped = Self::reap_dead_handles(&mut map);
+            let tx = map.get(session_id).map(|handle| handle.tx.clone());
+            (tx, reaped)
+        };
+        for join in reaped_joins {
+            let _ = join.join();
+        }
+        let tx = tx_opt.ok_or_else(|| format!("unknown or expired eval session `{session_id}`"))?;
+
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        if tx
+            .send(EvalSessionCmd::Call {
+                req: Box::new(req.clone()),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            drop(tx);
+            let removed = {
+                let mut map = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.remove(session_id)
+            };
+            if let Some(mut handle) = removed {
+                drop(handle.tx);
+                if let Some(join) = handle.join.take() {
+                    let _ = join.join();
+                }
+            }
+            return Err(format!("eval session `{session_id}` has already closed"));
+        }
+
+        if let Ok(res) = reply_rx.recv() {
+            res
+        } else {
+            drop(tx);
+            let removed = {
+                let mut map = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.remove(session_id)
+            };
+            if let Some(mut handle) = removed {
+                drop(handle.tx);
+                if let Some(join) = handle.join.take() {
+                    let _ = join.join();
+                }
+            }
+            Err(format!(
+                "eval session `{session_id}` terminated unexpectedly during call"
+            ))
+        }
+    }
+
+    /// Closes the live persistent session `session_id`, shutting down its worker thread and
+    /// returning accumulated call/fuel statistics and all captured artifacts & events.
+    pub(crate) fn close(
+        &self,
+        session_id: &str,
+    ) -> std::result::Result<dexrs_plugin::EvalSessionCloseResult, String> {
+        let (handle_opt, reaped_joins) = {
+            let mut map = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let handle = map.remove(session_id);
+            let reaped = Self::reap_dead_handles(&mut map);
+            (handle, reaped)
+        };
+        for join in reaped_joins {
+            let _ = join.join();
+        }
+        let Some(mut handle) = handle_opt else {
+            return Err(format!(
+                "unknown or already closed eval session `{session_id}`"
+            ));
+        };
+
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        let send_ok = handle
+            .tx
+            .send(EvalSessionCmd::Close { reply: reply_tx })
+            .is_ok();
+        drop(handle.tx);
+
+        let res = if send_ok {
+            reply_rx
+                .recv()
+                .map_err(|_| format!("eval session `{session_id}` expired before close completed"))
+        } else {
+            Err(format!("eval session `{session_id}` has already expired"))
+        };
+        if let Some(join) = handle.join.take() {
+            let _ = join.join();
+        }
+        res
+    }
+}
+
+#[cfg(feature = "vm")]
+impl Drop for EvalSessionPool {
+    fn drop(&mut self) {
+        let handles: Vec<LiveEvalSessionHandle> = {
+            let mut map = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.drain().map(|(_, handle)| handle).collect()
+        };
+        let mut joins = Vec::with_capacity(handles.len());
+        for mut handle in handles {
+            drop(handle.tx);
+            if let Some(join) = handle.join.take() {
+                joins.push(join);
+            }
+        }
+        for join in joins {
+            let _ = join.join();
+        }
+    }
+}
+
+#[cfg(feature = "vm")]
+fn run_eval_session_worker(
+    apk_ctx: &Arc<dyn dexrs_plugin::EvalApkContext>,
+    opts: &dexrs_plugin::EvalOptions,
+    jdk: &JdkChoice,
+    cmd_rx: &std::sync::mpsc::Receiver<EvalSessionCmd>,
+    init_tx: &std::sync::mpsc::SyncSender<std::result::Result<Vec<EvalReport>, String>>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+) {
+    let _alive_guard = SessionAliveGuard(alive);
+
+    let effective_min_sdk = opts
+        .min_sdk
+        .or_else(|| apk_ctx.min_sdk())
+        .unwrap_or(DEFAULT_SANDBOX_MIN_SDK);
+
+    let (policy, device) = match build_sandbox_policy(opts, effective_min_sdk) {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = init_tx.send(Err(err));
+            return;
+        }
+    };
+
+    let Some(target_sources) = apk_ctx.dex_sources() else {
+        let _ = init_tx.send(Err(
+            "cannot open eval session: read-only target DEX sources are unavailable".to_owned(),
+        ));
+        return;
+    };
+
+    let overlay_dexes = if opts.overlays.is_empty() {
+        Vec::new()
+    } else {
+        match load_overlays(&opts.overlays, effective_min_sdk, jdk) {
+            Ok(dexes) => dexes,
+            Err(err) => {
+                let _ = init_tx.send(Err(err));
+                return;
+            }
+        }
+    };
+
+    let fw = match cached_embedded_framework() {
+        Ok(fw) => fw,
+        Err(err) => {
+            let _ = init_tx.send(Err(format!(
+                "cannot load embedded framework class set: {err}"
+            )));
+            return;
+        }
+    };
+
+    let mut program = dexrs_model::Program::new();
+    if let Err(err) = program.set_framework(fw) {
+        let _ = init_tx.send(Err(format!("cannot attach framework class set: {err}")));
+        return;
+    }
+
+    let mut target_classes = HashSet::new();
+    for src in &target_sources {
+        let dex = match dexrs_format::Dex::open_at(&src.bytes, src.header_offset) {
+            Ok(d) => d,
+            Err(err) => {
+                let _ = init_tx.send(Err(format!(
+                    "cannot reopen target DEX `{}`: {err}",
+                    src.label
+                )));
+                return;
+            }
+        };
+        if !overlay_dexes.is_empty() {
+            collect_dex_class_descriptors(&dex, &mut target_classes);
+        }
+        if let Err(err) = program.add_dex_with(
+            &src.label,
+            dex,
+            dexrs_model::Role::Primary,
+            src.art_loadable,
+        ) {
+            let _ = init_tx.send(Err(format!("cannot add target DEX `{}`: {err}", src.label)));
+            return;
+        }
+    }
+
+    if !overlay_dexes.is_empty() {
+        if let Err(err) = check_overlay_collisions(&target_classes, &overlay_dexes) {
+            let _ = init_tx.send(Err(err));
+            return;
+        }
+        for (label, bytes) in &overlay_dexes {
+            let dex = match dexrs_format::Dex::open(bytes) {
+                Ok(d) => d,
+                Err(err) => {
+                    let _ = init_tx.send(Err(format!("invalid overlay DEX `{label}`: {err}")));
+                    return;
+                }
+            };
+            if let Err(err) = program.add_dex_with(label, dex, dexrs_model::Role::Primary, true) {
+                let _ = init_tx.send(Err(format!("cannot add overlay DEX `{label}`: {err}")));
+                return;
+            }
+        }
+    }
+
+    if let Err(err) = program.finish() {
+        let _ = init_tx.send(Err(format!("cannot finish eval session program: {err}")));
+        return;
+    }
+
+    let use_jdk = *jdk != JdkChoice::Off;
+    let api = crate::jdkhelper::ApiRange {
+        min: effective_min_sdk,
+        max: crate::jdkhelper::CLASS_SET_API.max(effective_min_sdk),
+    };
+    let lazy_jdk = use_jdk.then(|| LazyJdkSession::new(jdk.clone(), api, true));
+    let jdk_ref: Option<&dyn dexrs_plugin::JdkSession> = lazy_jdk
+        .as_ref()
+        .map(|s| s as &dyn dexrs_plugin::JdkSession);
+    let apk_ref: Option<&dyn dexrs_plugin::EvalApkContext> = Some(apk_ctx.as_ref());
+
+    let mut runidbg_bridge = if opts.use_runidbg || opts.runidbg_path.is_some() {
+        match crate::commands::runidbg::RunidbgBridge::spawn(
+            opts.runidbg_path.as_deref(),
+            apk_ref,
+            device,
+        ) {
+            Ok(bridge) => Some(bridge),
+            Err(err) => {
+                let _ = init_tx.send(Err(err));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
+    let base_capture_calls = opts.capture_calls.clone();
+    let base_http_mocks = opts.http_mocks.clone();
+
+    let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
+        dexrs_lift::lift_method(&program, m, fuel).ok()
+    };
+    let mut sb_session = dexrs_vm::SandboxSession::new(&program, &lift, jdk_ref, apk_ref, policy);
+    if let Some(bridge) = runidbg_bridge.as_mut() {
+        sb_session = sb_session.with_jni_bridge(bridge);
+    }
+
+    let mut total_calls: u64 = 0;
+    let mut total_fuel: u64 = 0;
+    let mut setup_reports = Vec::with_capacity(opts.setup_calls.len());
+
+    for (idx, setup) in opts.setup_calls.iter().enumerate() {
+        let setup_mid = match resolve_method_override(&program, &setup.target) {
+            Ok(mid) => mid,
+            Err(err) => {
+                let _ = init_tx.send(Err(err));
+                return;
+            }
+        };
+        let setup_desc = program.symbols().method_descriptor(setup_mid);
+        let setup_req = dexrs_plugin::EvalRequest {
+            method: setup_mid,
+            args: setup.args.clone(),
+            mocks: Vec::new(),
+            max_fuel: DEFAULT_FUEL,
+            max_depth: DEFAULT_DEPTH,
+            use_jdk_helper: use_jdk,
+            trace_calls: false,
+            caller: None,
+        };
+        let setup_report = sb_session.call(&setup_req);
+        total_calls = total_calls.saturating_add(1);
+        total_fuel = total_fuel.saturating_add(setup_report.response.fuel_used);
+        match setup_report.response.status {
+            EvalStatus::Returned | EvalStatus::Void => {
+                setup_reports.push(convert_sandbox_report(setup_report));
+            }
+            EvalStatus::Threw => {
+                let cls = setup_report
+                    .response
+                    .threw_class
+                    .as_deref()
+                    .unwrap_or("<unknown>");
+                let msg = setup_report.response.threw_message.as_deref().unwrap_or("");
+                let suffix = if msg.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {msg}")
+                };
+                let _ = init_tx.send(Err(format!(
+                    "setup call #{} ({setup_desc}) threw {cls}{suffix}",
+                    idx + 1
+                )));
+                return;
+            }
+            EvalStatus::Refused => {
+                let reason = setup_report
+                    .response
+                    .refusal
+                    .as_deref()
+                    .unwrap_or("refused");
+                let _ = init_tx.send(Err(format!(
+                    "setup call #{} ({setup_desc}) refused: {reason}",
+                    idx + 1
+                )));
+                return;
+            }
+        }
+    }
+
+    if init_tx.send(Ok(setup_reports)).is_err() {
+        return;
+    }
+
+    let close_reply = loop {
+        match cmd_rx.recv_timeout(SESSION_IDLE_TIMEOUT) {
+            Ok(EvalSessionCmd::Call { req, reply }) => {
+                let res = (|| -> std::result::Result<EvalReport, String> {
+                    let mid = resolve_method_override(&program, &req.target)?;
+                    let trace_cfg = dexrs_vm::TraceConfig {
+                        limit: req.options.trace_limit,
+                        program_only: req.options.trace_program_only,
+                        include: req.options.trace_include.clone(),
+                        exclude: req.options.trace_exclude.clone(),
+                    };
+                    let effective_captures = if req.options.capture_calls.is_empty() {
+                        base_capture_calls.clone()
+                    } else {
+                        let mut merged = base_capture_calls.clone();
+                        for pat in &req.options.capture_calls {
+                            if !merged.contains(pat) {
+                                merged.push(pat.clone());
+                            }
+                        }
+                        merged
+                    };
+                    let effective_http_mocks = if req.options.http_mocks.is_empty() {
+                        base_http_mocks.clone()
+                    } else {
+                        let mut merged = req.options.http_mocks.clone();
+                        merged.extend(base_http_mocks.iter().cloned());
+                        merged
+                    };
+                    sb_session.update_call_policy(
+                        trace_cfg,
+                        effective_captures,
+                        effective_http_mocks,
+                    );
+
+                    let eval_req = dexrs_plugin::EvalRequest {
+                        method: mid,
+                        args: req.args,
+                        mocks: req.mocks,
+                        max_fuel: req.max_fuel.min(dexrs_vm::MAX_SANDBOX_FUEL),
+                        max_depth: req.max_depth.clamp(1, MAX_DEPTH),
+                        use_jdk_helper: req.use_jdk_helper && use_jdk,
+                        trace_calls: req.trace_calls,
+                        caller: req.caller,
+                    };
+                    let sb_report = sb_session.call(&eval_req);
+                    total_calls = total_calls.saturating_add(1);
+                    total_fuel = total_fuel.saturating_add(sb_report.response.fuel_used);
+                    Ok(convert_sandbox_report(sb_report))
+                })();
+                let _ = reply.send(res);
+            }
+            Ok(EvalSessionCmd::Close { reply }) => break Some(reply),
+            Err(
+                std::sync::mpsc::RecvTimeoutError::Timeout
+                | std::sync::mpsc::RecvTimeoutError::Disconnected,
+            ) => break None,
+        }
+    };
+
+    if let Some(reply) = close_reply {
+        let mut artifacts = sb_session.artifacts();
+        let events = sb_session.events().to_vec();
+        drop(sb_session);
+        if let Some(bridge) = runidbg_bridge.as_mut() {
+            merge_artifacts(
+                &mut artifacts,
+                dexrs_vm::JniBridgeHost::take_artifacts(bridge),
+            );
+        }
+        let _ = reply.send(dexrs_plugin::EvalSessionCloseResult {
+            closed: true,
+            total_calls,
+            total_fuel,
+            artifacts,
+            events,
+        });
+    }
+}
+
+#[cfg(feature = "vm")]
+pub(crate) fn collect_dex_class_descriptors(
+    dex: &dexrs_format::Dex<'_>,
+    out: &mut HashSet<String>,
+) {
     for cd in &dex.class_defs() {
         if let Ok(desc) = dex.type_desc(cd.class) {
             out.insert(desc.to_string_lossy().into_owned());
@@ -2518,7 +3433,7 @@ public final class Vm {
 ";
 
 #[cfg(feature = "vm")]
-fn check_overlay_collisions(
+pub(crate) fn check_overlay_collisions(
     target_classes: &HashSet<String>,
     overlay_dexes: &[(String, Vec<u8>)],
 ) -> std::result::Result<(), String> {
@@ -2551,7 +3466,7 @@ fn check_overlay_collisions(
 }
 
 #[cfg(feature = "vm")]
-fn load_overlays(
+pub(crate) fn load_overlays(
     overlays: &[EvalOverlay],
     min_sdk: u32,
     jdk: &JdkChoice,
@@ -3138,7 +4053,7 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
 
 /// Maximum captured binary artifacts serialized inline in CLI `--json` output (matches
 /// `dexrs-server`'s `MAX_INLINE_ARTIFACTS`).
-const MAX_INLINE_ARTIFACTS: usize = 64;
+pub(crate) const MAX_INLINE_ARTIFACTS: usize = 64;
 
 /// Maximum raw byte length of a single captured artifact inlined as `"base64"` in CLI `--json`
 /// output (256 KiB; matches `dexrs-server`'s `MAX_INLINE_ARTIFACT_B64_BYTES`).
@@ -3147,6 +4062,18 @@ const MAX_INLINE_ARTIFACT_B64_BYTES: usize = 256 * 1024;
 /// Maximum cumulative raw byte length across all captured artifacts inlined as `"base64"` in one
 /// CLI `--json` response (2 MiB; matches `dexrs-server`'s `MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES`).
 pub const MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum captured runtime events serialized inline in CLI `--json` output (matches
+/// `dexrs-server`'s `MAX_INLINE_EVENTS`).
+pub const MAX_INLINE_EVENTS: usize = 128;
+
+/// Maximum raw byte length of a single captured event body inlined as `"body_base64"` in CLI
+/// `--json` output (64 KiB; matches `dexrs-server`'s `MAX_INLINE_EVENT_BODY_BYTES`).
+pub const MAX_INLINE_EVENT_BODY_BYTES: usize = 64 * 1024;
+
+/// Maximum cumulative raw byte length across all captured event bodies inlined as `"body_base64"`
+/// in one CLI `--json` response (1 MiB; matches `dexrs-server`'s `MAX_TOTAL_INLINE_EVENT_BODY_BYTES`).
+pub const MAX_TOTAL_INLINE_EVENT_BODY_BYTES: usize = 1024 * 1024;
 
 /// Maximum ASCII character length of the sanitized basename portion of a dumped artifact filename.
 #[cfg(any(feature = "vm", test))]
@@ -3218,7 +4145,7 @@ fn artifact_dump_filename(idx: usize, artifact: &EvalArtifact) -> std::io::Resul
 /// Walks every component of `dir`, rejecting any existing symlink component and creating missing
 /// directories with mode `0700` on Unix.
 #[cfg(any(feature = "vm", test))]
-fn ensure_symlink_safe_dump_dir(dir: &Path) -> Result<()> {
+pub(crate) fn ensure_symlink_safe_dump_dir(dir: &Path) -> Result<()> {
     use std::path::Component;
 
     if dir.as_os_str().is_empty() {
@@ -3317,11 +4244,88 @@ fn ensure_symlink_safe_dump_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Atomically writes `bytes` to `dir/filename` via `create_new` + `rename` (mode `0600` on Unix),
+/// validating `dir` via [`ensure_symlink_safe_dump_dir`] and refusing to overwrite symlinks or
+/// non-regular files.
+#[cfg(any(feature = "vm", test))]
+pub(crate) fn atomic_write_in_dir(dir: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf> {
+    ensure_symlink_safe_dump_dir(dir)?;
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || filename.contains('\0')
+    {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing unsafe filename `{filename}`"),
+        )));
+    }
+    let pid = std::process::id();
+    let out_path = dir.join(filename);
+    let mut allocated: Option<(PathBuf, std::fs::File)> = None;
+    for _ in 0..16 {
+        let seq = DUMP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let cand = dir.join(format!(".dexrs-tmp-{pid}-{seq}"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        match opts.open(&cand) {
+            Ok(file) => {
+                allocated = Some((cand, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(Error::Io(e)),
+        }
+    }
+    let Some((tmp_path, mut file)) = allocated else {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate unique temporary file while writing output",
+        )));
+    };
+
+    let commit = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.flush()?;
+        drop(file);
+        match std::fs::symlink_metadata(&out_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "refusing to overwrite symlink or non-regular file `{}`",
+                            out_path.display()
+                        ),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        std::fs::rename(&tmp_path, &out_path)
+    })();
+    if let Err(e) = commit {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(Error::Io(e));
+    }
+    Ok(out_path)
+}
+
 /// Writes captured sandbox artifacts into `dir` using flat sanitized filenames and atomic
 /// `create_new` + `rename`, rejecting symlinks along `dir` and enforcing defense-in-depth count
 /// and cumulative byte caps.
 #[cfg(any(feature = "vm", test))]
-fn dump_artifacts_to_dir(dir: &Path, artifacts: &[EvalArtifact]) -> Result<Vec<PathBuf>> {
+pub(crate) fn dump_artifacts_to_dir(
+    dir: &Path,
+    artifacts: &[EvalArtifact],
+) -> Result<Vec<PathBuf>> {
     if artifacts.len() > MAX_DUMP_ARTIFACTS {
         return Err(Error::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -3351,7 +4355,6 @@ fn dump_artifacts_to_dir(dir: &Path, artifacts: &[EvalArtifact]) -> Result<Vec<P
 
     ensure_symlink_safe_dump_dir(dir)?;
 
-    let pid = std::process::id();
     let mut written_bytes: usize = 0;
     let mut dumped = Vec::with_capacity(artifacts.len());
     for (idx, artifact) in artifacts.iter().enumerate() {
@@ -3368,67 +4371,13 @@ fn dump_artifacts_to_dir(dir: &Path, artifacts: &[EvalArtifact]) -> Result<Vec<P
             })?;
 
         let filename = artifact_dump_filename(idx, artifact)?;
-        let out_path = dir.join(&filename);
-
-        let mut allocated: Option<(PathBuf, std::fs::File)> = None;
-        for _ in 0..16 {
-            let seq = DUMP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let cand = dir.join(format!(".dexrs-tmp-{pid}-{idx}-{seq}"));
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                opts.mode(0o600);
-            }
-            match opts.open(&cand) {
-                Ok(file) => {
-                    allocated = Some((cand, file));
-                    break;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(Error::Io(e)),
-            }
-        }
-        let Some((tmp_path, mut file)) = allocated else {
-            return Err(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                "failed to allocate unique temporary file while dumping artifacts",
-            )));
-        };
-
-        let commit = (|| -> std::io::Result<()> {
-            file.write_all(&artifact.bytes)?;
-            file.flush()?;
-            drop(file);
-            match std::fs::symlink_metadata(&out_path) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            format!(
-                                "refusing to overwrite symlink or non-regular file `{}`",
-                                out_path.display()
-                            ),
-                        ));
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            std::fs::rename(&tmp_path, &out_path)
-        })();
-        if let Err(e) = commit {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(Error::Io(e));
-        }
-
+        let out_path = atomic_write_in_dir(dir, &filename, &artifact.bytes)?;
         dumped.push(out_path);
     }
     Ok(dumped)
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for &b in bytes {
         let _ = write!(out, "{b:02x}");
@@ -3480,7 +4429,7 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn artifact_to_json(
+pub(crate) fn artifact_to_json(
     artifact: &EvalArtifact,
     dumped_path: Option<&Path>,
     remaining_inline_bytes: &mut usize,
@@ -3515,8 +4464,62 @@ fn artifact_to_json(
     JsonValue::Object(members)
 }
 
-/// Serializes an [`EvalReport`] to a [`JsonValue`], appending `missing_env` and
-/// `captured_artifacts` whenever non-empty.
+pub(crate) fn events_to_json(events: &[EvalCapturedEvent]) -> (Vec<JsonValue>, bool) {
+    let mut remaining_inline_bytes = MAX_TOTAL_INLINE_EVENT_BODY_BYTES;
+    let items: Vec<JsonValue> = events
+        .iter()
+        .take(MAX_INLINE_EVENTS)
+        .map(|ev| event_to_json(ev, &mut remaining_inline_bytes))
+        .collect();
+    (items, events.len() > MAX_INLINE_EVENTS)
+}
+
+fn event_to_json(event: &EvalCapturedEvent, remaining_inline_bytes: &mut usize) -> JsonValue {
+    let mut members = vec![
+        ("kind".to_owned(), JsonValue::str(event.kind.as_str())),
+        ("target".to_owned(), JsonValue::str(&event.target)),
+        ("detail".to_owned(), JsonValue::str(&event.detail)),
+    ];
+    if let Some(body) = &event.body {
+        let head = body.get(..16).unwrap_or(body);
+        members.push((
+            "body_size".to_owned(),
+            JsonValue::Number(body.len().to_string()),
+        ));
+        members.push((
+            "body_head_hex".to_owned(),
+            JsonValue::str(&encode_hex(head)),
+        ));
+        if body.len() <= MAX_INLINE_EVENT_BODY_BYTES && body.len() <= *remaining_inline_bytes {
+            *remaining_inline_bytes -= body.len();
+            members.push((
+                "body_base64".to_owned(),
+                JsonValue::str(&encode_base64(body)),
+            ));
+        } else {
+            members.push(("body_base64_truncated".to_owned(), JsonValue::Bool(true)));
+        }
+    }
+    JsonValue::Object(members)
+}
+
+pub(crate) fn missing_env_item_to_json(m: &dexrs_plugin::EvalMissingEnv) -> JsonValue {
+    JsonValue::object([
+        ("kind", JsonValue::str(&m.kind)),
+        ("class", JsonValue::str(&m.class)),
+        ("name", JsonValue::str(&m.name)),
+        ("descriptor", JsonValue::str(&m.descriptor)),
+        ("reason", JsonValue::str(&m.reason)),
+        (
+            "caller",
+            m.caller.as_deref().map_or(JsonValue::Null, JsonValue::str),
+        ),
+        ("suggested_mock", JsonValue::str(&m.suggested_mock)),
+    ])
+}
+
+/// Serializes an [`EvalReport`] to a [`JsonValue`], appending `missing_env`,
+/// `captured_artifacts`, and `captured_events` whenever non-empty.
 #[must_use]
 pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
     eval_report_to_json_with_dumps(report, &[])
@@ -3529,20 +4532,7 @@ fn eval_report_to_json_with_dumps(report: &EvalReport, dumped_paths: &[PathBuf])
             let items: Vec<JsonValue> = report
                 .missing_env
                 .iter()
-                .map(|m| {
-                    JsonValue::object([
-                        ("kind", JsonValue::str(&m.kind)),
-                        ("class", JsonValue::str(&m.class)),
-                        ("name", JsonValue::str(&m.name)),
-                        ("descriptor", JsonValue::str(&m.descriptor)),
-                        ("reason", JsonValue::str(&m.reason)),
-                        (
-                            "caller",
-                            m.caller.as_deref().map_or(JsonValue::Null, JsonValue::str),
-                        ),
-                        ("suggested_mock", JsonValue::str(&m.suggested_mock)),
-                    ])
-                })
+                .map(missing_env_item_to_json)
                 .collect();
             members.push(("missing_env".to_owned(), JsonValue::Array(items)));
         }
@@ -3565,6 +4555,16 @@ fn eval_report_to_json_with_dumps(report: &EvalReport, dumped_paths: &[PathBuf])
             if report.artifacts.len() > MAX_INLINE_ARTIFACTS {
                 members.push((
                     "captured_artifacts_truncated".to_owned(),
+                    JsonValue::Bool(true),
+                ));
+            }
+        }
+        if !report.events.is_empty() {
+            let (items, truncated) = events_to_json(&report.events);
+            members.push(("captured_events".to_owned(), JsonValue::Array(items)));
+            if truncated {
+                members.push((
+                    "captured_events_truncated".to_owned(),
                     JsonValue::Bool(true),
                 ));
             }
@@ -3610,39 +4610,7 @@ fn write_human(report: &EvalReport, dumped_paths: &[PathBuf], out: &mut dyn Writ
         }
     }
     if resp.status != EvalStatus::Returned && !report.missing_env.is_empty() {
-        writeln!(out, "missing_env:")?;
-        for m in &report.missing_env {
-            let sep = if m.descriptor.starts_with('(') {
-                ""
-            } else {
-                ":"
-            };
-            if let Some(caller) = &m.caller {
-                writeln!(
-                    out,
-                    "  [{}] {}->{}{}{} (from {}): {}",
-                    Safe(m.kind.as_str()),
-                    Safe(m.class.as_str()),
-                    Safe(m.name.as_str()),
-                    sep,
-                    Safe(m.descriptor.as_str()),
-                    Safe(caller.as_str()),
-                    Safe(m.reason.as_str()),
-                )?;
-            } else {
-                writeln!(
-                    out,
-                    "  [{}] {}->{}{}{}: {}",
-                    Safe(m.kind.as_str()),
-                    Safe(m.class.as_str()),
-                    Safe(m.name.as_str()),
-                    sep,
-                    Safe(m.descriptor.as_str()),
-                    Safe(m.reason.as_str()),
-                )?;
-            }
-            writeln!(out, "    suggest: {}", Safe(m.suggested_mock.as_str()))?;
-        }
+        write_missing_env_human(&report.missing_env, out)?;
     }
     if !resp.mutated_statics.is_empty() {
         writeln!(out, "mutated_statics:")?;
@@ -3680,6 +4648,9 @@ fn write_human(report: &EvalReport, dumped_paths: &[PathBuf], out: &mut dyn Writ
             }
         }
     }
+    if !report.events.is_empty() {
+        write_captured_events_human(&report.events, out)?;
+    }
     if !resp.trace.is_empty() {
         writeln!(out, "trace:")?;
         for entry in &resp.trace {
@@ -3694,6 +4665,78 @@ fn write_human(report: &EvalReport, dumped_paths: &[PathBuf], out: &mut dyn Writ
         }
     }
     writeln!(out, "fuel_used: {}", resp.fuel_used)?;
+    Ok(())
+}
+
+#[cfg(feature = "vm")]
+pub(crate) fn write_missing_env_human(
+    missing_env: &[EvalMissingEnv],
+    out: &mut dyn Write,
+) -> Result<()> {
+    writeln!(out, "missing_env:")?;
+    for m in missing_env {
+        let sep = if m.descriptor.starts_with('(') {
+            ""
+        } else {
+            ":"
+        };
+        if let Some(caller) = &m.caller {
+            writeln!(
+                out,
+                "  [{}] {}->{}{}{} (from {}): {}",
+                Safe(m.kind.as_str()),
+                Safe(m.class.as_str()),
+                Safe(m.name.as_str()),
+                sep,
+                Safe(m.descriptor.as_str()),
+                Safe(caller.as_str()),
+                Safe(m.reason.as_str()),
+            )?;
+        } else {
+            writeln!(
+                out,
+                "  [{}] {}->{}{}{}: {}",
+                Safe(m.kind.as_str()),
+                Safe(m.class.as_str()),
+                Safe(m.name.as_str()),
+                sep,
+                Safe(m.descriptor.as_str()),
+                Safe(m.reason.as_str()),
+            )?;
+        }
+        writeln!(out, "    suggest: {}", Safe(m.suggested_mock.as_str()))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "vm")]
+pub(crate) fn write_captured_events_human(
+    events: &[EvalCapturedEvent],
+    out: &mut dyn Write,
+) -> Result<()> {
+    writeln!(out, "captured_events:")?;
+    for (idx, ev) in events.iter().enumerate() {
+        if let Some(body) = &ev.body {
+            let head = body.get(..16).unwrap_or(body);
+            let head_hex = encode_hex(head);
+            writeln!(
+                out,
+                "  [{idx:02}] {} {} ({}; body={} bytes, head={head_hex})",
+                Safe(ev.kind.as_str()),
+                Safe(ev.target.as_ref()),
+                Safe(ev.detail.as_ref()),
+                body.len(),
+            )?;
+        } else {
+            writeln!(
+                out,
+                "  [{idx:02}] {} {} ({})",
+                Safe(ev.kind.as_str()),
+                Safe(ev.target.as_ref()),
+                Safe(ev.detail.as_ref()),
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -4753,13 +5796,16 @@ mod tests {
             response: resp.clone(),
             missing_env: Vec::new(),
             artifacts: Vec::new(),
+            events: Vec::new(),
         });
         assert!(empty_json.get("captured_artifacts").is_none());
+        assert!(empty_json.get("captured_events").is_none());
 
         let report = EvalReport {
             response: resp,
             missing_env: Vec::new(),
             artifacts: vec![art_small.clone(), art_large],
+            events: Vec::new(),
         };
         let dumps = vec![
             PathBuf::from("/tmp/out/00_dynamic_dex_in-memory-dex-0.dex"),
@@ -4968,6 +6014,7 @@ mod tests {
             },
             missing_env: Vec::new(),
             artifacts,
+            events: Vec::new(),
         };
         let json = eval_report_to_json(&report);
         let items = json.get("captured_artifacts").unwrap().items();
@@ -5028,5 +6075,250 @@ mod tests {
         assert_eq!(acc[0].bytes, b"v2");
         assert_eq!(acc[1].kind, EvalArtifactKind::DynamicDex);
         assert_eq!(acc[1].bytes, b"dex1");
+    }
+
+    #[test]
+    fn parses_constructed_args_capture_calls_and_http_mocks() {
+        assert_eq!(
+            parse_constructed_arg("context:").unwrap(),
+            Some("Landroid/content/Context;".to_owned())
+        );
+        assert_eq!(
+            parse_constructed_arg("ctx:").unwrap(),
+            Some("Landroid/content/Context;".to_owned())
+        );
+        assert!(parse_constructed_arg("context:extra").is_err());
+        assert!(parse_constructed_arg("ctx:1").is_err());
+        assert_eq!(
+            parse_constructed_arg("new:Lpkg/Bot;").unwrap(),
+            Some("Lpkg/Bot;".to_owned())
+        );
+        assert_eq!(
+            parse_constructed_arg("new:pkg.Bot").unwrap(),
+            Some("Lpkg/Bot;".to_owned())
+        );
+        assert_eq!(
+            parse_constructed_arg(r"new:pkg.\u0042ot").unwrap(),
+            Some("Lpkg/Bot;".to_owned())
+        );
+        assert!(parse_constructed_arg("new:").is_err());
+        assert!(parse_constructed_arg("new:[B").is_err());
+        assert_eq!(parse_constructed_arg("42").unwrap(), None);
+
+        assert!(validate_cli_arg("context:").is_ok());
+        assert!(validate_cli_arg("ctx:").is_ok());
+        assert!(validate_cli_arg("new:Lpkg/Bot;").is_ok());
+        assert!(validate_cli_arg("new:pkg.Bot").is_ok());
+
+        assert_eq!(
+            parse_capture_call_spec("Base64.decode").unwrap(),
+            "Base64.decode"
+        );
+        assert_eq!(
+            parse_capture_call_spec(r"Lpkg/\u0041;->f").unwrap(),
+            "Lpkg/A;->f"
+        );
+        assert!(parse_capture_call_spec("   ").is_err());
+
+        let m1 = parse_http_mock_spec(r#"https://c2.test/cmd={"ok":true}"#).unwrap();
+        assert_eq!(m1.url_prefix.as_ref(), "https://c2.test/cmd");
+        assert_eq!(m1.status, 200);
+        assert_eq!(m1.body, br#"{"ok":true}"#);
+
+        let m2 = parse_http_mock_spec("https://c2.test/bin=b64:SGVsbG8=").unwrap();
+        assert_eq!(m2.url_prefix.as_ref(), "https://c2.test/bin");
+        assert_eq!(m2.status, 200);
+        assert_eq!(m2.body, b"Hello");
+
+        let m3 = parse_http_mock_spec("https://c2.test/err=404:not found").unwrap();
+        assert_eq!(m3.url_prefix.as_ref(), "https://c2.test/err");
+        assert_eq!(m3.status, 404);
+        assert_eq!(m3.body, b"not found");
+
+        let m4 = parse_http_mock_spec("b64:SGVsbG8=").unwrap();
+        assert_eq!(m4.url_prefix.as_ref(), "");
+        assert_eq!(m4.status, 200);
+        assert_eq!(m4.body, b"Hello");
+
+        let m5 = parse_http_mock_spec("201:b64:SGVsbG8=").unwrap();
+        assert_eq!(m5.url_prefix.as_ref(), "");
+        assert_eq!(m5.status, 201);
+        assert_eq!(m5.body, b"Hello");
+
+        let m6 = parse_http_mock_spec("plain-body").unwrap();
+        assert_eq!(m6.url_prefix.as_ref(), "");
+        assert_eq!(m6.status, 200);
+        assert_eq!(m6.body, b"plain-body");
+
+        assert!(parse_http_mock_spec("999:bad").is_err());
+        assert!(parse_http_mock_spec("b64:%%%invalid%%%").is_err());
+    }
+
+    #[test]
+    fn eval_report_json_bounds_captured_events_and_bodies() {
+        use dexrs_plugin::EvalEventKind;
+
+        let base_resp = EvalResponse {
+            status: EvalStatus::Void,
+            value: None,
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 1,
+        };
+
+        // 17 events of 64 KiB each = 1088 KiB: first 16 fit 1 MiB cap, 17th truncates body_base64.
+        let chunk = vec![0xABu8; MAX_INLINE_EVENT_BODY_BYTES];
+        let events: Vec<EvalCapturedEvent> = (0..17)
+            .map(|i| EvalCapturedEvent {
+                kind: EvalEventKind::HttpRequest,
+                target: format!("https://c2.test/{i}").into(),
+                detail: "POST".into(),
+                body: Some(chunk.clone()),
+            })
+            .collect();
+        let json = eval_report_to_json(&EvalReport {
+            response: base_resp.clone(),
+            missing_env: Vec::new(),
+            artifacts: Vec::new(),
+            events,
+        });
+        assert!(json.get("captured_events_truncated").is_none());
+        let evs = json.get("captured_events").unwrap().items();
+        assert_eq!(evs.len(), 17);
+        for ev in &evs[..16] {
+            assert!(ev.get("body_base64").is_some());
+            assert!(ev.get("body_base64_truncated").is_none());
+        }
+        assert!(evs[16].get("body_base64").is_none());
+        assert_eq!(
+            evs[16]
+                .get("body_base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
+        );
+
+        // > 128 events truncates the list and sets captured_events_truncated: true.
+        let many: Vec<EvalCapturedEvent> = (0..130)
+            .map(|i| EvalCapturedEvent {
+                kind: EvalEventKind::DnsLookup,
+                target: format!("h{i}.test").into(),
+                detail: "getByName".into(),
+                body: None,
+            })
+            .collect();
+        let capped = eval_report_to_json(&EvalReport {
+            response: base_resp,
+            missing_env: Vec::new(),
+            artifacts: Vec::new(),
+            events: many,
+        });
+        assert_eq!(
+            capped.get("captured_events").unwrap().items().len(),
+            MAX_INLINE_EVENTS
+        );
+        assert_eq!(
+            capped
+                .get("captured_events_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_in_dir_validates_symlink_safe_dir_directly() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!(
+            "dexrs-atomic-write-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let real_dir = base.join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let sym_dir = base.join("sym");
+        symlink(&real_dir, &sym_dir).unwrap();
+
+        assert!(atomic_write_in_dir(&sym_dir, "report.json", b"{}").is_err());
+        assert!(!real_dir.join("report.json").exists());
+
+        let through_sym = sym_dir.join("nested");
+        assert!(atomic_write_in_dir(&through_sym, "report.json", b"{}").is_err());
+        assert!(!real_dir.join("nested").exists());
+
+        let written = atomic_write_in_dir(&real_dir, "report.json", b"{\"ok\":true}").unwrap();
+        assert_eq!(std::fs::read(&written).unwrap(), b"{\"ok\":true}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(feature = "vm")]
+    #[test]
+    fn eval_session_pool_close_and_drop_join_worker_threads() {
+        use std::sync::atomic::AtomicBool;
+
+        struct DropTrackingApkContext {
+            dropped: Arc<AtomicBool>,
+        }
+
+        impl Drop for DropTrackingApkContext {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::Release);
+            }
+        }
+
+        impl dexrs_plugin::EvalApkContext for DropTrackingApkContext {
+            fn package_name(&self) -> Option<&str> {
+                Some("com.test.drop")
+            }
+            fn version_code(&self) -> Option<i64> {
+                Some(1)
+            }
+            fn string_resource(&self, _res_id: u32) -> Option<String> {
+                None
+            }
+            fn read_asset(&self, _path: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn dex_sources(&self) -> Option<Vec<dexrs_plugin::EvalDexSource>> {
+                Some(Vec::new())
+            }
+        }
+
+        let opts = dexrs_plugin::EvalOptions::default();
+
+        // 1. Explicit `close()` joins the worker thread before returning.
+        let pool = EvalSessionPool::new(JdkChoice::Off);
+        let dropped_on_close = Arc::new(AtomicBool::new(false));
+        let ctx_close: Arc<dyn dexrs_plugin::EvalApkContext> = Arc::new(DropTrackingApkContext {
+            dropped: Arc::clone(&dropped_on_close),
+        });
+        let opened = pool.open(ctx_close, &opts).unwrap();
+        assert!(!dropped_on_close.load(Ordering::Acquire));
+        let closed = pool.close(&opened.session_id).unwrap();
+        assert!(closed.closed);
+        assert!(
+            dropped_on_close.load(Ordering::Acquire),
+            "close() must join the worker thread and release its Arc<dyn EvalApkContext>"
+        );
+
+        // 2. Dropping the pool with active sessions wakes and joins every worker synchronously.
+        let dropped_on_pool_drop = Arc::new(AtomicBool::new(false));
+        let ctx_drop: Arc<dyn dexrs_plugin::EvalApkContext> = Arc::new(DropTrackingApkContext {
+            dropped: Arc::clone(&dropped_on_pool_drop),
+        });
+        let _leaked_session = pool.open(ctx_drop, &opts).unwrap();
+        assert!(!dropped_on_pool_drop.load(Ordering::Acquire));
+        drop(pool);
+        assert!(
+            dropped_on_pool_drop.load(Ordering::Acquire),
+            "Drop for EvalSessionPool must wake and join all live worker threads"
+        );
     }
 }

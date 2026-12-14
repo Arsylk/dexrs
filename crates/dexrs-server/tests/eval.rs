@@ -9,7 +9,7 @@
     clippy::panic
 )]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, BufReader, Cursor, Read, Write};
 use std::path::PathBuf;
@@ -22,13 +22,15 @@ use dexrs_ir::Fuel;
 use dexrs_json::JsonValue;
 use dexrs_model::{MethodId, Program};
 use dexrs_plugin::{
-    EvalApkContext, EvalArtifact, EvalArtifactKind, EvalCallerOverride, EvalMethodOverride,
-    EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay, EvalReport, EvalRequest, EvalResponse,
-    EvalService, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, MemberRef,
-    PluginOptions, WireArray, WireValue,
+    EvalApkContext, EvalArtifact, EvalArtifactKind, EvalCallerOverride, EvalCapturedEvent,
+    EvalEventKind, EvalHttpMock, EvalMethodOverride, EvalMissingEnv, EvalMock, EvalOptions,
+    EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalService, EvalSessionCallRequest,
+    EvalSessionCloseResult, EvalSessionOpenResult, EvalSetupCall, EvalStaticChange, EvalStatus,
+    EvalTraceEntry, EvalWire, MemberRef, PluginOptions, WireArray, WireValue,
 };
 use dexrs_server::lsp::{LspOptions, serve_stream as serve_lsp_stream};
 use dexrs_server::mcp::{McpOptions, serve_stream as serve_mcp_stream};
+use dexrs_server::project::{EvalSessionCallParams, EvalSessionOpenParams};
 use dexrs_server::{
     ClassFilter, DiskCache, EvalMethodParams, EvalMethodTarget, HookFactory, HookSession,
     MAX_FRAME_BYTES, NoopHookSession, ProjectError, ProjectManager, ProjectSpec, RequestId,
@@ -372,11 +374,43 @@ struct ObservedCall {
     trace_program_only: bool,
     trace_include: Vec<String>,
     trace_exclude: Vec<String>,
+    capture_calls: Vec<String>,
+    http_mocks: Vec<EvalHttpMock>,
+}
+
+#[derive(Clone, Debug)]
+struct ObservedSessionOpen {
+    thread_name: String,
+    session_id: String,
+    package_name: Option<String>,
+    dex_sources_len: usize,
+    options: EvalOptions,
+}
+
+#[derive(Clone, Debug)]
+struct ObservedSessionCall {
+    thread_name: String,
+    session_id: String,
+    request: EvalSessionCallRequest,
+}
+
+struct FakeSessionState {
+    apk_ctx: Arc<dyn EvalApkContext>,
+    total_calls: u64,
+    total_fuel: u64,
+    artifacts: Vec<EvalArtifact>,
+    events: Vec<EvalCapturedEvent>,
 }
 
 struct FakeEvalService {
     reports: Mutex<VecDeque<EvalReport>>,
     calls: Mutex<Vec<ObservedCall>>,
+    next_session: AtomicU64,
+    sessions: Mutex<BTreeMap<String, FakeSessionState>>,
+    session_opens: Mutex<Vec<ObservedSessionOpen>>,
+    session_calls: Mutex<Vec<ObservedSessionCall>>,
+    session_closes: Mutex<Vec<String>>,
+    attempted_session_closes: Mutex<Vec<String>>,
 }
 
 impl FakeEvalService {
@@ -388,11 +422,37 @@ impl FakeEvalService {
         Self {
             reports: Mutex::new(reports.into()),
             calls: Mutex::new(Vec::new()),
+            next_session: AtomicU64::new(1),
+            sessions: Mutex::new(BTreeMap::new()),
+            session_opens: Mutex::new(Vec::new()),
+            session_calls: Mutex::new(Vec::new()),
+            session_closes: Mutex::new(Vec::new()),
+            attempted_session_closes: Mutex::new(Vec::new()),
         }
     }
 
     fn take_calls(&self) -> Vec<ObservedCall> {
         std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    fn take_session_opens(&self) -> Vec<ObservedSessionOpen> {
+        std::mem::take(&mut *self.session_opens.lock().unwrap())
+    }
+
+    fn take_session_calls(&self) -> Vec<ObservedSessionCall> {
+        std::mem::take(&mut *self.session_calls.lock().unwrap())
+    }
+
+    fn take_session_closes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.session_closes.lock().unwrap())
+    }
+
+    fn take_attempted_session_closes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.attempted_session_closes.lock().unwrap())
+    }
+
+    fn expire_session(&self, session_id: &str) -> bool {
+        self.sessions.lock().unwrap().remove(session_id).is_some()
     }
 }
 
@@ -496,6 +556,8 @@ impl EvalService for FakeEvalService {
             trace_program_only: opts.trace_program_only,
             trace_include: opts.trace_include.clone(),
             trace_exclude: opts.trace_exclude.clone(),
+            capture_calls: opts.capture_calls.clone(),
+            http_mocks: opts.http_mocks.clone(),
         });
 
         Ok(self.reports.lock().unwrap().pop_front().unwrap_or_else(|| {
@@ -511,6 +573,129 @@ impl EvalService for FakeEvalService {
                 fuel_used: 1,
             })
         }))
+    }
+
+    fn open_eval_session(
+        &self,
+        apk_ctx: Arc<dyn EvalApkContext>,
+        opts: &EvalOptions,
+    ) -> Result<EvalSessionOpenResult, String> {
+        let thread_name = thread::current().name().unwrap_or("").to_owned();
+        let seq = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let session_id = format!("fake-sess-{seq}");
+        let package_name = apk_ctx.package_name().map(ToOwned::to_owned);
+        let dex_sources_len = apk_ctx.dex_sources().map_or(0, |v| v.len());
+
+        let mut setup_reports = Vec::with_capacity(opts.setup_calls.len());
+        let mut total_fuel = 0u64;
+        for _ in &opts.setup_calls {
+            let rep = EvalReport::from(EvalResponse {
+                status: EvalStatus::Void,
+                value: None,
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: None,
+                trace: Vec::new(),
+                mutated_statics: Vec::new(),
+                fuel_used: 5,
+            });
+            total_fuel += rep.response.fuel_used;
+            setup_reports.push(rep);
+        }
+
+        self.session_opens
+            .lock()
+            .unwrap()
+            .push(ObservedSessionOpen {
+                thread_name,
+                session_id: session_id.clone(),
+                package_name,
+                dex_sources_len,
+                options: opts.clone(),
+            });
+
+        self.sessions.lock().unwrap().insert(
+            session_id.clone(),
+            FakeSessionState {
+                apk_ctx,
+                total_calls: 0,
+                total_fuel,
+                artifacts: Vec::new(),
+                events: Vec::new(),
+            },
+        );
+
+        Ok(EvalSessionOpenResult {
+            session_id: session_id.into_boxed_str(),
+            setup_reports,
+        })
+    }
+
+    fn call_eval_session(
+        &self,
+        session_id: &str,
+        req: &EvalSessionCallRequest,
+    ) -> Result<EvalReport, String> {
+        let thread_name = thread::current().name().unwrap_or("").to_owned();
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(state) = sessions.get_mut(session_id) else {
+            return Err(format!("unknown or closed eval session `{session_id}`"));
+        };
+        let report = self.reports.lock().unwrap().pop_front().unwrap_or_else(|| {
+            EvalReport::from(EvalResponse {
+                status: EvalStatus::Returned,
+                value: Some(WireValue::Int(42)),
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: None,
+                trace: Vec::new(),
+                mutated_statics: Vec::new(),
+                fuel_used: 10,
+            })
+        });
+        let _ = state.apk_ctx.package_name();
+        state.total_calls += 1;
+        state.total_fuel += report.response.fuel_used;
+        state.artifacts.extend(report.artifacts.iter().cloned());
+        state.events.extend(report.events.iter().cloned());
+        drop(sessions);
+
+        self.session_calls
+            .lock()
+            .unwrap()
+            .push(ObservedSessionCall {
+                thread_name,
+                session_id: session_id.to_owned(),
+                request: req.clone(),
+            });
+
+        Ok(report)
+    }
+
+    fn close_eval_session(&self, session_id: &str) -> Result<EvalSessionCloseResult, String> {
+        self.attempted_session_closes
+            .lock()
+            .unwrap()
+            .push(session_id.to_owned());
+        let state = self
+            .sessions
+            .lock()
+            .unwrap()
+            .remove(session_id)
+            .ok_or_else(|| format!("unknown or already closed eval session `{session_id}`"))?;
+        self.session_closes
+            .lock()
+            .unwrap()
+            .push(session_id.to_owned());
+        Ok(EvalSessionCloseResult {
+            closed: true,
+            total_calls: state.total_calls,
+            total_fuel: state.total_fuel,
+            artifacts: state.artifacts,
+            events: state.events,
+        })
     }
 }
 
@@ -1129,14 +1314,14 @@ fn mcp_eval_method_tool_returned_threw_refused_and_typed_args() {
     );
     let resps_3 = run_mcp_lines(Arc::clone(&mgr), &[init, initialized, call_refused]);
 
-    // Check tools/list (#29 + annotations)
+    // Check tools/list (#32 + annotations)
     let tools = by_id(&resps_1, 2)
         .get("result")
         .unwrap()
         .get("tools")
         .unwrap()
         .items();
-    assert_eq!(tools.len(), 29);
+    assert_eq!(tools.len(), 32);
     let eval_tool = tools
         .iter()
         .find(|t| t.get("name").and_then(JsonValue::as_string).as_deref() == Some("eval_method"))
@@ -1967,6 +2152,7 @@ fn mcp_and_lsp_eval_defaults_wires_overlays_min_sdk_and_missing_env_round_trip()
             },
             missing_env: vec![missing_entry.clone()],
             artifacts: Vec::new(),
+            events: Vec::new(),
         },
         // 2. MCP explicit options (use_jdk_helper: false, silent_logging: false, min_sdk: 26, wires, overlays)
         EvalReport::from(EvalResponse {
@@ -1995,6 +2181,7 @@ fn mcp_and_lsp_eval_defaults_wires_overlays_min_sdk_and_missing_env_round_trip()
             },
             missing_env: vec![missing_entry],
             artifacts: Vec::new(),
+            events: Vec::new(),
         },
         // 4. LSP explicit camelCase options
         EvalReport::from(EvalResponse {
@@ -5328,6 +5515,7 @@ fn mcp_and_lsp_eval_serializes_captured_artifacts() {
                 bytes: large_vfs_payload.clone(),
             },
         ],
+        events: Vec::new(),
     };
     let report_empty = EvalReport::from(EvalResponse {
         status: EvalStatus::Void,
@@ -5880,6 +6068,7 @@ fn eval_report_and_mcp_enforce_cumulative_2mib_inline_base64_artifact_budget() {
         },
         missing_env: Vec::new(),
         artifacts,
+        events: Vec::new(),
     };
 
     // 1. Direct `eval_json::eval_report_to_json` check
@@ -5967,4 +6156,1223 @@ fn eval_report_and_mcp_enforce_cumulative_2mib_inline_base64_artifact_budget() {
     let (is_err, mcp_payload) = parse_mcp_tool_json(by_id(&resps, 2));
     assert!(!is_err, "{mcp_payload}");
     assert_budget(&mcp_payload, "MCP");
+}
+
+// ---------------------------------------------------------------------------
+// 14. Wave 15 Track #2: `captured_events`, `capture_calls`, `http_mocks`,
+//     cumulative 1 MiB event body truncation, persistent eval sessions
+//     (`eval_session_{open,call,close}` & `dexrs/evalSession{Open,Call,Close}`),
+//     analyst-rename resolution, and remote security gating
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mcp_and_lsp_eval_capture_calls_http_mocks_and_captured_events_round_trip() {
+    let tmp = TempDir::new("w15-events-and-mocks");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    // 17 events * 64 KiB = 1088 KiB > 1 MiB cumulative cap:
+    // first 16 get inline `body_base64`, 17th omits `body_base64` and sets `body_base64_truncated: true`.
+    let chunk_size = dexrs_server::eval_json::MAX_INLINE_EVENT_BODY_BYTES;
+    assert_eq!(chunk_size, 64 * 1024);
+    assert_eq!(
+        dexrs_server::eval_json::MAX_TOTAL_INLINE_EVENT_BODY_BYTES,
+        1024 * 1024
+    );
+    let mut events_17: Vec<EvalCapturedEvent> = (0..17)
+        .map(|i| EvalCapturedEvent {
+            kind: if i == 0 {
+                EvalEventKind::HttpRequest
+            } else {
+                EvalEventKind::CallCapture
+            },
+            target: if i == 0 {
+                "https://c2.example/beacon".into()
+            } else {
+                format!("Lpkg/Crypto;->step{i}([B)[B").into()
+            },
+            detail: format!("event-{i}").into(),
+            body: Some(vec![(i as u8).wrapping_add(1); chunk_size]),
+        })
+        .collect();
+    events_17.push(EvalCapturedEvent {
+        kind: EvalEventKind::DnsLookup,
+        target: "c2.example".into(),
+        detail: "InetAddress.getByName".into(),
+        body: None,
+    });
+
+    let report_with_events = EvalReport {
+        response: EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::string("tapped")),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 88,
+        },
+        missing_env: Vec::new(),
+        artifacts: Vec::new(),
+        events: events_17,
+    };
+
+    let fake_eval = Arc::new(FakeEvalService::with_reports(vec![
+        report_with_events.clone(),
+        report_with_events,
+    ]));
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+
+    let assert_events = |payload: &JsonValue, label: &str| {
+        assert!(
+            payload.get("captured_events_truncated").is_none(),
+            "{label}"
+        );
+        let items = payload
+            .get("captured_events")
+            .unwrap_or_else(|| panic!("{label}: missing captured_events in {payload}"))
+            .items();
+        assert_eq!(items.len(), 18, "{label}");
+        assert_eq!(
+            items[0]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("http_request"),
+            "{label}"
+        );
+        assert_eq!(
+            items[0].get("body_size").and_then(JsonValue::as_u64),
+            Some(chunk_size as u64),
+            "{label}"
+        );
+        assert_eq!(
+            items[0]
+                .get("body_head_hex")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("01010101010101010101010101010101"),
+            "{label}"
+        );
+        for (idx, item) in items.iter().take(16).enumerate() {
+            assert!(
+                item.get("body_base64")
+                    .and_then(JsonValue::as_string)
+                    .is_some(),
+                "{label}: event #{idx} must inline body_base64"
+            );
+            assert!(
+                item.get("body_base64_truncated").is_none(),
+                "{label}: event #{idx} must not be truncated"
+            );
+        }
+        assert!(
+            items[16].get("body_base64").is_none(),
+            "{label}: 17th 64 KiB event must omit body_base64 once 1 MiB budget is exhausted"
+        );
+        assert_eq!(
+            items[16]
+                .get("body_base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true),
+            "{label}: 17th 64 KiB event must set body_base64_truncated: true"
+        );
+        // 18th event has no body
+        assert_eq!(
+            items[17]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("dns_lookup"),
+            "{label}"
+        );
+        assert!(items[17].get("body_size").is_none(), "{label}");
+        assert!(items[17].get("body_base64").is_none(), "{label}");
+    };
+
+    // 1. MCP `eval_method` with capture_calls + http_mocks (plus invalid rejection)
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let mcp_ok = mcp_req(
+        2,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{
+                        "method": "{full_desc}",
+                        "capture_calls": ["Ljavax/crypto/Cipher;->doFinal", "Lpkg/\\u0412ox;->\\u0435ay"],
+                        "http_mocks": [
+                            {{"url_prefix": "https://c2.example/cfg", "status": 201, "body": "ok-cfg"}},
+                            {{"url_prefix": "https://c2.example/bin", "body_base64": "AQID"}}
+                        ]
+                    }}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let mcp_bad_mock = mcp_req(
+        3,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{"method":"{full_desc}","http_mocks":[{{"body":"a","body_base64":"YQ=="}}]}}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let mcp_resps = run_mcp_lines(Arc::clone(&mgr), &[init, initialized, mcp_ok, mcp_bad_mock]);
+    let (is_err, mcp_p) = parse_mcp_tool_json(by_id(&mcp_resps, 2));
+    assert!(!is_err, "{mcp_p}");
+    assert_events(&mcp_p, "MCP");
+    assert_eq!(
+        by_id(&mcp_resps, 3)
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64),
+        Some(-32602)
+    );
+
+    // 2. LSP `dexrs/eval` with camelCase `captureCalls` + `httpMocks`
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    send_lsp_req(
+        &mut cli_w,
+        2,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{
+                    "method": "{full_desc}",
+                    "captureCalls": ["MessageDigest;->digest"],
+                    "httpMocks": [
+                        {{"urlPrefix": "https://api.example/", "status": 202, "bodyBase64": "AQIDBA=="}}
+                    ]
+                }}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Ok { result: lsp_p, .. } = recv_lsp_response(&mut reader, 2) else {
+        panic!("expected LSP Ok for dexrs/eval");
+    };
+    assert_events(&lsp_p, "LSP");
+
+    // Conflicting camelCase vs snake_case rejected with -32602
+    send_lsp_req(
+        &mut cli_w,
+        3,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{"method":"{full_desc}","captureCalls":["a"],"capture_calls":["b"]}}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Err { error, .. } = recv_lsp_response(&mut reader, 3) else {
+        panic!("expected -32602 for conflicting captureCalls/capture_calls");
+    };
+    assert_eq!(error.code, -32602);
+
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    // Verify both observed calls carried exact capture_calls and http_mocks!
+    let calls = fake_eval.take_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].capture_calls,
+        vec![
+            "Ljavax/crypto/Cipher;->doFinal".to_owned(),
+            "Lpkg/\u{0412}ox;->\u{0435}ay".to_owned(),
+        ]
+    );
+    assert_eq!(
+        calls[0].http_mocks,
+        vec![
+            EvalHttpMock {
+                url_prefix: "https://c2.example/cfg".into(),
+                status: 201,
+                body: b"ok-cfg".to_vec(),
+            },
+            EvalHttpMock {
+                url_prefix: "https://c2.example/bin".into(),
+                status: 200,
+                body: vec![1, 2, 3],
+            },
+        ]
+    );
+    assert_eq!(
+        calls[1].capture_calls,
+        vec!["MessageDigest;->digest".to_owned()]
+    );
+    assert_eq!(
+        calls[1].http_mocks,
+        vec![EvalHttpMock {
+            url_prefix: "https://api.example/".into(),
+            status: 202,
+            body: vec![1, 2, 3, 4],
+        }]
+    );
+}
+
+#[test]
+fn mcp_and_lsp_eval_session_open_call_close_and_rename_resolution() {
+    let tmp = TempDir::new("w15-sessions-rt");
+    let dex_bytes = build_unicode_method_dex("Lpkg/Target;", "\u{0435}ay", 77);
+    let manifest_bytes = build_manifest_axml("com.example.sessionapp", 15);
+    let apk_bytes = build_stored_zip(&[
+        ("classes.dex", &dex_bytes),
+        ("AndroidManifest.xml", &manifest_bytes),
+    ]);
+    let apk_path = tmp.0.join("session.apk");
+    fs::write(&apk_path, &apk_bytes).unwrap();
+
+    let call_report_1 = EvalReport {
+        response: EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(77)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 111,
+        },
+        missing_env: Vec::new(),
+        artifacts: vec![EvalArtifact {
+            kind: EvalArtifactKind::DynamicDex,
+            path: "stage2.dex".into(),
+            bytes: b"dex\n035\0stage2".to_vec(),
+        }],
+        events: vec![EvalCapturedEvent {
+            kind: EvalEventKind::HttpRequest,
+            target: "https://c2.example/s1".into(),
+            detail: "GET".into(),
+            body: Some(b"hello-c2".to_vec()),
+        }],
+    };
+    let call_report_2 = EvalReport {
+        response: EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::string("second-turn")),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 222,
+        },
+        missing_env: Vec::new(),
+        artifacts: Vec::new(),
+        events: vec![EvalCapturedEvent {
+            kind: EvalEventKind::CallCapture,
+            target: "Lpkg/Target;->\u{0435}ay()I".into(),
+            detail: "ret=77".into(),
+            body: None,
+        }],
+    };
+
+    let fake_eval = Arc::new(FakeEvalService::with_reports(vec![
+        call_report_1.clone(),
+        call_report_2.clone(),
+        call_report_1,
+        call_report_2,
+    ]));
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&apk_path);
+    spec.project_file = Some(tmp.0.join("session.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+
+    // Rename class `Lpkg/Target;` -> `CryptoBox` and method `\u0435ay` -> `decryptKey`
+    mgr.apply_rename(
+        &summary.id,
+        dexrs_server::RenameKind::Class,
+        "Lpkg/Target;",
+        "CryptoBox",
+    )
+    .unwrap();
+    mgr.apply_rename(
+        &summary.id,
+        dexrs_server::RenameKind::Method,
+        r"Lpkg/Target;->\u0435ay()I",
+        "decryptKey",
+    )
+    .unwrap();
+
+    // 1. Full MCP round-trip: eval_session_open -> eval_session_call (x2 with renames!) -> eval_session_close
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+
+    let mcp_open = mcp_req(
+        2,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_session_open")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{
+                        "project": "{}",
+                        "device": "pixel8pro",
+                        "setup_calls": [{{"class": "pkg.CryptoBox", "name": "decryptKey"}}],
+                        "capture_calls": ["Cipher;->doFinal"],
+                        "http_mocks": [{{"url_prefix": "https://c2.example/", "status": 200, "body": "ok"}}]
+                    }}"#,
+                    summary.id.as_str()
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let open_resps = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), mcp_open],
+    );
+    let (err_open, open_payload) = parse_mcp_tool_json(by_id(&open_resps, 2));
+    assert!(!err_open, "{open_payload}");
+    assert_eq!(
+        open_payload
+            .get("project_id")
+            .and_then(JsonValue::as_string)
+            .as_deref(),
+        Some(summary.id.as_str())
+    );
+    let mcp_session_id = open_payload
+        .get("session_id")
+        .and_then(JsonValue::as_string)
+        .unwrap();
+    assert_eq!(open_payload.get("setup_reports").unwrap().items().len(), 1);
+
+    // Call #1 via renamed `class` + `name`
+    let mcp_call_1 = mcp_req(
+        3,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_session_call")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{
+                        "session_id": "{mcp_session_id}",
+                        "class": "pkg.CryptoBox",
+                        "name": "decryptKey",
+                        "args": [1],
+                        "trace_limit": 256
+                    }}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let c1_resps = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), mcp_call_1],
+    );
+    let (err_c1, c1_payload) = parse_mcp_tool_json(by_id(&c1_resps, 3));
+    assert!(!err_c1, "{c1_payload}");
+    assert_eq!(
+        c1_payload
+            .get("session_id")
+            .and_then(JsonValue::as_string)
+            .as_deref(),
+        Some(mcp_session_id.as_str())
+    );
+    assert_eq!(
+        c1_payload
+            .get("value")
+            .unwrap()
+            .get("value")
+            .and_then(JsonValue::as_i64),
+        Some(77)
+    );
+    assert_eq!(c1_payload.get("captured_events").unwrap().items().len(), 1);
+
+    // Call #2 via renamed full `method` + per-call capture_calls & http_mocks
+    let mcp_call_2 = mcp_req(
+        4,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_session_call")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{
+                        "session_id": "{mcp_session_id}",
+                        "method": "Lpkg/CryptoBox;->decryptKey()I",
+                        "capture_calls": ["Lpkg/Target;->\\u0435ay"],
+                        "http_mocks": [{{"url_prefix": "https://c2.example/s2", "status": 204}}]
+                    }}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let c2_resps = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), mcp_call_2],
+    );
+    let (err_c2, c2_payload) = parse_mcp_tool_json(by_id(&c2_resps, 4));
+    assert!(!err_c2, "{c2_payload}");
+    assert_eq!(
+        c2_payload
+            .get("value")
+            .unwrap()
+            .get("value")
+            .and_then(JsonValue::as_string)
+            .as_deref(),
+        Some("second-turn")
+    );
+
+    // Close MCP session
+    let mcp_close = mcp_req(
+        5,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_session_close")),
+            (
+                "arguments",
+                JsonValue::object([("session_id", JsonValue::str(&mcp_session_id))]),
+            ),
+        ])),
+    );
+    let close_resps = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), mcp_close],
+    );
+    let (err_close, close_payload) = parse_mcp_tool_json(by_id(&close_resps, 5));
+    assert!(!err_close, "{close_payload}");
+    assert_eq!(
+        close_payload.get("closed").and_then(JsonValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        close_payload.get("total_calls").and_then(JsonValue::as_u64),
+        Some(2)
+    );
+    // 5 (setup) + 111 + 222 = 338
+    assert_eq!(
+        close_payload.get("total_fuel").and_then(JsonValue::as_u64),
+        Some(338)
+    );
+    assert_eq!(
+        close_payload
+            .get("captured_artifacts")
+            .unwrap()
+            .items()
+            .len(),
+        1
+    );
+    assert_eq!(
+        close_payload.get("captured_events").unwrap().items().len(),
+        2
+    );
+
+    // Calling after close fails cleanly (domain error, isError: true)
+    let mcp_after_close = mcp_req(
+        6,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_session_call")),
+            (
+                "arguments",
+                JsonValue::object([
+                    ("session_id", JsonValue::str(&mcp_session_id)),
+                    ("method", JsonValue::str("Lpkg/CryptoBox;->decryptKey()I")),
+                ]),
+            ),
+        ])),
+    );
+    let after_resps = run_mcp_lines(Arc::clone(&mgr), &[init, initialized, mcp_after_close]);
+    let (err_after, _) = parse_mcp_tool_json(by_id(&after_resps, 6));
+    assert!(err_after, "expected error when calling closed session");
+
+    // 2. Full LSP round-trip: dexrs/evalSessionOpen -> dexrs/evalSessionCall (x2) -> dexrs/evalSessionClose
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    send_lsp_req(
+        &mut cli_w,
+        2,
+        "dexrs/evalSessionOpen",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{
+                    "projectId": "{}",
+                    "minSdk": 28,
+                    "silentLogging": false,
+                    "setupCalls": [{{"method": "Lpkg/CryptoBox;->decryptKey()I"}}],
+                    "captureCalls": ["Ljavax/crypto/Mac;->doFinal"],
+                    "httpMocks": [{{"urlPrefix": "https://lsp.example/", "status": 200, "body": "lsp"}}]
+                }}"#,
+                summary.id.as_str()
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Ok {
+        result: lsp_open, ..
+    } = recv_lsp_response(&mut reader, 2)
+    else {
+        panic!("expected LSP Ok for dexrs/evalSessionOpen");
+    };
+    assert_eq!(
+        lsp_open
+            .get("projectId")
+            .and_then(JsonValue::as_string)
+            .as_deref(),
+        Some(summary.id.as_str())
+    );
+    let lsp_session_id = lsp_open
+        .get("session_id")
+        .and_then(JsonValue::as_string)
+        .unwrap();
+
+    // LSP Call #1 via renamed class+name
+    send_lsp_req(
+        &mut cli_w,
+        3,
+        "dexrs/evalSessionCall",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{
+                    "sessionId": "{lsp_session_id}",
+                    "class": "CryptoBox",
+                    "name": "decryptKey",
+                    "traceProgramOnly": true
+                }}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Ok { result: lsp_c1, .. } = recv_lsp_response(&mut reader, 3) else {
+        panic!("expected LSP Ok for dexrs/evalSessionCall #1");
+    };
+    assert_eq!(
+        lsp_c1
+            .get("sessionId")
+            .and_then(JsonValue::as_string)
+            .as_deref(),
+        Some(lsp_session_id.as_str())
+    );
+    assert_eq!(lsp_c1.get("captured_events").unwrap().items().len(), 1);
+
+    // LSP Call #2 via renamed full descriptor + snake_case session_id
+    send_lsp_req(
+        &mut cli_w,
+        4,
+        "dexrs/evalSessionCall",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{
+                    "session_id": "{lsp_session_id}",
+                    "method": "Lpkg/CryptoBox;->decryptKey()I"
+                }}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Ok { result: lsp_c2, .. } = recv_lsp_response(&mut reader, 4) else {
+        panic!("expected LSP Ok for dexrs/evalSessionCall #2");
+    };
+    assert_eq!(
+        lsp_c2
+            .get("value")
+            .unwrap()
+            .get("value")
+            .and_then(JsonValue::as_string)
+            .as_deref(),
+        Some("second-turn")
+    );
+
+    // LSP Close
+    send_lsp_req(
+        &mut cli_w,
+        5,
+        "dexrs/evalSessionClose",
+        Some(JsonValue::object([(
+            "sessionId",
+            JsonValue::str(&lsp_session_id),
+        )])),
+    );
+    let RpcResponse::Ok {
+        result: lsp_close, ..
+    } = recv_lsp_response(&mut reader, 5)
+    else {
+        panic!("expected LSP Ok for dexrs/evalSessionClose");
+    };
+    assert_eq!(
+        lsp_close.get("closed").and_then(JsonValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        lsp_close.get("total_calls").and_then(JsonValue::as_u64),
+        Some(2)
+    );
+    assert_eq!(
+        lsp_close.get("total_fuel").and_then(JsonValue::as_u64),
+        Some(338)
+    );
+    assert_eq!(
+        lsp_close.get("captured_artifacts").unwrap().items().len(),
+        1
+    );
+    assert_eq!(lsp_close.get("captured_events").unwrap().items().len(), 2);
+
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    // Verify FakeEvalService observations: compute lane, owned Arc<dyn EvalApkContext>, resolved renames!
+    let opens = fake_eval.take_session_opens();
+    assert_eq!(opens.len(), 2);
+    assert_eq!(opens[0].session_id, mcp_session_id);
+    assert_eq!(opens[1].session_id, lsp_session_id);
+    for op in &opens {
+        assert!(
+            op.thread_name.starts_with("dexrs-comp-"),
+            "eval_session_open must run on compute lane, got `{}`",
+            op.thread_name
+        );
+        assert_eq!(op.package_name.as_deref(), Some("com.example.sessionapp"));
+        assert_eq!(op.dex_sources_len, 1);
+        assert_eq!(
+            op.options.setup_calls[0].target,
+            EvalMethodOverride::FullDescriptor("Lpkg/Target;->\u{0435}ay()I".to_owned())
+        );
+    }
+
+    let scalls = fake_eval.take_session_calls();
+    assert_eq!(scalls.len(), 4);
+    assert_eq!(scalls[0].session_id, mcp_session_id);
+    assert_eq!(scalls[1].session_id, mcp_session_id);
+    assert_eq!(scalls[2].session_id, lsp_session_id);
+    assert_eq!(scalls[3].session_id, lsp_session_id);
+    for sc in &scalls {
+        assert!(
+            sc.thread_name.starts_with("dexrs-comp-"),
+            "eval_session_call must run on compute lane, got `{}`",
+            sc.thread_name
+        );
+        assert_eq!(
+            sc.request.target,
+            EvalMethodOverride::FullDescriptor("Lpkg/Target;->\u{0435}ay()I".to_owned()),
+            "analyst-renamed target must resolve to canonical raw DEX descriptor"
+        );
+    }
+    assert!(scalls[0].request.trace_calls);
+    assert_eq!(scalls[0].request.options.trace_limit, Some(256));
+    assert_eq!(
+        scalls[1].request.options.capture_calls,
+        vec!["Lpkg/Target;->\u{0435}ay".to_owned()]
+    );
+    assert_eq!(scalls[1].request.options.http_mocks.len(), 1);
+    assert!(scalls[2].request.trace_calls);
+    assert!(scalls[2].request.options.trace_program_only);
+
+    let closes = fake_eval.take_session_closes();
+    assert_eq!(closes, vec![mcp_session_id, lsp_session_id]);
+}
+
+#[test]
+fn eval_session_remote_security_gates_reject_session_open_and_unlimited_trace() {
+    let tmp = TempDir::new("w15-session-remote-sec");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(1)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 5,
+        };
+        8
+    ]));
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap()
+        .with_allow_host_overlay_paths(false),
+    );
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+    let cancel = AtomicBool::new(false);
+
+    // 1. ProjectManager::eval_session_open rejects ALL persistent sessions on remote servers
+    //    (default, inline java_source, runidbg, host overlays) so remote clients cannot pin global
+    //    worker threads.
+    for bad_open in [
+        EvalSessionOpenParams::default(),
+        EvalSessionOpenParams {
+            overlays: vec![EvalOverlay::JavaSource {
+                filename: "Safe.java".to_owned(),
+                source: "class Safe {}".to_owned(),
+            }],
+            ..EvalSessionOpenParams::default()
+        },
+        EvalSessionOpenParams {
+            use_runidbg: true,
+            ..EvalSessionOpenParams::default()
+        },
+        EvalSessionOpenParams {
+            runidbg_path: Some(PathBuf::from("/opt/runidbg-cli")),
+            ..EvalSessionOpenParams::default()
+        },
+        EvalSessionOpenParams {
+            overlays: vec![EvalOverlay::DexFile(PathBuf::from("/tmp/probe.dex"))],
+            ..EvalSessionOpenParams::default()
+        },
+        EvalSessionOpenParams {
+            overlays: vec![EvalOverlay::JavaFile(PathBuf::from("/tmp/Probe.java"))],
+            ..EvalSessionOpenParams::default()
+        },
+    ] {
+        let err = mgr
+            .eval_session_open(&summary.id, bad_open, &cancel)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProjectError::InvalidInput(ref msg)
+                    if msg.contains("persistent eval sessions are disabled on remote servers")
+                        && msg.contains("setup_calls")
+            ),
+            "expected remote session-open rejection, got {err:?}"
+        );
+    }
+    assert!(
+        fake_eval.take_session_opens().is_empty(),
+        "remote eval_session_open must never spawn a worker session"
+    );
+
+    // 2. ProjectManager::eval_session_call still enforces trace_limit caps as defense-in-depth.
+    let sid = "fake-remote-sid";
+    for bad_limit in [None, Some(32_769), Some(100_000)] {
+        let err = mgr
+            .eval_session_call(
+                sid,
+                EvalSessionCallParams {
+                    target: EvalMethodTarget::FullDescriptor(full_desc.clone()),
+                    trace_calls: true,
+                    trace_limit: bad_limit,
+                    ..EvalSessionCallParams::default()
+                },
+                &cancel,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ProjectError::InvalidInput(ref msg) if msg.contains("trace_limit") && msg.contains("32768")),
+            "expected remote trace_limit error for {bad_limit:?}, got {err}"
+        );
+    }
+
+    // 3. MCP enforces remote rejection on eval_session_open & trace_limit cap on eval_session_call.
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let mcp_bad_open_plain = mcp_req(
+        2,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_session_open")),
+            (
+                "arguments",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+        ])),
+    );
+    let mcp_bad_open_overlay = mcp_req(
+        3,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_session_open")),
+            (
+                "arguments",
+                JsonValue::parse(
+                    r#"{"overlays":[{"filename":"S.java","java_source":"class S {}"}]}"#,
+                )
+                .unwrap(),
+            ),
+        ])),
+    );
+    let mcp_bad_call_trace = mcp_req(
+        4,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_session_call")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{"session_id":"{sid}","method":"{full_desc}","trace_limit":0}}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let mcp_resps = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[
+            init,
+            initialized,
+            mcp_bad_open_plain,
+            mcp_bad_open_overlay,
+            mcp_bad_call_trace,
+        ],
+    );
+    let (e2, p2) = parse_mcp_tool_json(by_id(&mcp_resps, 2));
+    assert!(
+        e2 && p2
+            .to_json()
+            .contains("persistent eval sessions are disabled on remote servers"),
+        "{p2}"
+    );
+    let (e3, p3) = parse_mcp_tool_json(by_id(&mcp_resps, 3));
+    assert!(
+        e3 && p3
+            .to_json()
+            .contains("persistent eval sessions are disabled on remote servers"),
+        "{p3}"
+    );
+    let (e4, p4) = parse_mcp_tool_json(by_id(&mcp_resps, 4));
+    assert!(e4 && p4.to_json().contains("trace_limit"), "{p4}");
+
+    // 4. LSP enforces remote rejection on dexrs/evalSessionOpen & trace_limit on dexrs/evalSessionCall.
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    send_lsp_req(
+        &mut cli_w,
+        2,
+        "dexrs/evalSessionOpen",
+        Some(JsonValue::parse("{}").unwrap()),
+    );
+    let RpcResponse::Err { error: le2, .. } = recv_lsp_response(&mut reader, 2) else {
+        panic!("expected LSP error for remote dexrs/evalSessionOpen");
+    };
+    assert!(
+        le2.message
+            .contains("persistent eval sessions are disabled on remote servers"),
+        "{le2:?}"
+    );
+
+    send_lsp_req(
+        &mut cli_w,
+        3,
+        "dexrs/evalSessionOpen",
+        Some(JsonValue::parse(r#"{"useRunidbg":true}"#).unwrap()),
+    );
+    let RpcResponse::Err { error: le3, .. } = recv_lsp_response(&mut reader, 3) else {
+        panic!("expected LSP error for remote dexrs/evalSessionOpen with useRunidbg");
+    };
+    assert!(
+        le3.message
+            .contains("persistent eval sessions are disabled on remote servers"),
+        "{le3:?}"
+    );
+
+    send_lsp_req(
+        &mut cli_w,
+        4,
+        "dexrs/evalSessionCall",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{"sessionId":"{sid}","method":"{full_desc}","traceLimit":null}}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Err { error: le4, .. } = recv_lsp_response(&mut reader, 4) else {
+        panic!("expected LSP error for remote null traceLimit");
+    };
+    assert!(le4.message.contains("trace_limit"), "{le4:?}");
+
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    assert!(fake_eval.take_session_opens().is_empty());
+}
+
+#[test]
+fn eval_session_close_project_closes_bound_sessions_and_expired_call_prunes_mapping() {
+    let tmp = TempDir::new("w15-session-close-prune");
+    let dex_p1 = tmp.0.join("p1.dex");
+    let dex_p2 = tmp.0.join("p2.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_p1).unwrap();
+    fs::copy(fixture("java-arith.dex"), &dex_p2).unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(7)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 3,
+        };
+        8
+    ]));
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(FakeHookFactory {
+            eval: Arc::clone(&fake_eval),
+        }),
+    )
+    .unwrap();
+
+    let mut spec1 = ProjectSpec::new(&dex_p1);
+    spec1.project_file = Some(tmp.0.join("p1.dexrs-project.json"));
+    let p1 = mgr.open_project(spec1).unwrap();
+
+    let mut spec2 = ProjectSpec::new(&dex_p2);
+    spec2.project_file = Some(tmp.0.join("p2.dexrs-project.json"));
+    let p2 = mgr.open_project(spec2).unwrap();
+
+    let (_, _, _, p1_method) = find_sample_methods(&mgr, &p1.id);
+    let (_, _, _, p2_method) = find_sample_methods(&mgr, &p2.id);
+    let cancel = AtomicBool::new(false);
+
+    // Open two sessions on project 1 and one session on project 2.
+    let s1 = mgr
+        .eval_session_open(&p1.id, EvalSessionOpenParams::default(), &cancel)
+        .unwrap()
+        .session_id
+        .to_string();
+    let s2 = mgr
+        .eval_session_open(&p1.id, EvalSessionOpenParams::default(), &cancel)
+        .unwrap()
+        .session_id
+        .to_string();
+    let s3 = mgr
+        .eval_session_open(&p2.id, EvalSessionOpenParams::default(), &cancel)
+        .unwrap()
+        .session_id
+        .to_string();
+
+    // Expire `s1` behind ProjectManager's back and invoke it: the error must prune `s1` from
+    // `session_project`.
+    assert!(fake_eval.expire_session(&s1));
+    let expired_err = mgr
+        .eval_session_call(
+            &s1,
+            EvalSessionCallParams {
+                target: EvalMethodTarget::FullDescriptor(p1_method.clone()),
+                ..EvalSessionCallParams::default()
+            },
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(expired_err, ProjectError::InvalidInput(ref msg) if msg.contains("unknown or closed eval session")),
+        "expected expired/closed session error for s1, got {expired_err:?}"
+    );
+
+    // Closing project 1 must close its still-live session `s2`, must NOT attempt to close the
+    // already-pruned `s1`, and must leave project 2's session `s3` untouched.
+    assert!(mgr.close_project(&p1.id).unwrap());
+    let attempted = fake_eval.take_attempted_session_closes();
+    let closed = fake_eval.take_session_closes();
+    assert_eq!(
+        attempted,
+        vec![s2.clone()],
+        "close_project must only close live bound sessions (pruned s1 must not be retried)"
+    );
+    assert_eq!(closed, vec![s2.clone()]);
+
+    // Calling `s2` after closing project 1 fails cleanly because its backend session was closed.
+    let s2_err = mgr
+        .eval_session_call(
+            &s2,
+            EvalSessionCallParams {
+                target: EvalMethodTarget::FullDescriptor(p1_method),
+                ..EvalSessionCallParams::default()
+            },
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(s2_err, ProjectError::InvalidInput(_)),
+        "{s2_err:?}"
+    );
+
+    // Project 2's session `s3` remains live and callable until project 2 is closed.
+    let s3_ok = mgr
+        .eval_session_call(
+            &s3,
+            EvalSessionCallParams {
+                target: EvalMethodTarget::FullDescriptor(p2_method),
+                ..EvalSessionCallParams::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(s3_ok.response.status, EvalStatus::Returned);
+
+    assert!(mgr.close_project(&p2.id).unwrap());
+    assert_eq!(fake_eval.take_session_closes(), vec![s3]);
 }
