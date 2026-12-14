@@ -22,9 +22,10 @@ use dexrs_ir::Fuel;
 use dexrs_json::JsonValue;
 use dexrs_model::{MethodId, Program};
 use dexrs_plugin::{
-    EvalApkContext, EvalCallerOverride, EvalMethodOverride, EvalMissingEnv, EvalMock, EvalOptions,
-    EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalService, EvalStaticChange, EvalStatus,
-    EvalTraceEntry, EvalWire, MemberRef, PluginOptions, WireArray, WireValue,
+    EvalApkContext, EvalArtifact, EvalArtifactKind, EvalCallerOverride, EvalMethodOverride,
+    EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay, EvalReport, EvalRequest, EvalResponse,
+    EvalService, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, MemberRef,
+    PluginOptions, WireArray, WireValue,
 };
 use dexrs_server::lsp::{LspOptions, serve_stream as serve_lsp_stream};
 use dexrs_server::mcp::{McpOptions, serve_stream as serve_mcp_stream};
@@ -363,6 +364,14 @@ struct ObservedCall {
     wires: Vec<EvalWire>,
     overlays: Vec<EvalOverlay>,
     target_method_override: Option<EvalMethodOverride>,
+    device: Option<String>,
+    use_runidbg: bool,
+    runidbg_path: Option<PathBuf>,
+    setup_calls: Vec<EvalSetupCall>,
+    trace_limit: Option<usize>,
+    trace_program_only: bool,
+    trace_include: Vec<String>,
+    trace_exclude: Vec<String>,
 }
 
 struct FakeEvalService {
@@ -479,6 +488,14 @@ impl EvalService for FakeEvalService {
             wires: opts.wires.clone(),
             overlays: opts.overlays.clone(),
             target_method_override: opts.target_method_override.clone(),
+            device: opts.device.clone(),
+            use_runidbg: opts.use_runidbg,
+            runidbg_path: opts.runidbg_path.clone(),
+            setup_calls: opts.setup_calls.clone(),
+            trace_limit: opts.trace_limit,
+            trace_program_only: opts.trace_program_only,
+            trace_include: opts.trace_include.clone(),
+            trace_exclude: opts.trace_exclude.clone(),
         });
 
         Ok(self.reports.lock().unwrap().pop_front().unwrap_or_else(|| {
@@ -686,6 +703,7 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
                 silent_logging: true,
                 wires: Vec::new(),
                 overlays: Vec::new(),
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -714,6 +732,7 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
                 silent_logging: true,
                 wires: Vec::new(),
                 overlays: Vec::new(),
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -741,6 +760,7 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
                 silent_logging: true,
                 wires: Vec::new(),
                 overlays: Vec::new(),
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -832,6 +852,7 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
                 silent_logging: true,
                 wires: Vec::new(),
                 overlays: Vec::new(),
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -870,6 +891,7 @@ fn project_manager_eval_runs_on_compute_lane_with_apk_context_and_lift() {
             silent_logging: true,
             wires: Vec::new(),
             overlays: Vec::new(),
+            ..EvalMethodParams::default()
         },
         &cancel,
     )
@@ -1587,6 +1609,7 @@ fn noop_hook_factory_returns_clean_error_without_panicking() {
                 silent_logging: true,
                 wires: Vec::new(),
                 overlays: Vec::new(),
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -1793,6 +1816,7 @@ fn unpacked_dir_read_asset_rejects_intermediate_and_leaf_symlinks_and_bad_paths(
             silent_logging: true,
             wires: Vec::new(),
             overlays: Vec::new(),
+            ..EvalMethodParams::default()
         },
         &cancel,
     )
@@ -1942,6 +1966,7 @@ fn mcp_and_lsp_eval_defaults_wires_overlays_min_sdk_and_missing_env_round_trip()
                 fuel_used: 11,
             },
             missing_env: vec![missing_entry.clone()],
+            artifacts: Vec::new(),
         },
         // 2. MCP explicit options (use_jdk_helper: false, silent_logging: false, min_sdk: 26, wires, overlays)
         EvalReport::from(EvalResponse {
@@ -1969,6 +1994,7 @@ fn mcp_and_lsp_eval_defaults_wires_overlays_min_sdk_and_missing_env_round_trip()
                 fuel_used: 33,
             },
             missing_env: vec![missing_entry],
+            artifacts: Vec::new(),
         },
         // 4. LSP explicit camelCase options
         EvalReport::from(EvalResponse {
@@ -2301,6 +2327,7 @@ fn eval_overlay_by_class_and_name_override_and_host_path_policy() {
                     filename: "OverlayEntry.java".to_owned(),
                     source: "package probe; public class OverlayEntry { public static int run(int x) { return x; } }".to_owned(),
                 }],
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -2331,6 +2358,7 @@ fn eval_overlay_by_class_and_name_override_and_host_path_policy() {
                     filename: "OverlayEntry.java".to_owned(),
                     source: "package probe; public class OverlayEntry { public static int run() { return 202; } }".to_owned(),
                 }],
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -2381,6 +2409,7 @@ fn eval_overlay_by_class_and_name_override_and_host_path_policy() {
                     silent_logging: true,
                     wires: Vec::new(),
                     overlays: vec![host_ov],
+                    ..EvalMethodParams::default()
                 },
                 &cancel,
             )
@@ -2531,6 +2560,7 @@ fn legacy_eval_service_default_impl_fails_closed_through_project_manager() {
                 silent_logging: true,
                 wires: Vec::new(),
                 overlays: Vec::new(),
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -2563,13 +2593,13 @@ fn legacy_eval_service_default_impl_fails_closed_through_project_manager() {
                         "package probe; public class OnlyOverlay { public static void run() {} }"
                             .to_owned(),
                 }],
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
         .unwrap_err();
     assert!(
-        err.to_string()
-            .contains("does not support overlays, wires, or target overrides"),
+        err.to_string().contains("does not support overlays, wires"),
         "{err}"
     );
 }
@@ -2965,6 +2995,7 @@ fn eval_resolves_analyst_renamed_class_and_method_symbols() {
             silent_logging: true,
             wires: Vec::new(),
             overlays: Vec::new(),
+            ..EvalMethodParams::default()
         },
         &cancel,
     )
@@ -2986,6 +3017,7 @@ fn eval_resolves_analyst_renamed_class_and_method_symbols() {
             silent_logging: true,
             wires: Vec::new(),
             overlays: Vec::new(),
+            ..EvalMethodParams::default()
         },
         &cancel,
     )
@@ -3028,6 +3060,7 @@ fn eval_resolves_analyst_renamed_class_and_method_symbols() {
                 silent_logging: true,
                 wires: Vec::new(),
                 overlays: Vec::new(),
+                ..EvalMethodParams::default()
             },
             &cancel,
         )
@@ -3091,6 +3124,7 @@ fn eval_symbol_not_found_suggests_confusable_homoglyph_with_unicode_escape() {
                     silent_logging: true,
                     wires: Vec::new(),
                     overlays: Vec::new(),
+                    ..EvalMethodParams::default()
                 },
                 &cancel,
             )
@@ -3107,4 +3141,2830 @@ fn eval_symbol_not_found_suggests_confusable_homoglyph_with_unicode_escape() {
             "unexpected hint message: {msg}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Wave 12A-2: ServerApkContext signing_certs (v2 + v1 fallback),
+//     version_name, list_native_libs, native_lib & path-traversal refusal
+// ---------------------------------------------------------------------------
+
+fn build_stored_zip_with_sig_block(entries: &[(&str, &[u8])], sig_block: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32_ieee(data);
+        let size = data.len() as u32;
+        let name_bytes = name.as_bytes();
+        let name_len = name_bytes.len() as u16;
+
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    if let Some(block) = sig_block {
+        out.extend_from_slice(block);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&central);
+
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn build_manifest_axml_with_version_name(
+    package: &str,
+    version_code: i32,
+    version_name: &str,
+) -> Vec<u8> {
+    const RES_XML_TYPE: u16 = 0x0003;
+    const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
+    const RES_XML_END_ELEMENT_TYPE: u16 = 0x0103;
+    const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
+    const NO_INDEX: u32 = 0xFFFF_FFFF;
+    const TYPE_STRING: u8 = 0x03;
+    const TYPE_INT_DEC: u8 = 0x10;
+    const ATTR_VERSION_CODE: u32 = 0x0101_021b;
+    const ATTR_VERSION_NAME: u32 = 0x0101_021c;
+    const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
+
+    // 0: versionCode, 1: versionName, 2: manifest, 3: package, 4: <package>, 5: <version_name>, 6: ANDROID_NS
+    let pool = encode_utf16_string_pool(&[
+        "versionCode",
+        "versionName",
+        "manifest",
+        "package",
+        package,
+        version_name,
+        ANDROID_NS,
+    ]);
+
+    let mut res_map = Vec::new();
+    push_chunk_hdr(&mut res_map, RES_XML_RESOURCE_MAP_TYPE, 8, 16);
+    res_map.extend_from_slice(&ATTR_VERSION_CODE.to_le_bytes());
+    res_map.extend_from_slice(&ATTR_VERSION_NAME.to_le_bytes());
+
+    let start_total: u32 = 16 + 20 + 3 * 20;
+    let mut start = Vec::with_capacity(start_total as usize);
+    push_chunk_hdr(&mut start, RES_XML_START_ELEMENT_TYPE, 16, start_total);
+    start.extend_from_slice(&1u32.to_le_bytes());
+    start.extend_from_slice(&NO_INDEX.to_le_bytes());
+    start.extend_from_slice(&NO_INDEX.to_le_bytes());
+    start.extend_from_slice(&2u32.to_le_bytes()); // "manifest"
+    start.extend_from_slice(&20u16.to_le_bytes());
+    start.extend_from_slice(&20u16.to_le_bytes());
+    start.extend_from_slice(&3u16.to_le_bytes()); // 3 attrs
+    start.extend_from_slice(&0u16.to_le_bytes());
+    start.extend_from_slice(&0u16.to_le_bytes());
+    start.extend_from_slice(&0u16.to_le_bytes());
+
+    // Attr 0: package
+    start.extend_from_slice(&NO_INDEX.to_le_bytes());
+    start.extend_from_slice(&3u32.to_le_bytes());
+    start.extend_from_slice(&4u32.to_le_bytes());
+    start.extend_from_slice(&8u16.to_le_bytes());
+    start.push(0);
+    start.push(TYPE_STRING);
+    start.extend_from_slice(&4u32.to_le_bytes());
+
+    // Attr 1: android:versionCode
+    start.extend_from_slice(&6u32.to_le_bytes());
+    start.extend_from_slice(&0u32.to_le_bytes());
+    start.extend_from_slice(&NO_INDEX.to_le_bytes());
+    start.extend_from_slice(&8u16.to_le_bytes());
+    start.push(0);
+    start.push(TYPE_INT_DEC);
+    start.extend_from_slice(&(version_code as u32).to_le_bytes());
+
+    // Attr 2: android:versionName
+    start.extend_from_slice(&6u32.to_le_bytes());
+    start.extend_from_slice(&1u32.to_le_bytes());
+    start.extend_from_slice(&5u32.to_le_bytes());
+    start.extend_from_slice(&8u16.to_le_bytes());
+    start.push(0);
+    start.push(TYPE_STRING);
+    start.extend_from_slice(&5u32.to_le_bytes());
+
+    let mut end = Vec::new();
+    push_chunk_hdr(&mut end, RES_XML_END_ELEMENT_TYPE, 16, 24);
+    end.extend_from_slice(&1u32.to_le_bytes());
+    end.extend_from_slice(&NO_INDEX.to_le_bytes());
+    end.extend_from_slice(&NO_INDEX.to_le_bytes());
+    end.extend_from_slice(&2u32.to_le_bytes());
+
+    let total = (8 + pool.len() + res_map.len() + start.len() + end.len()) as u32;
+    let mut out = Vec::with_capacity(total as usize);
+    push_chunk_hdr(&mut out, RES_XML_TYPE, 8, total);
+    out.extend_from_slice(&pool);
+    out.extend_from_slice(&res_map);
+    out.extend_from_slice(&start);
+    out.extend_from_slice(&end);
+    out
+}
+
+fn test_der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(tag);
+    if value.len() < 0x80 {
+        out.push(value.len() as u8);
+    } else {
+        out.push(0x82);
+        out.extend_from_slice(&(value.len() as u16).to_be_bytes());
+    }
+    out.extend_from_slice(value);
+    out
+}
+
+fn build_test_pkcs7_rsa(cert: &[u8]) -> Vec<u8> {
+    let version = test_der_tlv(0x02, &[1]);
+    let digest_algs = test_der_tlv(0x31, &[]);
+    let encap_ci = test_der_tlv(
+        0x30,
+        &test_der_tlv(
+            0x06,
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01],
+        ),
+    );
+    let certs = test_der_tlv(0xa0, cert);
+    let signer_infos = test_der_tlv(0x31, &[]);
+
+    let mut sd = Vec::new();
+    sd.extend_from_slice(&version);
+    sd.extend_from_slice(&digest_algs);
+    sd.extend_from_slice(&encap_ci);
+    sd.extend_from_slice(&certs);
+    sd.extend_from_slice(&signer_infos);
+
+    let explicit_0 = test_der_tlv(0xa0, &test_der_tlv(0x30, &sd));
+    let oid = test_der_tlv(
+        0x06,
+        &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02],
+    );
+    let mut ci = Vec::new();
+    ci.extend_from_slice(&oid);
+    ci.extend_from_slice(&explicit_0);
+    test_der_tlv(0x30, &ci)
+}
+
+fn build_test_v2_sig_block(cert: &[u8]) -> Vec<u8> {
+    let lp = |b: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + b.len());
+        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        out.extend_from_slice(b);
+        out
+    };
+    let digests = lp(&[0x01, 0x02, 0x03, 0x04]);
+    let certs = lp(&lp(cert));
+    let mut signed_data = Vec::new();
+    signed_data.extend_from_slice(&digests);
+    signed_data.extend_from_slice(&certs);
+    signed_data.extend_from_slice(&lp(&[]));
+
+    let mut signer = Vec::new();
+    signer.extend_from_slice(&lp(&signed_data));
+    signer.extend_from_slice(&lp(&[]));
+    signer.extend_from_slice(&lp(&[0xde, 0xad]));
+
+    let v2_payload = lp(&lp(&signer));
+    let pair_len = (4 + v2_payload.len()) as u64;
+    let mut pairs = Vec::new();
+    pairs.extend_from_slice(&pair_len.to_le_bytes());
+    pairs.extend_from_slice(&0x7109_871au32.to_le_bytes());
+    pairs.extend_from_slice(&v2_payload);
+
+    let size_of_block = (pairs.len() + 8 + 16) as u64;
+    let mut block = Vec::new();
+    block.extend_from_slice(&size_of_block.to_le_bytes());
+    block.extend_from_slice(&pairs);
+    block.extend_from_slice(&size_of_block.to_le_bytes());
+    block.extend_from_slice(b"APK Sig Block 42");
+    block
+}
+
+#[derive(Clone, Debug)]
+struct CertAndNativeSnapshot {
+    version_name: Option<String>,
+    signing_certs: Vec<Vec<u8>>,
+    signing_certs_second_call: Vec<Vec<u8>>,
+    native_libs: Vec<String>,
+    libdemo: Option<Vec<u8>>,
+    traversal_parent_dex: Option<Vec<u8>>,
+    traversal_parent_so: Option<Vec<u8>>,
+    traversal_slash: Option<Vec<u8>>,
+    traversal_backslash: Option<Vec<u8>>,
+    traversal_dotdot_name: Option<Vec<u8>>,
+    non_so_entry: Option<Vec<u8>>,
+    missing_lib: Option<Vec<u8>>,
+    symlink_evil_lib: Option<Vec<u8>>,
+}
+
+struct CertNativeProbeService {
+    snapshots: Mutex<Vec<CertAndNativeSnapshot>>,
+}
+
+impl EvalService for CertNativeProbeService {
+    fn eval_method(
+        &self,
+        _program: &Program<'_>,
+        _lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<dexrs_ir::MethodIr> + Sync),
+        apk_ctx: Option<&dyn EvalApkContext>,
+        _req: &EvalRequest,
+    ) -> EvalResponse {
+        let ctx = apk_ctx.expect("ServerApkContext must be provided");
+        self.snapshots.lock().unwrap().push(CertAndNativeSnapshot {
+            version_name: ctx.version_name().map(ToOwned::to_owned),
+            signing_certs: ctx.signing_certs(),
+            signing_certs_second_call: ctx.signing_certs(),
+            native_libs: ctx.list_native_libs(),
+            libdemo: ctx.native_lib("libdemo.so"),
+            traversal_parent_dex: ctx.native_lib("../classes.dex"),
+            traversal_parent_so: ctx.native_lib("../libdemo.so"),
+            traversal_slash: ctx.native_lib("sub/libdemo.so"),
+            traversal_backslash: ctx.native_lib("..\\libdemo.so"),
+            traversal_dotdot_name: ctx.native_lib("a..b.so"),
+            non_so_entry: ctx.native_lib("README.txt"),
+            missing_lib: ctx.native_lib("libmissing.so"),
+            symlink_evil_lib: ctx.native_lib("libevil.so"),
+        });
+        EvalResponse {
+            status: EvalStatus::Void,
+            value: None,
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 1,
+        }
+    }
+}
+
+struct CertNativeProbeFactory(Arc<CertNativeProbeService>);
+
+impl HookFactory for CertNativeProbeFactory {
+    fn create(
+        &self,
+        _plugins: &[String],
+        _plugin_options: &[(String, String)],
+    ) -> Result<(PluginOptions, Box<dyn HookSession>), String> {
+        Ok((PluginOptions::new(), Box::new(NoopHookSession)))
+    }
+
+    fn eval_service(&self) -> Option<&dyn EvalService> {
+        Some(&*self.0)
+    }
+}
+
+#[test]
+fn server_apk_context_extracts_signing_certs_version_name_and_native_libs() {
+    let tmp = TempDir::new("apk-certs-native");
+    let dex_bytes = fs::read(fixture("java-invoke.dex")).unwrap();
+    let manifest_bytes =
+        build_manifest_axml_with_version_name("com.example.certtest", 7, "2.3.4-beta");
+
+    let v2_cert = test_der_tlv(0x30, &[0x22; 32]);
+    let v1_cert = test_der_tlv(0x30, &[0x11; 28]);
+    let cert_rsa = build_test_pkcs7_rsa(&v1_cert);
+    let sig_block = build_test_v2_sig_block(&v2_cert);
+    let demo_so = b"\x7fELF-demo-arm64";
+    let zeta_so = b"\x7fELF-zeta-arm64";
+
+    // 1. APK with BOTH v2 signing block + META-INF/CERT.RSA + lib/arm64-v8a/*.so
+    let apk_v2 = build_stored_zip_with_sig_block(
+        &[
+            ("classes.dex", &dex_bytes),
+            ("AndroidManifest.xml", &manifest_bytes),
+            ("META-INF/CERT.RSA", &cert_rsa),
+            ("lib/arm64-v8a/libzeta.so", zeta_so),
+            ("lib/arm64-v8a/libdemo.so", demo_so),
+            ("lib/armeabi-v7a/libold.so", b"\x7fELF-v7a"),
+            ("lib/arm64-v8a/README.txt", b"not-a-shared-object"),
+        ],
+        Some(&sig_block),
+    );
+    let apk_v2_path = tmp.0.join("signed_v2.apk");
+    fs::write(&apk_v2_path, &apk_v2).unwrap();
+
+    // 2. APK with v1 JAR signing only (META-INF/CERT.RSA, no APK Signing Block)
+    let apk_v1 = build_stored_zip_with_sig_block(
+        &[
+            ("classes.dex", &dex_bytes),
+            ("AndroidManifest.xml", &manifest_bytes),
+            ("META-INF/CERT.RSA", &cert_rsa),
+            ("lib/arm64-v8a/libdemo.so", demo_so),
+        ],
+        None,
+    );
+    let apk_v1_path = tmp.0.join("signed_v1.apk");
+    fs::write(&apk_v1_path, &apk_v1).unwrap();
+
+    let probe = Arc::new(CertNativeProbeService {
+        snapshots: Mutex::new(Vec::new()),
+    });
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(CertNativeProbeFactory(Arc::clone(&probe))),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+
+    for (tag, path) in [("v2", &apk_v2_path), ("v1", &apk_v1_path)] {
+        let mut spec = ProjectSpec::new(path);
+        spec.project_file = Some(tmp.0.join(format!("{tag}.dexrs-project.json")));
+        let summary = mgr.open_project(spec).unwrap();
+        let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+        mgr.eval_method(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::FullDescriptor(full_desc),
+                args: Vec::new(),
+                mocks: Vec::new(),
+                max_fuel: 1000,
+                max_depth: 8,
+                use_jdk_helper: false,
+                trace_calls: false,
+                caller: None,
+                min_sdk: None,
+                silent_logging: true,
+                wires: Vec::new(),
+                overlays: Vec::new(),
+                ..EvalMethodParams::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    }
+
+    let snaps = probe.snapshots.lock().unwrap();
+    assert_eq!(snaps.len(), 2);
+
+    // Check v2+v1 APK: prefers v2 signing block, caches result, lists sorted arm64 libs, refuses traversal
+    let s_v2 = &snaps[0];
+    assert_eq!(s_v2.version_name.as_deref(), Some("2.3.4-beta"));
+    assert_eq!(s_v2.signing_certs, vec![v2_cert]);
+    assert_eq!(s_v2.signing_certs_second_call, s_v2.signing_certs);
+    assert_eq!(
+        s_v2.native_libs,
+        vec!["libdemo.so".to_owned(), "libzeta.so".to_owned()]
+    );
+    assert_eq!(s_v2.libdemo.as_deref(), Some(demo_so.as_slice()));
+    assert_eq!(s_v2.traversal_parent_dex, None);
+    assert_eq!(s_v2.traversal_parent_so, None);
+    assert_eq!(s_v2.traversal_slash, None);
+    assert_eq!(s_v2.traversal_backslash, None);
+    assert_eq!(s_v2.traversal_dotdot_name, None);
+    assert_eq!(s_v2.non_so_entry, None);
+    assert_eq!(s_v2.missing_lib, None);
+
+    // Check v1-only APK: falls back cleanly to META-INF/CERT.RSA PKCS#7 extraction
+    let s_v1 = &snaps[1];
+    assert_eq!(s_v1.version_name.as_deref(), Some("2.3.4-beta"));
+    assert_eq!(s_v1.signing_certs, vec![v1_cert]);
+    assert_eq!(s_v1.native_libs, vec!["libdemo.so".to_owned()]);
+    assert_eq!(s_v1.libdemo.as_deref(), Some(demo_so.as_slice()));
+    assert_eq!(s_v1.traversal_parent_dex, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn server_apk_context_unpacked_dir_certs_and_native_libs_reject_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("unpacked-certs-native");
+    let outside = tmp.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+
+    let v1_cert = test_der_tlv(0x30, &[0x33; 24]);
+    let evil_cert = test_der_tlv(0x30, &[0x99; 24]);
+    let cert_rsa = build_test_pkcs7_rsa(&v1_cert);
+    let evil_rsa = build_test_pkcs7_rsa(&evil_cert);
+    fs::write(outside.join("evil.rsa"), &evil_rsa).unwrap();
+    fs::write(outside.join("libevil.so"), b"\x7fELF-secret").unwrap();
+
+    let unpacked = tmp.0.join("unpacked_apk");
+    let meta_inf = unpacked.join("META-INF");
+    let abi_dir = unpacked.join("lib").join("arm64-v8a");
+    fs::create_dir_all(&meta_inf).unwrap();
+    fs::create_dir_all(&abi_dir).unwrap();
+    fs::copy(fixture("java-invoke.dex"), unpacked.join("classes.dex")).unwrap();
+    fs::write(
+        unpacked.join("AndroidManifest.xml"),
+        build_manifest_axml_with_version_name("com.example.unpacked", 9, "9.0.1"),
+    )
+    .unwrap();
+    fs::write(meta_inf.join("CERT.RSA"), &cert_rsa).unwrap();
+    symlink(outside.join("evil.rsa"), meta_inf.join("EVIL.RSA")).unwrap();
+
+    let demo_so = b"\x7fELF-unpacked-demo";
+    fs::write(abi_dir.join("libdemo.so"), demo_so).unwrap();
+    symlink(outside.join("libevil.so"), abi_dir.join("libevil.so")).unwrap();
+
+    let probe = Arc::new(CertNativeProbeService {
+        snapshots: Mutex::new(Vec::new()),
+    });
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(CertNativeProbeFactory(Arc::clone(&probe))),
+    )
+    .unwrap();
+    let mut spec = ProjectSpec::new(&unpacked);
+    spec.project_file = Some(tmp.0.join("unpacked.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+    let cancel = AtomicBool::new(false);
+
+    mgr.eval_method(
+        &summary.id,
+        EvalMethodParams {
+            target: EvalMethodTarget::FullDescriptor(full_desc),
+            args: Vec::new(),
+            mocks: Vec::new(),
+            max_fuel: 1000,
+            max_depth: 8,
+            use_jdk_helper: false,
+            trace_calls: false,
+            caller: None,
+            min_sdk: None,
+            silent_logging: true,
+            wires: Vec::new(),
+            overlays: Vec::new(),
+            ..EvalMethodParams::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+
+    let snaps = probe.snapshots.lock().unwrap();
+    assert_eq!(snaps.len(), 1);
+    let s = &snaps[0];
+    assert_eq!(s.version_name.as_deref(), Some("9.0.1"));
+    assert_eq!(s.signing_certs, vec![v1_cert]);
+    assert_eq!(s.native_libs, vec!["libdemo.so".to_owned()]);
+    assert_eq!(s.libdemo.as_deref(), Some(demo_so.as_slice()));
+    assert_eq!(s.symlink_evil_lib, None);
+    assert_eq!(s.traversal_parent_dex, None);
+}
+
+// ---------------------------------------------------------------------------
+// 11. Wave 12B-2: device, use_runidbg, runidbg_path, and setup_calls across
+//     MCP `eval_method`, LSP `dexrs/eval`, validation, and remote-HTTP gating
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mcp_and_lsp_eval_device_runidbg_and_setup_calls_round_trip() {
+    let tmp = TempDir::new("eval-w12b2-rt");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(11)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 15,
+        },
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(22)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 25,
+        },
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(33)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 35,
+        },
+    ]));
+
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+
+    // 1. MCP tools/list schema + tools/call eval_method with device, use_runidbg, runidbg_path, setup_calls
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let list_tools = mcp_req(2, "tools/list", None);
+    let mcp_call = mcp_req(
+        3,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{
+                        "method": "{full_desc}",
+                        "device": "Pixel8Pro",
+                        "use_runidbg": true,
+                        "runidbg_path": "/opt/tools/runidbg-cli",
+                        "setup_calls": [
+                            {{"method": "Lcom/example/Init;->\\u0435nit(I)V", "args": [42]}},
+                            {{"class": "com.example.\\u0412oot", "name": "seed", "descriptor": "(Ljava/lang/String;)V", "args": ["abc"]}},
+                            {{"class": "Lcom/example/Once;", "name": "\\u005cu0435"}}
+                        ]
+                    }}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let mcp_resps = run_mcp_lines(Arc::clone(&mgr), &[init, initialized, list_tools, mcp_call]);
+
+    // Check schema properties for Wave 12B-2 fields
+    let tools = by_id(&mcp_resps, 2)
+        .get("result")
+        .unwrap()
+        .get("tools")
+        .unwrap()
+        .items();
+    let eval_tool = tools
+        .iter()
+        .find(|t| t.get("name").and_then(JsonValue::as_string).as_deref() == Some("eval_method"))
+        .unwrap();
+    let props = eval_tool
+        .get("inputSchema")
+        .unwrap()
+        .get("properties")
+        .unwrap();
+    assert!(props.get("device").is_some());
+    assert!(props.get("use_runidbg").is_some());
+    assert!(props.get("runidbg_path").is_some());
+    assert!(props.get("setup_calls").is_some());
+
+    let (is_err, payload) = parse_mcp_tool_json(by_id(&mcp_resps, 3));
+    assert!(!is_err, "{payload}");
+    assert_eq!(
+        payload
+            .get("value")
+            .unwrap()
+            .get("value")
+            .and_then(JsonValue::as_i64),
+        Some(11)
+    );
+
+    // 2. LSP dexrs/eval with camelCase AND snake_case aliases
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    // 2a. camelCase options
+    send_lsp_req(
+        &mut cli_w,
+        2,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{
+                    "method": "{full_desc}",
+                    "device": "S24Ultra",
+                    "useRunidbg": true,
+                    "runidbgPath": "/usr/local/bin/runidbg-cli",
+                    "setupCalls": [
+                        {{"method": "Lcom/example/State;->init([B)V", "args": [{{"type":"byte[]","hex":"cafe"}}]}},
+                        {{"class": "com.example.State", "name": "warm"}}
+                    ]
+                }}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    assert!(matches!(
+        recv_lsp_response(&mut reader, 2),
+        RpcResponse::Ok { .. }
+    ));
+
+    // 2b. snake_case options in LSP
+    send_lsp_req(
+        &mut cli_w,
+        3,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{
+                    "method": "{full_desc}",
+                    "device": "XIAOMI14",
+                    "use_runidbg": true,
+                    "runidbg_path": "/opt/runidbg",
+                    "setup_calls": [
+                        {{"class": "com.example.App", "name": "bootstrap", "descriptor": "()V"}}
+                    ]
+                }}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    assert!(matches!(
+        recv_lsp_response(&mut reader, 3),
+        RpcResponse::Ok { .. }
+    ));
+
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    // Verify all 3 observed EvalOptions!
+    let calls = fake_eval.take_calls();
+    assert_eq!(calls.len(), 3);
+
+    assert_eq!(calls[0].device.as_deref(), Some("pixel8pro"));
+    assert!(calls[0].use_runidbg);
+    assert_eq!(
+        calls[0].runidbg_path,
+        Some(PathBuf::from("/opt/tools/runidbg-cli"))
+    );
+    assert_eq!(
+        calls[0].setup_calls,
+        vec![
+            EvalSetupCall {
+                target: EvalMethodOverride::FullDescriptor(
+                    "Lcom/example/Init;->\u{0435}nit(I)V".to_owned()
+                ),
+                args: vec![WireValue::Int(42)],
+            },
+            EvalSetupCall {
+                target: EvalMethodOverride::ByClassAndName {
+                    class: "com.example.\u{0412}oot".to_owned(),
+                    name: "seed".to_owned(),
+                    descriptor: Some("(Ljava/lang/String;)V".to_owned()),
+                },
+                args: vec![WireValue::string("abc")],
+            },
+            EvalSetupCall {
+                target: EvalMethodOverride::ByClassAndName {
+                    class: "Lcom/example/Once;".to_owned(),
+                    name: r"\u0435".to_owned(),
+                    descriptor: None,
+                },
+                args: Vec::new(),
+            },
+        ]
+    );
+
+    assert_eq!(calls[1].device.as_deref(), Some("s24ultra"));
+    assert!(calls[1].use_runidbg);
+    assert_eq!(
+        calls[1].runidbg_path,
+        Some(PathBuf::from("/usr/local/bin/runidbg-cli"))
+    );
+    assert_eq!(
+        calls[1].setup_calls,
+        vec![
+            EvalSetupCall {
+                target: EvalMethodOverride::FullDescriptor(
+                    "Lcom/example/State;->init([B)V".to_owned()
+                ),
+                args: vec![WireValue::Array(WireArray::Byte(vec![
+                    0xca_u8 as i8,
+                    0xfe_u8 as i8,
+                ]))],
+            },
+            EvalSetupCall {
+                target: EvalMethodOverride::ByClassAndName {
+                    class: "com.example.State".to_owned(),
+                    name: "warm".to_owned(),
+                    descriptor: None,
+                },
+                args: Vec::new(),
+            },
+        ]
+    );
+
+    assert_eq!(calls[2].device.as_deref(), Some("xiaomi14"));
+    assert!(calls[2].use_runidbg);
+    assert_eq!(calls[2].runidbg_path, Some(PathBuf::from("/opt/runidbg")));
+    assert_eq!(
+        calls[2].setup_calls,
+        vec![EvalSetupCall {
+            target: EvalMethodOverride::ByClassAndName {
+                class: "com.example.App".to_owned(),
+                name: "bootstrap".to_owned(),
+                descriptor: Some("()V".to_owned()),
+            },
+            args: Vec::new(),
+        }]
+    );
+}
+
+#[test]
+fn mcp_and_lsp_eval_rejects_invalid_device_runidbg_path_and_setup_calls() {
+    let tmp = TempDir::new("eval-w12b2-validate");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(Vec::new()));
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+
+    let seventeen_setup_calls: String = (0..17)
+        .map(|i| format!(r#"{{"method":"La/A;->m{i}()V"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let huge_path = "x".repeat(4097);
+
+    let shared_bad = vec![
+        format!(r#"{{"method":"{full_desc}","device":"iphone15"}}"#),
+        format!(r#"{{"method":"{full_desc}","device":""}}"#),
+        format!(r#"{{"method":"{full_desc}","device":123}}"#),
+        format!(r#"{{"method":"{full_desc}","use_runidbg":"yes"}}"#),
+        format!(r#"{{"method":"{full_desc}","runidbg_path":""}}"#),
+        format!(r#"{{"method":"{full_desc}","runidbg_path":"/tmp/a\u0000b"}}"#),
+        format!(r#"{{"method":"{full_desc}","runidbg_path":"{huge_path}"}}"#),
+        format!(r#"{{"method":"{full_desc}","setup_calls":[{seventeen_setup_calls}]}}"#),
+        format!(
+            r#"{{"method":"{full_desc}","setup_calls":[{{"method":"La/A;->m()V","extra":1}}]}}"#
+        ),
+        format!(
+            r#"{{"method":"{full_desc}","setup_calls":[{{"method":"La/A;->m()V","class":"La/A;"}}]}}"#
+        ),
+        format!(r#"{{"method":"{full_desc}","setup_calls":[{{"class":"La/A;"}}]}}"#),
+        format!(r#"{{"method":"{full_desc}","setup_calls":"not-array"}}"#),
+    ];
+
+    // 1. MCP validation (-32602)
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+
+    for (idx, body) in shared_bad.iter().enumerate() {
+        let req_id = 10 + idx as i64;
+        let call = mcp_req(
+            req_id,
+            "tools/call",
+            Some(JsonValue::object([
+                ("name", JsonValue::str("eval_method")),
+                ("arguments", JsonValue::parse(body).unwrap()),
+            ])),
+        );
+        let resps = run_mcp_lines(Arc::clone(&mgr), &[init.clone(), initialized.clone(), call]);
+        let resp = by_id(&resps, req_id);
+        let code = resp
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64);
+        assert_eq!(
+            code,
+            Some(-32602),
+            "expected MCP -32602 for `{body}`, got {resp}"
+        );
+    }
+
+    // 2. LSP validation (-32602), including camelCase/snake_case conflict checks
+    let mut lsp_bad = shared_bad;
+    lsp_bad.push(format!(
+        r#"{{"method":"{full_desc}","useRunidbg":true,"use_runidbg":false}}"#
+    ));
+    lsp_bad.push(format!(
+        r#"{{"method":"{full_desc}","runidbgPath":"/a","runidbg_path":"/b"}}"#
+    ));
+    lsp_bad.push(format!(
+        r#"{{"method":"{full_desc}","setupCalls":[{{"method":"La/A;->m()V"}}],"setup_calls":[{{"method":"Lb/B;->n()V"}}]}}"#
+    ));
+
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    for (idx, body) in lsp_bad.iter().enumerate() {
+        let req_id = 10 + idx as i64;
+        send_lsp_req(
+            &mut cli_w,
+            req_id,
+            "dexrs/eval",
+            Some(JsonValue::parse(body).unwrap()),
+        );
+        let RpcResponse::Err { error, .. } = recv_lsp_response(&mut reader, req_id) else {
+            panic!("expected LSP -32602 error for `{body}`");
+        };
+        assert_eq!(
+            error.code, -32602,
+            "expected LSP -32602 for `{body}`, got {error:?}"
+        );
+    }
+
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    assert!(
+        fake_eval.take_calls().is_empty(),
+        "no invalid eval request should reach EvalService"
+    );
+}
+
+#[test]
+fn eval_remote_session_rejects_runidbg_across_manager_mcp_and_lsp() {
+    let tmp = TempDir::new("eval-w12b2-remote");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![
+        EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(7)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 5,
+        };
+        2
+    ]));
+
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap()
+        .with_allow_host_overlay_paths(false),
+    );
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+    let cancel = AtomicBool::new(false);
+
+    // 1. ProjectManager directly rejects use_runidbg=true, runidbg_path=Some(..), and both.
+    for (use_runidbg, runidbg_path) in [
+        (true, None),
+        (false, Some(PathBuf::from("/opt/runidbg-cli"))),
+        (true, Some(PathBuf::from("/opt/runidbg-cli"))),
+    ] {
+        let err = mgr
+            .eval_method_report(
+                &summary.id,
+                EvalMethodParams {
+                    target: EvalMethodTarget::FullDescriptor(full_desc.clone()),
+                    use_runidbg,
+                    runidbg_path,
+                    ..EvalMethodParams::default()
+                },
+                &cancel,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ProjectError::InvalidInput(ref msg) if msg.contains("use_runidbg") && msg.contains("runidbg_path")),
+            "unexpected error for ({use_runidbg}): {err}"
+        );
+    }
+
+    // 2. MCP eval_method rejects use_runidbg & runidbg_path on remote sessions, but allows device + setup_calls.
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let mcp_use_runidbg = mcp_req(
+        2,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(r#"{{"method":"{full_desc}","use_runidbg":true}}"#))
+                    .unwrap(),
+            ),
+        ])),
+    );
+    let mcp_runidbg_path = mcp_req(
+        3,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{"method":"{full_desc}","runidbg_path":"/opt/runidbg-cli"}}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let mcp_allowed = mcp_req(
+        4,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::parse(&format!(
+                    r#"{{"method":"{full_desc}","device":"pixel5","setup_calls":[{{"method":"La/A;->init()V"}}]}}"#
+                ))
+                .unwrap(),
+            ),
+        ])),
+    );
+    let resps = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[
+            init,
+            initialized,
+            mcp_use_runidbg,
+            mcp_runidbg_path,
+            mcp_allowed,
+        ],
+    );
+    let (err2, p2) = parse_mcp_tool_json(by_id(&resps, 2));
+    assert!(err2 && p2.to_json().contains("use_runidbg"), "{p2}");
+    let (err3, p3) = parse_mcp_tool_json(by_id(&resps, 3));
+    assert!(err3 && p3.to_json().contains("runidbg_path"), "{p3}");
+    let (err4, p4) = parse_mcp_tool_json(by_id(&resps, 4));
+    assert!(!err4, "{p4}");
+
+    // 3. LSP dexrs/eval rejects useRunidbg & runidbgPath on remote sessions, but allows device + setupCalls.
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    send_lsp_req(
+        &mut cli_w,
+        2,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(r#"{{"method":"{full_desc}","useRunidbg":true}}"#)).unwrap(),
+        ),
+    );
+    let RpcResponse::Err { error: err_u, .. } = recv_lsp_response(&mut reader, 2) else {
+        panic!("expected LSP error for useRunidbg on remote session");
+    };
+    assert!(err_u.message.contains("use_runidbg"), "{err_u:?}");
+
+    send_lsp_req(
+        &mut cli_w,
+        3,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{"method":"{full_desc}","runidbgPath":"/opt/runidbg-cli"}}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Err { error: err_p, .. } = recv_lsp_response(&mut reader, 3) else {
+        panic!("expected LSP error for runidbgPath on remote session");
+    };
+    assert!(err_p.message.contains("runidbg_path"), "{err_p:?}");
+
+    send_lsp_req(
+        &mut cli_w,
+        4,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{"method":"{full_desc}","device":"pixel5","setupCalls":[{{"method":"La/A;->init()V"}}]}}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    assert!(matches!(
+        recv_lsp_response(&mut reader, 4),
+        RpcResponse::Ok { .. }
+    ));
+
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    let calls = fake_eval.take_calls();
+    assert_eq!(calls.len(), 2);
+    for c in &calls {
+        assert_eq!(c.device.as_deref(), Some("pixel5"));
+        assert!(!c.use_runidbg);
+        assert_eq!(c.runidbg_path, None);
+        assert_eq!(c.setup_calls.len(), 1);
+    }
+}
+
+#[test]
+fn eval_setup_calls_resolve_analyst_renamed_symbols() {
+    let tmp = TempDir::new("eval-w12b2-setup-rename");
+    let dex_path = tmp.0.join("unicode.dex");
+    fs::write(
+        &dex_path,
+        build_unicode_method_dex("Lpkg/Target;", "\u{0435}ay", 55),
+    )
+    .unwrap();
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![EvalResponse {
+        status: EvalStatus::Returned,
+        value: Some(WireValue::Int(55)),
+        threw_class: None,
+        threw_message: None,
+        stack_trace: Vec::new(),
+        refusal: None,
+        trace: Vec::new(),
+        mutated_statics: Vec::new(),
+        fuel_used: 4,
+    }]));
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(FakeHookFactory {
+            eval: Arc::clone(&fake_eval),
+        }),
+    )
+    .unwrap();
+    let mut spec = ProjectSpec::new(&dex_path);
+    spec.project_file = Some(tmp.0.join("unicode.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    mgr.apply_rename(
+        &summary.id,
+        dexrs_server::RenameKind::Class,
+        "Lpkg/Target;",
+        "CryptoBox",
+    )
+    .unwrap();
+    mgr.apply_rename(
+        &summary.id,
+        dexrs_server::RenameKind::Method,
+        r"Lpkg/Target;->\u0435ay()I",
+        "initKey",
+    )
+    .unwrap();
+
+    mgr.eval_method_report(
+        &summary.id,
+        EvalMethodParams {
+            target: EvalMethodTarget::FullDescriptor("Lpkg/CryptoBox;->initKey()I".to_owned()),
+            setup_calls: vec![
+                EvalSetupCall {
+                    target: EvalMethodOverride::ByClassAndName {
+                        class: "pkg.CryptoBox".to_owned(),
+                        name: "initKey".to_owned(),
+                        descriptor: None,
+                    },
+                    args: Vec::new(),
+                },
+                EvalSetupCall {
+                    target: EvalMethodOverride::ByClassAndName {
+                        class: "probe.OverlayHelper".to_owned(),
+                        name: "prepare".to_owned(),
+                        descriptor: None,
+                    },
+                    args: vec![WireValue::Int(9)],
+                },
+            ],
+            ..EvalMethodParams::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+
+    let calls = fake_eval.take_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].setup_calls,
+        vec![
+            EvalSetupCall {
+                target: EvalMethodOverride::FullDescriptor(
+                    "Lpkg/Target;->\u{0435}ay()I".to_owned()
+                ),
+                args: Vec::new(),
+            },
+            EvalSetupCall {
+                target: EvalMethodOverride::ByClassAndName {
+                    class: "probe.OverlayHelper".to_owned(),
+                    name: "prepare".to_owned(),
+                    descriptor: None,
+                },
+                args: vec![WireValue::Int(9)],
+            },
+        ]
+    );
+}
+
+#[test]
+fn eval_mcp_and_lsp_trace_limit_and_filters_round_trip() {
+    let tmp = TempDir::new("w12c-trace-filters");
+    let dex_copy = tmp.0.join("arith.dex");
+    fs::copy(fixture("java-arith.dex"), &dex_copy).unwrap();
+
+    let large_trace: Vec<EvalTraceEntry> = (0..605)
+        .map(|i| EvalTraceEntry {
+            depth: 1,
+            method: "Lpkg/T;->step(I)I".into(),
+            args_summary: i.to_string().into_boxed_str(),
+            outcome: format!("= {i}").into_boxed_str(),
+        })
+        .collect();
+    let large_resp = EvalResponse {
+        status: EvalStatus::Returned,
+        value: Some(WireValue::Int(605)),
+        threw_class: None,
+        threw_message: None,
+        stack_trace: Vec::new(),
+        refusal: None,
+        trace: large_trace,
+        mutated_statics: Vec::new(),
+        fuel_used: 2000,
+    };
+    let ok_void = EvalResponse {
+        status: EvalStatus::Void,
+        value: None,
+        threw_class: None,
+        threw_message: None,
+        stack_trace: Vec::new(),
+        refusal: None,
+        trace: Vec::new(),
+        mutated_statics: Vec::new(),
+        fuel_used: 10,
+    };
+
+    let fake_eval = Arc::new(FakeEvalService::new(vec![
+        large_resp.clone(),
+        ok_void.clone(),
+        ok_void.clone(),
+        large_resp,
+        ok_void.clone(),
+        ok_void,
+    ]));
+    let factory: Arc<dyn HookFactory> = Arc::new(FakeHookFactory {
+        eval: Arc::clone(&fake_eval),
+    });
+    let mgr = Arc::new(ProjectManager::new(DiskCache::new(tmp.0.join("cache")), factory).unwrap());
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("trace.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+
+    // 1. MCP `eval_method`:
+    //    - `trace_limit: 0` (unlimited) + `trace_program_only: true` + `trace_include` + `trace_exclude`
+    //      auto-enables `trace_calls` and returns all 605 trace entries (> 512) without truncation!
+    //    - `trace_limit: null` also means unlimited (`None`).
+    //    - Explicit `trace_calls: false` is respected even when `trace_limit` is supplied.
+    //    - Invalid `trace_limit: -1` returns `-32602 Invalid params`.
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let call_2 = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":0,"trace_program_only":true,"trace_include":["com.example","\\u0435ay"],"trace_exclude":["noise"]}}}}}}"#
+    );
+    let call_3 = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":null}}}}}}"#
+    );
+    let call_4 = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_calls":false,"trace_limit":128}}}}}}"#
+    );
+    let call_5 = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":-1}}}}}}"#
+    );
+
+    let r2 = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), call_2],
+    );
+    let r3 = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), call_3],
+    );
+    let r4 = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), call_4],
+    );
+    let r5 = run_mcp_lines(Arc::clone(&mgr), &[init, initialized, call_5]);
+
+    let (is_err, r2_payload) = parse_mcp_tool_json(by_id(&r2, 2));
+    assert!(!is_err, "{r2_payload}");
+    assert_eq!(r2_payload.get("trace").unwrap().items().len(), 605);
+    assert_eq!(
+        r2_payload.get("trace").unwrap().items()[7]
+            .get("args")
+            .and_then(JsonValue::as_string)
+            .as_deref(),
+        Some("7")
+    );
+    let (is_err3, _) = parse_mcp_tool_json(by_id(&r3, 3));
+    assert!(!is_err3);
+    let (is_err4, _) = parse_mcp_tool_json(by_id(&r4, 4));
+    assert!(!is_err4);
+    assert_eq!(
+        by_id(&r5, 5)
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64),
+        Some(-32602)
+    );
+
+    let mcp_calls = fake_eval.take_calls();
+    assert_eq!(mcp_calls.len(), 3);
+    assert!(mcp_calls[0].trace_calls);
+    assert_eq!(mcp_calls[0].trace_limit, None);
+    assert!(mcp_calls[0].trace_program_only);
+    assert_eq!(
+        mcp_calls[0].trace_include,
+        vec!["com.example", "\u{0435}ay"]
+    );
+    assert_eq!(mcp_calls[0].trace_exclude, vec!["noise"]);
+
+    assert!(mcp_calls[1].trace_calls);
+    assert_eq!(mcp_calls[1].trace_limit, None);
+    assert!(!mcp_calls[1].trace_program_only);
+
+    assert!(!mcp_calls[2].trace_calls);
+    assert_eq!(mcp_calls[2].trace_limit, Some(128));
+
+    // 2. LSP `dexrs/eval`:
+    //    - camelCase `traceLimit: null`, `traceProgramOnly: true`, `traceInclude`, `traceExclude`
+    //    - `traceLimit: 0` (unlimited) and positive `traceLimit: 4096`
+    //    - conflicting `traceLimit` vs `trace_limit` rejected with `-32602`.
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    assert!(matches!(
+        recv_lsp_response(&mut reader, 1),
+        RpcResponse::Ok { .. }
+    ));
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    send_lsp_req(
+        &mut cli_w,
+        2,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{"method":"{full_desc}","traceLimit":null,"traceProgramOnly":true,"traceInclude":["pkg.Demo"],"traceExclude":["skipMe"]}}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Ok { result: l2, .. } = recv_lsp_response(&mut reader, 2) else {
+        panic!("expected Ok for LSP id=2");
+    };
+    assert_eq!(l2.get("trace").unwrap().items().len(), 605);
+
+    send_lsp_req(
+        &mut cli_w,
+        3,
+        "dexrs/eval",
+        Some(JsonValue::parse(&format!(r#"{{"method":"{full_desc}","traceLimit":0}}"#)).unwrap()),
+    );
+    assert!(matches!(
+        recv_lsp_response(&mut reader, 3),
+        RpcResponse::Ok { .. }
+    ));
+
+    send_lsp_req(
+        &mut cli_w,
+        4,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{"method":"{full_desc}","traceLimit":4096,"traceCalls":false}}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    assert!(matches!(
+        recv_lsp_response(&mut reader, 4),
+        RpcResponse::Ok { .. }
+    ));
+
+    send_lsp_req(
+        &mut cli_w,
+        5,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(
+                r#"{{"method":"{full_desc}","traceLimit":10,"trace_limit":20}}"#
+            ))
+            .unwrap(),
+        ),
+    );
+    let RpcResponse::Err { error, .. } = recv_lsp_response(&mut reader, 5) else {
+        panic!("expected Err for conflicting traceLimit/trace_limit");
+    };
+    assert_eq!(error.code, -32602);
+
+    send_lsp_req(&mut cli_w, 6, "shutdown", None);
+    assert!(matches!(
+        recv_lsp_response(&mut reader, 6),
+        RpcResponse::Ok { .. }
+    ));
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    let lsp_calls = fake_eval.take_calls();
+    assert_eq!(lsp_calls.len(), 3);
+    assert!(lsp_calls[0].trace_calls);
+    assert_eq!(lsp_calls[0].trace_limit, None);
+    assert!(lsp_calls[0].trace_program_only);
+    assert_eq!(lsp_calls[0].trace_include, vec!["pkg.Demo"]);
+    assert_eq!(lsp_calls[0].trace_exclude, vec!["skipMe"]);
+
+    assert!(lsp_calls[1].trace_calls);
+    assert_eq!(lsp_calls[1].trace_limit, None);
+
+    assert!(!lsp_calls[2].trace_calls);
+    assert_eq!(lsp_calls[2].trace_limit, Some(4096));
+}
+
+#[test]
+fn eval_remote_session_enforces_trace_limit_cap_while_local_allows_unlimited() {
+    let tmp = TempDir::new("w12-remote-trace-limit");
+    let dex_copy = tmp.0.join("arith.dex");
+    fs::copy(fixture("java-arith.dex"), &dex_copy).unwrap();
+
+    let ok_resp = EvalResponse {
+        status: EvalStatus::Returned,
+        value: Some(WireValue::Int(1)),
+        threw_class: None,
+        threw_message: None,
+        stack_trace: Vec::new(),
+        refusal: None,
+        trace: Vec::new(),
+        mutated_statics: Vec::new(),
+        fuel_used: 5,
+    };
+
+    // 1. Remote session (`allow_host_overlay_paths == false`):
+    //    rejects `None` (null/0) and `Some(100_000)` (> 32_768), accepts `Some(8192)` and `Some(32_768)`.
+    let remote_fake = Arc::new(FakeEvalService::new(vec![ok_resp.clone(); 8]));
+    let remote_mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache-remote")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&remote_fake),
+            }),
+        )
+        .unwrap()
+        .with_allow_host_overlay_paths(false),
+    );
+    let mut remote_spec = ProjectSpec::new(&dex_copy);
+    remote_spec.project_file = Some(tmp.0.join("remote.dexrs-project.json"));
+    let remote_sum = remote_mgr.open_project(remote_spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&remote_mgr, &remote_sum.id);
+    let cancel = AtomicBool::new(false);
+
+    // 1a. ProjectManager directly
+    for bad_limit in [None, Some(32_769), Some(100_000)] {
+        let err = remote_mgr
+            .eval_method_report(
+                &remote_sum.id,
+                EvalMethodParams {
+                    target: EvalMethodTarget::FullDescriptor(full_desc.clone()),
+                    trace_calls: true,
+                    trace_limit: bad_limit,
+                    ..EvalMethodParams::default()
+                },
+                &cancel,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ProjectError::InvalidInput(ref msg) if msg.contains("trace_limit") && msg.contains("32768")),
+            "expected InvalidInput for remote trace_limit={bad_limit:?}, got {err}"
+        );
+    }
+    for ok_limit in [
+        Some(8192),
+        Some(dexrs_server::eval_json::MAX_REMOTE_TRACE_LIMIT),
+    ] {
+        let rep = remote_mgr
+            .eval_method_report(
+                &remote_sum.id,
+                EvalMethodParams {
+                    target: EvalMethodTarget::FullDescriptor(full_desc.clone()),
+                    trace_calls: true,
+                    trace_limit: ok_limit,
+                    ..EvalMethodParams::default()
+                },
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(rep.response.status, EvalStatus::Returned);
+    }
+
+    // 1b. MCP eval_method on remote session
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let mcp_null = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":null}}}}}}"#
+    );
+    let mcp_zero = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":0}}}}}}"#
+    );
+    let mcp_huge = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":100000}}}}}}"#
+    );
+    let mcp_ok = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":8192}}}}}}"#
+    );
+    let mcp_resps = run_mcp_lines(
+        Arc::clone(&remote_mgr),
+        &[
+            init.clone(),
+            initialized.clone(),
+            mcp_null,
+            mcp_zero,
+            mcp_huge,
+            mcp_ok,
+        ],
+    );
+    for id in [2, 3, 4] {
+        let (is_err, payload) = parse_mcp_tool_json(by_id(&mcp_resps, id));
+        assert!(
+            is_err && payload.to_json().contains("trace_limit"),
+            "expected remote MCP rejection for id={id}, got {payload}"
+        );
+    }
+    let (is_err_ok, payload_ok) = parse_mcp_tool_json(by_id(&mcp_resps, 5));
+    assert!(
+        !is_err_ok,
+        "expected remote MCP acceptance for 8192: {payload_ok}"
+    );
+
+    // 1c. LSP dexrs/eval on remote session
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&remote_mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    for (req_id, raw_limit) in [(2, "null"), (3, "0"), (4, "100000")] {
+        send_lsp_req(
+            &mut cli_w,
+            req_id,
+            "dexrs/eval",
+            Some(
+                JsonValue::parse(&format!(
+                    r#"{{"method":"{full_desc}","traceLimit":{raw_limit}}}"#
+                ))
+                .unwrap(),
+            ),
+        );
+        let RpcResponse::Err { error, .. } = recv_lsp_response(&mut reader, req_id) else {
+            panic!("expected remote LSP rejection for traceLimit={raw_limit}");
+        };
+        assert!(error.message.contains("trace_limit"), "{error:?}");
+    }
+    send_lsp_req(
+        &mut cli_w,
+        5,
+        "dexrs/eval",
+        Some(
+            JsonValue::parse(&format!(r#"{{"method":"{full_desc}","traceLimit":8192}}"#)).unwrap(),
+        ),
+    );
+    assert!(matches!(
+        recv_lsp_response(&mut reader, 5),
+        RpcResponse::Ok { .. }
+    ));
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+
+    // 2. Local session (`allow_host_overlay_paths == true`, default):
+    //    continues to accept `trace_limit: null` / `0` / `100_000`!
+    let local_fake = Arc::new(FakeEvalService::new(vec![ok_resp; 4]));
+    let local_mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache-local")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&local_fake),
+            }),
+        )
+        .unwrap(),
+    );
+    assert!(local_mgr.allow_host_overlay_paths());
+    let mut local_spec = ProjectSpec::new(&dex_copy);
+    local_spec.project_file = Some(tmp.0.join("local.dexrs-project.json"));
+    let _local_sum = local_mgr.open_project(local_spec).unwrap();
+
+    let local_null = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":null}}}}}}"#
+    );
+    let local_zero = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":0}}}}}}"#
+    );
+    let local_big = format!(
+        r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"eval_method","arguments":{{"method":"{full_desc}","trace_limit":100000}}}}}}"#
+    );
+    let local_resps = run_mcp_lines(
+        Arc::clone(&local_mgr),
+        &[init, initialized, local_null, local_zero, local_big],
+    );
+    for id in [10, 11, 12] {
+        let (is_err, payload) = parse_mcp_tool_json(by_id(&local_resps, id));
+        assert!(!is_err, "local MCP should allow id={id}, got {payload}");
+    }
+    let local_calls = local_fake.take_calls();
+    assert_eq!(local_calls.len(), 3);
+    assert_eq!(
+        local_calls
+            .iter()
+            .filter(|c| c.trace_limit.is_none())
+            .count(),
+        2
+    );
+    assert!(local_calls.iter().any(|c| c.trace_limit == Some(100_000)));
+}
+
+// ---------------------------------------------------------------------------
+// 12. Wave 13B: ServerApkContext raw_resource / read_apk_entry / list_apk_entries
+//     (ZIP APK + unpacked dir with traversal/symlink refusal) and
+//     MCP/LSP `captured_artifacts` serialization
+// ---------------------------------------------------------------------------
+
+/// Builds a `resources.arsc` with:
+/// - `0x7f010000`: `@string/plain` = `"not-an-entry-path"`
+/// - `0x7f020000`: `@raw/payload` = `"res/raw/payload.bin"`
+/// - `0x7f020001`: `@raw/short_raw` = `"res/ab.bin"`
+/// - `0x7f020002`: `@raw/traversal_raw` = `"../outside/secret.txt"`
+/// - `0x7f020003`: `@raw/alias_raw` = `@0x7f020000` (`TYPE_REFERENCE`)
+/// - `0x7f020004`: `@raw/symlink_raw` = `"res/raw/evil_link.bin"`
+fn build_wave13_arsc(package: &str) -> Vec<u8> {
+    const RES_TABLE_TYPE: u16 = 0x0002;
+    const RES_TABLE_PACKAGE_TYPE: u16 = 0x0200;
+    const RES_TABLE_TYPE_TYPE: u16 = 0x0201;
+    const TYPE_REFERENCE: u8 = 0x01;
+    const TYPE_STRING: u8 = 0x03;
+
+    let global_pool = encode_utf16_string_pool(&[
+        "not-an-entry-path",
+        "res/raw/payload.bin",
+        "res/ab.bin",
+        "../outside/secret.txt",
+        "res/raw/evil_link.bin",
+    ]);
+    let type_pool = encode_utf16_string_pool(&["string", "raw"]);
+    let key_pool = encode_utf16_string_pool(&[
+        "plain",
+        "payload",
+        "short_raw",
+        "traversal_raw",
+        "alias_raw",
+        "symlink_raw",
+    ]);
+
+    let build_type_chunk = |type_id: u8, entries: &[(u32, u8, u32)]| -> Vec<u8> {
+        let mut config_bytes = vec![0u8; 48];
+        config_bytes[..4].copy_from_slice(&48u32.to_le_bytes());
+        let type_hdr_size = (20 + config_bytes.len()) as u16;
+        let entries_start = u32::from(type_hdr_size) + (entries.len() as u32) * 4;
+        let type_total = entries_start + (entries.len() as u32) * 16;
+        let mut chunk = Vec::with_capacity(type_total as usize);
+        push_chunk_hdr(&mut chunk, RES_TABLE_TYPE_TYPE, type_hdr_size, type_total);
+        chunk.push(type_id);
+        chunk.push(0); // flags
+        chunk.extend_from_slice(&0u16.to_le_bytes());
+        chunk.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(&entries_start.to_le_bytes());
+        chunk.extend_from_slice(&config_bytes);
+        for i in 0..entries.len() {
+            chunk.extend_from_slice(&((i as u32) * 16).to_le_bytes());
+        }
+        for &(key_idx, data_type, data) in entries {
+            chunk.extend_from_slice(&8u16.to_le_bytes()); // entry.size
+            chunk.extend_from_slice(&0u16.to_le_bytes()); // entry.flags
+            chunk.extend_from_slice(&key_idx.to_le_bytes());
+            chunk.extend_from_slice(&8u16.to_le_bytes()); // Res_value.size
+            chunk.push(0);
+            chunk.push(data_type);
+            chunk.extend_from_slice(&data.to_le_bytes());
+        }
+        chunk
+    };
+
+    let type1 = build_type_chunk(1, &[(0, TYPE_STRING, 0)]);
+    let type2 = build_type_chunk(
+        2,
+        &[
+            (1, TYPE_STRING, 1),
+            (2, TYPE_STRING, 2),
+            (3, TYPE_STRING, 3),
+            (4, TYPE_REFERENCE, 0x7f02_0000),
+            (5, TYPE_STRING, 4),
+        ],
+    );
+
+    let pkg_hdr: u16 = 288;
+    let type_strings_off = u32::from(pkg_hdr);
+    let key_strings_off = type_strings_off + type_pool.len() as u32;
+    let pkg_total =
+        key_strings_off + key_pool.len() as u32 + type1.len() as u32 + type2.len() as u32;
+    let mut pkg_chunk = Vec::with_capacity(pkg_total as usize);
+    push_chunk_hdr(&mut pkg_chunk, RES_TABLE_PACKAGE_TYPE, pkg_hdr, pkg_total);
+    pkg_chunk.extend_from_slice(&0x7fu32.to_le_bytes());
+    let mut name_units = [0u16; 128];
+    for (dst, u) in name_units.iter_mut().zip(package.encode_utf16()) {
+        *dst = u;
+    }
+    for u in name_units {
+        pkg_chunk.extend_from_slice(&u.to_le_bytes());
+    }
+    pkg_chunk.extend_from_slice(&type_strings_off.to_le_bytes());
+    pkg_chunk.extend_from_slice(&2u32.to_le_bytes());
+    pkg_chunk.extend_from_slice(&key_strings_off.to_le_bytes());
+    pkg_chunk.extend_from_slice(&6u32.to_le_bytes());
+    pkg_chunk.extend_from_slice(&0u32.to_le_bytes());
+    pkg_chunk.extend_from_slice(&type_pool);
+    pkg_chunk.extend_from_slice(&key_pool);
+    pkg_chunk.extend_from_slice(&type1);
+    pkg_chunk.extend_from_slice(&type2);
+
+    let table_total = (12 + global_pool.len() + pkg_chunk.len()) as u32;
+    let mut table = Vec::with_capacity(table_total as usize);
+    push_chunk_hdr(&mut table, RES_TABLE_TYPE, 12, table_total);
+    table.extend_from_slice(&1u32.to_le_bytes());
+    table.extend_from_slice(&global_pool);
+    table.extend_from_slice(&pkg_chunk);
+    table
+}
+
+#[derive(Clone, Debug)]
+struct ApkEntriesSnapshot {
+    entries: Vec<String>,
+    manifest: Option<Vec<u8>>,
+    manifest_leading_slash: Option<Vec<u8>>,
+    payload: Option<Vec<u8>>,
+    short_entry: Option<Vec<u8>>,
+    asset_cfg: Option<Vec<u8>>,
+    bad_reads: Vec<(&'static str, Option<Vec<u8>>)>,
+    too_long_path: Option<Vec<u8>>,
+    raw_payload: Option<Vec<u8>>,
+    raw_short: Option<Vec<u8>>,
+    raw_alias: Option<Vec<u8>>,
+    raw_plain_string: Option<Vec<u8>>,
+    raw_traversal: Option<Vec<u8>>,
+    raw_symlink: Option<Vec<u8>>,
+    raw_missing: Option<Vec<u8>>,
+}
+
+struct ApkEntriesProbeService {
+    snapshots: Mutex<Vec<ApkEntriesSnapshot>>,
+}
+
+impl EvalService for ApkEntriesProbeService {
+    fn eval_method(
+        &self,
+        _program: &Program<'_>,
+        _lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<dexrs_ir::MethodIr> + Sync),
+        apk_ctx: Option<&dyn EvalApkContext>,
+        _req: &EvalRequest,
+    ) -> EvalResponse {
+        let ctx = apk_ctx.expect("ServerApkContext must be provided");
+        let bad_paths: &[&'static str] = &[
+            "",
+            "/",
+            "//AndroidManifest.xml",
+            "../outside/secret.txt",
+            "res/../AndroidManifest.xml",
+            "./AndroidManifest.xml",
+            "res//ab.bin",
+            "res\\ab.bin",
+            "res/\0ab.bin",
+            "res/\nab.bin",
+            "C:secret",
+            "res/raw/evil_link.bin",
+            "link_dir/secret.txt",
+            "does/not/exist.bin",
+        ];
+        let bad_reads = bad_paths
+            .iter()
+            .map(|&p| (p, ctx.read_apk_entry(p)))
+            .collect();
+        let overlong = "a".repeat(1025);
+        self.snapshots.lock().unwrap().push(ApkEntriesSnapshot {
+            entries: ctx.list_apk_entries(),
+            manifest: ctx.read_apk_entry("AndroidManifest.xml"),
+            manifest_leading_slash: ctx.read_apk_entry("/AndroidManifest.xml"),
+            payload: ctx.read_apk_entry("res/raw/payload.bin"),
+            short_entry: ctx.read_apk_entry("res/ab.bin"),
+            asset_cfg: ctx.read_apk_entry("assets/cfg.bin"),
+            bad_reads,
+            too_long_path: ctx.read_apk_entry(&overlong),
+            raw_payload: ctx.raw_resource(0x7f02_0000),
+            raw_short: ctx.raw_resource(0x7f02_0001),
+            raw_alias: ctx.raw_resource(0x7f02_0003),
+            raw_plain_string: ctx.raw_resource(0x7f01_0000),
+            raw_traversal: ctx.raw_resource(0x7f02_0002),
+            raw_symlink: ctx.raw_resource(0x7f02_0004),
+            raw_missing: ctx.raw_resource(0x7f09_9999),
+        });
+        EvalResponse {
+            status: EvalStatus::Void,
+            value: None,
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 1,
+        }
+    }
+}
+
+struct ApkEntriesProbeFactory(Arc<ApkEntriesProbeService>);
+
+impl HookFactory for ApkEntriesProbeFactory {
+    fn create(
+        &self,
+        _plugins: &[String],
+        _plugin_options: &[(String, String)],
+    ) -> Result<(PluginOptions, Box<dyn HookSession>), String> {
+        Ok((PluginOptions::new(), Box::new(NoopHookSession)))
+    }
+
+    fn eval_service(&self) -> Option<&dyn EvalService> {
+        Some(&*self.0)
+    }
+}
+
+#[test]
+fn server_apk_context_read_apk_entry_list_apk_entries_and_raw_resource_zip_and_unpacked() {
+    let tmp = TempDir::new("w13b-apk-entries");
+    let dex_bytes = fs::read(fixture("java-invoke.dex")).unwrap();
+    let manifest_bytes = build_manifest_axml("com.example.w13b", 13);
+    let arsc_bytes = build_wave13_arsc("com.example.w13b");
+    let payload_bytes = b"RAW-PAYLOAD-BYTES-\xde\xad\xbe\xef";
+    let short_bytes = b"AAPT2-SHORT-RAW";
+    let asset_cfg_bytes = b"cfg=1";
+
+    // 1. ZIP APK
+    let apk_bytes = build_stored_zip(&[
+        ("classes.dex", &dex_bytes),
+        ("AndroidManifest.xml", &manifest_bytes),
+        ("resources.arsc", &arsc_bytes),
+        ("res/raw/payload.bin", payload_bytes),
+        ("res/ab.bin", short_bytes),
+        ("assets/cfg.bin", asset_cfg_bytes),
+        ("res/raw/", b""), // directory entry must be excluded from list_apk_entries
+    ]);
+    let apk_path = tmp.0.join("w13b.apk");
+    fs::write(&apk_path, &apk_bytes).unwrap();
+
+    // 2. Unpacked directory (with symlinks on unix)
+    let outside = tmp.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), b"OUTSIDE-SECRET").unwrap();
+
+    let unpacked = tmp.0.join("unpacked_w13b");
+    fs::create_dir_all(unpacked.join("res").join("raw")).unwrap();
+    fs::create_dir_all(unpacked.join("assets")).unwrap();
+    fs::write(unpacked.join("classes.dex"), &dex_bytes).unwrap();
+    fs::write(unpacked.join("AndroidManifest.xml"), &manifest_bytes).unwrap();
+    fs::write(unpacked.join("resources.arsc"), &arsc_bytes).unwrap();
+    fs::write(
+        unpacked.join("res").join("raw").join("payload.bin"),
+        payload_bytes,
+    )
+    .unwrap();
+    fs::write(unpacked.join("res").join("ab.bin"), short_bytes).unwrap();
+    fs::write(unpacked.join("assets").join("cfg.bin"), asset_cfg_bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(
+            outside.join("secret.txt"),
+            unpacked.join("res").join("raw").join("evil_link.bin"),
+        )
+        .unwrap();
+        symlink(&outside, unpacked.join("link_dir")).unwrap();
+    }
+
+    let probe = Arc::new(ApkEntriesProbeService {
+        snapshots: Mutex::new(Vec::new()),
+    });
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(ApkEntriesProbeFactory(Arc::clone(&probe))),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+
+    for (tag, path) in [("zip", &apk_path), ("unpacked", &unpacked)] {
+        let mut spec = ProjectSpec::new(path);
+        spec.project_file = Some(tmp.0.join(format!("{tag}.dexrs-project.json")));
+        let summary = mgr.open_project(spec).unwrap();
+        let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+        mgr.eval_method(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::FullDescriptor(full_desc),
+                ..EvalMethodParams::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    }
+
+    let expected_entries = vec![
+        "AndroidManifest.xml".to_owned(),
+        "assets/cfg.bin".to_owned(),
+        "classes.dex".to_owned(),
+        "res/ab.bin".to_owned(),
+        "res/raw/payload.bin".to_owned(),
+        "resources.arsc".to_owned(),
+    ];
+
+    let snaps = probe.snapshots.lock().unwrap();
+    assert_eq!(snaps.len(), 2);
+    for (idx, snap) in snaps.iter().enumerate() {
+        let mode = if idx == 0 { "zip" } else { "unpacked" };
+        assert_eq!(snap.entries, expected_entries, "list_apk_entries ({mode})");
+        assert_eq!(
+            snap.manifest.as_deref(),
+            Some(manifest_bytes.as_slice()),
+            "manifest ({mode})"
+        );
+        assert_eq!(
+            snap.manifest_leading_slash.as_deref(),
+            Some(manifest_bytes.as_slice()),
+            "leading slash ({mode})"
+        );
+        assert_eq!(
+            snap.payload.as_deref(),
+            Some(payload_bytes.as_slice()),
+            "payload ({mode})"
+        );
+        assert_eq!(
+            snap.short_entry.as_deref(),
+            Some(short_bytes.as_slice()),
+            "short entry ({mode})"
+        );
+        assert_eq!(
+            snap.asset_cfg.as_deref(),
+            Some(asset_cfg_bytes.as_slice()),
+            "asset ({mode})"
+        );
+        for &(bad_path, ref res) in &snap.bad_reads {
+            assert_eq!(
+                res, &None,
+                "bad path `{bad_path}` must be rejected ({mode})"
+            );
+        }
+        assert_eq!(snap.too_long_path, None, "overlong path ({mode})");
+        assert_eq!(
+            snap.raw_payload.as_deref(),
+            Some(payload_bytes.as_slice()),
+            "raw_resource payload ({mode})"
+        );
+        assert_eq!(
+            snap.raw_short.as_deref(),
+            Some(short_bytes.as_slice()),
+            "raw_resource shortened ({mode})"
+        );
+        assert_eq!(
+            snap.raw_alias.as_deref(),
+            Some(payload_bytes.as_slice()),
+            "raw_resource reference alias ({mode})"
+        );
+        assert_eq!(snap.raw_plain_string, None, "plain string res ({mode})");
+        assert_eq!(snap.raw_traversal, None, "traversal res ({mode})");
+        assert_eq!(snap.raw_symlink, None, "symlink res ({mode})");
+        assert_eq!(snap.raw_missing, None, "missing res ({mode})");
+    }
+}
+
+#[test]
+fn mcp_and_lsp_eval_serializes_captured_artifacts() {
+    let tmp = TempDir::new("w13b-artifacts-mcp-lsp");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    let dex_payload: Vec<u8> = b"dex\n035\0\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa".to_vec();
+    let jar_payload: Vec<u8> = b"PK\x03\x04stage2-jar".to_vec();
+    let small_vfs_payload: Vec<u8> = b"dropped-config".to_vec();
+    let large_vfs_payload: Vec<u8> =
+        vec![0xABu8; dexrs_server::eval_json::MAX_INLINE_ARTIFACT_B64_BYTES + 17];
+
+    let report_with_artifacts = EvalReport {
+        response: EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::string("unpacked")),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 123,
+        },
+        missing_env: Vec::new(),
+        artifacts: vec![
+            EvalArtifact {
+                kind: EvalArtifactKind::DynamicDex,
+                path: "in-memory-dex-0.dex".into(),
+                bytes: dex_payload.clone(),
+            },
+            EvalArtifact {
+                kind: EvalArtifactKind::DynamicJar,
+                path: "/data/data/com.app/files/stage2.jar".into(),
+                bytes: jar_payload.clone(),
+            },
+            EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: "/data/data/com.app/files/cfg.txt".into(),
+                bytes: small_vfs_payload.clone(),
+            },
+            EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: "/data/data/com.app/files/huge_dump.bin".into(),
+                bytes: large_vfs_payload.clone(),
+            },
+        ],
+    };
+    let report_empty = EvalReport::from(EvalResponse {
+        status: EvalStatus::Void,
+        value: None,
+        threw_class: None,
+        threw_message: None,
+        stack_trace: Vec::new(),
+        refusal: None,
+        trace: Vec::new(),
+        mutated_statics: Vec::new(),
+        fuel_used: 7,
+    });
+
+    let fake_eval = Arc::new(FakeEvalService::with_reports(vec![
+        report_with_artifacts.clone(),
+        report_empty.clone(),
+        report_with_artifacts,
+        report_empty,
+    ]));
+
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory {
+                eval: Arc::clone(&fake_eval),
+            }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+
+    let assert_artifacts = |payload: &JsonValue, label: &str| {
+        assert!(
+            payload.get("captured_artifacts_truncated").is_none(),
+            "{label}: unexpected truncation flag"
+        );
+        let items = payload
+            .get("captured_artifacts")
+            .unwrap_or_else(|| panic!("{label}: missing captured_artifacts in {payload}"))
+            .items();
+        assert_eq!(items.len(), 4, "{label}");
+
+        // 0: DynamicDex
+        assert_eq!(
+            items[0]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("dynamic_dex"),
+            "{label}"
+        );
+        assert_eq!(
+            items[0]
+                .get("path")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("in-memory-dex-0.dex"),
+            "{label}"
+        );
+        assert_eq!(
+            items[0].get("size").and_then(JsonValue::as_u64),
+            Some(dex_payload.len() as u64),
+            "{label}"
+        );
+        assert_eq!(
+            items[0]
+                .get("head_hex")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("6465780a303335001122334455667788"),
+            "{label}"
+        );
+        let b64_0 = items[0]
+            .get("base64")
+            .and_then(JsonValue::as_string)
+            .unwrap();
+        assert_eq!(
+            dexrs_server::eval_json::decode_base64(&b64_0, 1024).unwrap(),
+            dex_payload,
+            "{label}"
+        );
+        assert!(items[0].get("base64_truncated").is_none(), "{label}");
+
+        // 1: DynamicJar
+        assert_eq!(
+            items[1]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("dynamic_jar"),
+            "{label}"
+        );
+        assert_eq!(
+            items[1].get("size").and_then(JsonValue::as_u64),
+            Some(jar_payload.len() as u64),
+            "{label}"
+        );
+        assert!(
+            items[1]
+                .get("head_hex")
+                .and_then(JsonValue::as_string)
+                .unwrap()
+                .starts_with("504b0304"),
+            "{label}"
+        );
+        let b64_1 = items[1]
+            .get("base64")
+            .and_then(JsonValue::as_string)
+            .unwrap();
+        assert_eq!(
+            dexrs_server::eval_json::decode_base64(&b64_1, 1024).unwrap(),
+            jar_payload,
+            "{label}"
+        );
+
+        // 2: small VfsFile
+        assert_eq!(
+            items[2]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("vfs_file"),
+            "{label}"
+        );
+        let b64_2 = items[2]
+            .get("base64")
+            .and_then(JsonValue::as_string)
+            .unwrap();
+        assert_eq!(
+            dexrs_server::eval_json::decode_base64(&b64_2, 1024).unwrap(),
+            small_vfs_payload,
+            "{label}"
+        );
+        assert!(items[2].get("base64_truncated").is_none(), "{label}");
+
+        // 3: large VfsFile (> 256 KiB -> base64 omitted, base64_truncated: true)
+        assert_eq!(
+            items[3]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("vfs_file"),
+            "{label}"
+        );
+        assert_eq!(
+            items[3].get("size").and_then(JsonValue::as_u64),
+            Some(large_vfs_payload.len() as u64),
+            "{label}"
+        );
+        assert_eq!(
+            items[3]
+                .get("head_hex")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("abababababababababababababababab"),
+            "{label}"
+        );
+        assert!(items[3].get("base64").is_none(), "{label}");
+        assert_eq!(
+            items[3]
+                .get("base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true),
+            "{label}"
+        );
+    };
+
+    // 1. MCP `eval_method`
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let mcp_call_1 = mcp_req(
+        2,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::object([("method", JsonValue::str(&full_desc))]),
+            ),
+        ])),
+    );
+    let mcp_call_2 = mcp_req(
+        3,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::object([("method", JsonValue::str(&full_desc))]),
+            ),
+        ])),
+    );
+
+    let r1 = run_mcp_lines(
+        Arc::clone(&mgr),
+        &[init.clone(), initialized.clone(), mcp_call_1],
+    );
+    let r2 = run_mcp_lines(Arc::clone(&mgr), &[init, initialized, mcp_call_2]);
+    let (err1, mcp_p1) = parse_mcp_tool_json(by_id(&r1, 2));
+    assert!(!err1, "{mcp_p1}");
+    assert_artifacts(&mcp_p1, "MCP");
+    let (err2, mcp_p2) = parse_mcp_tool_json(by_id(&r2, 3));
+    assert!(!err2, "{mcp_p2}");
+    assert!(mcp_p2.get("captured_artifacts").is_none());
+
+    // 2. LSP `dexrs/eval`
+    let (srv_r, mut cli_w) = MemPipe::pair();
+    let (cli_r, srv_w) = MemPipe::pair();
+    let mgr_bg = Arc::clone(&mgr);
+    let srv_handle = thread::spawn(move || {
+        serve_lsp_stream(mgr_bg, LspOptions::default(), srv_r, srv_w).unwrap();
+    });
+    let mut reader = BufReader::new(cli_r);
+    send_lsp_req(
+        &mut cli_w,
+        1,
+        "initialize",
+        Some(JsonValue::object([(
+            "capabilities",
+            JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+        )])),
+    );
+    let _ = recv_lsp_response(&mut reader, 1);
+    send_lsp_notif(&mut cli_w, "initialized", None);
+
+    send_lsp_req(
+        &mut cli_w,
+        2,
+        "dexrs/eval",
+        Some(JsonValue::object([("method", JsonValue::str(&full_desc))])),
+    );
+    let RpcResponse::Ok { result: lsp_p1, .. } = recv_lsp_response(&mut reader, 2) else {
+        panic!("expected LSP Ok for id=2");
+    };
+    assert_artifacts(&lsp_p1, "LSP");
+
+    send_lsp_req(
+        &mut cli_w,
+        3,
+        "dexrs/eval",
+        Some(JsonValue::object([("method", JsonValue::str(&full_desc))])),
+    );
+    let RpcResponse::Ok { result: lsp_p2, .. } = recv_lsp_response(&mut reader, 3) else {
+        panic!("expected LSP Ok for id=3");
+    };
+    assert!(lsp_p2.get("captured_artifacts").is_none());
+
+    send_lsp_req(&mut cli_w, 99, "shutdown", None);
+    let _ = recv_lsp_response(&mut reader, 99);
+    send_lsp_notif(&mut cli_w, "exit", None);
+    drop(cli_w);
+    srv_handle.join().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// 13. Wave 13 blind-audit fixes: `apk_entry_size` (zero decompression / zero
+//     file reading + 16 MiB cap) and cumulative 2 MiB inline Base64 budget
+// ---------------------------------------------------------------------------
+
+/// Builds a ZIP archive whose entries can specify custom compression method and header
+/// `uncompressed_size` (allowing tests to prove `apk_entry_size` never decompresses payloads).
+fn build_custom_zip(entries: &[(&str, &[u8], u16, Option<u32>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data, method, uncompressed_override) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32_ieee(data);
+        let compressed = data.len() as u32;
+        let uncompressed = uncompressed_override.unwrap_or(compressed);
+        let name_bytes = name.as_bytes();
+        let name_len = name_bytes.len() as u16;
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&compressed.to_le_bytes());
+        out.extend_from_slice(&uncompressed.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&method.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&compressed.to_le_bytes());
+        central.extend_from_slice(&uncompressed.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&central);
+
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn server_apk_context_apk_entry_size_returns_exact_size_without_decompressing_or_reading() {
+    #[derive(Clone, Debug)]
+    struct SizeSnapshot {
+        small_size: Option<u64>,
+        small_leading_slash_size: Option<u64>,
+        huge_uncompressed_size: Option<u64>,
+        huge_read_capped: Option<Vec<u8>>,
+        dir_size: Option<u64>,
+        traversal_size: Option<u64>,
+        symlink_size: Option<u64>,
+        missing_size: Option<u64>,
+    }
+
+    struct SizeProbeService {
+        snaps: Mutex<Vec<SizeSnapshot>>,
+    }
+
+    impl EvalService for SizeProbeService {
+        fn eval_method(
+            &self,
+            _program: &Program<'_>,
+            _lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<dexrs_ir::MethodIr> + Sync),
+            apk_ctx: Option<&dyn EvalApkContext>,
+            _req: &EvalRequest,
+        ) -> EvalResponse {
+            let ctx = apk_ctx.expect("ServerApkContext must be provided");
+            self.snaps.lock().unwrap().push(SizeSnapshot {
+                small_size: ctx.apk_entry_size("assets/small.bin"),
+                small_leading_slash_size: ctx.apk_entry_size("/assets/small.bin"),
+                huge_uncompressed_size: ctx.apk_entry_size("assets/huge_uncompressed.bin"),
+                huge_read_capped: ctx.read_apk_entry("assets/huge_uncompressed.bin"),
+                dir_size: ctx.apk_entry_size("assets/"),
+                traversal_size: ctx.apk_entry_size("../outside/secret.txt"),
+                symlink_size: ctx.apk_entry_size("assets/evil_link.bin"),
+                missing_size: ctx.apk_entry_size("assets/does_not_exist.bin"),
+            });
+            EvalResponse {
+                status: EvalStatus::Void,
+                value: None,
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: None,
+                trace: Vec::new(),
+                mutated_statics: Vec::new(),
+                fuel_used: 1,
+            }
+        }
+    }
+
+    struct SizeProbeFactory(Arc<SizeProbeService>);
+
+    impl HookFactory for SizeProbeFactory {
+        fn create(
+            &self,
+            _plugins: &[String],
+            _plugin_options: &[(String, String)],
+        ) -> Result<(PluginOptions, Box<dyn HookSession>), String> {
+            Ok((PluginOptions::new(), Box::new(NoopHookSession)))
+        }
+
+        fn eval_service(&self) -> Option<&dyn EvalService> {
+            Some(&*self.0)
+        }
+    }
+
+    let tmp = TempDir::new("w13-apk-entry-size");
+    let dex_bytes = fs::read(fixture("java-invoke.dex")).unwrap();
+    let small_payload = b"hello-entry-size-12345";
+    // 50 MiB declared uncompressed size with unsupported compression method 99 and 4-byte dummy
+    // payload: proves `apk_entry_size` reads central-directory metadata with ZERO decompression,
+    // while `read_apk_entry` enforces the 16 MiB cap (and refuses to read/decompress it).
+    let declared_huge_size: u32 = 50 * 1024 * 1024;
+    let apk_bytes = build_custom_zip(&[
+        ("classes.dex", &dex_bytes, 0, None),
+        ("assets/small.bin", small_payload, 0, None),
+        (
+            "assets/huge_uncompressed.bin",
+            b"xxxx",
+            99,
+            Some(declared_huge_size),
+        ),
+        ("assets/", b"", 0, None),
+    ]);
+    let apk_path = tmp.0.join("sizes.apk");
+    fs::write(&apk_path, &apk_bytes).unwrap();
+
+    // Also test unpacked APK directory (metadata-only `len()`, rejecting symlinks).
+    let outside = tmp.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), b"SECRET").unwrap();
+
+    let unpacked = tmp.0.join("unpacked_sizes");
+    fs::create_dir_all(unpacked.join("assets")).unwrap();
+    fs::write(unpacked.join("classes.dex"), &dex_bytes).unwrap();
+    fs::write(unpacked.join("assets").join("small.bin"), small_payload).unwrap();
+    // Create a 17 MiB sparse file (> 16 MiB `MAX_APK_ENTRY_BYTES` cap): `apk_entry_size` returns
+    // `Some(17 MiB)` via `symlink_metadata().len()` without reading the file, while
+    // `read_apk_entry` rejects it due to the 16 MiB cap!
+    let unpacked_huge_len: u64 = 17 * 1024 * 1024;
+    let huge_file =
+        fs::File::create(unpacked.join("assets").join("huge_uncompressed.bin")).unwrap();
+    huge_file.set_len(unpacked_huge_len).unwrap();
+    drop(huge_file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(
+            outside.join("secret.txt"),
+            unpacked.join("assets").join("evil_link.bin"),
+        )
+        .unwrap();
+    }
+
+    let probe = Arc::new(SizeProbeService {
+        snaps: Mutex::new(Vec::new()),
+    });
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(SizeProbeFactory(Arc::clone(&probe))),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+
+    for (tag, path) in [("zip", &apk_path), ("unpacked", &unpacked)] {
+        let mut spec = ProjectSpec::new(path);
+        spec.project_file = Some(tmp.0.join(format!("{tag}.dexrs-project.json")));
+        let summary = mgr.open_project(spec).unwrap();
+        let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+        mgr.eval_method(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::FullDescriptor(full_desc),
+                ..EvalMethodParams::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    }
+
+    let snaps = probe.snaps.lock().unwrap();
+    assert_eq!(snaps.len(), 2);
+
+    // ZIP APK checks
+    assert_eq!(snaps[0].small_size, Some(small_payload.len() as u64));
+    assert_eq!(
+        snaps[0].small_leading_slash_size,
+        Some(small_payload.len() as u64)
+    );
+    assert_eq!(
+        snaps[0].huge_uncompressed_size,
+        Some(u64::from(declared_huge_size))
+    );
+    assert_eq!(snaps[0].huge_read_capped, None);
+    assert_eq!(snaps[0].dir_size, None);
+    assert_eq!(snaps[0].traversal_size, None);
+    assert_eq!(snaps[0].symlink_size, None);
+    assert_eq!(snaps[0].missing_size, None);
+
+    // Unpacked APK directory checks
+    assert_eq!(snaps[1].small_size, Some(small_payload.len() as u64));
+    assert_eq!(
+        snaps[1].small_leading_slash_size,
+        Some(small_payload.len() as u64)
+    );
+    assert_eq!(snaps[1].huge_uncompressed_size, Some(unpacked_huge_len));
+    assert_eq!(snaps[1].huge_read_capped, None);
+    assert_eq!(snaps[1].dir_size, None);
+    assert_eq!(snaps[1].traversal_size, None);
+    assert_eq!(snaps[1].symlink_size, None);
+    assert_eq!(snaps[1].missing_size, None);
+}
+
+#[test]
+fn eval_report_and_mcp_enforce_cumulative_2mib_inline_base64_artifact_budget() {
+    let tmp = TempDir::new("w13-cumulative-b64-budget");
+    let dex_copy = tmp.0.join("invoke.dex");
+    fs::copy(fixture("java-invoke.dex"), &dex_copy).unwrap();
+
+    // 11 artifacts of 200 KiB each:
+    // - Each is <= 256 KiB (`MAX_INLINE_ARTIFACT_B64_BYTES`)
+    // - First 10 consume 2000 KiB <= 2048 KiB (`MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES` = 2 MiB)
+    // - 11th needs 200 KiB > 48 KiB remaining -> omits `base64`, sets `base64_truncated: true`!
+    let chunk = vec![0x3Cu8; 200 * 1024];
+    let artifacts: Vec<EvalArtifact> = (0..11)
+        .map(|i| EvalArtifact {
+            kind: EvalArtifactKind::VfsFile,
+            path: format!("/data/user/0/app/files/chunk_{i:02}.bin").into(),
+            bytes: chunk.clone(),
+        })
+        .collect();
+
+    let report = EvalReport {
+        response: EvalResponse {
+            status: EvalStatus::Returned,
+            value: Some(WireValue::Int(11)),
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 42,
+        },
+        missing_env: Vec::new(),
+        artifacts,
+    };
+
+    // 1. Direct `eval_json::eval_report_to_json` check
+    assert_eq!(
+        dexrs_server::eval_json::MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES,
+        2 * 1024 * 1024
+    );
+    let direct_json = dexrs_server::eval_json::eval_report_to_json(&report);
+    let assert_budget = |payload: &JsonValue, label: &str| {
+        let items = payload.get("captured_artifacts").unwrap().items();
+        assert_eq!(items.len(), 11, "{label}");
+        for (idx, item) in items.iter().take(10).enumerate() {
+            assert!(
+                item.get("base64").and_then(JsonValue::as_string).is_some(),
+                "{label}: artifact #{idx} must include inline base64"
+            );
+            assert!(
+                item.get("base64_truncated").is_none(),
+                "{label}: artifact #{idx} must not be truncated"
+            );
+        }
+        assert!(
+            items[10].get("base64").is_none(),
+            "{label}: 11th 200 KiB artifact must omit base64 once 2 MiB budget is exhausted"
+        );
+        assert_eq!(
+            items[10]
+                .get("base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true),
+            "{label}: 11th 200 KiB artifact must set base64_truncated: true"
+        );
+    };
+    assert_budget(&direct_json, "eval_report_to_json");
+
+    // 2. End-to-end through MCP `eval_method`
+    let fake_eval = Arc::new(FakeEvalService::with_reports(vec![report]));
+    let mgr = Arc::new(
+        ProjectManager::new(
+            DiskCache::new(tmp.0.join("cache")),
+            Arc::new(FakeHookFactory { eval: fake_eval }),
+        )
+        .unwrap(),
+    );
+    let mut spec = ProjectSpec::new(&dex_copy);
+    spec.project_file = Some(tmp.0.join("invoke.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+
+    let init = mcp_req(
+        1,
+        "initialize",
+        Some(JsonValue::object([
+            ("protocolVersion", JsonValue::str("2025-03-26")),
+            (
+                "capabilities",
+                JsonValue::object(Vec::<(&str, JsonValue)>::new()),
+            ),
+            (
+                "clientInfo",
+                JsonValue::object([
+                    ("name", JsonValue::str("test")),
+                    ("version", JsonValue::str("1")),
+                ]),
+            ),
+        ])),
+    );
+    let initialized = JsonValue::object([
+        ("jsonrpc", JsonValue::str("2.0")),
+        ("method", JsonValue::str("notifications/initialized")),
+    ])
+    .to_json();
+    let call = mcp_req(
+        2,
+        "tools/call",
+        Some(JsonValue::object([
+            ("name", JsonValue::str("eval_method")),
+            (
+                "arguments",
+                JsonValue::object([("method", JsonValue::str(&full_desc))]),
+            ),
+        ])),
+    );
+    let resps = run_mcp_lines(Arc::clone(&mgr), &[init, initialized, call]);
+    let (is_err, mcp_payload) = parse_mcp_tool_json(by_id(&resps, 2));
+    assert!(!is_err, "{mcp_payload}");
+    assert_budget(&mcp_payload, "MCP");
 }

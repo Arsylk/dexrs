@@ -16,8 +16,10 @@ use dexrs_verify::Verdict;
 use crate::axml::AndroidManifest;
 use crate::edits::CommentKind;
 use crate::eval_json::{
-    DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json, parse_eval_args,
-    parse_eval_caller, parse_eval_min_sdk, parse_eval_mocks, parse_eval_overlays, parse_eval_wires,
+    DEFAULT_EVAL_TRACE_LIMIT, DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json,
+    parse_eval_args, parse_eval_caller, parse_eval_device, parse_eval_min_sdk, parse_eval_mocks,
+    parse_eval_overlays, parse_eval_runidbg_path, parse_eval_setup_calls, parse_eval_trace_filters,
+    parse_eval_trace_limit, parse_eval_wires,
 };
 use crate::filter::{BUILTIN_PRESETS, PackageFilterStats, SavedPreset};
 use crate::index::StringMatchMode;
@@ -2749,8 +2751,38 @@ pub(crate) fn handle_eval<W: Write + Send>(
     };
     let use_jdk_helper = strict_eval_bool_aliases(params, &["useJdkHelper", "use_jdk_helper"])?
         .unwrap_or(DEFAULT_USE_JDK_HELPER);
-    let trace_calls =
-        strict_eval_bool_aliases(params, &["traceCalls", "trace_calls"])?.unwrap_or(false);
+    let explicit_trace_calls = strict_eval_bool_aliases(params, &["traceCalls", "trace_calls"])?;
+    let (trace_limit, trace_limit_set) = match (params.get("traceLimit"), params.get("trace_limit"))
+    {
+        (Some(a), Some(b)) => {
+            let parsed_a = parse_eval_trace_limit(a).map_err(invalid_params)?;
+            let parsed_b = parse_eval_trace_limit(b).map_err(invalid_params)?;
+            if parsed_a != parsed_b {
+                return Err(invalid_params(
+                    "conflicting values for `traceLimit` and `trace_limit`",
+                ));
+            }
+            (parsed_a, true)
+        }
+        (Some(v), None) | (None, Some(v)) => {
+            (parse_eval_trace_limit(v).map_err(invalid_params)?, true)
+        }
+        (None, None) => (Some(DEFAULT_EVAL_TRACE_LIMIT), false),
+    };
+    let trace_program_only =
+        strict_eval_bool_aliases(params, &["traceProgramOnly", "trace_program_only"])?
+            .unwrap_or(false);
+    let trace_include_val = strict_eval_json_aliases(params, "traceInclude", "trace_include")?;
+    let trace_include =
+        parse_eval_trace_filters(trace_include_val, "traceInclude").map_err(invalid_params)?;
+    let trace_exclude_val = strict_eval_json_aliases(params, "traceExclude", "trace_exclude")?;
+    let trace_exclude =
+        parse_eval_trace_filters(trace_exclude_val, "traceExclude").map_err(invalid_params)?;
+    let any_trace_opt = trace_limit_set
+        || trace_program_only
+        || !trace_include.is_empty()
+        || !trace_exclude.is_empty();
+    let trace_calls = explicit_trace_calls.unwrap_or(any_trace_opt);
     let caller = match params.get("caller") {
         None | Some(JsonValue::Null) => None,
         Some(v) => Some(parse_eval_caller(v).map_err(invalid_params)?),
@@ -2769,6 +2801,15 @@ pub(crate) fn handle_eval<W: Write + Send>(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
     };
+    let device = parse_eval_device(params.get("device")).map_err(invalid_params)?;
+    let use_runidbg =
+        strict_eval_bool_aliases(params, &["useRunidbg", "use_runidbg"])?.unwrap_or(false);
+    let runidbg_path = match strict_eval_string_aliases(params, &["runidbgPath", "runidbg_path"])? {
+        None => None,
+        Some(s) => parse_eval_runidbg_path(Some(&JsonValue::str(&s))).map_err(invalid_params)?,
+    };
+    let setup_calls_val = strict_eval_json_aliases(params, "setupCalls", "setup_calls")?;
+    let setup_calls = parse_eval_setup_calls(setup_calls_val).map_err(invalid_params)?;
 
     let eval_params = EvalMethodParams {
         target,
@@ -2783,6 +2824,14 @@ pub(crate) fn handle_eval<W: Write + Send>(
         silent_logging,
         wires,
         overlays,
+        device,
+        use_runidbg,
+        runidbg_path,
+        setup_calls,
+        trace_limit,
+        trace_program_only,
+        trace_include,
+        trace_exclude,
     };
 
     let report = ctx
@@ -2795,6 +2844,28 @@ pub(crate) fn handle_eval<W: Write + Send>(
         members.insert(0, ("projectId".to_owned(), JsonValue::str(pid.as_str())));
     }
     Ok(payload)
+}
+
+fn strict_eval_json_aliases<'a>(
+    obj: &'a JsonValue,
+    camel: &str,
+    snake: &str,
+) -> Result<Option<&'a JsonValue>, RpcErrorObject> {
+    match (
+        obj.get(camel).filter(|v| !v.is_null()),
+        obj.get(snake).filter(|v| !v.is_null()),
+    ) {
+        (Some(a), Some(b)) => {
+            if a != b {
+                return Err(invalid_params(format!(
+                    "conflicting values for `{camel}` and `{snake}`"
+                )));
+            }
+            Ok(Some(a))
+        }
+        (Some(v), None) | (None, Some(v)) => Ok(Some(v)),
+        (None, None) => Ok(None),
+    }
 }
 
 fn strict_eval_opt_string(obj: &JsonValue, key: &str) -> Result<Option<String>, RpcErrorObject> {

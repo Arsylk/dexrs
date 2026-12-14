@@ -35,15 +35,16 @@ use dexrs_container::{Artifact, Bytes};
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{ClassSet, InvokeKind, MethodId, Program, Role};
 use dexrs_plugin::{
-    EvalApkContext, EvalCallerOverride, EvalMock, EvalRequest, EvalResponse, EvalStatus,
-    JdkFailure, JdkSession, MemberRef, SessionCall, SessionReply, SessionValue, WireArray,
-    WireValue,
+    EvalApkContext, EvalArtifactKind, EvalCallerOverride, EvalMock, EvalRequest, EvalResponse,
+    EvalStatus, JdkFailure, JdkSession, MemberRef, SessionCall, SessionReply, SessionValue,
+    WireArray, WireValue,
 };
 use dexrs_vm::{
-    CallArg, DeobfOptions, EvalCx, EvalFacts, Evaluator, Frame, HookAction, HookCall,
-    MAX_TRACE_ENTRIES, MemberKey, MethodWire, MissingEnvKind, Reason, Refusal, Returned, RootCall,
-    SandboxHookHost, SandboxRequest, StackFrame, VmPolicy, escape_non_ascii_unicode, eval_sandbox,
-    eval_sandbox_report, unescape_java_unicode,
+    CallArg, DEFAULT_TRACE_LIMIT, DeobfOptions, DeviceProfile, EvalCx, EvalFacts, Evaluator, Frame,
+    HookAction, HookCall, JniBridgeHost, JniVmView, MAX_TRACE_ENTRIES, MemberKey, MethodWire,
+    MissingEnv, MissingEnvKind, NativeCall, Reason, Refusal, Returned, RootCall, SandboxHookHost,
+    SandboxPolicy, SandboxRequest, SandboxSession, StackFrame, TraceConfig, VmPolicy,
+    escape_non_ascii_unicode, eval_sandbox, eval_sandbox_report, unescape_java_unicode,
 };
 
 /// Path to `smali-3.0.10.jar` from the local jadx installation.
@@ -995,8 +996,9 @@ fn sandbox_mocks_and_apk_context_hooks() {
             "MOCKED_KEY|com.acme.demo|res-one|res-two|ABCD"
         );
 
-        // With JdkSession active: AssetManager.open delegates ByteArrayInputStream creation to
-        // the Protocol v2 session and returns an Obj::Remote handle!
+        // With JdkSession active: AssetManager.open uses local pure-Rust Obj::ByteArrayStream
+        // (zero IPC roundtrips, accurate in-place byte[] read mutation, and O(actual) fuel
+        // charging) and only uploads to JdkSession lazily if passed to a remote wrapper stream.
         let session = FakeJdkSession::new();
         let m_bytes = find_method(
             p,
@@ -1015,8 +1017,8 @@ fn sandbox_mocks_and_apk_context_hooks() {
         let resp2 = eval_sandbox(p, &lift, Some(&session), Some(&ctx), &req_sess);
         assert_eq!(resp2.status, EvalStatus::Returned, "{resp2:?}");
         assert_eq!(wire_text(resp2.value.as_ref().unwrap()), "ABCD");
-        assert_eq!(session.opens(), 1);
-        assert_eq!(session.closes(), 1);
+        assert_eq!(session.opens(), 0);
+        assert_eq!(session.closes(), 0);
     })
     .expect("smali test ran");
 }
@@ -1358,20 +1360,38 @@ fn sandbox_call_tracing_is_bounded_and_depth_is_enforced() {
     with_smali(&[("TraceDepth.smali", TRACE_DEPTH_SMALI)], |p| {
         let lift = lift_fn(p);
 
-        // 1. Call trace records calls and caps at MAX_TRACE_ENTRIES (512).
+        // 1. Default trace limit (8,192) records all 601 calls without truncating at 512,
+        //    and explicit TraceConfig::limit caps cleanly when requested.
+        assert_eq!(MAX_TRACE_ENTRIES, DEFAULT_TRACE_LIMIT);
+        assert_eq!(DEFAULT_TRACE_LIMIT, 8_192);
         let m_loop = find_method(p, "Ltest/TraceDepth;", "loopCalls", "(I)I");
         let mut req = base_req(m_loop, vec![WireValue::Int(600)]);
         req.trace_calls = true;
         let resp: EvalResponse = eval_sandbox(p, &lift, None, None, &req);
         assert_eq!(resp.status, EvalStatus::Returned, "{resp:?}");
         assert_eq!(resp.value, Some(WireValue::Int(600 * 601 / 2)));
-        assert_eq!(resp.trace.len(), MAX_TRACE_ENTRIES);
+        assert_eq!(resp.trace.len(), 601);
         assert_eq!(&*resp.trace[0].method, "Ltest/TraceDepth;->loopCalls(I)I");
         assert_eq!(resp.trace[0].depth, 0);
+        assert_eq!(&*resp.trace[0].args_summary, "600");
         assert_eq!(&*resp.trace[1].method, "Ltest/TraceDepth;->leaf(I)I");
         assert_eq!(resp.trace[1].depth, 1);
+        assert_eq!(&*resp.trace[1].args_summary, "0");
         assert_eq!(&*resp.trace[1].outcome, "= 1");
         assert!(resp.fuel_used > 0 && resp.fuel_used <= req.max_fuel);
+
+        let capped = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(req.clone()).with_trace(TraceConfig {
+                limit: Some(50),
+                ..TraceConfig::default()
+            }),
+        );
+        assert_eq!(capped.response.status, EvalStatus::Returned, "{capped:?}");
+        assert_eq!(capped.response.trace.len(), 50);
 
         // 2. Depth enforcement: recursion depth 25 succeeds with max_depth=32, refuses with max_depth=8.
         let m_rec = find_method(p, "Ltest/TraceDepth;", "recurse", "(I)I");
@@ -3128,7 +3148,7 @@ const MISSING_ENV_SMALI: &str = r#".class public Ltest/MissingEnvTarget;
 .method public static readDeviceId()Ljava/lang/String;
     .registers 2
     const/4 v0, 0x0
-    const-string v1, "android_id"
+    const-string v1, "bluetooth_address"
     invoke-static {v0, v1}, Landroid/provider/Settings$Secure;->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;
     move-result-object v0
     return-object v0
@@ -4576,5 +4596,3504 @@ fn w11b_dexrs_vm_bridge_refuses_in_pure_fold() {
             );
         },
     )
+    .expect("smali test ran");
+}
+
+// =========================================================================
+// Wave 12A: SandboxSession, DeviceProfile, Android Models, JniBridgeHost
+// =========================================================================
+
+const W12A_SESSION_SMALI: &str = r#".class public Ltest/SessionState;
+.super Ljava/lang/Object;
+
+.field public static clinitRuns:I
+.field public static counter:I
+
+.method static constructor <clinit>()V
+    .registers 2
+    sget v0, Ltest/SessionState;->clinitRuns:I
+    add-int/lit8 v0, v0, 0x1
+    sput v0, Ltest/SessionState;->clinitRuns:I
+    const/16 v0, 0xa
+    sput v0, Ltest/SessionState;->counter:I
+    return-void
+.end method
+
+.method public static bumpAndSave(Landroid/content/Context;Ljava/lang/String;)I
+    .registers 5
+    sget v0, Ltest/SessionState;->counter:I
+    add-int/lit8 v0, v0, 0x5
+    sput v0, Ltest/SessionState;->counter:I
+
+    const-string v1, "app_prefs"
+    const/4 v2, 0x0
+    invoke-virtual {p0, v1, v2}, Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;
+    move-result-object v1
+    invoke-interface {v1}, Landroid/content/SharedPreferences;->edit()Landroid/content/SharedPreferences$Editor;
+    move-result-object v1
+    const-string v2, "token"
+    invoke-interface {v1, v2, p1}, Landroid/content/SharedPreferences$Editor;->putString(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;
+    move-result-object v1
+    const-string v2, "count"
+    invoke-interface {v1, v2, v0}, Landroid/content/SharedPreferences$Editor;->putInt(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;
+    move-result-object v1
+    invoke-interface {v1}, Landroid/content/SharedPreferences$Editor;->apply()V
+    return v0
+.end method
+
+.method public static readBack(Landroid/content/Context;)Ljava/lang/String;
+    .registers 5
+    const-string v0, "app_prefs"
+    const/4 v1, 0x0
+    invoke-virtual {p0, v0, v1}, Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;
+    move-result-object v0
+    const-string v1, "token"
+    const-string v2, "missing"
+    invoke-interface {v0, v1, v2}, Landroid/content/SharedPreferences;->getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v1
+    const-string v2, "count"
+    const/4 v3, -0x1
+    invoke-interface {v0, v2, v3}, Landroid/content/SharedPreferences;->getInt(Ljava/lang/String;I)I
+    move-result v0
+
+    new-instance v2, Ljava/lang/StringBuilder;
+    invoke-direct {v2}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, ":"
+    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    sget v3, Ltest/SessionState;->counter:I
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    sget v3, Ltest/SessionState;->clinitRuns:I
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w12a_sandbox_session_persists_statics_and_shared_preferences_across_calls() {
+    with_smali(&[("SessionState.smali", W12A_SESSION_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let m_bump = find_method(
+            p,
+            "Ltest/SessionState;",
+            "bumpAndSave",
+            "(Landroid/content/Context;Ljava/lang/String;)I",
+        );
+        let m_read = find_method(
+            p,
+            "Ltest/SessionState;",
+            "readBack",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+        );
+        let ctx_arg = || WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+
+        // Call 1: <clinit> sets counter=10, clinitRuns=1; bumpAndSave adds 5 -> 15 and writes prefs.
+        let r1 = sess.call(&base_req(
+            m_bump,
+            vec![ctx_arg(), WireValue::string("alpha")],
+        ));
+        assert_eq!(r1.response.status, EvalStatus::Returned, "{r1:?}");
+        assert_eq!(r1.response.value, Some(WireValue::Int(15)));
+
+        // Call 2: <clinit> must NOT re-run; counter starts at 15 -> 20, prefs updated to "beta".
+        let r2 = sess.call(&base_req(
+            m_bump,
+            vec![ctx_arg(), WireValue::string("beta")],
+        ));
+        assert_eq!(r2.response.status, EvalStatus::Returned, "{r2:?}");
+        assert_eq!(r2.response.value, Some(WireValue::Int(20)));
+
+        // Call 3: readBack observes persisted prefs ("beta", 20), counter=20, and clinitRuns=1.
+        let r3 = sess.call(&base_req(m_read, vec![ctx_arg()]));
+        assert_eq!(r3.response.status, EvalStatus::Returned, "{r3:?}");
+        assert_eq!(
+            wire_text(r3.response.value.as_ref().unwrap()),
+            "beta:20:20:1"
+        );
+    })
+    .expect("smali test ran");
+}
+
+struct RichApkCtx {
+    pkg: String,
+    ver_name: String,
+    ver_code: i64,
+    certs: Vec<Vec<u8>>,
+}
+
+impl EvalApkContext for RichApkCtx {
+    fn package_name(&self) -> Option<&str> {
+        Some(&self.pkg)
+    }
+
+    fn version_code(&self) -> Option<i64> {
+        Some(self.ver_code)
+    }
+
+    fn version_name(&self) -> Option<&str> {
+        Some(&self.ver_name)
+    }
+
+    fn signing_certs(&self) -> Vec<Vec<u8>> {
+        self.certs.clone()
+    }
+
+    fn string_resource(&self, res_id: u32) -> Option<String> {
+        (res_id == 0x7f01_0001).then(|| "app_label".to_owned())
+    }
+
+    fn read_asset(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+const W12A_ANDROID_MODELS_SMALI: &str = r#".class public Ltest/AndroidModels;
+.super Ljava/lang/Object;
+
+.method public static inspectAll(Landroid/content/Context;)Ljava/lang/String;
+    .registers 9
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+
+    # 1. Build & Build$VERSION
+    sget-object v1, Landroid/os/Build;->MODEL:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "|"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    sget v2, Landroid/os/Build$VERSION;->SDK_INT:I
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 2. Settings$Secure.getString(..., "android_id")
+    invoke-virtual {p0}, Landroid/content/Context;->getContentResolver()Landroid/content/ContentResolver;
+    move-result-object v2
+    const-string v3, "android_id"
+    invoke-static {v2, v3}, Landroid/provider/Settings$Secure;->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 3. PackageManager.getPackageInfo -> versionName, versionCode, signatures[0].toCharsString() + toByteArray().length + hashCode()
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
+    move-result-object v2
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v3
+    const/16 v4, 0x40
+    invoke-virtual {v2, v3, v4}, Landroid/content/pm/PackageManager;->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;
+    move-result-object v2
+    iget-object v3, v2, Landroid/content/pm/PackageInfo;->versionName:Ljava/lang/String;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v3, "/"
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget v4, v2, Landroid/content/pm/PackageInfo;->versionCode:I
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget-object v2, v2, Landroid/content/pm/PackageInfo;->signatures:[Landroid/content/pm/Signature;
+    const/4 v4, 0x0
+    aget-object v2, v2, v4
+    invoke-virtual {v2}, Landroid/content/pm/Signature;->toCharsString()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Landroid/content/pm/Signature;->toByteArray()[B
+    move-result-object v5
+    array-length v5, v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 4. JSONObject & JSONArray
+    new-instance v2, Lorg/json/JSONObject;
+    const-string v5, "{\"host\":\"api.test\",\"nums\":[10,20]}"
+    invoke-direct {v2, v5}, Lorg/json/JSONObject;-><init>(Ljava/lang/String;)V
+    const-string v5, "ok"
+    const/4 v6, 0x1
+    invoke-virtual {v2, v5, v6}, Lorg/json/JSONObject;->put(Ljava/lang/String;Z)Lorg/json/JSONObject;
+    const-string v5, "host"
+    invoke-virtual {v2, v5}, Lorg/json/JSONObject;->getString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, "nums"
+    invoke-virtual {v2, v5}, Lorg/json/JSONObject;->getJSONArray(Ljava/lang/String;)Lorg/json/JSONArray;
+    move-result-object v5
+    invoke-virtual {v5, v6}, Lorg/json/JSONArray;->getInt(I)I
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 5. Uri.parse + getHost + getPath + getQueryParameter
+    const-string v2, "https://example.org:8443/v1/key?token=abc%20123#frag"
+    invoke-static {v2}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+    move-result-object v2
+    invoke-virtual {v2}, Landroid/net/Uri;->getHost()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Landroid/net/Uri;->getLastPathSegment()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v5, "token"
+    invoke-virtual {v2, v5}, Landroid/net/Uri;->getQueryParameter(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 6. Bundle + Intent
+    new-instance v2, Landroid/os/Bundle;
+    invoke-direct {v2}, Landroid/os/Bundle;-><init>()V
+    const-string v5, "k"
+    const/16 v6, 0x4d
+    invoke-virtual {v2, v5, v6}, Landroid/os/Bundle;->putInt(Ljava/lang/String;I)V
+    new-instance v6, Landroid/content/Intent;
+    const-string v7, "com.acme.ACTION"
+    invoke-direct {v6, v7}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v6, v2}, Landroid/content/Intent;->putExtras(Landroid/os/Bundle;)Landroid/content/Intent;
+    invoke-virtual {v6}, Landroid/content/Intent;->getAction()Ljava/lang/String;
+    move-result-object v7
+    invoke-virtual {v0, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v5, v4}, Landroid/content/Intent;->getIntExtra(Ljava/lang/String;I)I
+    move-result v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 7. Context.getFilesDir + File(parent, child) + getAbsolutePath + getName + getParentFile
+    invoke-virtual {p0}, Landroid/content/Context;->getFilesDir()Ljava/io/File;
+    move-result-object v2
+    new-instance v4, Ljava/io/File;
+    const-string v5, "cfg.json"
+    invoke-direct {v4, v2, v5}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    invoke-virtual {v4}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/io/File;->getName()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/io/File;->getParentFile()Ljava/io/File;
+    move-result-object v4
+    invoke-virtual {v4}, Ljava/io/File;->getName()Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static readBuildModel()Ljava/lang/String;
+    .registers 1
+    sget-object v0, Landroid/os/Build;->MODEL:Ljava/lang/String;
+    return-object v0
+.end method
+
+.method public static parseJsonKey()Ljava/lang/String;
+    .registers 2
+    new-instance v0, Lorg/json/JSONObject;
+    const-string v1, "{\"a\":\"b\"}"
+    invoke-direct {v0, v1}, Lorg/json/JSONObject;-><init>(Ljava/lang/String;)V
+    const-string v1, "a"
+    invoke-virtual {v0, v1}, Lorg/json/JSONObject;->getString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static loadDemoLib()V
+    .registers 1
+    const-string v0, "demo"
+    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V
+    return-void
+.end method
+
+.method public static readPkg(Landroid/content/Context;)Ljava/lang/String;
+    .registers 2
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w12a_android_models_build_package_info_certs_json_uri_bundle_intent_settings() {
+    with_smali(&[("AndroidModels.smali", W12A_ANDROID_MODELS_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let ctx = RichApkCtx {
+            pkg: "com.acme.secure".to_owned(),
+            ver_name: "2.5.1".to_owned(),
+            ver_code: 205,
+            certs: vec![vec![0xDE, 0xAD, 0xBE, 0xEF]],
+        };
+        let m = find_method(
+            p,
+            "Ltest/AndroidModels;",
+            "inspectAll",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+        );
+        let req = base_req(
+            m,
+            vec![WireValue::Unknown {
+                ty: "Landroid/content/Context;".into(),
+                receiver: false,
+            }],
+        );
+        let rep = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            Some(&ctx),
+            SandboxRequest::new(req).with_device(DeviceProfile::S24Ultra),
+        );
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        let expected = format!(
+            "SM-S928B|34|{}|2.5.1/205/deadbeef/4|api.test/20|example.org/key/abc 123|com.acme.ACTION/77|/data/user/0/com.acme.secure/files/cfg.json/cfg.json/files",
+            DeviceProfile::S24Ultra.android_id()
+        );
+        assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), expected);
+        assert!(rep.missing_env.is_empty());
+
+        // Explicit user --mock on Build.MODEL overrides the DeviceProfile default!
+        let m_model = find_method(
+            p,
+            "Ltest/AndroidModels;",
+            "readBuildModel",
+            "()Ljava/lang/String;",
+        );
+        let mut req_mock = base_req(m_model, vec![]);
+        req_mock.mocks.push(EvalMock {
+            member: MemberRef::new("Landroid/os/Build;", "MODEL", "Ljava/lang/String;"),
+            return_value: WireValue::string("CustomMockPhone"),
+        });
+        let rep_mock = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(req_mock).with_device(DeviceProfile::Pixel5),
+        );
+        assert_eq!(rep_mock.response.status, EvalStatus::Returned, "{rep_mock:?}");
+        assert_eq!(
+            wire_text(rep_mock.response.value.as_ref().unwrap()),
+            "CustomMockPhone"
+        );
+    })
+    .expect("smali test ran");
+}
+
+const W12A_JNI_CONFIG_SMALI: &str = r".class public Ltest/Config;
+.super Ljava/lang/Object;
+
+.field public static seededKey:I
+
+.method static constructor <clinit>()V
+    .registers 1
+    const/16 v0, 0x2a
+    sput v0, Ltest/Config;->seededKey:I
+    return-void
+.end method
+
+.method public static seed()I
+    .registers 1
+    sget v0, Ltest/Config;->seededKey:I
+    return v0
+.end method
+";
+
+const W12A_JNI_HELPER_SMALI: &str = r".class public Ltest/Helper;
+.super Ljava/lang/Object;
+
+.method public static xor([BI)[B
+    .registers 6
+    array-length v0, p0
+    new-array v1, v0, [B
+    const/4 v2, 0x0
+    :loop
+    if-ge v2, v0, :done
+    aget-byte v3, p0, v2
+    xor-int/2addr v3, p1
+    int-to-byte v3, v3
+    aput-byte v3, v1, v2
+    add-int/lit8 v2, v2, 0x1
+    goto :loop
+    :done
+    return-object v1
+.end method
+";
+
+const W12A_JNI_NATIVE_SMALI: &str = r#".class public Ltest/NativeDemo;
+.super Ljava/lang/Object;
+
+.method static constructor <clinit>()V
+    .registers 1
+    const-string v0, "demo"
+    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V
+    return-void
+.end method
+
+.method public static native mix([B)[B
+.end method
+
+.method public static run([B)[B
+    .registers 2
+    invoke-static {p0}, Ltest/NativeDemo;->mix([B)[B
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w12a_jni_bridge_host_load_library_call_native_and_reentrant_dex_callback() {
+    struct FakeRunidbgBridge {
+        loaded: Vec<String>,
+        on_load_seed: i32,
+        diags: Vec<MissingEnv>,
+    }
+
+    impl JniBridgeHost for FakeRunidbgBridge {
+        fn load_library(
+            &mut self,
+            name_or_path: &str,
+            _is_path: bool,
+            vm: &mut dyn JniVmView,
+        ) -> Result<(), Refusal> {
+            self.loaded.push(name_or_path.to_owned());
+            assert!(vm.has_class("Ltest/Config;"));
+            assert!(vm.has_class("test.Helper"));
+            // Simulate JNI_OnLoad calling back into live DEX Config.seed()!
+            let seed_val = vm.call_method("Ltest/Config;", "seed", "()I", true, &[])?;
+            if let Some(WireValue::Int(k)) = seed_val {
+                self.on_load_seed = k;
+            }
+            // Also mutate Config.seededKey via JniVmView::set_field and read it back via get_field!
+            vm.set_field(
+                "Ltest/Config;",
+                "seededKey",
+                "I",
+                true,
+                None,
+                &WireValue::Int(self.on_load_seed + 1),
+            )?;
+            let read_back = vm.get_field("Ltest/Config;", "seededKey", "I", true, None)?;
+            assert_eq!(read_back, WireValue::Int(43));
+            Ok(())
+        }
+
+        fn call_native(
+            &mut self,
+            call: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            if call.class == "Ltest/NativeDemo;"
+                && call.name == "mix"
+                && call.descriptor == "([B)[B"
+            {
+                let input = call.args[0].clone();
+                let key = WireValue::Int(self.on_load_seed);
+                // Re-entrantly invoke DEX Helper.xor(byte[], int) on the live Evaluator!
+                return vm.call_method("Ltest/Helper;", "xor", "([BI)[B", true, &[input, key]);
+            }
+            Err(Refusal::new(Reason::Unmodelled, "unexpected native call"))
+        }
+
+        fn take_diagnostics(&mut self) -> Vec<MissingEnv> {
+            std::mem::take(&mut self.diags)
+        }
+    }
+
+    with_smali(
+        &[
+            ("Config.smali", W12A_JNI_CONFIG_SMALI),
+            ("Helper.smali", W12A_JNI_HELPER_SMALI),
+            ("NativeDemo.smali", W12A_JNI_NATIVE_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let m_run = find_method(p, "Ltest/NativeDemo;", "run", "([B)[B");
+            let input_bytes: Vec<i8> = vec![0x01, 0x02, 0x03, 0x7F];
+            let expected_bytes: Vec<i8> = input_bytes.iter().map(|&b| b ^ 0x2A).collect();
+
+            let mut bridge = FakeRunidbgBridge {
+                loaded: Vec::new(),
+                on_load_seed: 0,
+                diags: Vec::new(),
+            };
+            let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+                .with_jni_bridge(&mut bridge);
+
+            let rep = sess.call(&base_req(
+                m_run,
+                vec![WireValue::Array(WireArray::Byte(input_bytes))],
+            ));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(
+                rep.response.value,
+                Some(WireValue::Array(WireArray::Byte(expected_bytes)))
+            );
+            assert!(
+                sess.loaded_libraries()
+                    .is_some_and(|libs| libs.contains("demo"))
+            );
+            drop(sess);
+            assert_eq!(bridge.loaded, vec!["demo".to_owned()]);
+            assert_eq!(bridge.on_load_seed, 42);
+
+            // Without a JniBridgeHost, System.loadLibrary refuses cleanly and records MissingEnv.
+            let rep_no_bridge = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(
+                    m_run,
+                    vec![WireValue::Array(WireArray::Byte(vec![1, 2]))],
+                )),
+            );
+            assert_eq!(rep_no_bridge.response.status, EvalStatus::Refused);
+            assert!(rep_no_bridge.missing_env.iter().any(|e| {
+                e.kind == MissingEnvKind::NativeMethod
+                    && e.class == "Ljava/lang/System;"
+                    && e.name == "loadLibrary"
+            }));
+        },
+    )
+    .expect("smali test ran");
+}
+
+#[test]
+fn w12a_pure_fold_isolation_for_android_sandbox_models_and_load_library() {
+    with_smali(&[("AndroidModels.smali", W12A_ANDROID_MODELS_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let facts = EvalFacts::new();
+        let opts = DeobfOptions::default();
+        let mut ev = Evaluator::new(EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts,
+            lift: &lift,
+        });
+
+        // 1. Build.MODEL must NOT fold to a concrete device string in PureFold (remains opaque/unrepresentable).
+        let m_build = find_method(
+            p,
+            "Ltest/AndroidModels;",
+            "readBuildModel",
+            "()Ljava/lang/String;",
+        );
+        let pf_build = ev.call(
+            &RootCall {
+                site: m_build,
+                kind: InvokeKind::Static,
+                method: m_build,
+                args: vec![],
+            },
+            &mut Fuel::new(200_000),
+        );
+        assert!(
+            !matches!(pf_build.result, Ok(Returned::Value { .. })),
+            "PureFold must NEVER fold Build.MODEL to a concrete value, got {:?}",
+            pf_build.result
+        );
+
+        // 2. new JSONObject(...) must refuse in PureFold.
+        let m_json = find_method(
+            p,
+            "Ltest/AndroidModels;",
+            "parseJsonKey",
+            "()Ljava/lang/String;",
+        );
+        let pf_json = ev.call(
+            &RootCall {
+                site: m_json,
+                kind: InvokeKind::Static,
+                method: m_json,
+                args: vec![],
+            },
+            &mut Fuel::new(200_000),
+        );
+        assert!(
+            pf_json.result.is_err(),
+            "PureFold must refuse JSONObject, got {:?}",
+            pf_json.result
+        );
+
+        // 3. System.loadLibrary must refuse in PureFold.
+        let m_load = find_method(p, "Ltest/AndroidModels;", "loadDemoLib", "()V");
+        let pf_load = ev.call(
+            &RootCall {
+                site: m_load,
+                kind: InvokeKind::Static,
+                method: m_load,
+                args: vec![],
+            },
+            &mut Fuel::new(200_000),
+        );
+        assert!(
+            pf_load.result.is_err(),
+            "PureFold must refuse System.loadLibrary, got {:?}",
+            pf_load.result
+        );
+
+        // 4. Context.getPackageName must refuse in PureFold.
+        let m_pkg = find_method(
+            p,
+            "Ltest/AndroidModels;",
+            "readPkg",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+        );
+        let pf_pkg = ev.call(
+            &RootCall {
+                site: m_pkg,
+                kind: InvokeKind::Static,
+                method: m_pkg,
+                args: vec![CallArg::opaque("Landroid/content/Context;")],
+            },
+            &mut Fuel::new(200_000),
+        );
+        assert!(
+            pf_pkg.result.is_err(),
+            "PureFold must refuse Context.getPackageName, got {:?}",
+            pf_pkg.result
+        );
+    })
+    .expect("smali test ran");
+}
+
+// =========================================================================
+// Wave 12C: Unlimited trace_limit & pre-buffer trace filtering
+// =========================================================================
+
+const TRACE_FILTER_SMALI: &str = r".class public Ltest/TraceFilter;
+.super Ljava/lang/Object;
+
+.method public static progA(I)I
+    .registers 2
+    add-int/lit8 v0, p0, 0x1
+    return v0
+.end method
+
+.method public static progB(I)I
+    .registers 2
+    add-int/lit8 v0, p0, 0x2
+    return v0
+.end method
+
+.method public static progNoise(I)I
+    .registers 2
+    add-int/lit8 v0, p0, 0x3
+    return v0
+.end method
+
+.method public static jdkLoopThenProgram(I)I
+    .registers 5
+    const/4 v0, 0x0
+    const/4 v1, 0x0
+    :loop
+    if-ge v1, p0, :after
+    neg-int v2, v1
+    invoke-static {v2}, Ljava/lang/Math;->abs(I)I
+    move-result v2
+    add-int/2addr v0, v2
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :after
+    invoke-static {v0}, Ltest/TraceFilter;->progA(I)I
+    move-result v0
+    invoke-static {v0}, Ltest/TraceFilter;->progNoise(I)I
+    move-result v0
+    invoke-static {v0}, Ltest/TraceFilter;->progB(I)I
+    move-result v0
+    return v0
+.end method
+";
+
+#[test]
+fn w12c_trace_unlimited_and_pre_buffer_filtering() {
+    with_smali(&[("TraceFilter.smali", TRACE_FILTER_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let m_run = find_method(p, "Ltest/TraceFilter;", "jdkLoopThenProgram", "(I)I");
+
+        let mut req = base_req(m_run, vec![WireValue::Int(600)]);
+        req.max_fuel = 1_000_000;
+        req.trace_calls = true;
+
+        // 1. Unlimited (`limit: None`) records all 1 root + 600 Math.abs + 3 program calls = 604 (> 512).
+        let rep_unlimited = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(req.clone()).with_trace(TraceConfig {
+                limit: None,
+                program_only: false,
+                include: Vec::new(),
+                exclude: Vec::new(),
+            }),
+        );
+        assert_eq!(
+            rep_unlimited.response.status,
+            EvalStatus::Returned,
+            "{rep_unlimited:?}"
+        );
+        assert_eq!(rep_unlimited.response.trace.len(), 604);
+        assert_eq!(&*rep_unlimited.response.trace[0].args_summary, "600");
+        assert_eq!(
+            &*rep_unlimited.response.trace[1].method,
+            "Ljava/lang/Math;->abs(I)I"
+        );
+        assert_eq!(&*rep_unlimited.response.trace[1].args_summary, "0");
+
+        // 2. `program_only: true` with tiny `limit: Some(5)` skips all 600 JDK calls BEFORE
+        //    consuming the 5-slot buffer, capturing root + all 3 program calls (4 entries).
+        let rep_prog = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(req.clone()).with_trace(TraceConfig {
+                limit: Some(5),
+                program_only: true,
+                include: Vec::new(),
+                exclude: Vec::new(),
+            }),
+        );
+        assert_eq!(rep_prog.response.status, EvalStatus::Returned);
+        let prog_methods: Vec<&str> = rep_prog
+            .response
+            .trace
+            .iter()
+            .map(|e| e.method.as_ref())
+            .collect();
+        assert_eq!(
+            prog_methods,
+            vec![
+                "Ltest/TraceFilter;->jdkLoopThenProgram(I)I",
+                "Ltest/TraceFilter;->progA(I)I",
+                "Ltest/TraceFilter;->progNoise(I)I",
+                "Ltest/TraceFilter;->progB(I)I",
+            ]
+        );
+
+        // 3. `include` (matching dotted class name) + `exclude` (winning over `include`) filter
+        //    BEFORE consuming `limit: Some(5)`.
+        let rep_inc_exc = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(req).with_trace(TraceConfig {
+                limit: Some(5),
+                program_only: false,
+                include: vec!["test.TraceFilter.prog".to_owned()],
+                exclude: vec!["progNoise".to_owned()],
+            }),
+        );
+        assert_eq!(rep_inc_exc.response.status, EvalStatus::Returned);
+        let inc_exc_methods: Vec<&str> = rep_inc_exc
+            .response
+            .trace
+            .iter()
+            .map(|e| e.method.as_ref())
+            .collect();
+        assert_eq!(
+            inc_exc_methods,
+            vec![
+                "Ltest/TraceFilter;->progA(I)I",
+                "Ltest/TraceFilter;->progB(I)I",
+            ]
+        );
+    })
+    .expect("smali test ran");
+}
+
+// =========================================================================
+// Wave 12 Blind-Review Regression Tests
+// =========================================================================
+
+const W12_FIX_JSON_AND_PREFS_SMALI: &str = r#".class public Ltest/W12FixAndroid;
+.super Ljava/lang/Object;
+
+.method public static jsonCloneBomb()Ljava/lang/String;
+    .registers 5
+    new-instance v0, Lorg/json/JSONObject;
+    invoke-direct {v0}, Lorg/json/JSONObject;-><init>()V
+    const-string v1, "k"
+    const-string v2, "v"
+    invoke-virtual {v0, v1, v2}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
+    const/4 v1, 0x0
+    const/16 v2, 0x1e
+    :loop
+    if-ge v1, v2, :done
+    new-instance v3, Lorg/json/JSONObject;
+    invoke-direct {v3}, Lorg/json/JSONObject;-><init>()V
+    const-string v4, "a"
+    invoke-virtual {v3, v4, v0}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
+    const-string v4, "b"
+    invoke-virtual {v3, v4, v0}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
+    move-object v0, v3
+    add-int/lit8 v1, v1, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v0}, Lorg/json/JSONObject;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static jsonArrayResizeBomb()I
+    .registers 3
+    new-instance v0, Lorg/json/JSONArray;
+    invoke-direct {v0}, Lorg/json/JSONArray;-><init>()V
+    const/high16 v1, 0x10000
+    const/4 v2, 0x1
+    invoke-virtual {v0, v1, v2}, Lorg/json/JSONArray;->put(II)Lorg/json/JSONArray;
+    invoke-virtual {v0}, Lorg/json/JSONArray;->length()I
+    move-result v0
+    return v0
+.end method
+
+.method public static jsonArrayExtraOverloads()Ljava/lang/String;
+    .registers 9
+    new-instance v0, Lorg/json/JSONArray;
+    invoke-direct {v0}, Lorg/json/JSONArray;-><init>()V
+    const/4 v1, 0x0
+    const-wide v2, 0x400c000000000000L    # 3.5
+    invoke-virtual {v0, v1, v2, v3}, Lorg/json/JSONArray;->put(ID)Lorg/json/JSONArray;
+    const/4 v1, 0x1
+    const/4 v4, 0x1
+    invoke-virtual {v0, v1, v4}, Lorg/json/JSONArray;->put(IZ)Lorg/json/JSONArray;
+
+    const/4 v1, 0x0
+    const-wide v2, 0x3ff0000000000000L    # 1.0
+    invoke-virtual {v0, v1, v2, v3}, Lorg/json/JSONArray;->optDouble(ID)D
+    move-result-wide v2
+    const/4 v1, 0x5
+    const-wide v4, 0x4023000000000000L    # 9.5
+    invoke-virtual {v0, v1, v4, v5}, Lorg/json/JSONArray;->optDouble(ID)D
+    move-result-wide v4
+
+    const-wide v6, 0x4024000000000000L    # 10.0
+    mul-double/2addr v2, v6
+    double-to-int v2, v2
+    mul-double/2addr v4, v6
+    double-to-int v4, v4
+
+    new-instance v6, Ljava/lang/StringBuilder;
+    invoke-direct {v6}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v6, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v1, "|"
+    invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const/4 v2, 0x1
+    const/4 v3, 0x0
+    invoke-virtual {v0, v2, v3}, Lorg/json/JSONArray;->optBoolean(IZ)Z
+    move-result v2
+    invoke-virtual {v6, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const/4 v2, 0x5
+    const/4 v3, 0x1
+    invoke-virtual {v0, v2, v3}, Lorg/json/JSONArray;->optBoolean(IZ)Z
+    move-result v0
+    invoke-virtual {v6, v0}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v6}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static uriEqualsOpaque(Ljava/lang/Object;)Z
+    .registers 2
+    const-string v0, "https://example.org"
+    invoke-static {v0}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+    move-result-object v0
+    invoke-virtual {v0, p0}, Landroid/net/Uri;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    return v0
+.end method
+
+.method public static prefsPutThenClear(Landroid/content/Context;)Ljava/lang/String;
+    .registers 6
+    const-string v0, "prefs"
+    const/4 v1, 0x0
+    invoke-virtual {p0, v0, v1}, Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;
+    move-result-object v0
+
+    # Seed an older key "old" = "stale"
+    invoke-interface {v0}, Landroid/content/SharedPreferences;->edit()Landroid/content/SharedPreferences$Editor;
+    move-result-object v1
+    const-string v2, "old"
+    const-string v3, "stale"
+    invoke-interface {v1, v2, v3}, Landroid/content/SharedPreferences$Editor;->putString(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;
+    move-result-object v1
+    invoke-interface {v1}, Landroid/content/SharedPreferences$Editor;->commit()Z
+
+    # Now putString("k", "v").clear().commit() — AOSP clears existing keys first, retaining "k" = "v"!
+    invoke-interface {v0}, Landroid/content/SharedPreferences;->edit()Landroid/content/SharedPreferences$Editor;
+    move-result-object v1
+    const-string v3, "k"
+    const-string v4, "v"
+    invoke-interface {v1, v3, v4}, Landroid/content/SharedPreferences$Editor;->putString(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;
+    move-result-object v1
+    invoke-interface {v1}, Landroid/content/SharedPreferences$Editor;->clear()Landroid/content/SharedPreferences$Editor;
+    move-result-object v1
+    invoke-interface {v1}, Landroid/content/SharedPreferences$Editor;->commit()Z
+
+    const-string v1, "gone"
+    invoke-interface {v0, v2, v1}, Landroid/content/SharedPreferences;->getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v1
+    const-string v2, "missing"
+    invoke-interface {v0, v3, v2}, Landroid/content/SharedPreferences;->getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+
+    new-instance v2, Ljava/lang/StringBuilder;
+    invoke-direct {v2}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, ":"
+    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w12_fix_json_bombs_prefs_clear_and_minor_android_fixes() {
+    with_smali(
+        &[("W12FixAndroid.smali", W12_FIX_JSON_AND_PREFS_SMALI)],
+        |p| {
+            let lift = lift_fn(p);
+
+            // 1. Exponential JSON clone bomb fails cleanly with Budget refusal (no OOM).
+            let m_clone = find_method(
+                p,
+                "Ltest/W12FixAndroid;",
+                "jsonCloneBomb",
+                "()Ljava/lang/String;",
+            );
+            let mut req_clone = base_req(m_clone, vec![]);
+            req_clone.max_fuel = 1_000_000;
+            let rep_clone =
+                eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(req_clone));
+            assert_eq!(
+                rep_clone.response.status,
+                EvalStatus::Refused,
+                "{rep_clone:?}"
+            );
+            assert!(
+                rep_clone
+                    .response
+                    .refusal
+                    .as_deref()
+                    .is_some_and(|r| r.contains("budget") || r.contains("JSON node limit")),
+                "expected budget refusal for JSON clone bomb, got {:?}",
+                rep_clone.response.refusal
+            );
+
+            // 2. JSONArray.put(65536, 1) resize bomb fails cleanly with Budget refusal (no OOM).
+            let m_resize = find_method(p, "Ltest/W12FixAndroid;", "jsonArrayResizeBomb", "()I");
+            let mut req_resize = base_req(m_resize, vec![]);
+            req_resize.max_fuel = 1_000_000;
+            let rep_resize =
+                eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(req_resize));
+            assert_eq!(
+                rep_resize.response.status,
+                EvalStatus::Refused,
+                "{rep_resize:?}"
+            );
+            assert!(
+                rep_resize
+                    .response
+                    .refusal
+                    .as_deref()
+                    .is_some_and(|r| r.contains("budget") || r.contains("JSON node limit")),
+                "expected budget refusal for JSONArray resize bomb, got {:?}",
+                rep_resize.response.refusal
+            );
+
+            // 3. JSONArray.put(ID), optDouble(ID)D, optBoolean(IZ)Z overloads work.
+            let m_overloads = find_method(
+                p,
+                "Ltest/W12FixAndroid;",
+                "jsonArrayExtraOverloads",
+                "()Ljava/lang/String;",
+            );
+            let rep_ov = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_overloads, vec![])),
+            );
+            assert_eq!(rep_ov.response.status, EvalStatus::Returned, "{rep_ov:?}");
+            assert_eq!(
+                wire_text(rep_ov.response.value.as_ref().unwrap()),
+                "35|95|true|true"
+            );
+
+            // 4. AndroidObj.equals(opaque) refuses with Opaque instead of returning false.
+            let m_eq = find_method(
+                p,
+                "Ltest/W12FixAndroid;",
+                "uriEqualsOpaque",
+                "(Ljava/lang/Object;)Z",
+            );
+            let rep_eq = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(
+                    m_eq,
+                    vec![WireValue::Unknown {
+                        ty: "Ljava/lang/Object;".into(),
+                        receiver: false,
+                    }],
+                )),
+            );
+            assert_eq!(rep_eq.response.status, EvalStatus::Refused, "{rep_eq:?}");
+            assert!(
+                rep_eq
+                    .response
+                    .refusal
+                    .as_deref()
+                    .is_some_and(|r| r.contains("opaque")),
+                "expected opaque refusal, got {:?}",
+                rep_eq.response.refusal
+            );
+
+            // 5. SharedPreferences.Editor putString("k", "v").clear().commit() clears old keys first
+            //    and retains "k" = "v" per AOSP SharedPreferencesImpl.
+            let m_prefs = find_method(
+                p,
+                "Ltest/W12FixAndroid;",
+                "prefsPutThenClear",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+            );
+            let rep_prefs = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(
+                    m_prefs,
+                    vec![WireValue::Unknown {
+                        ty: "Landroid/content/Context;".into(),
+                        receiver: false,
+                    }],
+                )),
+            );
+            assert_eq!(
+                rep_prefs.response.status,
+                EvalStatus::Returned,
+                "{rep_prefs:?}"
+            );
+            assert_eq!(
+                wire_text(rep_prefs.response.value.as_ref().unwrap()),
+                "gone:v"
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+const W12_JNI_BASE_SMALI: &str = r".class public Ltest/JniBase;
+.super Ljava/lang/Object;
+
+.field public val:I
+
+.method public constructor <init>(I)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput p1, p0, Ltest/JniBase;->val:I
+    return-void
+.end method
+
+.method public static superStatic(I)I
+    .registers 2
+    add-int/lit8 v0, p0, 0x64
+    return v0
+.end method
+";
+
+const W12_JNI_SUB_SMALI: &str = r".class public Ltest/JniSub;
+.super Ltest/JniBase;
+
+.method public constructor <init>(I)V
+    .registers 2
+    invoke-direct {p0, p1}, Ltest/JniBase;-><init>(I)V
+    return-void
+.end method
+";
+
+const W12_JNI_OTHER_SMALI: &str = r".class public Ltest/JniOther;
+.super Ljava/lang/Object;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+";
+
+const W12_JNI_APP_SMALI: &str = r".class public Ltest/JniApp;
+.super Landroid/app/Application;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+";
+
+const W12_JNI_HARNESS_SMALI: &str = r#".class public Ltest/JniHarness;
+.super Ljava/lang/Object;
+
+.method public static boom()V
+    .registers 2
+    new-instance v0, Ljava/lang/IllegalStateException;
+    const-string v1, "from-jni-callback"
+    invoke-direct {v0, v1}, Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V
+    throw v0
+.end method
+
+.method public static native probe(Ltest/JniSub;Ltest/JniOther;Ltest/JniApp;)Ljava/lang/String;
+.end method
+
+.method public static runAll()Ljava/lang/String;
+    .registers 5
+    new-instance v0, Ltest/JniSub;
+    const/4 v1, 0x7
+    invoke-direct {v0, v1}, Ltest/JniSub;-><init>(I)V
+    new-instance v1, Ltest/JniOther;
+    invoke-direct {v1}, Ltest/JniOther;-><init>()V
+    new-instance v2, Ltest/JniApp;
+    invoke-direct {v2}, Ltest/JniApp;-><init>()V
+    invoke-static {v0, v1, v2}, Ltest/JniHarness;->probe(Ltest/JniSub;Ltest/JniOther;Ltest/JniApp;)Ljava/lang/String;
+    move-result-object v0
+
+    # Trigger an unrelated JDK exception via Integer.parseInt("bad"): must throw NumberFormatException,
+    # NOT the stale IllegalStateException absorbed inside probe()!
+    :try_start
+    const-string v1, "bad"
+    invoke-static {v1}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+    :try_end
+    .catch Ljava/lang/NumberFormatException; {:try_start .. :try_end} :nfe
+    .catch Ljava/lang/IllegalStateException; {:try_start .. :try_end} :stale
+    const-string v1, ":no-throw"
+    invoke-virtual {v0, v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+
+    :nfe
+    move-exception v1
+    const-string v1, ":nfe-ok"
+    invoke-virtual {v0, v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+
+    :stale
+    move-exception v1
+    const-string v1, ":LEAKED-STALE-ISE"
+    invoke-virtual {v0, v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w12_fix_jni_vm_view_validation_super_framework_and_pending_exception_isolation() {
+    struct ValidationBridge;
+
+    impl JniBridgeHost for ValidationBridge {
+        fn load_library(
+            &mut self,
+            _name_or_path: &str,
+            _is_path: bool,
+            _vm: &mut dyn JniVmView,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn call_native(
+            &mut self,
+            call: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            let sub_ref = &call.args[0];
+            let other_ref = &call.args[1];
+            let app_ref = &call.args[2];
+
+            // 1. Mismatched arg type in call_method (Long instead of Int) -> rejected!
+            assert!(
+                vm.call_method(
+                    "Ltest/JniBase;",
+                    "superStatic",
+                    "(I)I",
+                    true,
+                    &[WireValue::Long(5)]
+                )
+                .is_err(),
+                "call_method must reject Long for I parameter"
+            );
+
+            // 2. Mismatched arg type in new_object (String instead of Int) -> rejected!
+            assert!(
+                vm.new_object("Ltest/JniBase;", "(I)V", &[WireValue::string("bad")])
+                    .is_err(),
+                "new_object must reject String for I parameter"
+            );
+
+            // 3. Mismatched field value type in set_field (Long instead of Int) -> rejected!
+            assert!(
+                vm.set_field(
+                    "Ltest/JniBase;",
+                    "val",
+                    "I",
+                    false,
+                    Some(sub_ref),
+                    &WireValue::Long(99)
+                )
+                .is_err(),
+                "set_field must reject Long for I field"
+            );
+
+            // 4. Wrong receiver class in get_field and set_field -> rejected!
+            assert!(
+                vm.get_field("Ltest/JniBase;", "val", "I", false, Some(other_ref))
+                    .is_err(),
+                "get_field must reject unrelated receiver class"
+            );
+            assert!(
+                vm.set_field(
+                    "Ltest/JniBase;",
+                    "val",
+                    "I",
+                    false,
+                    Some(other_ref),
+                    &WireValue::Int(12)
+                )
+                .is_err(),
+                "set_field must reject unrelated receiver class"
+            );
+
+            // 5. Valid inherited static method lookup via subclass (allow_super = true):
+            let super_val = vm.call_method(
+                "Ltest/JniSub;",
+                "superStatic",
+                "(I)I",
+                true,
+                &[WireValue::Int(23)],
+            )?;
+            assert_eq!(super_val, Some(WireValue::Int(123)));
+
+            // 6. Inherited framework method on program subclass (JniApp extends Application):
+            let pkg = vm.call_method(
+                "Ltest/JniApp;",
+                "getPackageName",
+                "()Ljava/lang/String;",
+                false,
+                std::slice::from_ref(app_ref),
+            )?;
+            let pkg_str = wire_text(pkg.as_ref().expect("package name"));
+
+            // 7. Invoke throwing DEX method and ABSORB the Err: pending_exception must NOT leak!
+            let boom_res = vm.call_method("Ltest/JniHarness;", "boom", "()V", true, &[]);
+            assert!(boom_res.is_err(), "boom() must return Err");
+
+            Ok(Some(WireValue::string(&format!("ok:{pkg_str}"))))
+        }
+    }
+
+    with_smali(
+        &[
+            ("JniBase.smali", W12_JNI_BASE_SMALI),
+            ("JniSub.smali", W12_JNI_SUB_SMALI),
+            ("JniOther.smali", W12_JNI_OTHER_SMALI),
+            ("JniApp.smali", W12_JNI_APP_SMALI),
+            ("JniHarness.smali", W12_JNI_HARNESS_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let ctx = RichApkCtx {
+                pkg: "com.acme.jni".to_owned(),
+                ver_name: "1.0".to_owned(),
+                ver_code: 1,
+                certs: Vec::new(),
+            };
+            let m_run = find_method(p, "Ltest/JniHarness;", "runAll", "()Ljava/lang/String;");
+            let mut bridge = ValidationBridge;
+            let rep = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                Some(&ctx),
+                SandboxRequest::new(base_req(m_run, vec![])).with_jni_bridge(&mut bridge),
+            );
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(
+                wire_text(rep.response.value.as_ref().unwrap()),
+                "ok:com.acme.jni:nfe-ok"
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+#[test]
+fn w12_fix_trace_charges_fuel_per_recorded_entry() {
+    with_smali(&[("TraceFilter.smali", TRACE_FILTER_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let m_run = find_method(p, "Ltest/TraceFilter;", "jdkLoopThenProgram", "(I)I");
+
+        let mut req_no_trace = base_req(m_run, vec![WireValue::Int(50)]);
+        req_no_trace.max_fuel = 100_000;
+        req_no_trace.trace_calls = false;
+        let rep_no_trace =
+            eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(req_no_trace));
+        assert_eq!(rep_no_trace.response.status, EvalStatus::Returned);
+
+        let mut req_trace = base_req(m_run, vec![WireValue::Int(50)]);
+        req_trace.max_fuel = 100_000;
+        req_trace.trace_calls = true;
+        let rep_trace = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(req_trace).with_trace(TraceConfig {
+                limit: None,
+                program_only: false,
+                include: Vec::new(),
+                exclude: Vec::new(),
+            }),
+        );
+        assert_eq!(rep_trace.response.status, EvalStatus::Returned);
+        let recorded = rep_trace.response.trace.len() as u64;
+        assert_eq!(recorded, 54);
+        assert_eq!(
+            rep_trace.response.fuel_used,
+            rep_no_trace.response.fuel_used + recorded
+        );
+    })
+    .expect("smali test ran");
+}
+
+// =========================================================================
+// Wave 13A: VFS, ZipFile, Resources.openRawResource, Dynamic DEX Capture,
+// Reflective Framework Invocation, Field.set*, & Malware Env Essentials
+// =========================================================================
+
+struct W13ApkCtx {
+    pkg: String,
+    raw_resources: HashMap<u32, Vec<u8>>,
+    apk_entries: HashMap<String, Vec<u8>>,
+}
+
+impl EvalApkContext for W13ApkCtx {
+    fn package_name(&self) -> Option<&str> {
+        Some(&self.pkg)
+    }
+
+    fn version_code(&self) -> Option<i64> {
+        Some(42)
+    }
+
+    fn string_resource(&self, _res_id: u32) -> Option<String> {
+        None
+    }
+
+    fn read_asset(&self, path: &str) -> Option<Vec<u8>> {
+        self.apk_entries.get(&format!("assets/{path}")).cloned()
+    }
+
+    fn raw_resource(&self, res_id: u32) -> Option<Vec<u8>> {
+        self.raw_resources.get(&res_id).cloned()
+    }
+
+    fn read_apk_entry(&self, entry_path: &str) -> Option<Vec<u8>> {
+        self.apk_entries.get(entry_path).cloned()
+    }
+
+    fn list_apk_entries(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.apk_entries.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+}
+
+fn build_deflate_zip(entry_name: &str, data: &[u8]) -> Vec<u8> {
+    let compressed = miniz_oxide::deflate::compress_to_vec(data, 6);
+    let name_bytes = entry_name.as_bytes();
+    let mut out = Vec::new();
+    // Local file header
+    out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&8u16.to_le_bytes()); // DEFLATE
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name_bytes);
+    out.extend_from_slice(&compressed);
+
+    let cd_off = out.len() as u32;
+    let mut cd = Vec::new();
+    cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&8u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+    cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes()); // local offset 0
+    cd.extend_from_slice(name_bytes);
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+
+    // EOCD
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+const W13A_VFS_SMALI: &str = r#".class public Ltest/W13Vfs;
+.super Ljava/lang/Object;
+
+.method private static readAll(Ljava/io/InputStream;)Ljava/lang/String;
+    .registers 5
+    new-instance v0, Ljava/io/ByteArrayOutputStream;
+    invoke-direct {v0}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    const/16 v1, 0x10
+    new-array v1, v1, [B
+    :loop
+    invoke-virtual {p0, v1}, Ljava/io/InputStream;->read([B)I
+    move-result v2
+    const/4 v3, -0x1
+    if-eq v2, v3, :done
+    const/4 v3, 0x0
+    invoke-virtual {v0, v1, v3, v2}, Ljava/io/ByteArrayOutputStream;->write([BII)V
+    goto :loop
+    :done
+    invoke-virtual {p0}, Ljava/io/InputStream;->close()V
+    const-string v1, "UTF-8"
+    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->toString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static exerciseAll(Landroid/content/Context;[B)Ljava/lang/String;
+    .registers 10
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+
+    # 1. FileOutputStream write + append + File.exists/length/listFiles
+    invoke-virtual {p0}, Landroid/content/Context;->getFilesDir()Ljava/io/File;
+    move-result-object v1
+    new-instance v2, Ljava/io/File;
+    const-string v3, "note.txt"
+    invoke-direct {v2, v1, v3}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    new-instance v3, Ljava/io/FileOutputStream;
+    invoke-direct {v3, v2}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+    const-string v4, "hello"
+    invoke-virtual {v4}, Ljava/lang/String;->getBytes()[B
+    move-result-object v4
+    invoke-virtual {v3, v4}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v3, Ljava/io/FileOutputStream;
+    const/4 v4, 0x1
+    invoke-direct {v3, v2, v4}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;Z)V
+    const-string v4, "-vfs"
+    invoke-virtual {v4}, Ljava/lang/String;->getBytes()[B
+    move-result-object v4
+    invoke-virtual {v3, v4}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->close()V
+
+    invoke-virtual {v2}, Ljava/io/File;->exists()Z
+    move-result v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    const-string v3, "|"
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/io/File;->length()J
+    move-result-wide v4
+    invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v1}, Ljava/io/File;->listFiles()[Ljava/io/File;
+    move-result-object v1
+    array-length v4, v1
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 2. Read back via FileInputStream + ByteArrayOutputStream
+    new-instance v4, Ljava/io/FileInputStream;
+    invoke-direct {v4, v2}, Ljava/io/FileInputStream;-><init>(Ljava/io/File;)V
+    invoke-static {v4}, Ltest/W13Vfs;->readAll(Ljava/io/InputStream;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 3. Virtual APK File + ZipFile(ctx.getPackageCodePath())
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageCodePath()Ljava/lang/String;
+    move-result-object v2
+    new-instance v4, Ljava/io/File;
+    invoke-direct {v4, v2}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v4}, Ljava/io/File;->exists()Z
+    move-result v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    new-instance v4, Ljava/util/zip/ZipFile;
+    invoke-direct {v4, v2}, Ljava/util/zip/ZipFile;-><init>(Ljava/lang/String;)V
+    const-string v2, "assets/secret.txt"
+    invoke-virtual {v4, v2}, Ljava/util/zip/ZipFile;->getEntry(Ljava/lang/String;)Ljava/util/zip/ZipEntry;
+    move-result-object v2
+    invoke-virtual {v4, v2}, Ljava/util/zip/ZipFile;->getInputStream(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;
+    move-result-object v2
+    invoke-static {v2}, Ltest/W13Vfs;->readAll(Ljava/io/InputStream;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v4}, Ljava/util/zip/ZipFile;->close()V
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 4. In-memory VFS ZIP (DEFLATE) written via FileOutputStream and read via ZipFile
+    const-string v2, "/tmp/bundle.zip"
+    new-instance v4, Ljava/io/FileOutputStream;
+    invoke-direct {v4, v2}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v4, p1}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v4}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v4, Ljava/util/zip/ZipFile;
+    invoke-direct {v4, v2}, Ljava/util/zip/ZipFile;-><init>(Ljava/lang/String;)V
+    const-string v2, "inner.txt"
+    invoke-virtual {v4, v2}, Ljava/util/zip/ZipFile;->getEntry(Ljava/lang/String;)Ljava/util/zip/ZipEntry;
+    move-result-object v2
+    invoke-virtual {v4, v2}, Ljava/util/zip/ZipFile;->getInputStream(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;
+    move-result-object v2
+    invoke-static {v2}, Ltest/W13Vfs;->readAll(Ljava/io/InputStream;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v4}, Ljava/util/zip/ZipFile;->close()V
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 5. Resources.openRawResource + Class.getResourceAsStream
+    invoke-virtual {p0}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
+    move-result-object v2
+    const v4, 0x7f020001
+    invoke-virtual {v2, v4}, Landroid/content/res/Resources;->openRawResource(I)Ljava/io/InputStream;
+    move-result-object v2
+    invoke-static {v2}, Ltest/W13Vfs;->readAll(Ljava/io/InputStream;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const-class v2, Ltest/W13Vfs;
+    const-string v4, "/res/raw/config.txt"
+    invoke-virtual {v2, v4}, Ljava/lang/Class;->getResourceAsStream(Ljava/lang/String;)Ljava/io/InputStream;
+    move-result-object v2
+    invoke-static {v2}, Ltest/W13Vfs;->readAll(Ljava/io/InputStream;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static vfsBudgetOverflow()V
+    .registers 5
+    # Write 1 MiB chunk 40 times -> exceeds 32 MiB MAX_VFS_TOTAL_BYTES cap!
+    const/high16 v0, 0x100000
+    new-array v0, v0, [B
+    new-instance v1, Ljava/io/FileOutputStream;
+    const-string v2, "/tmp/huge.bin"
+    invoke-direct {v1, v2}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    const/4 v2, 0x0
+    const/16 v3, 0x28
+    :loop
+    if-ge v2, v3, :done
+    invoke-virtual {v1, v0}, Ljava/io/FileOutputStream;->write([B)V
+    add-int/lit8 v2, v2, 0x1
+    goto :loop
+    :done
+    invoke-virtual {v1}, Ljava/io/FileOutputStream;->close()V
+    return-void
+.end method
+"#;
+
+#[test]
+fn w13a_vfs_file_streams_zipfile_and_raw_resource() {
+    with_smali(&[("W13Vfs.smali", W13A_VFS_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let mut raw_resources = HashMap::new();
+        raw_resources.insert(0x7f02_0001, b"raw-secret".to_vec());
+        let mut apk_entries = HashMap::new();
+        apk_entries.insert("assets/secret.txt".to_owned(), b"apk-zip-ok".to_vec());
+        apk_entries.insert("res/raw/config.txt".to_owned(), b"cls-res-ok".to_vec());
+        let apk_ctx = W13ApkCtx {
+            pkg: "com.acme.vfs".to_owned(),
+            raw_resources,
+            apk_entries,
+        };
+
+        let zip_bytes = build_deflate_zip("inner.txt", b"deflate-ok-from-vfs");
+        let zip_arg = WireValue::Array(WireArray::Byte(
+            zip_bytes.iter().map(|&b| b as i8).collect(),
+        ));
+        let ctx_arg = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+
+        let m_all = find_method(
+            p,
+            "Ltest/W13Vfs;",
+            "exerciseAll",
+            "(Landroid/content/Context;[B)Ljava/lang/String;",
+        );
+        let mut sess =
+            SandboxSession::new(p, &lift, None, Some(&apk_ctx), SandboxPolicy::default());
+        let mut req = base_req(m_all, vec![ctx_arg, zip_arg]);
+        req.max_fuel = 1_000_000;
+        let rep = sess.call(&req);
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "true|9|1|hello-vfs|true|apk-zip-ok|deflate-ok-from-vfs|raw-secret|cls-res-ok"
+        );
+
+        // Verify SandboxSession::vfs_files() and SandboxReport::artifacts expose written VFS files.
+        let vfs_files = sess.vfs_files().expect("vfs_files");
+        assert_eq!(
+            vfs_files
+                .get("/data/user/0/com.acme.vfs/files/note.txt")
+                .map(|b| &**b),
+            Some(b"hello-vfs".as_slice())
+        );
+        assert!(
+            rep.artifacts.iter().any(|a| {
+                a.kind == EvalArtifactKind::VfsFile
+                    && &*a.path == "/data/user/0/com.acme.vfs/files/note.txt"
+                    && a.bytes == b"hello-vfs"
+            }),
+            "expected VfsFile artifact, got {:?}",
+            rep.artifacts
+        );
+
+        // Verify VFS byte-budget cap refuses cleanly with Reason::Budget (no OOM).
+        let m_boom = find_method(p, "Ltest/W13Vfs;", "vfsBudgetOverflow", "()V");
+        let mut req_boom = base_req(m_boom, vec![]);
+        req_boom.max_fuel = 10_000_000;
+        let rep_boom = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            Some(&apk_ctx),
+            SandboxRequest::new(req_boom),
+        );
+        assert_eq!(
+            rep_boom.response.status,
+            EvalStatus::Refused,
+            "{rep_boom:?}"
+        );
+        assert!(
+            rep_boom
+                .response
+                .refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("budget") || r.contains("limit")),
+            "expected VFS budget refusal, got {:?}",
+            rep_boom.response.refusal
+        );
+    })
+    .expect("smali test ran");
+}
+
+const W13A_DEX_CAPTURE_SMALI: &str = r#".class public Ltest/W13DexCapture;
+.super Ljava/lang/Object;
+
+.method public static loadStage2([B[B[B)Ljava/lang/String;
+    .registers 9
+    # 1. InMemoryDexClassLoader(ByteBuffer.wrap(dex1), parent)
+    invoke-static {p0}, Ljava/nio/ByteBuffer;->wrap([B)Ljava/nio/ByteBuffer;
+    move-result-object v0
+    const-class v1, Ltest/W13DexCapture;
+    invoke-virtual {v1}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v1
+    new-instance v2, Ldalvik/system/InMemoryDexClassLoader;
+    invoke-direct {v2, v0, v1}, Ldalvik/system/InMemoryDexClassLoader;-><init>(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V
+
+    # 2. Write dex2 to VFS and load via DexClassLoader
+    const-string v0, "/data/data/com.example.app/files/stage2.dex"
+    new-instance v3, Ljava/io/FileOutputStream;
+    invoke-direct {v3, v0}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v3, p1}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v3, Ldalvik/system/DexClassLoader;
+    const-string v4, "/data/data/com.example.app/cache"
+    const/4 v5, 0x0
+    invoke-direct {v3, v0, v4, v5, v1}, Ldalvik/system/DexClassLoader;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V
+
+    # 3. Write jar3 to VFS and load via PathClassLoader
+    const-string v0, "/data/data/com.example.app/files/stage2.jar"
+    new-instance v4, Ljava/io/FileOutputStream;
+    invoke-direct {v4, v0}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v4, p2}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v4}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v4, Ldalvik/system/PathClassLoader;
+    invoke-direct {v4, v0, v1}, Ldalvik/system/PathClassLoader;-><init>(Ljava/lang/String;Ljava/lang/ClassLoader;)V
+
+    # Loading a known program class succeeds via ClassLoader.loadClass
+    const-string v0, "test.W13DexCapture"
+    invoke-virtual {v2, v0}, Ljava/lang/ClassLoader;->loadClass(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static loadMissingStage2Class([B)Ljava/lang/Class;
+    .registers 4
+    invoke-static {p0}, Ljava/nio/ByteBuffer;->wrap([B)Ljava/nio/ByteBuffer;
+    move-result-object v0
+    const/4 v1, 0x0
+    new-instance v2, Ldalvik/system/InMemoryDexClassLoader;
+    invoke-direct {v2, v0, v1}, Ldalvik/system/InMemoryDexClassLoader;-><init>(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V
+    const-string v0, "com.stage2.HiddenPayload"
+    invoke-virtual {v2, v0}, Ljava/lang/ClassLoader;->loadClass(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w13a_dynamic_dex_classloader_and_in_memory_dex_capture() {
+    with_smali(&[("W13DexCapture.smali", W13A_DEX_CAPTURE_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let dex1 = b"dex\n035\0in-memory-stage2-payload".to_vec();
+        let dex2 = b"dex\n038\0file-backed-stage2-payload".to_vec();
+        let jar3 = b"PK\x03\x04stage2-jar-payload".to_vec();
+        let to_wire =
+            |b: &[u8]| WireValue::Array(WireArray::Byte(b.iter().map(|&x| x as i8).collect()));
+
+        let m_load = find_method(
+            p,
+            "Ltest/W13DexCapture;",
+            "loadStage2",
+            "([B[B[B)Ljava/lang/String;",
+        );
+        let rep = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(
+                m_load,
+                vec![to_wire(&dex1), to_wire(&dex2), to_wire(&jar3)],
+            )),
+        );
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "test.W13DexCapture"
+        );
+
+        // Both DEX payloads and the JAR payload must appear in SandboxReport::artifacts with exact bytes.
+        assert!(
+            rep.artifacts.iter().any(|a| {
+                a.kind == EvalArtifactKind::DynamicDex
+                    && &*a.path == "in-memory-dex-0.dex"
+                    && a.bytes == dex1
+            }),
+            "missing in-memory DynamicDex artifact: {:?}",
+            rep.artifacts
+        );
+        assert!(
+            rep.artifacts.iter().any(|a| {
+                a.kind == EvalArtifactKind::DynamicDex
+                    && &*a.path == "/data/user/0/com.example.app/files/stage2.dex"
+                    && a.bytes == dex2
+            }),
+            "missing file-backed DynamicDex artifact: {:?}",
+            rep.artifacts
+        );
+        assert!(
+            rep.artifacts.iter().any(|a| {
+                a.kind == EvalArtifactKind::DynamicJar
+                    && &*a.path == "/data/user/0/com.example.app/files/stage2.jar"
+                    && a.bytes == jar3
+            }),
+            "missing DynamicJar artifact: {:?}",
+            rep.artifacts
+        );
+
+        // Loading an unparsed stage-2 class refuses cleanly with MissingEnv AND still exports the artifact!
+        let m_missing = find_method(
+            p,
+            "Ltest/W13DexCapture;",
+            "loadMissingStage2Class",
+            "([B)Ljava/lang/Class;",
+        );
+        let rep_miss = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            None,
+            SandboxRequest::new(base_req(m_missing, vec![to_wire(&dex1)])),
+        );
+        assert_eq!(
+            rep_miss.response.status,
+            EvalStatus::Refused,
+            "{rep_miss:?}"
+        );
+        assert!(
+            rep_miss
+                .missing_env
+                .iter()
+                .any(|m| m.reason.contains("captured in artifacts")),
+            "expected MissingEnv noting stage-2 capture, got {:?}",
+            rep_miss.missing_env
+        );
+        assert!(
+            rep_miss
+                .artifacts
+                .iter()
+                .any(|a| a.kind == EvalArtifactKind::DynamicDex && a.bytes == dex1),
+            "captured stage-2 DEX must still be returned even when loadClass refuses"
+        );
+    })
+    .expect("smali test ran");
+}
+
+const W13A_RUNNABLE_SMALI: &str = r".class public Ltest/W13Task;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field private delta:I
+
+.method public constructor <init>(I)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput p1, p0, Ltest/W13Task;->delta:I
+    return-void
+.end method
+
+.method public run()V
+    .registers 3
+    sget v0, Ltest/W13ReflectEnv;->acc:I
+    iget v1, p0, Ltest/W13Task;->delta:I
+    add-int/2addr v0, v1
+    sput v0, Ltest/W13ReflectEnv;->acc:I
+    return-void
+.end method
+";
+
+const W13A_SUBTHREAD_SMALI: &str = r".class public Ltest/W13SubThread;
+.super Ljava/lang/Thread;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Thread;-><init>()V
+    return-void
+.end method
+
+.method public run()V
+    .registers 2
+    sget v0, Ltest/W13ReflectEnv;->acc:I
+    add-int/lit8 v0, v0, 0x64
+    sput v0, Ltest/W13ReflectEnv;->acc:I
+    return-void
+.end method
+";
+
+const W13A_REFLECT_ENV_SMALI: &str = r#".class public Ltest/W13ReflectEnv;
+.super Ljava/lang/Object;
+
+.field public static acc:I
+.field private static secretStatic:I
+.field private instVal:I
+
+.method public constructor <init>()V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    const/4 v0, 0x1
+    iput v0, p0, Ltest/W13ReflectEnv;->instVal:I
+    return-void
+.end method
+
+.method public static exerciseAll([B)Ljava/lang/String;
+    .registers 11
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "|"
+
+    # 1. Reflective framework invoke: Base64.decode("aGVsbG8=", 0)
+    const-string v2, "android.util.Base64"
+    invoke-static {v2}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v2
+    const/4 v3, 0x2
+    new-array v4, v3, [Ljava/lang/Class;
+    const/4 v5, 0x0
+    const-class v6, Ljava/lang/String;
+    aput-object v6, v4, v5
+    const/4 v6, 0x1
+    sget-object v7, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    aput-object v7, v4, v6
+    const-string v7, "decode"
+    invoke-virtual {v2, v7, v4}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v2
+
+    new-array v4, v3, [Ljava/lang/Object;
+    const-string v7, "aGVsbG8="
+    aput-object v7, v4, v5
+    invoke-static {v5}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v7
+    aput-object v7, v4, v6
+    const/4 v7, 0x0
+    invoke-virtual {v2, v7, v4}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v2
+    check-cast v2, [B
+    new-instance v4, Ljava/lang/String;
+    invoke-direct {v4, v2}, Ljava/lang/String;-><init>([B)V
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 2. Reflective framework ctor: Class.forName("dalvik.system.InMemoryDexClassLoader").getConstructor(...).newInstance(...)
+    const-string v2, "dalvik.system.InMemoryDexClassLoader"
+    invoke-static {v2}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v2
+    new-array v4, v3, [Ljava/lang/Class;
+    const-class v8, Ljava/nio/ByteBuffer;
+    aput-object v8, v4, v5
+    const-class v8, Ljava/lang/ClassLoader;
+    aput-object v8, v4, v6
+    invoke-virtual {v2, v4}, Ljava/lang/Class;->getConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    move-result-object v2
+    new-array v4, v3, [Ljava/lang/Object;
+    invoke-static {p0}, Ljava/nio/ByteBuffer;->wrap([B)Ljava/nio/ByteBuffer;
+    move-result-object v8
+    aput-object v8, v4, v5
+    aput-object v7, v4, v6
+    invoke-virtual {v2, v4}, Ljava/lang/reflect/Constructor;->newInstance([Ljava/lang/Object;)Ljava/lang/Object;
+
+    # 3. Reflective hidden framework invoke: SystemProperties.get("ro.debuggable")
+    const-string v2, "android.os.SystemProperties"
+    invoke-static {v2}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v2
+    new-array v4, v6, [Ljava/lang/Class;
+    const-class v8, Ljava/lang/String;
+    aput-object v8, v4, v5
+    const-string v8, "get"
+    invoke-virtual {v2, v8, v4}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v2
+    new-array v4, v6, [Ljava/lang/Object;
+    const-string v8, "ro.debuggable"
+    aput-object v8, v4, v5
+    invoke-virtual {v2, v7, v4}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v2
+    check-cast v2, Ljava/lang/String;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 4. Field.set on private static field and Field.setInt on private instance field
+    const-class v2, Ltest/W13ReflectEnv;
+    const-string v4, "secretStatic"
+    invoke-virtual {v2, v4}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v4
+    invoke-virtual {v4, v6}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    const/16 v8, 0x4d
+    invoke-static {v8}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v8
+    invoke-virtual {v4, v7, v8}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
+
+    new-instance v4, Ltest/W13ReflectEnv;
+    invoke-direct {v4}, Ltest/W13ReflectEnv;-><init>()V
+    const-string v8, "instVal"
+    invoke-virtual {v2, v8}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v2
+    invoke-virtual {v2, v6}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    const/16 v8, 0x2a
+    invoke-virtual {v2, v4, v8}, Ljava/lang/reflect/Field;->setInt(Ljava/lang/Object;I)V
+
+    sget v2, Ltest/W13ReflectEnv;->secretStatic:I
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget v2, v4, Ltest/W13ReflectEnv;->instVal:I
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 5. Debug, Process, SystemProperties direct calls
+    invoke-static {}, Landroid/os/Debug;->isDebuggerConnected()Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-static {}, Landroid/os/Process;->myPid()I
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v2, "ro.product.model"
+    invoke-static {v2}, Landroid/os/SystemProperties;->get(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v2, "ro.secure"
+    invoke-static {v2, v5}, Landroid/os/SystemProperties;->getBoolean(Ljava/lang/String;Z)Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 6. Deterministic virtual clock (monotonic +1 ms / +1_000_000 ns)
+    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v4
+    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v8
+    sub-long/2addr v8, v4
+    invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    const-string v2, "+"
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v8, v9}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 7. Inline Thread.start (Runnable + subclass) & Handler.post / postDelayed
+    new-instance v2, Ltest/W13Task;
+    const/4 v4, 0x5
+    invoke-direct {v2, v4}, Ltest/W13Task;-><init>(I)V
+    new-instance v4, Ljava/lang/Thread;
+    invoke-direct {v4, v2}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    invoke-virtual {v4}, Ljava/lang/Thread;->start()V
+    invoke-virtual {v4}, Ljava/lang/Thread;->join()V
+
+    new-instance v2, Ltest/W13SubThread;
+    invoke-direct {v2}, Ltest/W13SubThread;-><init>()V
+    invoke-virtual {v2}, Ltest/W13SubThread;->start()V
+
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v2
+    new-instance v4, Landroid/os/Handler;
+    invoke-direct {v4, v2}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
+    new-instance v2, Ltest/W13Task;
+    const/4 v5, 0x7
+    invoke-direct {v2, v5}, Ltest/W13Task;-><init>(I)V
+    invoke-virtual {v4, v2}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+    new-instance v2, Ltest/W13Task;
+    const/16 v5, 0xb
+    invoke-direct {v2, v5}, Ltest/W13Task;-><init>(I)V
+    const-wide/16 v8, 0x32
+    invoke-virtual {v4, v2, v8, v9}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
+
+    sget v2, Ltest/W13ReflectEnv;->acc:I
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static readClock()J
+    .registers 2
+    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v0
+    return-wide v0
+.end method
+"#;
+
+#[test]
+fn w13a_reflective_framework_invoke_field_set_and_malware_env() {
+    with_smali(
+        &[
+            ("W13Task.smali", W13A_RUNNABLE_SMALI),
+            ("W13SubThread.smali", W13A_SUBTHREAD_SMALI),
+            ("W13ReflectEnv.smali", W13A_REFLECT_ENV_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let dex_bytes = b"dex\n035\0reflect-ctor-dex".to_vec();
+            let dex_wire = WireValue::Array(WireArray::Byte(
+                dex_bytes.iter().map(|&b| b as i8).collect(),
+            ));
+
+            let m_all = find_method(
+                p,
+                "Ltest/W13ReflectEnv;",
+                "exerciseAll",
+                "([B)Ljava/lang/String;",
+            );
+            let rep = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_all, vec![dex_wire]))
+                    .with_device(DeviceProfile::S24Ultra),
+            );
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            // acc = 5 (Thread(Runnable)) + 100 (SubThread) + 7 (Handler.post) + 11 (Handler.postDelayed) = 123
+            assert_eq!(
+                wire_text(rep.response.value.as_ref().unwrap()),
+                "hello|0|77|42|false|10001|SM-S928B|true|1735689600000+1|123"
+            );
+
+            // Reflective InMemoryDexClassLoader constructor must have captured the DEX artifact!
+            assert!(
+                rep.artifacts.iter().any(|a| {
+                    a.kind == EvalArtifactKind::DynamicDex
+                        && &*a.path == "in-memory-dex-0.dex"
+                        && a.bytes == dex_bytes
+                }),
+                "expected reflectively constructed InMemoryDexClassLoader artifact, got {:?}",
+                rep.artifacts
+            );
+
+            // Mutated statics include Field.set on secretStatic=77 and inline Thread/Handler acc=123.
+            let statics: HashMap<&str, &WireValue> = rep
+                .response
+                .mutated_statics
+                .iter()
+                .map(|s| (&*s.field, &s.value))
+                .collect();
+            assert_eq!(
+                statics.get("Ltest/W13ReflectEnv;->secretStatic:I"),
+                Some(&&WireValue::Int(77))
+            );
+            assert_eq!(
+                statics.get("Ltest/W13ReflectEnv;->acc:I"),
+                Some(&&WireValue::Int(123))
+            );
+
+            // User --mock ALWAYS takes precedence over deterministic virtual clock!
+            let m_clk = find_method(p, "Ltest/W13ReflectEnv;", "readClock", "()J");
+            let mut req_mock = base_req(m_clk, vec![]);
+            req_mock.mocks.push(EvalMock {
+                member: MemberRef::new("Ljava/lang/System;", "currentTimeMillis", "()J"),
+                return_value: WireValue::Long(999_888_777),
+            });
+            let rep_mock = eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(req_mock));
+            assert_eq!(
+                rep_mock.response.status,
+                EvalStatus::Returned,
+                "{rep_mock:?}"
+            );
+            assert_eq!(rep_mock.response.value, Some(WireValue::Long(999_888_777)));
+        },
+    )
+    .expect("smali test ran");
+}
+
+const W13A_PUREFOLD_ISO_SMALI: &str = r#".class public Ltest/W13PureIso;
+.super Ljava/lang/Object;
+
+.field public static x:I
+
+.method public static tryFos()V
+    .registers 2
+    new-instance v0, Ljava/io/FileOutputStream;
+    const-string v1, "/tmp/no.bin"
+    invoke-direct {v0, v1}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    return-void
+.end method
+
+.method public static tryBaos()I
+    .registers 2
+    new-instance v0, Ljava/io/ByteArrayOutputStream;
+    invoke-direct {v0}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    invoke-virtual {v0}, Ljava/io/ByteArrayOutputStream;->size()I
+    move-result v0
+    return v0
+.end method
+
+.method public static tryInMemoryDex([B)Ljava/lang/Object;
+    .registers 4
+    invoke-static {p0}, Ljava/nio/ByteBuffer;->wrap([B)Ljava/nio/ByteBuffer;
+    move-result-object v0
+    const/4 v1, 0x0
+    new-instance v2, Ldalvik/system/InMemoryDexClassLoader;
+    invoke-direct {v2, v0, v1}, Ldalvik/system/InMemoryDexClassLoader;-><init>(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V
+    return-object v2
+.end method
+
+.method public static tryFieldSet()V
+    .registers 4
+    const-class v0, Ltest/W13PureIso;
+    const-string v1, "x"
+    invoke-virtual {v0, v1}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v0
+    const/4 v1, 0x0
+    const/4 v2, 0x7
+    invoke-static {v2}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v2
+    invoke-virtual {v0, v1, v2}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method public static tryDebug()Z
+    .registers 1
+    invoke-static {}, Landroid/os/Debug;->isDebuggerConnected()Z
+    move-result v0
+    return v0
+.end method
+
+.method public static tryClock()J
+    .registers 2
+    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v0
+    return-wide v0
+.end method
+
+.method public static tryClassLoader()Ljava/lang/ClassLoader;
+    .registers 1
+    const-class v0, Ltest/W13PureIso;
+    invoke-virtual {v0}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w13a_pure_fold_isolation_for_vfs_dex_reflection_and_clock() {
+    with_smali(&[("W13PureIso.smali", W13A_PUREFOLD_ISO_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let facts = EvalFacts::new();
+        let opts = DeobfOptions::default();
+        let mut ev = Evaluator::new(EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts,
+            lift: &lift,
+        });
+
+        let cases: &[(&str, &str, Vec<CallArg>)] = &[
+            ("tryFos", "()V", vec![]),
+            ("tryBaos", "()I", vec![]),
+            (
+                "tryInMemoryDex",
+                "([B)Ljava/lang/Object;",
+                vec![CallArg::new(WireValue::Array(WireArray::Byte(vec![1, 2])))],
+            ),
+            ("tryFieldSet", "()V", vec![]),
+            ("tryDebug", "()Z", vec![]),
+            ("tryClock", "()J", vec![]),
+            ("tryClassLoader", "()Ljava/lang/ClassLoader;", vec![]),
+        ];
+
+        for (name, desc, args) in cases {
+            let mid = find_method(p, "Ltest/W13PureIso;", name, desc);
+            let out = ev.call(
+                &RootCall {
+                    site: mid,
+                    kind: InvokeKind::Static,
+                    method: mid,
+                    args: args.clone(),
+                },
+                &mut Fuel::new(200_000),
+            );
+            assert!(
+                out.result.is_err(),
+                "Wave 13 sandbox feature `{name}{desc}` MUST refuse under EvalMode::PureFold, got {:?}",
+                out.result
+            );
+        }
+    })
+    .expect("smali test ran");
+}
+
+// =========================================================================
+// Wave 13 Blind-Audit Regression Tests
+// =========================================================================
+
+const W13_AUDIT_CLINIT_TARGET_SMALI: &str = r".class public Ltest/W13ClinitTarget;
+.super Ljava/lang/Object;
+
+.field public static ran:I
+
+.method static constructor <clinit>()V
+    .registers 1
+    const/16 v0, 0x2a
+    sput v0, Ltest/W13ClinitTarget;->ran:I
+    return-void
+.end method
+";
+
+const W13_AUDIT_SUBCLASS_SMALI: &str = r".class public Ltest/W13OverrideThread;
+.super Ljava/lang/Thread;
+
+.field public static hit:I
+
+.method public constructor <init>(Ljava/lang/Runnable;)V
+    .registers 2
+    invoke-direct {p0, p1}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    return-void
+.end method
+
+.method public run()V
+    .registers 2
+    sget v0, Ltest/W13OverrideThread;->hit:I
+    add-int/lit8 v0, v0, 0xa
+    sput v0, Ltest/W13OverrideThread;->hit:I
+    return-void
+.end method
+";
+
+const W13_AUDIT_SMALI: &str = r#".class public Ltest/W13Audit;
+.super Ljava/lang/Object;
+
+.field public final finalInst:I
+.field public static final finalStatic:I = 0x7
+
+.method public constructor <init>()V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    const/4 v0, 0x5
+    iput v0, p0, Ltest/W13Audit;->finalInst:I
+    return-void
+.end method
+
+.method public static tryZipBombCaught([B)Ljava/lang/String;
+    .registers 5
+    const-string v0, "/tmp/bomb.zip"
+    new-instance v1, Ljava/io/FileOutputStream;
+    invoke-direct {v1, v0}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v1, p0}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v1}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v1, Ljava/util/zip/ZipFile;
+    invoke-direct {v1, v0}, Ljava/util/zip/ZipFile;-><init>(Ljava/lang/String;)V
+    const-string v2, "bomb.bin"
+    invoke-virtual {v1, v2}, Ljava/util/zip/ZipFile;->getEntry(Ljava/lang/String;)Ljava/util/zip/ZipEntry;
+    move-result-object v2
+    :try_start
+    invoke-virtual {v1, v2}, Ljava/util/zip/ZipFile;->getInputStream(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;
+    move-result-object v3
+    :try_end
+    .catch Ljava/lang/Throwable; {:try_start .. :try_end} :catch_all
+    const-string v0, "ok"
+    return-object v0
+    :catch_all
+    const-string v0, "caught-should-not-happen"
+    return-object v0
+.end method
+
+.method public static checkFileAbsAndAlias(Landroid/content/Context;)Ljava/lang/String;
+    .registers 7
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "|"
+
+    # File("stage2.dex").getAbsolutePath() must match FileOutputStream("stage2.dex") and /data/user/0/<pkg>/files
+    new-instance v2, Ljava/io/File;
+    const-string v3, "stage2.dex"
+    invoke-direct {v2, v3}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v2}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # Write via Context.getFilesDir()/alias.txt and read via /data/data/<pkg>/files/alias.txt
+    invoke-virtual {p0}, Landroid/content/Context;->getFilesDir()Ljava/io/File;
+    move-result-object v2
+    new-instance v3, Ljava/io/File;
+    const-string v4, "alias.txt"
+    invoke-direct {v3, v2, v4}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    new-instance v4, Ljava/io/FileOutputStream;
+    invoke-direct {v4, v3}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+    const-string v5, "aliased-ok"
+    invoke-virtual {v5}, Ljava/lang/String;->getBytes()[B
+    move-result-object v5
+    invoke-virtual {v4, v5}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v4}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v3, Ljava/io/FileInputStream;
+    const-string v4, "/data/data/com.acme.audit/files/alias.txt"
+    invoke-direct {v3, v4}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
+    const/16 v4, 0x20
+    new-array v4, v4, [B
+    invoke-virtual {v3, v4}, Ljava/io/FileInputStream;->read([B)I
+    move-result v5
+    new-instance v2, Ljava/lang/String;
+    const/4 v6, 0x0
+    invoke-direct {v2, v4, v6, v5}, Ljava/lang/String;-><init>([BII)V
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static setPublicFinalUncaught()V
+    .registers 4
+    new-instance v0, Ltest/W13Audit;
+    invoke-direct {v0}, Ltest/W13Audit;-><init>()V
+    const-class v1, Ltest/W13Audit;
+    const-string v2, "finalInst"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v1
+    const/16 v2, 0x63
+    invoke-static {v2}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v2
+    invoke-virtual {v1, v0, v2}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method public static setPublicFinalCaught()Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ltest/W13Audit;
+    invoke-direct {v0}, Ltest/W13Audit;-><init>()V
+    const-class v1, Ltest/W13Audit;
+    const-string v2, "finalInst"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v1
+    const/16 v2, 0x63
+    :try_start
+    invoke-virtual {v1, v0, v2}, Ljava/lang/reflect/Field;->setInt(Ljava/lang/Object;I)V
+    :try_end
+    .catch Ljava/lang/IllegalAccessException; {:try_start .. :try_end} :catch_iae
+    const-string v0, "not-thrown"
+    return-object v0
+    :catch_iae
+    const-string v0, "caught-iae"
+    return-object v0
+.end method
+
+.method public static setNullWrongType()V
+    .registers 4
+    const-class v0, Ltest/W13Audit;
+    const-string v1, "finalInst"
+    invoke-virtual {v0, v1}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v0
+    const/4 v1, 0x1
+    invoke-virtual {v0, v1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    const/4 v1, 0x0
+    const-string v2, "wrong-type"
+    invoke-virtual {v0, v1, v2}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method public static forName3Clinit(Z)I
+    .registers 4
+    const-class v0, Ltest/W13Audit;
+    invoke-virtual {v0}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v0
+    const-string v1, "test.W13ClinitTarget"
+    invoke-static {v1, p0, v0}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
+    if-eqz p0, :ret_zero
+    sget v2, Ltest/W13ClinitTarget;->ran:I
+    return v2
+    :ret_zero
+    const/4 v2, 0x0
+    return v2
+.end method
+
+.method public static checkAncestorAndBaseApkShadow([B)Ljava/lang/String;
+    .registers 7
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "|"
+
+    # 1. Write regular file /tmp/a, then attempt to open /tmp/a/b -> FileNotFoundException
+    new-instance v2, Ljava/io/FileOutputStream;
+    const-string v3, "/tmp/a"
+    invoke-direct {v2, v3}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    const/16 v3, 0x41
+    invoke-virtual {v2, v3}, Ljava/io/FileOutputStream;->write(I)V
+    invoke-virtual {v2}, Ljava/io/FileOutputStream;->close()V
+
+    :try_start
+    new-instance v2, Ljava/io/FileOutputStream;
+    const-string v3, "/tmp/a/b"
+    invoke-direct {v2, v3}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    const-string v3, "unexpected-ok"
+    :try_end
+    .catch Ljava/io/FileNotFoundException; {:try_start .. :try_end} :catch_fnf
+    goto :after_anc
+    :catch_fnf
+    const-string v3, "ancestor-fnf"
+    :after_anc
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # 2. Write /tmp/base.apk in VFS and open with ZipFile -> must read VFS ZIP, NOT host APK!
+    const-string v2, "/tmp/base.apk"
+    new-instance v3, Ljava/io/FileOutputStream;
+    invoke-direct {v3, v2}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v3, p0}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v3, Ljava/util/zip/ZipFile;
+    invoke-direct {v3, v2}, Ljava/util/zip/ZipFile;-><init>(Ljava/lang/String;)V
+    const-string v4, "vfs-only.txt"
+    invoke-virtual {v3, v4}, Ljava/util/zip/ZipFile;->getEntry(Ljava/lang/String;)Ljava/util/zip/ZipEntry;
+    move-result-object v4
+    invoke-virtual {v3, v4}, Ljava/util/zip/ZipFile;->getInputStream(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;
+    move-result-object v4
+    const/16 v5, 0x20
+    new-array v5, v5, [B
+    invoke-virtual {v4, v5}, Ljava/io/InputStream;->read([B)I
+    move-result v6
+    new-instance v2, Ljava/lang/String;
+    const/4 v3, 0x0
+    invoke-direct {v2, v5, v3, v6}, Ljava/lang/String;-><init>([BII)V
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static checkThreadOverrideStart()I
+    .registers 3
+    new-instance v0, Ltest/W13Task;
+    const/4 v1, 0x1
+    invoke-direct {v0, v1}, Ltest/W13Task;-><init>(I)V
+    new-instance v1, Ltest/W13OverrideThread;
+    invoke-direct {v1, v0}, Ltest/W13OverrideThread;-><init>(Ljava/lang/Runnable;)V
+    invoke-virtual {v1}, Ljava/lang/Thread;->start()V
+    sget v2, Ltest/W13OverrideThread;->hit:I
+    return v2
+.end method
+
+.method public static checkBaosWriteTo()Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/io/ByteArrayOutputStream;
+    invoke-direct {v0}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    const-string v1, "baos-to-fos"
+    invoke-virtual {v1}, Ljava/lang/String;->getBytes()[B
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write([B)V
+
+    const-string v2, "/tmp/wt.bin"
+    new-instance v3, Ljava/io/FileOutputStream;
+    invoke-direct {v3, v2}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0, v3}, Ljava/io/ByteArrayOutputStream;->writeTo(Ljava/io/OutputStream;)V
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v3, Ljava/io/FileInputStream;
+    invoke-direct {v3, v2}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
+    const/16 v4, 0x20
+    new-array v4, v4, [B
+    invoke-virtual {v3, v4}, Ljava/io/FileInputStream;->read([B)I
+    move-result v5
+    new-instance v2, Ljava/lang/String;
+    const/4 v1, 0x0
+    invoke-direct {v2, v4, v1, v5}, Ljava/lang/String;-><init>([BII)V
+    return-object v2
+.end method
+"#;
+
+#[test]
+fn w13_audit_zip_bomb_vfs_alias_reflection_and_clinit() {
+    with_smali(
+        &[
+            ("W13ClinitTarget.smali", W13_AUDIT_CLINIT_TARGET_SMALI),
+            ("W13Task.smali", W13A_RUNNABLE_SMALI),
+            ("W13OverrideThread.smali", W13_AUDIT_SUBCLASS_SMALI),
+            ("W13Audit.smali", W13_AUDIT_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+
+            // 1. Zip-bomb fails with Reason::Budget (uncatchable by try-catch) rather than ZipException.
+            let bomb_data = vec![b'Z'; 256 * 1024];
+            let mut bomb_zip = build_deflate_zip("bomb.bin", &bomb_data);
+            // Lie about uncompressed_size in CD so miniz_oxide hits HasMoreOutput during inflate.
+            let cd_pos = bomb_zip
+                .windows(4)
+                .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+                .expect("CD header");
+            bomb_zip[cd_pos + 24..cd_pos + 28].copy_from_slice(&16u32.to_le_bytes());
+
+            let m_bomb = find_method(
+                p,
+                "Ltest/W13Audit;",
+                "tryZipBombCaught",
+                "([B)Ljava/lang/String;",
+            );
+            let mut req_bomb = base_req(
+                m_bomb,
+                vec![WireValue::Array(WireArray::Byte(
+                    bomb_zip.iter().map(|&b| b as i8).collect(),
+                ))],
+            );
+            req_bomb.max_fuel = 10_000;
+            let rep_bomb = eval_sandbox_report(p, &lift, None, None, SandboxRequest::new(req_bomb));
+            assert_eq!(
+                rep_bomb.response.status,
+                EvalStatus::Refused,
+                "zip bomb must refuse with Budget (never caught as ZipException): {rep_bomb:?}"
+            );
+            assert!(
+                rep_bomb
+                    .response
+                    .refusal
+                    .as_deref()
+                    .is_some_and(|r| r.contains("budget") || r.contains("Budget")),
+                "expected budget refusal, got {:?}",
+                rep_bomb.response.refusal
+            );
+
+            // 2. File("stage2.dex").getAbsolutePath() & /data/data/<pkg> <-> /data/user/0/<pkg> aliasing.
+            let mut apk_entries = HashMap::new();
+            apk_entries.insert("host-only.txt".to_owned(), b"from-host-apk".to_vec());
+            let apk_ctx = W13ApkCtx {
+                pkg: "com.acme.audit".to_owned(),
+                raw_resources: HashMap::new(),
+                apk_entries,
+            };
+            let ctx_arg = WireValue::Unknown {
+                ty: "Landroid/content/Context;".into(),
+                receiver: false,
+            };
+            let m_alias = find_method(
+                p,
+                "Ltest/W13Audit;",
+                "checkFileAbsAndAlias",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+            );
+            let rep_alias = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                Some(&apk_ctx),
+                SandboxRequest::new(base_req(m_alias, vec![ctx_arg])),
+            );
+            assert_eq!(
+                rep_alias.response.status,
+                EvalStatus::Returned,
+                "{rep_alias:?}"
+            );
+            assert_eq!(
+                wire_text(rep_alias.response.value.as_ref().unwrap()),
+                "/data/user/0/com.acme.audit/files/stage2.dex|aliased-ok"
+            );
+
+            // 3. Field.set on public final without setAccessible(true) throws IllegalAccessException
+            //    (EvalStatus::Threw when uncaught, catchable by try-catch via Field.setInt too!).
+            let m_final_uncaught =
+                find_method(p, "Ltest/W13Audit;", "setPublicFinalUncaught", "()V");
+            let rep_final = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_final_uncaught, vec![])),
+            );
+            assert_eq!(
+                rep_final.response.status,
+                EvalStatus::Threw,
+                "{rep_final:?}"
+            );
+            assert_eq!(
+                rep_final.response.threw_class.as_deref(),
+                Some("Ljava/lang/IllegalAccessException;")
+            );
+
+            let m_final_caught = find_method(
+                p,
+                "Ltest/W13Audit;",
+                "setPublicFinalCaught",
+                "()Ljava/lang/String;",
+            );
+            let rep_caught = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_final_caught, vec![])),
+            );
+            assert_eq!(
+                rep_caught.response.status,
+                EvalStatus::Returned,
+                "{rep_caught:?}"
+            );
+            assert_eq!(
+                wire_text(rep_caught.response.value.as_ref().unwrap()),
+                "caught-iae"
+            );
+
+            // 4. Field.set(null, wrongType) validates receiver BEFORE converting value -> NPE!
+            let m_npe = find_method(p, "Ltest/W13Audit;", "setNullWrongType", "()V");
+            let rep_npe = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_npe, vec![])),
+            );
+            assert_eq!(rep_npe.response.status, EvalStatus::Threw, "{rep_npe:?}");
+            assert_eq!(
+                rep_npe.response.threw_class.as_deref(),
+                Some("Ljava/lang/NullPointerException;")
+            );
+
+            // 5. Class.forName(cls, true, loader) triggers <clinit>; initialize=false does NOT.
+            let m_forname = find_method(p, "Ltest/W13Audit;", "forName3Clinit", "(Z)I");
+            let rep_no_init = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_forname, vec![WireValue::Boolean(false)])),
+            );
+            assert_eq!(
+                rep_no_init.response.status,
+                EvalStatus::Returned,
+                "{rep_no_init:?}"
+            );
+            assert!(
+                !rep_no_init
+                    .response
+                    .mutated_statics
+                    .iter()
+                    .any(|s| &*s.field == "Ltest/W13ClinitTarget;->ran:I"),
+                "forName(..., false, ...) must NOT run <clinit>: {:?}",
+                rep_no_init.response.mutated_statics
+            );
+
+            let rep_init = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_forname, vec![WireValue::Boolean(true)])),
+            );
+            assert_eq!(
+                rep_init.response.status,
+                EvalStatus::Returned,
+                "{rep_init:?}"
+            );
+            assert_eq!(rep_init.response.value, Some(WireValue::Int(42)));
+
+            // 6. VFS regular-file ancestor rejection (/tmp/a then /tmp/a/b) and VFS /tmp/base.apk
+            //    not shadowed by host APK.
+            let vfs_zip = build_deflate_zip("vfs-only.txt", b"from-vfs-base-apk");
+            let m_anc = find_method(
+                p,
+                "Ltest/W13Audit;",
+                "checkAncestorAndBaseApkShadow",
+                "([B)Ljava/lang/String;",
+            );
+            let rep_anc = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                Some(&apk_ctx),
+                SandboxRequest::new(base_req(
+                    m_anc,
+                    vec![WireValue::Array(WireArray::Byte(
+                        vfs_zip.iter().map(|&b| b as i8).collect(),
+                    ))],
+                )),
+            );
+            assert_eq!(rep_anc.response.status, EvalStatus::Returned, "{rep_anc:?}");
+            assert_eq!(
+                wire_text(rep_anc.response.value.as_ref().unwrap()),
+                "ancestor-fnf|from-vfs-base-apk"
+            );
+
+            // 7. Thread.start() invokes overridden run() even when constructed with super(Runnable).
+            let m_thread = find_method(p, "Ltest/W13Audit;", "checkThreadOverrideStart", "()I");
+            let rep_thread = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_thread, vec![])),
+            );
+            assert_eq!(
+                rep_thread.response.status,
+                EvalStatus::Returned,
+                "{rep_thread:?}"
+            );
+            assert_eq!(rep_thread.response.value, Some(WireValue::Int(10)));
+
+            // 8. ByteArrayOutputStream.writeTo(OutputStream) transfers bytes into FileOutputStream.
+            let m_wt = find_method(
+                p,
+                "Ltest/W13Audit;",
+                "checkBaosWriteTo",
+                "()Ljava/lang/String;",
+            );
+            let rep_wt = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                None,
+                SandboxRequest::new(base_req(m_wt, vec![])),
+            );
+            assert_eq!(rep_wt.response.status, EvalStatus::Returned, "{rep_wt:?}");
+            assert_eq!(
+                wire_text(rep_wt.response.value.as_ref().unwrap()),
+                "baos-to-fos"
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+// =============================================================================
+// Wave 14A-1: ART ClassLoader -> DexPathList -> DexFile, ActivityThread,
+//             UserHandle, and JniBridgeHost::take_artifacts() merge
+// =============================================================================
+
+const W14A_HELPER_SMALI: &str = r"
+.class public Ltest/W14aExtra;
+.super Ljava/lang/Object;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+";
+
+const W14A_STAGE2_SMALI: &str = r"
+.class public Lstage2/Payload;
+.super Ljava/lang/Object;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+";
+
+const W14A_ART_SMALI: &str = r#"
+.class public Ltest/W14aArt;
+.super Ljava/lang/Object;
+
+.method public static walkClassLoaderGraph(Landroid/content/Context;)Ljava/lang/String;
+    .registers 11
+    invoke-virtual {p0}, Landroid/content/Context;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v0
+
+    # Reflect BaseDexClassLoader.pathList -> DexPathList
+    const-string v1, "dalvik.system.BaseDexClassLoader"
+    invoke-static {v1}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v1
+    const-string v2, "pathList"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v1
+    const/4 v2, 0x1
+    invoke-virtual {v1, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v1, v0}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v1
+
+    # Reflect DexPathList.dexElements -> Element[]
+    invoke-virtual {v1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v3
+    const-string v4, "dexElements"
+    invoke-virtual {v3, v4}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v3
+    invoke-virtual {v3, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v3, v1}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v3
+    check-cast v3, [Ljava/lang/Object;
+    const/4 v4, 0x0
+    aget-object v3, v3, v4
+
+    # Reflect Element.dexFile -> DexFile
+    invoke-virtual {v3}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v4
+    const-string v5, "dexFile"
+    invoke-virtual {v4, v5}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v4
+    invoke-virtual {v4, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v4, v3}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, Ldalvik/system/DexFile;
+
+    # Reflect DexFile.mFileName and DexFile.mCookie
+    invoke-virtual {v4}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v5
+    const-string v6, "mFileName"
+    invoke-virtual {v5, v6}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v6
+    invoke-virtual {v6, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v6, v4}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v6
+    check-cast v6, Ljava/lang/String;
+
+    const-string v7, "mCookie"
+    invoke-virtual {v5, v7}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v7
+    invoke-virtual {v7, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v7, v4}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v7
+    check-cast v7, [J
+    array-length v7, v7
+
+    # Also verify direct iget on DexFile.mFileName
+    iget-object v8, v4, Ldalvik/system/DexFile;->mFileName:Ljava/lang/String;
+
+    # Enumerate DexFile.entries()
+    invoke-virtual {v4}, Ldalvik/system/DexFile;->entries()Ljava/util/Enumeration;
+    move-result-object v5
+    new-instance v9, Ljava/lang/StringBuilder;
+    invoke-direct {v9}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v9, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v6, "|iget="
+    invoke-virtual {v9, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v9, v8}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v6, "|cookieLen="
+    invoke-virtual {v9, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v9, v7}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v6, "|entries="
+    invoke-virtual {v9, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    :loop
+    invoke-interface {v5}, Ljava/util/Enumeration;->hasMoreElements()Z
+    move-result v6
+    if-eqz v6, :done
+    invoke-interface {v5}, Ljava/util/Enumeration;->nextElement()Ljava/lang/Object;
+    move-result-object v6
+    check-cast v6, Ljava/lang/String;
+    invoke-virtual {v9, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v6, ","
+    invoke-virtual {v9, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    goto :loop
+
+    :done
+    # Calling nextElement() once more must throw NoSuchElementException
+    :try_start
+    invoke-interface {v5}, Ljava/util/Enumeration;->nextElement()Ljava/lang/Object;
+    const-string v6, "no-throw"
+    :try_end
+    .catch Ljava/util/NoSuchElementException; {:try_start .. :try_end} :caught_nsee
+    goto :after_nsee
+    :caught_nsee
+    const-string v6, "nsee-ok"
+    :after_nsee
+    invoke-virtual {v9, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v9}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static readVfsDexEntries([B)Ljava/lang/String;
+    .registers 6
+    const-string v0, "/tmp/stage2.dex"
+    new-instance v1, Ljava/io/FileOutputStream;
+    invoke-direct {v1, v0}, Ljava/io/FileOutputStream;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v1, p0}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {v1}, Ljava/io/FileOutputStream;->close()V
+
+    new-instance v1, Ldalvik/system/DexFile;
+    invoke-direct {v1, v0}, Ldalvik/system/DexFile;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v1}, Ldalvik/system/DexFile;->getName()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v1}, Ldalvik/system/DexFile;->entries()Ljava/util/Enumeration;
+    move-result-object v3
+
+    new-instance v4, Ljava/lang/StringBuilder;
+    invoke-direct {v4}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v2, ":"
+    invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    :loop
+    invoke-interface {v3}, Ljava/util/Enumeration;->hasMoreElements()Z
+    move-result v2
+    if-eqz v2, :done
+    invoke-interface {v3}, Ljava/util/Enumeration;->nextElement()Ljava/lang/Object;
+    move-result-object v2
+    check-cast v2, Ljava/lang/String;
+    invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    goto :loop
+
+    :done
+    invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static checkActivityThreadAndUserHandle()Ljava/lang/String;
+    .registers 7
+    invoke-static {}, Landroid/app/ActivityThread;->currentActivityThread()Landroid/app/ActivityThread;
+    move-result-object v0
+    invoke-static {}, Landroid/app/ActivityThread;->currentPackageName()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0}, Landroid/app/ActivityThread;->getInitialApplication()Landroid/app/Application;
+    move-result-object v2
+    invoke-virtual {v2}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v2
+    invoke-static {}, Landroid/app/ActivityThread;->currentApplication()Landroid/app/Application;
+    move-result-object v3
+    invoke-virtual {v3}, Landroid/content/Context;->getPackageCodePath()Ljava/lang/String;
+    move-result-object v3
+    invoke-static {}, Landroid/os/UserHandle;->myUserId()I
+    move-result v4
+    const v5, 0x3112a
+    invoke-static {v5}, Landroid/os/UserHandle;->getUserId(I)I
+    move-result v5
+
+    new-instance v6, Ljava/lang/StringBuilder;
+    invoke-direct {v6}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "|"
+    invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v6, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v6}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static native interface5(Ldalvik/system/DexFile;Ljava/lang/ClassLoader;)Ljava/lang/String;
+.end method
+
+.method public static callNativeInterface5(Landroid/content/Context;)Ljava/lang/String;
+    .registers 6
+    invoke-virtual {p0}, Landroid/content/Context;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v0
+    const-string v1, "dalvik.system.BaseDexClassLoader"
+    invoke-static {v1}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v1
+    const-string v2, "pathList"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v1
+    const/4 v2, 0x1
+    invoke-virtual {v1, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v1, v0}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v1
+    invoke-virtual {v1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v3
+    const-string v4, "dexElements"
+    invoke-virtual {v3, v4}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v3
+    invoke-virtual {v3, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v3, v1}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, [Ljava/lang/Object;
+    const/4 v3, 0x0
+    aget-object v1, v1, v3
+    invoke-virtual {v1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v3
+    const-string v4, "dexFile"
+    invoke-virtual {v3, v4}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v3
+    invoke-virtual {v3, v2}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v3, v1}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Ldalvik/system/DexFile;
+
+    invoke-static {v1, v0}, Ltest/W14aArt;->interface5(Ldalvik/system/DexFile;Ljava/lang/ClassLoader;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static pureFoldActivityThread()Ljava/lang/String;
+    .registers 1
+    invoke-static {}, Landroid/app/ActivityThread;->currentPackageName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static pureFoldUserHandle()I
+    .registers 1
+    invoke-static {}, Landroid/os/UserHandle;->myUserId()I
+    move-result v0
+    return v0
+.end method
+
+.method public static pureFoldForNameDexPathList()Ljava/lang/Class;
+    .registers 1
+    const-string v0, "dalvik.system.DexPathList"
+    invoke-static {v0}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static pureFoldDexFileLoad()Ldalvik/system/DexFile;
+    .registers 3
+    const-string v0, "/tmp/x.dex"
+    const-string v1, "/tmp/x.odex"
+    const/4 v2, 0x0
+    invoke-static {v0, v1, v2}, Ldalvik/system/DexFile;->loadDex(Ljava/lang/String;Ljava/lang/String;I)Ldalvik/system/DexFile;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn w14a_art_classloader_dexpathlist_dexfile_entries_and_activity_thread() {
+    let stage2_dex =
+        assemble(&[("Payload.smali", W14A_STAGE2_SMALI)], 28).expect("stage2 smali assembled");
+    with_smali(
+        &[
+            ("W14aExtra.smali", W14A_HELPER_SMALI),
+            ("W14aArt.smali", W14A_ART_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let apk_ctx = W13ApkCtx {
+                pkg: "com.test.app".to_owned(),
+                raw_resources: HashMap::new(),
+                apk_entries: HashMap::new(),
+            };
+            let ctx_arg = WireValue::Unknown {
+                ty: "Landroid/content/Context;".into(),
+                receiver: false,
+            };
+
+            // 1. Walk Context.getClassLoader() -> pathList -> dexElements[0] -> dexFile ->
+            //    mFileName (reflection + direct iget), mCookie (long[]), and entries() enumeration.
+            let m_walk = find_method(
+                p,
+                "Ltest/W14aArt;",
+                "walkClassLoaderGraph",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+            );
+            let rep_walk = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                Some(&apk_ctx),
+                SandboxRequest::new(base_req(m_walk, vec![ctx_arg])),
+            );
+            assert_eq!(
+                rep_walk.response.status,
+                EvalStatus::Returned,
+                "{rep_walk:?}"
+            );
+            let text = wire_text(rep_walk.response.value.as_ref().unwrap());
+            assert!(
+                text.starts_with(
+                    "/data/app/com.test.app/base.apk|iget=/data/app/com.test.app/base.apk|cookieLen=2|entries="
+                ),
+                "unexpected walk output: {text}"
+            );
+            assert!(
+                text.contains("test.W14aArt,") && text.contains("test.W14aExtra,"),
+                "expected program class binary names in entries(): {text}"
+            );
+            assert!(
+                text.ends_with("nsee-ok"),
+                "expected NoSuchElementException after exhaustion: {text}"
+            );
+
+            // 2. DexFile.<init>(vfsDexPath) parses real class names from a supplied VFS DEX file.
+            let m_vfs = find_method(
+                p,
+                "Ltest/W14aArt;",
+                "readVfsDexEntries",
+                "([B)Ljava/lang/String;",
+            );
+            let rep_vfs = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                Some(&apk_ctx),
+                SandboxRequest::new(base_req(
+                    m_vfs,
+                    vec![WireValue::Array(WireArray::Byte(
+                        stage2_dex.iter().map(|&b| b as i8).collect(),
+                    ))],
+                )),
+            );
+            assert_eq!(rep_vfs.response.status, EvalStatus::Returned, "{rep_vfs:?}");
+            assert_eq!(
+                wire_text(rep_vfs.response.value.as_ref().unwrap()),
+                "/tmp/stage2.dex:stage2.Payload"
+            );
+
+            // 3. ActivityThread & UserHandle.
+            let m_at = find_method(
+                p,
+                "Ltest/W14aArt;",
+                "checkActivityThreadAndUserHandle",
+                "()Ljava/lang/String;",
+            );
+            let rep_at = eval_sandbox_report(
+                p,
+                &lift,
+                None,
+                Some(&apk_ctx),
+                SandboxRequest::new(base_req(m_at, vec![])),
+            );
+            assert_eq!(rep_at.response.status, EvalStatus::Returned, "{rep_at:?}");
+            assert_eq!(
+                wire_text(rep_at.response.value.as_ref().unwrap()),
+                "com.test.app|com.test.app|/data/app/com.test.app/base.apk|0|2"
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+#[test]
+fn w14a_jni_bridge_art_dexfile_entries_and_bridge_take_artifacts() {
+    struct ArtDexFileBridge {
+        recovered: Vec<dexrs_plugin::EvalArtifact>,
+    }
+
+    impl JniBridgeHost for ArtDexFileBridge {
+        fn load_library(
+            &mut self,
+            _name_or_path: &str,
+            _is_path: bool,
+            _vm: &mut dyn JniVmView,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn call_native(
+            &mut self,
+            call: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            assert_eq!(call.name, "interface5");
+            let dex_file = &call.args[0];
+            let cl = &call.args[1];
+
+            // Walk ClassLoader -> pathList -> dexElements -> [0].dexFile via JniVmView!
+            let path_list = vm.get_field(
+                "Ldalvik/system/BaseDexClassLoader;",
+                "pathList",
+                "Ldalvik/system/DexPathList;",
+                false,
+                Some(cl),
+            )?;
+            let dex_elements = vm.get_field(
+                "Ldalvik/system/DexPathList;",
+                "dexElements",
+                "[Ldalvik/system/DexPathList$Element;",
+                false,
+                Some(&path_list),
+            )?;
+            let first_elem = match dex_elements {
+                WireValue::Array(WireArray::Ref { items, .. }) => items[0].clone(),
+                other => panic!("expected WireArray::Ref for dexElements, got {other:?}"),
+            };
+            let elem_dex_file = vm.get_field(
+                "Ldalvik/system/DexPathList$Element;",
+                "dexFile",
+                "Ldalvik/system/DexFile;",
+                false,
+                Some(&first_elem),
+            )?;
+
+            // Read mFileName and mCookie from DexFile via JniVmView!
+            let file_name = vm.get_field(
+                "Ldalvik/system/DexFile;",
+                "mFileName",
+                "Ljava/lang/String;",
+                false,
+                Some(dex_file),
+            )?;
+            let cookie = vm.get_field(
+                "Ldalvik/system/DexFile;",
+                "mCookie",
+                "Ljava/lang/Object;",
+                false,
+                Some(&elem_dex_file),
+            )?;
+            let cookie_len = match cookie {
+                WireValue::Array(WireArray::Long(v)) => {
+                    assert!(v.len() >= 2 && v[1] != 0, "expected non-zero cookie: {v:?}");
+                    v.len()
+                }
+                other => panic!("expected long[] for mCookie, got {other:?}"),
+            };
+
+            // Enumerate DexFile.entries() via JniVmView!
+            let enum_obj = vm
+                .call_method(
+                    "Ldalvik/system/DexFile;",
+                    "entries",
+                    "()Ljava/util/Enumeration;",
+                    false,
+                    std::slice::from_ref(dex_file),
+                )?
+                .expect("Enumeration object");
+            let mut classes = Vec::new();
+            loop {
+                let has_more = vm.call_method(
+                    "Ljava/util/Enumeration;",
+                    "hasMoreElements",
+                    "()Z",
+                    false,
+                    std::slice::from_ref(&enum_obj),
+                )?;
+                if !matches!(has_more, Some(WireValue::Boolean(true))) {
+                    break;
+                }
+                let item = vm
+                    .call_method(
+                        "Ljava/util/Enumeration;",
+                        "nextElement",
+                        "()Ljava/lang/Object;",
+                        false,
+                        std::slice::from_ref(&enum_obj),
+                    )?
+                    .expect("class name");
+                classes.push(wire_text(&item));
+            }
+
+            // Produce a recovered DEX artifact (plus a duplicate to verify deduplication).
+            let dex_bytes = b"dex\n035\0recovered-stage2-payload".to_vec();
+            self.recovered.push(dexrs_plugin::EvalArtifact {
+                kind: EvalArtifactKind::DynamicDex,
+                path: "jni-recovered-stage2.dex".into(),
+                bytes: dex_bytes.clone(),
+            });
+            self.recovered.push(dexrs_plugin::EvalArtifact {
+                kind: EvalArtifactKind::DynamicDex,
+                path: "jni-recovered-stage2.dex".into(),
+                bytes: dex_bytes,
+            });
+
+            let summary = format!(
+                "{}|cookie={}|classes={}",
+                wire_text(&file_name),
+                cookie_len,
+                classes.join(",")
+            );
+            Ok(Some(WireValue::String(
+                summary
+                    .encode_utf16()
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )))
+        }
+
+        fn take_artifacts(&mut self) -> Vec<dexrs_plugin::EvalArtifact> {
+            std::mem::take(&mut self.recovered)
+        }
+    }
+
+    with_smali(
+        &[
+            ("W14aExtra.smali", W14A_HELPER_SMALI),
+            ("W14aArt.smali", W14A_ART_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let apk_ctx = W13ApkCtx {
+                pkg: "com.test.app".to_owned(),
+                raw_resources: HashMap::new(),
+                apk_entries: HashMap::new(),
+            };
+            let mut bridge = ArtDexFileBridge {
+                recovered: Vec::new(),
+            };
+            let mut sess =
+                SandboxSession::new(p, &lift, None, Some(&apk_ctx), SandboxPolicy::default())
+                    .with_jni_bridge(&mut bridge);
+
+            let m_call = find_method(
+                p,
+                "Ltest/W14aArt;",
+                "callNativeInterface5",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+            );
+            let ctx_arg = WireValue::Unknown {
+                ty: "Landroid/content/Context;".into(),
+                receiver: false,
+            };
+            let rep = sess.call(&base_req(m_call, vec![ctx_arg]));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(
+                wire_text(rep.response.value.as_ref().unwrap()),
+                "/data/app/com.test.app/base.apk|cookie=2|classes=test.W14aArt,test.W14aExtra"
+            );
+
+            // Bridge artifact surfaced in SandboxReport::artifacts (deduplicated) AND session.artifacts().
+            let jni_arts: Vec<_> = rep
+                .artifacts
+                .iter()
+                .filter(|a| &*a.path == "jni-recovered-stage2.dex")
+                .collect();
+            assert_eq!(
+                jni_arts.len(),
+                1,
+                "expected exactly 1 deduplicated bridge artifact, got {:?}",
+                rep.artifacts
+            );
+            assert_eq!(jni_arts[0].kind, EvalArtifactKind::DynamicDex);
+            assert!(jni_arts[0].bytes.starts_with(b"dex\n035\0"));
+            assert!(
+                sess.artifacts()
+                    .iter()
+                    .any(|a| &*a.path == "jni-recovered-stage2.dex"),
+                "expected bridge artifact persisted in SandboxSession::artifacts()"
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
+#[test]
+fn w14a_pure_fold_isolation_for_art_dexfile_and_activity_thread() {
+    with_smali(&[("W14aArt.smali", W14A_ART_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let facts = EvalFacts::new();
+        let opts = DeobfOptions::default();
+
+        for (name, desc) in [
+            ("pureFoldActivityThread", "()Ljava/lang/String;"),
+            ("pureFoldUserHandle", "()I"),
+            ("pureFoldForNameDexPathList", "()Ljava/lang/Class;"),
+            ("pureFoldDexFileLoad", "()Ldalvik/system/DexFile;"),
+        ] {
+            let mid = find_method(p, "Ltest/W14aArt;", name, desc);
+            let mut ev = Evaluator::new(EvalCx {
+                program: p,
+                facts: &facts,
+                opts: &opts,
+                lift: &lift,
+            });
+            let out = ev.call(
+                &RootCall {
+                    site: mid,
+                    kind: InvokeKind::Static,
+                    method: mid,
+                    args: Vec::new(),
+                },
+                &mut Fuel::new(200_000),
+            );
+            assert!(
+                out.result.is_err(),
+                "PureFold must refuse `{name}{desc}` (zero sandbox leaks), got {:?}",
+                out.result
+            );
+        }
+    })
     .expect("smali test ran");
 }

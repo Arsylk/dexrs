@@ -11,19 +11,18 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write;
-#[cfg(feature = "vm")]
-use std::path::Path;
-use std::path::PathBuf;
-#[cfg(feature = "vm")]
+use std::path::{Path, PathBuf};
+#[cfg(any(feature = "vm", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(feature = "vm")]
+use dexrs_plugin::EvalMissingEnv;
 use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{
-    EvalCallerOverride, EvalMock, EvalOverlay, EvalReport, EvalResponse, EvalStatus, EvalWire,
-    MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
+    EvalArtifact, EvalCallerOverride, EvalMethodOverride, EvalMock, EvalOverlay, EvalReport,
+    EvalResponse, EvalSetupCall, EvalStatus, EvalWire, MemberRef, WireArray, WireValue,
+    is_reference_descriptor, is_type_descriptor,
 };
-#[cfg(feature = "vm")]
-use dexrs_plugin::{EvalMethodOverride, EvalMissingEnv};
 
 #[cfg(feature = "vm")]
 use crate::commands::render::Safe;
@@ -47,6 +46,13 @@ pub const MAX_CLI_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum element count accepted for CLI `ints:` literals (1 Mi elements).
 pub const MAX_CLI_INTS: usize = 1_048_576;
+
+/// Maximum element count accepted for CLI typed array literals (`ints:`, `longs:`, `shorts:`,
+/// `chars:`, `booleans:`, `floats:`, `doubles:`, `strings:`; 1 Mi elements).
+pub const MAX_CLI_ARRAY_ELEMENTS: usize = MAX_CLI_INTS;
+
+/// Default maximum call-trace entries recorded when `--trace` is enabled without `--trace-limit`.
+pub const DEFAULT_TRACE_LIMIT: usize = dexrs_plugin::DEFAULT_EVAL_TRACE_LIMIT;
 
 /// Default Android API level used by interactive sandbox evaluation when neither `--min-sdk`
 /// nor an APK manifest `minSdkVersion` is present.
@@ -90,6 +96,15 @@ pub struct EvalArgs {
     pub depth: usize,
     /// Include call trace entries in the output (`--trace`).
     pub trace: bool,
+    /// Maximum call-trace entries recorded (`None` = unlimited, bounded only by `--fuel`;
+    /// defaults to `Some(DEFAULT_TRACE_LIMIT)` = `Some(8_192)`).
+    pub trace_limit: Option<usize>,
+    /// Record only calls targeting program/overlay DEX methods (`--trace-program-only`).
+    pub trace_program_only: bool,
+    /// Pre-buffer trace include substring filters (`--trace-include`, repeatable).
+    pub trace_include: Vec<String>,
+    /// Pre-buffer trace exclude substring filters (`--trace-exclude`, repeatable; wins over include).
+    pub trace_exclude: Vec<String>,
     /// Emit JSON matching [`EvalResponse`] (`--json`).
     pub json: bool,
     /// JVM helper selection (`--jdk <path>` or `--no-jdk-helper`).
@@ -98,6 +113,17 @@ pub struct EvalArgs {
     pub min_sdk: Option<u32>,
     /// Optional synthetic caller frame (`--caller <cls:method[:line]>`).
     pub caller: Option<EvalCallerOverride>,
+    /// Optional Android device profile preset (`--device <pixel8pro|pixel5|s24ultra|xiaomi14>`).
+    pub device: Option<String>,
+    /// Bridge `System.loadLibrary` and `ACC_NATIVE` calls to `runidbg-cli` (`--runidbg`).
+    pub use_runidbg: bool,
+    /// Optional explicit path to `runidbg-cli` (`--runidbg-path <path>`, implies `--runidbg`).
+    pub runidbg_path: Option<PathBuf>,
+    /// Ordered setup calls run in the same stateful `SandboxSession` before `--method` (`--setup-call`).
+    pub setup_calls: Vec<EvalSetupCall>,
+    /// Optional directory where captured VFS files and dynamic DEX/JAR artifacts are dumped
+    /// using flat sanitized filenames (`--dump-artifacts <dir>`).
+    pub dump_artifacts: Option<PathBuf>,
     /// Accept a DEX file whose header checksum does not match its bytes (`--ignore-checksum`).
     pub ignore_checksum: bool,
 }
@@ -119,10 +145,19 @@ impl EvalArgs {
             fuel: DEFAULT_FUEL,
             depth: DEFAULT_DEPTH,
             trace: false,
+            trace_limit: Some(DEFAULT_TRACE_LIMIT),
+            trace_program_only: false,
+            trace_include: Vec::new(),
+            trace_exclude: Vec::new(),
             json: false,
             jdk: JdkChoice::Auto,
             min_sdk: None,
             caller: None,
+            device: None,
+            use_runidbg: false,
+            runidbg_path: None,
+            setup_calls: Vec::new(),
+            dump_artifacts: None,
             ignore_checksum: false,
         }
     }
@@ -262,6 +297,14 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
         wires: args.wires.clone(),
         overlays: Vec::new(),
         target_method_override: None,
+        device: args.device.clone(),
+        use_runidbg: args.use_runidbg,
+        runidbg_path: args.runidbg_path.clone(),
+        setup_calls: args.setup_calls.clone(),
+        trace_limit: args.trace_limit,
+        trace_program_only: args.trace_program_only,
+        trace_include: args.trace_include.clone(),
+        trace_exclude: args.trace_exclude.clone(),
     };
 
     let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
@@ -278,10 +321,19 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
     )
     .map_err(Error::Usage)?;
 
+    let dumped_paths = match (&args.dump_artifacts, report.artifacts.is_empty()) {
+        (Some(dir), false) => dump_artifacts_to_dir(dir, &report.artifacts)?,
+        _ => Vec::new(),
+    };
+
     if args.json {
-        writeln!(out, "{}", eval_report_to_json(&report).to_json())?;
+        writeln!(
+            out,
+            "{}",
+            eval_report_to_json_with_dumps(&report, &dumped_paths).to_json()
+        )?;
     } else {
-        write_human(&report, out)?;
+        write_human(&report, &dumped_paths, out)?;
     }
     Ok(report)
 }
@@ -412,6 +464,44 @@ impl dexrs_plugin::JdkSession for LazyJdkSession {
 #[cfg(feature = "vm")]
 const MAX_ASSET_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Maximum bytes read from an arbitrary APK ZIP entry via `read_apk_entry` / `raw_resource`
+/// (16 MiB, matching `dexrs-vm`'s `HEAP_LIMIT`).
+#[cfg(feature = "vm")]
+const MAX_APK_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum byte length of a validated relative APK ZIP entry path.
+#[cfg(any(feature = "vm", test))]
+const MAX_APK_ENTRY_PATH_BYTES: usize = 1024;
+
+/// Maximum number of relative regular-file paths returned by `list_apk_entries`.
+#[cfg(feature = "vm")]
+const MAX_APK_ENTRIES_LIST: usize = 4_096;
+
+/// Maximum bytes read from a single APK `lib/arm64-v8a/*.so` native library (64 MiB).
+#[cfg(feature = "vm")]
+const MAX_NATIVE_LIB_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maximum raw APK container bytes exposed via `EvalApkContext::apk_bytes` for native VFS
+/// mounting (256 MiB).
+#[cfg(feature = "vm")]
+const MAX_MOUNTED_APK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Maximum number of native library names listed from `lib/arm64-v8a/`.
+#[cfg(feature = "vm")]
+const MAX_NATIVE_LIBS_LIST: usize = 256;
+
+/// Maximum bytes read from a single v1 signing block entry under `META-INF/` (1 MiB).
+#[cfg(feature = "vm")]
+const MAX_SIGNING_CERT_ENTRY_BYTES: u64 = 1024 * 1024;
+
+/// Maximum number of `META-INF/*.RSA` / `*.DSA` / `*.EC` files scanned for v1 signing certs.
+#[cfg(feature = "vm")]
+const MAX_SIGNING_CERT_FILES: usize = 16;
+
+/// Maximum number of distinct DER X.509 signing certificates retained.
+#[cfg(feature = "vm")]
+const MAX_SIGNING_CERTS: usize = 16;
+
 /// Lightweight read-only [`dexrs_plugin::EvalApkContext`] backed directly by a
 /// [`dexrs_container::Artifact`].
 #[cfg(feature = "vm")]
@@ -419,7 +509,9 @@ struct ArtifactApkContext<'a> {
     artifact: &'a dexrs_container::Artifact,
     package_name: Option<String>,
     version_code: Option<i64>,
+    version_name: Option<String>,
     min_sdk: Option<u32>,
+    signing_certs: std::sync::OnceLock<Vec<Vec<u8>>>,
     #[cfg(feature = "server")]
     resources: Option<dexrs_server::ResourceTable>,
 }
@@ -435,6 +527,10 @@ impl<'a> ArtifactApkContext<'a> {
                 .as_ref()
                 .and_then(|m| (!m.package.is_empty()).then(|| m.package.to_string()));
             let version_code = manifest.as_ref().and_then(|m| m.version_code);
+            let version_name = manifest
+                .as_ref()
+                .and_then(|m| m.version_name.as_deref())
+                .map(str::to_owned);
             let min_sdk = manifest.as_ref().and_then(|m| m.min_sdk);
             let resources = dexrs_server::parse_resources_from_artifact(artifact)
                 .and_then(std::result::Result::ok);
@@ -442,7 +538,9 @@ impl<'a> ArtifactApkContext<'a> {
                 artifact,
                 package_name,
                 version_code,
+                version_name,
                 min_sdk,
+                signing_certs: std::sync::OnceLock::new(),
                 resources,
             }
         }
@@ -452,10 +550,77 @@ impl<'a> ArtifactApkContext<'a> {
                 artifact,
                 package_name: None,
                 version_code: None,
+                version_name: None,
                 min_sdk: None,
+                signing_certs: std::sync::OnceLock::new(),
             }
         }
     }
+
+    fn extract_signing_certs(&self) -> Vec<Vec<u8>> {
+        let Some(zip) = self.artifact.zip() else {
+            return Vec::new();
+        };
+        let cd_offset = zip.central_directory().start;
+        let v2_v3 = dexrs_plugin::extract_apk_sig_block_certs(self.artifact.bytes(), cd_offset);
+        if !v2_v3.is_empty() {
+            return v2_v3;
+        }
+
+        let mut v1_certs: Vec<Vec<u8>> = Vec::new();
+        let mut scanned = 0usize;
+        for entry in zip.entries().flatten() {
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name();
+            if !is_v1_sig_archive_entry(&name) {
+                continue;
+            }
+            scanned += 1;
+            if scanned > MAX_SIGNING_CERT_FILES {
+                break;
+            }
+            if entry.uncompressed_size() > MAX_SIGNING_CERT_ENTRY_BYTES {
+                continue;
+            }
+            let mut budget = MAX_SIGNING_CERT_ENTRY_BYTES;
+            let Ok(data) = entry.read_within(&mut budget) else {
+                continue;
+            };
+            for cert in dexrs_plugin::extract_pkcs7_certs(&data) {
+                if v1_certs.len() >= MAX_SIGNING_CERTS {
+                    return v1_certs;
+                }
+                if !v1_certs.contains(&cert) {
+                    v1_certs.push(cert);
+                }
+            }
+        }
+        v1_certs
+    }
+}
+
+#[cfg(any(feature = "vm", test))]
+fn is_v1_sig_archive_entry(name: &str) -> bool {
+    let Some((dir, rest)) = name.split_once('/') else {
+        return false;
+    };
+    if !dir.eq_ignore_ascii_case("META-INF")
+        || rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('\\')
+        || rest.contains('\0')
+    {
+        return false;
+    }
+    let Some((stem, ext)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && (ext.eq_ignore_ascii_case("RSA")
+            || ext.eq_ignore_ascii_case("DSA")
+            || ext.eq_ignore_ascii_case("EC"))
 }
 
 #[cfg(feature = "vm")]
@@ -468,8 +633,55 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
         self.version_code
     }
 
+    fn version_name(&self) -> Option<&str> {
+        self.version_name.as_deref()
+    }
+
     fn min_sdk(&self) -> Option<u32> {
         self.min_sdk
+    }
+
+    fn signing_certs(&self) -> Vec<Vec<u8>> {
+        self.signing_certs
+            .get_or_init(|| self.extract_signing_certs())
+            .clone()
+    }
+
+    fn native_lib(&self, filename: &str) -> Option<Vec<u8>> {
+        if !crate::commands::runidbg::is_valid_native_lib_filename(filename) {
+            return None;
+        }
+        let full = format!("lib/arm64-v8a/{filename}");
+        let zip = self.artifact.zip()?;
+        let entry = zip.find(full.as_bytes()).ok()??;
+        if entry.is_dir() || entry.uncompressed_size() > MAX_NATIVE_LIB_BYTES {
+            return None;
+        }
+        let mut budget = MAX_NATIVE_LIB_BYTES;
+        let data = entry.read_within(&mut budget).ok()?;
+        Some(data.into_owned())
+    }
+
+    fn list_native_libs(&self) -> Vec<String> {
+        let Some(zip) = self.artifact.zip() else {
+            return Vec::new();
+        };
+        let mut libs = std::collections::BTreeSet::new();
+        for entry in zip.entries().flatten() {
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name();
+            if let Some(base) = name.strip_prefix("lib/arm64-v8a/") {
+                if crate::commands::runidbg::is_valid_native_lib_filename(base) {
+                    libs.insert(base.to_owned());
+                    if libs.len() >= MAX_NATIVE_LIBS_LIST {
+                        break;
+                    }
+                }
+            }
+        }
+        libs.into_iter().collect()
     }
 
     fn dex_sources(&self) -> Option<Vec<dexrs_plugin::EvalDexSource>> {
@@ -514,6 +726,124 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
         let data = entry.read_within(&mut budget).ok()?;
         Some(data.into_owned())
     }
+
+    fn raw_resource(&self, res_id: u32) -> Option<Vec<u8>> {
+        let mut cur_id = res_id;
+        for _ in 0..8 {
+            let val = self.string_resource(cur_id)?;
+            if let Some(hex) = val.strip_prefix("@0x") {
+                if hex.len() == 8 {
+                    if let Ok(target_id) = u32::from_str_radix(hex, 16) {
+                        if target_id == cur_id {
+                            return None;
+                        }
+                        cur_id = target_id;
+                        continue;
+                    }
+                }
+            }
+            return self.read_apk_entry(&val);
+        }
+        None
+    }
+
+    fn read_apk_entry(&self, entry_path: &str) -> Option<Vec<u8>> {
+        let normalized = validate_apk_entry_path(entry_path)?;
+        let zip = self.artifact.zip()?;
+        let entry = zip.find(normalized.as_bytes()).ok()??;
+        if entry.is_dir() || entry.uncompressed_size() > MAX_APK_ENTRY_BYTES {
+            return None;
+        }
+        let mut budget = MAX_APK_ENTRY_BYTES;
+        let data = entry.read_within(&mut budget).ok()?;
+        if data.len() as u64 > MAX_APK_ENTRY_BYTES {
+            return None;
+        }
+        Some(data.into_owned())
+    }
+
+    fn apk_entry_size(&self, entry_path: &str) -> Option<u64> {
+        let normalized = validate_apk_entry_path(entry_path)?;
+        let zip = self.artifact.zip()?;
+        let entry = zip.find(normalized.as_bytes()).ok()??;
+        if entry.is_dir() {
+            return None;
+        }
+        Some(entry.uncompressed_size())
+    }
+
+    fn list_apk_entries(&self) -> Vec<String> {
+        let Some(zip) = self.artifact.zip() else {
+            return Vec::new();
+        };
+        let mut entries = std::collections::BTreeSet::new();
+        for entry in zip.entries().flatten() {
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name();
+            let Some(normalized) = validate_apk_entry_path(&name) else {
+                continue;
+            };
+            if entries.len() < MAX_APK_ENTRIES_LIST {
+                entries.insert(normalized.to_owned());
+            } else if entries.last().is_some_and(|max| normalized < max.as_str()) {
+                entries.insert(normalized.to_owned());
+                if entries.len() > MAX_APK_ENTRIES_LIST {
+                    let _ = entries.pop_last();
+                }
+            }
+        }
+        entries.into_iter().collect()
+    }
+
+    fn apk_bytes(&self) -> Option<&[u8]> {
+        if self.artifact.zip().is_some() && self.artifact.bytes().len() <= MAX_MOUNTED_APK_BYTES {
+            Some(self.artifact.bytes())
+        } else {
+            None
+        }
+    }
+}
+
+/// Validates a relative APK ZIP entry path (stripping an optional single leading `'/'`),
+/// rejecting empty paths, paths exceeding [`MAX_APK_ENTRY_PATH_BYTES`] (1024 bytes), NUL bytes,
+/// backslashes, control characters, Windows drive prefixes, empty segments, `.`, `..`, and any
+/// non-`Normal` path component.
+#[cfg(any(feature = "vm", test))]
+fn validate_apk_entry_path(raw: &str) -> Option<&str> {
+    let stripped = raw.strip_prefix('/').unwrap_or(raw);
+    if stripped.is_empty()
+        || stripped.len() > MAX_APK_ENTRY_PATH_BYTES
+        || stripped.contains('\0')
+        || stripped.contains('\\')
+        || stripped.chars().any(char::is_control)
+        || (stripped
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && stripped.as_bytes().get(1) == Some(&b':'))
+    {
+        return None;
+    }
+    let mut seg_count = 0usize;
+    for seg in stripped.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        seg_count += 1;
+    }
+    if seg_count == 0 {
+        return None;
+    }
+    let mut normal_count = 0usize;
+    for comp in Path::new(stripped).components() {
+        match comp {
+            std::path::Component::Normal(_) => normal_count += 1,
+            _ => return None,
+        }
+    }
+    (normal_count == seg_count).then_some(stripped)
 }
 
 /// Validates an APK `assets/` relative path, rejecting drive prefixes (`C:secret`), traversal
@@ -768,8 +1098,7 @@ fn resolve_target_method(
     args: &EvalArgs,
 ) -> Result<dexrs_model::MethodId> {
     if let Some(method_ref) = &args.method {
-        let unescaped = unescape_java_unicode(method_ref.trim()).map_err(Error::Usage)?;
-        let desc = unescaped.trim();
+        let desc = method_ref.trim();
         if desc.is_empty() {
             return Err(Error::Usage(
                 "--method needs a non-empty DEX method reference".to_owned(),
@@ -790,26 +1119,16 @@ fn resolve_target_method(
         }
         return Ok(mid);
     }
-    let Some(class_raw) = args.class.as_deref().map(str::trim) else {
+    let Some(class_name) = args.class.as_deref().map(str::trim) else {
         return Err(Error::Usage(
             "eval needs --method <ref> or --class <name> --name <method>".to_owned(),
         ));
     };
-    let Some(name_raw) = args.name.as_deref().map(str::trim) else {
+    let Some(method_name) = args.name.as_deref().map(str::trim) else {
         return Err(Error::Usage(
             "eval with --class also needs --name <method>".to_owned(),
         ));
     };
-    let class_unescaped = unescape_java_unicode(class_raw).map_err(Error::Usage)?;
-    let name_unescaped = unescape_java_unicode(name_raw).map_err(Error::Usage)?;
-    let sig_unescaped = args
-        .sig
-        .as_deref()
-        .map(|s| unescape_java_unicode(s.trim()))
-        .transpose()
-        .map_err(Error::Usage)?;
-    let class_name = class_unescaped.trim();
-    let method_name = name_unescaped.trim();
     let cid = crate::commands::decompile::find_class(program, class_name).ok_or_else(|| {
         Error::ClassNotFound {
             class: class_name.to_owned(),
@@ -817,7 +1136,7 @@ fn resolve_target_method(
     })?;
     let cd = program.class_by_id(cid);
     let syms = program.symbols();
-    let want_sig = sig_unescaped.as_deref().map(str::trim);
+    let want_sig = args.sig.as_deref().map(str::trim);
     let mut matches: Vec<(dexrs_model::MethodId, String)> = Vec::new();
     for md in &cd.methods {
         let Some(ms) = syms.get_method(md.id) else {
@@ -925,8 +1244,33 @@ fn has_explicit_arg_prefix(raw: &str) -> bool {
         "bytes:hex:",
         "bytes:b64:",
         "ints:",
+        "longs:",
+        "shorts:",
+        "chars:",
+        "booleans:",
+        "floats:",
+        "doubles:",
+        "strings:",
     ];
     PREFIXES.iter().any(|p| raw.starts_with(p))
+}
+
+/// Parses `--trace-limit <N|0|none|unlimited>` into `Option<usize>` (`None` = unlimited).
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when `raw` is not a non-negative integer, `none`, or `unlimited`.
+pub fn parse_trace_limit(raw: &str) -> Result<Option<usize>> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("unlimited") {
+        return Ok(None);
+    }
+    let n: usize = trimmed.parse().map_err(|_| {
+        Error::Usage(format!(
+            "--trace-limit needs a non-negative integer, `0`, `none`, or `unlimited`, not `{raw}`"
+        ))
+    })?;
+    if n == 0 { Ok(None) } else { Ok(Some(n)) }
 }
 
 /// Parses one CLI `--arg` or `--mock` value literal into a [`WireValue`].
@@ -937,7 +1281,10 @@ fn has_explicit_arg_prefix(raw: &str) -> bool {
 /// - `z:true|false`, `b:<i8>`, `s:<i16>`, `c:<char|u16>`, `i:<i32>`, `j:<i64>`, `f:<f32>`, `d:<f64>`
 /// - `str:<text>`
 /// - `bytes:hex:<hex>`, `bytes:b64:<b64>`
-/// - `ints:<1,2,3>`
+/// - `ints:<1,2,3>`, `longs:<1,-2,0xdeadbeef>`, `shorts:<1,-2,0x10>`
+/// - `chars:<text>` (UTF-16 with `\uXXXX` unescaping), `chars:codes:<65,66,0x43>`
+/// - `booleans:<true,false,1,0>`, `floats:<1.5,-2.0>`, `doubles:<1.5,-2.0>`
+/// - `strings:<a,b,c>` (with `\uXXXX` unescaping)
 /// - Bare literals: `true`, `false`, `null`, `"..."`, `<int>` (or `<long>L`)
 ///
 /// # Errors
@@ -1061,27 +1408,107 @@ pub fn parse_arg_value(raw: &str, expected_ty: Option<&str>) -> Result<WireValue
         )));
     }
     if let Some(rest) = raw.strip_prefix("ints:") {
-        let mut out = Vec::new();
+        let out = parse_cli_array(rest, "int", raw, |trimmed| {
+            parse_i32_radix(trimmed).ok_or_else(|| {
+                Error::Usage(format!("invalid int array element `{trimmed}` in `{raw}`"))
+            })
+        })?;
+        return Ok(WireValue::Array(WireArray::Int(out)));
+    }
+    if let Some(rest) = raw.strip_prefix("longs:") {
+        let out = parse_cli_array(rest, "long", raw, |trimmed| {
+            let num = trimmed.strip_suffix(['L', 'l']).unwrap_or(trimmed);
+            parse_i64_radix(num).ok_or_else(|| {
+                Error::Usage(format!("invalid long array element `{trimmed}` in `{raw}`"))
+            })
+        })?;
+        return Ok(WireValue::Array(WireArray::Long(out)));
+    }
+    if let Some(rest) = raw.strip_prefix("shorts:") {
+        let out = parse_cli_array(rest, "short", raw, |trimmed| {
+            parse_i16_radix(trimmed).ok_or_else(|| {
+                Error::Usage(format!(
+                    "invalid short array element `{trimmed}` in `{raw}`"
+                ))
+            })
+        })?;
+        return Ok(WireValue::Array(WireArray::Short(out)));
+    }
+    if let Some(rest) = raw.strip_prefix("chars:codes:") {
+        let out = parse_cli_array(rest, "char", raw, |trimmed| {
+            parse_u16_radix(trimmed).ok_or_else(|| {
+                Error::Usage(format!("invalid char code element `{trimmed}` in `{raw}`"))
+            })
+        })?;
+        return Ok(WireValue::Array(WireArray::Char(out)));
+    }
+    if let Some(rest) = raw.strip_prefix("chars:") {
+        if rest.is_empty() {
+            return Ok(WireValue::Array(WireArray::Char(Vec::new())));
+        }
+        let unescaped = unescape_java_unicode(rest)
+            .map_err(|e| Error::Usage(format!("invalid char array `{raw}`: {e}")))?;
+        let units: Vec<u16> = unescaped.encode_utf16().collect();
+        if units.len() > MAX_CLI_ARRAY_ELEMENTS {
+            return Err(Error::Usage(format!(
+                "char array exceeds limit of {MAX_CLI_ARRAY_ELEMENTS} elements"
+            )));
+        }
+        return Ok(WireValue::Array(WireArray::Char(units)));
+    }
+    if let Some(rest) = raw.strip_prefix("booleans:") {
+        let out = parse_cli_array(rest, "boolean", raw, |trimmed| match trimmed {
+            "true" | "1" => Ok(true),
+            "false" | "0" => Ok(false),
+            _ => Err(Error::Usage(format!(
+                "invalid boolean array element `{trimmed}` in `{raw}`: expected `true`, `false`, `1`, or `0`"
+            ))),
+        })?;
+        return Ok(WireValue::Array(WireArray::Boolean(out)));
+    }
+    if let Some(rest) = raw.strip_prefix("floats:") {
+        let out = parse_cli_array(rest, "float", raw, |trimmed| {
+            trimmed.parse::<f32>().map(f32::to_bits).map_err(|_| {
+                Error::Usage(format!(
+                    "invalid float array element `{trimmed}` in `{raw}`"
+                ))
+            })
+        })?;
+        return Ok(WireValue::Array(WireArray::Float(out)));
+    }
+    if let Some(rest) = raw.strip_prefix("doubles:") {
+        let out = parse_cli_array(rest, "double", raw, |trimmed| {
+            trimmed.parse::<f64>().map(f64::to_bits).map_err(|_| {
+                Error::Usage(format!(
+                    "invalid double array element `{trimmed}` in `{raw}`"
+                ))
+            })
+        })?;
+        return Ok(WireValue::Array(WireArray::Double(out)));
+    }
+    if let Some(rest) = raw.strip_prefix("strings:") {
+        let mut items = Vec::new();
         if !rest.is_empty() {
-            if rest.bytes().filter(|&b| b == b',').count() >= MAX_CLI_INTS {
+            if rest.bytes().filter(|&b| b == b',').count() >= MAX_CLI_ARRAY_ELEMENTS {
                 return Err(Error::Usage(format!(
-                    "int array exceeds limit of {MAX_CLI_INTS} elements"
+                    "string array exceeds limit of {MAX_CLI_ARRAY_ELEMENTS} elements"
                 )));
             }
             for item in rest.split(',') {
-                if out.len() >= MAX_CLI_INTS {
+                if items.len() >= MAX_CLI_ARRAY_ELEMENTS {
                     return Err(Error::Usage(format!(
-                        "int array exceeds limit of {MAX_CLI_INTS} elements"
+                        "string array exceeds limit of {MAX_CLI_ARRAY_ELEMENTS} elements"
                     )));
                 }
-                let trimmed = item.trim();
-                let v = parse_i32_radix(trimmed).ok_or_else(|| {
-                    Error::Usage(format!("invalid int array element `{trimmed}` in `{raw}`"))
-                })?;
-                out.push(v);
+                let decoded = unescape_java_unicode(item)
+                    .map_err(|e| Error::Usage(format!("invalid string array `{raw}`: {e}")))?;
+                items.push(WireValue::string(&decoded));
             }
         }
-        return Ok(WireValue::Array(WireArray::Int(out)));
+        return Ok(WireValue::Array(WireArray::Ref {
+            ty: "[Ljava/lang/String;".into(),
+            items,
+        }));
     }
 
     // Bare literals.
@@ -1148,8 +1575,34 @@ pub fn parse_arg_value(raw: &str, expected_ty: Option<&str>) -> Result<WireValue
     Err(Error::Usage(format!(
         "cannot parse value `{raw}`: use a bare literal (`true`, `false`, `null`, `\"...\"`, \
          `<int>`) or typed prefix (`z:`, `b:`, `s:`, `c:`, `i:`, `j:`, `f:`, `d:`, `str:`, \
-         `bytes:hex:`, `bytes:b64:`, `ints:`)"
+         `bytes:hex:`, `bytes:b64:`, `ints:`, `longs:`, `shorts:`, `chars:`, `chars:codes:`, \
+         `booleans:`, `floats:`, `doubles:`, `strings:`)"
     )))
+}
+
+fn parse_cli_array<T>(
+    rest: &str,
+    label: &str,
+    _full: &str,
+    mut parse_elem: impl FnMut(&str) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut out = Vec::new();
+    if !rest.is_empty() {
+        if rest.bytes().filter(|&b| b == b',').count() >= MAX_CLI_ARRAY_ELEMENTS {
+            return Err(Error::Usage(format!(
+                "{label} array exceeds limit of {MAX_CLI_ARRAY_ELEMENTS} elements"
+            )));
+        }
+        for item in rest.split(',') {
+            if out.len() >= MAX_CLI_ARRAY_ELEMENTS {
+                return Err(Error::Usage(format!(
+                    "{label} array exceeds limit of {MAX_CLI_ARRAY_ELEMENTS} elements"
+                )));
+            }
+            out.push(parse_elem(item.trim())?);
+        }
+    }
+    Ok(out)
 }
 
 /// Parses `--mock <Lcls;->name(desc)ret=<val>>` (or a field mock `<Lcls;->name:type=<val>>`).
@@ -1295,6 +1748,69 @@ pub fn parse_overlay_path(raw: &str) -> Result<EvalOverlay> {
             "invalid --overlay `{raw}`: expected a `.dex` or `.java` file"
         ))),
     }
+}
+
+/// Parses and validates a `--device <preset>` value, returning its canonical preset identifier.
+///
+/// Supported presets: `pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`.
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when `raw` does not match a known device profile preset.
+pub fn parse_device_preset(raw: &str) -> Result<String> {
+    let normalized: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-' | ' '))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let canonical = match normalized.as_str() {
+        "pixel8pro" => "pixel8pro",
+        "pixel5" => "pixel5",
+        "s24ultra" | "galaxys24ultra" => "s24ultra",
+        "xiaomi14" => "xiaomi14",
+        _ => {
+            return Err(Error::Usage(format!(
+                "unknown --device preset `{raw}`: expected one of pixel8pro, pixel5, s24ultra, xiaomi14"
+            )));
+        }
+    };
+    Ok(canonical.to_owned())
+}
+
+/// Parses `--setup-call <Lcls;->name(desc)ret>` into an [`EvalSetupCall`].
+///
+/// # Errors
+///
+/// Returns [`Error::Usage`] when `raw` is not a valid DEX method reference.
+pub fn parse_setup_call_spec(raw: &str) -> Result<EvalSetupCall> {
+    let trimmed = raw.trim();
+    let Some((class_raw, rest)) = trimmed.split_once("->") else {
+        return Err(Error::Usage(format!(
+            "invalid --setup-call `{raw}`: expected `<Lcls;->name(desc)ret>`"
+        )));
+    };
+    let Some(paren) = rest.find('(') else {
+        return Err(Error::Usage(format!(
+            "invalid --setup-call `{raw}`: missing method descriptor `(...)ret`"
+        )));
+    };
+    let Some((name_raw, desc_raw)) = rest.split_at_checked(paren) else {
+        return Err(Error::Usage(format!("invalid --setup-call `{raw}`")));
+    };
+    let class = unescape_java_unicode(class_raw)
+        .map_err(|e| Error::Usage(format!("invalid --setup-call `{raw}`: {e}")))?;
+    let name = unescape_java_unicode(name_raw)
+        .map_err(|e| Error::Usage(format!("invalid --setup-call `{raw}`: {e}")))?;
+    let desc = unescape_java_unicode(desc_raw)
+        .map_err(|e| Error::Usage(format!("invalid --setup-call `{raw}`: {e}")))?;
+    let member = MemberRef::new(&class, &name, &desc);
+    member
+        .check()
+        .map_err(|e| Error::Usage(format!("invalid --setup-call `{raw}`: {e}")))?;
+    Ok(EvalSetupCall {
+        target: EvalMethodOverride::FullDescriptor(format!("{class}->{name}{desc}")),
+        args: Vec::new(),
+    })
 }
 
 /// Parses `--wire <Ltarget/Cls;->m(D)R=Lprobe/K;->impl(D)R>` into an [`EvalWire`].
@@ -1657,6 +2173,139 @@ fn resolve_method_override(
 }
 
 #[cfg(feature = "vm")]
+fn merge_missing_env(acc: &mut Vec<dexrs_vm::MissingEnv>, incoming: Vec<dexrs_vm::MissingEnv>) {
+    for entry in incoming {
+        if acc.len() >= dexrs_vm::MAX_MISSING_ENV {
+            break;
+        }
+        let duplicate = acc.iter().any(|existing| {
+            existing.kind == entry.kind
+                && existing.class == entry.class
+                && existing.name == entry.name
+                && existing.descriptor == entry.descriptor
+        });
+        if !duplicate {
+            acc.push(entry);
+        }
+    }
+}
+
+#[cfg(feature = "vm")]
+fn merge_artifacts(acc: &mut Vec<EvalArtifact>, incoming: Vec<EvalArtifact>) {
+    for artifact in incoming {
+        if let Some(existing) = acc
+            .iter_mut()
+            .find(|e| e.kind == artifact.kind && e.path == artifact.path)
+        {
+            existing.bytes = artifact.bytes;
+        } else if acc.len() < dexrs_vm::MAX_CAPTURED_ARTIFACTS {
+            acc.push(artifact);
+        }
+    }
+}
+
+#[cfg(feature = "vm")]
+#[allow(clippy::too_many_arguments)]
+fn execute_in_sandbox_session(
+    program: &dexrs_model::Program<'_>,
+    lift: &(
+         dyn Fn(dexrs_model::MethodId, &mut dexrs_ir::Fuel) -> Option<dexrs_ir::MethodIr> + Sync
+     ),
+    session: Option<&dyn dexrs_plugin::JdkSession>,
+    apk_ctx: Option<&dyn dexrs_plugin::EvalApkContext>,
+    policy: dexrs_vm::SandboxPolicy,
+    mut runidbg_bridge: Option<crate::commands::runidbg::RunidbgBridge>,
+    main_req: &dexrs_plugin::EvalRequest,
+    setup_calls: &[EvalSetupCall],
+) -> std::result::Result<dexrs_vm::SandboxReport, String> {
+    let trace_limit = policy.trace.limit;
+    let mut sb_session = dexrs_vm::SandboxSession::new(program, lift, session, apk_ctx, policy);
+    if let Some(bridge) = runidbg_bridge.as_mut() {
+        sb_session = sb_session.with_jni_bridge(bridge);
+    }
+
+    let mut acc_missing_env: Vec<dexrs_vm::MissingEnv> = Vec::new();
+    let mut acc_trace: Vec<dexrs_plugin::EvalTraceEntry> = Vec::new();
+    let mut acc_artifacts: Vec<EvalArtifact> = Vec::new();
+
+    for (idx, setup) in setup_calls.iter().enumerate() {
+        let setup_mid = resolve_method_override(program, &setup.target)?;
+        let setup_desc = program.symbols().method_descriptor(setup_mid);
+        let setup_req = dexrs_plugin::EvalRequest {
+            method: setup_mid,
+            args: setup.args.clone(),
+            mocks: main_req.mocks.clone(),
+            max_fuel: main_req.max_fuel,
+            max_depth: main_req.max_depth,
+            use_jdk_helper: main_req.use_jdk_helper,
+            trace_calls: main_req.trace_calls,
+            caller: main_req.caller.clone(),
+        };
+        let setup_report = sb_session.call(&setup_req);
+        merge_missing_env(&mut acc_missing_env, setup_report.missing_env);
+        merge_artifacts(&mut acc_artifacts, setup_report.artifacts);
+        if main_req.trace_calls && !setup_report.response.trace.is_empty() {
+            acc_trace.extend(setup_report.response.trace);
+            if let Some(limit) = trace_limit {
+                acc_trace.truncate(limit);
+            }
+        }
+        match setup_report.response.status {
+            EvalStatus::Returned | EvalStatus::Void => {}
+            EvalStatus::Threw => {
+                let cls = setup_report
+                    .response
+                    .threw_class
+                    .as_deref()
+                    .unwrap_or("<unknown>");
+                let msg = setup_report.response.threw_message.as_deref().unwrap_or("");
+                let suffix = if msg.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {msg}")
+                };
+                return Err(format!(
+                    "setup call #{} ({setup_desc}) threw {cls}{suffix}",
+                    idx + 1
+                ));
+            }
+            EvalStatus::Refused => {
+                let reason = setup_report
+                    .response
+                    .refusal
+                    .as_deref()
+                    .unwrap_or("refused");
+                return Err(format!(
+                    "setup call #{} ({setup_desc}) refused: {reason}",
+                    idx + 1
+                ));
+            }
+        }
+    }
+
+    let mut main_report = sb_session.call(main_req);
+    merge_missing_env(&mut acc_missing_env, main_report.missing_env);
+    main_report.missing_env = acc_missing_env;
+    merge_artifacts(&mut acc_artifacts, main_report.artifacts);
+    drop(sb_session);
+    if let Some(bridge) = runidbg_bridge.as_mut() {
+        merge_artifacts(
+            &mut acc_artifacts,
+            dexrs_vm::JniBridgeHost::take_artifacts(bridge),
+        );
+    }
+    main_report.artifacts = acc_artifacts;
+    if main_req.trace_calls && !acc_trace.is_empty() {
+        acc_trace.extend(main_report.response.trace);
+        if let Some(limit) = trace_limit {
+            acc_trace.truncate(limit);
+        }
+        main_report.response.trace = acc_trace;
+    }
+    Ok(main_report)
+}
+
+#[cfg(feature = "vm")]
 pub(crate) fn run_sandbox_with_options(
     program: &dexrs_model::Program<'_>,
     lift: &(
@@ -1668,14 +2317,32 @@ pub(crate) fn run_sandbox_with_options(
     opts: &dexrs_plugin::EvalOptions,
     jdk: &JdkChoice,
 ) -> std::result::Result<EvalReport, String> {
-    use dexrs_vm::{MemberKey, MethodWire, MissingEnvKind, SandboxPolicy, SandboxRequest};
+    use dexrs_vm::{DeviceProfile, MemberKey, MethodWire, MissingEnvKind, SandboxPolicy};
 
     let effective_min_sdk = opts
         .min_sdk
         .or_else(|| apk_ctx.and_then(dexrs_plugin::EvalApkContext::min_sdk))
         .unwrap_or(DEFAULT_SANDBOX_MIN_SDK);
 
-    let mut policy = SandboxPolicy::new().with_silent_logging(opts.silent_logging);
+    let device = match opts.device.as_deref() {
+        Some(name) => DeviceProfile::from_name(name).ok_or_else(|| {
+            format!(
+                "unknown device profile `{name}`: expected one of pixel8pro, pixel5, s24ultra, xiaomi14"
+            )
+        })?,
+        None => DeviceProfile::default(),
+    };
+
+    let mut policy = SandboxPolicy::new()
+        .with_silent_logging(opts.silent_logging)
+        .with_device(device)
+        .with_trace(dexrs_vm::TraceConfig {
+            limit: opts.trace_limit,
+            program_only: opts.trace_program_only,
+            include: opts.trace_include.clone(),
+            exclude: opts.trace_exclude.clone(),
+        });
+    policy.min_sdk = effective_min_sdk;
     for wire in &opts.wires {
         wire.check().map_err(|e| format!("invalid wire: {e}"))?;
         policy.add_wire(MethodWire::new(
@@ -1692,15 +2359,31 @@ pub(crate) fn run_sandbox_with_options(
         ));
     }
 
+    let runidbg_bridge = if opts.use_runidbg {
+        Some(crate::commands::runidbg::RunidbgBridge::spawn(
+            opts.runidbg_path.as_deref(),
+            apk_ctx,
+            device,
+        )?)
+    } else {
+        None
+    };
+
     let vm_report = if opts.overlays.is_empty() {
         let mut run_req = req.clone();
         if let Some(ov) = &opts.target_method_override {
             run_req.method = resolve_method_override(program, ov)?;
         }
-        let sb_req = SandboxRequest::new(run_req)
-            .with_policy(policy)
-            .with_min_sdk(effective_min_sdk);
-        dexrs_vm::eval_sandbox_report(program, lift, session, apk_ctx, sb_req)
+        execute_in_sandbox_session(
+            program,
+            lift,
+            session,
+            apk_ctx,
+            policy,
+            runidbg_bridge,
+            &run_req,
+            &opts.setup_calls,
+        )?
     } else {
         let overlay_dexes = load_overlays(&opts.overlays, effective_min_sdk, jdk)?;
         let target_sources = apk_ctx
@@ -1761,10 +2444,16 @@ pub(crate) fn run_sandbox_with_options(
         let combined_lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
             dexrs_lift::lift_method(&combined, m, fuel).ok()
         };
-        let sb_req = SandboxRequest::new(combined_req)
-            .with_policy(policy)
-            .with_min_sdk(effective_min_sdk);
-        dexrs_vm::eval_sandbox_report(&combined, &combined_lift, session, apk_ctx, sb_req)
+        execute_in_sandbox_session(
+            &combined,
+            &combined_lift,
+            session,
+            apk_ctx,
+            policy,
+            runidbg_bridge,
+            &combined_req,
+            &opts.setup_calls,
+        )?
     };
 
     let missing_env = vm_report
@@ -1792,6 +2481,7 @@ pub(crate) fn run_sandbox_with_options(
     Ok(EvalReport {
         response: vm_report.response,
         missing_env,
+        artifacts: vm_report.artifacts,
     })
 }
 
@@ -2395,6 +3085,7 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
                 JsonValue::object([
                     ("depth", JsonValue::int(i64::from(entry.depth))),
                     ("method", JsonValue::str(&entry.method)),
+                    ("args", JsonValue::str(&entry.args_summary)),
                     ("args_summary", JsonValue::str(&entry.args_summary)),
                     ("outcome", JsonValue::str(&entry.outcome)),
                 ])
@@ -2445,12 +3136,396 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
     ])
 }
 
-/// Serializes an [`EvalReport`] to a [`JsonValue`], appending `missing_env` whenever non-empty.
+/// Maximum captured binary artifacts serialized inline in CLI `--json` output (matches
+/// `dexrs-server`'s `MAX_INLINE_ARTIFACTS`).
+const MAX_INLINE_ARTIFACTS: usize = 64;
+
+/// Maximum raw byte length of a single captured artifact inlined as `"base64"` in CLI `--json`
+/// output (256 KiB; matches `dexrs-server`'s `MAX_INLINE_ARTIFACT_B64_BYTES`).
+const MAX_INLINE_ARTIFACT_B64_BYTES: usize = 256 * 1024;
+
+/// Maximum cumulative raw byte length across all captured artifacts inlined as `"base64"` in one
+/// CLI `--json` response (2 MiB; matches `dexrs-server`'s `MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES`).
+pub const MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum ASCII character length of the sanitized basename portion of a dumped artifact filename.
+#[cfg(any(feature = "vm", test))]
+const MAX_ARTIFACT_BASENAME_LEN: usize = 80;
+
+/// Defense-in-depth maximum number of artifacts written to disk by `--dump-artifacts`.
+#[cfg(any(feature = "vm", test))]
+const MAX_DUMP_ARTIFACTS: usize = 128;
+
+/// Defense-in-depth maximum cumulative bytes written to disk by `--dump-artifacts` (32 MiB).
+#[cfg(any(feature = "vm", test))]
+const MAX_DUMP_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+
+#[cfg(any(feature = "vm", test))]
+static DUMP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Derives a strictly flat, sanitized ASCII basename from a virtual artifact path.
+#[cfg(any(feature = "vm", test))]
+fn sanitize_artifact_basename(path: &str) -> String {
+    let seg = path.rsplit(['/', '\\']).next().unwrap_or("");
+    let sanitized: String = seg
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut clean = sanitized.trim_matches('.').to_owned();
+    while clean.contains("..") {
+        clean = clean.replace("..", "_");
+    }
+    let trimmed = clean.trim_matches('.');
+    if trimmed.is_empty() {
+        return "artifact.bin".to_owned();
+    }
+    let clamped = trimmed
+        .get(..trimmed.len().min(MAX_ARTIFACT_BASENAME_LEN))
+        .unwrap_or("")
+        .trim_matches('.');
+    if clamped.is_empty() || clamped == "." || clamped == ".." {
+        "artifact.bin".to_owned()
+    } else {
+        clamped.to_owned()
+    }
+}
+
+/// Builds a strictly flat, validated dump filename `{idx:02}_{kind}_{sanitized_basename}`.
+#[cfg(any(feature = "vm", test))]
+fn artifact_dump_filename(idx: usize, artifact: &EvalArtifact) -> std::io::Result<String> {
+    let base = sanitize_artifact_basename(&artifact.path);
+    let filename = format!("{idx:02}_{}_{base}", artifact.kind.as_str());
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || filename.contains('\0')
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing unsafe artifact filename `{filename}`"),
+        ));
+    }
+    Ok(filename)
+}
+
+/// Walks every component of `dir`, rejecting any existing symlink component and creating missing
+/// directories with mode `0700` on Unix.
+#[cfg(any(feature = "vm", test))]
+fn ensure_symlink_safe_dump_dir(dir: &Path) -> Result<()> {
+    use std::path::Component;
+
+    if dir.as_os_str().is_empty() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "--dump-artifacts directory path must be non-empty",
+        )));
+    }
+
+    let mut cur = PathBuf::new();
+    for comp in dir.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(comp.as_os_str());
+                }
+            }
+            Component::ParentDir => {
+                cur.push(comp.as_os_str());
+                let meta = std::fs::symlink_metadata(&cur)?;
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "refusing to dump artifacts through symlink or non-directory `{}`",
+                            cur.display()
+                        ),
+                    )));
+                }
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(Error::Io(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                format!(
+                                    "refusing to dump artifacts through symlink component `{}`",
+                                    cur.display()
+                                ),
+                            )));
+                        }
+                        if !meta.file_type().is_dir() {
+                            return Err(Error::Io(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                format!(
+                                    "--dump-artifacts path component `{}` is not a directory",
+                                    cur.display()
+                                ),
+                            )));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let mut builder = std::fs::DirBuilder::new();
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::DirBuilderExt as _;
+                            builder.mode(0o700);
+                        }
+                        match builder.create(&cur) {
+                            Ok(()) => {}
+                            Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {
+                                let meta = std::fs::symlink_metadata(&cur)?;
+                                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                                    return Err(Error::Io(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidInput,
+                                        format!(
+                                            "refusing to dump artifacts through symlink or non-directory `{}`",
+                                            cur.display()
+                                        ),
+                                    )));
+                                }
+                            }
+                            Err(ce) => return Err(Error::Io(ce)),
+                        }
+                    }
+                    Err(e) => return Err(Error::Io(e)),
+                }
+            }
+        }
+    }
+
+    let dir_meta = std::fs::symlink_metadata(dir)?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to dump artifacts into non-directory or symlink `{}`",
+                dir.display()
+            ),
+        )));
+    }
+    Ok(())
+}
+
+/// Writes captured sandbox artifacts into `dir` using flat sanitized filenames and atomic
+/// `create_new` + `rename`, rejecting symlinks along `dir` and enforcing defense-in-depth count
+/// and cumulative byte caps.
+#[cfg(any(feature = "vm", test))]
+fn dump_artifacts_to_dir(dir: &Path, artifacts: &[EvalArtifact]) -> Result<Vec<PathBuf>> {
+    if artifacts.len() > MAX_DUMP_ARTIFACTS {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to dump {} artifacts: exceeds limit of {MAX_DUMP_ARTIFACTS}",
+                artifacts.len()
+            ),
+        )));
+    }
+    let total_bytes = artifacts
+        .iter()
+        .try_fold(0usize, |acc, art| acc.checked_add(art.bytes.len()))
+        .ok_or_else(|| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cumulative artifact size overflow",
+            ))
+        })?;
+    if total_bytes > MAX_DUMP_TOTAL_BYTES {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to dump {total_bytes} artifact bytes: exceeds limit of {MAX_DUMP_TOTAL_BYTES} bytes"
+            ),
+        )));
+    }
+
+    ensure_symlink_safe_dump_dir(dir)?;
+
+    let pid = std::process::id();
+    let mut written_bytes: usize = 0;
+    let mut dumped = Vec::with_capacity(artifacts.len());
+    for (idx, artifact) in artifacts.iter().enumerate() {
+        written_bytes = written_bytes
+            .checked_add(artifact.bytes.len())
+            .filter(|&n| n <= MAX_DUMP_TOTAL_BYTES)
+            .ok_or_else(|| {
+                Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "cumulative dumped artifact bytes exceed limit of {MAX_DUMP_TOTAL_BYTES}"
+                    ),
+                ))
+            })?;
+
+        let filename = artifact_dump_filename(idx, artifact)?;
+        let out_path = dir.join(&filename);
+
+        let mut allocated: Option<(PathBuf, std::fs::File)> = None;
+        for _ in 0..16 {
+            let seq = DUMP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let cand = dir.join(format!(".dexrs-tmp-{pid}-{idx}-{seq}"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            match opts.open(&cand) {
+                Ok(file) => {
+                    allocated = Some((cand, file));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(Error::Io(e)),
+            }
+        }
+        let Some((tmp_path, mut file)) = allocated else {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "failed to allocate unique temporary file while dumping artifacts",
+            )));
+        };
+
+        let commit = (|| -> std::io::Result<()> {
+            file.write_all(&artifact.bytes)?;
+            file.flush()?;
+            drop(file);
+            match std::fs::symlink_metadata(&out_path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!(
+                                "refusing to overwrite symlink or non-regular file `{}`",
+                                out_path.display()
+                            ),
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            std::fs::rename(&tmp_path, &out_path)
+        })();
+        if let Err(e) = commit {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(Error::Io(e));
+        }
+
+        dumped.push(out_path);
+    }
+    Ok(dumped)
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+const fn b64_char(v: u32) -> char {
+    match v & 0x3f {
+        0..=25 => (b'A' + (v & 0x3f) as u8) as char,
+        26..=51 => (b'a' + ((v & 0x3f) as u8 - 26)) as char,
+        52..=61 => (b'0' + ((v & 0x3f) as u8 - 52)) as char,
+        62 => '+',
+        _ => '/',
+    }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
+    let mut i = 0usize;
+    while i + 3 <= bytes.len() {
+        let b0 = bytes.get(i).copied().unwrap_or(0);
+        let b1 = bytes.get(i + 1).copied().unwrap_or(0);
+        let b2 = bytes.get(i + 2).copied().unwrap_or(0);
+        let triple = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(b64_char(triple >> 18));
+        out.push(b64_char(triple >> 12));
+        out.push(b64_char(triple >> 6));
+        out.push(b64_char(triple));
+        i += 3;
+    }
+    let rem = bytes.len() - i;
+    if rem == 1 {
+        let b0 = bytes.get(i).copied().unwrap_or(0);
+        let triple = u32::from(b0) << 16;
+        out.push(b64_char(triple >> 18));
+        out.push(b64_char(triple >> 12));
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let b0 = bytes.get(i).copied().unwrap_or(0);
+        let b1 = bytes.get(i + 1).copied().unwrap_or(0);
+        let triple = (u32::from(b0) << 16) | (u32::from(b1) << 8);
+        out.push(b64_char(triple >> 18));
+        out.push(b64_char(triple >> 12));
+        out.push(b64_char(triple >> 6));
+        out.push('=');
+    }
+    out
+}
+
+fn artifact_to_json(
+    artifact: &EvalArtifact,
+    dumped_path: Option<&Path>,
+    remaining_inline_bytes: &mut usize,
+) -> JsonValue {
+    let head = artifact.bytes.get(..16).unwrap_or(&artifact.bytes);
+    let mut members = vec![
+        ("kind".to_owned(), JsonValue::str(artifact.kind.as_str())),
+        ("path".to_owned(), JsonValue::str(&artifact.path)),
+        (
+            "size".to_owned(),
+            JsonValue::Number(artifact.bytes.len().to_string()),
+        ),
+        ("head_hex".to_owned(), JsonValue::str(&encode_hex(head))),
+    ];
+    if artifact.bytes.len() <= MAX_INLINE_ARTIFACT_B64_BYTES
+        && artifact.bytes.len() <= *remaining_inline_bytes
+    {
+        *remaining_inline_bytes -= artifact.bytes.len();
+        members.push((
+            "base64".to_owned(),
+            JsonValue::str(&encode_base64(&artifact.bytes)),
+        ));
+    } else {
+        members.push(("base64_truncated".to_owned(), JsonValue::Bool(true)));
+    }
+    if let Some(p) = dumped_path {
+        members.push((
+            "dumped_path".to_owned(),
+            JsonValue::str(&p.to_string_lossy()),
+        ));
+    }
+    JsonValue::Object(members)
+}
+
+/// Serializes an [`EvalReport`] to a [`JsonValue`], appending `missing_env` and
+/// `captured_artifacts` whenever non-empty.
 #[must_use]
 pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
+    eval_report_to_json_with_dumps(report, &[])
+}
+
+fn eval_report_to_json_with_dumps(report: &EvalReport, dumped_paths: &[PathBuf]) -> JsonValue {
     let mut obj = eval_response_to_json(&report.response);
-    if !report.missing_env.is_empty() {
-        if let JsonValue::Object(ref mut members) = obj {
+    if let JsonValue::Object(ref mut members) = obj {
+        if !report.missing_env.is_empty() {
             let items: Vec<JsonValue> = report
                 .missing_env
                 .iter()
@@ -2471,12 +3546,35 @@ pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
                 .collect();
             members.push(("missing_env".to_owned(), JsonValue::Array(items)));
         }
+        if !report.artifacts.is_empty() {
+            let mut remaining_inline_bytes = MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES;
+            let items: Vec<JsonValue> = report
+                .artifacts
+                .iter()
+                .take(MAX_INLINE_ARTIFACTS)
+                .enumerate()
+                .map(|(idx, art)| {
+                    artifact_to_json(
+                        art,
+                        dumped_paths.get(idx).map(PathBuf::as_path),
+                        &mut remaining_inline_bytes,
+                    )
+                })
+                .collect();
+            members.push(("captured_artifacts".to_owned(), JsonValue::Array(items)));
+            if report.artifacts.len() > MAX_INLINE_ARTIFACTS {
+                members.push((
+                    "captured_artifacts_truncated".to_owned(),
+                    JsonValue::Bool(true),
+                ));
+            }
+        }
     }
     obj
 }
 
 #[cfg(feature = "vm")]
-fn write_human(report: &EvalReport, out: &mut dyn Write) -> Result<()> {
+fn write_human(report: &EvalReport, dumped_paths: &[PathBuf], out: &mut dyn Write) -> Result<()> {
     let resp = &report.response;
     let status = match resp.status {
         EvalStatus::Returned => "returned",
@@ -2557,12 +3655,37 @@ fn write_human(report: &EvalReport, out: &mut dyn Write) -> Result<()> {
             )?;
         }
     }
+    if !report.artifacts.is_empty() {
+        writeln!(out, "captured_artifacts:")?;
+        for (idx, artifact) in report.artifacts.iter().enumerate() {
+            let head = artifact.bytes.get(..16).unwrap_or(&artifact.bytes);
+            let head_hex = encode_hex(head);
+            if let Some(dumped) = dumped_paths.get(idx) {
+                writeln!(
+                    out,
+                    "  [{idx:02}] {} {} ({} bytes, head={head_hex}) -> {}",
+                    Safe(artifact.kind.as_str()),
+                    Safe(artifact.path.as_ref()),
+                    artifact.bytes.len(),
+                    Safe(dumped.display()),
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "  [{idx:02}] {} {} ({} bytes, head={head_hex})",
+                    Safe(artifact.kind.as_str()),
+                    Safe(artifact.path.as_ref()),
+                    artifact.bytes.len(),
+                )?;
+            }
+        }
+    }
     if !resp.trace.is_empty() {
         writeln!(out, "trace:")?;
         for entry in &resp.trace {
             writeln!(
                 out,
-                "  [{}] {}({}) {}",
+                "  [{}] {} ({}) {}",
                 entry.depth,
                 Safe(entry.method.as_ref()),
                 Safe(entry.args_summary.as_ref()),
@@ -2659,10 +3782,20 @@ fn format_utf16_quoted(units: &[u16]) -> String {
     out
 }
 
+fn is_valid_hex_digits(hex: &str) -> bool {
+    !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn parse_i8_radix(s: &str) -> Option<i8> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         u8::from_str_radix(hex, 16).ok().map(|u| u as i8)
     } else if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         i16::from_str_radix(hex, 16)
             .ok()
             .and_then(|v| i8::try_from(-v).ok())
@@ -2673,8 +3806,14 @@ fn parse_i8_radix(s: &str) -> Option<i8> {
 
 fn parse_i16_radix(s: &str) -> Option<i16> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         u16::from_str_radix(hex, 16).ok().map(|u| u as i16)
     } else if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         i32::from_str_radix(hex, 16)
             .ok()
             .and_then(|v| i16::try_from(-v).ok())
@@ -2683,10 +3822,27 @@ fn parse_i16_radix(s: &str) -> Option<i16> {
     }
 }
 
+fn parse_u16_radix(s: &str) -> Option<u16> {
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
+        u16::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<u16>().ok()
+    }
+}
+
 fn parse_i32_radix(s: &str) -> Option<i32> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         u32::from_str_radix(hex, 16).ok().map(|u| u as i32)
     } else if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         i64::from_str_radix(hex, 16)
             .ok()
             .and_then(|v| i32::try_from(-v).ok())
@@ -2697,8 +3853,14 @@ fn parse_i32_radix(s: &str) -> Option<i32> {
 
 fn parse_i64_radix(s: &str) -> Option<i64> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         u64::from_str_radix(hex, 16).ok().map(|u| u as i64)
     } else if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         i128::from_str_radix(hex, 16)
             .ok()
             .and_then(|v| i64::try_from(-v).ok())
@@ -2717,6 +3879,9 @@ fn parse_char_literal(s: &str) -> Option<u16> {
         return u16::try_from(u32::from(ch)).ok();
     }
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if !is_valid_hex_digits(hex) {
+            return None;
+        }
         return u16::from_str_radix(hex, 16).ok();
     }
     if let Ok(code) = s.parse::<u16>() {
@@ -2934,6 +4099,86 @@ mod tests {
             parse_arg_value("ints:", None).unwrap(),
             WireValue::Array(WireArray::Int(vec![]))
         );
+        assert_eq!(
+            parse_arg_value("longs:1, -2, 0xdeadbeef, 9000000000L", None).unwrap(),
+            WireValue::Array(WireArray::Long(vec![1, -2, 0xdead_beef, 9_000_000_000]))
+        );
+        assert_eq!(
+            parse_arg_value("longs:", None).unwrap(),
+            WireValue::Array(WireArray::Long(vec![]))
+        );
+        assert_eq!(
+            parse_arg_value("shorts:1, -32000, 0x10, -0x10", None).unwrap(),
+            WireValue::Array(WireArray::Short(vec![1, -32000, 16, -16]))
+        );
+        assert_eq!(
+            parse_arg_value("shorts:", None).unwrap(),
+            WireValue::Array(WireArray::Short(vec![]))
+        );
+        assert_eq!(
+            parse_arg_value(r"chars:Hi\u0021", None).unwrap(),
+            WireValue::Array(WireArray::Char(vec![b'H' as u16, b'i' as u16, b'!' as u16]))
+        );
+        assert_eq!(
+            parse_arg_value("chars:", None).unwrap(),
+            WireValue::Array(WireArray::Char(vec![]))
+        );
+        assert_eq!(
+            parse_arg_value("chars:codes:65, 66, 0x43", None).unwrap(),
+            WireValue::Array(WireArray::Char(vec![65, 66, 67]))
+        );
+        assert_eq!(
+            parse_arg_value("chars:codes:", None).unwrap(),
+            WireValue::Array(WireArray::Char(vec![]))
+        );
+        assert_eq!(
+            parse_arg_value("booleans:true, false, 1, 0", None).unwrap(),
+            WireValue::Array(WireArray::Boolean(vec![true, false, true, false]))
+        );
+        assert_eq!(
+            parse_arg_value("booleans:", None).unwrap(),
+            WireValue::Array(WireArray::Boolean(vec![]))
+        );
+        assert_eq!(
+            parse_arg_value("floats:1.5, -2.0", None).unwrap(),
+            WireValue::Array(WireArray::Float(vec![
+                1.5_f32.to_bits(),
+                (-2.0_f32).to_bits()
+            ]))
+        );
+        assert_eq!(
+            parse_arg_value("floats:", None).unwrap(),
+            WireValue::Array(WireArray::Float(vec![]))
+        );
+        assert_eq!(
+            parse_arg_value("doubles:1.25, -3.5", None).unwrap(),
+            WireValue::Array(WireArray::Double(vec![
+                1.25_f64.to_bits(),
+                (-3.5_f64).to_bits()
+            ]))
+        );
+        assert_eq!(
+            parse_arg_value("doubles:", None).unwrap(),
+            WireValue::Array(WireArray::Double(vec![]))
+        );
+        assert_eq!(
+            parse_arg_value(r"strings:alpha,\u0042eta,gamma", None).unwrap(),
+            WireValue::Array(WireArray::Ref {
+                ty: "[Ljava/lang/String;".into(),
+                items: vec![
+                    WireValue::string("alpha"),
+                    WireValue::string("Beta"),
+                    WireValue::string("gamma"),
+                ],
+            })
+        );
+        assert_eq!(
+            parse_arg_value("strings:", None).unwrap(),
+            WireValue::Array(WireArray::Ref {
+                ty: "[Ljava/lang/String;".into(),
+                items: vec![],
+            })
+        );
 
         // Bare literals
         assert_eq!(
@@ -2969,6 +4214,15 @@ mod tests {
             "bytes:hex:zz",
             "bytes:b64:!!!",
             "ints:1,nope",
+            "longs:1,nope",
+            "shorts:99999",
+            "chars:codes:70000",
+            "chars:codes:nope",
+            r"chars:\u12",
+            "booleans:maybe",
+            "floats:nope",
+            "doubles:nope",
+            r"strings:ok,\uGGGG",
             "null:I",
             "bare_ident",
         ] {
@@ -2997,6 +4251,27 @@ mod tests {
         assert_eq!(&*field_mock.member.name, "FLAG");
         assert_eq!(&*field_mock.member.descriptor, "Z");
         assert_eq!(field_mock.return_value, WireValue::Boolean(true));
+
+        let long_arr_mock = parse_mock_spec(
+            "Lcom/example/Cfg;->\u{03be}\u{03c9}\u{0439}\u{03c7}w:[J=longs:1,2,0x10",
+        )
+        .unwrap();
+        assert_eq!(
+            &*long_arr_mock.member.name,
+            "\u{03be}\u{03c9}\u{0439}\u{03c7}w"
+        );
+        assert_eq!(&*long_arr_mock.member.descriptor, "[J");
+        assert_eq!(
+            long_arr_mock.return_value,
+            WireValue::Array(WireArray::Long(vec![1, 2, 16]))
+        );
+
+        assert_eq!(parse_trace_limit("0").unwrap(), None);
+        assert_eq!(parse_trace_limit("none").unwrap(), None);
+        assert_eq!(parse_trace_limit("UNLIMITED").unwrap(), None);
+        assert_eq!(parse_trace_limit("1234").unwrap(), Some(1234));
+        assert!(parse_trace_limit("-1").is_err());
+        assert!(parse_trace_limit("abc").is_err());
 
         assert!(parse_mock_spec("no_equals").is_err());
         assert!(parse_mock_spec("bad->foo()I=1").is_err());
@@ -3096,8 +4371,8 @@ mod tests {
             refusal: None,
             trace: vec![dexrs_plugin::EvalTraceEntry {
                 depth: 0,
-                method: "La/B;->f()Ljava/lang/String;".into(),
-                args_summary: "".into(),
+                method: "La/B;->f(I)Ljava/lang/String;".into(),
+                args_summary: "42".into(),
                 outcome: "= \"ok\"".into(),
             }],
             mutated_statics: vec![dexrs_plugin::EvalStaticChange {
@@ -3134,6 +4409,21 @@ mod tests {
             parsed
                 .get("refusal")
                 .is_some_and(|v| matches!(v, JsonValue::Null))
+        );
+        let trace_entry = &parsed.get("trace").unwrap().items()[0];
+        assert_eq!(
+            trace_entry
+                .get("args")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("42")
+        );
+        assert_eq!(
+            trace_entry
+                .get("args_summary")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("42")
         );
     }
 
@@ -3270,5 +4560,473 @@ mod tests {
 
         assert!(parse_mock_spec(r"Lpkg/A;->\u12()I=1").is_err());
         assert!(parse_wire_spec(r"Lpkg/A;->\u12()I=Lprobe/K;->g()I").is_err());
+    }
+
+    #[test]
+    fn hex_radix_parsers_reject_double_signs_and_empty_digits() {
+        for bad in [
+            "b:-0x-1",
+            "b:0x+1",
+            "b:-0x+1",
+            "b:0x",
+            "s:-0x-10",
+            "s:0x+10",
+            "s:-0x+10",
+            "s:0x",
+            "i:-0x-10",
+            "i:0x+10",
+            "i:-0x+10",
+            "i:0x",
+            "j:-0x-10",
+            "j:0x+10",
+            "j:-0x+10",
+            "j:0x",
+            "c:0x+41",
+            "chars:codes:0x+41",
+            "ints:-0x-10",
+            "longs:0x+10",
+            "shorts:-0x+10",
+        ] {
+            assert!(
+                parse_arg_value(bad, None).is_err(),
+                "expected double-sign/empty hex rejection for `{bad}`"
+            );
+        }
+        assert_eq!(
+            parse_arg_value("i:-0x10", None).unwrap(),
+            WireValue::Int(-16)
+        );
+        assert_eq!(
+            parse_arg_value("j:-0x10", None).unwrap(),
+            WireValue::Long(-16)
+        );
+        assert_eq!(
+            parse_arg_value("b:-0x10", None).unwrap(),
+            WireValue::Byte(-16)
+        );
+        assert_eq!(
+            parse_arg_value("s:-0x10", None).unwrap(),
+            WireValue::Short(-16)
+        );
+    }
+
+    #[test]
+    fn v1_sig_archive_entry_matches_meta_inf_case_insensitively_with_nonempty_stem() {
+        assert!(is_v1_sig_archive_entry("META-INF/CERT.RSA"));
+        assert!(is_v1_sig_archive_entry("meta-inf/cert.rsa"));
+        assert!(is_v1_sig_archive_entry("Meta-Inf/ANDROID.DSA"));
+        assert!(is_v1_sig_archive_entry("META-INF/SIGN.ec"));
+        assert!(!is_v1_sig_archive_entry("META-INF/.RSA"));
+        assert!(!is_v1_sig_archive_entry("meta-inf/.ec"));
+        assert!(!is_v1_sig_archive_entry("META-INF/sub/CERT.RSA"));
+        assert!(!is_v1_sig_archive_entry("META-INF/CERT.TXT"));
+        assert!(!is_v1_sig_archive_entry("OTHER/CERT.RSA"));
+    }
+
+    #[cfg(feature = "vm")]
+    #[test]
+    fn merge_missing_env_preserves_and_deduplicates_entries() {
+        let e1 = dexrs_vm::MissingEnv {
+            kind: dexrs_vm::MissingEnvKind::NativeMethod,
+            class: "runidbg:vfs".to_owned(),
+            name: "/proc/self/maps".to_owned(),
+            descriptor: "()V".to_owned(),
+            reason: "missing guest file".to_owned(),
+            caller: None,
+            suggested_mock: "provide guest file".to_owned(),
+        };
+        let e2 = dexrs_vm::MissingEnv {
+            kind: dexrs_vm::MissingEnvKind::Method,
+            class: "Landroid/os/Debug;".to_owned(),
+            name: "isDebuggerConnected".to_owned(),
+            descriptor: "()Z".to_owned(),
+            reason: "unmodelled".to_owned(),
+            caller: None,
+            suggested_mock: "--mock ...".to_owned(),
+        };
+        let mut acc = Vec::new();
+        merge_missing_env(&mut acc, vec![e1.clone()]);
+        merge_missing_env(&mut acc, vec![e1.clone(), e2.clone()]);
+        assert_eq!(acc.len(), 2);
+        assert_eq!(acc[0], e1);
+        assert_eq!(acc[1], e2);
+    }
+
+    #[test]
+    fn apk_entry_path_validation_enforces_bounds_and_rejects_traversal() {
+        assert_eq!(
+            validate_apk_entry_path("assets/stage2.dat"),
+            Some("assets/stage2.dat")
+        );
+        assert_eq!(
+            validate_apk_entry_path("/res/raw/payload.bin"),
+            Some("res/raw/payload.bin")
+        );
+        assert_eq!(validate_apk_entry_path("classes.dex"), Some("classes.dex"));
+        let max_ok = "a".repeat(MAX_APK_ENTRY_PATH_BYTES);
+        assert_eq!(validate_apk_entry_path(&max_ok), Some(max_ok.as_str()));
+        let too_long = "a".repeat(MAX_APK_ENTRY_PATH_BYTES + 1);
+        assert_eq!(validate_apk_entry_path(&too_long), None);
+
+        for bad in [
+            "",
+            "/",
+            "//a",
+            "a//b",
+            ".",
+            "..",
+            "a/./b",
+            "a/../b",
+            "../etc/passwd",
+            "a\\b",
+            "a\0b",
+            "a\nb",
+            "a\x1fb",
+            "C:secret",
+            "C:/secret",
+        ] {
+            assert_eq!(validate_apk_entry_path(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn artifact_filename_sanitization_and_json_schema() {
+        use dexrs_plugin::EvalArtifactKind;
+
+        assert_eq!(
+            sanitize_artifact_basename("/data/user/0/com.app/files/stage2.dex"),
+            "stage2.dex"
+        );
+        assert_eq!(sanitize_artifact_basename("../../../etc/passwd"), "passwd");
+        assert_eq!(
+            sanitize_artifact_basename("..hidden..name with spaces!.dex"),
+            "hidden_name_with_spaces_.dex"
+        );
+        assert_eq!(sanitize_artifact_basename("..."), "artifact.bin");
+        assert_eq!(sanitize_artifact_basename(""), "artifact.bin");
+        assert_eq!(sanitize_artifact_basename("foo.dex..."), "foo.dex");
+        assert_eq!(sanitize_artifact_basename("...foo.dex..."), "foo.dex");
+        assert_eq!(
+            sanitize_artifact_basename(&format!(
+                "{}.dex",
+                "a".repeat(MAX_ARTIFACT_BASENAME_LEN - 1)
+            )),
+            "a".repeat(MAX_ARTIFACT_BASENAME_LEN - 1)
+        );
+        let long_name = format!("{}.dex", "x".repeat(120));
+        assert_eq!(
+            sanitize_artifact_basename(&long_name).len(),
+            MAX_ARTIFACT_BASENAME_LEN
+        );
+
+        let art_small = EvalArtifact {
+            kind: EvalArtifactKind::DynamicDex,
+            path: "in-memory-dex-0.dex".into(),
+            bytes: b"dex\n035\x000123456789abcdef".to_vec(),
+        };
+        let art_large = EvalArtifact {
+            kind: EvalArtifactKind::VfsFile,
+            path: "/data/user/0/pkg/files/big.bin".into(),
+            bytes: vec![0xAB; MAX_INLINE_ARTIFACT_B64_BYTES + 1],
+        };
+        assert_eq!(
+            artifact_dump_filename(0, &art_small).unwrap(),
+            "00_dynamic_dex_in-memory-dex-0.dex"
+        );
+        assert_eq!(
+            artifact_dump_filename(1, &art_large).unwrap(),
+            "01_vfs_file_big.bin"
+        );
+
+        let resp = EvalResponse {
+            status: EvalStatus::Void,
+            value: None,
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 1,
+        };
+        let empty_json = eval_report_to_json(&EvalReport {
+            response: resp.clone(),
+            missing_env: Vec::new(),
+            artifacts: Vec::new(),
+        });
+        assert!(empty_json.get("captured_artifacts").is_none());
+
+        let report = EvalReport {
+            response: resp,
+            missing_env: Vec::new(),
+            artifacts: vec![art_small.clone(), art_large],
+        };
+        let dumps = vec![
+            PathBuf::from("/tmp/out/00_dynamic_dex_in-memory-dex-0.dex"),
+            PathBuf::from("/tmp/out/01_vfs_file_big.bin"),
+        ];
+        let json = eval_report_to_json_with_dumps(&report, &dumps);
+        assert!(json.get("captured_artifacts_truncated").is_none());
+        let items = json.get("captured_artifacts").unwrap().items();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("dynamic_dex")
+        );
+        assert_eq!(
+            items[0].get("size").and_then(JsonValue::as_u64),
+            Some(art_small.bytes.len() as u64)
+        );
+        assert_eq!(
+            items[0]
+                .get("head_hex")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("6465780a303335003031323334353637")
+        );
+        let decoded = decode_base64(
+            &items[0]
+                .get("base64")
+                .and_then(JsonValue::as_string)
+                .unwrap(),
+            1024,
+        )
+        .unwrap();
+        assert_eq!(decoded, art_small.bytes);
+        assert!(items[0].get("base64_truncated").is_none());
+        assert_eq!(
+            items[0]
+                .get("dumped_path")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("/tmp/out/00_dynamic_dex_in-memory-dex-0.dex")
+        );
+
+        assert!(items[1].get("base64").is_none());
+        assert_eq!(
+            items[1]
+                .get("base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dump_artifacts_to_dir_creates_0700_and_rejects_symlinks() {
+        use dexrs_plugin::EvalArtifactKind;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let base = std::env::temp_dir().join(format!(
+            "dexrs-dump-art-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let out_dir = base.join("nested").join("artifacts");
+        let arts = vec![EvalArtifact {
+            kind: EvalArtifactKind::DynamicDex,
+            path: "/data/user/0/app/files/stage2.dex...".into(),
+            bytes: b"dex\n035\0PAYLOAD".to_vec(),
+        }];
+
+        let dumped = dump_artifacts_to_dir(&out_dir, &arts).unwrap();
+        assert_eq!(dumped.len(), 1);
+        assert!(
+            dumped[0]
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|n| n == "00_dynamic_dex_stage2.dex"),
+            "trailing dots must be stripped: {}",
+            dumped[0].display()
+        );
+        assert_eq!(
+            std::fs::metadata(&out_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(base.join("nested"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&dumped[0]).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&dumped[0]).unwrap(), b"dex\n035\0PAYLOAD");
+
+        // Atomic overwrite of an existing regular file succeeds cleanly with zero leftover temps.
+        let updated_arts = vec![EvalArtifact {
+            kind: EvalArtifactKind::DynamicDex,
+            path: "/data/user/0/app/files/stage2.dex...".into(),
+            bytes: b"dex\n035\0UPDATED".to_vec(),
+        }];
+        let overwritten = dump_artifacts_to_dir(&out_dir, &updated_arts).unwrap();
+        assert_eq!(overwritten, dumped);
+        assert_eq!(std::fs::read(&dumped[0]).unwrap(), b"dex\n035\0UPDATED");
+        assert!(
+            std::fs::read_dir(&out_dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".dexrs-tmp-")),
+            "no temp files may remain after atomic rename"
+        );
+
+        // Reject dumping into a symlink directory.
+        let sym_dir = base.join("sym_dir");
+        symlink(&out_dir, &sym_dir).unwrap();
+        assert!(dump_artifacts_to_dir(&sym_dir, &arts).is_err());
+
+        // Reject dumping into a nested path whose parent component is a symlink.
+        let outside_dir = base.join("outside_target");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let sym_parent = base.join("sym_parent");
+        symlink(&outside_dir, &sym_parent).unwrap();
+        let through_sym = sym_parent.join("child_should_not_exist");
+        assert!(dump_artifacts_to_dir(&through_sym, &arts).is_err());
+        assert!(
+            !outside_dir.join("child_should_not_exist").exists(),
+            "symlink parent component must be rejected before creating subdirectories"
+        );
+
+        // Reject overwriting a pre-existing symlink file inside the destination directory,
+        // without following it and leaving zero temporary files behind.
+        let target_file = base.join("victim.bin");
+        std::fs::write(&target_file, b"original").unwrap();
+        std::fs::remove_file(&dumped[0]).unwrap();
+        symlink(&target_file, &dumped[0]).unwrap();
+        assert!(dump_artifacts_to_dir(&out_dir, &arts).is_err());
+        assert_eq!(std::fs::read(&target_file).unwrap(), b"original");
+        assert!(
+            std::fs::read_dir(&out_dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".dexrs-tmp-")),
+            "failed dump must clean up temp file"
+        );
+
+        // Defense-in-depth caps: > MAX_DUMP_ARTIFACTS (128) and > MAX_DUMP_TOTAL_BYTES (32 MiB).
+        let cap_dir = base.join("cap_check");
+        let too_many: Vec<EvalArtifact> = (0..=MAX_DUMP_ARTIFACTS)
+            .map(|i| EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: format!("/data/f{i}.bin").into(),
+                bytes: vec![1u8],
+            })
+            .collect();
+        assert!(dump_artifacts_to_dir(&cap_dir, &too_many).is_err());
+        assert!(!cap_dir.exists());
+
+        let too_big = vec![
+            EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: "/data/big1.bin".into(),
+                bytes: vec![0u8; 20 * 1024 * 1024],
+            },
+            EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: "/data/big2.bin".into(),
+                bytes: vec![0u8; 13 * 1024 * 1024],
+            },
+        ];
+        assert!(dump_artifacts_to_dir(&cap_dir, &too_big).is_err());
+        assert!(!cap_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cli_captured_artifacts_enforces_cumulative_2mib_inline_base64_budget() {
+        use dexrs_plugin::EvalArtifactKind;
+
+        let chunk = vec![0x5Au8; 200 * 1024]; // 200 KiB each
+        let artifacts: Vec<EvalArtifact> = (0..11)
+            .map(|i| EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: format!("/data/part_{i:02}.bin").into(),
+                bytes: chunk.clone(),
+            })
+            .collect();
+        let report = EvalReport {
+            response: EvalResponse {
+                status: EvalStatus::Void,
+                value: None,
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: None,
+                trace: Vec::new(),
+                mutated_statics: Vec::new(),
+                fuel_used: 1,
+            },
+            missing_env: Vec::new(),
+            artifacts,
+        };
+        let json = eval_report_to_json(&report);
+        let items = json.get("captured_artifacts").unwrap().items();
+        assert_eq!(items.len(), 11);
+        for (idx, item) in items.iter().take(10).enumerate() {
+            assert!(
+                item.get("base64").is_some(),
+                "artifact #{idx} (within 2 MiB cumulative budget) must inline base64"
+            );
+            assert!(
+                item.get("base64_truncated").is_none(),
+                "artifact #{idx} must not be truncated"
+            );
+        }
+        assert!(
+            items[10].get("base64").is_none(),
+            "11th 200 KiB artifact exceeds 2 MiB cumulative budget and must omit base64"
+        );
+        assert_eq!(
+            items[10]
+                .get("base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
+        );
+    }
+
+    #[cfg(feature = "vm")]
+    #[test]
+    fn merge_artifacts_deduplicates_with_latest_bytes_winning() {
+        use dexrs_plugin::EvalArtifactKind;
+
+        let mut acc = Vec::new();
+        merge_artifacts(
+            &mut acc,
+            vec![
+                EvalArtifact {
+                    kind: EvalArtifactKind::VfsFile,
+                    path: "/data/user/0/p/files/a.bin".into(),
+                    bytes: b"v1".to_vec(),
+                },
+                EvalArtifact {
+                    kind: EvalArtifactKind::DynamicDex,
+                    path: "/data/user/0/p/files/a.bin".into(),
+                    bytes: b"dex1".to_vec(),
+                },
+            ],
+        );
+        merge_artifacts(
+            &mut acc,
+            vec![EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: "/data/user/0/p/files/a.bin".into(),
+                bytes: b"v2".to_vec(),
+            }],
+        );
+        assert_eq!(acc.len(), 2);
+        assert_eq!(acc[0].kind, EvalArtifactKind::VfsFile);
+        assert_eq!(acc[0].bytes, b"v2");
+        assert_eq!(acc[1].kind, EvalArtifactKind::DynamicDex);
+        assert_eq!(acc[1].bytes, b"dex1");
     }
 }

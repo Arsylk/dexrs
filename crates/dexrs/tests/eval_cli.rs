@@ -671,7 +671,7 @@ fn eval_existing_fixture_works_without_smali() {
     let _ = run;
 }
 
-#[cfg(feature = "server")]
+#[cfg(any(feature = "server", feature = "vm"))]
 fn stored_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -720,8 +720,13 @@ fn stored_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     out
 }
 
-#[cfg(all(feature = "string-decrypt", feature = "server"))]
+#[cfg(all(feature = "server", any(feature = "string-decrypt", feature = "vm")))]
 fn build_synthetic_min_sdk_axml(min_sdk: u32) -> Vec<u8> {
+    build_synthetic_pkg_axml("com.example.manifestsdk", min_sdk)
+}
+
+#[cfg(all(feature = "server", any(feature = "string-decrypt", feature = "vm")))]
+fn build_synthetic_pkg_axml(package_name: &str, min_sdk: u32) -> Vec<u8> {
     const RES_STRING_POOL_TYPE: u16 = 0x0001;
     const RES_XML_TYPE: u16 = 0x0003;
     const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
@@ -742,7 +747,7 @@ fn build_synthetic_min_sdk_axml(min_sdk: u32) -> Vec<u8> {
         "minSdkVersion",
         "manifest",
         "package",
-        "com.example.manifestsdk",
+        package_name,
         "uses-sdk",
         "http://schemas.android.com/apk/res/android",
     ];
@@ -1991,6 +1996,7 @@ public class Hook {
                         filename: "InlineHook.java".to_owned(),
                         source: "package probe; public class InlineHook { public static int good(int x) { return x * 5; } }".to_owned(),
                     }],
+                    ..EvalMethodParams::default()
                 },
                 &cancel,
             )
@@ -2414,6 +2420,7 @@ public class Sha224Probe {
                     silent_logging: true,
                     wires: Vec::new(),
                     overlays: Vec::new(),
+                    ..EvalMethodParams::default()
                 },
                 &cancel,
             )
@@ -2438,6 +2445,7 @@ public class Sha224Probe {
                     silent_logging: true,
                     wires: Vec::new(),
                     overlays: Vec::new(),
+                    ..EvalMethodParams::default()
                 },
                 &cancel,
             )
@@ -2468,6 +2476,7 @@ public class Sha224Probe {
                         filename: "OverlayEntry.java".to_owned(),
                         source: "package probe; public class OverlayEntry { public static int compute(int x) { return x * 2; } }".to_owned(),
                     }],
+                    ..EvalMethodParams::default()
                 },
                 &cancel,
             )
@@ -2916,5 +2925,2480 @@ public final class Vm {
         bad_run.stderr.contains("Ldexrs/Vm;"),
         "unexpected stderr:\n{}",
         bad_run.stderr
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Wave 12B-1: --device, --setup-call, APK signing certs, and live runidbg
+// ARM64 <-> DEX bidirectional JNI co-emulation
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "vm")]
+fn stored_zip_with_v2_sig(entries: &[(&[u8], &[u8])], cert_der: &[u8]) -> Vec<u8> {
+    const APK_SIG_SCHEME_V2_ID: u32 = 0x7109_871a;
+    const APK_SIG_BLOCK_MAGIC: &[u8; 16] = b"APK Sig Block 42";
+
+    fn len_prefix_u32(body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + body.len());
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let offset = u32::try_from(out.len()).unwrap();
+        let crc = dexrs_container::crc32(data);
+        let size = u32::try_from(data.len()).unwrap();
+        let name_len = u16::try_from(name.len()).unwrap();
+        out.extend(0x0403_4B50u32.to_le_bytes());
+        for v in [20u16, 0, 0, 0, 0x21] {
+            out.extend(v.to_le_bytes());
+        }
+        for v in [crc, size, size] {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend(name_len.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        central.extend(0x0201_4B50u32.to_le_bytes());
+        for v in [20u16, 20, 0, 0, 0, 0x21] {
+            central.extend(v.to_le_bytes());
+        }
+        for v in [crc, size, size] {
+            central.extend(v.to_le_bytes());
+        }
+        for v in [name_len, 0, 0, 0, 0] {
+            central.extend(v.to_le_bytes());
+        }
+        central.extend(0u32.to_le_bytes());
+        central.extend(offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+
+    // Build APK Signature Scheme v2 payload wrapping `cert_der`.
+    let digests = len_prefix_u32(&[0x01, 0x02, 0x03, 0x04]);
+    let certs_block = len_prefix_u32(&len_prefix_u32(cert_der));
+    let mut signed_data_body = Vec::new();
+    signed_data_body.extend_from_slice(&digests);
+    signed_data_body.extend_from_slice(&certs_block);
+    signed_data_body.extend_from_slice(&len_prefix_u32(&[]));
+
+    let mut signer_body = Vec::new();
+    signer_body.extend_from_slice(&len_prefix_u32(&signed_data_body));
+    signer_body.extend_from_slice(&len_prefix_u32(&[]));
+    signer_body.extend_from_slice(&len_prefix_u32(&[0xaa, 0xbb]));
+
+    let v2_payload = len_prefix_u32(&len_prefix_u32(&signer_body));
+    let pair_len = (4 + v2_payload.len()) as u64;
+    let mut pairs_buf = Vec::new();
+    pairs_buf.extend_from_slice(&pair_len.to_le_bytes());
+    pairs_buf.extend_from_slice(&APK_SIG_SCHEME_V2_ID.to_le_bytes());
+    pairs_buf.extend_from_slice(&v2_payload);
+
+    let size_of_block = (pairs_buf.len() + 8 + 16) as u64;
+    out.extend_from_slice(&size_of_block.to_le_bytes());
+    out.extend_from_slice(&pairs_buf);
+    out.extend_from_slice(&size_of_block.to_le_bytes());
+    out.extend_from_slice(APK_SIG_BLOCK_MAGIC);
+
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    let cd_size = u32::try_from(central.len()).unwrap();
+    let count = u16::try_from(entries.len()).unwrap();
+    out.extend_from_slice(&central);
+    out.extend(0x0605_4B50u32.to_le_bytes());
+    for v in [0u16, 0, count, count] {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend(cd_size.to_le_bytes());
+    out.extend(cd_offset.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out
+}
+
+#[cfg(all(feature = "vm", feature = "server"))]
+#[test]
+fn eval_cli_setup_call_and_device_profile_and_signing_cert() {
+    use dexrs::commands::CliHookFactory;
+    use dexrs::jdkhelper::JdkChoice;
+    use dexrs_plugin::{EvalMethodOverride, EvalSetupCall, EvalStatus, WireValue};
+    use dexrs_server::{
+        DiskCache, EvalMethodParams, EvalMethodTarget, ProjectManager, ProjectSpec,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available for Android SDK sandbox test");
+        return;
+    }
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w12-setup-device-cert");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "sdk",
+        "Sdk.java",
+        r#"
+package pkg;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import org.json.JSONObject;
+
+public class Sdk {
+    private static String TOKEN = "uninitialized";
+
+    public static void init() {
+        TOKEN = "bootstrapped-static";
+    }
+
+    public static void initWithContext(Context ctx) {
+        TOKEN = "bootstrapped-ctx";
+        SharedPreferences prefs = ctx.getSharedPreferences("sdk_prefs", 0);
+        prefs.edit().putString("session", "persisted-pref").apply();
+    }
+
+    public static String info(Context ctx) throws Exception {
+        PackageManager pm = ctx.getPackageManager();
+        PackageInfo pi = pm.getPackageInfo(ctx.getPackageName(), 64);
+        byte[] sig = pi.signatures[0].toByteArray();
+        StringBuilder hex = new StringBuilder();
+        for (int i = 0; i < sig.length; i++) {
+            int b = sig[i] & 0xff;
+            if (b < 16) hex.append('0');
+            hex.append(Integer.toHexString(b));
+        }
+        String pref = ctx.getSharedPreferences("sdk_prefs", 0).getString("session", "none");
+        JSONObject obj = new JSONObject();
+        obj.put("model", Build.MODEL);
+        obj.put("pkg", ctx.getPackageName());
+        obj.put("token", TOKEN);
+        obj.put("pref", pref);
+        obj.put("cert", hex.toString());
+        return obj.toString();
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    let dex_bytes = std::fs::read(&dex_path).unwrap();
+    let manifest_bytes = build_synthetic_min_sdk_axml(24);
+    // Valid DER SEQUENCE wrapping synthetic certificate body
+    let cert_der: Vec<u8> = vec![
+        0x30, 0x10, 0x04, 0x0e, b'D', b'E', b'X', b'R', b'S', b'-', b'V', b'2', b'-', b'C', b'E',
+        b'R', b'T', b'!',
+    ];
+    let expected_cert_hex = cert_der.iter().fold(String::new(), |mut acc, b| {
+        use std::fmt::Write as _;
+        let _ = write!(acc, "{b:02x}");
+        acc
+    });
+
+    let apk_path = scratch.join("sdk-signed.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip_with_v2_sig(
+            &[
+                (b"AndroidManifest.xml", &manifest_bytes),
+                (b"classes.dex", &dex_bytes),
+            ],
+            &cert_der,
+        ),
+    )
+    .unwrap();
+    let apk_s = apk_path.to_str().unwrap();
+
+    // 1. CLI `dexrs eval --device s24ultra --setup-call Lpkg/Sdk;->init()V`
+    let run = dexrs([
+        "eval",
+        apk_s,
+        "--device",
+        "s24ultra",
+        "--setup-call",
+        "Lpkg/Sdk;->init()V",
+        "--method",
+        "Lpkg/Sdk;->info(Landroid/content/Context;)Ljava/lang/String;",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+    assert_eq!(
+        parsed
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("returned"),
+        "raw: {}",
+        run.stdout
+    );
+    let val = dexrs_plugin::WireValue::from_json(parsed.get("value").unwrap()).unwrap();
+    let dexrs_plugin::WireValue::String(units) = val else {
+        panic!("expected String return, got {val:?}");
+    };
+    let json_str = String::from_utf16(&units).unwrap();
+    let info = dexrs_plugin::json::JsonValue::parse_compact(&json_str).unwrap();
+    assert_eq!(
+        info.get("model")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("SM-S928B")
+    );
+    assert_eq!(
+        info.get("pkg")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("com.example.manifestsdk")
+    );
+    assert_eq!(
+        info.get("token")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("bootstrapped-static")
+    );
+    assert_eq!(
+        info.get("cert")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some(expected_cert_hex.as_str())
+    );
+
+    // 2. ProjectManager + CliEvalService with setup_calls persisting SharedPreferences + static!
+    let mgr = ProjectManager::new(
+        DiskCache::new(scratch.join("cache")),
+        Arc::new(CliHookFactory::new(JdkChoice::Off)),
+    )
+    .unwrap();
+    let mut spec = ProjectSpec::new(&apk_path);
+    spec.project_file = Some(scratch.join("sdk.dexrs-project.json"));
+    let summary = mgr.open_project(spec).unwrap();
+    let cancel = AtomicBool::new(false);
+    let ctx_arg = WireValue::Unknown {
+        ty: "Landroid/content/Context;".into(),
+        receiver: false,
+    };
+    let report = mgr
+        .eval_method_report(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::FullDescriptor(
+                    "Lpkg/Sdk;->info(Landroid/content/Context;)Ljava/lang/String;".to_owned(),
+                ),
+                args: vec![ctx_arg.clone()],
+                max_fuel: 200_000,
+                max_depth: 16,
+                use_jdk_helper: false,
+                device: Some("s24ultra".to_owned()),
+                setup_calls: vec![EvalSetupCall {
+                    target: EvalMethodOverride::FullDescriptor(
+                        "Lpkg/Sdk;->initWithContext(Landroid/content/Context;)V".to_owned(),
+                    ),
+                    args: vec![ctx_arg],
+                }],
+                ..EvalMethodParams::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(report.response.status, EvalStatus::Returned);
+    let Some(WireValue::String(srv_units)) = report.response.value else {
+        panic!("expected String return, got {:?}", report.response);
+    };
+    let srv_json =
+        dexrs_plugin::json::JsonValue::parse_compact(&String::from_utf16(&srv_units).unwrap())
+            .unwrap();
+    assert_eq!(
+        srv_json
+            .get("model")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("SM-S928B")
+    );
+    assert_eq!(
+        srv_json
+            .get("token")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("bootstrapped-ctx")
+    );
+    assert_eq!(
+        srv_json
+            .get("pref")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("persisted-pref")
+    );
+    assert_eq!(
+        srv_json
+            .get("cert")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some(expected_cert_hex.as_str())
+    );
+}
+
+#[cfg(all(feature = "vm", unix))]
+fn find_ndk_aarch64_clang() -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "NDK_HOME"] {
+        if let Some(p) = std::env::var_os(var) {
+            roots.push(PathBuf::from(p));
+        }
+    }
+    roots.push(PathBuf::from("/opt/android-ndk"));
+    for sdk_var in ["ANDROID_SDK_ROOT", "ANDROID_HOME"] {
+        if let Some(sdk) = std::env::var_os(sdk_var) {
+            let ndk_dir = PathBuf::from(sdk).join("ndk");
+            if let Ok(entries) = std::fs::read_dir(ndk_dir) {
+                let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                versions.sort();
+                versions.reverse();
+                roots.extend(versions);
+            }
+        }
+    }
+
+    for root in roots {
+        let bin = root.join("toolchains/llvm/prebuilt/linux-x86_64/bin");
+        let preferred = bin.join("aarch64-linux-android24-clang");
+        if preferred.is_file() {
+            return Some(preferred);
+        }
+        if let Ok(entries) = std::fs::read_dir(&bin) {
+            let mut found: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name().and_then(OsStr::to_str).is_some_and(|n| {
+                            n.starts_with("aarch64-linux-android") && n.ends_with("-clang")
+                        })
+                })
+                .collect();
+            found.sort();
+            if let Some(cand) = found.first() {
+                return Some(cand.clone());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(all(feature = "vm", unix))]
+#[test]
+fn eval_cli_runidbg_arm64_dex_bidirectional_jni_coemulation() {
+    let Ok(runidbg_cli) = dexrs::commands::runidbg::locate_runidbg_cli(None) else {
+        eprintln!("skipped: runidbg-cli not available");
+        return;
+    };
+    let Some(ndk_clang) = find_ndk_aarch64_clang() else {
+        eprintln!("skipped: Android NDK aarch64-linux-android*-clang not available");
+        return;
+    };
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w12-runidbg-jni");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "demo-dex",
+        "Demo.java",
+        r#"
+package pkg;
+
+public class Demo {
+    public static String dexPrefix() {
+        return "FROM_DEX:";
+    }
+
+    public static native String nativeMix(String s);
+
+    public static String run(String s) {
+        System.loadLibrary("demo");
+        return nativeMix(s);
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    // Cross-compile ARM64 JNI library calling BACK into `pkg.Demo.dexPrefix()` via JNI!
+    let c_src = scratch.join("demo.c");
+    std::fs::write(
+        &c_src,
+        r#"
+#include <jni.h>
+#include <stdlib.h>
+#include <string.h>
+
+static jstring native_mix(JNIEnv *env, jclass cls, jstring input) {
+    (void)cls;
+    jclass demo_cls = (*env)->FindClass(env, "pkg/Demo");
+    jmethodID mid = (*env)->GetStaticMethodID(env, demo_cls, "dexPrefix", "()Ljava/lang/String;");
+    jstring prefix_j = (jstring)(*env)->CallStaticObjectMethod(env, demo_cls, mid);
+
+    const char *prefix = prefix_j ? (*env)->GetStringUTFChars(env, prefix_j, NULL) : "";
+    const char *in_str = input ? (*env)->GetStringUTFChars(env, input, NULL) : "";
+    const char *suffix = ":FROM_ARM64";
+
+    size_t len = strlen(prefix) + strlen(in_str) + strlen(suffix);
+    char *buf = (char *)malloc(len + 1);
+    if (!buf) {
+        return NULL;
+    }
+    strcpy(buf, prefix);
+    strcat(buf, in_str);
+    strcat(buf, suffix);
+
+    jstring out = (*env)->NewStringUTF(env, buf);
+    free(buf);
+    if (prefix_j) {
+        (*env)->ReleaseStringUTFChars(env, prefix_j, prefix);
+    }
+    if (input) {
+        (*env)->ReleaseStringUTFChars(env, input, in_str);
+    }
+    return out;
+}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+    (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
+    jclass cls = (*env)->FindClass(env, "pkg/Demo");
+    if (!cls) {
+        return JNI_ERR;
+    }
+    JNINativeMethod methods[] = {
+        {"nativeMix", "(Ljava/lang/String;)Ljava/lang/String;", (void *)native_mix},
+    };
+    if ((*env)->RegisterNatives(env, cls, methods, 1) != JNI_OK) {
+        return JNI_ERR;
+    }
+    return JNI_VERSION_1_6;
+}
+"#,
+    )
+    .unwrap();
+
+    let so_path = scratch.join("libdemo.so");
+    let cc_out = Command::new(&ndk_clang)
+        .args(["-shared", "-fPIC", "-O2", "-o"])
+        .arg(&so_path)
+        .arg(&c_src)
+        .output()
+        .unwrap();
+    assert!(
+        cc_out.status.success(),
+        "NDK clang failed compiling libdemo.so: {}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    let dex_bytes = std::fs::read(&dex_path).unwrap();
+    let so_bytes = std::fs::read(&so_path).unwrap();
+    let apk_path = scratch.join("demo-native.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"classes.dex", &dex_bytes),
+            (b"lib/arm64-v8a/libdemo.so", &so_bytes),
+        ]),
+    )
+    .unwrap();
+
+    let run = dexrs([
+        "eval",
+        apk_path.to_str().unwrap(),
+        "--runidbg-path",
+        runidbg_cli.to_str().unwrap(),
+        "--method",
+        "Lpkg/Demo;->run(Ljava/lang/String;)Ljava/lang/String;",
+        "--arg",
+        "str:hello",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(
+        run.code, 0,
+        "dexrs eval --runidbg failed:\nstdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+    assert_eq!(
+        parsed
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("returned"),
+        "expected returned, got:\nstdout: {}\nstderr: {}",
+        run.stdout,
+        run.stderr
+    );
+    let val = dexrs_plugin::WireValue::from_json(parsed.get("value").unwrap()).unwrap();
+    assert_eq!(
+        val,
+        dexrs_plugin::WireValue::string("FROM_DEX:hello:FROM_ARM64")
+    );
+
+    // Also verify `--runidbg` auto-discovery (without explicit `--runidbg-path`).
+    let auto_run = dexrs([
+        "eval",
+        apk_path.to_str().unwrap(),
+        "--runidbg",
+        "--method",
+        "Lpkg/Demo;->run(Ljava/lang/String;)Ljava/lang/String;",
+        "--arg",
+        "str:world",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(
+        auto_run.code, 0,
+        "dexrs eval --runidbg auto-discovery failed:\nstdout: {}\nstderr: {}",
+        auto_run.stdout, auto_run.stderr
+    );
+    let parsed_auto = dexrs_plugin::json::JsonValue::parse_compact(auto_run.stdout.trim()).unwrap();
+    assert_eq!(
+        parsed_auto
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("returned"),
+        "raw: {}",
+        auto_run.stdout
+    );
+    let val_auto = dexrs_plugin::WireValue::from_json(parsed_auto.get("value").unwrap()).unwrap();
+    assert_eq!(
+        val_auto,
+        dexrs_plugin::WireValue::string("FROM_DEX:world:FROM_ARM64")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Wave 12C: Typed array CLI prefixes (`longs:`, `shorts:`, `chars:`,
+// `booleans:`, `floats:`, `doubles:`, `strings:`), CLI `--trace` args parity,
+// and `--trace-limit` / `--trace-program-only` / `--trace-include` / `--trace-exclude`
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "vm")]
+#[test]
+fn eval_cli_typed_array_args_and_long_array_field_mock() {
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w12c-arrays");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "arrays-dex",
+        "T.java",
+        r#"
+package pkg;
+
+public class T {
+    public static long[] arr;
+
+    public static long sumMockedArr() {
+        long s = 0;
+        for (int i = 0; i < arr.length; i++) s += arr[i];
+        return s;
+    }
+
+    public static long sumLongs(long[] xs) {
+        long s = 0;
+        for (long x : xs) s += x;
+        return s;
+    }
+
+    public static int sumShorts(short[] xs) {
+        int s = 0;
+        for (short x : xs) s += x;
+        return s;
+    }
+
+    public static String joinChars(char[] a, char[] b) {
+        return new String(a) + "|" + new String(b);
+    }
+
+    public static int countTrue(boolean[] xs) {
+        int c = 0;
+        for (boolean b : xs) if (b) c++;
+        return c;
+    }
+
+    public static int sumFloatsInt(float[] xs) {
+        float s = 0f;
+        for (float f : xs) s += f;
+        return (int) s;
+    }
+
+    public static int sumDoublesInt(double[] xs) {
+        double s = 0.0;
+        for (double d : xs) s += d;
+        return (int) s;
+    }
+
+    public static String joinStrings(String[] xs) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < xs.length; i++) {
+            if (i > 0) sb.append(':');
+            sb.append(xs[i]);
+        }
+        return sb.toString();
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let dex_s = dex_path.to_str().unwrap();
+
+    // 1. Mock a `[J` static field with `longs:10,0x100,-5` -> 10 + 256 - 5 = 261.
+    let run_mock = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->sumMockedArr()J",
+        "--mock",
+        "Lpkg/T;->arr:[J=longs:10,0x100,-5",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_mock.code, 0, "stderr: {}", run_mock.stderr);
+    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run_mock.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(parsed.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Long(261)
+    );
+
+    // 2. `--arg longs:` (and empty `longs:`)
+    let run_longs = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->sumLongs([J)J",
+        "--arg",
+        "longs:1,-2,0x100000000",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_longs.code, 0, "stderr: {}", run_longs.stderr);
+    let p_longs = dexrs_plugin::json::JsonValue::parse_compact(run_longs.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_longs.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Long(0x1_0000_0000 - 1)
+    );
+
+    let run_longs_empty = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->sumLongs([J)J",
+        "--arg",
+        "longs:",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(
+        run_longs_empty.code, 0,
+        "stderr: {}",
+        run_longs_empty.stderr
+    );
+    let p_empty =
+        dexrs_plugin::json::JsonValue::parse_compact(run_longs_empty.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_empty.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Long(0)
+    );
+
+    // 3. `--arg shorts:`
+    let run_shorts = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->sumShorts([S)I",
+        "--arg",
+        "shorts:10,-2,0x20",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_shorts.code, 0, "stderr: {}", run_shorts.stderr);
+    let p_shorts = dexrs_plugin::json::JsonValue::parse_compact(run_shorts.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_shorts.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Int(40)
+    );
+
+    // 4. `--arg chars:` (UTF-16 + \uXXXX) and `--arg chars:codes:`
+    let run_chars = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->joinChars([C[C)Ljava/lang/String;",
+        "--arg",
+        r"chars:Hi\u0021",
+        "--arg",
+        "chars:codes:65,0x42",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_chars.code, 0, "stderr: {}", run_chars.stderr);
+    let p_chars = dexrs_plugin::json::JsonValue::parse_compact(run_chars.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_chars.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::string("Hi!|AB")
+    );
+
+    // 5. `--arg booleans:`
+    let run_bools = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->countTrue([Z)I",
+        "--arg",
+        "booleans:true,false,1,0,true",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_bools.code, 0, "stderr: {}", run_bools.stderr);
+    let p_bools = dexrs_plugin::json::JsonValue::parse_compact(run_bools.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_bools.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Int(3)
+    );
+
+    // 6. `--arg floats:`
+    let run_floats = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->sumFloatsInt([F)I",
+        "--arg",
+        "floats:1.5,2.5,3.0",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_floats.code, 0, "stderr: {}", run_floats.stderr);
+    let p_floats = dexrs_plugin::json::JsonValue::parse_compact(run_floats.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_floats.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Int(7)
+    );
+
+    // 7. `--arg doubles:`
+    let run_doubles = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->sumDoublesInt([D)I",
+        "--arg",
+        "doubles:10.25,20.75",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_doubles.code, 0, "stderr: {}", run_doubles.stderr);
+    let p_doubles =
+        dexrs_plugin::json::JsonValue::parse_compact(run_doubles.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_doubles.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Int(31)
+    );
+
+    // 8. `--arg strings:` (with \uXXXX unescaping and empty `strings:`)
+    let run_strings = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->joinStrings([Ljava/lang/String;)Ljava/lang/String;",
+        "--arg",
+        r"strings:alpha,\u0042eta,gamma",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_strings.code, 0, "stderr: {}", run_strings.stderr);
+    let p_strings =
+        dexrs_plugin::json::JsonValue::parse_compact(run_strings.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_strings.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::string("alpha:Beta:gamma")
+    );
+
+    let run_strings_empty = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/T;->joinStrings([Ljava/lang/String;)Ljava/lang/String;",
+        "--arg",
+        "strings:",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(
+        run_strings_empty.code, 0,
+        "stderr: {}",
+        run_strings_empty.stderr
+    );
+    let p_strings_empty =
+        dexrs_plugin::json::JsonValue::parse_compact(run_strings_empty.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_strings_empty.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::string("")
+    );
+}
+
+#[cfg(feature = "vm")]
+#[test]
+fn eval_cli_trace_args_parity_and_trace_filters() {
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w12c-trace");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "trace-dex",
+        "TraceDemo.java",
+        r"
+package pkg;
+
+public class TraceDemo {
+    public static int progA(int x) { return x + 1; }
+    public static int progNoise(int x) { return x + 2; }
+    public static int progB(int x) { return x + 3; }
+
+    public static int run(int n) {
+        int acc = 0;
+        for (int i = 0; i < n; i++) {
+            acc += Math.abs(-i);
+        }
+        acc = progA(acc);
+        acc = progNoise(acc);
+        acc = progB(acc);
+        return acc;
+    }
+}
+",
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let dex_s = dex_path.to_str().unwrap();
+
+    // 1. Human `--trace` + `--trace-program-only`: displays call arguments cleanly.
+    let human = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/TraceDemo;->run(I)I",
+        "--arg",
+        "5",
+        "--trace-program-only",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(human.code, 0, "stderr: {}", human.stderr);
+    assert!(
+        human
+            .stdout
+            .contains("[0] Lpkg/TraceDemo;->run(I)I (5) = 16"),
+        "expected root args in human trace:\n{}",
+        human.stdout
+    );
+    assert!(
+        human
+            .stdout
+            .contains("[1] Lpkg/TraceDemo;->progA(I)I (10) = 11"),
+        "expected nested call args in human trace:\n{}",
+        human.stdout
+    );
+    assert!(
+        !human.stdout.contains("Ljava/lang/Math;->abs"),
+        "JDK calls should be filtered out:\n{}",
+        human.stdout
+    );
+
+    // 2. `--trace-limit unlimited --json`: records all 1 + 600 + 3 = 604 calls (> 512!)
+    //    AND populates both `args` (parity with MCP) and `args_summary`!
+    let unlimited = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/TraceDemo;->run(I)I",
+        "--arg",
+        "600",
+        "--fuel",
+        "1000000",
+        "--trace-limit",
+        "unlimited",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(unlimited.code, 0, "stderr: {}", unlimited.stderr);
+    let p_unlim = dexrs_plugin::json::JsonValue::parse_compact(unlimited.stdout.trim()).unwrap();
+    let trace_items = p_unlim.get("trace").unwrap().items();
+    assert_eq!(trace_items.len(), 604);
+    assert_eq!(
+        trace_items[0]
+            .get("args")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("600")
+    );
+    assert_eq!(
+        trace_items[0]
+            .get("args_summary")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("600")
+    );
+
+    // 3. `--trace-limit 5 --trace-program-only --json`: skips 600 JDK calls BEFORE limit 5.
+    let prog_only = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/TraceDemo;->run(I)I",
+        "--arg",
+        "600",
+        "--fuel",
+        "1000000",
+        "--trace-limit",
+        "5",
+        "--trace-program-only",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(prog_only.code, 0, "stderr: {}", prog_only.stderr);
+    let p_prog = dexrs_plugin::json::JsonValue::parse_compact(prog_only.stdout.trim()).unwrap();
+    let prog_items = p_prog.get("trace").unwrap().items();
+    assert_eq!(prog_items.len(), 4);
+
+    // 4. `--trace-include` + `--trace-exclude` (exclude wins over include).
+    let filtered = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        "Lpkg/TraceDemo;->run(I)I",
+        "--arg",
+        "10",
+        "--trace-include",
+        "pkg.TraceDemo.prog",
+        "--trace-exclude",
+        "progNoise",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(filtered.code, 0, "stderr: {}", filtered.stderr);
+    let p_filt = dexrs_plugin::json::JsonValue::parse_compact(filtered.stdout.trim()).unwrap();
+    let filt_methods: Vec<String> = p_filt
+        .get("trace")
+        .unwrap()
+        .items()
+        .iter()
+        .map(|e| {
+            e.get("method")
+                .and_then(dexrs_plugin::json::JsonValue::as_string)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        filt_methods,
+        vec!["Lpkg/TraceDemo;->progA(I)I", "Lpkg/TraceDemo;->progB(I)I",]
+    );
+    assert_eq!(
+        p_filt.get("trace").unwrap().items()[0]
+            .get("args")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("45")
+    );
+}
+
+#[cfg(feature = "vm")]
+#[test]
+fn eval_cli_rejects_double_sign_hex_and_avoids_double_unicode_unescape() {
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w12-fix-hex-unicode");
+    // Build a DEX method literally named `\u0041` (6 ASCII chars, NOT `A`).
+    let target_dex = scratch.join("literal-escape.dex");
+    std::fs::write(
+        &target_dex,
+        build_unicode_int_return_dex("Lpkg/Target;", r"\u0041", 77),
+    )
+    .unwrap();
+    let dex_s = target_dex.to_str().unwrap();
+
+    // 1. Double-sign hex literals must be rejected with usage error (exit code 2).
+    for bad_arg in ["i:-0x-10", "j:0x+10", "b:-0x-1", "s:0x+10", "ints:-0x-10"] {
+        let bad = dexrs([
+            "eval",
+            dex_s,
+            "--method",
+            r"Lpkg/Target;->\u005cu0041()I",
+            "--arg",
+            bad_arg,
+            "--no-jdk-helper",
+        ]);
+        assert_eq!(
+            bad.code, 2,
+            "expected usage error for `{bad_arg}`, stdout: {}, stderr: {}",
+            bad.stdout, bad.stderr
+        );
+    }
+
+    // 2. Single-pass `\uXXXX` unescaping: `\u005cu0041` decodes ONCE to literal `\u0041`
+    //    and matches the DEX method named `\u0041` (never double-unescaped to `A`).
+    let run_full = dexrs([
+        "eval",
+        dex_s,
+        "--method",
+        r"Lpkg/Target;->\u005cu0041()I",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_full.code, 0, "stderr: {}", run_full.stderr);
+    let parsed_full = dexrs_plugin::json::JsonValue::parse_compact(run_full.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(parsed_full.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Int(77)
+    );
+
+    let run_cn = dexrs([
+        "eval",
+        dex_s,
+        "--class",
+        "pkg.Target",
+        "--name",
+        r"\u005cu0041",
+        "--sig",
+        "()I",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_cn.code, 0, "stderr: {}", run_cn.stderr);
+    let parsed_cn = dexrs_plugin::json::JsonValue::parse_compact(run_cn.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(parsed_cn.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Int(77)
+    );
+}
+
+#[cfg(feature = "vm")]
+#[test]
+fn eval_cli_setup_call_preserves_missing_env_and_trace() {
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w12-setup-missing-env");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "setup-diag-dex",
+        "SetupDiag.java",
+        r#"
+package pkg;
+
+public class SetupDiag {
+    private static int STATE = 0;
+
+    public static void initPure() {
+        STATE = 42;
+    }
+
+    public static void initNative() {
+        System.loadLibrary("setupdiag");
+        STATE = 42;
+    }
+
+    public static int compute() {
+        return STATE;
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    // 1. Always verify `--trace` captures setup calls before the main call.
+    let trace_run = dexrs([
+        "eval",
+        dex_path.to_str().unwrap(),
+        "--setup-call",
+        "Lpkg/SetupDiag;->initPure()V",
+        "--method",
+        "Lpkg/SetupDiag;->compute()I",
+        "--trace",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(trace_run.code, 0, "stderr: {}", trace_run.stderr);
+    let parsed_trace =
+        dexrs_plugin::json::JsonValue::parse_compact(trace_run.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(parsed_trace.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Int(42)
+    );
+    let trace_methods: Vec<String> = parsed_trace
+        .get("trace")
+        .unwrap()
+        .items()
+        .iter()
+        .filter_map(|e| {
+            e.get("method")
+                .and_then(dexrs_plugin::json::JsonValue::as_string)
+        })
+        .collect();
+    assert!(
+        trace_methods
+            .iter()
+            .any(|m| m == "Lpkg/SetupDiag;->initPure()V")
+            && trace_methods
+                .iter()
+                .any(|m| m == "Lpkg/SetupDiag;->compute()I"),
+        "expected setup and main calls in trace: {trace_methods:?}"
+    );
+
+    // 2. With runidbg + NDK clang: verify `JNI_OnLoad` missing_env diagnostics from a
+    //    setup call's `System.loadLibrary` are preserved in the final report!
+    #[cfg(unix)]
+    {
+        let Ok(runidbg_cli) = dexrs::commands::runidbg::locate_runidbg_cli(None) else {
+            return;
+        };
+        let Some(ndk_clang) = find_ndk_aarch64_clang() else {
+            return;
+        };
+        let c_src = scratch.join("setupdiag.c");
+        std::fs::write(
+            &c_src,
+            r#"
+#include <jni.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+    (void)vm;
+    (void)reserved;
+    int fd = open("/nonexistent/setup_probe_marker", O_RDONLY);
+    if (fd >= 0) close(fd);
+    return JNI_VERSION_1_6;
+}
+"#,
+        )
+        .unwrap();
+        let so_path = scratch.join("libsetupdiag.so");
+        let cc_out = Command::new(&ndk_clang)
+            .args(["-shared", "-fPIC", "-O2", "-o"])
+            .arg(&so_path)
+            .arg(&c_src)
+            .output()
+            .unwrap();
+        assert!(
+            cc_out.status.success(),
+            "clang failed: {}",
+            String::from_utf8_lossy(&cc_out.stderr)
+        );
+        let apk_path = scratch.join("setupdiag.apk");
+        std::fs::write(
+            &apk_path,
+            stored_zip(&[
+                (b"classes.dex", &std::fs::read(&dex_path).unwrap()),
+                (
+                    b"lib/arm64-v8a/libsetupdiag.so",
+                    &std::fs::read(&so_path).unwrap(),
+                ),
+            ]),
+        )
+        .unwrap();
+
+        let run = dexrs([
+            "eval",
+            apk_path.to_str().unwrap(),
+            "--runidbg-path",
+            runidbg_cli.to_str().unwrap(),
+            "--setup-call",
+            "Lpkg/SetupDiag;->initNative()V",
+            "--method",
+            "Lpkg/SetupDiag;->compute()I",
+            "--json",
+            "--no-jdk-helper",
+        ]);
+        assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+        let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+        assert_eq!(
+            dexrs_plugin::WireValue::from_json(parsed.get("value").unwrap()).unwrap(),
+            dexrs_plugin::WireValue::Int(42)
+        );
+        let missing = parsed
+            .get("missing_env")
+            .expect("missing_env from setup_call JNI_OnLoad must be preserved")
+            .items();
+        assert!(
+            missing.iter().any(|entry| {
+                entry
+                    .get("name")
+                    .and_then(dexrs_plugin::json::JsonValue::as_string)
+                    .as_deref()
+                    == Some("/nonexistent/setup_probe_marker")
+            }),
+            "expected /nonexistent/setup_probe_marker in missing_env, got: {}",
+            run.stdout
+        );
+    }
+}
+
+#[cfg(all(feature = "vm", unix))]
+#[test]
+fn eval_cli_runidbg_64bit_long_exact_overloaded_dispatch_and_fp_rejection() {
+    let Ok(runidbg_cli) = dexrs::commands::runidbg::locate_runidbg_cli(None) else {
+        eprintln!("skipped: runidbg-cli not available");
+        return;
+    };
+    let Some(ndk_clang) = find_ndk_aarch64_clang() else {
+        eprintln!("skipped: Android NDK aarch64-linux-android*-clang not available");
+        return;
+    };
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w12-runidbg-abi");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "abi-dex",
+        "AbiDemo.java",
+        r#"
+package pkg;
+
+public class AbiDemo {
+    public static native long xorLong(long a, long b);
+    public static native String overload(int x);
+    public static native String overload(String s);
+    public static native String overload(long unregistered);
+    public static native float addFloat(float a, float b);
+    public static native double addDouble(double a, double b);
+
+    public static long runXor(long a, long b) {
+        System.loadLibrary("abidemo");
+        return xorLong(a, b);
+    }
+    public static String runOverloadInt(int x) {
+        System.loadLibrary("abidemo");
+        return overload(x);
+    }
+    public static String runOverloadStr(String s) {
+        System.loadLibrary("abidemo");
+        return overload(s);
+    }
+    public static String runOverloadUnregistered(long v) {
+        System.loadLibrary("abidemo");
+        return overload(v);
+    }
+    public static float runAddFloat(float a, float b) {
+        System.loadLibrary("abidemo");
+        return addFloat(a, b);
+    }
+    public static double runAddDouble(double a, double b) {
+        System.loadLibrary("abidemo");
+        return addDouble(a, b);
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    let c_src = scratch.join("abidemo.c");
+    std::fs::write(
+        &c_src,
+        r#"
+#include <jni.h>
+
+static jlong native_xor_long(JNIEnv *env, jclass cls, jlong a, jlong b) {
+    (void)env;
+    (void)cls;
+    return a ^ b;
+}
+
+static jstring native_overload_int(JNIEnv *env, jclass cls, jint x) {
+    (void)cls;
+    (void)x;
+    return (*env)->NewStringUTF(env, "OVERLOAD_INT");
+}
+
+static jstring native_overload_str(JNIEnv *env, jclass cls, jstring s) {
+    (void)cls;
+    (void)s;
+    return (*env)->NewStringUTF(env, "OVERLOAD_STR");
+}
+
+static jfloat native_add_float(JNIEnv *env, jclass cls, jfloat a, jfloat b) {
+    (void)env;
+    (void)cls;
+    return a + b;
+}
+
+static jdouble native_add_double(JNIEnv *env, jclass cls, jdouble a, jdouble b) {
+    (void)env;
+    (void)cls;
+    return a + b;
+}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+    (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
+    jclass cls = (*env)->FindClass(env, "pkg/AbiDemo");
+    if (!cls) {
+        return JNI_ERR;
+    }
+    JNINativeMethod methods[] = {
+        {"xorLong", "(JJ)J", (void *)native_xor_long},
+        {"overload", "(I)Ljava/lang/String;", (void *)native_overload_int},
+        {"overload", "(Ljava/lang/String;)Ljava/lang/String;", (void *)native_overload_str},
+        {"addFloat", "(FF)F", (void *)native_add_float},
+        {"addDouble", "(DD)D", (void *)native_add_double},
+    };
+    if ((*env)->RegisterNatives(env, cls, methods, 5) != JNI_OK) {
+        return JNI_ERR;
+    }
+    return JNI_VERSION_1_6;
+}
+"#,
+    )
+    .unwrap();
+
+    let so_path = scratch.join("libabidemo.so");
+    let cc_out = Command::new(&ndk_clang)
+        .args(["-shared", "-fPIC", "-O2", "-o"])
+        .arg(&so_path)
+        .arg(&c_src)
+        .output()
+        .unwrap();
+    assert!(
+        cc_out.status.success(),
+        "clang failed: {}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    let apk_path = scratch.join("abidemo.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"classes.dex", &std::fs::read(&dex_path).unwrap()),
+            (
+                b"lib/arm64-v8a/libabidemo.so",
+                &std::fs::read(&so_path).unwrap(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let apk_s = apk_path.to_str().unwrap();
+    let cli_s = runidbg_cli.to_str().unwrap();
+
+    // 1. Exact 64-bit `long` round-trip (negative `-2L` + `> 2^53` `0x0123456789abcdefL`).
+    let a: i64 = -2;
+    let b: i64 = 0x0123_4567_89ab_cdef;
+    let expected = a ^ b;
+    let run_long = dexrs([
+        "eval",
+        apk_s,
+        "--runidbg-path",
+        cli_s,
+        "--method",
+        "Lpkg/AbiDemo;->runXor(JJ)J",
+        "--arg",
+        "j:-2",
+        "--arg",
+        "j:0x0123456789abcdef",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_long.code, 0, "stderr: {}", run_long.stderr);
+    let parsed_long = dexrs_plugin::json::JsonValue::parse_compact(run_long.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(parsed_long.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::Long(expected),
+        "64-bit long precision lost! raw: {}",
+        run_long.stdout
+    );
+
+    // 2. Overloaded native methods dispatch strictly by exact signature.
+    let run_ov_int = dexrs([
+        "eval",
+        apk_s,
+        "--runidbg-path",
+        cli_s,
+        "--method",
+        "Lpkg/AbiDemo;->runOverloadInt(I)Ljava/lang/String;",
+        "--arg",
+        "1",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_ov_int.code, 0, "stderr: {}", run_ov_int.stderr);
+    let p_int = dexrs_plugin::json::JsonValue::parse_compact(run_ov_int.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_int.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::string("OVERLOAD_INT")
+    );
+
+    let run_ov_str = dexrs([
+        "eval",
+        apk_s,
+        "--runidbg-path",
+        cli_s,
+        "--method",
+        "Lpkg/AbiDemo;->runOverloadStr(Ljava/lang/String;)Ljava/lang/String;",
+        "--arg",
+        "str:hi",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_ov_str.code, 0, "stderr: {}", run_ov_str.stderr);
+    let p_str = dexrs_plugin::json::JsonValue::parse_compact(run_ov_str.stdout.trim()).unwrap();
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(p_str.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::string("OVERLOAD_STR")
+    );
+
+    // Unregistered overload `(J)Ljava/lang/String;` must NOT fall back to `overload(I)`.
+    let run_ov_miss = dexrs([
+        "eval",
+        apk_s,
+        "--runidbg-path",
+        cli_s,
+        "--method",
+        "Lpkg/AbiDemo;->runOverloadUnregistered(J)Ljava/lang/String;",
+        "--arg",
+        "j:5",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run_ov_miss.code, 0, "stderr: {}", run_ov_miss.stderr);
+    let p_miss = dexrs_plugin::json::JsonValue::parse_compact(run_ov_miss.stdout.trim()).unwrap();
+    assert_eq!(
+        p_miss
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("refused"),
+        "unregistered overload must refuse instead of invoking wrong overload: {}",
+        run_ov_miss.stdout
+    );
+
+    // 3. Floating-point native JNI calls fail closed cleanly instead of corrupting registers.
+    for (method, arg1, arg2) in [
+        ("Lpkg/AbiDemo;->runAddFloat(FF)F", "f:1.5", "f:2.25"),
+        ("Lpkg/AbiDemo;->runAddDouble(DD)D", "d:1.5", "d:2.25"),
+    ] {
+        let run_fp = dexrs([
+            "eval",
+            apk_s,
+            "--runidbg-path",
+            cli_s,
+            "--method",
+            method,
+            "--arg",
+            arg1,
+            "--arg",
+            arg2,
+            "--json",
+            "--no-jdk-helper",
+        ]);
+        assert_eq!(run_fp.code, 0, "stderr: {}", run_fp.stderr);
+        let p_fp = dexrs_plugin::json::JsonValue::parse_compact(run_fp.stdout.trim()).unwrap();
+        assert_eq!(
+            p_fp.get("status")
+                .and_then(dexrs_plugin::json::JsonValue::as_string)
+                .as_deref(),
+            Some("refused"),
+            "FP call {method} must fail closed: {}",
+            run_fp.stdout
+        );
+        assert!(
+            run_fp
+                .stdout
+                .contains("floating-point native JNI arguments/returns are not supported"),
+            "expected clear FP error message in {}",
+            run_fp.stdout
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wave 13 Phase 2: ArtifactApkContext raw_resource/APK entries, --dump-artifacts,
+// malware-dropper E2E unpacking, and live RunidbgBridge Java-VFS -> ARM64 open/read
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "vm")]
+fn test_encode_base64(bytes: &[u8]) -> String {
+    const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        let t =
+            (u32::from(bytes[i]) << 16) | (u32::from(bytes[i + 1]) << 8) | u32::from(bytes[i + 2]);
+        out.push(char::from(ALPHA[((t >> 18) & 0x3f) as usize]));
+        out.push(char::from(ALPHA[((t >> 12) & 0x3f) as usize]));
+        out.push(char::from(ALPHA[((t >> 6) & 0x3f) as usize]));
+        out.push(char::from(ALPHA[(t & 0x3f) as usize]));
+        i += 3;
+    }
+    let rem = bytes.len() - i;
+    if rem == 1 {
+        let t = u32::from(bytes[i]) << 16;
+        out.push(char::from(ALPHA[((t >> 18) & 0x3f) as usize]));
+        out.push(char::from(ALPHA[((t >> 12) & 0x3f) as usize]));
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let t = (u32::from(bytes[i]) << 16) | (u32::from(bytes[i + 1]) << 8);
+        out.push(char::from(ALPHA[((t >> 18) & 0x3f) as usize]));
+        out.push(char::from(ALPHA[((t >> 12) & 0x3f) as usize]));
+        out.push(char::from(ALPHA[((t >> 6) & 0x3f) as usize]));
+        out.push('=');
+    }
+    out
+}
+
+#[cfg(all(feature = "vm", feature = "server"))]
+#[test]
+fn eval_cli_malware_dropper_vfs_reflection_thread_and_dump_artifacts() {
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available for malware dropper E2E test");
+        return;
+    }
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w13-malware-dropper");
+    let Some(stage1_dex_path) = compile_java_to_dex(
+        &scratch,
+        "dropper-dex",
+        "Dropper.java",
+        r#"
+package pkg;
+
+import android.content.Context;
+import android.os.Debug;
+import dalvik.system.DexClassLoader;
+import dalvik.system.InMemoryDexClassLoader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+
+public class Dropper {
+    private static byte[] decrypted;
+
+    private static byte[] readAll(InputStream in) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[512];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            baos.write(buf, 0, n);
+        }
+        in.close();
+        return baos.toByteArray();
+    }
+
+    public static String unpack(Context ctx) throws Exception {
+        // 1. Anti-debug & ro.debuggable checks
+        if (Debug.isDebuggerConnected()) {
+            return "detected:debugger";
+        }
+        Class<?> sp = Class.forName("android.os.SystemProperties");
+        Method spGet = sp.getMethod("get", String.class, String.class);
+        String dbg = (String) spGet.invoke(null, "ro.debuggable", "1");
+        if (!"0".equals(dbg)) {
+            return "detected:ro.debuggable=" + dbg;
+        }
+
+        // 2. Verify raw resource read via ArtifactApkContext::raw_resource + read_apk_entry
+        byte[] rawCheck = readAll(ctx.getResources().openRawResource(0x7f010000));
+        if (rawCheck.length != 8 || rawCheck[0] != 'R' || rawCheck[7] != '!') {
+            return "bad:raw_resource";
+        }
+
+        // 3. Read Base64-encoded XOR stage-2 DEX from assets/stage2.dat and decode reflectively
+        byte[] assetBytes = readAll(ctx.getAssets().open("stage2.dat"));
+        String b64 = new String(assetBytes, "UTF-8");
+        Class<?> b64Cls = Class.forName("android.util.Base64");
+        Method dec = b64Cls.getMethod("decode", String.class, int.class);
+        final byte[] encoded = (byte[]) dec.invoke(null, b64, Integer.valueOf(0));
+
+        // 4. XOR decryption inside new Thread(Runnable).start()
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                byte[] out = new byte[encoded.length];
+                for (int i = 0; i < encoded.length; i++) {
+                    out[i] = (byte) (encoded[i] ^ 0x5A);
+                }
+                decrypted = out;
+            }
+        });
+        worker.start();
+        worker.join();
+
+        // 5. Write decrypted stage-2 DEX to new File(ctx.getFilesDir(), "stage2.dex")
+        File outFile = new File(ctx.getFilesDir(), "stage2.dex");
+        FileOutputStream fos = new FileOutputStream(outFile);
+        fos.write(decrypted);
+        fos.close();
+        if (!outFile.exists() || outFile.length() != decrypted.length) {
+            return "bad:vfs_file";
+        }
+
+        // 6. Dynamically load via BOTH InMemoryDexClassLoader and DexClassLoader
+        ClassLoader parent = Dropper.class.getClassLoader();
+        InMemoryDexClassLoader memCl = new InMemoryDexClassLoader(
+            ByteBuffer.wrap(decrypted),
+            parent
+        );
+        DexClassLoader fileCl = new DexClassLoader(
+            outFile.getAbsolutePath(),
+            ctx.getCacheDir().getAbsolutePath(),
+            null,
+            parent
+        );
+        if (memCl == null || fileCl == null) {
+            return "bad:classloader";
+        }
+
+        return "unpacked:" + decrypted.length;
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    // Real valid stage-2 DEX (dex\n035\0 + valid Adler-32 checksum)
+    let stage2_dex = build_single_int_return_dex(0x1337);
+    assert!(stage2_dex.starts_with(b"dex\n035\0"));
+    let xor_encoded: Vec<u8> = stage2_dex.iter().map(|&b| b ^ 0x5A).collect();
+    let b64_payload = test_encode_base64(&xor_encoded);
+
+    let stage1_dex = std::fs::read(&stage1_dex_path).unwrap();
+    let manifest_bytes = build_synthetic_min_sdk_axml(26);
+    let arsc_bytes = build_single_string_arsc(
+        "com.example.manifestsdk",
+        "stage2_raw",
+        "res/raw/marker.bin",
+    );
+    let apk_path = scratch.join("dropper.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"AndroidManifest.xml", &manifest_bytes),
+            (b"resources.arsc", &arsc_bytes),
+            (b"classes.dex", &stage1_dex),
+            (b"assets/stage2.dat", b64_payload.as_bytes()),
+            (b"res/raw/marker.bin", b"RAW_OK!!"),
+        ]),
+    )
+    .unwrap();
+    let apk_s = apk_path.to_str().unwrap();
+
+    // 1. JSON mode + --dump-artifacts
+    let dump_dir = scratch.join("dumped_json");
+    let run = dexrs([
+        "eval",
+        apk_s,
+        "--dump-artifacts",
+        dump_dir.to_str().unwrap(),
+        "--json",
+        "--no-jdk-helper",
+        "--method",
+        "Lpkg/Dropper;->unpack(Landroid/content/Context;)Ljava/lang/String;",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+    ]);
+    assert_eq!(
+        run.code, 0,
+        "dropper eval failed:\nstdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+    assert_eq!(
+        parsed
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("returned"),
+        "expected returned, raw: {}",
+        run.stdout
+    );
+    let expected_ret = format!("unpacked:{}", stage2_dex.len());
+    assert_eq!(
+        dexrs_plugin::WireValue::from_json(parsed.get("value").unwrap()).unwrap(),
+        dexrs_plugin::WireValue::string(&expected_ret)
+    );
+
+    let artifacts = parsed
+        .get("captured_artifacts")
+        .expect("captured_artifacts must be present")
+        .items();
+    assert!(
+        artifacts.len() >= 3,
+        "expected DynamicDex (in-memory), DynamicDex (file), and VfsFile entries; got: {}",
+        run.stdout
+    );
+
+    let expected_b64 = test_encode_base64(&stage2_dex);
+    let mut saw_dynamic_dex_in_mem = false;
+    let mut saw_dynamic_dex_file = false;
+    let mut saw_vfs_file = false;
+
+    for art in artifacts {
+        let kind = art
+            .get("kind")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .unwrap();
+        let path = art
+            .get("path")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .unwrap();
+        let size = art
+            .get("size")
+            .and_then(dexrs_plugin::json::JsonValue::as_u64)
+            .unwrap();
+        let head_hex = art
+            .get("head_hex")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .unwrap();
+        let b64 = art
+            .get("base64")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .unwrap();
+        let dumped_path = art
+            .get("dumped_path")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .unwrap();
+
+        assert_eq!(size, stage2_dex.len() as u64);
+        assert!(
+            head_hex.starts_with("6465780a30333500"),
+            "expected DEX magic in head_hex, got {head_hex}"
+        );
+        assert_eq!(b64, expected_b64);
+
+        // Verify the dumped host file exists inside `dump_dir` with exact stage2_dex bytes!
+        let host_path = PathBuf::from(&dumped_path);
+        assert_eq!(host_path.parent(), Some(dump_dir.as_path()));
+        assert!(
+            host_path.extension().and_then(OsStr::to_str) == Some("dex"),
+            "expected .dex extension on {}",
+            host_path.display()
+        );
+        assert_eq!(std::fs::read(&host_path).unwrap(), stage2_dex);
+
+        if kind == "dynamic_dex" && path.contains("in-memory-dex") {
+            saw_dynamic_dex_in_mem = true;
+        } else if kind == "dynamic_dex" && path.ends_with("/stage2.dex") {
+            saw_dynamic_dex_file = true;
+        } else if kind == "vfs_file" && path.ends_with("/stage2.dex") {
+            saw_vfs_file = true;
+        }
+    }
+    assert!(saw_dynamic_dex_in_mem, "missing in-memory DynamicDex");
+    assert!(saw_dynamic_dex_file, "missing DexClassLoader DynamicDex");
+    assert!(saw_vfs_file, "missing VfsFile stage2.dex");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&dump_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "dump dir must be mode 0700, got {mode:o}");
+    }
+
+    // 2. Human output mode + --dump-artifacts prints `captured_artifacts:` with dumped host paths!
+    let dump_dir_human = scratch.join("dumped_human");
+    let human = dexrs([
+        "eval",
+        apk_s,
+        "--dump-artifacts",
+        dump_dir_human.to_str().unwrap(),
+        "--no-jdk-helper",
+        "--method",
+        "Lpkg/Dropper;->unpack(Landroid/content/Context;)Ljava/lang/String;",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+    ]);
+    assert_eq!(human.code, 0, "stderr: {}", human.stderr);
+    assert!(
+        human.stdout.contains("captured_artifacts:\n")
+            && human.stdout.contains("dynamic_dex")
+            && human.stdout.contains("vfs_file")
+            && human.stdout.contains("head=6465780a30333500")
+            && human.stdout.contains("-> "),
+        "unexpected human output:\n{}",
+        human.stdout
+    );
+}
+
+#[cfg(all(feature = "vm", unix))]
+#[test]
+fn eval_cli_runidbg_reads_java_dropped_vfs_file() {
+    let Ok(runidbg_cli) = dexrs::commands::runidbg::locate_runidbg_cli(None) else {
+        eprintln!("skipped: runidbg-cli not available");
+        return;
+    };
+    let Some(ndk_clang) = find_ndk_aarch64_clang() else {
+        eprintln!("skipped: Android NDK aarch64-linux-android*-clang not available");
+        return;
+    };
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available for runidbg VFS test");
+        return;
+    }
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w13-runidbg-vfs");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "vfsdemo-dex",
+        "VfsDemo.java",
+        r#"
+package pkg;
+
+import android.content.Context;
+import java.io.File;
+import java.io.FileOutputStream;
+
+public class VfsDemo {
+    public static native String readKey(String path);
+
+    public static String run(Context ctx) throws Exception {
+        File keyFile = new File(ctx.getFilesDir(), "key.bin");
+        FileOutputStream fos = new FileOutputStream(keyFile);
+        fos.write("SECRET_FROM_JAVA_VFS".getBytes("UTF-8"));
+        fos.close();
+        System.loadLibrary("vfsdemo");
+        return readKey(keyFile.getAbsolutePath());
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    let c_src = scratch.join("vfsdemo.c");
+    std::fs::write(
+        &c_src,
+        r#"
+#include <jni.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+
+static jstring native_read_key(JNIEnv *env, jclass cls, jstring path_j) {
+    (void)cls;
+    if (!path_j) {
+        return (*env)->NewStringUTF(env, "ERR:null");
+    }
+    const char *path = (*env)->GetStringUTFChars(env, path_j, NULL);
+    if (!path) {
+        return (*env)->NewStringUTF(env, "ERR:chars");
+    }
+    int fd = open(path, O_RDONLY);
+    (*env)->ReleaseStringUTFChars(env, path_j, path);
+    if (fd < 0) {
+        return (*env)->NewStringUTF(env, "ERR:open");
+    }
+    char buf[256];
+    const char *prefix = "ARM64_READ:";
+    size_t plen = strlen(prefix);
+    memcpy(buf, prefix, plen);
+    ssize_t n = read(fd, buf + plen, sizeof(buf) - plen - 1);
+    close(fd);
+    if (n < 0) {
+        return (*env)->NewStringUTF(env, "ERR:read");
+    }
+    buf[plen + (size_t)n] = '\0';
+    return (*env)->NewStringUTF(env, buf);
+}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+    (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
+    jclass cls = (*env)->FindClass(env, "pkg/VfsDemo");
+    if (!cls) {
+        return JNI_ERR;
+    }
+    JNINativeMethod methods[] = {
+        {"readKey", "(Ljava/lang/String;)Ljava/lang/String;", (void *)native_read_key},
+    };
+    if ((*env)->RegisterNatives(env, cls, methods, 1) != JNI_OK) {
+        return JNI_ERR;
+    }
+    return JNI_VERSION_1_6;
+}
+"#,
+    )
+    .unwrap();
+
+    let so_path = scratch.join("libvfsdemo.so");
+    let cc_out = Command::new(&ndk_clang)
+        .args(["-shared", "-fPIC", "-O2", "-o"])
+        .arg(&so_path)
+        .arg(&c_src)
+        .output()
+        .unwrap();
+    assert!(
+        cc_out.status.success(),
+        "NDK clang failed compiling libvfsdemo.so: {}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    let dex_bytes = std::fs::read(&dex_path).unwrap();
+    let so_bytes = std::fs::read(&so_path).unwrap();
+    let apk_path = scratch.join("vfsdemo.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"classes.dex", &dex_bytes),
+            (b"lib/arm64-v8a/libvfsdemo.so", &so_bytes),
+        ]),
+    )
+    .unwrap();
+
+    let run = dexrs([
+        "eval",
+        apk_path.to_str().unwrap(),
+        "--runidbg-path",
+        runidbg_cli.to_str().unwrap(),
+        "--method",
+        "Lpkg/VfsDemo;->run(Landroid/content/Context;)Ljava/lang/String;",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(
+        run.code, 0,
+        "dexrs eval --runidbg VFS test failed:\nstdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+    assert_eq!(
+        parsed
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("returned"),
+        "expected returned, got:\nstdout: {}\nstderr: {}",
+        run.stdout,
+        run.stderr
+    );
+    let val = dexrs_plugin::WireValue::from_json(parsed.get("value").unwrap()).unwrap();
+    assert_eq!(
+        val,
+        dexrs_plugin::WireValue::string("ARM64_READ:SECRET_FROM_JAVA_VFS")
+    );
+
+    // Also verify `key.bin` was captured in `captured_artifacts`!
+    let arts = parsed
+        .get("captured_artifacts")
+        .expect("expected captured_artifacts for key.bin")
+        .items();
+    assert!(
+        arts.iter().any(|a| {
+            a.get("kind")
+                .and_then(dexrs_plugin::json::JsonValue::as_string)
+                .as_deref()
+                == Some("vfs_file")
+                && a.get("path")
+                    .and_then(dexrs_plugin::json::JsonValue::as_string)
+                    .is_some_and(|p| p.ends_with("/key.bin"))
+                && a.get("base64")
+                    .and_then(dexrs_plugin::json::JsonValue::as_string)
+                    .as_deref()
+                    == Some(test_encode_base64(b"SECRET_FROM_JAVA_VFS").as_str())
+        }),
+        "expected key.bin in captured_artifacts, got: {}",
+        run.stdout
+    );
+}
+
+#[cfg(all(feature = "vm", unix))]
+#[test]
+fn eval_cli_dump_artifacts_atomic_overwrite_trailing_dots_and_symlink_safety() {
+    use std::os::unix::fs::symlink;
+
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available for --dump-artifacts CLI test");
+        return;
+    }
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w13-dump-atomic");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "dump-safety-dex",
+        "DumpSafety.java",
+        r#"
+package pkg;
+
+import android.content.Context;
+import java.io.File;
+import java.io.FileOutputStream;
+
+public class DumpSafety {
+    public static int drop(Context ctx, String content) throws Exception {
+        File f = new File(ctx.getFilesDir(), "foo.dex...");
+        FileOutputStream fos = new FileOutputStream(f);
+        byte[] bytes = content.getBytes("UTF-8");
+        fos.write(bytes);
+        fos.close();
+        return bytes.length;
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let dex_s = dex_path.to_str().unwrap();
+
+    // 1. First dump strips trailing dots (`foo.dex...` -> `00_vfs_file_foo.dex`).
+    let dump_dir = scratch.join("out_dir");
+    let run1 = dexrs([
+        "eval",
+        dex_s,
+        "--dump-artifacts",
+        dump_dir.to_str().unwrap(),
+        "--json",
+        "--no-jdk-helper",
+        "--method",
+        "Lpkg/DumpSafety;->drop(Landroid/content/Context;Ljava/lang/String;)I",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+        "--arg",
+        "str:FIRST_PAYLOAD",
+    ]);
+    assert_eq!(run1.code, 0, "stderr: {}", run1.stderr);
+    let expected_file = dump_dir.join("00_vfs_file_foo.dex");
+    assert_eq!(std::fs::read(&expected_file).unwrap(), b"FIRST_PAYLOAD");
+
+    // 2. Second dump atomically overwrites existing regular file cleanly.
+    let run2 = dexrs([
+        "eval",
+        dex_s,
+        "--dump-artifacts",
+        dump_dir.to_str().unwrap(),
+        "--json",
+        "--no-jdk-helper",
+        "--method",
+        "Lpkg/DumpSafety;->drop(Landroid/content/Context;Ljava/lang/String;)I",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+        "--arg",
+        "str:SECOND_PAYLOAD",
+    ]);
+    assert_eq!(run2.code, 0, "stderr: {}", run2.stderr);
+    assert_eq!(std::fs::read(&expected_file).unwrap(), b"SECOND_PAYLOAD");
+
+    // 3. Pre-existing symlink at destination file is rejected without following it!
+    let victim = scratch.join("victim.txt");
+    std::fs::write(&victim, b"DO_NOT_TOUCH").unwrap();
+    std::fs::remove_file(&expected_file).unwrap();
+    symlink(&victim, &expected_file).unwrap();
+
+    let run_sym_file = dexrs([
+        "eval",
+        dex_s,
+        "--dump-artifacts",
+        dump_dir.to_str().unwrap(),
+        "--json",
+        "--no-jdk-helper",
+        "--method",
+        "Lpkg/DumpSafety;->drop(Landroid/content/Context;Ljava/lang/String;)I",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+        "--arg",
+        "str:OVERWRITE_ATTEMPT",
+    ]);
+    assert_ne!(run_sym_file.code, 0, "symlink destination must fail");
+    assert_eq!(
+        std::fs::read(&victim).unwrap(),
+        b"DO_NOT_TOUCH",
+        "symlink target must never be modified"
+    );
+
+    // 4. Symlink parent directory component is rejected without creating subdirectories inside it!
+    let outside = scratch.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let sym_parent = scratch.join("sym_parent");
+    symlink(&outside, &sym_parent).unwrap();
+    let through_sym = sym_parent.join("nested_out");
+
+    let run_sym_parent = dexrs([
+        "eval",
+        dex_s,
+        "--dump-artifacts",
+        through_sym.to_str().unwrap(),
+        "--json",
+        "--no-jdk-helper",
+        "--method",
+        "Lpkg/DumpSafety;->drop(Landroid/content/Context;Ljava/lang/String;)I",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+        "--arg",
+        "str:THROUGH_SYM_PARENT",
+    ]);
+    assert_ne!(
+        run_sym_parent.code, 0,
+        "symlink parent directory must be rejected"
+    );
+    assert!(
+        !outside.join("nested_out").exists(),
+        "nested_out must never be created inside symlink target"
+    );
+}
+
+#[cfg(all(feature = "vm", feature = "server", unix))]
+#[test]
+fn eval_cli_runidbg_mounts_base_apk_and_recovers_guest_heap_dex() {
+    use std::fmt::Write as _;
+
+    let Ok(runidbg_cli) = dexrs::commands::runidbg::locate_runidbg_cli(None) else {
+        eprintln!("skipped: runidbg-cli not available");
+        return;
+    };
+    let Some(ndk_clang) = find_ndk_aarch64_clang() else {
+        eprintln!("skipped: Android NDK aarch64-linux-android*-clang not available");
+        return;
+    };
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available for runidbg base.apk + guest-heap DEX test");
+        return;
+    }
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-w14a-runidbg-heapdex");
+
+    // 1. Compile a real valid stage-2 DEX (`dex\n035\0` with valid Adler-32 checksum).
+    let Some(stage2_dex_path) = compile_java_to_dex(
+        &scratch,
+        "stage2-heap-dex",
+        "Stage2Payload.java",
+        r#"
+package stage2;
+
+public class Stage2Payload {
+    public static String secret() {
+        return "STAGE2_HEAP_UNPACKED_OK";
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let stage2_dex = std::fs::read(&stage2_dex_path).unwrap();
+    assert!(
+        stage2_dex.starts_with(b"dex\n03"),
+        "expected real dex\\n03x stage-2 DEX"
+    );
+
+    // 2. Compile stage-1 loader DEX exercising the full ART ClassLoader -> DexPathList ->
+    //    DexFile contract and passing the live DexFile into ARM64 `interface5(Object)`!
+    let Some(stage1_dex_path) = compile_java_to_dex(
+        &scratch,
+        "stage1-loader-dex",
+        "HeapDexLoader.java",
+        r#"
+package pkg;
+
+import android.content.Context;
+import java.lang.reflect.Field;
+
+public class HeapDexLoader {
+    public static native String interface5(Object dexFile);
+
+    public static String run(Context ctx) throws Exception {
+        System.loadLibrary("heapdex");
+        ClassLoader cl = ctx.getClassLoader();
+        Field fPathList = Class.forName("dalvik.system.BaseDexClassLoader").getDeclaredField("pathList");
+        fPathList.setAccessible(true);
+        Object pathList = fPathList.get(cl);
+        Field fElems = pathList.getClass().getDeclaredField("dexElements");
+        fElems.setAccessible(true);
+        Object[] elems = (Object[]) fElems.get(pathList);
+        Field fDex = elems[0].getClass().getDeclaredField("dexFile");
+        fDex.setAccessible(true);
+        Object dexFile = fDex.get(elems[0]);
+        return interface5(dexFile);
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let stage1_dex = std::fs::read(&stage1_dex_path).unwrap();
+
+    // 3. XOR-encrypt stage-2 DEX (key 0x5A) so plaintext `dex\n` NEVER exists in libheapdex.so!
+    let xor_key: u8 = 0x5A;
+    let mut enc_array = String::with_capacity(stage2_dex.len() * 6);
+    for (idx, &b) in stage2_dex.iter().enumerate() {
+        if idx > 0 {
+            enc_array.push_str(", ");
+        }
+        if idx % 16 == 0 {
+            enc_array.push('\n');
+        }
+        let _ = write!(enc_array, "0x{:02x}", b ^ xor_key);
+    }
+
+    let c_src = scratch.join("heapdex.c");
+    std::fs::write(
+        &c_src,
+        format!(
+            r#"
+#include <jni.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static const uint8_t ENC_DEX[] = {{{enc_array}}};
+static void *g_unpacked_dex = NULL;
+
+static jstring native_interface5(JNIEnv *env, jclass cls, jobject dex_file) {{
+    (void)cls;
+    if (!dex_file) {{
+        return (*env)->NewStringUTF(env, "ERR:null_dex_file");
+    }}
+    jclass df_cls = (*env)->GetObjectClass(env, dex_file);
+    if (!df_cls) {{
+        return (*env)->NewStringUTF(env, "ERR:get_df_cls");
+    }}
+    jfieldID fid_name = (*env)->GetFieldID(env, df_cls, "mFileName", "Ljava/lang/String;");
+    if (!fid_name) {{
+        return (*env)->NewStringUTF(env, "ERR:fid_mFileName");
+    }}
+    jstring apk_path_j = (jstring)(*env)->GetObjectField(env, dex_file, fid_name);
+    if (!apk_path_j) {{
+        return (*env)->NewStringUTF(env, "ERR:null_path");
+    }}
+    const char *apk_path = (*env)->GetStringUTFChars(env, apk_path_j, NULL);
+    if (!apk_path) {{
+        return (*env)->NewStringUTF(env, "ERR:get_chars");
+    }}
+    int expected_pkg = (strcmp(apk_path, "/data/app/com.heapdex.test/base.apk") == 0);
+    int fd = open(apk_path, O_RDONLY);
+    (*env)->ReleaseStringUTFChars(env, apk_path_j, apk_path);
+    if (!expected_pkg) {{
+        if (fd >= 0) close(fd);
+        return (*env)->NewStringUTF(env, "ERR:unexpected_path");
+    }}
+    if (fd < 0) {{
+        return (*env)->NewStringUTF(env, "ERR:open_pkg_apk");
+    }}
+    uint8_t magic[4] = {{0, 0, 0, 0}};
+    ssize_t n = read(fd, magic, sizeof(magic));
+    close(fd);
+    if (n != 4 || magic[0] != 'P' || magic[1] != 'K' || magic[2] != 0x03 || magic[3] != 0x04) {{
+        return (*env)->NewStringUTF(env, "ERR:bad_zip_magic");
+    }}
+
+    // Also verify the fallback mount path `/data/app/base.apk`.
+    int fd2 = open("/data/app/base.apk", O_RDONLY);
+    if (fd2 < 0) {{
+        return (*env)->NewStringUTF(env, "ERR:open_fallback_apk");
+    }}
+    uint8_t magic2[4] = {{0, 0, 0, 0}};
+    ssize_t n2 = read(fd2, magic2, sizeof(magic2));
+    close(fd2);
+    if (n2 != 4 || magic2[0] != 'P' || magic2[1] != 'K' || magic2[2] != 0x03 || magic2[3] != 0x04) {{
+        return (*env)->NewStringUTF(env, "ERR:bad_fallback_magic");
+    }}
+
+    // Enumerate classes via DexFile.entries() -> Enumeration hasMoreElements / nextElement!
+    jmethodID mid_entries = (*env)->GetMethodID(env, df_cls, "entries", "()Ljava/util/Enumeration;");
+    if (!mid_entries) {{
+        return (*env)->NewStringUTF(env, "ERR:mid_entries");
+    }}
+    jobject en = (*env)->CallObjectMethod(env, dex_file, mid_entries);
+    if (!en) {{
+        return (*env)->NewStringUTF(env, "ERR:null_enum");
+    }}
+    jclass enum_cls = (*env)->GetObjectClass(env, en);
+    jmethodID mid_has = (*env)->GetMethodID(env, enum_cls, "hasMoreElements", "()Z");
+    jmethodID mid_next = (*env)->GetMethodID(env, enum_cls, "nextElement", "()Ljava/lang/Object;");
+    jboolean has = (*env)->CallBooleanMethod(env, en, mid_has);
+    if (!has) {{
+        return (*env)->NewStringUTF(env, "ERR:empty_entries");
+    }}
+    jstring first_cls_j = (jstring)(*env)->CallObjectMethod(env, en, mid_next);
+    if (!first_cls_j) {{
+        return (*env)->NewStringUTF(env, "ERR:null_entry");
+    }}
+    const char *first_cls = (*env)->GetStringUTFChars(env, first_cls_j, NULL);
+    int matched_cls = (first_cls && strcmp(first_cls, "pkg.HeapDexLoader") == 0);
+    (*env)->ReleaseStringUTFChars(env, first_cls_j, first_cls);
+    if (!matched_cls) {{
+        return (*env)->NewStringUTF(env, "ERR:wrong_entry");
+    }}
+
+    // Decrypt the real stage-2 DEX strictly into ARM64 guest heap (never returned to Java!).
+    size_t dex_len = sizeof(ENC_DEX);
+    uint8_t *buf = (uint8_t *)malloc(dex_len);
+    if (!buf) {{
+        return (*env)->NewStringUTF(env, "ERR:malloc");
+    }}
+    for (size_t i = 0; i < dex_len; i++) {{
+        buf[i] = ENC_DEX[i] ^ 0x5Au;
+    }}
+    g_unpacked_dex = buf;
+
+    char out[64];
+    snprintf(out, sizeof(out), "art_ok:%zu", dex_len);
+    return (*env)->NewStringUTF(env, out);
+}}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {{
+    (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {{
+        return JNI_ERR;
+    }}
+    jclass cls = (*env)->FindClass(env, "pkg/HeapDexLoader");
+    if (!cls) {{
+        return JNI_ERR;
+    }}
+    JNINativeMethod methods[] = {{
+        {{"interface5", "(Ljava/lang/Object;)Ljava/lang/String;", (void *)native_interface5}},
+    }};
+    if ((*env)->RegisterNatives(env, cls, methods, 1) != JNI_OK) {{
+        return JNI_ERR;
+    }}
+    return JNI_VERSION_1_6;
+}}
+"#
+        ),
+    )
+    .unwrap();
+
+    let so_path = scratch.join("libheapdex.so");
+    let cc_out = Command::new(&ndk_clang)
+        .args(["-shared", "-fPIC", "-O2", "-o"])
+        .arg(&so_path)
+        .arg(&c_src)
+        .output()
+        .unwrap();
+    assert!(
+        cc_out.status.success(),
+        "NDK clang failed compiling libheapdex.so: {}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    let so_bytes = std::fs::read(&so_path).unwrap();
+    let manifest_bytes = build_synthetic_pkg_axml("com.heapdex.test", 26);
+    let apk_path = scratch.join("heapdex.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"AndroidManifest.xml", &manifest_bytes),
+            (b"classes.dex", &stage1_dex),
+            (b"lib/arm64-v8a/libheapdex.so", &so_bytes),
+        ]),
+    )
+    .unwrap();
+
+    let out_dir = scratch.join("dumped_artifacts");
+    let run = dexrs([
+        "eval",
+        apk_path.to_str().unwrap(),
+        "--runidbg",
+        "--runidbg-path",
+        runidbg_cli.to_str().unwrap(),
+        "--dump-artifacts",
+        out_dir.to_str().unwrap(),
+        "--json",
+        "--no-jdk-helper",
+        "--method",
+        "Lpkg/HeapDexLoader;->run(Landroid/content/Context;)Ljava/lang/String;",
+        "--arg",
+        "unknown:Landroid/content/Context;",
+    ]);
+    assert_eq!(
+        run.code, 0,
+        "dexrs eval --runidbg base.apk + guest-heap DEX test failed:\nstdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+
+    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+    assert_eq!(
+        parsed
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("returned"),
+        "expected returned, got:\nstdout: {}\nstderr: {}",
+        run.stdout,
+        run.stderr
+    );
+    let val = dexrs_plugin::WireValue::from_json(parsed.get("value").unwrap()).unwrap();
+    let expected_ret = format!("art_ok:{}", stage2_dex.len());
+    assert_eq!(
+        val,
+        dexrs_plugin::WireValue::string(&expected_ret),
+        "expected ART DexFile + base.apk verification `{expected_ret}`, got {val:?}"
+    );
+
+    let arts = parsed
+        .get("captured_artifacts")
+        .expect("expected captured_artifacts with recovered guest-heap DEX")
+        .items();
+    let recovered = arts
+        .iter()
+        .find(|a| {
+            a.get("kind")
+                .and_then(dexrs_plugin::json::JsonValue::as_string)
+                .as_deref()
+                == Some("dynamic_dex")
+                && a.get("path")
+                    .and_then(dexrs_plugin::json::JsonValue::as_string)
+                    .is_some_and(|p| {
+                        p.starts_with("runidbg-mem-0x")
+                            && std::path::Path::new(&p)
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("dex"))
+                    })
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "expected dynamic_dex artifact `runidbg-mem-0x*.dex` in captured_artifacts, got:\n{}",
+                run.stdout
+            )
+        });
+    assert_eq!(
+        recovered
+            .get("size")
+            .and_then(dexrs_plugin::json::JsonValue::as_u64),
+        Some(stage2_dex.len() as u64),
+        "recovered DEX size mismatch"
+    );
+
+    // Verify `--dump-artifacts` wrote the recovered DEX to disk matching `stage2_dex` byte-for-byte!
+    let dumped_path = recovered
+        .get("dumped_path")
+        .and_then(dexrs_plugin::json::JsonValue::as_string)
+        .expect("expected dumped_path on recovered dynamic_dex artifact");
+    let dumped_bytes = std::fs::read(&dumped_path).unwrap_or_else(|e| {
+        panic!("failed reading dumped guest-heap DEX `{dumped_path}`: {e}");
+    });
+    assert_eq!(
+        dumped_bytes, stage2_dex,
+        "dumped guest-heap DEX `{dumped_path}` must match decrypted stage-2 DEX byte-for-byte"
     );
 }

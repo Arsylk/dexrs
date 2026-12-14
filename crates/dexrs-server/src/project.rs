@@ -42,7 +42,8 @@ use dexrs_model::{
 };
 use dexrs_plugin::{
     EvalApkContext, EvalCallerOverride, EvalDexSource, EvalMethodOverride, EvalMock, EvalOptions,
-    EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalWire, PluginOptions, WireValue,
+    EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalSetupCall, EvalWire, PluginOptions,
+    WireValue, extract_apk_sig_block_certs, extract_pkcs7_certs,
 };
 use dexrs_verify::Verdict;
 use sha2::{Digest, Sha256};
@@ -529,6 +530,44 @@ pub const MAX_EVAL_DEPTH: usize = 64;
 /// Hard upper bound on a single APK asset read through [`EvalApkContext::read_asset`] (4 MiB).
 pub const MAX_EVAL_ASSET_BYTES: usize = 4 * 1024 * 1024;
 
+/// Hard upper bound on `trace_limit` enforced on remote/restricted sessions
+/// (`allow_host_overlay_paths == false`).
+pub use crate::eval_json::MAX_REMOTE_TRACE_LIMIT;
+
+/// Hard upper bound on a single `META-INF/*.RSA`/`*.DSA`/`*.EC` read for signing certificate
+/// extraction (1 MiB).
+const MAX_SIGNING_CERT_ENTRY_BYTES: usize = 1024 * 1024;
+
+/// Maximum number of signing certificates retained per APK.
+const MAX_SIGNING_CERTS: usize = 16;
+
+/// Maximum number of `META-INF` signature block files scanned per APK.
+const MAX_SIGNING_CERT_FILES: usize = 16;
+
+/// Hard upper bound on a single ARM64 native library read through [`EvalApkContext::native_lib`]
+/// (64 MiB).
+const MAX_NATIVE_LIB_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum number of ARM64 native library basenames returned by [`EvalApkContext::list_native_libs`].
+const MAX_NATIVE_LIBS_LIST: usize = 256;
+
+/// Hard upper bound on a single APK entry read through [`EvalApkContext::read_apk_entry`] or
+/// [`EvalApkContext::raw_resource`] (16 MiB, matching `dexrs-vm`'s `HEAP_LIMIT`).
+const MAX_APK_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Hard upper bound on raw APK container bytes exposed via [`EvalApkContext::apk_bytes`] for
+/// native VFS mounting (256 MiB).
+const MAX_MOUNTED_APK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Maximum number of APK entry paths returned by [`EvalApkContext::list_apk_entries`].
+const MAX_APK_ENTRIES_LIST: usize = 4_096;
+
+/// Maximum relative byte length accepted for an APK entry path by [`validate_apk_entry_path`].
+const MAX_APK_ENTRY_PATH_BYTES: usize = 1024;
+
+/// Maximum directory recursion depth when listing entries in an unpacked APK directory.
+const MAX_APK_WALK_DEPTH: usize = 32;
+
 /// Target selector for [`ProjectManager::eval_method`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EvalMethodTarget {
@@ -573,6 +612,52 @@ pub struct EvalMethodParams {
     pub wires: Vec<EvalWire>,
     /// Non-mutating read-only overlays joined in memory alongside the target DEX files.
     pub overlays: Vec<EvalOverlay>,
+    /// Optional Android device profile preset (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`).
+    pub device: Option<String>,
+    /// Whether to bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli`
+    /// ARM64 emulator subprocess (disabled when `allow_host_overlay_paths` is `false`).
+    pub use_runidbg: bool,
+    /// Optional explicit path to the `runidbg-cli` binary (auto-discovered when `None`;
+    /// disabled when `allow_host_overlay_paths` is `false`).
+    pub runidbg_path: Option<PathBuf>,
+    /// Ordered setup calls run in the same stateful `SandboxSession` before the main target call.
+    pub setup_calls: Vec<EvalSetupCall>,
+    /// Maximum call-trace entries recorded (`None` = unlimited, bounded only by `max_fuel`;
+    /// defaults to `Some(dexrs_plugin::DEFAULT_EVAL_TRACE_LIMIT)` = `Some(8_192)`).
+    pub trace_limit: Option<usize>,
+    /// When `true`, only record calls targeting program/overlay DEX methods (skip JDK/framework).
+    pub trace_program_only: bool,
+    /// Substring include filters applied before buffering trace entries (OR-matched).
+    pub trace_include: Vec<String>,
+    /// Substring exclude filters applied before buffering trace entries (wins over `trace_include`).
+    pub trace_exclude: Vec<String>,
+}
+
+impl Default for EvalMethodParams {
+    fn default() -> Self {
+        Self {
+            target: EvalMethodTarget::FullDescriptor(String::new()),
+            args: Vec::new(),
+            mocks: Vec::new(),
+            max_fuel: DEFAULT_EVAL_MAX_FUEL,
+            max_depth: DEFAULT_EVAL_MAX_DEPTH,
+            use_jdk_helper: crate::eval_json::DEFAULT_USE_JDK_HELPER,
+            trace_calls: false,
+            caller: None,
+            min_sdk: None,
+            silent_logging: crate::eval_json::DEFAULT_SILENT_LOGGING,
+            wires: Vec::new(),
+            overlays: Vec::new(),
+            device: None,
+            use_runidbg: false,
+            runidbg_path: None,
+            setup_calls: Vec::new(),
+            trace_limit: Some(dexrs_plugin::DEFAULT_EVAL_TRACE_LIMIT),
+            trace_program_only: false,
+            trace_include: Vec::new(),
+            trace_exclude: Vec::new(),
+        }
+    }
 }
 
 /// Output encoding requested from [`ProjectManager::read_archive_entry`].
@@ -1151,9 +1236,11 @@ impl ProjectManager {
         self
     }
 
-    /// Configures whether host filesystem overlay paths (`dex_path` / `java_path`) are permitted
+    /// Configures whether host filesystem overlay paths (`dex_path` / `java_path`) and local
+    /// `runidbg-cli` native ARM64 co-emulation (`use_runidbg` / `runidbg_path`) are permitted
     /// during interactive sandbox evaluation (defaults to `true` for local sessions; disable for
-    /// untrusted or remote HTTP sessions to restrict overlays to inline `java_source`).
+    /// untrusted or remote HTTP sessions to restrict overlays to inline `java_source` and disable
+    /// external native emulator subprocesses).
     #[must_use]
     pub const fn with_allow_host_overlay_paths(mut self, allow: bool) -> Self {
         self.allow_host_overlay_paths = allow;
@@ -2543,6 +2630,20 @@ impl ProjectManager {
                 "host filesystem overlays (`dex_path` / `java_path`) are disabled; pass inline `java_source` instead".to_owned(),
             ));
         }
+        if !self.allow_host_overlay_paths && (params.use_runidbg || params.runidbg_path.is_some()) {
+            return Err(ProjectError::InvalidInput(
+                "native ARM64 co-emulation (`use_runidbg` / `runidbg_path`) is disabled on remote or restricted sessions".to_owned(),
+            ));
+        }
+        if !self.allow_host_overlay_paths
+            && params
+                .trace_limit
+                .is_none_or(|n| n > MAX_REMOTE_TRACE_LIMIT)
+        {
+            return Err(ProjectError::InvalidInput(format!(
+                "unlimited or oversized trace_limit (> {MAX_REMOTE_TRACE_LIMIT}) is disabled on remote servers"
+            )));
+        }
         let actor = self.get_or_activate_actor(id)?;
         actor.eval_method(params, cancel)
     }
@@ -3374,7 +3475,7 @@ enum ActorJob {
         reply: Reply<PagedResult<ResourceEntry>>,
     },
     EvalMethod {
-        params: EvalMethodParams,
+        params: Box<EvalMethodParams>,
         cancel: Arc<AtomicBool>,
         reply: Reply<EvalReport>,
     },
@@ -4201,7 +4302,7 @@ impl ProjectActor {
         cancel: &AtomicBool,
     ) -> Result<EvalReport, ProjectError> {
         self.call_compute_cancellable(cancel, |cancel, reply| ActorJob::EvalMethod {
-            params,
+            params: Box::new(params),
             cancel,
             reply,
         })
@@ -4707,6 +4808,7 @@ struct ProjectContext<'a> {
     level1: &'a Level1Index,
     artifacts: &'a [Artifact],
     manifest: Option<AndroidManifest>,
+    signing_certs: OnceLock<Vec<Vec<u8>>>,
     resources: OnceLock<Result<Option<ResourceTable>, Box<str>>>,
     resource_annotations: OnceLock<Option<Arc<ResourceAnnotations>>>,
     resources_ready: &'a AtomicBool,
@@ -4904,6 +5006,7 @@ fn run_project_supervisor(init: SupervisorInit) {
         level1: &level1,
         artifacts: &artifacts,
         manifest,
+        signing_certs: OnceLock::new(),
         resources: OnceLock::new(),
         resource_annotations: OnceLock::new(),
         resources_ready: &init.resources_ready,
@@ -9075,6 +9178,129 @@ impl ProjectContext<'_> {
         self.resource_table_result().ok().flatten()
     }
 
+    /// Lazily extracts and caches DER-encoded X.509 signing certificates once per project.
+    fn signing_certs(&self) -> &[Vec<u8>] {
+        self.signing_certs
+            .get_or_init(|| self.extract_signing_certs())
+    }
+
+    fn extract_signing_certs(&self) -> Vec<Vec<u8>> {
+        // 1. Inspect open immutable APK/ZIP Artifact snapshots: prefer APK Signature Scheme
+        //    v2/v3, falling back to v1 JAR signing (`META-INF/*.RSA` / `*.DSA` / `*.EC`).
+        for art in self.artifacts {
+            if art.kind() != ArtifactKind::Zip {
+                continue;
+            }
+            let Some(zip) = art.zip() else {
+                continue;
+            };
+            let cd_offset = zip.central_directory().start;
+            let v2_v3 = extract_apk_sig_block_certs(art.bytes(), cd_offset);
+            if !v2_v3.is_empty() {
+                return v2_v3;
+            }
+
+            let mut v1_certs: Vec<Vec<u8>> = Vec::new();
+            let mut scanned = 0usize;
+            for entry in zip.entries().flatten() {
+                if entry.is_dir() {
+                    continue;
+                }
+                let name = entry.name();
+                if !is_v1_sig_archive_entry(&name) {
+                    continue;
+                }
+                scanned += 1;
+                if scanned > MAX_SIGNING_CERT_FILES {
+                    break;
+                }
+                if entry.uncompressed_size() > MAX_SIGNING_CERT_ENTRY_BYTES as u64 {
+                    continue;
+                }
+                let mut budget = MAX_SIGNING_CERT_ENTRY_BYTES as u64;
+                let Ok(data) = entry.read_within(&mut budget) else {
+                    continue;
+                };
+                if data.len() > MAX_SIGNING_CERT_ENTRY_BYTES {
+                    continue;
+                }
+                for cert in extract_pkcs7_certs(&data) {
+                    if v1_certs.len() >= MAX_SIGNING_CERTS {
+                        return v1_certs;
+                    }
+                    if !v1_certs.contains(&cert) {
+                        v1_certs.push(cert);
+                    }
+                }
+            }
+            if !v1_certs.is_empty() {
+                return v1_certs;
+            }
+        }
+
+        // 2. Fallback for unpacked APK directories (`META-INF/*.RSA` / `*.DSA` / `*.EC`),
+        //    rejecting symlinks and bounding each read to 1 MiB.
+        if self.canonical_input.is_dir() {
+            let meta_inf = self.canonical_input.join("META-INF");
+            let Ok(root_meta) = fs::symlink_metadata(&meta_inf) else {
+                return Vec::new();
+            };
+            if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+                return Vec::new();
+            }
+            let Ok(canonical_meta_inf) = fs::canonicalize(&meta_inf) else {
+                return Vec::new();
+            };
+            let Ok(rd) = fs::read_dir(&canonical_meta_inf) else {
+                return Vec::new();
+            };
+            let mut candidates: BTreeSet<String> = BTreeSet::new();
+            for entry in rd.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if is_pkcs7_sig_filename(&name) {
+                    push_capped_sorted(&mut candidates, &name, MAX_SIGNING_CERT_FILES);
+                }
+            }
+            let mut certs: Vec<Vec<u8>> = Vec::new();
+            for name in candidates {
+                let full = meta_inf.join(&name);
+                let Ok(meta) = fs::symlink_metadata(&full) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink()
+                    || !meta.file_type().is_file()
+                    || meta.len() > MAX_SIGNING_CERT_ENTRY_BYTES as u64
+                {
+                    continue;
+                }
+                let Ok(canonical_full) = fs::canonicalize(&full) else {
+                    continue;
+                };
+                if !canonical_full.starts_with(&canonical_meta_inf) {
+                    continue;
+                }
+                let Ok(raw) =
+                    read_bounded_regular_file(&canonical_full, MAX_SIGNING_CERT_ENTRY_BYTES)
+                else {
+                    continue;
+                };
+                for cert in extract_pkcs7_certs(&raw) {
+                    if certs.len() >= MAX_SIGNING_CERTS {
+                        return certs;
+                    }
+                    if !certs.contains(&cert) {
+                        certs.push(cert);
+                    }
+                }
+            }
+            return certs;
+        }
+
+        Vec::new()
+    }
+
     /// Lazily builds sanitized [`ResourceAnnotations`] once per project from [`resource_table`].
     fn resource_annotations_ref(&self) -> Option<&Arc<ResourceAnnotations>> {
         self.resource_annotations
@@ -9186,12 +9412,28 @@ impl ProjectContext<'_> {
             trace_calls: params.trace_calls,
             caller: params.caller.clone(),
         };
+        let setup_calls: Vec<EvalSetupCall> = params
+            .setup_calls
+            .iter()
+            .map(|sc| EvalSetupCall {
+                target: self.resolve_setup_call_target(&sc.target),
+                args: sc.args.clone(),
+            })
+            .collect();
         let opts = EvalOptions {
             min_sdk: params.min_sdk,
             silent_logging: params.silent_logging,
             wires: params.wires.clone(),
             overlays: params.overlays.clone(),
             target_method_override,
+            device: params.device.clone(),
+            use_runidbg: params.use_runidbg,
+            runidbg_path: params.runidbg_path.clone(),
+            setup_calls,
+            trace_limit: params.trace_limit,
+            trace_program_only: params.trace_program_only,
+            trace_include: params.trace_include.clone(),
+            trace_exclude: params.trace_exclude.clone(),
         };
         let apk_ctx = ServerApkContext { ctx: self };
         let lift = |mid: MethodId, fuel: &mut Fuel| -> Option<dexrs_ir::MethodIr> {
@@ -9200,6 +9442,39 @@ impl ProjectContext<'_> {
         eval_service
             .eval_method_with_options(self.program, &lift, Some(&apk_ctx), &req, &opts)
             .map_err(ProjectError::InvalidInput)
+    }
+
+    fn resolve_setup_call_target(&self, target: &EvalMethodOverride) -> EvalMethodOverride {
+        let has_renames = {
+            let active = self
+                .active_edits
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            !active.user_renames.classes.is_empty() || !active.user_renames.methods.is_empty()
+        };
+        if !has_renames {
+            return target.clone();
+        }
+        let as_target = match target {
+            EvalMethodOverride::FullDescriptor(desc) => {
+                EvalMethodTarget::FullDescriptor(desc.clone())
+            }
+            EvalMethodOverride::ByClassAndName {
+                class,
+                name,
+                descriptor,
+            } => EvalMethodTarget::ByClassAndName {
+                class: class.clone(),
+                name: name.clone(),
+                descriptor: descriptor.clone(),
+            },
+        };
+        match self.resolve_eval_method_target(&as_target) {
+            Ok(mid) => {
+                EvalMethodOverride::FullDescriptor(self.program.symbols().method_descriptor(mid))
+            }
+            Err(_) => target.clone(),
+        }
     }
 
     fn resolve_renamed_class(
@@ -12128,6 +12403,323 @@ impl EvalApkContext for ServerApkContext<'_> {
         self.ctx.manifest.as_ref().and_then(|m| m.min_sdk)
     }
 
+    fn version_name(&self) -> Option<&str> {
+        self.ctx
+            .manifest
+            .as_ref()
+            .and_then(|m| m.version_name.as_deref())
+    }
+
+    fn signing_certs(&self) -> Vec<Vec<u8>> {
+        self.ctx.signing_certs().to_vec()
+    }
+
+    fn native_lib(&self, filename: &str) -> Option<Vec<u8>> {
+        if !is_valid_native_lib_filename(filename) {
+            return None;
+        }
+        let archive_entry = format!("lib/arm64-v8a/{filename}");
+
+        // 1. Read from open immutable APK/ZIP Artifact snapshots.
+        for art in self.ctx.artifacts {
+            if art.kind() != ArtifactKind::Zip {
+                continue;
+            }
+            let Some(zip) = art.zip() else {
+                continue;
+            };
+            let Ok(Some(entry)) = zip.find(archive_entry.as_bytes()) else {
+                continue;
+            };
+            if entry.is_dir() || entry.uncompressed_size() > MAX_NATIVE_LIB_BYTES as u64 {
+                return None;
+            }
+            let mut budget = MAX_NATIVE_LIB_BYTES as u64;
+            let data = entry.read_within(&mut budget).ok()?;
+            if data.len() > MAX_NATIVE_LIB_BYTES {
+                return None;
+            }
+            return Some(data.to_vec());
+        }
+
+        // 2. Fallback for unpacked APK directories (`lib/arm64-v8a/<filename>`), rejecting
+        //    symlinks at every directory/file level.
+        if self.ctx.canonical_input.is_dir() {
+            let lib_dir = self.ctx.canonical_input.join("lib");
+            let lib_meta = fs::symlink_metadata(&lib_dir).ok()?;
+            if lib_meta.file_type().is_symlink() || !lib_meta.file_type().is_dir() {
+                return None;
+            }
+            let abi_dir = lib_dir.join("arm64-v8a");
+            let abi_meta = fs::symlink_metadata(&abi_dir).ok()?;
+            if abi_meta.file_type().is_symlink() || !abi_meta.file_type().is_dir() {
+                return None;
+            }
+            let canonical_abi_dir = fs::canonicalize(&abi_dir).ok()?;
+            let full = abi_dir.join(filename);
+            let file_meta = fs::symlink_metadata(&full).ok()?;
+            if file_meta.file_type().is_symlink()
+                || !file_meta.file_type().is_file()
+                || file_meta.len() > MAX_NATIVE_LIB_BYTES as u64
+            {
+                return None;
+            }
+            let canonical_full = fs::canonicalize(&full).ok()?;
+            if !canonical_full.starts_with(&canonical_abi_dir) {
+                return None;
+            }
+            return read_bounded_regular_file(&canonical_full, MAX_NATIVE_LIB_BYTES).ok();
+        }
+
+        None
+    }
+
+    fn list_native_libs(&self) -> Vec<String> {
+        let mut libs: BTreeSet<String> = BTreeSet::new();
+
+        // 1. Scan open immutable APK/ZIP Artifact snapshots.
+        for art in self.ctx.artifacts {
+            if art.kind() != ArtifactKind::Zip {
+                continue;
+            }
+            let Some(zip) = art.zip() else {
+                continue;
+            };
+            for entry in zip.entries().flatten() {
+                if entry.is_dir() {
+                    continue;
+                }
+                let name = entry.name();
+                if let Some(base) = name.strip_prefix("lib/arm64-v8a/") {
+                    if is_valid_native_lib_filename(base) {
+                        push_capped_sorted(&mut libs, base, MAX_NATIVE_LIBS_LIST);
+                    }
+                }
+            }
+        }
+        if !libs.is_empty() {
+            return libs.into_iter().collect();
+        }
+
+        // 2. Fallback for unpacked APK directories (`lib/arm64-v8a/`).
+        if self.ctx.canonical_input.is_dir() {
+            let lib_dir = self.ctx.canonical_input.join("lib");
+            let Ok(lib_meta) = fs::symlink_metadata(&lib_dir) else {
+                return Vec::new();
+            };
+            if lib_meta.file_type().is_symlink() || !lib_meta.file_type().is_dir() {
+                return Vec::new();
+            }
+            let abi_dir = lib_dir.join("arm64-v8a");
+            let Ok(abi_meta) = fs::symlink_metadata(&abi_dir) else {
+                return Vec::new();
+            };
+            if abi_meta.file_type().is_symlink() || !abi_meta.file_type().is_dir() {
+                return Vec::new();
+            }
+            let Ok(canonical_abi_dir) = fs::canonicalize(&abi_dir) else {
+                return Vec::new();
+            };
+            let Ok(rd) = fs::read_dir(&canonical_abi_dir) else {
+                return Vec::new();
+            };
+            for entry in rd.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !is_valid_native_lib_filename(&name) {
+                    continue;
+                }
+                let full = abi_dir.join(&name);
+                let Ok(meta) = fs::symlink_metadata(&full) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    continue;
+                }
+                push_capped_sorted(&mut libs, &name, MAX_NATIVE_LIBS_LIST);
+            }
+        }
+
+        libs.into_iter().collect()
+    }
+
+    fn raw_resource(&self, res_id: u32) -> Option<Vec<u8>> {
+        let table = self.ctx.resource_table()?;
+        let mut cur_id = res_id;
+        for _ in 0..8 {
+            let val = table.get(cur_id)?.value.as_deref()?;
+            if let Some(hex) = val.strip_prefix("@0x") {
+                if hex.len() == 8 {
+                    if let Ok(target_id) = u32::from_str_radix(hex, 16) {
+                        if target_id == cur_id {
+                            return None;
+                        }
+                        cur_id = target_id;
+                        continue;
+                    }
+                }
+            }
+            return self.read_apk_entry(val);
+        }
+        None
+    }
+
+    fn read_apk_entry(&self, entry_path: &str) -> Option<Vec<u8>> {
+        let normalized = validate_apk_entry_path(entry_path)?;
+
+        // 1. Read from open immutable APK/ZIP Artifact snapshots.
+        for art in self.ctx.artifacts {
+            if art.kind() != ArtifactKind::Zip {
+                continue;
+            }
+            let Some(zip) = art.zip() else {
+                continue;
+            };
+            let Ok(Some(entry)) = zip.find(normalized.as_bytes()) else {
+                continue;
+            };
+            if entry.is_dir() || entry.uncompressed_size() > MAX_APK_ENTRY_BYTES as u64 {
+                return None;
+            }
+            let mut budget = MAX_APK_ENTRY_BYTES as u64;
+            let data = entry.read_within(&mut budget).ok()?;
+            if data.len() > MAX_APK_ENTRY_BYTES {
+                return None;
+            }
+            return Some(data.to_vec());
+        }
+
+        // 2. Fallback for unpacked APK directories, rejecting symlinks at every level.
+        if self.ctx.canonical_input.is_dir() {
+            let canonical_root = fs::canonicalize(&self.ctx.canonical_input).ok()?;
+            let segments: Vec<&str> = normalized.split('/').collect();
+            let last_idx = segments.len().checked_sub(1)?;
+            let mut full = self.ctx.canonical_input.clone();
+            for (idx, seg) in segments.iter().enumerate() {
+                full.push(seg);
+                let meta = fs::symlink_metadata(&full).ok()?;
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                if idx < last_idx {
+                    if !meta.file_type().is_dir() {
+                        return None;
+                    }
+                } else if !meta.file_type().is_file() || meta.len() > MAX_APK_ENTRY_BYTES as u64 {
+                    return None;
+                }
+            }
+            let canonical_full = fs::canonicalize(&full).ok()?;
+            if !canonical_full.starts_with(&canonical_root) {
+                return None;
+            }
+            return read_bounded_regular_file(&canonical_full, MAX_APK_ENTRY_BYTES).ok();
+        }
+
+        None
+    }
+
+    fn apk_entry_size(&self, entry_path: &str) -> Option<u64> {
+        let normalized = validate_apk_entry_path(entry_path)?;
+
+        // 1. Read uncompressed size directly from ZIP central directory metadata (zero decompression).
+        for art in self.ctx.artifacts {
+            if art.kind() != ArtifactKind::Zip {
+                continue;
+            }
+            let Some(zip) = art.zip() else {
+                continue;
+            };
+            let Ok(Some(entry)) = zip.find(normalized.as_bytes()) else {
+                continue;
+            };
+            if entry.is_dir() {
+                return None;
+            }
+            return Some(entry.uncompressed_size());
+        }
+
+        // 2. Fallback for unpacked APK directories: walk segments rejecting symlinks, canonicalize
+        //    and prefix-check, then return filesystem metadata length (zero file reading).
+        if self.ctx.canonical_input.is_dir() {
+            let canonical_root = fs::canonicalize(&self.ctx.canonical_input).ok()?;
+            let segments: Vec<&str> = normalized.split('/').collect();
+            let last_idx = segments.len().checked_sub(1)?;
+            let mut full = self.ctx.canonical_input.clone();
+            let mut leaf_len = 0u64;
+            for (idx, seg) in segments.iter().enumerate() {
+                full.push(seg);
+                let meta = fs::symlink_metadata(&full).ok()?;
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                if idx < last_idx {
+                    if !meta.file_type().is_dir() {
+                        return None;
+                    }
+                } else if !meta.file_type().is_file() {
+                    return None;
+                } else {
+                    leaf_len = meta.len();
+                }
+            }
+            let canonical_full = fs::canonicalize(&full).ok()?;
+            if !canonical_full.starts_with(&canonical_root) {
+                return None;
+            }
+            return Some(leaf_len);
+        }
+
+        None
+    }
+
+    fn list_apk_entries(&self) -> Vec<String> {
+        let mut entries: BTreeSet<String> = BTreeSet::new();
+
+        // 1. Scan open immutable APK/ZIP Artifact snapshots.
+        for art in self.ctx.artifacts {
+            if art.kind() != ArtifactKind::Zip {
+                continue;
+            }
+            let Some(zip) = art.zip() else {
+                continue;
+            };
+            for entry in zip.entries().flatten() {
+                if entry.is_dir() {
+                    continue;
+                }
+                if let Some(normalized) = validate_apk_entry_path(&entry.name()) {
+                    push_capped_sorted(&mut entries, &normalized, MAX_APK_ENTRIES_LIST);
+                }
+            }
+        }
+        if !entries.is_empty() {
+            return entries.into_iter().collect();
+        }
+
+        // 2. Fallback for unpacked APK directories (symlink-safe recursive walk, depth <= 32).
+        if self.ctx.canonical_input.is_dir() {
+            if let Ok(canonical_root) = fs::canonicalize(&self.ctx.canonical_input) {
+                walk_unpacked_apk_entries(&canonical_root, &canonical_root, "", 0, &mut entries);
+            }
+        }
+
+        entries.into_iter().collect()
+    }
+
+    fn apk_bytes(&self) -> Option<&[u8]> {
+        for art in self.ctx.artifacts {
+            if art.kind() == ArtifactKind::Zip && art.zip().is_some() {
+                let bytes = art.bytes();
+                if bytes.len() <= MAX_MOUNTED_APK_BYTES {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    }
+
     fn dex_sources(&self) -> Option<Vec<EvalDexSource>> {
         let mut out = Vec::new();
         for art in self.ctx.artifacts {
@@ -12209,6 +12801,103 @@ impl EvalApkContext for ServerApkContext<'_> {
     }
 }
 
+/// Validates a relative APK archive entry path (stripping an optional single leading `'/'`).
+///
+/// Rejects empty paths, lengths exceeding [`MAX_APK_ENTRY_PATH_BYTES`] (1024 bytes), NUL bytes,
+/// backslashes, ASCII/Unicode control characters, Windows drive prefixes, empty segments, `.`,
+/// `..`, and any non-[`Component::Normal`] path component.
+fn validate_apk_entry_path(raw: &str) -> Option<String> {
+    let stripped = raw.strip_prefix('/').unwrap_or(raw);
+    if stripped.is_empty()
+        || stripped.len() > MAX_APK_ENTRY_PATH_BYTES
+        || stripped.contains('\0')
+        || stripped.contains('\\')
+        || stripped.chars().any(char::is_control)
+        || (stripped
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && stripped.as_bytes().get(1) == Some(&b':'))
+    {
+        return None;
+    }
+    let mut seg_count = 0usize;
+    for seg in stripped.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        seg_count += 1;
+    }
+    if seg_count == 0 {
+        return None;
+    }
+    let mut normal_count = 0usize;
+    for comp in Path::new(stripped).components() {
+        match comp {
+            Component::Normal(_) => normal_count += 1,
+            _ => return None,
+        }
+    }
+    if normal_count != seg_count {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
+/// Recursively lists regular files inside an unpacked APK directory without ever following
+/// symlinks, bounded to `depth <= MAX_APK_WALK_DEPTH` and `MAX_APK_ENTRIES_LIST` sorted paths.
+fn walk_unpacked_apk_entries(
+    canonical_root: &Path,
+    dir: &Path,
+    rel_prefix: &str,
+    depth: usize,
+    entries: &mut BTreeSet<String>,
+) {
+    if depth > MAX_APK_WALK_DEPTH {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let full = dir.join(&name);
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = if rel_prefix.is_empty() {
+            name
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        let Some(normalized) = validate_apk_entry_path(&rel) else {
+            continue;
+        };
+        if meta.file_type().is_dir() {
+            if depth < MAX_APK_WALK_DEPTH {
+                if let Ok(canonical_sub) = fs::canonicalize(&full) {
+                    if canonical_sub.starts_with(canonical_root) {
+                        walk_unpacked_apk_entries(
+                            canonical_root,
+                            &canonical_sub,
+                            &normalized,
+                            depth + 1,
+                            entries,
+                        );
+                    }
+                }
+            }
+        } else if meta.file_type().is_file() {
+            push_capped_sorted(entries, &normalized, MAX_APK_ENTRIES_LIST);
+        }
+    }
+}
+
 /// Validates a relative asset path under `assets/`, rejecting drive prefixes (e.g. `C:secret`),
 /// root `/`, `..`, `.`, empty segments, backslashes, NUL bytes, and any non-[`Component::Normal`]
 /// path component. Returns `(archive_path, relative_segments)`.
@@ -12245,6 +12934,73 @@ fn normalize_eval_asset_path(raw: &str) -> Option<(String, Vec<&str>)> {
     let mut archive_path = String::from("assets/");
     archive_path.push_str(&parts.join("/"));
     Some((archive_path, parts))
+}
+
+/// Returns `true` if `filename` is a direct JAR v1 signature block filename (`*.RSA`, `*.DSA`,
+/// or `*.EC`, ASCII case-insensitive) with a non-empty stem and no path separators.
+fn is_pkcs7_sig_filename(filename: &str) -> bool {
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains('\0')
+    {
+        return false;
+    }
+    let Some((stem, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && (ext.eq_ignore_ascii_case("rsa")
+            || ext.eq_ignore_ascii_case("dsa")
+            || ext.eq_ignore_ascii_case("ec"))
+}
+
+/// Returns `true` if a ZIP entry name is a direct child `META-INF/*.RSA|*.DSA|*.EC`
+/// (case-insensitive).
+fn is_v1_sig_archive_entry(entry_name: &str) -> bool {
+    let Some((dir, file)) = entry_name.split_once('/') else {
+        return false;
+    };
+    dir.eq_ignore_ascii_case("META-INF") && is_pkcs7_sig_filename(file)
+}
+
+/// Validates a native library basename under `lib/arm64-v8a/`: rejects path separators,
+/// `..`, NUL bytes, drive prefixes, lengths above 255, and names not ending in `.so`.
+fn is_valid_native_lib_filename(filename: &str) -> bool {
+    if filename.is_empty()
+        || filename.len() > 255
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+        || filename.contains('\0')
+        || (filename
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && filename.as_bytes().get(1) == Some(&b':'))
+        || Path::new(filename)
+            .extension()
+            .is_none_or(|ext| ext != "so")
+    {
+        return false;
+    }
+    let mut comps = Path::new(filename).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+/// Inserts `item` into `set` while keeping at most `cap` lexicographically smallest items.
+fn push_capped_sorted(set: &mut BTreeSet<String>, item: &str, cap: usize) {
+    if cap == 0 || set.contains(item) {
+        return;
+    }
+    if set.len() < cap {
+        set.insert(item.to_owned());
+    } else if let Some(last) = set.last() {
+        if item < last.as_str() {
+            set.pop_last();
+            set.insert(item.to_owned());
+        }
+    }
 }
 
 fn resolve_class_desc(program: &Program<'_>, desc: &str) -> Option<ClassId> {

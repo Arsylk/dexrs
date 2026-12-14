@@ -1,0 +1,314 @@
+//! Stateful interactive sandbox VM session (`SandboxSession`).
+//!
+//! Unlike a single-shot [`eval_sandbox_report`](crate::eval_sandbox_report) call,
+//! [`SandboxSession`] persists live heap objects, initialized classes and mutated static
+//! fields, in-memory `SharedPreferences`, loaded native libraries, an open Protocol v2
+//! [`JdkSession`], and an attached [`JniBridgeHost`] across multiple `.call(...)` invocations.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use dexrs_ir::{Fuel, MethodIr};
+use dexrs_model::{MethodId, Program};
+use dexrs_plugin::{
+    EvalApkContext, EvalArtifact, EvalRequest, EvalResponse, EvalStatus, JdkSession,
+};
+
+use crate::eval::{Effects, EvalCx, Evaluator};
+use crate::facts::EvalFacts;
+use crate::options::DeobfOptions;
+use crate::policy::{JniBridgeHost, SandboxHookHost, SandboxPolicy, VmPolicy};
+use crate::refusal::Reason;
+use crate::sandbox::{
+    MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL, MissingEnv, SandboxReport,
+    SandboxRootResult, SandboxState, collect_mutated_statics, run_sandbox_root,
+};
+use crate::stack::StackFrame;
+use crate::vfs::MAX_CAPTURED_ARTIFACTS;
+
+fn empty_facts() -> &'static EvalFacts {
+    static EMPTY_FACTS: OnceLock<EvalFacts> = OnceLock::new();
+    EMPTY_FACTS.get_or_init(EvalFacts::new)
+}
+
+fn opts_for_min_sdk(min_sdk: u32) -> &'static DeobfOptions {
+    static TABLE: OnceLock<Vec<DeobfOptions>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        (0u32..=64)
+            .map(|sdk| DeobfOptions {
+                min_sdk: sdk,
+                ..DeobfOptions::default()
+            })
+            .collect()
+    });
+    let idx = usize::try_from(min_sdk.min(64)).unwrap_or(37);
+    table.get(idx).unwrap_or_else(|| {
+        static FALLBACK: OnceLock<DeobfOptions> = OnceLock::new();
+        FALLBACK.get_or_init(|| DeobfOptions {
+            min_sdk: 37,
+            ..DeobfOptions::default()
+        })
+    })
+}
+
+/// Persistent interactive sandbox session retaining live heap objects, `<clinit>` & mutated
+/// static fields, in-memory `SharedPreferences`, loaded native libraries, an optional
+/// Protocol v2 [`JdkSession`], and an optional [`JniBridgeHost`] across multiple
+/// [`call`](Self::call) invocations.
+pub struct SandboxSession<'a, 'p> {
+    ev: Evaluator<'a, 'p>,
+    jdk_session: Option<&'a dyn JdkSession>,
+}
+
+impl<'a, 'p> SandboxSession<'a, 'p> {
+    /// Creates a new stateful sandbox session configured in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox).
+    #[must_use]
+    pub fn new(
+        program: &'a Program<'p>,
+        lift: &'a (dyn Fn(MethodId, &mut Fuel) -> Option<MethodIr> + Sync),
+        session: Option<&'a dyn JdkSession>,
+        apk_ctx: Option<&'a dyn EvalApkContext>,
+        policy: SandboxPolicy,
+    ) -> Self {
+        let cx = EvalCx {
+            program,
+            facts: empty_facts(),
+            opts: opts_for_min_sdk(policy.min_sdk),
+            lift,
+        };
+        let sandbox_opts = DeobfOptions {
+            min_sdk: policy.min_sdk,
+            ..DeobfOptions::default()
+        };
+        let mut vm_policy = VmPolicy::sandbox();
+        vm_policy.sandbox = policy;
+
+        let mut ev = Evaluator::new(cx);
+        ev.policy = vm_policy;
+        ev.sandbox_opts = Some(sandbox_opts);
+        ev.sandbox = Some(SandboxState::new(session, apk_ctx, Vec::new(), false));
+        Self {
+            ev,
+            jdk_session: session,
+        }
+    }
+
+    /// Attaches an external [`SandboxHookHost`] consulted before method dispatch on every call.
+    #[must_use]
+    pub fn with_hook_host(mut self, host: &'a mut dyn SandboxHookHost) -> Self {
+        self.ev = self.ev.with_hook_host(host);
+        self
+    }
+
+    /// Attaches an external [`JniBridgeHost`] (for example `runidbg`) for `System.loadLibrary`,
+    /// `System.load`, and `ACC_NATIVE` invocations across this session.
+    #[must_use]
+    pub fn with_jni_bridge(mut self, bridge: &'a mut dyn JniBridgeHost) -> Self {
+        self.ev = self.ev.with_jni_bridge(bridge);
+        self
+    }
+
+    /// Returns the [`SandboxPolicy`] active on this session.
+    #[must_use]
+    pub fn policy(&self) -> &SandboxPolicy {
+        &self.ev.policy.sandbox
+    }
+
+    /// Returns the set of native library names/paths loaded via `System.loadLibrary` /
+    /// `System.load` in this session so far.
+    #[must_use]
+    pub fn loaded_libraries(&self) -> Option<&BTreeSet<String>> {
+        self.ev.sandbox.as_ref().map(|sb| &sb.android.loaded_libs)
+    }
+
+    /// Returns all files currently stored in the session's in-memory virtual filesystem
+    /// (`normalized_path -> shared bytes`).
+    #[must_use]
+    pub fn vfs_files(&self) -> Option<&BTreeMap<String, Rc<[u8]>>> {
+        self.ev.sandbox.as_ref().map(|sb| sb.vfs.files())
+    }
+
+    /// Returns all binary artifacts captured during this session so far (dynamic stage-2
+    /// DEX/JAR payloads plus written VFS files).
+    #[must_use]
+    pub fn artifacts(&self) -> Vec<EvalArtifact> {
+        self.ev
+            .sandbox
+            .as_ref()
+            .map_or_else(Vec::new, |sb| sb.vfs.all_artifacts())
+    }
+
+    /// Invokes `req.method` with `req.args` inside this live sandbox session, preserving heap
+    /// objects, initialized classes, mutated statics, `SharedPreferences`, loaded native
+    /// libraries, and any active Protocol v2 [`JdkSession`].
+    #[must_use]
+    pub fn call(&mut self, req: &EvalRequest) -> SandboxReport {
+        let budget = req.max_fuel.min(MAX_SANDBOX_FUEL);
+        let max_depth = req.max_depth.clamp(1, MAX_SANDBOX_DEPTH);
+
+        // Reset ONLY per-call transient state; preserve Heap, StaticStore, SharedPreferences,
+        // Android objects, loaded_libs, active_session, hook_host, and jni_bridge.
+        self.ev.fuel = Fuel::new(budget);
+        self.ev.policy.max_depth = max_depth;
+        self.ev.stack.clear();
+        self.ev.call_stack.clear();
+        self.ev.guards.clear();
+        self.ev.pending_exception = None;
+        self.ev.reflect_depth = 0;
+        self.ev.wired_active.clear();
+        self.ev.missing_env.clear();
+        self.ev.effects = Effects::default();
+        self.ev.init_log.clear();
+        self.ev.receiver_log.clear();
+        self.ev.in_jni_bridge = false;
+        self.ev.caller_frame = req.caller.as_ref().map(StackFrame::from_override);
+
+        if let Some(sb) = &mut self.ev.sandbox {
+            sb.mocks.clone_from(&req.mocks);
+            sb.trace_calls = req.trace_calls;
+            sb.trace.clear();
+            sb.refusal_detail = None;
+            sb.session = if req.use_jdk_helper {
+                self.jdk_session
+            } else {
+                None
+            };
+        }
+
+        let program = self.ev.cx.program;
+        let outcome = run_sandbox_root(&mut self.ev, program, req);
+        let fuel_used = budget.saturating_sub(self.ev.fuel.remaining());
+        let mutated_statics = collect_mutated_statics(&self.ev, program);
+        let trace = self
+            .ev
+            .sandbox
+            .as_mut()
+            .map_or_else(Vec::new, |s| std::mem::take(&mut s.trace));
+        let refusal_detail = self
+            .ev
+            .sandbox
+            .as_mut()
+            .and_then(|s| s.refusal_detail.take());
+        let mut missing_env = std::mem::take(&mut self.ev.missing_env);
+        let bridge_artifacts = if let Some(bridge) = self.ev.jni_bridge.as_mut() {
+            merge_missing_env(&mut missing_env, bridge.take_diagnostics());
+            bridge.take_artifacts()
+        } else {
+            Vec::new()
+        };
+        if let Some(sb) = self.ev.sandbox.as_mut() {
+            for art in &bridge_artifacts {
+                sb.vfs
+                    .record_artifact(art.kind, art.path.clone(), art.bytes.clone());
+            }
+        }
+        let mut artifacts = self
+            .ev
+            .sandbox
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.vfs.all_artifacts());
+        merge_artifacts(&mut artifacts, bridge_artifacts);
+
+        let response = match outcome {
+            Ok(SandboxRootResult::Void) => EvalResponse {
+                status: EvalStatus::Void,
+                value: None,
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: None,
+                trace,
+                mutated_statics,
+                fuel_used,
+            },
+            Ok(SandboxRootResult::Value(w)) => EvalResponse {
+                status: EvalStatus::Returned,
+                value: Some(w),
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: None,
+                trace,
+                mutated_statics,
+                fuel_used,
+            },
+            Err(refusal) => {
+                if refusal.reason == Reason::Throws {
+                    if let Some(exc_id) = self.ev.pending_exception.take() {
+                        if let Some(info) = self.ev.heap.exception_info(exc_id) {
+                            let frames = info
+                                .stack
+                                .iter()
+                                .map(|f| f.to_string().into_boxed_str())
+                                .collect();
+                            return SandboxReport {
+                                response: EvalResponse {
+                                    status: EvalStatus::Threw,
+                                    value: None,
+                                    threw_class: Some(info.class),
+                                    threw_message: info.message,
+                                    stack_trace: frames,
+                                    refusal: None,
+                                    trace,
+                                    mutated_statics,
+                                    fuel_used,
+                                },
+                                missing_env,
+                                artifacts,
+                            };
+                        }
+                    }
+                }
+                let msg = refusal_detail.unwrap_or_else(|| refusal.to_string().into_boxed_str());
+                EvalResponse {
+                    status: EvalStatus::Refused,
+                    value: None,
+                    threw_class: None,
+                    threw_message: None,
+                    stack_trace: Vec::new(),
+                    refusal: Some(msg),
+                    trace,
+                    mutated_statics,
+                    fuel_used,
+                }
+            }
+        };
+
+        SandboxReport {
+            response,
+            missing_env,
+            artifacts,
+        }
+    }
+}
+
+fn merge_missing_env(dst: &mut Vec<MissingEnv>, extra: Vec<MissingEnv>) {
+    for entry in extra {
+        if dst.len() >= MAX_MISSING_ENV {
+            break;
+        }
+        if !dst.iter().any(|existing| {
+            existing.kind == entry.kind
+                && existing.class == entry.class
+                && existing.name == entry.name
+                && existing.descriptor == entry.descriptor
+        }) {
+            dst.push(entry);
+        }
+    }
+}
+
+fn merge_artifacts(dst: &mut Vec<EvalArtifact>, extra: Vec<EvalArtifact>) {
+    for entry in extra {
+        if dst.len() >= MAX_CAPTURED_ARTIFACTS {
+            break;
+        }
+        if !dst
+            .iter()
+            .any(|existing| existing.kind == entry.kind && existing.path == entry.path)
+        {
+            dst.push(entry);
+        }
+    }
+}

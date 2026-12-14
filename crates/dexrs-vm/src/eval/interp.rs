@@ -171,6 +171,11 @@ impl<'a> Evaluator<'a, '_> {
         if jdk::is_jdk_exception_subtype(exc_class, catch_desc) {
             return Ok(true);
         }
+        if self.is_sandbox()
+            && crate::android_sandbox::is_android_exception_subtype(exc_class, catch_desc)
+        {
+            return Ok(true);
+        }
         let p = self.cx.program;
         let s = p.symbols();
         if let Some(exc_ty) = s.lookup_type(exc_class) {
@@ -674,7 +679,7 @@ impl<'a> Evaluator<'a, '_> {
                     );
                 }
                 let n = n as usize;
-                if n > jdk::MAX_SIZE_ARG || n > self.cx.opts.max_table_size as usize {
+                if n > jdk::MAX_SIZE_ARG || n > self.effective_opts().max_table_size as usize {
                     return refuse(Reason::Size, "new-array");
                 }
                 self.charge(n as u64)?;
@@ -786,7 +791,40 @@ impl<'a> Evaluator<'a, '_> {
                 dst, obj, field, ..
             } => {
                 let o = read(frame, obj)?;
-                let (key, ty) = self.instance_field(field)?;
+                if self.is_sandbox() {
+                    if o.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "iget on null",
+                        );
+                    }
+                    if let Some(val) = self.try_android_instance_get(&o, field)? {
+                        write(frame, dst, val);
+                        return Ok(());
+                    }
+                }
+                let (key, ty) = match self.instance_field(field) {
+                    Ok(pair) => pair,
+                    Err(r) => {
+                        if self.is_sandbox() && r.reason == Reason::Unmodelled {
+                            let s = self.cx.program.symbols();
+                            if let Some(fs) = s.get_field(field) {
+                                let cls = s.type_desc(fs.class).to_owned();
+                                let fname = s.get_string(fs.name).unwrap_or("").to_owned();
+                                let fty = s.type_desc(fs.ty).to_owned();
+                                self.record_missing_env(
+                                    crate::sandbox::MissingEnvKind::InstanceField,
+                                    &cls,
+                                    &fname,
+                                    &fty,
+                                    r.to_string(),
+                                );
+                            }
+                        }
+                        return Err(r);
+                    }
+                };
                 let v = self.instance_get(&o, key, ty)?;
                 write(frame, dst, v);
                 Ok(())
@@ -1061,6 +1099,11 @@ impl<'a> Evaluator<'a, '_> {
         key: FieldId,
         ty: &str,
     ) -> EvalResult<EvalValue> {
+        if self.is_sandbox() && !o.is_null() {
+            if let Some(val) = self.try_android_instance_get(o, key)? {
+                return Ok(val);
+            }
+        }
         match o {
             o if o.is_null() => {
                 self.throw_runtime("Ljava/lang/NullPointerException;", None, "iget on null")
@@ -1085,7 +1128,7 @@ impl<'a> Evaluator<'a, '_> {
         }
     }
 
-    fn instance_put(
+    pub(crate) fn instance_put(
         &mut self,
         o: &EvalValue,
         key: FieldId,
@@ -1391,6 +1434,11 @@ impl<'a> Evaluator<'a, '_> {
                 let id = self.heap.alloc(Obj::Uninit(class))?;
                 Ok(EvalValue::Ref(id))
             }
+            d if self.is_sandbox() && crate::android_sandbox::is_constructible_android_class(d) => {
+                let class = self.class_name(ty);
+                let id = self.heap.alloc(Obj::Uninit(class))?;
+                Ok(EvalValue::Ref(id))
+            }
             _ if self.has_sandbox_session() => {
                 // In Sandbox mode with a Protocol v2 JdkSession, allow creating an uninit
                 // shell whose `<init>` delegates to the session whitelist.
@@ -1544,6 +1592,9 @@ impl<'a> Evaluator<'a, '_> {
         }
         if sup.starts_with('[') {
             return Ok(false);
+        }
+        if self.is_sandbox() && crate::android_sandbox::is_android_sandbox_subtype(sub, sup) {
+            return Ok(true);
         }
         let s = self.cx.program.symbols();
         let (Some(a), Some(b)) = (s.lookup_type(sub), s.lookup_type(sup)) else {

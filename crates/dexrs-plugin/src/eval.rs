@@ -452,6 +452,24 @@ pub enum EvalMethodOverride {
 }
 
 /// Extended sandbox options for [`EvalService::eval_method_with_options`].
+/// One setup call executed in order inside the same stateful sandbox session before the main target
+/// method (persisting initialized statics, `SharedPreferences`, heap objects, and loaded `.so`s).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalSetupCall {
+    /// Target setup method selector (descriptor or `class` + `name`).
+    pub target: EvalMethodOverride,
+    /// Arguments passed to the setup call in declaration order.
+    pub args: Vec<WireValue>,
+}
+
+/// Default maximum number of call-trace entries recorded during interactive sandbox evaluation
+/// (`8_192`; set [`EvalOptions::trace_limit`] to `None` for unlimited tracing bounded only by
+/// `max_fuel`).
+pub const DEFAULT_EVAL_TRACE_LIMIT: usize = 8_192;
+
+/// Extended options for interactive sandbox evaluation beyond the base [`EvalRequest`]
+/// (minimum API level, silent logging, method wires, non-mutating overlays, device profile,
+/// setup calls, call-trace limits/filters, and optional `runidbg` ARM64 co-emulation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvalOptions {
     /// Minimum Android API level (`None` inherits manifest `minSdkVersion` or defaults to `21`).
@@ -466,6 +484,26 @@ pub struct EvalOptions {
     /// Optional target method selector when the entry method itself lives in an overlay class not
     /// present in the base target program.
     pub target_method_override: Option<EvalMethodOverride>,
+    /// Optional Android device profile preset (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`).
+    pub device: Option<String>,
+    /// Whether to bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli`
+    /// ARM64 emulator subprocess with bidirectional JNI callbacks.
+    pub use_runidbg: bool,
+    /// Explicit path to the `runidbg-cli` binary (auto-discovered when `None`).
+    pub runidbg_path: Option<PathBuf>,
+    /// Ordered setup calls run in the same stateful `SandboxSession` before the main target call.
+    pub setup_calls: Vec<EvalSetupCall>,
+    /// Maximum call-trace entries recorded when `trace_calls` is enabled (`None` = unlimited,
+    /// bounded only by `max_fuel`; defaults to `Some(DEFAULT_EVAL_TRACE_LIMIT)` = `Some(8_192)`).
+    pub trace_limit: Option<usize>,
+    /// When `true`, only record calls targeting program/overlay DEX methods (skip JDK/framework).
+    pub trace_program_only: bool,
+    /// Non-empty include patterns (OR-matched substring against DEX method descriptor or dotted
+    /// class name) applied before consuming `trace_limit`.
+    pub trace_include: Vec<String>,
+    /// Exclude patterns (substring against DEX method descriptor or dotted class name; wins over
+    /// `trace_include`) applied before consuming `trace_limit`.
+    pub trace_exclude: Vec<String>,
 }
 
 impl Default for EvalOptions {
@@ -476,6 +514,14 @@ impl Default for EvalOptions {
             wires: Vec::new(),
             overlays: Vec::new(),
             target_method_override: None,
+            device: None,
+            use_runidbg: false,
+            runidbg_path: None,
+            setup_calls: Vec::new(),
+            trace_limit: Some(DEFAULT_EVAL_TRACE_LIMIT),
+            trace_program_only: false,
+            trace_include: Vec::new(),
+            trace_exclude: Vec::new(),
         }
     }
 }
@@ -497,6 +543,58 @@ pub trait EvalApkContext: Send + Sync {
 
     /// The APK's manifest `minSdkVersion`, if available.
     fn min_sdk(&self) -> Option<u32> {
+        None
+    }
+
+    /// The APK's manifest `versionName`, if available.
+    fn version_name(&self) -> Option<&str> {
+        None
+    }
+
+    /// DER-encoded X.509 signing certificates extracted from the APK (`META-INF/*.RSA` /
+    /// `*.DSA` / `*.EC` PKCS#7 `SignedData` or APK Signature Scheme v2/v3), if available.
+    fn signing_certs(&self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
+    /// Reads an ARM64 native library from the APK's `lib/arm64-v8a/` directory by filename
+    /// (e.g. `"libfoo.so"`), bounded to a safe maximum size.
+    fn native_lib(&self, _filename: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Lists ARM64 native library filenames present under `lib/arm64-v8a/` in the APK.
+    fn list_native_libs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Reads a raw resource (e.g. `res/raw/*`) by its 32-bit Android resource ID, bounded to a
+    /// safe maximum size.
+    fn raw_resource(&self, _res_id: u32) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Reads an arbitrary entry from the APK ZIP archive by relative entry path (e.g.
+    /// `"AndroidManifest.xml"`, `"classes.dex"`, `"assets/cfg.bin"`), bounded to a safe maximum
+    /// size.
+    fn read_apk_entry(&self, _entry_path: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Returns the uncompressed byte size of an APK entry from archive/filesystem metadata
+    /// without decompressing its payload, if available.
+    fn apk_entry_size(&self, _entry_path: &str) -> Option<u64> {
+        None
+    }
+
+    /// Lists entry names present in the APK ZIP archive (sorted, bounded).
+    fn list_apk_entries(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Raw APK/ZIP container bytes when opened from a memory-mapped archive, allowing native
+    /// bridges such as `runidbg` to mount `/data/app/<pkg>/base.apk` into `emu.vfs`.
+    fn apk_bytes(&self) -> Option<&[u8]> {
         None
     }
 
@@ -586,14 +684,53 @@ pub struct EvalResponse {
     pub fuel_used: u64,
 }
 
+/// Category of a binary artifact captured during sandbox evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EvalArtifactKind {
+    /// A file written to the sandbox's in-memory virtual filesystem (`FileOutputStream`, etc.).
+    VfsFile,
+    /// A DEX payload passed to `InMemoryDexClassLoader`, `DexClassLoader`, or `DexFile`.
+    DynamicDex,
+    /// A JAR/ZIP payload passed to `DexClassLoader`, `PathClassLoader`, or `DexFile`.
+    DynamicJar,
+}
+
+impl EvalArtifactKind {
+    /// Stable lowercase wire label used in CLI JSON and MCP/LSP responses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::VfsFile => "vfs_file",
+            Self::DynamicDex => "dynamic_dex",
+            Self::DynamicJar => "dynamic_jar",
+        }
+    }
+}
+
+/// One binary artifact captured during sandbox execution (a dropped VFS file or dynamically
+/// loaded stage-2 DEX/JAR payload).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalArtifact {
+    /// Artifact category.
+    pub kind: EvalArtifactKind,
+    /// Virtual path or descriptive label (e.g. `"/data/data/com.app/files/stage2.dex"` or
+    /// `"in-memory-dex-0.dex"`).
+    pub path: Box<str>,
+    /// Raw artifact bytes (bounded by the sandbox's VFS/artifact byte cap).
+    pub bytes: Vec<u8>,
+}
+
 /// Rich result of one interactive method evaluation, pairing [`EvalResponse`] with structured
-/// [`EvalMissingEnv`] diagnostics.
+/// [`EvalMissingEnv`] diagnostics and captured [`EvalArtifact`] payloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvalReport {
     /// Standard evaluation response.
     pub response: EvalResponse,
     /// Deduplicated missing-environment diagnostics collected during sandbox execution.
     pub missing_env: Vec<EvalMissingEnv>,
+    /// Binary artifacts captured during sandbox execution (dropped VFS files and dynamically
+    /// loaded stage-2 DEX/JAR payloads).
+    pub artifacts: Vec<EvalArtifact>,
 }
 
 impl From<EvalResponse> for EvalReport {
@@ -601,6 +738,7 @@ impl From<EvalResponse> for EvalReport {
         Self {
             response,
             missing_env: Vec::new(),
+            artifacts: Vec::new(),
         }
     }
 }
@@ -622,11 +760,12 @@ pub trait EvalService: Send + Sync {
     ) -> EvalResponse;
 
     /// Evaluates `req.method` with extended sandbox options (`min_sdk`, `silent_logging`, `wires`,
-    /// `overlays`) and returns structured [`EvalMissingEnv`] diagnostics.
+    /// `overlays`, `setup_calls`, `runidbg`) and returns structured [`EvalMissingEnv`] diagnostics.
     ///
-    /// The default implementation fails closed whenever `opts` requests overlays, wires, or a
-    /// target method override so backends that do not implement extended evaluation never silently
-    /// execute a placeholder method ID or ignore redirects.
+    /// The default implementation fails closed whenever `opts` requests overlays, wires, a target
+    /// method override, setup calls, or `runidbg` co-emulation so backends that do not implement
+    /// extended evaluation never silently execute a placeholder method ID or ignore redirects,
+    /// setup calls, or native bridging.
     ///
     /// # Errors
     ///
@@ -646,9 +785,12 @@ pub trait EvalService: Send + Sync {
         if !opts.overlays.is_empty()
             || !opts.wires.is_empty()
             || opts.target_method_override.is_some()
+            || !opts.setup_calls.is_empty()
+            || opts.use_runidbg
+            || opts.runidbg_path.is_some()
         {
             return Err(
-                "this eval backend does not support overlays, wires, or target overrides"
+                "this eval backend does not support overlays, wires, target overrides, setup calls, or runidbg"
                     .to_owned(),
             );
         }
@@ -818,6 +960,11 @@ mod tests {
         assert!(opts.wires.is_empty());
         assert!(opts.overlays.is_empty());
         assert!(opts.target_method_override.is_none());
+        assert_eq!(opts.trace_limit, Some(DEFAULT_EVAL_TRACE_LIMIT));
+        assert_eq!(DEFAULT_EVAL_TRACE_LIMIT, 8_192);
+        assert!(!opts.trace_program_only);
+        assert!(opts.trace_include.is_empty());
+        assert!(opts.trace_exclude.is_empty());
     }
 
     #[test]
@@ -909,6 +1056,36 @@ mod tests {
         };
         assert!(
             svc.eval_method_with_options(&program, &lift, None, &req, &with_override)
+                .is_err()
+        );
+
+        let with_setup = EvalOptions {
+            setup_calls: vec![EvalSetupCall {
+                target: EvalMethodOverride::FullDescriptor("La/A;->init()V".to_owned()),
+                args: Vec::new(),
+            }],
+            ..EvalOptions::default()
+        };
+        assert!(
+            svc.eval_method_with_options(&program, &lift, None, &req, &with_setup)
+                .is_err()
+        );
+
+        let with_runidbg = EvalOptions {
+            use_runidbg: true,
+            ..EvalOptions::default()
+        };
+        assert!(
+            svc.eval_method_with_options(&program, &lift, None, &req, &with_runidbg)
+                .is_err()
+        );
+
+        let with_runidbg_path = EvalOptions {
+            runidbg_path: Some(PathBuf::from("/usr/local/bin/runidbg-cli")),
+            ..EvalOptions::default()
+        };
+        assert!(
+            svc.eval_method_with_options(&program, &lift, None, &req, &with_runidbg_path)
                 .is_err()
         );
     }

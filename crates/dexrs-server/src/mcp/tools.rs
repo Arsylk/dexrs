@@ -16,8 +16,10 @@ use crate::axml::AndroidManifest;
 use crate::cache::CachedMethodVerdict;
 use crate::edits::{CommentKind, RenameKind};
 use crate::eval_json::{
-    DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json, parse_eval_args,
-    parse_eval_caller, parse_eval_min_sdk, parse_eval_mocks, parse_eval_overlays, parse_eval_wires,
+    DEFAULT_EVAL_TRACE_LIMIT, DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json,
+    parse_eval_args, parse_eval_caller, parse_eval_device, parse_eval_min_sdk, parse_eval_mocks,
+    parse_eval_overlays, parse_eval_runidbg_path, parse_eval_setup_calls, parse_eval_trace_filters,
+    parse_eval_trace_limit, parse_eval_wires,
 };
 use crate::filter::BUILTIN_PRESETS;
 use crate::index::{
@@ -2615,7 +2617,21 @@ fn tool_eval_method(
     let max_depth =
         opt_usize_clamped(args, "max_depth", DEFAULT_EVAL_MAX_DEPTH, 1, MAX_EVAL_DEPTH)?;
     let use_jdk_helper = opt_bool(args, "use_jdk_helper")?.unwrap_or(DEFAULT_USE_JDK_HELPER);
-    let trace_calls = opt_bool(args, "trace_calls")?.unwrap_or(false);
+    let explicit_trace_calls = opt_bool(args, "trace_calls")?;
+    let (trace_limit, trace_limit_set) = match args.get("trace_limit") {
+        None => (Some(DEFAULT_EVAL_TRACE_LIMIT), false),
+        Some(v) => (parse_eval_trace_limit(v).map_err(invalid_params)?, true),
+    };
+    let trace_program_only = opt_bool(args, "trace_program_only")?.unwrap_or(false);
+    let trace_include = parse_eval_trace_filters(args.get("trace_include"), "trace_include")
+        .map_err(invalid_params)?;
+    let trace_exclude = parse_eval_trace_filters(args.get("trace_exclude"), "trace_exclude")
+        .map_err(invalid_params)?;
+    let any_trace_opt = trace_limit_set
+        || trace_program_only
+        || !trace_include.is_empty()
+        || !trace_exclude.is_empty();
+    let trace_calls = explicit_trace_calls.unwrap_or(any_trace_opt);
     let caller = match args.get("caller") {
         None | Some(JsonValue::Null) => None,
         Some(v) => Some(parse_eval_caller(v).map_err(invalid_params)?),
@@ -2633,6 +2649,10 @@ fn tool_eval_method(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
     };
+    let device = parse_eval_device(args.get("device")).map_err(invalid_params)?;
+    let use_runidbg = opt_bool(args, "use_runidbg")?.unwrap_or(false);
+    let runidbg_path = parse_eval_runidbg_path(args.get("runidbg_path")).map_err(invalid_params)?;
+    let setup_calls = parse_eval_setup_calls(args.get("setup_calls")).map_err(invalid_params)?;
 
     let params = EvalMethodParams {
         target,
@@ -2647,6 +2667,14 @@ fn tool_eval_method(
         silent_logging,
         wires,
         overlays,
+        device,
+        use_runidbg,
+        runidbg_path,
+        setup_calls,
+        trace_limit,
+        trace_program_only,
+        trace_include,
+        trace_exclude,
     };
 
     let report = match manager.eval_method_report(&pid, params, cancel) {

@@ -7,7 +7,8 @@
 //!
 //! Hard crate invariants (`docs/VM.md` §1, `docs/ARCHITECTURE.md` §2):
 //! - `#![forbid(unsafe_code)]` and `#![deny(clippy::print_stdout)]`.
-//! - Depends only on `dexrs-plugin`, `dexrs-model`, `dexrs-ir`, and `sha2`.
+//! - Depends only on `dexrs-plugin`, `dexrs-model`, `dexrs-ir`, workspace-internal `dexrs-json`,
+//!   `miniz_oxide`, and `sha2`.
 //! - Never spawns processes, touches the filesystem, or depends on `dexrs-decompile`,
 //!   `dexrs-lift`, or `dexrs-server`.
 
@@ -25,6 +26,7 @@
     )
 )]
 
+pub mod android_sandbox;
 pub mod eval;
 pub mod facts;
 pub mod jdk;
@@ -35,11 +37,14 @@ pub mod prefix;
 pub mod reflect;
 pub mod refusal;
 pub mod sandbox;
+pub mod session;
 pub mod stack;
 pub mod statics;
 pub mod value;
+pub mod vfs;
 
-pub use dexrs_plugin::{StageFacts, WireArray, WireValue};
+pub use android_sandbox::{MAX_ANDROID_JSON_NODES, PrefValue};
+pub use dexrs_plugin::{EvalArtifact, EvalArtifactKind, StageFacts, WireArray, WireValue};
 pub use eval::{
     CallArg, CallOutcome, Effects, EvalCx, Evaluator, Frame, MAX_DEPTH, MEMO_LIMIT,
     OutParamOutcome, Provenance, Returned, RootCall, arith,
@@ -51,7 +56,8 @@ pub use facts::{
 };
 pub use options::DeobfOptions;
 pub use policy::{
-    EvalMode, HookAction, HookCall, MemberKey, MethodWire, SandboxHookHost, SandboxPolicy, VmPolicy,
+    DEFAULT_TRACE_LIMIT, DeviceProfile, EvalMode, HookAction, HookCall, JniBridgeHost, JniVmView,
+    MemberKey, MethodWire, NativeCall, SandboxHookHost, SandboxPolicy, TraceConfig, VmPolicy,
 };
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use refusal::{EvalResult, Reason, Refusal, refuse};
@@ -60,10 +66,15 @@ pub use sandbox::{
     MissingEnvKind, SandboxReport, SandboxRequest, escape_non_ascii_unicode, eval_sandbox,
     eval_sandbox_report, unescape_java_unicode,
 };
+pub use session::SandboxSession;
 pub use stack::StackFrame;
 pub use statics::{ClinitState, StaticStore};
 pub use value::{
     ArrData, ArrayObj, B64Variant, BoxKind, CharsetKind, DigestAlg, EXPORT_LIMIT, EvalValue,
     Exported, HEAP_LIMIT, Heap, MemberHandle, Obj, ObjId, OpaqueId, Origin, ScratchObj, array_fits,
     box_value, is_reference, wire_units,
+};
+pub use vfs::{
+    MAX_CAPTURED_ARTIFACTS, MAX_VFS_FILES, MAX_VFS_TOTAL_BYTES, MAX_ZIP_ENTRIES,
+    MAX_ZIP_ENTRY_BYTES, SandboxVfs, ZipEntryInfo, ZipReadError,
 };

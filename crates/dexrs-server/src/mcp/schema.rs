@@ -987,7 +987,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
         ),
         tool_def(
             "eval_method",
-            "Evaluate a DEX method in an isolated, fuel-bounded sandbox with optional typed arguments, member mocks, declarative method wires, non-mutating `.dex`/`.java` overlays (Java overlays are compiled locally in an isolated workspace into ephemeral in-memory DEX without mutating the target APK/project, and may `import dexrs.Vm;` to invoke obfuscated/Unicode/keyword target APK methods and fields dynamically), caller frame override, silent logging stubs, read-only APK manifest/resources/assets context, allowlisted JVM helper delegation (enabled by default), and structured `missing_env` diagnostics. Supports `\\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) across `method`, `class`, `name`, `descriptor`, `wires`, and `mocks`, resolves analyst-renamed class/method names from `rename_symbol`, and suggests confusable homoglyph matches on method-not-found.",
+            "Evaluate a DEX method in an isolated, fuel-bounded sandbox with optional typed arguments, member mocks, declarative method wires, non-mutating `.dex`/`.java` overlays (Java overlays are compiled locally in an isolated workspace into ephemeral in-memory DEX without mutating the target APK/project, and may `import dexrs.Vm;` to invoke obfuscated/Unicode/keyword target APK methods and fields dynamically), Android device profiles (`device`), ordered stateful `setup_calls` call chains, optional `runidbg-cli` ARM64 native co-emulation (`use_runidbg` / `runidbg_path`, local sessions only), caller frame override, silent logging stubs, read-only APK manifest/resources/assets context, allowlisted JVM helper delegation (enabled by default), and structured `missing_env` diagnostics. Supports `\\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) across `method`, `class`, `name`, `descriptor`, `wires`, `mocks`, and `setup_calls`, resolves analyst-renamed class/method names from `rename_symbol`, and suggests confusable homoglyph matches on method-not-found.",
             schema_obj(
                 vec![
                     ("project_id", prop_project_id()),
@@ -1147,10 +1147,137 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                         ]),
                     ),
                     (
+                        "device",
+                        prop_enum(
+                            "Optional Android device profile preset (case-insensitive; configures android.os.Build.* fields and system properties).",
+                            &["pixel8pro", "pixel5", "s24ultra", "xiaomi14"],
+                        ),
+                    ),
+                    (
+                        "use_runidbg",
+                        prop_bool(
+                            "Bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli` ARM64 emulator subprocess with bidirectional JNI callbacks (default: false; disabled on remote HTTP sessions).",
+                        ),
+                    ),
+                    (
+                        "runidbg_path",
+                        prop_str(
+                            "Optional explicit path to the `runidbg-cli` binary when `use_runidbg` is enabled (auto-discovered when omitted; disabled on remote HTTP sessions).",
+                        ),
+                    ),
+                    (
+                        "setup_calls",
+                        JsonValue::object([
+                            ("type", JsonValue::str("array")),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Optional ordered setup calls (max 16) executed in the same stateful sandbox session before the main target method, persisting initialized statics, SharedPreferences, heap objects, and loaded native libraries. Each entry accepts either `method` OR `class` + `name` (with optional `descriptor`), plus optional `args` (supports `\\uXXXX` escapes).",
+                                ),
+                            ),
+                            (
+                                "items",
+                                JsonValue::object([
+                                    ("type", JsonValue::str("object")),
+                                    (
+                                        "properties",
+                                        JsonValue::object([
+                                            (
+                                                "method",
+                                                prop_str(
+                                                    "Full DEX method descriptor (e.g. `La/b/Foo;->init()V`). Mutually exclusive with `class`/`name`/`descriptor`.",
+                                                ),
+                                            ),
+                                            (
+                                                "class",
+                                                prop_str(
+                                                    "Target class DEX descriptor (`La/b/Foo;`) or dotted Java name (`a.b.Foo`).",
+                                                ),
+                                            ),
+                                            ("name", prop_str("Target method name.")),
+                                            (
+                                                "descriptor",
+                                                prop_str(
+                                                    "Optional method prototype descriptor (e.g. `(I)V`) to disambiguate overloads.",
+                                                ),
+                                            ),
+                                            (
+                                                "args",
+                                                JsonValue::object([
+                                                    ("type", JsonValue::str("array")),
+                                                    (
+                                                        "description",
+                                                        JsonValue::str(
+                                                            "Arguments for the setup call using the same encoding as top-level `args`.",
+                                                        ),
+                                                    ),
+                                                ]),
+                                            ),
+                                        ]),
+                                    ),
+                                    ("additionalProperties", JsonValue::Bool(false)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    (
                         "trace_calls",
                         prop_bool(
-                            "Record an execution call trace in the response (default: false).",
+                            "Record an execution call trace in the response (default: false; auto-enabled when any trace filter/limit is provided unless explicitly false).",
                         ),
+                    ),
+                    (
+                        "trace_limit",
+                        JsonValue::object([
+                            ("type", JsonValue::strs(["integer", "null"])),
+                            ("minimum", JsonValue::int(0)),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Maximum call-trace entries recorded (default: 8192; 0 or null = unlimited, bounded only by max_fuel). Implies trace_calls unless explicitly false.",
+                                ),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "trace_program_only",
+                        prop_bool(
+                            "When true, only record calls targeting program/overlay DEX methods (skip JDK/framework) before consuming trace_limit (default: false). Implies trace_calls unless explicitly false.",
+                        ),
+                    ),
+                    (
+                        "trace_include",
+                        JsonValue::object([
+                            ("type", JsonValue::str("array")),
+                            (
+                                "items",
+                                JsonValue::object([("type", JsonValue::str("string"))]),
+                            ),
+                            ("maxItems", JsonValue::int(32)),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Optional substring include patterns (<= 32; OR-matched against DEX method descriptor or dotted class name) applied before consuming trace_limit. Implies trace_calls unless explicitly false.",
+                                ),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "trace_exclude",
+                        JsonValue::object([
+                            ("type", JsonValue::str("array")),
+                            (
+                                "items",
+                                JsonValue::object([("type", JsonValue::str("string"))]),
+                            ),
+                            ("maxItems", JsonValue::int(32)),
+                            (
+                                "description",
+                                JsonValue::str(
+                                    "Optional substring exclude patterns (<= 32; wins over trace_include) applied before consuming trace_limit. Implies trace_calls unless explicitly false.",
+                                ),
+                            ),
+                        ]),
                     ),
                     (
                         "caller",
@@ -1831,7 +1958,15 @@ pub(crate) fn allowed_tool_keys(name: &str) -> Option<&'static [&'static str]> {
             "silent_logging",
             "wires",
             "overlays",
+            "device",
+            "use_runidbg",
+            "runidbg_path",
+            "setup_calls",
             "trace_calls",
+            "trace_limit",
+            "trace_program_only",
+            "trace_include",
+            "trace_exclude",
             "caller",
         ]),
         _ => None,

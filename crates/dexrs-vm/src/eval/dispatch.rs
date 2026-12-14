@@ -11,12 +11,12 @@ use std::rc::Rc;
 use dexrs_model::{
     AccessFlags, ExternalKind, FieldId, InvokeKind, MethodId, Resolution, Role, TypeId,
 };
-use dexrs_plugin::WireValue;
+use dexrs_plugin::{BuildStep, MemberRef, WireValue};
 
 use super::{Evaluator, Missing};
 use crate::jdk::{self, Host, JdkMember};
 use crate::options::DeobfOptions;
-use crate::policy::{HookAction, HookCall, MemberKey};
+use crate::policy::{HookAction, HookCall, JniVmView, MemberKey, NativeCall};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::sandbox::{MissingEnvKind, default_eval_of, unescape_java_unicode};
 use crate::value::{
@@ -189,8 +189,91 @@ impl Evaluator<'_, '_> {
                 kind: ExternalKind::Framework,
             } => Ok(None),
             Resolution::External { .. } => refuse(Reason::Unmodelled, "external method"),
-            Resolution::Unresolved => refuse(Reason::Throws, "unresolved method"),
+            Resolution::Unresolved => {
+                if self.is_sandbox() {
+                    if matches!(kind, InvokeKind::Virtual | InvokeKind::Interface) {
+                        if let Resolution::Defined { class, def } =
+                            p.resolve_method(m, InvokeKind::Direct)
+                        {
+                            if let Some(md) =
+                                p.get_class_by_id(class).and_then(|cd| cd.methods.get(def))
+                            {
+                                if md.access.contains(AccessFlags::PRIVATE) {
+                                    return refuse(
+                                        Reason::Throws,
+                                        "private method cannot be invoked via invoke-virtual (use invoke-direct or dexrs.Vm.callDirect)",
+                                    );
+                                }
+                            }
+                        }
+                        if matches!(
+                            p.resolve_method(m, InvokeKind::Static),
+                            Resolution::Defined { .. } | Resolution::DefinedInSuper { .. }
+                        ) {
+                            return refuse(
+                                Reason::Throws,
+                                "static method cannot be invoked via invoke-virtual (use invoke-static or dexrs.Vm.callStatic)",
+                            );
+                        }
+                    } else if matches!(kind, InvokeKind::Static)
+                        && (matches!(
+                            p.resolve_method(m, InvokeKind::Virtual),
+                            Resolution::Defined { .. } | Resolution::DefinedInSuper { .. }
+                        ) || matches!(
+                            p.resolve_method(m, InvokeKind::Direct),
+                            Resolution::Defined { .. }
+                        ))
+                    {
+                        return refuse(
+                            Reason::Throws,
+                            "instance method cannot be invoked via invoke-static (use invoke-virtual/invoke-direct or dexrs.Vm)",
+                        );
+                    }
+                }
+                refuse(Reason::Throws, "unresolved method")
+            }
         }
+    }
+
+    /// Whether `(kind, m, names, args)` targets a program or overlay DEX method rather than a
+    /// JDK/Android framework method.
+    pub(crate) fn is_program_call(
+        &self,
+        kind: InvokeKind,
+        m: MethodId,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> bool {
+        let p = self.cx.program;
+        match p.resolve_method(m, kind) {
+            Resolution::Defined { .. } | Resolution::DefinedInSuper { .. } => return true,
+            Resolution::External { .. } | Resolution::Unresolved => {}
+        }
+        if matches!(kind, InvokeKind::Virtual | InvokeKind::Interface) {
+            if let Some(rc) = args.first().and_then(|a| self.heap.runtime_desc(a)) {
+                let s = p.symbols();
+                if let (Some(ty), Some(name_id), Some(proto_id)) = (
+                    s.lookup_type(&rc),
+                    s.lookup_string(&names.name),
+                    s.lookup_proto_desc(&names.desc),
+                ) {
+                    for cur in std::iter::once(ty)
+                        .chain(p.superclass_chain(ty))
+                        .take(crate::sandbox::MAX_SUPERCLASS_DEPTH)
+                    {
+                        if !self.is_program_class(cur) {
+                            break;
+                        }
+                        if let Some(mid) = s.find_method(cur, name_id, proto_id) {
+                            if p.method_def(mid).is_some() {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Calls `m` with `kind` over `args` (the receiver first), within the current
@@ -208,7 +291,7 @@ impl Evaluator<'_, '_> {
         if names.params.len() + usize::from(kind != InvokeKind::Static) != args.len() {
             return refuse(Reason::Unmodelled, "argument count");
         }
-        let trace_idx = self.trace_begin(&names, args);
+        let trace_idx = self.trace_begin(kind, m, &names, args);
         let res = self.invoke_dispatch(kind, m, &names, args);
         self.trace_end(trace_idx, &res);
         res
@@ -234,7 +317,10 @@ impl Evaluator<'_, '_> {
             if let Some(bridge) = self.try_dexrs_vm_bridge(kind, names, args) {
                 return bridge;
             }
-            if kind != InvokeKind::Static {
+            if let Some(android) = self.try_android_sandbox_call(kind, names, args) {
+                return android;
+            }
+            if !matches!(kind, InvokeKind::Static | InvokeKind::Super) {
                 if let Some(apk) = self.try_apk_context_call(names, args) {
                     return apk;
                 }
@@ -1010,17 +1096,76 @@ impl Evaluator<'_, '_> {
             .map_err(|_| Refusal::new(Reason::Unmodelled, "Ldexrs/Vm; malformed \\uXXXX escape"))
     }
 
+    /// Walks program superclasses starting at `class_desc` and returns the first non-program
+    /// (framework/JDK) superclass descriptor, if any.
+    pub(crate) fn framework_superclass_of(&self, class_desc: &str) -> Option<String> {
+        let p = self.cx.program;
+        let ty = p.symbols().lookup_type(class_desc)?;
+        if !self.is_program_class(ty) {
+            return None;
+        }
+        for sup in p
+            .superclass_chain(ty)
+            .take(crate::sandbox::MAX_SUPERCLASS_DEPTH)
+        {
+            if !self.is_program_class(sup) {
+                return Some(self.desc(sup).to_owned());
+            }
+        }
+        None
+    }
+
+    /// Checks whether non-null, non-opaque `val` is assignable to reference descriptor
+    /// `target_desc`, including program subclasses of sandbox-modelled Android framework classes.
+    fn check_ref_assignable(&self, val: &EvalValue, target_desc: &str) -> EvalResult<bool> {
+        match self.instance_of(val, target_desc) {
+            Ok(true) => Ok(true),
+            Ok(false) => Ok(false),
+            Err(r) if self.is_sandbox() => {
+                if let Some(rc) = self.heap.runtime_desc(val) {
+                    if let Some(fw) = self.framework_superclass_of(&rc) {
+                        if fw == target_desc
+                            || crate::android_sandbox::is_android_sandbox_subtype(&fw, target_desc)
+                            || jdk::is_jdk_supertype(&fw, target_desc)
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Err(r)
+            }
+            Err(r) => Err(r),
+        }
+    }
+
     fn check_vm_receiver(&self, recv: &EvalValue, target_desc: &str) -> EvalResult<()> {
         match recv {
             EvalValue::Opaque(_) => {
-                if self.opaque_type(recv) == Some(target_desc) || self.fits(recv, target_desc)? {
+                if self.opaque_type(recv).is_some_and(|have| {
+                    have == target_desc
+                        || (self.is_sandbox()
+                            && crate::android_sandbox::is_android_sandbox_subtype(
+                                have,
+                                target_desc,
+                            ))
+                        || self.framework_superclass_of(have).is_some_and(|fw| {
+                            fw == target_desc
+                                || (self.is_sandbox()
+                                    && crate::android_sandbox::is_android_sandbox_subtype(
+                                        &fw,
+                                        target_desc,
+                                    ))
+                                || jdk::is_jdk_supertype(&fw, target_desc)
+                        })
+                }) || self.fits(recv, target_desc)?
+                {
                     Ok(())
                 } else {
                     refuse(Reason::Opaque, "Ldexrs/Vm; opaque receiver type mismatch")
                 }
             }
             other => {
-                if self.instance_of(other, target_desc)? {
+                if self.check_ref_assignable(other, target_desc)? {
                     Ok(())
                 } else {
                     refuse(Reason::Unmodelled, "Ldexrs/Vm; receiver type mismatch")
@@ -1029,7 +1174,89 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn resolve_vm_program_method(
+    /// Validates that a JNI [`WireValue`] and its imported [`EvalValue`] match the expected JVM
+    /// type descriptor `want` (primitive kind/width or reference assignability).
+    fn check_jni_value_type(
+        &self,
+        wire: &WireValue,
+        val: &EvalValue,
+        want: &str,
+    ) -> EvalResult<()> {
+        if is_reference(want) {
+            if matches!(
+                wire,
+                WireValue::Boolean(_)
+                    | WireValue::Byte(_)
+                    | WireValue::Short(_)
+                    | WireValue::Char(_)
+                    | WireValue::Int(_)
+                    | WireValue::Long(_)
+                    | WireValue::Float(_)
+                    | WireValue::Double(_)
+            ) {
+                return refuse(
+                    Reason::Unmodelled,
+                    "JNI primitive passed for reference type",
+                );
+            }
+            return match val {
+                v if v.is_null() => Ok(()),
+                EvalValue::Opaque(_) => {
+                    if self.opaque_type(val).is_some_and(|have| {
+                        have == want
+                            || (self.is_sandbox()
+                                && crate::android_sandbox::is_android_sandbox_subtype(have, want))
+                            || self.framework_superclass_of(have).is_some_and(|fw| {
+                                fw == want
+                                    || (self.is_sandbox()
+                                        && crate::android_sandbox::is_android_sandbox_subtype(
+                                            &fw, want,
+                                        ))
+                                    || jdk::is_jdk_supertype(&fw, want)
+                            })
+                    }) || self.fits(val, want)?
+                    {
+                        Ok(())
+                    } else {
+                        refuse(Reason::Opaque, "JNI opaque reference type mismatch")
+                    }
+                }
+                other => {
+                    if self.check_ref_assignable(other, want)? {
+                        Ok(())
+                    } else {
+                        refuse(Reason::Unmodelled, "JNI reference type mismatch")
+                    }
+                }
+            };
+        }
+
+        let wire_ok = match want {
+            "Z" => matches!(wire, WireValue::Boolean(_)),
+            "B" => matches!(wire, WireValue::Byte(_)),
+            "S" => matches!(wire, WireValue::Short(_)),
+            "C" => matches!(wire, WireValue::Char(_)),
+            "I" => matches!(wire, WireValue::Int(_)),
+            "F" => matches!(wire, WireValue::Float(_)),
+            "J" => matches!(wire, WireValue::Long(_)),
+            "D" => matches!(wire, WireValue::Double(_)),
+            _ => return refuse(Reason::Unmodelled, "JNI unknown primitive descriptor"),
+        };
+        if !wire_ok {
+            return refuse(Reason::Unmodelled, "JNI primitive type mismatch");
+        }
+        let width_ok = match want {
+            "Z" | "B" | "S" | "C" | "I" | "F" => matches!(val, EvalValue::I32(_)),
+            "J" | "D" => matches!(val, EvalValue::I64(_)),
+            _ => false,
+        };
+        if !width_ok {
+            return refuse(Reason::Unmodelled, "JNI primitive width mismatch");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_vm_program_method(
         &mut self,
         class_desc: &str,
         method_name: &str,
@@ -1503,7 +1730,7 @@ impl Evaluator<'_, '_> {
                             &runtime,
                             &names.name,
                             &names.desc,
-                            self.cx.opts.min_sdk,
+                            self.effective_opts().min_sdk,
                         )
                         .or_else(|| {
                             // A member a JDK supertype of the run-time class declares
@@ -1542,7 +1769,7 @@ impl Evaluator<'_, '_> {
                     "Ljava/lang/Class;",
                     &names.name,
                     &names.desc,
-                    self.cx.opts.min_sdk,
+                    self.effective_opts().min_sdk,
                 );
                 self.jdk_row(row, args, names)
             }
@@ -1578,6 +1805,9 @@ impl Evaluator<'_, '_> {
                 self.interpret(def, access, has_code, args)
             }
             Selected::Framework(class) => {
+                if let Some(android) = self.try_android_framework_inherited(&class, names, args) {
+                    return android;
+                }
                 let row = jdk::lookup(&class, &names.name, &names.desc)
                     .or_else(|| {
                         jdk::jdk_supertypes(&class)
@@ -1749,7 +1979,7 @@ impl Evaluator<'_, '_> {
                 not_overriding = true;
             }
         }
-        if not_overriding && self.cx.opts.min_sdk < 16 {
+        if not_overriding && self.effective_opts().min_sdk < 16 {
             return (
                 refuse(Reason::Platform, "package-private override below API 16"),
                 cost,
@@ -1868,6 +2098,14 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
         if !has_code || access.intersects(AccessFlags::NATIVE.with(AccessFlags::ABSTRACT)) {
+            if self.is_sandbox() && access.contains(AccessFlags::NATIVE) {
+                if self.jni_bridge.is_some() {
+                    return self.dispatch_jni_native(def, access, args);
+                }
+                if self.in_jni_bridge {
+                    return refuse(Reason::Unmodelled, "nested native call re-entry");
+                }
+            }
             if self.policy.is_sandbox() {
                 if let Ok(names) = self.names(def) {
                     let (kind, reason) = if access.contains(AccessFlags::NATIVE) {
@@ -2227,7 +2465,7 @@ impl Host for Evaluator<'_, '_> {
     }
 
     fn opts(&self) -> &DeobfOptions {
-        self.cx.opts
+        self.effective_opts()
     }
 
     fn charge(&mut self, units: u64) -> EvalResult<()> {
@@ -2235,6 +2473,9 @@ impl Host for Evaluator<'_, '_> {
     }
 
     fn program_to_string(&mut self, obj: ObjId) -> EvalResult<Rc<[u16]>> {
+        if let Some(res) = self.try_android_object_to_string(obj) {
+            return res;
+        }
         match self.program_override(
             obj,
             "toString",
@@ -2251,6 +2492,9 @@ impl Host for Evaluator<'_, '_> {
     }
 
     fn program_hash_code(&mut self, obj: ObjId) -> EvalResult<i32> {
+        if let Some(res) = self.try_android_object_hash_code(obj) {
+            return res;
+        }
         match self.program_override(obj, "hashCode", "()I", &[EvalValue::Ref(obj)])? {
             Override::Returned(Some(EvalValue::I32(h))) => Ok(h),
             Override::Returned(_) => refuse(Reason::Unmodelled, "hashCode result"),
@@ -2294,6 +2538,9 @@ impl Host for Evaluator<'_, '_> {
     }
 
     fn program_equals(&mut self, obj: ObjId, other: &EvalValue) -> EvalResult<bool> {
+        if let Some(res) = self.try_android_object_equals(obj, other) {
+            return res;
+        }
         let args = [EvalValue::Ref(obj), other.clone()];
         match self.program_override(obj, "equals", "(Ljava/lang/Object;)Z", &args)? {
             Override::Returned(Some(EvalValue::I32(b))) => Ok(b != 0),
@@ -2317,6 +2564,762 @@ impl Host for Evaluator<'_, '_> {
 
     fn capture_stack(&self) -> Vec<crate::stack::StackFrame> {
         Evaluator::capture_stack(self)
+    }
+}
+
+const JNI_REF_CLASS: &str = "Ldexrs/JniRef;";
+const JNI_REF_METHOD: &str = "ref";
+const JNI_REF_DESC: &str = "(I)Ljava/lang/Object;";
+
+fn is_jni_ref_wire(w: &WireValue) -> bool {
+    match w {
+        WireValue::Object { build, .. } => matches!(
+            build.as_slice(),
+            [step]
+                if &*step.member.class == JNI_REF_CLASS
+                    && &*step.member.name == JNI_REF_METHOD
+                    && &*step.member.descriptor == JNI_REF_DESC
+        ),
+        WireValue::Array(dexrs_plugin::WireArray::Ref { items, .. }) => {
+            items.iter().any(is_jni_ref_wire)
+        }
+        _ => false,
+    }
+}
+
+impl Evaluator<'_, '_> {
+    /// Routes an `ACC_NATIVE` program method invocation to the attached [`JniBridgeHost`]
+    /// in `EvalMode::Sandbox`, passing `self` as [`JniVmView`] for synchronous re-entrant
+    /// Java callbacks.
+    fn dispatch_jni_native(
+        &mut self,
+        def: MethodId,
+        access: AccessFlags,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        if self.depth() > self.policy.max_depth {
+            return refuse(Reason::Depth, "native call depth");
+        }
+        let names = self.names(def)?;
+        let is_static = access.is_static();
+        let mut wire_args = Vec::with_capacity(args.len());
+        let mut units: u64 = 1;
+        for (idx, val) in args.iter().enumerate() {
+            let desc: &str = if !is_static && idx == 0 {
+                &names.class
+            } else {
+                let param_idx = if is_static { idx } else { idx - 1 };
+                names
+                    .params
+                    .get(param_idx)
+                    .map_or("Ljava/lang/Object;", |s| &**s)
+            };
+            let w = self.export_for_jni(val, desc);
+            units = units.saturating_add(wire_units(&w) as u64);
+            wire_args.push(w);
+        }
+        self.charge(units)?;
+
+        let call = NativeCall {
+            class: names.class.to_string(),
+            name: names.name.to_string(),
+            descriptor: names.desc.to_string(),
+            is_static,
+            args: wire_args,
+        };
+
+        let Some(bridge) = self.jni_bridge.take() else {
+            return refuse(Reason::Unmodelled, "native method without JNI bridge");
+        };
+        self.in_jni_bridge = true;
+        self.stack.push(def);
+        let res = bridge.call_native(&call, self);
+        self.stack.pop();
+        self.in_jni_bridge = false;
+        self.jni_bridge = Some(bridge);
+
+        let ret_wire = res?;
+        self.pending_exception = None;
+        if &*names.ret == "V" {
+            return Ok(None);
+        }
+        let Some(w) = ret_wire else {
+            return refuse(
+                Reason::Unmodelled,
+                "JNI bridge returned void for non-void native method",
+            );
+        };
+        self.import_from_jni(&w).map(Some)
+    }
+
+    fn export_for_jni(&self, val: &EvalValue, desc: &str) -> WireValue {
+        self.export_for_jni_depth(val, desc, 0)
+    }
+
+    fn export_for_jni_depth(&self, val: &EvalValue, desc: &str, depth: usize) -> WireValue {
+        if let Some(w) = self.heap.export(val, desc) {
+            return w;
+        }
+        if let EvalValue::Ref(id) = val {
+            if let Some(obj) = self.heap.get(*id) {
+                if depth < 4 {
+                    if let Obj::Array(arr) = obj {
+                        if let ArrData::L(items) = &arr.data {
+                            if items.len() <= 4_096 {
+                                if let Some(component) = arr.ty.strip_prefix('[') {
+                                    let exported_items = items
+                                        .iter()
+                                        .map(|item| {
+                                            if item.is_null() {
+                                                WireValue::Null(Box::from(component))
+                                            } else {
+                                                let item_desc = self.heap.runtime_desc(item);
+                                                self.export_for_jni_depth(
+                                                    item,
+                                                    item_desc.as_deref().unwrap_or(component),
+                                                    depth + 1,
+                                                )
+                                            }
+                                        })
+                                        .collect();
+                                    return WireValue::Array(dexrs_plugin::WireArray::Ref {
+                                        ty: Box::from(&*arr.ty),
+                                        items: exported_items,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                let ty: Box<str> = Box::from(&*obj.class());
+                return WireValue::Object {
+                    ty,
+                    build: vec![BuildStep {
+                        member: MemberRef::new(JNI_REF_CLASS, JNI_REF_METHOD, JNI_REF_DESC),
+                        args: vec![WireValue::Int(id.0 as i32)],
+                    }],
+                };
+            }
+        }
+        let ty = self
+            .opaque_type(val)
+            .map(str::to_owned)
+            .or_else(|| self.heap.runtime_desc(val).map(|r| r.to_string()))
+            .unwrap_or_else(|| desc.to_owned());
+        WireValue::Unknown {
+            ty: ty.into_boxed_str(),
+            receiver: false,
+        }
+    }
+
+    fn import_from_jni(&mut self, w: &WireValue) -> EvalResult<EvalValue> {
+        if let WireValue::Object { build, .. } = w {
+            if let [step] = build.as_slice() {
+                if &*step.member.class == JNI_REF_CLASS
+                    && &*step.member.name == JNI_REF_METHOD
+                    && &*step.member.descriptor == JNI_REF_DESC
+                {
+                    if let [WireValue::Int(raw_id)] = step.args.as_slice() {
+                        let id = ObjId(*raw_id as u32);
+                        if self.heap.get(id).is_some() {
+                            self.charge(1)?;
+                            return Ok(EvalValue::Ref(id));
+                        }
+                        return refuse(Reason::Unmodelled, "dangling JNI object reference");
+                    }
+                }
+            }
+        }
+        if let WireValue::Array(dexrs_plugin::WireArray::Ref { ty, items }) = w {
+            if items.iter().any(is_jni_ref_wire) {
+                self.charge(1u64.saturating_add(items.len() as u64))?;
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(self.import_from_jni(item)?);
+                }
+                return self.heap.array(ty, ArrData::L(out));
+            }
+        }
+        self.charge(1u64.saturating_add(wire_units(w) as u64))?;
+        self.import(w, Origin::Fresh)
+    }
+
+    /// Dispatches a framework method or constructor call in `EvalMode::Sandbox` through mocks,
+    /// Android sandbox models, APK context hooks, silent logging, pure-Rust JDK tables, and
+    /// `JdkSession` fallback.
+    pub(crate) fn sandbox_dispatch_framework(
+        &mut self,
+        class_desc: &str,
+        fw_class: Option<&str>,
+        name: &str,
+        descriptor: &str,
+        kind: InvokeKind,
+        eval_args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        let (params, ret) = dexrs_ir::split_method_descriptor(descriptor).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "framework method descriptor",
+        ))?;
+        let effective_class = fw_class.unwrap_or(class_desc);
+        let orig_names = MethodNames {
+            class: Rc::from(class_desc),
+            name: Rc::from(name),
+            desc: Rc::from(descriptor),
+            ret: Rc::from(ret),
+            params: params.iter().map(|&p| Rc::from(p)).collect(),
+        };
+        if let Some(res) = self.try_mock_call(&orig_names, eval_args) {
+            return res;
+        }
+        let fw_names = if fw_class.is_some() {
+            MethodNames {
+                class: Rc::from(effective_class),
+                name: Rc::clone(&orig_names.name),
+                desc: Rc::clone(&orig_names.desc),
+                ret: Rc::clone(&orig_names.ret),
+                params: orig_names.params.clone(),
+            }
+        } else {
+            orig_names
+        };
+        if fw_class.is_some() {
+            if let Some(res) = self.try_mock_call(&fw_names, eval_args) {
+                return res;
+            }
+        }
+        if let Some(res) = self.try_android_sandbox_call(kind, &fw_names, eval_args) {
+            return res;
+        }
+        if kind != InvokeKind::Static {
+            if let Some(res) = self.try_apk_context_call(&fw_names, eval_args) {
+                return res;
+            }
+        }
+        if let Some(res) = self.try_silent_logging_call(kind, &fw_names, eval_args) {
+            return res;
+        }
+        let row = if kind == InvokeKind::Static {
+            jdk::lookup(effective_class, name, descriptor).or_else(|| {
+                jdk::jdk_supertypes(effective_class)
+                    .iter()
+                    .find_map(|sup| jdk::lookup(sup, name, descriptor))
+            })
+        } else {
+            let runtime = eval_args
+                .first()
+                .and_then(|a| self.heap.runtime_desc(a))
+                .unwrap_or_else(|| Rc::from(effective_class));
+            jdk::lookup_dispatched(
+                effective_class,
+                &runtime,
+                name,
+                descriptor,
+                self.effective_opts().min_sdk,
+            )
+            .or_else(|| jdk::lookup(effective_class, name, descriptor))
+            .or_else(|| {
+                jdk::jdk_supertypes(&runtime)
+                    .iter()
+                    .find_map(|sup| jdk::lookup(sup, name, descriptor))
+            })
+            .or_else(|| {
+                jdk::jdk_supertypes(effective_class)
+                    .iter()
+                    .find_map(|sup| jdk::lookup(sup, name, descriptor))
+            })
+            .or_else(|| jdk::lookup("Ljava/lang/Object;", name, descriptor))
+        };
+        self.jdk_row(row, eval_args, &fw_names)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn jni_dispatch_framework(
+        &mut self,
+        class_desc: &str,
+        fw_class: Option<&str>,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        _params: &[&str],
+        _ret: &str,
+        eval_args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        let kind = if is_static {
+            InvokeKind::Static
+        } else if name == "<init>" {
+            InvokeKind::Direct
+        } else {
+            InvokeKind::Virtual
+        };
+        self.sandbox_dispatch_framework(class_desc, fw_class, name, descriptor, kind, eval_args)
+    }
+
+    fn jni_call_method_inner(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        args: &[WireValue],
+    ) -> Result<Option<WireValue>, Refusal> {
+        self.charge(1)?;
+        let class_desc = normalize_class_desc(class);
+        let (params, ret) = dexrs_ir::split_method_descriptor(descriptor)
+            .ok_or(Refusal::new(Reason::Unmodelled, "JNI method descriptor"))?;
+        let expected_len = params.len() + usize::from(!is_static);
+        if args.len() != expected_len {
+            return refuse(Reason::Unmodelled, "JNI method argument count mismatch");
+        }
+        let mut eval_args = Vec::with_capacity(args.len());
+        for w in args {
+            eval_args.push(self.import_from_jni(w)?);
+        }
+
+        if is_static {
+            for ((wire, val), &param) in args.iter().zip(&eval_args).zip(&params) {
+                self.check_jni_value_type(wire, val, param)?;
+            }
+        } else {
+            let recv = eval_args
+                .first()
+                .ok_or(Refusal::new(Reason::Unmodelled, "JNI missing receiver"))?;
+            if recv.is_null() {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    None,
+                    "JNI call_method null receiver",
+                );
+            }
+            self.check_vm_receiver(recv, &class_desc)?;
+            for ((wire, val), &param) in args
+                .iter()
+                .skip(1)
+                .zip(eval_args.iter().skip(1))
+                .zip(&params)
+            {
+                self.check_jni_value_type(wire, val, param)?;
+            }
+        }
+
+        let is_prog = self
+            .cx
+            .program
+            .symbols()
+            .lookup_type(&class_desc)
+            .is_some_and(|t| self.is_program_class(t));
+
+        let out = if is_prog {
+            match self.resolve_vm_program_method(
+                &class_desc,
+                name,
+                descriptor,
+                is_static,
+                None,
+                true,
+            ) {
+                Ok((mid, decl_ty, is_interface)) => {
+                    let kind = if is_static {
+                        InvokeKind::Static
+                    } else if name == "<init>" {
+                        InvokeKind::Direct
+                    } else {
+                        let is_private = self
+                            .cx
+                            .program
+                            .method_def(mid)
+                            .and_then(|(cd, idx)| cd.methods.get(idx))
+                            .is_some_and(|md| md.access.is_private());
+                        if is_private {
+                            InvokeKind::Direct
+                        } else if is_interface {
+                            InvokeKind::Interface
+                        } else {
+                            InvokeKind::Virtual
+                        }
+                    };
+                    if is_static {
+                        self.note_init(decl_ty);
+                        self.ensure_clinit(decl_ty)?;
+                    }
+                    self.invoke_inner(kind, mid, &eval_args)?
+                }
+                Err(r)
+                    if r.reason != Reason::Unmodelled
+                        || matches!(
+                            r.detail,
+                            "Ldexrs/Vm; method is not static" | "Ldexrs/Vm; method is static"
+                        ) =>
+                {
+                    return Err(r);
+                }
+                Err(r) => {
+                    if let Some(fw) = self.framework_superclass_of(&class_desc) {
+                        self.jni_dispatch_framework(
+                            &class_desc,
+                            Some(&fw),
+                            name,
+                            descriptor,
+                            is_static,
+                            &params,
+                            ret,
+                            &eval_args,
+                        )?
+                    } else {
+                        return Err(r);
+                    }
+                }
+            }
+        } else {
+            let kind = if is_static {
+                InvokeKind::Static
+            } else if name == "<init>" {
+                InvokeKind::Direct
+            } else {
+                InvokeKind::Virtual
+            };
+            // Check if the method exists in the program symbol table first.
+            let existing_mid = {
+                let s = self.cx.program.symbols();
+                s.lookup_type(&class_desc)
+                    .zip(s.lookup_string(name))
+                    .zip(s.lookup_proto_desc(descriptor))
+                    .and_then(|((t, n), p)| s.find_method(t, n, p))
+            };
+            if let Some(mid) = existing_mid {
+                self.invoke_inner(kind, mid, &eval_args)?
+            } else {
+                self.jni_dispatch_framework(
+                    &class_desc,
+                    None,
+                    name,
+                    descriptor,
+                    is_static,
+                    &params,
+                    ret,
+                    &eval_args,
+                )?
+            }
+        };
+
+        if ret == "V" {
+            return Ok(None);
+        }
+        let Some(val) = out else {
+            return Ok(None);
+        };
+        Ok(Some(self.export_for_jni(&val, ret)))
+    }
+
+    fn jni_new_object_inner(
+        &mut self,
+        class: &str,
+        ctor_descriptor: &str,
+        args: &[WireValue],
+    ) -> Result<WireValue, Refusal> {
+        self.charge(1)?;
+        let class_desc = normalize_class_desc(class);
+        let (params, ret) = dexrs_ir::split_method_descriptor(ctor_descriptor).ok_or(
+            Refusal::new(Reason::Unmodelled, "JNI constructor descriptor"),
+        )?;
+        if ret != "V" || args.len() != params.len() {
+            return refuse(Reason::Unmodelled, "JNI constructor signature mismatch");
+        }
+        let mut eval_args = Vec::with_capacity(args.len() + 1);
+        for w in args {
+            eval_args.push(self.import_from_jni(w)?);
+        }
+        for ((wire, val), &param) in args.iter().zip(&eval_args).zip(&params) {
+            self.check_jni_value_type(wire, val, param)?;
+        }
+
+        let is_prog = self
+            .cx
+            .program
+            .symbols()
+            .lookup_type(&class_desc)
+            .is_some_and(|t| self.is_program_class(t));
+
+        if is_prog {
+            let (ctor_mid, ty, is_interface) = self.resolve_vm_program_method(
+                &class_desc,
+                "<init>",
+                ctor_descriptor,
+                false,
+                None,
+                false,
+            )?;
+            if is_interface
+                || self
+                    .cx
+                    .program
+                    .class(ty)
+                    .is_some_and(dexrs_model::ClassDef::is_abstract)
+            {
+                return self.throw_runtime(
+                    "Ljava/lang/InstantiationError;",
+                    None,
+                    "InstantiationError",
+                );
+            }
+            self.note_init(ty);
+            self.ensure_clinit(ty)?;
+            let class_rc: Rc<str> = Rc::from(self.desc(ty));
+            let obj_id = self.heap.alloc(Obj::Scratch(ScratchObj {
+                class: class_rc,
+                fields: std::collections::BTreeMap::new(),
+            }))?;
+            let new_obj = EvalValue::Ref(obj_id);
+            let mut full_args = Vec::with_capacity(1 + eval_args.len());
+            full_args.push(new_obj.clone());
+            full_args.extend(eval_args);
+            self.invoke_inner(InvokeKind::Direct, ctor_mid, &full_args)?;
+            return Ok(self.export_for_jni(&new_obj, &class_desc));
+        }
+
+        if crate::android_sandbox::is_constructible_android_class(&class_desc) {
+            let obj_id = self
+                .heap
+                .alloc(Obj::Uninit(Rc::from(class_desc.as_str())))?;
+            let new_obj = EvalValue::Ref(obj_id);
+            let mut full_args = Vec::with_capacity(1 + eval_args.len());
+            full_args.push(new_obj.clone());
+            full_args.extend(eval_args);
+            let synth_names = MethodNames {
+                class: Rc::from(class_desc.as_str()),
+                name: Rc::from("<init>"),
+                desc: Rc::from(ctor_descriptor),
+                ret: Rc::from("V"),
+                params: params.iter().map(|&p| Rc::from(p)).collect(),
+            };
+            if let Some(res) =
+                self.try_android_sandbox_call(InvokeKind::Direct, &synth_names, &full_args)
+            {
+                res?;
+                return Ok(self.export_for_jni(&new_obj, &class_desc));
+            }
+        }
+
+        refuse(Reason::Unmodelled, "JNI new_object unsupported class")
+    }
+
+    fn jni_get_field_inner(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        receiver: Option<&WireValue>,
+    ) -> Result<WireValue, Refusal> {
+        self.charge(1)?;
+        let class_desc = normalize_class_desc(class);
+        if is_static {
+            if let Some(mocked) = self.try_mock_field(&class_desc, name, descriptor) {
+                let val = mocked?;
+                return Ok(self.export_for_jni(&val, descriptor));
+            }
+            if let Some(android) = self.try_android_static_field(&class_desc, name, descriptor) {
+                let val = android?;
+                return Ok(self.export_for_jni(&val, descriptor));
+            }
+            let (fid, decl_ty) =
+                self.resolve_vm_program_field(&class_desc, name, descriptor, true)?;
+            self.note_init(decl_ty);
+            self.ensure_clinit(decl_ty)?;
+            let val = self
+                .sandbox
+                .as_ref()
+                .and_then(|sb| sb.statics.get_mutable(fid))
+                .cloned()
+                .unwrap_or_else(|| default_eval_of(descriptor));
+            return Ok(self.export_for_jni(&val, descriptor));
+        }
+
+        let Some(recv_wire) = receiver else {
+            return refuse(Reason::Unmodelled, "JNI get_field missing receiver");
+        };
+        let recv = self.import_from_jni(recv_wire)?;
+        if recv.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                None,
+                "JNI get_field null receiver",
+            );
+        }
+        if self.android_obj(&recv).is_some() {
+            self.check_vm_receiver(&recv, &class_desc)?;
+            if let Some(val) =
+                self.try_android_instance_get_by_name(&recv, &class_desc, name, descriptor)?
+            {
+                return Ok(self.export_for_jni(&val, descriptor));
+            }
+        }
+        let (fid, decl_ty) = self.resolve_vm_program_field(&class_desc, name, descriptor, false)?;
+        let decl_desc = self.desc(decl_ty).to_owned();
+        self.check_vm_receiver(&recv, &decl_desc)?;
+        let EvalValue::Ref(id) = recv else {
+            return refuse(Reason::Unmodelled, "JNI get_field non-object receiver");
+        };
+        let val = match self.heap.get(id) {
+            Some(Obj::Scratch(s)) => s
+                .fields
+                .get(&fid)
+                .cloned()
+                .unwrap_or_else(|| default_eval_of(descriptor)),
+            _ => return refuse(Reason::Unmodelled, "JNI get_field non-scratch receiver"),
+        };
+        Ok(self.export_for_jni(&val, descriptor))
+    }
+
+    fn jni_set_field_inner(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        receiver: Option<&WireValue>,
+        value: &WireValue,
+    ) -> Result<(), Refusal> {
+        self.charge(1)?;
+        let class_desc = normalize_class_desc(class);
+        let eval_val = self.import_from_jni(value)?;
+        self.check_jni_value_type(value, &eval_val, descriptor)?;
+        let stored = if is_reference(descriptor) && eval_val.is_null() {
+            EvalValue::Null
+        } else {
+            eval_val
+        };
+        if is_static {
+            let (fid, decl_ty) =
+                self.resolve_vm_program_field(&class_desc, name, descriptor, true)?;
+            self.note_init(decl_ty);
+            self.ensure_clinit(decl_ty)?;
+            let Some(sb) = &mut self.sandbox else {
+                return refuse(Reason::Store, "JNI set_field requires sandbox state");
+            };
+            sb.statics.put_mutable(fid, stored);
+            return Ok(());
+        }
+
+        let Some(recv_wire) = receiver else {
+            return refuse(Reason::Unmodelled, "JNI set_field missing receiver");
+        };
+        let recv = self.import_from_jni(recv_wire)?;
+        if recv.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                None,
+                "JNI set_field null receiver",
+            );
+        }
+        let (fid, decl_ty) = self.resolve_vm_program_field(&class_desc, name, descriptor, false)?;
+        let decl_desc = self.desc(decl_ty).to_owned();
+        self.check_vm_receiver(&recv, &decl_desc)?;
+        let EvalValue::Ref(id) = recv else {
+            return refuse(Reason::Unmodelled, "JNI set_field non-object receiver");
+        };
+        match self.heap.get_mut(id) {
+            Some(Obj::Scratch(s)) => {
+                s.fields.insert(fid, stored);
+                Ok(())
+            }
+            _ => refuse(Reason::Store, "JNI set_field non-scratch receiver"),
+        }
+    }
+}
+
+impl JniVmView for Evaluator<'_, '_> {
+    fn call_method(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        args: &[WireValue],
+    ) -> Result<Option<WireValue>, Refusal> {
+        if self.depth() > self.policy.max_depth {
+            return refuse(Reason::Depth, "JNI callback depth");
+        }
+        let saved_exc = self.pending_exception.take();
+        self.reflect_depth += 1;
+        let out = self.jni_call_method_inner(class, name, descriptor, is_static, args);
+        self.reflect_depth -= 1;
+        self.pending_exception = saved_exc;
+        out
+    }
+
+    fn get_field(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        receiver: Option<&WireValue>,
+    ) -> Result<WireValue, Refusal> {
+        let saved_exc = self.pending_exception.take();
+        let out = self.jni_get_field_inner(class, name, descriptor, is_static, receiver);
+        self.pending_exception = saved_exc;
+        out
+    }
+
+    fn set_field(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        receiver: Option<&WireValue>,
+        value: &WireValue,
+    ) -> Result<(), Refusal> {
+        let saved_exc = self.pending_exception.take();
+        let out = self.jni_set_field_inner(class, name, descriptor, is_static, receiver, value);
+        self.pending_exception = saved_exc;
+        out
+    }
+
+    fn new_object(
+        &mut self,
+        class: &str,
+        ctor_descriptor: &str,
+        args: &[WireValue],
+    ) -> Result<WireValue, Refusal> {
+        if self.depth() > self.policy.max_depth {
+            return refuse(Reason::Depth, "JNI new_object depth");
+        }
+        let saved_exc = self.pending_exception.take();
+        self.reflect_depth += 1;
+        let out = self.jni_new_object_inner(class, ctor_descriptor, args);
+        self.reflect_depth -= 1;
+        self.pending_exception = saved_exc;
+        out
+    }
+
+    fn has_class(&self, class: &str) -> bool {
+        let class_desc = normalize_class_desc(class);
+        let p = self.cx.program;
+        if let Some(ty) = p.symbols().lookup_type(&class_desc) {
+            if self.is_program_class(ty) || p.class_decl(ty).is_some() {
+                return true;
+            }
+        }
+        crate::android_sandbox::is_known_sandbox_class(&class_desc)
+            || jdk::class_api(&class_desc).is_some()
+    }
+
+    fn vfs_files(&self) -> Vec<(String, Vec<u8>)> {
+        self.sandbox
+            .as_ref()
+            .map(|sb| {
+                sb.vfs
+                    .files()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.to_vec()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn vfs_generation(&self) -> u64 {
+        self.sandbox.as_ref().map_or(0, |sb| sb.vfs.generation())
     }
 }
 

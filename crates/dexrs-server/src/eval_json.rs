@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use dexrs_json::JsonValue;
 use dexrs_plugin::{
-    EvalCallerOverride, EvalMissingEnv, EvalMock, EvalOverlay, EvalReport, EvalResponse,
-    EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, MemberRef, WireArray, WireValue,
-    is_reference_descriptor, is_type_descriptor,
+    EvalArtifact, EvalCallerOverride, EvalMethodOverride, EvalMissingEnv, EvalMock, EvalOverlay,
+    EvalReport, EvalResponse, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry,
+    EvalWire, MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
 };
 
 use crate::index_ext::parse_hex_bytes_bounded;
@@ -38,6 +38,28 @@ pub const MAX_EVAL_OVERLAYS: usize = 8;
 /// Maximum byte length of an inline `.java` overlay source string (256 KiB).
 pub const MAX_EVAL_INLINE_JAVA_BYTES: usize = 256 * 1024;
 
+/// Supported Android device profile presets accepted by `eval_method` / `dexrs/eval`.
+pub const VALID_EVAL_DEVICES: &[&str] = &["pixel8pro", "pixel5", "s24ultra", "xiaomi14"];
+
+/// Maximum byte length accepted for an explicit `runidbg_path` string.
+pub const MAX_EVAL_RUNIDBG_PATH_BYTES: usize = 4096;
+
+/// Maximum number of ordered setup calls accepted in a single evaluation request.
+pub const MAX_EVAL_SETUP_CALLS: usize = 16;
+
+/// Default maximum call-trace entries recorded when `trace_limit` is omitted (`8_192`).
+pub const DEFAULT_EVAL_TRACE_LIMIT: usize = dexrs_plugin::DEFAULT_EVAL_TRACE_LIMIT;
+
+/// Hard upper bound on `trace_limit` enforced on remote/restricted servers
+/// (`allow_host_overlay_paths == false`) to prevent out-of-memory denial-of-service via unbounded traces.
+pub const MAX_REMOTE_TRACE_LIMIT: usize = 32_768;
+
+/// Maximum number of `trace_include` or `trace_exclude` patterns accepted per request.
+pub const MAX_EVAL_TRACE_FILTERS: usize = 32;
+
+/// Maximum byte length of a single `trace_include` or `trace_exclude` pattern.
+pub const MAX_EVAL_TRACE_FILTER_LEN: usize = 512;
+
 /// Minimum accepted Android API level for `min_sdk`.
 pub const MIN_EVAL_SDK: u32 = 1;
 
@@ -46,6 +68,18 @@ pub const MAX_EVAL_SDK: u32 = 1000;
 
 /// Maximum missing-environment diagnostics rendered inline in an evaluation response.
 const MAX_INLINE_MISSING_ENV: usize = 64;
+
+/// Maximum captured binary artifacts rendered inline in an evaluation response.
+pub const MAX_INLINE_ARTIFACTS: usize = 64;
+
+/// Maximum raw byte length of a single captured artifact inlined as `"base64"` (256 KiB);
+/// larger payloads omit `"base64"` and set `"base64_truncated": true`.
+pub const MAX_INLINE_ARTIFACT_B64_BYTES: usize = 256 * 1024;
+
+/// Maximum cumulative raw byte length across all captured artifacts inlined as `"base64"` in a
+/// single evaluation response (2 MiB); once exhausted, subsequent payloads omit `"base64"` and
+/// set `"base64_truncated": true`.
+pub const MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum UTF-16 code units accepted in a single input string argument (1 Mi code units).
 pub const MAX_EVAL_STRING_CHARS: usize = 1_048_576;
@@ -64,9 +98,6 @@ const MAX_INLINE_BYTES: usize = 4096;
 
 /// Maximum elements rendered inline for a returned non-byte array before truncating.
 const MAX_INLINE_ARRAY_ITEMS: usize = 256;
-
-/// Maximum call-trace entries rendered inline in an evaluation response.
-const MAX_INLINE_TRACE_ENTRIES: usize = 512;
 
 /// Maximum stack-trace frames rendered inline in an evaluation response.
 const MAX_INLINE_STACK_FRAMES: usize = 256;
@@ -630,7 +661,7 @@ fn parse_u32_bits_value(v: &JsonValue) -> Result<u32, String> {
         if let Some(rest) = trimmed.strip_prefix('-') {
             let signed =
                 if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
-                    if hex.is_empty() {
+                    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return Err(format!("invalid hex integer `{raw}`"));
                     }
                     let mag = u64::from_str_radix(hex, 16)
@@ -654,7 +685,7 @@ fn parse_u32_bits_value(v: &JsonValue) -> Result<u32, String> {
             .strip_prefix("0x")
             .or_else(|| unsigned.strip_prefix("0X"))
         {
-            if hex.is_empty() {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(format!("invalid hex float bits `{raw}`"));
             }
             return u32::from_str_radix(hex, 16)
@@ -684,7 +715,7 @@ fn parse_u64_bits_value(v: &JsonValue) -> Result<u64, String> {
             .strip_prefix("0x")
             .or_else(|| unsigned.strip_prefix("0X"))
         {
-            if hex.is_empty() {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(format!("invalid hex double bits `{raw}`"));
             }
             return u64::from_str_radix(hex, 16)
@@ -711,7 +742,7 @@ fn parse_i64_value(v: &JsonValue) -> Result<i64, String> {
             (false, trimmed)
         };
         if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
-            if hex.is_empty() {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(format!("invalid hex integer `{raw}`"));
             }
             let mag =
@@ -1150,6 +1181,8 @@ const ALLOWED_OVERLAY_KEYS: &[&str] = &[
     "fileName",
 ];
 
+const ALLOWED_SETUP_CALL_KEYS: &[&str] = &["method", "class", "name", "descriptor", "args"];
+
 fn reject_unknown_object_keys(v: &JsonValue, allowed: &[&str], kind: &str) -> Result<(), String> {
     if let JsonValue::Object(members) = v {
         for (key, _) in members {
@@ -1362,6 +1395,209 @@ fn parse_one_overlay(v: &JsonValue) -> Result<EvalOverlay, String> {
     })
 }
 
+/// Parses an optional Android device profile preset (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`),
+/// matching case-insensitively and normalizing to lowercase.
+pub fn parse_eval_device(val: Option<&JsonValue>) -> Result<Option<String>, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let raw = v
+        .as_string()
+        .ok_or_else(|| "`device` must be a string".to_owned())?;
+    let normalized = raw.to_ascii_lowercase();
+    if VALID_EVAL_DEVICES.contains(&normalized.as_str()) {
+        Ok(Some(normalized))
+    } else {
+        Err(format!(
+            "invalid `device` `{raw}`: expected one of `pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`"
+        ))
+    }
+}
+
+/// Parses an optional explicit `runidbg-cli` binary path (non-empty, no NUL bytes, `<= 4096` bytes).
+pub fn parse_eval_runidbg_path(val: Option<&JsonValue>) -> Result<Option<PathBuf>, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let raw = v
+        .as_string()
+        .ok_or_else(|| "`runidbg_path` must be a string".to_owned())?;
+    if raw.trim().is_empty() {
+        return Err("`runidbg_path` must be non-empty".to_owned());
+    }
+    if raw.contains('\0') {
+        return Err("`runidbg_path` must not contain NUL bytes".to_owned());
+    }
+    if raw.len() > MAX_EVAL_RUNIDBG_PATH_BYTES {
+        return Err(format!(
+            "`runidbg_path` length {} exceeds limit of {MAX_EVAL_RUNIDBG_PATH_BYTES} bytes",
+            raw.len()
+        ));
+    }
+    Ok(Some(PathBuf::from(raw)))
+}
+
+/// Parses an explicit `trace_limit` JSON value:
+/// - `null` or `0` -> `Ok(None)` (unlimited, bounded only by `max_fuel`)
+/// - positive integer `N` -> `Ok(Some(N))`
+/// - negative integer or non-integer -> `Err`
+pub fn parse_eval_trace_limit(v: &JsonValue) -> Result<Option<usize>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let n = v
+        .as_i64()
+        .ok_or_else(|| "`trace_limit` must be a non-negative integer or null".to_owned())?;
+    if n < 0 {
+        return Err(format!("`trace_limit` must be >= 0 or null, got {n}"));
+    }
+    if n == 0 {
+        return Ok(None);
+    }
+    usize::try_from(n)
+        .map(Some)
+        .map_err(|_| format!("`trace_limit` {n} exceeds platform integer range"))
+}
+
+/// Parses an optional bounded array (`<= MAX_EVAL_TRACE_FILTERS`) of non-empty substring patterns
+/// for `trace_include` / `trace_exclude` (decoding Java `\uXXXX` escapes).
+pub fn parse_eval_trace_filters(
+    val: Option<&JsonValue>,
+    field: &str,
+) -> Result<Vec<String>, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(len) = json_array_len(v) else {
+        return Err(format!("`{field}` must be a JSON array of strings"));
+    };
+    if len > MAX_EVAL_TRACE_FILTERS {
+        return Err(format!(
+            "`{field}` length {len} exceeds limit of {MAX_EVAL_TRACE_FILTERS}"
+        ));
+    }
+    let items = v.items();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let raw = item
+            .as_string()
+            .ok_or_else(|| format!("`{field}[{idx}]` must be a string"))?;
+        if raw.len() > MAX_EVAL_TRACE_FILTER_LEN {
+            return Err(format!(
+                "`{field}[{idx}]` length {} exceeds limit of {MAX_EVAL_TRACE_FILTER_LEN} bytes",
+                raw.len()
+            ));
+        }
+        let decoded =
+            unescape_java_unicode(&raw).map_err(|e| format!("invalid `{field}[{idx}]`: {e}"))?;
+        if decoded.trim().is_empty() {
+            return Err(format!("`{field}[{idx}]` must be non-empty"));
+        }
+        out.push(decoded);
+    }
+    Ok(out)
+}
+
+/// Parses an optional bounded array (`<= 16`) of ordered [`EvalSetupCall`] entries executed before
+/// the main target method inside the same stateful sandbox session.
+///
+/// Each item must be a JSON object allowing ONLY:
+/// - `method` (full DEX descriptor `Lcls;->name(desc)ret`), OR
+/// - `class` + `name` + optional `descriptor`
+///
+/// Optional `args` are parsed with [`parse_eval_args`]. `\uXXXX` Unicode escapes are decoded once
+/// on `method`/`class`/`name`/`descriptor`, and unknown keys are rejected.
+pub fn parse_eval_setup_calls(val: Option<&JsonValue>) -> Result<Vec<EvalSetupCall>, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(len) = json_array_len(v) else {
+        return Err("`setup_calls` must be a JSON array".to_owned());
+    };
+    if len > MAX_EVAL_SETUP_CALLS {
+        return Err(format!(
+            "`setup_calls` length {len} exceeds limit of {MAX_EVAL_SETUP_CALLS}"
+        ));
+    }
+    let items = v.items();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let call = parse_one_setup_call(item)
+            .map_err(|e| format!("invalid setup call at `setup_calls[{idx}]`: {e}"))?;
+        out.push(call);
+    }
+    Ok(out)
+}
+
+fn parse_one_setup_call(v: &JsonValue) -> Result<EvalSetupCall, String> {
+    if !matches!(v, JsonValue::Object(_)) {
+        return Err("setup call entry must be a JSON object".to_owned());
+    }
+    reject_unknown_object_keys(v, ALLOWED_SETUP_CALL_KEYS, "setup call")?;
+
+    let method = strict_opt_str_aliases(v, &["method"])?;
+    let class = strict_opt_str_aliases(v, &["class"])?;
+    let name = strict_opt_str_aliases(v, &["name"])?;
+    let descriptor = strict_opt_str_aliases(v, &["descriptor"])?;
+
+    let target = match (method, class, name) {
+        (Some(m), None, None) if descriptor.is_none() => {
+            let unescaped = unescape_java_unicode(&m)?;
+            let trimmed = unescaped.trim();
+            if trimmed.is_empty() {
+                return Err("setup call `method` must be non-empty".to_owned());
+            }
+            EvalMethodOverride::FullDescriptor(trimmed.to_owned())
+        }
+        (Some(_), _, _) => {
+            return Err(
+                "setup call must specify either `method` OR `class` + `name` (with optional `descriptor`), not both"
+                    .to_owned(),
+            );
+        }
+        (None, Some(cls), Some(n)) => {
+            let unescaped_cls = unescape_java_unicode(&cls)?;
+            let unescaped_name = unescape_java_unicode(&n)?;
+            let class_trimmed = unescaped_cls.trim();
+            let name_trimmed = unescaped_name.trim();
+            if class_trimmed.is_empty() || name_trimmed.is_empty() {
+                return Err("setup call `class` and `name` must be non-empty".to_owned());
+            }
+            let desc = match descriptor {
+                None => None,
+                Some(d) => {
+                    let unescaped_desc = unescape_java_unicode(&d)?;
+                    let desc_trimmed = unescaped_desc.trim();
+                    if desc_trimmed.is_empty() {
+                        return Err(
+                            "setup call `descriptor` must be non-empty when specified".to_owned()
+                        );
+                    }
+                    Some(desc_trimmed.to_owned())
+                }
+            };
+            EvalMethodOverride::ByClassAndName {
+                class: class_trimmed.to_owned(),
+                name: name_trimmed.to_owned(),
+                descriptor: desc,
+            }
+        }
+        (None, _, _) => {
+            return Err(
+                "setup call requires either `method` (full DEX descriptor `La/b;->name(desc)ret`) or both `class` and `name`"
+                    .to_owned(),
+            );
+        }
+    };
+
+    let args = match v.get("args") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(a) => parse_eval_args(a)?,
+    };
+
+    Ok(EvalSetupCall { target, args })
+}
+
 fn strict_opt_str_aliases(obj: &JsonValue, keys: &[&str]) -> Result<Option<String>, String> {
     let mut chosen: Option<(&str, String)> = None;
     for &key in keys {
@@ -1504,13 +1740,7 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
         .as_deref()
         .map_or(JsonValue::Null, JsonValue::str);
 
-    let trace = JsonValue::Array(
-        resp.trace
-            .iter()
-            .take(MAX_INLINE_TRACE_ENTRIES)
-            .map(trace_entry_to_json)
-            .collect(),
-    );
+    let trace = JsonValue::Array(resp.trace.iter().map(trace_entry_to_json).collect());
 
     let mutated_statics = JsonValue::Array(
         resp.mutated_statics
@@ -1534,13 +1764,6 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
         ),
     ];
 
-    if resp.trace.len() > MAX_INLINE_TRACE_ENTRIES {
-        members.push(("traceTruncated".to_owned(), JsonValue::Bool(true)));
-        members.push((
-            "traceTotal".to_owned(),
-            JsonValue::Number(resp.trace.len().to_string()),
-        ));
-    }
     if resp.stack_trace.len() > MAX_INLINE_STACK_FRAMES {
         members.push(("stackTraceTruncated".to_owned(), JsonValue::Bool(true)));
     }
@@ -1552,12 +1775,12 @@ pub fn eval_response_to_json(resp: &EvalResponse) -> JsonValue {
 }
 
 /// Serializes an [`EvalReport`] into a clean, bounded [`JsonValue`], appending `missing_env`
-/// whenever non-empty.
+/// and `captured_artifacts` whenever non-empty.
 #[must_use]
 pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
     let mut obj = eval_response_to_json(&report.response);
-    if !report.missing_env.is_empty() {
-        if let JsonValue::Object(ref mut members) = obj {
+    if let JsonValue::Object(ref mut members) = obj {
+        if !report.missing_env.is_empty() {
             let items: Vec<JsonValue> = report
                 .missing_env
                 .iter()
@@ -1569,8 +1792,49 @@ pub fn eval_report_to_json(report: &EvalReport) -> JsonValue {
                 members.push(("missingEnvTruncated".to_owned(), JsonValue::Bool(true)));
             }
         }
+        if !report.artifacts.is_empty() {
+            let mut remaining_inline_bytes = MAX_TOTAL_INLINE_ARTIFACT_B64_BYTES;
+            let items: Vec<JsonValue> = report
+                .artifacts
+                .iter()
+                .take(MAX_INLINE_ARTIFACTS)
+                .map(|art| artifact_to_json(art, &mut remaining_inline_bytes))
+                .collect();
+            members.push(("captured_artifacts".to_owned(), JsonValue::Array(items)));
+            if report.artifacts.len() > MAX_INLINE_ARTIFACTS {
+                members.push((
+                    "captured_artifacts_truncated".to_owned(),
+                    JsonValue::Bool(true),
+                ));
+            }
+        }
     }
     obj
+}
+
+fn artifact_to_json(artifact: &EvalArtifact, remaining_inline_bytes: &mut usize) -> JsonValue {
+    let head = artifact.bytes.get(..16).unwrap_or(&artifact.bytes);
+    let mut members = vec![
+        ("kind".to_owned(), JsonValue::str(artifact.kind.as_str())),
+        ("path".to_owned(), JsonValue::str(&artifact.path)),
+        (
+            "size".to_owned(),
+            JsonValue::Number(artifact.bytes.len().to_string()),
+        ),
+        ("head_hex".to_owned(), JsonValue::str(&encode_hex(head))),
+    ];
+    if artifact.bytes.len() <= MAX_INLINE_ARTIFACT_B64_BYTES
+        && artifact.bytes.len() <= *remaining_inline_bytes
+    {
+        *remaining_inline_bytes -= artifact.bytes.len();
+        members.push((
+            "base64".to_owned(),
+            JsonValue::str(&encode_base64(&artifact.bytes)),
+        ));
+    } else {
+        members.push(("base64_truncated".to_owned(), JsonValue::Bool(true)));
+    }
+    JsonValue::Object(members)
 }
 
 fn missing_env_to_json(entry: &EvalMissingEnv) -> JsonValue {
@@ -2519,6 +2783,7 @@ mod tests {
                     "--mock 'Landroid/provider/Settings$Secure;->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;=str:0000000000000000'"
                         .to_owned(),
             }],
+            artifacts: Vec::new(),
         };
         let env_json = eval_report_to_json(&report_with_env);
         let env_items = env_json.get("missing_env").unwrap().items();
@@ -2633,6 +2898,374 @@ mod tests {
                 r#"[{"target":"Lpkg/A;->\\uZZZZ()I","replacement":"Lprobe/K;->g()I"}]"#
             ))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn parses_device_runidbg_path_and_setup_calls() {
+        // device
+        assert_eq!(parse_eval_device(None).unwrap(), None);
+        assert_eq!(parse_eval_device(Some(&JsonValue::Null)).unwrap(), None);
+        for (raw, expected) in [
+            ("pixel8pro", "pixel8pro"),
+            ("Pixel8Pro", "pixel8pro"),
+            ("PIXEL5", "pixel5"),
+            ("S24Ultra", "s24ultra"),
+            ("Xiaomi14", "xiaomi14"),
+        ] {
+            assert_eq!(
+                parse_eval_device(Some(&JsonValue::str(raw))).unwrap(),
+                Some(expected.to_owned())
+            );
+        }
+        for bad in ["", "iphone15", "pixel8pro ", " pixel5", "pixel9"] {
+            assert!(
+                parse_eval_device(Some(&JsonValue::str(bad))).is_err(),
+                "expected error for device `{bad}`"
+            );
+        }
+        assert!(parse_eval_device(Some(&JsonValue::int(8))).is_err());
+
+        // runidbg_path
+        assert_eq!(parse_eval_runidbg_path(None).unwrap(), None);
+        assert_eq!(
+            parse_eval_runidbg_path(Some(&JsonValue::Null)).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_eval_runidbg_path(Some(&JsonValue::str("/opt/bin/runidbg-cli"))).unwrap(),
+            Some(PathBuf::from("/opt/bin/runidbg-cli"))
+        );
+        let exact_max = "a".repeat(MAX_EVAL_RUNIDBG_PATH_BYTES);
+        assert_eq!(
+            parse_eval_runidbg_path(Some(&JsonValue::str(&exact_max))).unwrap(),
+            Some(PathBuf::from(exact_max))
+        );
+        let too_long = "a".repeat(MAX_EVAL_RUNIDBG_PATH_BYTES + 1);
+        assert!(parse_eval_runidbg_path(Some(&JsonValue::str(&too_long))).is_err());
+        assert!(parse_eval_runidbg_path(Some(&JsonValue::str(""))).is_err());
+        assert!(parse_eval_runidbg_path(Some(&JsonValue::str("   "))).is_err());
+        assert!(parse_eval_runidbg_path(Some(&JsonValue::str("/tmp/bad\0path"))).is_err());
+        assert!(parse_eval_runidbg_path(Some(&JsonValue::Bool(true))).is_err());
+
+        // setup_calls
+        assert_eq!(parse_eval_setup_calls(None).unwrap(), Vec::new());
+        assert_eq!(
+            parse_eval_setup_calls(Some(&JsonValue::Null)).unwrap(),
+            Vec::new()
+        );
+        let calls = parse_eval_setup_calls(Some(&parse_json(
+            r#"[
+                {"method": "Lpkg/Init;->\\u0435nit(I)V", "args": [7]},
+                {"class": "pkg.\\u0412ox", "name": "\\u0435ay", "descriptor": "(Ljava/lang/String;)V", "args": ["seed"]},
+                {"class": "Lpkg/App;", "name": "boot"},
+                {"method": "Lpkg/Single;->\\u005cu0435()V"}
+            ]"#,
+        )))
+        .unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(
+            calls[0],
+            EvalSetupCall {
+                target: EvalMethodOverride::FullDescriptor(
+                    "Lpkg/Init;->\u{0435}nit(I)V".to_owned()
+                ),
+                args: vec![WireValue::Int(7)],
+            }
+        );
+        assert_eq!(
+            calls[1],
+            EvalSetupCall {
+                target: EvalMethodOverride::ByClassAndName {
+                    class: "pkg.\u{0412}ox".to_owned(),
+                    name: "\u{0435}ay".to_owned(),
+                    descriptor: Some("(Ljava/lang/String;)V".to_owned()),
+                },
+                args: vec![WireValue::string("seed")],
+            }
+        );
+        assert_eq!(
+            calls[2],
+            EvalSetupCall {
+                target: EvalMethodOverride::ByClassAndName {
+                    class: "Lpkg/App;".to_owned(),
+                    name: "boot".to_owned(),
+                    descriptor: None,
+                },
+                args: Vec::new(),
+            }
+        );
+        // Verify `\uXXXX` is unescaped strictly ONCE (`\u005cu0435` -> literal `\u0435`).
+        assert_eq!(
+            calls[3].target,
+            EvalMethodOverride::FullDescriptor(r"Lpkg/Single;->\u0435()V".to_owned())
+        );
+
+        // Max 16 allowed, 17 rejected
+        let max_calls = JsonValue::Array(vec![
+            parse_json(r#"{"method":"La/A;->m()V"}"#);
+            MAX_EVAL_SETUP_CALLS
+        ]);
+        assert_eq!(
+            parse_eval_setup_calls(Some(&max_calls)).unwrap().len(),
+            MAX_EVAL_SETUP_CALLS
+        );
+        let too_many_calls = JsonValue::Array(vec![
+            parse_json(r#"{"method":"La/A;->m()V"}"#);
+            MAX_EVAL_SETUP_CALLS + 1
+        ]);
+        assert!(parse_eval_setup_calls(Some(&too_many_calls)).is_err());
+
+        // Malformed / unknown-key / conflicting setup_calls rejected
+        for bad in [
+            r#""not-an-array""#,
+            "[123]",
+            "[{}]",
+            r#"[{"method":""}]"#,
+            r#"[{"method":"La/A;->m()V","extra":true}]"#,
+            r#"[{"method":"La/A;->m()V","class":"La/A;"}]"#,
+            r#"[{"method":"La/A;->m()V","name":"m"}]"#,
+            r#"[{"method":"La/A;->m()V","descriptor":"()V"}]"#,
+            r#"[{"class":"La/A;"}]"#,
+            r#"[{"name":"m"}]"#,
+            r#"[{"class":"","name":"m"}]"#,
+            r#"[{"class":"La/A;","name":"m","descriptor":""}]"#,
+            r#"[{"class":"La/A;","name":"m","args":"bad"}]"#,
+            r#"[{"method":"La/A;->\\uZZZZ()V"}]"#,
+            r#"[{"class":"La/A;","name":"m","unknown":1}]"#,
+        ] {
+            assert!(
+                parse_eval_setup_calls(Some(&parse_json(bad))).is_err(),
+                "expected error for setup_calls `{bad}`"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_trace_limit_and_filters_and_serializes_large_trace() {
+        assert_eq!(parse_eval_trace_limit(&JsonValue::Null).unwrap(), None);
+        assert_eq!(parse_eval_trace_limit(&JsonValue::int(0)).unwrap(), None);
+        assert_eq!(
+            parse_eval_trace_limit(&JsonValue::int(250)).unwrap(),
+            Some(250)
+        );
+        assert!(parse_eval_trace_limit(&JsonValue::int(-1)).is_err());
+        assert!(parse_eval_trace_limit(&JsonValue::str("unlimited")).is_err());
+        assert!(parse_eval_trace_limit(&JsonValue::Bool(true)).is_err());
+
+        assert_eq!(
+            parse_eval_trace_filters(None, "trace_include").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_eval_trace_filters(
+                Some(&parse_json(r#"["com.example", "\\u0435ay"]"#)),
+                "trace_include"
+            )
+            .unwrap(),
+            vec!["com.example".to_owned(), "\u{0435}ay".to_owned()]
+        );
+        let too_many = JsonValue::Array(vec![JsonValue::str("a"); MAX_EVAL_TRACE_FILTERS + 1]);
+        assert!(parse_eval_trace_filters(Some(&too_many), "trace_include").is_err());
+        assert!(parse_eval_trace_filters(Some(&parse_json(r#"[""]"#)), "trace_include").is_err());
+        assert!(parse_eval_trace_filters(Some(&parse_json(r"[123]")), "trace_exclude").is_err());
+        assert!(parse_eval_trace_filters(Some(&parse_json(r#""str""#)), "trace_exclude").is_err());
+
+        // > 512 trace entries are NOT truncated at 512 during JSON serialization.
+        let entries: Vec<EvalTraceEntry> = (0..605)
+            .map(|i| EvalTraceEntry {
+                depth: 1,
+                method: "La/B;->step(I)I".into(),
+                args_summary: i.to_string().into_boxed_str(),
+                outcome: format!("= {i}").into_boxed_str(),
+            })
+            .collect();
+        let resp = EvalResponse {
+            status: EvalStatus::Void,
+            value: None,
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: entries,
+            mutated_statics: Vec::new(),
+            fuel_used: 900,
+        };
+        let json = eval_response_to_json(&resp);
+        assert_eq!(json.get("trace").unwrap().items().len(), 605);
+        assert!(json.get("traceTruncated").is_none());
+    }
+
+    #[test]
+    fn serializes_captured_artifacts_inline_and_truncated() {
+        use dexrs_plugin::EvalArtifactKind;
+
+        let base_resp = EvalResponse {
+            status: EvalStatus::Void,
+            value: None,
+            threw_class: None,
+            threw_message: None,
+            stack_trace: Vec::new(),
+            refusal: None,
+            trace: Vec::new(),
+            mutated_statics: Vec::new(),
+            fuel_used: 42,
+        };
+
+        // Empty artifacts omits `captured_artifacts` and `captured_artifacts_truncated`.
+        let empty = eval_report_to_json(&EvalReport::from(base_resp.clone()));
+        assert!(empty.get("captured_artifacts").is_none());
+        assert!(empty.get("captured_artifacts_truncated").is_none());
+
+        // Mix of DynamicDex, DynamicJar, exact-boundary VfsFile, and oversized (> 256 KiB) VfsFile.
+        let dex_bytes: Vec<u8> = b"dex\n035\0\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a".to_vec();
+        let jar_bytes: Vec<u8> = b"PK\x03\x04tiny-jar".to_vec();
+        let exact_boundary = vec![0x5Au8; MAX_INLINE_ARTIFACT_B64_BYTES];
+        let mut oversized = vec![0xCDu8; MAX_INLINE_ARTIFACT_B64_BYTES + 1];
+        oversized[..4].copy_from_slice(b"PK\x03\x04");
+
+        let report = EvalReport {
+            response: base_resp.clone(),
+            missing_env: Vec::new(),
+            artifacts: vec![
+                EvalArtifact {
+                    kind: EvalArtifactKind::DynamicDex,
+                    path: "in-memory-dex-0.dex".into(),
+                    bytes: dex_bytes.clone(),
+                },
+                EvalArtifact {
+                    kind: EvalArtifactKind::DynamicJar,
+                    path: "/data/data/com.app/files/stage2.jar".into(),
+                    bytes: jar_bytes.clone(),
+                },
+                EvalArtifact {
+                    kind: EvalArtifactKind::VfsFile,
+                    path: "/data/data/com.app/files/exact256k.bin".into(),
+                    bytes: exact_boundary,
+                },
+                EvalArtifact {
+                    kind: EvalArtifactKind::VfsFile,
+                    path: "/data/data/com.app/files/huge.bin".into(),
+                    bytes: oversized,
+                },
+            ],
+        };
+
+        let json = eval_report_to_json(&report);
+        assert!(json.get("captured_artifacts_truncated").is_none());
+        let items = json.get("captured_artifacts").unwrap().items();
+        assert_eq!(items.len(), 4);
+
+        // 0: DynamicDex (18 bytes -> head_hex is first 16 bytes, full base64 inline)
+        assert_eq!(
+            items[0]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("dynamic_dex")
+        );
+        assert_eq!(
+            items[0]
+                .get("path")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("in-memory-dex-0.dex")
+        );
+        assert_eq!(items[0].get("size").and_then(JsonValue::as_u64), Some(18));
+        assert_eq!(
+            items[0]
+                .get("head_hex")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("6465780a303335000102030405060708")
+        );
+        let b64_0 = items[0]
+            .get("base64")
+            .and_then(JsonValue::as_string)
+            .unwrap();
+        assert_eq!(decode_base64(&b64_0, 1024).unwrap(), dex_bytes);
+        assert!(items[0].get("base64_truncated").is_none());
+
+        // 1: DynamicJar (12 bytes < 16 -> head_hex is all 12 bytes)
+        assert_eq!(
+            items[1]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("dynamic_jar")
+        );
+        assert_eq!(items[1].get("size").and_then(JsonValue::as_u64), Some(12));
+        assert!(
+            items[1]
+                .get("head_hex")
+                .and_then(JsonValue::as_string)
+                .unwrap()
+                .starts_with("504b0304")
+        );
+        let b64_1 = items[1]
+            .get("base64")
+            .and_then(JsonValue::as_string)
+            .unwrap();
+        assert_eq!(decode_base64(&b64_1, 1024).unwrap(), jar_bytes);
+        assert!(items[1].get("base64_truncated").is_none());
+
+        // 2: Exact 256 KiB boundary IS inlined
+        assert_eq!(
+            items[2]
+                .get("kind")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("vfs_file")
+        );
+        assert_eq!(
+            items[2].get("size").and_then(JsonValue::as_u64),
+            Some(MAX_INLINE_ARTIFACT_B64_BYTES as u64)
+        );
+        assert!(items[2].get("base64").is_some());
+        assert!(items[2].get("base64_truncated").is_none());
+
+        // 3: 256 KiB + 1 omits `base64` and sets `base64_truncated: true`
+        assert_eq!(
+            items[3].get("size").and_then(JsonValue::as_u64),
+            Some((MAX_INLINE_ARTIFACT_B64_BYTES + 1) as u64)
+        );
+        assert_eq!(
+            items[3]
+                .get("head_hex")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("504b0304cdcdcdcdcdcdcdcdcdcdcdcd")
+        );
+        assert!(items[3].get("base64").is_none());
+        assert_eq!(
+            items[3]
+                .get("base64_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
+        );
+
+        // Exceeding MAX_INLINE_ARTIFACTS caps list and sets `captured_artifacts_truncated: true`.
+        let many: Vec<EvalArtifact> = (0..=MAX_INLINE_ARTIFACTS)
+            .map(|i| EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: format!("/tmp/f{i}.bin").into(),
+                bytes: vec![i as u8],
+            })
+            .collect();
+        let capped = eval_report_to_json(&EvalReport {
+            response: base_resp,
+            missing_env: Vec::new(),
+            artifacts: many,
+        });
+        assert_eq!(
+            capped.get("captured_artifacts").unwrap().items().len(),
+            MAX_INLINE_ARTIFACTS
+        );
+        assert_eq!(
+            capped
+                .get("captured_artifacts_truncated")
+                .and_then(JsonValue::as_bool),
+            Some(true)
         );
     }
 }

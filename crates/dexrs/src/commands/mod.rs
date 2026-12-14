@@ -16,6 +16,8 @@ pub mod lsp;
 #[cfg(feature = "server")]
 pub mod mcp;
 pub(crate) mod render;
+#[cfg(feature = "vm")]
+pub mod runidbg;
 #[cfg(feature = "server")]
 pub mod serve;
 #[cfg(feature = "server")]

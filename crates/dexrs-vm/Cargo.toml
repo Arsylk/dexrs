@@ -9,9 +9,11 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+dexrs-json = { workspace = true }
 dexrs-plugin = { workspace = true }
 dexrs-model = { workspace = true }
 dexrs-ir = { workspace = true }
+miniz_oxide = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]

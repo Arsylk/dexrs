@@ -390,10 +390,12 @@ dependencies = [
  "dexrs-format",
  "dexrs-insn",
  "dexrs-ir",
+ "dexrs-json",
  "dexrs-lift",
  "dexrs-model",
  "dexrs-plugin",
  "dexrs-testkit",
+ "miniz_oxide",
  "sha2",
 ]
 

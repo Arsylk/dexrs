@@ -92,6 +92,280 @@ impl MethodWire {
     }
 }
 
+/// Emulated Android device profile preset matching `runidbg` presets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DeviceProfile {
+    /// Google Pixel 8 Pro (Android 14 / API 34, default).
+    #[default]
+    Pixel8Pro,
+    /// Google Pixel 5 (Android 13 / API 33).
+    Pixel5,
+    /// Samsung Galaxy S24 Ultra (Android 14 / API 34).
+    S24Ultra,
+    /// Xiaomi 14 (Android 14 / API 34).
+    Xiaomi14,
+}
+
+impl DeviceProfile {
+    /// Parses a preset name (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`, case-insensitive).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        let normalized: String = name
+            .chars()
+            .filter(|c| !matches!(c, '_' | '-' | ' '))
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        match normalized.as_str() {
+            "pixel8pro" => Some(Self::Pixel8Pro),
+            "pixel5" => Some(Self::Pixel5),
+            "s24ultra" | "galaxys24ultra" => Some(Self::S24Ultra),
+            "xiaomi14" => Some(Self::Xiaomi14),
+            _ => None,
+        }
+    }
+
+    /// Canonical preset identifier string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "pixel8pro",
+            Self::Pixel5 => "pixel5",
+            Self::S24Ultra => "s24ultra",
+            Self::Xiaomi14 => "xiaomi14",
+        }
+    }
+
+    /// `android.os.Build.BRAND`.
+    #[must_use]
+    pub const fn brand(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro | Self::Pixel5 => "google",
+            Self::S24Ultra => "samsung",
+            Self::Xiaomi14 => "Xiaomi",
+        }
+    }
+
+    /// `android.os.Build.MANUFACTURER`.
+    #[must_use]
+    pub const fn manufacturer(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro | Self::Pixel5 => "Google",
+            Self::S24Ultra => "samsung",
+            Self::Xiaomi14 => "Xiaomi",
+        }
+    }
+
+    /// `android.os.Build.MODEL`.
+    #[must_use]
+    pub const fn model(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "Pixel 8 Pro",
+            Self::Pixel5 => "Pixel 5",
+            Self::S24Ultra => "SM-S928B",
+            Self::Xiaomi14 => "23127PN0CG",
+        }
+    }
+
+    /// `android.os.Build.DEVICE`.
+    #[must_use]
+    pub const fn device(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "husky",
+            Self::Pixel5 => "redfin",
+            Self::S24Ultra => "e3q",
+            Self::Xiaomi14 => "houji",
+        }
+    }
+
+    /// `android.os.Build.PRODUCT`.
+    #[must_use]
+    pub const fn product(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "husky",
+            Self::Pixel5 => "redfin",
+            Self::S24Ultra => "e3qxxx",
+            Self::Xiaomi14 => "houji_global",
+        }
+    }
+
+    /// `android.os.Build.BOARD`.
+    #[must_use]
+    pub const fn board(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "husky",
+            Self::Pixel5 => "redfin",
+            Self::S24Ultra | Self::Xiaomi14 => "pineapple",
+        }
+    }
+
+    /// `android.os.Build.HARDWARE`.
+    #[must_use]
+    pub const fn hardware(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "husky",
+            Self::Pixel5 => "redfin",
+            Self::S24Ultra | Self::Xiaomi14 => "qcom",
+        }
+    }
+
+    /// `android.os.Build.FINGERPRINT`.
+    #[must_use]
+    pub const fn fingerprint(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "google/husky/husky:14/AP2A.240805.005/12025142:user/release-keys",
+            Self::Pixel5 => "google/redfin/redfin:13/TQ3A.230901.001/10750268:user/release-keys",
+            Self::S24Ultra => {
+                "samsung/e3qxxx/e3q:14/UP1A.231005.007/S928BXXS3AXFE:user/release-keys"
+            }
+            Self::Xiaomi14 => {
+                "Xiaomi/houji_global/houji:14/UKQ1.231003.002/V816.0.9.0.UNCMIXM:user/release-keys"
+            }
+        }
+    }
+
+    /// `android.os.Build.ID`.
+    #[must_use]
+    pub const fn build_id(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "AP2A.240805.005",
+            Self::Pixel5 => "TQ3A.230901.001",
+            Self::S24Ultra => "UP1A.231005.007",
+            Self::Xiaomi14 => "UKQ1.231003.002",
+        }
+    }
+
+    /// `android.os.Build.DISPLAY`.
+    #[must_use]
+    pub const fn display(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "AP2A.240805.005",
+            Self::Pixel5 => "TQ3A.230901.001",
+            Self::S24Ultra => "UP1A.231005.007.S928BXXS3AXFE",
+            Self::Xiaomi14 => "UKQ1.231003.002",
+        }
+    }
+
+    /// `android.os.Build$VERSION.RELEASE`.
+    #[must_use]
+    pub const fn android_release(self) -> &'static str {
+        match self {
+            Self::Pixel5 => "13",
+            Self::Pixel8Pro | Self::S24Ultra | Self::Xiaomi14 => "14",
+        }
+    }
+
+    /// `android.os.Build$VERSION.SDK_INT`.
+    #[must_use]
+    pub const fn sdk_int(self) -> i32 {
+        match self {
+            Self::Pixel5 => 33,
+            Self::Pixel8Pro | Self::S24Ultra | Self::Xiaomi14 => 34,
+        }
+    }
+
+    /// Deterministic `Settings.Secure.ANDROID_ID` for this profile.
+    #[must_use]
+    pub const fn android_id(self) -> &'static str {
+        match self {
+            Self::Pixel8Pro => "a1b2c3d4e5f60708",
+            Self::Pixel5 => "b2c3d4e5f6070809",
+            Self::S24Ultra => "c3d4e5f60708090a",
+            Self::Xiaomi14 => "d4e5f60708090a0b",
+        }
+    }
+
+    /// `android.os.Build.SUPPORTED_ABIS`.
+    #[must_use]
+    pub const fn supported_abis(self) -> &'static [&'static str] {
+        match self {
+            Self::Pixel8Pro => &["arm64-v8a"],
+            Self::Pixel5 | Self::S24Ultra | Self::Xiaomi14 => {
+                &["arm64-v8a", "armeabi-v7a", "armeabi"]
+            }
+        }
+    }
+}
+
+/// Default maximum number of call-trace entries recorded per sandbox evaluation (`8_192`).
+///
+/// Set [`TraceConfig::limit`] to `None` for unlimited call tracing (bounded only by `max_fuel`).
+pub const DEFAULT_TRACE_LIMIT: usize = 8_192;
+
+/// Call-trace recording limit and pre-buffer filtering configuration for [`EvalMode::Sandbox`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceConfig {
+    /// Maximum trace entries recorded (`None` = unlimited, bounded only by `max_fuel`).
+    /// Defaults to `Some(DEFAULT_TRACE_LIMIT)` (8,192).
+    pub limit: Option<usize>,
+    /// When `true`, only record calls targeting program/overlay DEX methods (skip JDK/framework).
+    pub program_only: bool,
+    /// Non-empty include patterns (OR-matched substring against DEX method descriptor or dotted class name).
+    pub include: Vec<String>,
+    /// Exclude patterns (substring against DEX method descriptor or dotted class name; wins over `include`).
+    pub exclude: Vec<String>,
+}
+
+impl Default for TraceConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TraceConfig {
+    /// Creates the default trace configuration (`limit: Some(DEFAULT_TRACE_LIMIT)`, no filters).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            limit: Some(DEFAULT_TRACE_LIMIT),
+            program_only: false,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        }
+    }
+
+    /// Evaluates pre-buffer trace filters for a call targeting `(class_desc, method_sig)`.
+    ///
+    /// Called **before** checking [`Self::limit`], so filtered-out calls never consume trace
+    /// buffer slots.
+    #[must_use]
+    pub fn matches(&self, class_desc: &str, method_sig: &str, is_program: bool) -> bool {
+        if self.program_only && !is_program {
+            return false;
+        }
+        let has_exclude = self.exclude.iter().any(|p| !p.is_empty());
+        let has_include = self.include.iter().any(|p| !p.is_empty());
+        if !has_exclude && !has_include {
+            return true;
+        }
+        let dotted_class = class_desc
+            .strip_prefix('L')
+            .and_then(|s| s.strip_suffix(';'))
+            .map(|s| s.replace('/', "."));
+        let dotted_method = dotted_class.as_deref().map(|dc| {
+            let member = method_sig
+                .strip_prefix(class_desc)
+                .and_then(|s| s.strip_prefix("->"))
+                .unwrap_or(method_sig);
+            format!("{dc}.{member}")
+        });
+        let pattern_matches = |pat: &str| -> bool {
+            if pat.is_empty() {
+                return false;
+            }
+            method_sig.contains(pat)
+                || dotted_class.as_deref().is_some_and(|dc| dc.contains(pat))
+                || dotted_method.as_deref().is_some_and(|dm| dm.contains(pat))
+        };
+        if has_exclude && self.exclude.iter().any(|p| pattern_matches(p)) {
+            return false;
+        }
+        if has_include && !self.include.iter().any(|p| pattern_matches(p)) {
+            return false;
+        }
+        true
+    }
+}
+
 /// Sandbox-only runtime options applied when executing in [`EvalMode::Sandbox`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SandboxPolicy {
@@ -108,6 +382,12 @@ pub struct SandboxPolicy {
     ///
     /// Defaults to `37` in [`SandboxPolicy::default`] when no manifest/CLI override is given.
     pub min_sdk: u32,
+    /// Emulated Android device profile exposed via `android.os.Build` and `Settings.Secure`.
+    ///
+    /// Defaults to [`DeviceProfile::Pixel8Pro`].
+    pub device: DeviceProfile,
+    /// Call-trace recording limit and pre-buffer filters applied when `trace_calls` is enabled.
+    pub trace: TraceConfig,
 }
 
 impl Default for SandboxPolicy {
@@ -117,13 +397,16 @@ impl Default for SandboxPolicy {
 }
 
 impl SandboxPolicy {
-    /// Creates the default sandbox policy (`silent_logging: true`, `min_sdk: 37`, no wires).
+    /// Creates the default sandbox policy (`silent_logging: true`, `min_sdk: 37`,
+    /// `device: DeviceProfile::Pixel8Pro`, default [`TraceConfig`], no wires).
     #[must_use]
     pub const fn new() -> Self {
         Self {
             method_wires: BTreeMap::new(),
             silent_logging: true,
             min_sdk: 37,
+            device: DeviceProfile::Pixel8Pro,
+            trace: TraceConfig::new(),
         }
     }
 
@@ -134,6 +417,8 @@ impl SandboxPolicy {
             method_wires: BTreeMap::new(),
             silent_logging: false,
             min_sdk: 37,
+            device: DeviceProfile::Pixel8Pro,
+            trace: TraceConfig::new(),
         }
     }
 
@@ -153,6 +438,20 @@ impl SandboxPolicy {
     #[must_use]
     pub const fn with_silent_logging(mut self, enabled: bool) -> Self {
         self.silent_logging = enabled;
+        self
+    }
+
+    /// Builder helper selecting the emulated [`DeviceProfile`].
+    #[must_use]
+    pub const fn with_device(mut self, device: DeviceProfile) -> Self {
+        self.device = device;
+        self
+    }
+
+    /// Builder helper setting the [`TraceConfig`] applied during call tracing.
+    #[must_use]
+    pub fn with_trace(mut self, trace: TraceConfig) -> Self {
+        self.trace = trace;
         self
     }
 }
@@ -199,6 +498,138 @@ pub trait SandboxHookHost {
 impl<T: SandboxHookHost + ?Sized> SandboxHookHost for &mut T {
     fn on_call(&mut self, call: &HookCall) -> Result<HookAction, Refusal> {
         (**self).on_call(call)
+    }
+}
+
+/// Arguments and metadata of an `ACC_NATIVE` method call routed to a [`JniBridgeHost`].
+#[derive(Clone, Debug)]
+pub struct NativeCall {
+    /// Declaring class descriptor (for example `"Lcom/example/NativeLib;"`).
+    pub class: String,
+    /// Native method name.
+    pub name: String,
+    /// Native method prototype descriptor.
+    pub descriptor: String,
+    /// Whether the native method is `static`.
+    pub is_static: bool,
+    /// Best-effort exported arguments (receiver first for instance calls).
+    pub args: Vec<WireValue>,
+}
+
+/// Live callback view of the running `dexrs-vm` sandbox passed into [`JniBridgeHost`]
+/// so an ARM64 emulator (e.g. `runidbg`) can invoke Java methods and read/write fields
+/// directly on the live DEX heap and statics during native execution.
+pub trait JniVmView {
+    /// Synchronously invokes a Java method on the live VM heap and statics.
+    fn call_method(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        args: &[WireValue],
+    ) -> Result<Option<WireValue>, Refusal>;
+
+    /// Reads a static or instance field from the live VM heap/statics.
+    fn get_field(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        receiver: Option<&WireValue>,
+    ) -> Result<WireValue, Refusal>;
+
+    /// Writes a static or instance field on the live VM heap/statics.
+    fn set_field(
+        &mut self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        receiver: Option<&WireValue>,
+        value: &WireValue,
+    ) -> Result<(), Refusal>;
+
+    /// Allocates and initializes a new Java object on the live VM heap.
+    fn new_object(
+        &mut self,
+        class: &str,
+        ctor_descriptor: &str,
+        args: &[WireValue],
+    ) -> Result<WireValue, Refusal>;
+
+    /// Returns whether `class` exists in the loaded program or sandbox environment.
+    fn has_class(&self, class: &str) -> bool;
+
+    /// Returns a snapshot of files currently written to the sandbox's in-memory VFS
+    /// (`(normalized_path, bytes)`), allowing a native bridge such as `runidbg` to mirror
+    /// Java-dropped files into its own virtual filesystem before native calls.
+    fn vfs_files(&self) -> Vec<(String, Vec<u8>)> {
+        Vec::new()
+    }
+
+    /// Monotonic counter incremented whenever the sandbox VFS changes (writes or deletes),
+    /// allowing native bridges to skip `vfs_files()` cloning in O(1) when clean.
+    fn vfs_generation(&self) -> u64 {
+        0
+    }
+}
+
+/// External native-code bridge (e.g. `runidbg` ARM64 emulator) attached to `EvalMode::Sandbox`.
+pub trait JniBridgeHost {
+    /// Handles `System.loadLibrary(name)` (`is_path = false`) or `System.load(path)`
+    /// (`is_path = true`), allowing `JNI_OnLoad` to call back into `vm`.
+    fn load_library(
+        &mut self,
+        name_or_path: &str,
+        is_path: bool,
+        vm: &mut dyn JniVmView,
+    ) -> Result<(), Refusal>;
+
+    /// Dispatches an `ACC_NATIVE` method call with bidirectional callbacks into `vm`.
+    fn call_native(
+        &mut self,
+        call: &NativeCall,
+        vm: &mut dyn JniVmView,
+    ) -> Result<Option<WireValue>, Refusal>;
+
+    /// Optional diagnostics (missing `.so`, syscalls, files, properties) collected by the bridge.
+    fn take_diagnostics(&mut self) -> Vec<crate::MissingEnv> {
+        Vec::new()
+    }
+
+    /// Optional binary artifacts (for example valid `dex\n035`–`041` payloads recovered by
+    /// scanning guest memory after native execution) collected by the bridge.
+    fn take_artifacts(&mut self) -> Vec<dexrs_plugin::EvalArtifact> {
+        Vec::new()
+    }
+}
+
+impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
+    fn load_library(
+        &mut self,
+        name_or_path: &str,
+        is_path: bool,
+        vm: &mut dyn JniVmView,
+    ) -> Result<(), Refusal> {
+        (**self).load_library(name_or_path, is_path, vm)
+    }
+
+    fn call_native(
+        &mut self,
+        call: &NativeCall,
+        vm: &mut dyn JniVmView,
+    ) -> Result<Option<WireValue>, Refusal> {
+        (**self).call_native(call, vm)
+    }
+
+    fn take_diagnostics(&mut self) -> Vec<crate::MissingEnv> {
+        (**self).take_diagnostics()
+    }
+
+    fn take_artifacts(&mut self) -> Vec<dexrs_plugin::EvalArtifact> {
+        (**self).take_artifacts()
     }
 }
 
@@ -303,8 +734,91 @@ mod tests {
         let replacement = MemberKey::new("La/Hook;", "fooHook", "(I)I");
         let sp = SandboxPolicy::default()
             .with_wire(MethodWire::new(target.clone(), replacement.clone()))
-            .with_silent_logging(false);
+            .with_silent_logging(false)
+            .with_device(DeviceProfile::S24Ultra);
         assert!(!sp.silent_logging);
+        assert_eq!(sp.device, DeviceProfile::S24Ultra);
         assert_eq!(sp.method_wires.get(&target), Some(&replacement));
+    }
+
+    #[test]
+    fn device_profile_presets_parse_and_expose_metadata() {
+        assert_eq!(DeviceProfile::default(), DeviceProfile::Pixel8Pro);
+        for (input, expected) in [
+            ("pixel8pro", DeviceProfile::Pixel8Pro),
+            ("Pixel_8_Pro", DeviceProfile::Pixel8Pro),
+            ("pixel5", DeviceProfile::Pixel5),
+            ("s24ultra", DeviceProfile::S24Ultra),
+            ("galaxy-s24-ultra", DeviceProfile::S24Ultra),
+            ("xiaomi14", DeviceProfile::Xiaomi14),
+        ] {
+            assert_eq!(DeviceProfile::from_name(input), Some(expected));
+            assert_eq!(DeviceProfile::from_name(expected.as_str()), Some(expected));
+            assert!(!expected.brand().is_empty());
+            assert!(!expected.manufacturer().is_empty());
+            assert!(!expected.model().is_empty());
+            assert!(!expected.device().is_empty());
+            assert!(!expected.product().is_empty());
+            assert!(!expected.board().is_empty());
+            assert!(!expected.hardware().is_empty());
+            assert!(!expected.fingerprint().is_empty());
+            assert!(!expected.build_id().is_empty());
+            assert!(!expected.display().is_empty());
+            assert!(!expected.android_release().is_empty());
+            assert!(expected.sdk_int() >= 33);
+            assert_eq!(expected.android_id().len(), 16);
+            assert_eq!(
+                expected.supported_abis().first().copied(),
+                Some("arm64-v8a")
+            );
+        }
+        assert_eq!(DeviceProfile::from_name("unknown_phone"), None);
+    }
+
+    #[test]
+    fn trace_config_matches_program_only_include_and_exclude() {
+        let default_cfg = TraceConfig::default();
+        assert_eq!(default_cfg.limit, Some(DEFAULT_TRACE_LIMIT));
+        assert_eq!(DEFAULT_TRACE_LIMIT, 8_192);
+        assert!(default_cfg.matches(
+            "Ljava/lang/StringBuilder;",
+            "Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;",
+            false
+        ));
+
+        let prog_only = TraceConfig {
+            program_only: true,
+            ..TraceConfig::default()
+        };
+        assert!(!prog_only.matches(
+            "Ljava/lang/StringBuilder;",
+            "Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;",
+            false
+        ));
+        assert!(prog_only.matches(
+            "Lcom/example/Crypto;",
+            "Lcom/example/Crypto;->decrypt([B)Ljava/lang/String;",
+            true
+        ));
+
+        // Include matches DEX descriptor or dotted class / dotted class+method; exclude wins.
+        let filtered = TraceConfig {
+            limit: None,
+            program_only: false,
+            include: vec!["com.example.Crypto".to_owned(), "Lother/Pkg;".to_owned()],
+            exclude: vec!["com.example.Crypto.noise".to_owned()],
+        };
+        assert!(filtered.matches(
+            "Lcom/example/Crypto;",
+            "Lcom/example/Crypto;->decrypt([B)Ljava/lang/String;",
+            true
+        ));
+        assert!(!filtered.matches(
+            "Lcom/example/Crypto;",
+            "Lcom/example/Crypto;->noise()V",
+            true
+        ));
+        assert!(filtered.matches("Lother/Pkg;", "Lother/Pkg;->go()V", true));
+        assert!(!filtered.matches("Ljava/lang/Math;", "Ljava/lang/Math;->abs(I)I", false));
     }
 }

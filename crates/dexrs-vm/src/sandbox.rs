@@ -17,28 +17,34 @@ use std::rc::Rc;
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{FieldId, InvokeKind, MethodId, Program, ProgramValue, TypeId};
 use dexrs_plugin::{
-    BuildStep, EvalApkContext, EvalMock, EvalRequest, EvalResponse, EvalStaticChange, EvalStatus,
+    BuildStep, EvalApkContext, EvalArtifact, EvalMock, EvalRequest, EvalResponse, EvalStaticChange,
     EvalTraceEntry, JdkSession, MemberRef, SessionCall, SessionReply, SessionValue, WireArray,
     WireValue,
 };
 
-use crate::eval::{EvalCx, Evaluator, MethodNames};
-use crate::facts::EvalFacts;
-use crate::options::DeobfOptions;
-use crate::policy::{MethodWire, SandboxHookHost, SandboxPolicy, VmPolicy};
+use crate::android_sandbox::{AndroidObj, AndroidSandboxState};
+use crate::eval::{Evaluator, MethodNames};
+use crate::policy::{
+    DEFAULT_TRACE_LIMIT, DeviceProfile, JniBridgeHost, MethodWire, SandboxHookHost, SandboxPolicy,
+    TraceConfig,
+};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
-use crate::stack::StackFrame;
+use crate::session::SandboxSession;
 use crate::statics::{ClinitState, StaticStore};
-use crate::value::{EvalValue, Exported, Obj, ObjId, Origin, ScratchObj, is_reference, wire_units};
+use crate::value::{
+    ArrData, EvalValue, Exported, Obj, ObjId, Origin, ScratchObj, is_reference, wire_units,
+};
+use crate::vfs::{MAX_ZIP_ENTRY_BYTES, SandboxVfs};
 
 /// Upper bound on sandbox fuel budget (`req.max_fuel` is clamped to this).
-pub const MAX_SANDBOX_FUEL: u64 = 10_000_000;
+pub const MAX_SANDBOX_FUEL: u64 = 250_000_000;
 
 /// Upper bound on sandbox call-stack depth (`req.max_depth` is clamped to `1..=MAX_SANDBOX_DEPTH`).
 pub const MAX_SANDBOX_DEPTH: usize = 64;
 
-/// Upper bound on recorded [`EvalTraceEntry`] records per sandbox evaluation.
-pub const MAX_TRACE_ENTRIES: usize = 512;
+/// Default upper bound on recorded [`EvalTraceEntry`] records per sandbox evaluation
+/// (`8_192`; configurable via [`TraceConfig::limit`], where `None` is unlimited).
+pub const MAX_TRACE_ENTRIES: usize = DEFAULT_TRACE_LIMIT;
 
 /// Upper bound on recorded [`MissingEnv`] diagnostics per sandbox evaluation.
 pub const MAX_MISSING_ENV: usize = 64;
@@ -81,25 +87,29 @@ pub struct MissingEnv {
 }
 
 /// Extended interactive sandbox execution request supporting [`SandboxPolicy`]
-/// (declarative [`MethodWire`] redirects and silent logging toggle) and an optional
-/// [`SandboxHookHost`] callback.
+/// (declarative [`MethodWire`] redirects, device profile, and silent logging toggle), an
+/// optional [`SandboxHookHost`] callback, and an optional [`JniBridgeHost`] native bridge.
 pub struct SandboxRequest<'h> {
     /// Base evaluation request (target method, arguments, mocks, limits, trace, caller).
     pub eval: EvalRequest,
-    /// Sandbox-specific policy options (method wires, silent logging).
+    /// Sandbox-specific policy options (method wires, silent logging, `min_sdk`, device profile).
     pub policy: SandboxPolicy,
     /// Optional external method hook host consulted before dispatch in `EvalMode::Sandbox`.
     pub hook_host: Option<&'h mut dyn SandboxHookHost>,
+    /// Optional external native-code bridge (for example `runidbg`) for `System.loadLibrary`
+    /// and `ACC_NATIVE` invocations in `EvalMode::Sandbox`.
+    pub jni_bridge: Option<&'h mut dyn JniBridgeHost>,
 }
 
 impl<'h> SandboxRequest<'h> {
-    /// Wraps an [`EvalRequest`] with [`SandboxPolicy::default`] and no hook host.
+    /// Wraps an [`EvalRequest`] with [`SandboxPolicy::default`] and no hook host or JNI bridge.
     #[must_use]
     pub fn new(eval: EvalRequest) -> Self {
         Self {
             eval,
             policy: SandboxPolicy::default(),
             hook_host: None,
+            jni_bridge: None,
         }
     }
 
@@ -131,22 +141,46 @@ impl<'h> SandboxRequest<'h> {
         self
     }
 
+    /// Sets the emulated Android [`DeviceProfile`] for `android.os.Build` and `Settings.Secure`.
+    #[must_use]
+    pub const fn with_device(mut self, device: DeviceProfile) -> Self {
+        self.policy.device = device;
+        self
+    }
+
+    /// Sets the [`TraceConfig`] governing call-trace limits and pre-buffer filters.
+    #[must_use]
+    pub fn with_trace(mut self, trace: TraceConfig) -> Self {
+        self.policy.trace = trace;
+        self
+    }
+
     /// Attaches an external [`SandboxHookHost`] callback for method interception.
     #[must_use]
     pub fn with_hook_host(mut self, host: &'h mut dyn SandboxHookHost) -> Self {
         self.hook_host = Some(host);
         self
     }
+
+    /// Attaches an external [`JniBridgeHost`] for `System.loadLibrary` and `ACC_NATIVE` calls.
+    #[must_use]
+    pub fn with_jni_bridge(mut self, bridge: &'h mut dyn JniBridgeHost) -> Self {
+        self.jni_bridge = Some(bridge);
+        self
+    }
 }
 
 /// Rich outcome of a sandbox evaluation, combining [`EvalResponse`] with structured
-/// [`MissingEnv`] diagnostics.
+/// [`MissingEnv`] diagnostics and captured [`EvalArtifact`] payloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SandboxReport {
     /// Standard evaluation response (status, value, exception, trace, mutated statics, fuel).
     pub response: EvalResponse,
     /// Deduplicated, bounded (`<= MAX_MISSING_ENV`) missing-environment diagnostics.
     pub missing_env: Vec<MissingEnv>,
+    /// Binary artifacts captured during sandbox execution (dropped VFS files and dynamically
+    /// loaded stage-2 DEX/JAR payloads).
+    pub artifacts: Vec<EvalArtifact>,
 }
 
 /// Decodes Java `\uXXXX` Unicode escape sequences anywhere in `input`, combining valid UTF-16
@@ -302,6 +336,13 @@ fn default_mock_value_for_type(ty: &str) -> String {
         "Ljava/lang/String;" => "str:".to_owned(),
         "[B" => "bytes:hex:".to_owned(),
         "[I" => "ints:".to_owned(),
+        "[J" => "longs:".to_owned(),
+        "[S" => "shorts:".to_owned(),
+        "[C" => "chars:".to_owned(),
+        "[Z" => "booleans:".to_owned(),
+        "[F" => "floats:".to_owned(),
+        "[D" => "doubles:".to_owned(),
+        "[Ljava/lang/String;" => "strings:".to_owned(),
         other if is_reference(other) => format!("null:{other}"),
         _ => "0".to_owned(),
     }
@@ -328,9 +369,15 @@ impl Drop for SessionGuard<'_> {
     }
 }
 
-/// Per-run state attached to an [`Evaluator`] while executing in [`EvalMode::Sandbox`].
+/// Initial deterministic virtual wall-clock timestamp in milliseconds (`2025-01-01T00:00:00Z`).
+pub const INITIAL_VIRTUAL_CLOCK_MS: i64 = 1_735_689_600_000;
+
+/// Initial deterministic virtual monotonic uptime in milliseconds.
+pub const INITIAL_VIRTUAL_UPTIME_MS: i64 = 10_000;
+
+/// Per-session state attached to an [`Evaluator`] while executing in [`EvalMode::Sandbox`].
 pub(crate) struct SandboxState<'a> {
-    /// Isolated per-run mutable static storage and lazy `<clinit>` table.
+    /// Isolated per-session mutable static storage and lazy `<clinit>` table.
     pub statics: StaticStore<'static>,
     /// Optional Protocol v2 stateful JVM session host (only set when `use_jdk_helper` is true).
     pub session: Option<&'a dyn JdkSession>,
@@ -338,23 +385,34 @@ pub(crate) struct SandboxState<'a> {
     pub active_session: Option<SessionGuard<'a>>,
     /// Optional read-only APK context.
     pub apk_ctx: Option<&'a dyn EvalApkContext>,
-    /// User-supplied method and field mocks.
-    pub mocks: &'a [EvalMock],
-    /// Whether call tracing is enabled.
+    /// User-supplied method and field mocks for the active call.
+    pub mocks: Vec<EvalMock>,
+    /// Whether call tracing is enabled for the active call.
     pub trace_calls: bool,
     /// Recorded call trace entries (bounded to [`MAX_TRACE_ENTRIES`]).
     pub trace: Vec<EvalTraceEntry>,
     /// Rich refusal message recorded by session/sandbox failures.
     pub refusal_detail: Option<Box<str>>,
+    /// Sandbox-only Android framework objects, persistent `SharedPreferences`, and loaded libs.
+    pub android: AndroidSandboxState,
+    /// In-memory virtual filesystem and dynamic DEX/JAR artifact store.
+    pub vfs: SandboxVfs,
+    /// Deterministic monotonic virtual wall-clock timestamp in milliseconds.
+    pub clock_ms: i64,
+    /// Deterministic monotonic virtual uptime timestamp in milliseconds.
+    pub uptime_ms: i64,
 }
 
 impl<'a> SandboxState<'a> {
-    fn new(
+    pub(crate) fn new(
         session: Option<&'a dyn JdkSession>,
         apk_ctx: Option<&'a dyn EvalApkContext>,
-        mocks: &'a [EvalMock],
+        mocks: Vec<EvalMock>,
         trace_calls: bool,
     ) -> Self {
+        let pkg = apk_ctx
+            .and_then(|ctx| ctx.package_name())
+            .unwrap_or("com.example.app");
         Self {
             statics: StaticStore::lazy_mutable(),
             session,
@@ -364,6 +422,42 @@ impl<'a> SandboxState<'a> {
             trace_calls,
             trace: Vec::new(),
             refusal_detail: None,
+            android: AndroidSandboxState::default(),
+            vfs: SandboxVfs::new(pkg),
+            clock_ms: INITIAL_VIRTUAL_CLOCK_MS,
+            uptime_ms: INITIAL_VIRTUAL_UPTIME_MS,
+        }
+    }
+
+    /// Reads the current virtual wall-clock milliseconds and advances both clocks by 1 ms.
+    pub(crate) fn next_wall_ms(&mut self) -> i64 {
+        let now = self.clock_ms;
+        self.clock_ms = self.clock_ms.saturating_add(1);
+        self.uptime_ms = self.uptime_ms.saturating_add(1);
+        now
+    }
+
+    /// Reads the current virtual nanosecond timestamp and advances both clocks by 1 ms (`1_000_000` ns).
+    pub(crate) fn next_nano_time(&mut self) -> i64 {
+        let now = self.clock_ms.saturating_mul(1_000_000);
+        self.clock_ms = self.clock_ms.saturating_add(1);
+        self.uptime_ms = self.uptime_ms.saturating_add(1);
+        now
+    }
+
+    /// Reads the current virtual uptime milliseconds and advances both clocks by 1 ms.
+    pub(crate) fn next_uptime_ms(&mut self) -> i64 {
+        let now = self.uptime_ms;
+        self.clock_ms = self.clock_ms.saturating_add(1);
+        self.uptime_ms = self.uptime_ms.saturating_add(1);
+        now
+    }
+
+    /// Advances the virtual clocks by `delta_ms` (clamped to `>= 0`).
+    pub(crate) fn advance_clock_ms(&mut self, delta_ms: i64) {
+        if delta_ms > 0 {
+            self.clock_ms = self.clock_ms.saturating_add(delta_ms);
+            self.uptime_ms = self.uptime_ms.saturating_add(delta_ms);
         }
     }
 
@@ -424,132 +518,24 @@ pub fn eval_sandbox_report(
         eval: eval_req,
         policy: sandbox_policy,
         mut hook_host,
+        mut jni_bridge,
     } = req;
-    let facts = EvalFacts::new();
-    let opts = DeobfOptions {
-        min_sdk: sandbox_policy.min_sdk,
-        ..DeobfOptions::default()
-    };
-    let cx = EvalCx {
-        program,
-        facts: &facts,
-        opts: &opts,
-        lift,
-    };
-
-    let budget = eval_req.max_fuel.min(MAX_SANDBOX_FUEL);
-    let max_depth = eval_req.max_depth.clamp(1, MAX_SANDBOX_DEPTH);
-    let mut policy = VmPolicy::sandbox();
-    policy.max_depth = max_depth;
-    policy.sandbox = sandbox_policy;
-
-    let mut ev = Evaluator::new(cx);
-    ev.policy = policy;
+    let mut sess = SandboxSession::new(program, lift, session, apk_ctx, sandbox_policy);
     if let Some(host) = hook_host.as_mut() {
-        ev = ev.with_hook_host(host);
+        sess = sess.with_hook_host(host);
     }
-    if let Some(caller) = &eval_req.caller {
-        ev.set_caller_frame(Some(StackFrame::from_override(caller)));
+    if let Some(bridge) = jni_bridge.as_mut() {
+        sess = sess.with_jni_bridge(bridge);
     }
-    let active_session = if eval_req.use_jdk_helper {
-        session
-    } else {
-        None
-    };
-    ev.sandbox = Some(SandboxState::new(
-        active_session,
-        apk_ctx,
-        &eval_req.mocks,
-        eval_req.trace_calls,
-    ));
-    ev.fuel = Fuel::new(budget);
-
-    let outcome = run_sandbox_root(&mut ev, program, &eval_req);
-    let fuel_used = budget.saturating_sub(ev.fuel.remaining());
-    let mutated_statics = collect_mutated_statics(&ev, program);
-    let trace = ev
-        .sandbox
-        .as_mut()
-        .map_or_else(Vec::new, |s| std::mem::take(&mut s.trace));
-    let refusal_detail = ev.sandbox.as_mut().and_then(|s| s.refusal_detail.take());
-    let missing_env = std::mem::take(&mut ev.missing_env);
-
-    let response = match outcome {
-        Ok(SandboxRootResult::Void) => EvalResponse {
-            status: EvalStatus::Void,
-            value: None,
-            threw_class: None,
-            threw_message: None,
-            stack_trace: Vec::new(),
-            refusal: None,
-            trace,
-            mutated_statics,
-            fuel_used,
-        },
-        Ok(SandboxRootResult::Value(w)) => EvalResponse {
-            status: EvalStatus::Returned,
-            value: Some(w),
-            threw_class: None,
-            threw_message: None,
-            stack_trace: Vec::new(),
-            refusal: None,
-            trace,
-            mutated_statics,
-            fuel_used,
-        },
-        Err(refusal) => {
-            if refusal.reason == Reason::Throws {
-                if let Some(exc_id) = ev.pending_exception.take() {
-                    if let Some(info) = ev.heap.exception_info(exc_id) {
-                        let frames = info
-                            .stack
-                            .iter()
-                            .map(|f| f.to_string().into_boxed_str())
-                            .collect();
-                        return SandboxReport {
-                            response: EvalResponse {
-                                status: EvalStatus::Threw,
-                                value: None,
-                                threw_class: Some(info.class),
-                                threw_message: info.message,
-                                stack_trace: frames,
-                                refusal: None,
-                                trace,
-                                mutated_statics,
-                                fuel_used,
-                            },
-                            missing_env,
-                        };
-                    }
-                }
-            }
-            let msg = refusal_detail.unwrap_or_else(|| refusal.to_string().into_boxed_str());
-            EvalResponse {
-                status: EvalStatus::Refused,
-                value: None,
-                threw_class: None,
-                threw_message: None,
-                stack_trace: Vec::new(),
-                refusal: Some(msg),
-                trace,
-                mutated_statics,
-                fuel_used,
-            }
-        }
-    };
-
-    SandboxReport {
-        response,
-        missing_env,
-    }
+    sess.call(&eval_req)
 }
 
-enum SandboxRootResult {
+pub(crate) enum SandboxRootResult {
     Void,
     Value(WireValue),
 }
 
-fn run_sandbox_root(
+pub(crate) fn run_sandbox_root(
     ev: &mut Evaluator<'_, '_>,
     program: &Program<'_>,
     req: &EvalRequest,
@@ -610,7 +596,10 @@ fn run_sandbox_root(
 }
 
 /// Exports all static fields mutated during a sandbox evaluation.
-fn collect_mutated_statics(ev: &Evaluator<'_, '_>, program: &Program<'_>) -> Vec<EvalStaticChange> {
+pub(crate) fn collect_mutated_statics(
+    ev: &Evaluator<'_, '_>,
+    program: &Program<'_>,
+) -> Vec<EvalStaticChange> {
     let Some(sb) = &ev.sandbox else {
         return Vec::new();
     };
@@ -764,22 +753,51 @@ impl Evaluator<'_, '_> {
     }
 
     /// Records the start of a traced call in sandbox mode, returning its entry index.
-    pub(crate) fn trace_begin(&mut self, names: &MethodNames, args: &[EvalValue]) -> Option<usize> {
-        let trace_on = self
+    ///
+    /// Evaluates [`TraceConfig::matches`] **before** checking [`TraceConfig::limit`] so filtered
+    /// calls never consume trace buffer slots; when `limit` is `None`, tracing is unlimited
+    /// (bounded only by `max_fuel`).
+    pub(crate) fn trace_begin(
+        &mut self,
+        kind: InvokeKind,
+        m: MethodId,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> Option<usize> {
+        let trace_enabled = self.sandbox.as_ref().is_some_and(|s| s.trace_calls);
+        if !trace_enabled {
+            return None;
+        }
+        let method = format!("{}->{}{}", names.class, names.name, names.desc);
+        let is_program = if self.policy.sandbox.trace.program_only {
+            self.is_program_call(kind, m, names, args)
+        } else {
+            false
+        };
+        if !self
+            .policy
             .sandbox
-            .as_ref()
-            .is_some_and(|s| s.trace_calls && s.trace.len() < MAX_TRACE_ENTRIES);
-        if !trace_on {
+            .trace
+            .matches(&names.class, &method, is_program)
+        {
+            return None;
+        }
+        if let Some(limit) = self.policy.sandbox.trace.limit {
+            let current_len = self.sandbox.as_ref()?.trace.len();
+            if current_len >= limit {
+                return None;
+            }
+        }
+        if self.fuel.consume(1).is_err() {
             return None;
         }
         let depth = u16::try_from(self.depth()).unwrap_or(u16::MAX);
-        let method = format!("{}->{}{}", names.class, names.name, names.desc).into_boxed_str();
         let args_summary = summarize_args(&self.heap, args);
         let sb = self.sandbox.as_mut()?;
         let idx = sb.trace.len();
         sb.trace.push(EvalTraceEntry {
             depth,
-            method,
+            method: method.into_boxed_str(),
             args_summary,
             outcome: Box::from("..."),
         });
@@ -1022,7 +1040,7 @@ impl Evaluator<'_, '_> {
         names: &MethodNames,
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
-        let mocks = self.sandbox.as_ref()?.mocks;
+        let mocks = &self.sandbox.as_ref()?.mocks;
         if mocks.is_empty() {
             return None;
         }
@@ -1095,6 +1113,9 @@ impl Evaluator<'_, '_> {
                 Ok(EvalValue::Ref(id))
             })());
         }
+        if let Some(android_field) = self.try_android_static_field(class, name, ty) {
+            return Some(android_field);
+        }
         None
     }
 
@@ -1124,6 +1145,9 @@ impl Evaluator<'_, '_> {
         let recv = args.first()?;
         if recv.is_null() {
             // Let standard null-receiver NPE handling run.
+            return None;
+        }
+        if is_context && self.has_program_method_override(recv, name, desc) {
             return None;
         }
 
@@ -1204,6 +1228,34 @@ impl Evaluator<'_, '_> {
             })());
         }
 
+        if class == "Landroid/content/res/Resources;"
+            && name == "openRawResource"
+            && matches!(
+                desc,
+                "(I)Ljava/io/InputStream;" | "(ILandroid/util/TypedValue;)Ljava/io/InputStream;"
+            )
+        {
+            let res_arg = args.get(1).cloned();
+            return Some((|| {
+                self.charge(1)?;
+                let res_id = match res_arg {
+                    Some(EvalValue::I32(id)) => id as u32,
+                    Some(EvalValue::Opaque(_)) => {
+                        return refuse(Reason::Opaque, "opaque raw resource id");
+                    }
+                    _ => return refuse(Reason::Unmodelled, "openRawResource argument"),
+                };
+                match self.read_raw_resource_bounded(res_id)? {
+                    Some(bytes) => self.wrap_sandbox_input_stream(bytes).map(Some),
+                    None => self.throw_runtime(
+                        "Landroid/content/res/Resources$NotFoundException;",
+                        Some(&format!("Raw resource ID #0x{res_id:08x}")),
+                        "Resources.openRawResource not found",
+                    ),
+                }
+            })());
+        }
+
         if class == "Landroid/content/res/AssetManager;"
             && name == "open"
             && matches!(
@@ -1233,6 +1285,8 @@ impl Evaluator<'_, '_> {
                     );
                 };
                 let path = String::from_utf16_lossy(&units);
+                let asset_entry = format!("assets/{path}");
+                self.check_apk_entry_budget(&asset_entry)?;
                 let Some(bytes) = ctx.read_asset(&path) else {
                     return self.throw_runtime(
                         "Ljava/io/FileNotFoundException;",
@@ -1240,44 +1294,121 @@ impl Evaluator<'_, '_> {
                         "AssetManager.open not found",
                     );
                 };
-                self.charge(bytes.len() as u64)?;
-                if self.has_sandbox_session() {
-                    let signed: Vec<i8> = bytes.into_iter().map(|b| b as i8).collect();
-                    let call = SessionCall {
-                        member: MemberRef::new("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V"),
-                        receiver: None,
-                        args: vec![SessionValue::Wire(WireValue::Array(WireArray::Byte(
-                            signed,
-                        )))],
-                    };
-                    let reply = self.dispatch_session_call(&call)?;
-                    match reply {
-                        SessionReply::Value(sv) => self.import_session_value(sv).map(Some),
-                        SessionReply::Void => refuse(
-                            Reason::Unmodelled,
-                            "ByteArrayInputStream.<init> returned void",
-                        ),
-                        SessionReply::Threw { class, message } => {
-                            self.throw_runtime(&class, message.as_deref(), "session threw")
-                        }
-                        SessionReply::Refused(reason) => {
-                            if let Some(sb) = &mut self.sandbox {
-                                sb.refusal_detail = Some(reason);
-                            }
-                            refuse(Reason::HelperRefused, "session refused")
-                        }
-                    }
-                } else {
-                    let id = self.heap.alloc(Obj::ByteArrayStream {
-                        bytes: Rc::from(bytes),
-                        pos: 0,
-                    })?;
-                    Ok(Some(EvalValue::Ref(id)))
+                if bytes.len() > MAX_ZIP_ENTRY_BYTES {
+                    let charge_amt = (bytes.len() as u64).min(self.fuel.remaining());
+                    let _ = self.fuel.consume(charge_amt);
+                    return Err(Refusal::new(Reason::Budget, "APK asset exceeds budget"));
                 }
+                self.charge(bytes.len() as u64)?;
+                self.wrap_sandbox_input_stream(bytes).map(Some)
             })());
         }
 
         None
+    }
+
+    /// Checks `EvalApkContext::apk_entry_size` BEFORE decompressing an APK entry, charging fuel
+    /// and refusing with [`Reason::Budget`] if the entry exceeds [`MAX_ZIP_ENTRY_BYTES`] or the
+    /// remaining VM fuel budget.
+    pub(crate) fn check_apk_entry_budget(&mut self, entry_path: &str) -> EvalResult<()> {
+        let size = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.apk_ctx)
+            .and_then(|ctx| ctx.apk_entry_size(entry_path));
+        if let Some(sz) = size {
+            if sz > MAX_ZIP_ENTRY_BYTES as u64 || sz > self.fuel.remaining() {
+                let charge_amt = sz.max(1).min(self.fuel.remaining());
+                let _ = self.fuel.consume(charge_amt);
+                return Err(Refusal::new(Reason::Budget, "APK entry exceeds budget"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads an APK archive entry while checking `apk_entry_size` before decompression and
+    /// enforcing [`MAX_ZIP_ENTRY_BYTES`] and VM fuel afterward.
+    pub(crate) fn read_apk_entry_bounded(
+        &mut self,
+        entry_path: &str,
+    ) -> EvalResult<Option<Vec<u8>>> {
+        self.check_apk_entry_budget(entry_path)?;
+        let bytes = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.apk_ctx)
+            .and_then(|ctx| ctx.read_apk_entry(entry_path));
+        if let Some(ref b) = bytes {
+            if b.len() > MAX_ZIP_ENTRY_BYTES {
+                let charge_amt = (b.len() as u64).min(self.fuel.remaining());
+                let _ = self.fuel.consume(charge_amt);
+                return Err(Refusal::new(Reason::Budget, "APK entry exceeds budget"));
+            }
+            self.charge(b.len() as u64)?;
+        }
+        Ok(bytes)
+    }
+
+    /// Reads a raw APK resource by `res_id`, enforcing [`MAX_ZIP_ENTRY_BYTES`] and charging
+    /// `bytes.len() as u64` fuel.
+    pub(crate) fn read_raw_resource_bounded(&mut self, res_id: u32) -> EvalResult<Option<Vec<u8>>> {
+        let bytes = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.apk_ctx)
+            .and_then(|ctx| ctx.raw_resource(res_id));
+        if let Some(ref b) = bytes {
+            if b.len() > MAX_ZIP_ENTRY_BYTES {
+                let charge_amt = (b.len() as u64).min(self.fuel.remaining());
+                let _ = self.fuel.consume(charge_amt);
+                return Err(Refusal::new(Reason::Budget, "raw resource exceeds budget"));
+            }
+            self.charge(b.len() as u64)?;
+        }
+        Ok(bytes)
+    }
+
+    /// Wraps `bytes` in a sandbox `InputStream` (`Obj::ByteArrayStream`).
+    ///
+    /// Local `Obj::ByteArrayStream` mutates caller `byte[]` buffers directly in place and charges
+    /// only the actual bytes read (even for multi-MiB scratch buffers). Whenever this stream is
+    /// later passed into a remote `JdkSession` wrapper (such as `GZIPInputStream` or
+    /// `DataInputStream`), `object_to_session_value` transparently uploads its remaining slice to
+    /// a remote `ByteArrayInputStream`.
+    pub(crate) fn wrap_sandbox_input_stream(&mut self, bytes: Vec<u8>) -> EvalResult<EvalValue> {
+        let id = self.heap.alloc(Obj::ByteArrayStream {
+            bytes: Rc::from(bytes),
+            pos: 0,
+        })?;
+        Ok(EvalValue::Ref(id))
+    }
+
+    fn upload_bytes_to_session_stream(&mut self, bytes: Vec<u8>) -> EvalResult<SessionValue> {
+        let signed: Vec<i8> = bytes.into_iter().map(|b| b as i8).collect();
+        let call = SessionCall {
+            member: MemberRef::new("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V"),
+            receiver: None,
+            args: vec![SessionValue::Wire(WireValue::Array(WireArray::Byte(
+                signed,
+            )))],
+        };
+        let reply = self.dispatch_session_call(&call)?;
+        match reply {
+            SessionReply::Value(sv) => Ok(sv),
+            SessionReply::Void => refuse(
+                Reason::Unmodelled,
+                "ByteArrayInputStream.<init> returned void",
+            ),
+            SessionReply::Threw { class, message } => {
+                self.throw_runtime(&class, message.as_deref(), "session threw")
+            }
+            SessionReply::Refused(reason) => {
+                if let Some(sb) = &mut self.sandbox {
+                    sb.refusal_detail = Some(reason);
+                }
+                refuse(Reason::HelperRefused, "session refused")
+            }
+        }
     }
 
     /// Dispatches one external JDK member (constructor, static method, or instance method) to
@@ -1334,6 +1465,16 @@ impl Evaluator<'_, '_> {
             },
             _ => Rc::from(class),
         };
+
+        if !ctor {
+            if let Some(r) = receiver {
+                if let Some(out) =
+                    self.try_session_input_stream_read(r, &member_class, name, desc, rest)
+                {
+                    return out;
+                }
+            }
+        }
 
         let session_receiver = match receiver {
             Some(r) if !ctor => Some(self.eval_to_session_value(r, &member_class)?),
@@ -1399,7 +1540,192 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn dispatch_session_call(&mut self, call: &SessionCall) -> EvalResult<SessionReply> {
+    /// Bridges buffer-mutating `InputStream.read([B)` / `read([BII)` / `readNBytes([BII)` /
+    /// `DataInputStream.readFully` calls on remote `JdkSession` streams by calling `readNBytes(I)[B`
+    /// and copying the returned bytes back into the caller's local `byte[]` array.
+    fn try_session_input_stream_read(
+        &mut self,
+        receiver: &EvalValue,
+        member_class: &str,
+        name: &str,
+        desc: &str,
+        rest: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        if !matches!(
+            member_class,
+            "Ljava/io/InputStream;"
+                | "Ljava/io/ByteArrayInputStream;"
+                | "Ljava/io/BufferedInputStream;"
+                | "Ljava/io/DataInputStream;"
+                | "Ljava/io/FilterInputStream;"
+                | "Ljava/io/PushbackInputStream;"
+                | "Ljava/io/SequenceInputStream;"
+                | "Ljava/util/zip/GZIPInputStream;"
+                | "Ljava/util/zip/InflaterInputStream;"
+                | "Ljava/util/zip/ZipInputStream;"
+                | "Ljava/util/zip/CheckedInputStream;"
+                | "Ljava/security/DigestInputStream;"
+                | "Ljavax/crypto/CipherInputStream;"
+        ) {
+            return None;
+        }
+        let (is_fully, has_off_len, is_read_n_bytes) = match (name, desc) {
+            ("read", "([B)I") => (false, false, false),
+            ("read", "([BII)I") => (false, true, false),
+            ("readNBytes", "([BII)I") => (false, true, true),
+            ("readFully", "([B)V") => (true, false, false),
+            ("readFully", "([BII)V") => (true, true, false),
+            _ => return None,
+        };
+        let EvalValue::Ref(recv_id) = receiver else {
+            return None;
+        };
+        if !matches!(self.heap.get(*recv_id), Some(Obj::Remote { .. })) {
+            return None;
+        }
+        Some(self.exec_session_input_stream_read(
+            receiver,
+            member_class,
+            rest,
+            is_fully,
+            has_off_len,
+            is_read_n_bytes,
+        ))
+    }
+
+    fn exec_session_input_stream_read(
+        &mut self,
+        receiver: &EvalValue,
+        member_class: &str,
+        rest: &[EvalValue],
+        is_fully: bool,
+        has_off_len: bool,
+        is_read_n_bytes: bool,
+    ) -> EvalResult<Option<EvalValue>> {
+        const CHUNK_CAP: usize = 256 * 1024;
+        let Some(buf_arg) = rest.first().cloned() else {
+            return refuse(Reason::Unmodelled, "InputStream.read buffer argument");
+        };
+        if buf_arg.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                Some("null byte[] buffer"),
+                "null buffer",
+            );
+        }
+        let buf_len = {
+            let arr = self.heap.array_mut(&buf_arg)?;
+            let ArrData::B(bytes) = &arr.data else {
+                return refuse(Reason::Unmodelled, "InputStream.read non-byte array");
+            };
+            bytes.len()
+        };
+        let (off, len) = if has_off_len {
+            let Some(EvalValue::I32(o)) = rest.get(1) else {
+                return refuse(Reason::Unmodelled, "InputStream.read offset");
+            };
+            let Some(EvalValue::I32(l)) = rest.get(2) else {
+                return refuse(Reason::Unmodelled, "InputStream.read length");
+            };
+            let (o, l) = (*o, *l);
+            if o < 0 || l < 0 || (o as usize) > buf_len || (l as usize) > buf_len - (o as usize) {
+                return self.throw_runtime(
+                    "Ljava/lang/IndexOutOfBoundsException;",
+                    Some("offset/length out of bounds"),
+                    "InputStream.read bounds",
+                );
+            }
+            (o as usize, l as usize)
+        } else {
+            (0, buf_len)
+        };
+        if len == 0 {
+            return Ok(if is_fully {
+                None
+            } else {
+                Some(EvalValue::I32(0))
+            });
+        }
+
+        let session_receiver = self.eval_to_session_value(receiver, member_class)?;
+        let mut total = 0usize;
+        let loop_until_full = is_fully || is_read_n_bytes;
+
+        while total < len {
+            let want = (len - total).min(CHUNK_CAP);
+            let req = SessionCall {
+                member: MemberRef::new(member_class, "readNBytes", "(I)[B"),
+                receiver: Some(session_receiver.clone()),
+                args: vec![SessionValue::Wire(WireValue::Int(want as i32))],
+            };
+            self.charge(1)?;
+            let reply = self.dispatch_session_call(&req)?;
+            match reply {
+                SessionReply::Value(SessionValue::Wire(WireValue::Array(WireArray::Byte(
+                    chunk,
+                )))) => {
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    let n = chunk.len().min(len - total);
+                    self.charge(n as u64)?;
+                    let arr = self.heap.array_mut(&buf_arg)?;
+                    if let ArrData::B(dst) = &mut arr.data {
+                        if let (Some(slice), Some(src)) =
+                            (dst.get_mut(off + total..off + total + n), chunk.get(..n))
+                        {
+                            slice.copy_from_slice(src);
+                        }
+                    }
+                    total += n;
+                    if !loop_until_full {
+                        break;
+                    }
+                }
+                SessionReply::Threw {
+                    class: exc_class,
+                    message,
+                } => {
+                    return self.throw_runtime(&exc_class, message.as_deref(), "session threw");
+                }
+                SessionReply::Refused(reason) => {
+                    self.record_missing_env(
+                        MissingEnvKind::Method,
+                        member_class,
+                        "read",
+                        if has_off_len { "([BII)I" } else { "([B)I" },
+                        reason.as_ref(),
+                    );
+                    if let Some(sb) = &mut self.sandbox {
+                        sb.refusal_detail = Some(reason);
+                    }
+                    return refuse(Reason::HelperRefused, "session refused");
+                }
+                _ => {
+                    return refuse(Reason::Unmodelled, "unexpected readNBytes reply");
+                }
+            }
+        }
+
+        if is_fully {
+            if total < len {
+                return self.throw_runtime(
+                    "Ljava/io/EOFException;",
+                    Some("unexpected EOF in readFully"),
+                    "EOFException",
+                );
+            }
+            Ok(None)
+        } else if is_read_n_bytes {
+            Ok(Some(EvalValue::I32(total as i32)))
+        } else if total == 0 {
+            Ok(Some(EvalValue::I32(-1)))
+        } else {
+            Ok(Some(EvalValue::I32(total as i32)))
+        }
+    }
+
+    pub(crate) fn dispatch_session_call(&mut self, call: &SessionCall) -> EvalResult<SessionReply> {
         let Some(sb) = &mut self.sandbox else {
             return refuse(Reason::HelperAbsent, "no sandbox");
         };
@@ -1457,7 +1783,7 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn eval_to_session_value(&self, v: &EvalValue, desc: &str) -> EvalResult<SessionValue> {
+    fn eval_to_session_value(&mut self, v: &EvalValue, desc: &str) -> EvalResult<SessionValue> {
         let prim32 = |x: i32| -> EvalResult<WireValue> {
             Ok(match desc {
                 "I" => WireValue::Int(x),
@@ -1490,26 +1816,34 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn object_to_session_value(&self, id: ObjId) -> EvalResult<SessionValue> {
-        match self.heap.get(id) {
-            Some(Obj::Remote { handle, class }) => Ok(SessionValue::Handle {
-                id: *handle,
-                class: class.clone(),
-            }),
-            Some(Obj::Str(s)) => Ok(SessionValue::Wire(WireValue::String(Box::from(&s[..])))),
+    fn object_to_session_value(&mut self, id: ObjId) -> EvalResult<SessionValue> {
+        let obj_kind = match self.heap.get(id) {
+            Some(Obj::Remote { handle, class }) => {
+                return Ok(SessionValue::Handle {
+                    id: *handle,
+                    class: class.clone(),
+                });
+            }
+            Some(Obj::Str(s)) => {
+                return Ok(SessionValue::Wire(WireValue::String(Box::from(&s[..]))));
+            }
             Some(Obj::Array(a)) => {
                 let ty = Rc::clone(&a.ty);
                 let w = self
                     .heap
                     .export(&EvalValue::Ref(id), &ty)
                     .ok_or(Refusal::new(Reason::Unrepresentable, "array for session"))?;
-                Ok(SessionValue::Wire(w))
+                return Ok(SessionValue::Wire(w));
             }
-            Some(Obj::Boxed(k, bits)) => Ok(SessionValue::Wire(crate::value::box_value(*k, *bits))),
-            Some(Obj::Recipe { ty, build }) => Ok(SessionValue::Wire(WireValue::Object {
-                ty: Box::from(&**ty),
-                build: build.clone(),
-            })),
+            Some(Obj::Boxed(k, bits)) => {
+                return Ok(SessionValue::Wire(crate::value::box_value(*k, *bits)));
+            }
+            Some(Obj::Recipe { ty, build }) => {
+                return Ok(SessionValue::Wire(WireValue::Object {
+                    ty: Box::from(&**ty),
+                    build: build.clone(),
+                }));
+            }
             Some(Obj::Locale(tag)) => {
                 let field = match &**tag {
                     "" => "ROOT",
@@ -1519,16 +1853,77 @@ impl Evaluator<'_, '_> {
                     "en_CA" => "CANADA",
                     _ => return refuse(Reason::Unmodelled, "Locale for session"),
                 };
-                Ok(SessionValue::Wire(WireValue::Object {
+                return Ok(SessionValue::Wire(WireValue::Object {
                     ty: "Ljava/util/Locale;".into(),
                     build: vec![BuildStep {
                         member: MemberRef::new("Ljava/util/Locale;", field, "Ljava/util/Locale;"),
                         args: Vec::new(),
                     }],
-                }))
+                }));
             }
-            _ => refuse(Reason::Unrepresentable, "object for session"),
+            Some(Obj::ByteArrayStream { bytes, pos }) => {
+                let rem = bytes.get(*pos..).unwrap_or(&[]).to_vec();
+                Some(rem)
+            }
+            Some(Obj::Scratch(_)) => None,
+            _ => return refuse(Reason::Unrepresentable, "object for session"),
+        };
+
+        if let Some(rem) = obj_kind {
+            self.charge(1u64.saturating_add(rem.len() as u64))?;
+            return self.upload_bytes_to_session_stream(rem);
         }
+
+        if let Some(aobj) = self.android_obj(&EvalValue::Ref(id)).cloned() {
+            match aobj {
+                AndroidObj::FileInputStream { data, pos, closed } => {
+                    if closed {
+                        return self.throw_runtime(
+                            "Ljava/io/IOException;",
+                            Some("Stream closed"),
+                            "FileInputStream closed",
+                        );
+                    }
+                    let rem = data.get(pos..).unwrap_or(&[]).to_vec();
+                    self.charge(1u64.saturating_add(rem.len() as u64))?;
+                    return self.upload_bytes_to_session_stream(rem);
+                }
+                AndroidObj::ZipEntry { name, .. } => {
+                    let units: Vec<u16> = name.encode_utf16().collect();
+                    self.charge(1u64.saturating_add(units.len() as u64))?;
+                    let call = SessionCall {
+                        member: MemberRef::new(
+                            "Ljava/util/zip/ZipEntry;",
+                            "<init>",
+                            "(Ljava/lang/String;)V",
+                        ),
+                        receiver: None,
+                        args: vec![SessionValue::Wire(WireValue::String(
+                            units.into_boxed_slice(),
+                        ))],
+                    };
+                    let reply = self.dispatch_session_call(&call)?;
+                    return match reply {
+                        SessionReply::Value(sv) => Ok(sv),
+                        SessionReply::Void => {
+                            refuse(Reason::Unmodelled, "ZipEntry.<init> returned void")
+                        }
+                        SessionReply::Threw { class, message } => {
+                            self.throw_runtime(&class, message.as_deref(), "session threw")
+                        }
+                        SessionReply::Refused(reason) => {
+                            if let Some(sb) = &mut self.sandbox {
+                                sb.refusal_detail = Some(reason);
+                            }
+                            refuse(Reason::HelperRefused, "session refused")
+                        }
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        refuse(Reason::Unrepresentable, "object for session")
     }
 
     fn import_session_value(&mut self, sv: SessionValue) -> EvalResult<EvalValue> {

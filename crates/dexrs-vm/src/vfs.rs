@@ -1,0 +1,963 @@
+//! In-memory virtual filesystem (VFS) and bounded pure-Rust ZIP reader for
+//! [`EvalMode::Sandbox`](crate::EvalMode::Sandbox).
+//!
+//! Zero host filesystem access: every file written via `FileOutputStream` or created via
+//! `File.createNewFile()` lives strictly in memory inside [`SandboxVfs`], bounded by
+//! [`MAX_VFS_FILES`] and [`MAX_VFS_TOTAL_BYTES`]. Dynamically loaded stage-2 DEX/JAR payloads
+//! (`InMemoryDexClassLoader`, `DexClassLoader`, `PathClassLoader`, `DexFile`) and written VFS
+//! files are exported via [`SandboxVfs::all_artifacts`] into [`SandboxReport::artifacts`](crate::SandboxReport::artifacts).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use dexrs_plugin::{EvalArtifact, EvalArtifactKind};
+
+use crate::refusal::{Reason, Refusal};
+
+/// Maximum number of distinct files stored in [`SandboxVfs`].
+pub const MAX_VFS_FILES: usize = 128;
+
+/// Maximum cumulative bytes stored across all files in [`SandboxVfs`] (32 MiB).
+pub const MAX_VFS_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum number of artifacts exported by [`SandboxVfs::all_artifacts`].
+pub const MAX_CAPTURED_ARTIFACTS: usize = 128;
+
+/// Maximum number of entries parsed from an in-memory ZIP archive.
+pub const MAX_ZIP_ENTRIES: usize = 1_024;
+
+/// Maximum decompressed size of a single ZIP entry (16 MiB).
+pub const MAX_ZIP_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum number of directories allowed in [`SandboxVfs`].
+const MAX_VFS_DIRS: usize = MAX_VFS_FILES * 8;
+
+/// Normalizes an Android package name into a safe single path segment for VFS paths.
+#[must_use]
+pub fn sanitize_package_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains("..")
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        trimmed.to_owned()
+    } else {
+        "com.example.app".to_owned()
+    }
+}
+
+/// In-memory virtual filesystem and dynamic artifact store for a sandbox session.
+#[derive(Clone, Debug)]
+pub struct SandboxVfs {
+    files: BTreeMap<String, Rc<[u8]>>,
+    dirs: BTreeSet<String>,
+    total_bytes: usize,
+    artifacts: Vec<EvalArtifact>,
+    artifact_bytes: usize,
+    package_name: String,
+    default_dir: String,
+    generation: u64,
+}
+
+impl Default for SandboxVfs {
+    fn default() -> Self {
+        Self::new("com.example.app")
+    }
+}
+
+impl SandboxVfs {
+    /// Creates a new in-memory virtual filesystem pre-populated with standard Android app
+    /// directories for `package_name`.
+    #[must_use]
+    pub fn new(package_name: &str) -> Self {
+        let pkg = sanitize_package_name(package_name);
+        let mut dirs = BTreeSet::new();
+        for base in [
+            "/",
+            "/data",
+            "/data/data",
+            "/data/user",
+            "/data/user/0",
+            "/data/app",
+            "/sdcard",
+            "/tmp",
+        ] {
+            dirs.insert(base.to_owned());
+        }
+        for pkg_dir in [
+            format!("/data/user/0/{pkg}"),
+            format!("/data/user/0/{pkg}/files"),
+            format!("/data/user/0/{pkg}/cache"),
+            format!("/data/user/0/{pkg}/code_cache"),
+            format!("/data/app/{pkg}"),
+        ] {
+            dirs.insert(pkg_dir);
+        }
+        let default_dir = format!("/data/user/0/{pkg}/files");
+        Self {
+            files: BTreeMap::new(),
+            dirs,
+            total_bytes: 0,
+            artifacts: Vec::new(),
+            artifact_bytes: 0,
+            package_name: pkg,
+            default_dir,
+            generation: 0,
+        }
+    }
+
+    /// Returns the sanitized Android package name associated with this VFS.
+    #[must_use]
+    pub fn package_name(&self) -> &str {
+        &self.package_name
+    }
+
+    /// Monotonic counter incremented whenever a VFS file is written or a file/directory is
+    /// deleted.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Cleans `.`, `..`, and duplicate `/` segments from `raw`, always returning a path starting
+    /// with `/`.
+    #[must_use]
+    pub fn normalize_path(raw: &str) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        for seg in raw.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    let _ = parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        if parts.is_empty() {
+            "/".to_owned()
+        } else {
+            let mut out = String::with_capacity(raw.len().saturating_add(1));
+            for seg in parts {
+                out.push('/');
+                out.push_str(seg);
+            }
+            out
+        }
+    }
+
+    /// Resolves `raw` against this VFS: absolute paths are normalized directly; relative paths
+    /// resolve under `/data/user/0/<pkg>/files/`, and legacy `/data/data/<pkg>` paths are
+    /// canonicalized to `/data/user/0/<pkg>`.
+    #[must_use]
+    pub fn resolve_path(&self, raw: &str) -> String {
+        let norm = if raw.starts_with('/') {
+            Self::normalize_path(raw)
+        } else if raw.is_empty() {
+            Self::normalize_path(&self.default_dir)
+        } else {
+            Self::normalize_path(&format!("{}/{raw}", self.default_dir))
+        };
+        let legacy_prefix = format!("/data/data/{}", self.package_name);
+        if norm == legacy_prefix {
+            format!("/data/user/0/{}", self.package_name)
+        } else if let Some(rest) = norm.strip_prefix(&legacy_prefix) {
+            if rest.starts_with('/') {
+                format!("/data/user/0/{}{rest}", self.package_name)
+            } else {
+                norm
+            }
+        } else {
+            norm
+        }
+    }
+
+    /// Returns all currently stored VFS files (`normalized_path -> shared bytes`).
+    #[must_use]
+    pub fn files(&self) -> &BTreeMap<String, Rc<[u8]>> {
+        &self.files
+    }
+
+    /// Returns cumulative bytes currently stored across all VFS files.
+    #[must_use]
+    pub const fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    /// Writes `data` to `path` (overwriting or appending), enforcing [`MAX_VFS_FILES`] and
+    /// [`MAX_VFS_TOTAL_BYTES`], rejecting regular-file ancestors, and registering ancestor
+    /// directories automatically.
+    pub fn write_bytes(&mut self, path: &str, data: &[u8], append: bool) -> Result<(), Refusal> {
+        let norm = self.resolve_path(path);
+        if norm == "/" || self.dirs.contains(&norm) {
+            return Err(Refusal::new(Reason::Throws, "VFS path is a directory"));
+        }
+        let mut anc = parent_of(&norm);
+        while !anc.is_empty() && anc != "/" {
+            if self.files.contains_key(anc) {
+                return Err(Refusal::new(
+                    Reason::Throws,
+                    "VFS ancestor is a regular file",
+                ));
+            }
+            anc = parent_of(anc);
+        }
+        let existing_len = self.files.get(&norm).map(|b| b.len());
+        if existing_len.is_none() && self.files.len() >= MAX_VFS_FILES {
+            return Err(Refusal::new(
+                Reason::Budget,
+                "VFS file count limit exceeded",
+            ));
+        }
+        let new_total = if append {
+            self.total_bytes
+                .checked_add(data.len())
+                .ok_or_else(|| Refusal::new(Reason::Budget, "VFS total byte limit exceeded"))?
+        } else {
+            self.total_bytes
+                .saturating_sub(existing_len.unwrap_or(0))
+                .checked_add(data.len())
+                .ok_or_else(|| Refusal::new(Reason::Budget, "VFS total byte limit exceeded"))?
+        };
+        if new_total > MAX_VFS_TOTAL_BYTES {
+            return Err(Refusal::new(
+                Reason::Budget,
+                "VFS total byte limit exceeded",
+            ));
+        }
+        self.register_ancestors(&norm);
+        if append {
+            if let Some(existing) = self.files.get(&norm) {
+                let mut combined = Vec::with_capacity(existing.len().saturating_add(data.len()));
+                combined.extend_from_slice(existing);
+                combined.extend_from_slice(data);
+                self.files.insert(norm, Rc::from(combined));
+            } else {
+                self.files.insert(norm, Rc::from(data));
+            }
+        } else {
+            self.files.insert(norm, Rc::from(data));
+        }
+        self.total_bytes = new_total;
+        self.generation = self.generation.saturating_add(1);
+        Ok(())
+    }
+
+    /// Reads a zero-copy shared reference to the stored bytes of `path`, if it exists as a VFS
+    /// file.
+    #[must_use]
+    pub fn read_rc(&self, path: &str) -> Option<Rc<[u8]>> {
+        let norm = self.resolve_path(path);
+        self.files.get(&norm).cloned()
+    }
+
+    /// Reads the stored bytes of `path`, if it exists as a VFS file.
+    #[must_use]
+    pub fn read_bytes(&self, path: &str) -> Option<&[u8]> {
+        let norm = self.resolve_path(path);
+        self.files.get(&norm).map(|b| &**b)
+    }
+
+    /// Whether `path` exists in the VFS as either a file or a directory.
+    #[must_use]
+    pub fn exists(&self, path: &str) -> bool {
+        let norm = self.resolve_path(path);
+        self.files.contains_key(&norm) || self.dirs.contains(&norm)
+    }
+
+    /// Whether `path` exists in the VFS as a regular file.
+    #[must_use]
+    pub fn is_file(&self, path: &str) -> bool {
+        let norm = self.resolve_path(path);
+        self.files.contains_key(&norm)
+    }
+
+    /// Whether `path` exists in the VFS as a directory.
+    #[must_use]
+    pub fn is_directory(&self, path: &str) -> bool {
+        let norm = self.resolve_path(path);
+        self.dirs.contains(&norm)
+    }
+
+    /// Byte length of `path` if it is a regular file, or `0` otherwise.
+    #[must_use]
+    pub fn length(&self, path: &str) -> u64 {
+        self.read_bytes(path).map_or(0, |b| b.len() as u64)
+    }
+
+    /// Creates a single directory `path` if its parent directory already exists and `path` does
+    /// not yet exist.
+    pub fn mkdir(&mut self, path: &str) -> bool {
+        let norm = self.resolve_path(path);
+        if norm == "/" || self.files.contains_key(&norm) || self.dirs.contains(&norm) {
+            return false;
+        }
+        if self.dirs.len() >= MAX_VFS_DIRS {
+            return false;
+        }
+        let parent = parent_of(&norm);
+        if !self.dirs.contains(parent) {
+            return false;
+        }
+        self.dirs.insert(norm)
+    }
+
+    /// Creates directory `path` and any missing parent directories, returning `false` if `path`
+    /// already exists or an ancestor is a regular file.
+    pub fn mkdirs(&mut self, path: &str) -> bool {
+        let norm = self.resolve_path(path);
+        if norm == "/" || self.files.contains_key(&norm) || self.dirs.contains(&norm) {
+            return false;
+        }
+        let mut to_create = Vec::new();
+        let mut cur = norm.as_str();
+        while !cur.is_empty() && cur != "/" {
+            if self.files.contains_key(cur) {
+                return false;
+            }
+            if self.dirs.contains(cur) {
+                break;
+            }
+            to_create.push(cur.to_owned());
+            cur = parent_of(cur);
+        }
+        if self.dirs.len().saturating_add(to_create.len()) > MAX_VFS_DIRS {
+            return false;
+        }
+        for dir in to_create {
+            self.dirs.insert(dir);
+        }
+        true
+    }
+
+    /// Deletes a file or an empty non-root directory from the VFS.
+    pub fn delete(&mut self, path: &str) -> bool {
+        let norm = self.resolve_path(path);
+        if let Some(old) = self.files.remove(&norm) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+            self.generation = self.generation.saturating_add(1);
+            return true;
+        }
+        if norm != "/" && self.dirs.contains(&norm) {
+            let prefix = format!("{norm}/");
+            let has_child = self.files.keys().any(|k| k.starts_with(&prefix))
+                || self.dirs.iter().any(|d| d.starts_with(&prefix));
+            if !has_child && self.dirs.remove(&norm) {
+                self.generation = self.generation.saturating_add(1);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Lists direct child entry names (sorted, deduplicated) of directory `path`, or `None` if
+    /// `path` is not a directory.
+    #[must_use]
+    pub fn list_dir(&self, path: &str) -> Option<Vec<String>> {
+        let norm = self.resolve_path(path);
+        if !self.dirs.contains(&norm) {
+            return None;
+        }
+        let prefix = if norm == "/" {
+            "/".to_owned()
+        } else {
+            format!("{norm}/")
+        };
+        let mut children = BTreeSet::new();
+        for key in self.files.keys().chain(self.dirs.iter()) {
+            if key == &norm {
+                continue;
+            }
+            if let Some(rest) = key.strip_prefix(&prefix) {
+                if !rest.is_empty() && !rest.contains('/') {
+                    children.insert(rest.to_owned());
+                }
+            }
+        }
+        Some(children.into_iter().collect())
+    }
+
+    /// Records a captured dynamic artifact (`DynamicDex`, `DynamicJar`, or `VfsFile`),
+    /// deduplicating by `(kind, path)` and enforcing [`MAX_CAPTURED_ARTIFACTS`] and
+    /// [`MAX_VFS_TOTAL_BYTES`].
+    pub fn record_artifact(
+        &mut self,
+        kind: EvalArtifactKind,
+        path: impl Into<Box<str>>,
+        bytes: Vec<u8>,
+    ) {
+        let path = path.into();
+        if let Some(existing) = self
+            .artifacts
+            .iter_mut()
+            .find(|a| a.kind == kind && a.path == path)
+        {
+            let new_total = self
+                .artifact_bytes
+                .saturating_sub(existing.bytes.len())
+                .saturating_add(bytes.len());
+            if new_total <= MAX_VFS_TOTAL_BYTES {
+                self.artifact_bytes = new_total;
+                existing.bytes = bytes;
+            }
+            return;
+        }
+        if self.artifacts.len() >= MAX_CAPTURED_ARTIFACTS {
+            return;
+        }
+        let Some(new_total) = self.artifact_bytes.checked_add(bytes.len()) else {
+            return;
+        };
+        if new_total > MAX_VFS_TOTAL_BYTES {
+            return;
+        }
+        self.artifact_bytes = new_total;
+        self.artifacts.push(EvalArtifact { kind, path, bytes });
+    }
+
+    /// Returns all captured dynamic DEX/JAR artifacts plus all VFS files written during the
+    /// session (as [`EvalArtifactKind::VfsFile`]), deduplicated by `(kind, path)` and bounded by
+    /// [`MAX_CAPTURED_ARTIFACTS`] and [`MAX_VFS_TOTAL_BYTES`].
+    #[must_use]
+    pub fn all_artifacts(&self) -> Vec<EvalArtifact> {
+        let mut out = Vec::new();
+        let mut seen: BTreeSet<(u8, String)> = BTreeSet::new();
+        let mut emitted_bytes: usize = 0;
+
+        for art in &self.artifacts {
+            if out.len() >= MAX_CAPTURED_ARTIFACTS {
+                break;
+            }
+            let key = (artifact_kind_ord(art.kind), art.path.to_string());
+            if !seen.insert(key) {
+                continue;
+            }
+            if emitted_bytes
+                .checked_add(art.bytes.len())
+                .is_none_or(|t| t > MAX_VFS_TOTAL_BYTES)
+            {
+                continue;
+            }
+            emitted_bytes = emitted_bytes.saturating_add(art.bytes.len());
+            out.push(art.clone());
+        }
+
+        for (path, bytes) in &self.files {
+            if out.len() >= MAX_CAPTURED_ARTIFACTS {
+                break;
+            }
+            let key = (artifact_kind_ord(EvalArtifactKind::VfsFile), path.clone());
+            if !seen.insert(key) {
+                continue;
+            }
+            if emitted_bytes
+                .checked_add(bytes.len())
+                .is_none_or(|t| t > MAX_VFS_TOTAL_BYTES)
+            {
+                continue;
+            }
+            emitted_bytes = emitted_bytes.saturating_add(bytes.len());
+            out.push(EvalArtifact {
+                kind: EvalArtifactKind::VfsFile,
+                path: path.clone().into_boxed_str(),
+                bytes: bytes.to_vec(),
+            });
+        }
+
+        out
+    }
+
+    fn register_ancestors(&mut self, norm: &str) {
+        let mut cur = parent_of(norm);
+        while !cur.is_empty() && cur != "/" {
+            if self.dirs.len() >= MAX_VFS_DIRS {
+                break;
+            }
+            if !self.dirs.insert(cur.to_owned()) {
+                break;
+            }
+            cur = parent_of(cur);
+        }
+    }
+}
+
+const fn artifact_kind_ord(kind: EvalArtifactKind) -> u8 {
+    match kind {
+        EvalArtifactKind::DynamicDex => 0,
+        EvalArtifactKind::DynamicJar => 1,
+        EvalArtifactKind::VfsFile => 2,
+    }
+}
+
+fn parent_of(norm: &str) -> &str {
+    if norm == "/" || norm.is_empty() {
+        return "/";
+    }
+    match norm.rfind('/') {
+        Some(0) | None => "/",
+        Some(idx) => norm.get(..idx).unwrap_or("/"),
+    }
+}
+
+// =============================================================================
+// Minimal Pure-Rust Bounded ZIP Reader (STORED + DEFLATE via miniz_oxide)
+// =============================================================================
+
+/// Metadata of one entry parsed from an in-memory ZIP archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZipEntryInfo {
+    /// Entry path inside the ZIP archive.
+    pub name: String,
+    /// Compression method (`0` = STORED, `8` = DEFLATE).
+    pub method: u16,
+    /// Compressed byte size from the central directory.
+    pub compressed_size: usize,
+    /// Uncompressed byte size from the central directory.
+    pub uncompressed_size: usize,
+    /// Byte offset of the local file header in the ZIP buffer.
+    pub local_header_offset: usize,
+    /// Whether this entry denotes a directory (name ends with `/`).
+    pub is_dir: bool,
+}
+
+fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
+    let slice = buf.get(off..off.checked_add(2)?)?;
+    Some(u16::from_le_bytes([*slice.first()?, *slice.get(1)?]))
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
+    let slice = buf.get(off..off.checked_add(4)?)?;
+    Some(u32::from_le_bytes([
+        *slice.first()?,
+        *slice.get(1)?,
+        *slice.get(2)?,
+        *slice.get(3)?,
+    ]))
+}
+
+/// Parses the central directory of an in-memory ZIP buffer, enforcing [`MAX_ZIP_ENTRIES`] with
+/// zero panics on malformed inputs.
+pub fn read_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ZipEntryInfo>, &'static str> {
+    const EOCD_MIN_LEN: usize = 22;
+    const MAX_COMMENT: usize = 65_535;
+    if zip_bytes.len() < EOCD_MIN_LEN {
+        return Err("ZIP archive too small");
+    }
+    let min_eocd = zip_bytes
+        .len()
+        .saturating_sub(EOCD_MIN_LEN.saturating_add(MAX_COMMENT));
+    let max_eocd = zip_bytes.len() - EOCD_MIN_LEN;
+
+    let mut eocd_pos = None;
+    for pos in (min_eocd..=max_eocd).rev() {
+        if zip_bytes.get(pos..pos + 4) == Some(&[0x50, 0x4b, 0x05, 0x06]) {
+            let comment_len = usize::from(read_u16_le(zip_bytes, pos + 20).unwrap_or(0));
+            if pos
+                .checked_add(EOCD_MIN_LEN)
+                .and_then(|v| v.checked_add(comment_len))
+                == Some(zip_bytes.len())
+            {
+                eocd_pos = Some(pos);
+                break;
+            }
+        }
+    }
+    let Some(eocd) = eocd_pos else {
+        return Err("ZIP end-of-central-directory signature not found");
+    };
+
+    let total_entries =
+        usize::from(read_u16_le(zip_bytes, eocd + 10).ok_or("truncated ZIP EOCD entry count")?);
+    if total_entries > MAX_ZIP_ENTRIES {
+        return Err("ZIP archive exceeds maximum entry count");
+    }
+    let cd_size = read_u32_le(zip_bytes, eocd + 12).ok_or("truncated ZIP EOCD size")? as usize;
+    let cd_offset = read_u32_le(zip_bytes, eocd + 16).ok_or("truncated ZIP EOCD offset")? as usize;
+    let cd_end = cd_offset
+        .checked_add(cd_size)
+        .ok_or("ZIP central directory range overflow")?;
+    if cd_end > eocd {
+        return Err("ZIP central directory out of bounds");
+    }
+
+    let mut entries = Vec::with_capacity(total_entries.min(64));
+    let mut pos = cd_offset;
+    for _ in 0..total_entries {
+        if pos.checked_add(46).is_none_or(|end| end > cd_end) {
+            return Err("truncated ZIP central directory header");
+        }
+        if zip_bytes.get(pos..pos + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
+            return Err("invalid ZIP central directory entry signature");
+        }
+        let method = read_u16_le(zip_bytes, pos + 10).ok_or("truncated ZIP method")?;
+        let compressed_size =
+            read_u32_le(zip_bytes, pos + 20).ok_or("truncated ZIP compressed size")? as usize;
+        let uncompressed_size =
+            read_u32_le(zip_bytes, pos + 24).ok_or("truncated ZIP uncompressed size")? as usize;
+        let name_len = usize::from(read_u16_le(zip_bytes, pos + 28).ok_or("truncated ZIP name")?);
+        let extra_len = usize::from(read_u16_le(zip_bytes, pos + 30).ok_or("truncated ZIP extra")?);
+        let comment_len =
+            usize::from(read_u16_le(zip_bytes, pos + 32).ok_or("truncated ZIP comment")?);
+        let local_header_offset =
+            read_u32_le(zip_bytes, pos + 42).ok_or("truncated ZIP local offset")? as usize;
+
+        let name_start = pos + 46;
+        let name_end = name_start
+            .checked_add(name_len)
+            .ok_or("ZIP entry name overflow")?;
+        let next_pos = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or("ZIP entry header overflow")?;
+        if next_pos > cd_end {
+            return Err("ZIP central directory entry exceeds bounds");
+        }
+        let name_bytes = zip_bytes
+            .get(name_start..name_end)
+            .ok_or("ZIP entry name out of bounds")?;
+        let name = String::from_utf8_lossy(name_bytes).into_owned();
+        let is_dir = name.ends_with('/');
+
+        entries.push(ZipEntryInfo {
+            name,
+            method,
+            compressed_size,
+            uncompressed_size,
+            local_header_offset,
+            is_dir,
+        });
+        pos = next_pos;
+    }
+
+    Ok(entries)
+}
+
+/// Error returned when extracting a ZIP entry from an in-memory archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZipReadError {
+    /// Entry exceeded the caller's byte budget (or [`MAX_ZIP_ENTRY_BYTES`]); carries attempted
+    /// compressed/decompressed work in bytes.
+    Budget(usize),
+    /// Archive or entry was malformed or used an unsupported compression method; carries the
+    /// diagnostic message and compressed/inspected work in bytes.
+    Malformed {
+        /// Human-readable error detail suitable for `java.util.zip.ZipException`.
+        message: &'static str,
+        /// Compressed or inspected byte work to charge against VM fuel.
+        work: usize,
+    },
+}
+
+/// Extracts and decompresses a pre-parsed [`ZipEntryInfo`] from `zip_bytes`, supporting `STORED`
+/// (method `0`) and `DEFLATE` (method `8`) bounded to `max_bytes.min(MAX_ZIP_ENTRY_BYTES)`.
+pub fn read_zip_entry_info(
+    zip_bytes: &[u8],
+    entry: &ZipEntryInfo,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ZipReadError> {
+    let cap = max_bytes.min(MAX_ZIP_ENTRY_BYTES);
+    let compressed_work = entry.compressed_size.max(1);
+    if entry.uncompressed_size > cap {
+        return Err(ZipReadError::Budget(compressed_work));
+    }
+    let lh = entry.local_header_offset;
+    let malformed = |message: &'static str| ZipReadError::Malformed {
+        message,
+        work: compressed_work,
+    };
+    if lh.checked_add(30).is_none_or(|end| end > zip_bytes.len()) {
+        return Err(malformed("truncated ZIP local file header"));
+    }
+    if zip_bytes.get(lh..lh + 4) != Some(&[0x50, 0x4b, 0x03, 0x04]) {
+        return Err(malformed("invalid ZIP local file header signature"));
+    }
+    let lh_name_len = usize::from(
+        read_u16_le(zip_bytes, lh + 26).ok_or_else(|| malformed("truncated LFH name"))?,
+    );
+    let lh_extra_len = usize::from(
+        read_u16_le(zip_bytes, lh + 28).ok_or_else(|| malformed("truncated LFH extra"))?,
+    );
+    let data_start = lh
+        .checked_add(30)
+        .and_then(|v| v.checked_add(lh_name_len))
+        .and_then(|v| v.checked_add(lh_extra_len))
+        .ok_or_else(|| malformed("ZIP local header overflow"))?;
+    let data_end = data_start
+        .checked_add(entry.compressed_size)
+        .ok_or_else(|| malformed("ZIP compressed data overflow"))?;
+    let payload = zip_bytes
+        .get(data_start..data_end)
+        .ok_or_else(|| malformed("ZIP entry payload out of bounds"))?;
+
+    match entry.method {
+        0 => {
+            if payload.len() > cap {
+                return Err(ZipReadError::Budget(payload.len().max(1)));
+            }
+            Ok(payload.to_vec())
+        }
+        8 => match miniz_oxide::inflate::decompress_to_vec_with_limit(payload, cap) {
+            Ok(out) => Ok(out),
+            Err(err) => {
+                let work = err.output.len().max(payload.len()).max(1);
+                if err.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput {
+                    Err(ZipReadError::Budget(work))
+                } else {
+                    Err(ZipReadError::Malformed {
+                        message: "ZIP deflate decompression failed",
+                        work,
+                    })
+                }
+            }
+        },
+        _ => Err(malformed("unsupported ZIP compression method")),
+    }
+}
+
+/// Extracts and decompresses `entry_name` from an in-memory ZIP buffer, supporting `STORED`
+/// (method `0`) and `DEFLATE` (method `8`) bounded to `max_bytes.min(MAX_ZIP_ENTRY_BYTES)`.
+pub fn read_zip_entry(
+    zip_bytes: &[u8],
+    entry_name: &str,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, ZipReadError> {
+    let entries = read_zip_entries(zip_bytes).map_err(|message| ZipReadError::Malformed {
+        message,
+        work: zip_bytes.len().clamp(1, MAX_ZIP_ENTRY_BYTES),
+    })?;
+    let Some(entry) = entries.into_iter().find(|e| e.name == entry_name) else {
+        return Ok(None);
+    };
+    read_zip_entry_info(zip_bytes, &entry, max_bytes).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_test_zip(entries: &[(&str, &[u8], u16)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, data, method) in entries {
+            let compressed = if method == 8 {
+                miniz_oxide::deflate::compress_to_vec(data, 6)
+            } else {
+                data.to_vec()
+            };
+            let local_off = out.len() as u32;
+            let name_bytes = name.as_bytes();
+            // Local file header
+            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&method.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // time
+            out.extend_from_slice(&0u16.to_le_bytes()); // date
+            out.extend_from_slice(&0u32.to_le_bytes()); // crc32 (unused)
+            out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(&compressed);
+
+            // Central directory header
+            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            cd.extend_from_slice(&20u16.to_le_bytes()); // version made
+            cd.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            cd.extend_from_slice(&0u16.to_le_bytes()); // flags
+            cd.extend_from_slice(&method.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes()); // time
+            cd.extend_from_slice(&0u16.to_le_bytes()); // date
+            cd.extend_from_slice(&0u32.to_le_bytes()); // crc32
+            cd.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            cd.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            cd.extend_from_slice(&0u16.to_le_bytes()); // disk start
+            cd.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            cd.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+            cd.extend_from_slice(&local_off.to_le_bytes());
+            cd.extend_from_slice(name_bytes);
+        }
+        let cd_off = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        out.extend_from_slice(&cd);
+
+        // EOCD
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn vfs_paths_files_dirs_and_caps() {
+        assert_eq!(SandboxVfs::normalize_path("//a/./b/../c/"), "/a/c");
+        assert_eq!(SandboxVfs::normalize_path("../../.."), "/");
+        assert_eq!(SandboxVfs::normalize_path(""), "/");
+
+        let mut vfs = SandboxVfs::new("com.test.app");
+        assert!(vfs.is_directory("/data/data/com.test.app/files"));
+        assert!(vfs.is_directory("/tmp"));
+        assert!(!vfs.exists("/data/data/com.test.app/files/a.bin"));
+
+        vfs.write_bytes("a.bin", b"hello", false).unwrap();
+        assert_eq!(
+            vfs.read_bytes("/data/data/com.test.app/files/a.bin"),
+            Some(b"hello".as_slice())
+        );
+        vfs.write_bytes("/data/data/com.test.app/files/a.bin", b" world", true)
+            .unwrap();
+        assert_eq!(vfs.length("a.bin"), 11);
+        assert_eq!(
+            vfs.list_dir("/data/data/com.test.app/files"),
+            Some(vec!["a.bin".to_owned()])
+        );
+
+        assert!(vfs.mkdir("/tmp/sub"));
+        assert!(!vfs.mkdir("/tmp/sub"));
+        assert!(vfs.mkdirs("/tmp/deep/nested/dir"));
+        assert!(vfs.is_directory("/tmp/deep/nested/dir"));
+        assert!(vfs.delete("/tmp/deep/nested/dir"));
+        assert!(!vfs.exists("/tmp/deep/nested/dir"));
+
+        // Overwriting does not double-count total_bytes
+        vfs.write_bytes("a.bin", b"xy", false).unwrap();
+        assert_eq!(vfs.total_bytes(), 2);
+
+        // Enforce MAX_VFS_TOTAL_BYTES
+        let huge = vec![0u8; MAX_VFS_TOTAL_BYTES];
+        let err = vfs
+            .write_bytes("/tmp/too_big.bin", &huge, false)
+            .unwrap_err();
+        assert_eq!(err.reason, Reason::Budget);
+    }
+
+    #[test]
+    fn vfs_zip_reader_stored_deflate_and_malformed() {
+        let zip = build_test_zip(&[
+            ("hello.txt", b"stored payload!", 0),
+            (
+                "nested/stage2.dex",
+                b"dex\n035\0deflated payload repeated repeated repeated",
+                8,
+            ),
+            ("empty_dir/", b"", 0),
+        ]);
+        let entries = read_zip_entries(&zip).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(!entries[0].is_dir);
+        assert!(entries[2].is_dir);
+
+        assert_eq!(
+            read_zip_entry(&zip, "hello.txt", MAX_ZIP_ENTRY_BYTES)
+                .unwrap()
+                .as_deref(),
+            Some(b"stored payload!".as_slice())
+        );
+        assert_eq!(
+            read_zip_entry(&zip, "nested/stage2.dex", MAX_ZIP_ENTRY_BYTES)
+                .unwrap()
+                .as_deref(),
+            Some(b"dex\n035\0deflated payload repeated repeated repeated".as_slice())
+        );
+        assert_eq!(
+            read_zip_entry(&zip, "missing.txt", MAX_ZIP_ENTRY_BYTES).unwrap(),
+            None
+        );
+
+        // Budget enforcement distinguishes ZipReadError::Budget from Malformed.
+        assert!(matches!(
+            read_zip_entry(&zip, "nested/stage2.dex", 8),
+            Err(ZipReadError::Budget(w)) if w >= 1
+        ));
+
+        // Lying central-directory uncompressed_size (zip bomb) still triggers Budget!
+        let bomb_payload = vec![b'A'; 65_536];
+        let mut bomb_zip = build_test_zip(&[("bomb.bin", &bomb_payload, 8)]);
+        // Patch central directory uncompressed_size field to 16 so header pre-check passes,
+        // forcing miniz_oxide::inflate::decompress_to_vec_with_limit to hit HasMoreOutput.
+        let cd_pos = bomb_zip
+            .windows(4)
+            .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+            .unwrap();
+        bomb_zip[cd_pos + 24..cd_pos + 28].copy_from_slice(&16u32.to_le_bytes());
+        assert!(matches!(
+            read_zip_entry(&bomb_zip, "bomb.bin", 1024),
+            Err(ZipReadError::Budget(w)) if w >= 1024
+        ));
+
+        // Malformed ZIPs never panic and return ZipReadError::Malformed.
+        assert!(read_zip_entries(b"").is_err());
+        assert!(read_zip_entries(b"not a zip file at all 1234567890").is_err());
+        let mut corrupt = zip.clone();
+        // Flip the local file header signature of the second entry ("nested/stage2.dex").
+        corrupt[entries[1].local_header_offset] ^= 0xFF;
+        assert!(matches!(
+            read_zip_entry(&corrupt, "nested/stage2.dex", MAX_ZIP_ENTRY_BYTES),
+            Err(ZipReadError::Malformed { work, .. }) if work >= 1
+        ));
+    }
+
+    #[test]
+    fn vfs_aliases_regular_file_ancestors_package_sanitization_and_generation() {
+        // Package name sanitization rejects path traversal / slashes.
+        let dirty = SandboxVfs::new("../evil/pkg");
+        assert_eq!(dirty.package_name(), "com.example.app");
+        assert_eq!(
+            dirty.resolve_path("stage2.dex"),
+            "/data/user/0/com.example.app/files/stage2.dex"
+        );
+
+        let mut vfs = SandboxVfs::new("com.acme.app");
+        assert_eq!(vfs.generation(), 0);
+
+        // /data/data/<pkg> aliases /data/user/0/<pkg> and matches relative default_dir.
+        assert_eq!(
+            vfs.resolve_path("stage2.dex"),
+            "/data/user/0/com.acme.app/files/stage2.dex"
+        );
+        assert_eq!(
+            vfs.resolve_path("/data/data/com.acme.app/files/stage2.dex"),
+            "/data/user/0/com.acme.app/files/stage2.dex"
+        );
+        // Unrelated prefix with matching stem is NOT aliased.
+        assert_eq!(
+            vfs.resolve_path("/data/data/com.acme.app2/files/x.bin"),
+            "/data/data/com.acme.app2/files/x.bin"
+        );
+
+        vfs.write_bytes("/data/data/com.acme.app/files/stage2.dex", b"dex!", false)
+            .unwrap();
+        assert_eq!(vfs.generation(), 1);
+        assert_eq!(
+            vfs.read_bytes("/data/user/0/com.acme.app/files/stage2.dex"),
+            Some(b"dex!".as_slice())
+        );
+        assert_eq!(vfs.read_bytes("stage2.dex"), Some(b"dex!".as_slice()));
+
+        // Regular-file ancestor rejection: /tmp/a then /tmp/a/b must fail with Reason::Throws.
+        vfs.write_bytes("/tmp/a", b"file", false).unwrap();
+        let gen_before = vfs.generation();
+        let err = vfs.write_bytes("/tmp/a/b", b"child", false).unwrap_err();
+        assert_eq!(err.reason, Reason::Throws);
+        assert_eq!(vfs.generation(), gen_before);
+        assert!(!vfs.exists("/tmp/a/b"));
+
+        // Deleting a file increments generation.
+        assert!(vfs.delete("/tmp/a"));
+        assert_eq!(vfs.generation(), gen_before + 1);
+        assert!(!vfs.delete("/tmp/a"));
+        assert_eq!(vfs.generation(), gen_before + 1);
+    }
+}

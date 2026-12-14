@@ -51,6 +51,7 @@
     )
 )]
 
+mod apk_cert;
 mod error;
 mod eval;
 mod jdk;
@@ -65,12 +66,13 @@ mod value;
 /// The JSON reader and writer (`dexrs-json`), strings as UTF-16 code units.
 pub use dexrs_json as json;
 
+pub use apk_cert::{extract_apk_sig_block_certs, extract_pkcs7_certs};
 pub use error::{Error, Result};
 pub use eval::{
-    EvalApkContext, EvalCallerOverride, EvalDexSource, EvalMethodOverride, EvalMissingEnv,
-    EvalMock, EvalOptions, EvalOverlay, EvalReport, EvalRequest, EvalResponse, EvalService,
-    EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, JdkSession, SessionCall, SessionReply,
-    SessionValue,
+    DEFAULT_EVAL_TRACE_LIMIT, EvalApkContext, EvalArtifact, EvalArtifactKind, EvalCallerOverride,
+    EvalDexSource, EvalMethodOverride, EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay,
+    EvalReport, EvalRequest, EvalResponse, EvalService, EvalSetupCall, EvalStaticChange,
+    EvalStatus, EvalTraceEntry, EvalWire, JdkSession, SessionCall, SessionReply, SessionValue,
 };
 pub use jdk::{JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest};
 pub use naming::{Accessor, LocalNameProvider, NameProvider, NameView};

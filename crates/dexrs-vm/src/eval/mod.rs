@@ -52,7 +52,7 @@ use dexrs_plugin::WireValue;
 
 use crate::facts::EvalFacts;
 use crate::options::DeobfOptions;
-use crate::policy::{MemberKey, SandboxHookHost, SandboxPolicy, VmPolicy};
+use crate::policy::{JniBridgeHost, MemberKey, SandboxHookHost, SandboxPolicy, VmPolicy};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::sandbox::{MissingEnv, MissingEnvKind};
 use crate::stack::StackFrame;
@@ -436,9 +436,19 @@ pub struct Evaluator<'a, 'p> {
     pub(crate) pending_exception: Option<ObjId>,
     /// Per-run interactive sandbox state when executing via [`crate::eval_sandbox`].
     pub(crate) sandbox: Option<crate::sandbox::SandboxState<'a>>,
+    /// Owned options override used by [`SandboxSession`](crate::SandboxSession) so `min_sdk`
+    /// can differ from the default options without self-referential lifetimes.
+    pub(crate) sandbox_opts: Option<DeobfOptions>,
     /// Optional external hook callback host in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox)
     /// (always `None` in [`EvalMode::PureFold`](crate::EvalMode::PureFold)).
     pub(crate) hook_host: Option<&'a mut dyn SandboxHookHost>,
+    /// Optional external native-code bridge (e.g. `runidbg`) in
+    /// [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) (always `None` in
+    /// [`EvalMode::PureFold`](crate::EvalMode::PureFold)).
+    pub(crate) jni_bridge: Option<&'a mut dyn JniBridgeHost>,
+    /// Re-entry guard set while executing inside `jni_bridge.load_library` or
+    /// `jni_bridge.call_native`.
+    pub(crate) in_jni_bridge: bool,
     /// Re-entry guard stack of actively redirected [`MethodWire`](crate::MethodWire) targets
     /// (bounded by `policy.max_depth`), allowing replacements to call back into the original.
     pub(crate) wired_active: Vec<MemberKey>,
@@ -511,7 +521,10 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             caller_frame: None,
             pending_exception: None,
             sandbox: None,
+            sandbox_opts: None,
             hook_host: None,
+            jni_bridge: None,
+            in_jni_bridge: false,
             wired_active: Vec::new(),
             missing_env: Vec::new(),
         }
@@ -524,6 +537,22 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         self.hook_host = Some(host);
         self.clear_memo();
         self
+    }
+
+    /// Attaches an external [`JniBridgeHost`] for `System.loadLibrary`, `System.load`, and
+    /// `ACC_NATIVE` invocations in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox).
+    #[must_use]
+    pub fn with_jni_bridge(mut self, bridge: &'a mut dyn JniBridgeHost) -> Self {
+        self.jni_bridge = Some(bridge);
+        self.clear_memo();
+        self
+    }
+
+    /// Returns the effective [`DeobfOptions`] for this evaluator (`sandbox_opts` if set,
+    /// otherwise `cx.opts`).
+    #[must_use]
+    pub(crate) fn effective_opts(&self) -> &DeobfOptions {
+        self.sandbox_opts.as_ref().unwrap_or(self.cx.opts)
     }
 
     /// Updates the sandbox-only policy knobs on this evaluator.
@@ -855,7 +884,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     /// it), as §3.3 charges a JDK call's arguments and result.
     pub fn call(&mut self, call: &RootCall, fuel: &mut Fuel) -> CallOutcome {
         self.pending_exception = None;
-        if self.hook_host.is_none() {
+        if self.hook_host.is_none() && self.jni_bridge.is_none() {
             if let Some(hit) = self.memo.get(call) {
                 let out = hit.clone();
                 if fuel.consume(out.fuel).is_err() {
@@ -887,6 +916,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         // stateful, so calls with an active hook host are never memoised. Past the memo's
         // bound nothing more is retained.
         if self.hook_host.is_none()
+            && self.jni_bridge.is_none()
             && !matches!(&out.result, Err(r) if matches!(r.reason, Reason::Budget | Reason::HelperFailure))
         {
             let units = call

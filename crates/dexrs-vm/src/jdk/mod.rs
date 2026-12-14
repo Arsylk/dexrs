@@ -456,14 +456,21 @@ pub fn call(
     let instance = m
         .signature()
         .is_some_and(|(params, _)| args.len() == params.len() + 1);
+    let skip_arg_elements = (m.class == "Ljava/lang/Object;" && m.name == "getClass")
+        || (matches!(
+            m.class,
+            "Ljava/io/InputStream;" | "Ljava/io/ByteArrayInputStream;"
+        ) && m.name == "read");
     let mut units: u64 = 1;
-    for (i, a) in args.iter().enumerate() {
-        let n = if instance && i == 0 {
-            elements(host.heap(), a)
-        } else {
-            content_len(host.heap(), a)
-        };
-        units = units.saturating_add(n as u64);
+    if !skip_arg_elements {
+        for (i, a) in args.iter().enumerate() {
+            let n = if instance && i == 0 {
+                elements(host.heap(), a)
+            } else {
+                content_len(host.heap(), a)
+            };
+            units = units.saturating_add(n as u64);
+        }
     }
     host.charge(units)?;
     let out = imp(host, m, args)?;

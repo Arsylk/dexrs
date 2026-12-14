@@ -35,6 +35,7 @@ use std::rc::Rc;
 use dexrs_model::{AccessFlags, InvokeKind, TypeId};
 
 use super::{Evaluator, Missing};
+use crate::android_sandbox::AndroidObj;
 use crate::jdk::{self, JdkMember};
 use crate::reflect::{
     self, LookupScope, ReflectField, ReflectMethod, ReflectOrigin, ReflectRefusal,
@@ -201,10 +202,33 @@ impl Evaluator<'_, '_> {
                 let params = self.class_array(args.get(2))?;
                 let params: Vec<&str> = params.iter().map(|p| &**p).collect();
                 let p = self.cx.program;
-                let m = reflect::find_method(p, &class, &name, &params, scope, &mut self.fuel)
-                    .map_err(refusal)?;
-                self.note_member_api(&m.name, &m.descriptor, m.home)?;
-                self.handle(MemberHandle::Method(m))
+                match reflect::find_method(p, &class, &name, &params, scope, &mut self.fuel) {
+                    Ok(m) => {
+                        self.note_member_api(&m.name, &m.descriptor, m.home)?;
+                        self.handle(MemberHandle::Method(m))
+                    }
+                    Err(e) if self.is_sandbox() && !self.is_program_desc(&class) => {
+                        let name_str = String::from_utf16_lossy(&name);
+                        if let Some((desc, is_static)) =
+                            self.resolve_sandbox_framework_method_sig(&class, &name_str, &params)
+                        {
+                            return self
+                                .alloc_android_obj(
+                                    "Ljava/lang/reflect/Method;",
+                                    AndroidObj::FrameworkMethod {
+                                        class: class.to_string(),
+                                        name: name_str,
+                                        desc,
+                                        is_static,
+                                        accessible: false,
+                                    },
+                                )
+                                .map(Some);
+                        }
+                        Err(refusal(e))
+                    }
+                    Err(e) => Err(refusal(e)),
+                }
             }
             ("Ljava/lang/Class;", "getConstructor" | "getDeclaredConstructor") => {
                 let scope = scope_of(row.name);
@@ -212,20 +236,62 @@ impl Evaluator<'_, '_> {
                 let params = self.class_array(args.get(1))?;
                 let params: Vec<&str> = params.iter().map(|p| &**p).collect();
                 let p = self.cx.program;
-                let m = reflect::find_constructor(p, &class, &params, scope, &mut self.fuel)
-                    .map_err(refusal)?;
-                self.note_member_api(&m.name, &m.descriptor, m.home)?;
-                self.handle(MemberHandle::Constructor(m))
+                match reflect::find_constructor(p, &class, &params, scope, &mut self.fuel) {
+                    Ok(m) => {
+                        self.note_member_api(&m.name, &m.descriptor, m.home)?;
+                        self.handle(MemberHandle::Constructor(m))
+                    }
+                    Err(e) if self.is_sandbox() && !self.is_program_desc(&class) => {
+                        if let Some(desc) = self.resolve_sandbox_framework_ctor_sig(&class, &params)
+                        {
+                            return self
+                                .alloc_android_obj(
+                                    "Ljava/lang/reflect/Constructor;",
+                                    AndroidObj::FrameworkCtor {
+                                        class: class.to_string(),
+                                        desc,
+                                        accessible: false,
+                                    },
+                                )
+                                .map(Some);
+                        }
+                        Err(refusal(e))
+                    }
+                    Err(e) => Err(refusal(e)),
+                }
             }
             ("Ljava/lang/Class;", "getField" | "getDeclaredField") => {
                 let scope = scope_of(row.name);
                 let class = Self::class_arg(args, 0)?;
                 let name = self.name_arg(args, 1)?;
                 let p = self.cx.program;
-                let f = reflect::find_field(p, &class, &name, scope, &mut self.fuel)
-                    .map_err(refusal)?;
-                self.note_member_api(&f.name, &f.ty, f.home)?;
-                self.handle(MemberHandle::Field(f))
+                match reflect::find_field(p, &class, &name, scope, &mut self.fuel) {
+                    Ok(f) => {
+                        self.note_member_api(&f.name, &f.ty, f.home)?;
+                        self.handle(MemberHandle::Field(f))
+                    }
+                    Err(e) if self.is_sandbox() && !self.is_program_desc(&class) => {
+                        let name_str = String::from_utf16_lossy(&name);
+                        if let Some((ty, is_static)) =
+                            self.resolve_sandbox_framework_field_sig(&class, &name_str)
+                        {
+                            return self
+                                .alloc_android_obj(
+                                    "Ljava/lang/reflect/Field;",
+                                    AndroidObj::FrameworkField {
+                                        class: class.to_string(),
+                                        name: name_str,
+                                        ty,
+                                        is_static,
+                                        accessible: false,
+                                    },
+                                )
+                                .map(Some);
+                        }
+                        Err(refusal(e))
+                    }
+                    Err(e) => Err(refusal(e)),
+                }
             }
             ("Ljava/lang/Class;", "getName") => {
                 let class = Self::class_arg(args, 0)?;
@@ -265,7 +331,11 @@ impl Evaluator<'_, '_> {
                 self.field_get(row.name, args)
             }
             ("Ljava/lang/reflect/Field;", "set") => {
-                refuse(Reason::Reflection, "Field.set (DEOBF §8.1)")
+                if self.is_sandbox() {
+                    self.field_set("set", args)
+                } else {
+                    refuse(Reason::Reflection, "Field.set (DEOBF §8.1)")
+                }
             }
             (_, "getName") => {
                 let (h, _) = self.member_arg(args)?;
@@ -309,6 +379,62 @@ impl Evaluator<'_, '_> {
                     return Ok(Some(EvalValue::I32(params.len() as i32)));
                 }
                 jdk::new_array(self, "[Ljava/lang/Class;", ArrData::L(params))
+            }
+            ("Ljava/lang/Class;", "isEnum") if self.is_sandbox() => {
+                let c = Self::class_arg(args, 0)?;
+                let is_enum = self
+                    .cx
+                    .program
+                    .symbols()
+                    .lookup_type(&c)
+                    .and_then(|ty| self.cx.program.class_decl(ty))
+                    .is_some_and(|d| d.access.is_enum());
+                Ok(Some(EvalValue::I32(i32::from(is_enum))))
+            }
+            ("Ljava/lang/Class;", "isAnnotation") if self.is_sandbox() => {
+                let c = Self::class_arg(args, 0)?;
+                let is_ann = self
+                    .cx
+                    .program
+                    .symbols()
+                    .lookup_type(&c)
+                    .and_then(|ty| self.cx.program.class_decl(ty))
+                    .is_some_and(|d| d.access.is_annotation());
+                Ok(Some(EvalValue::I32(i32::from(is_ann))))
+            }
+            ("Ljava/lang/Class;", _)
+                if self.is_sandbox()
+                    && matches!(
+                        row.name,
+                        "isArray"
+                            | "isPrimitive"
+                            | "isInterface"
+                            | "isSynthetic"
+                            | "getModifiers"
+                            | "getAnnotations"
+                            | "getDeclaredAnnotations"
+                            | "getSigners"
+                            | "getTypeParameters"
+                            | "getEnclosingMethod"
+                            | "getEnclosingConstructor"
+                            | "getEnclosingClass"
+                            | "getDeclaredClasses"
+                            | "getClasses"
+                            | "getInterfaces"
+                            | "getDeclaredConstructors"
+                            | "getConstructors"
+                            | "getEnumConstants"
+                            | "getGenericSuperclass"
+                            | "getPackage"
+                            | "getProtectionDomain"
+                    ) =>
+            {
+                if let Some(res) = self.try_sandbox_class_reflection(row.name, row.descriptor, args)
+                {
+                    res
+                } else {
+                    refuse(Reason::Reflection, row.name)
+                }
             }
             (_, "getModifiers") if self.policy.is_sandbox() => {
                 let (h, _) = self.member_arg(args)?;
@@ -401,19 +527,49 @@ impl Evaluator<'_, '_> {
     fn for_name(&mut self, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
         let name = self.name_arg(args, 0)?;
         let p = self.cx.program;
-        let c = reflect::class_for_name(p, &name).map_err(refusal)?;
-        match (c.kind, c.ty) {
-            (reflect::ReflectClassKind::Program, Some(ty)) => {
-                self.note_init(ty);
+        match reflect::class_for_name(p, &name) {
+            Ok(c) => {
+                match (c.kind, c.ty) {
+                    (reflect::ReflectClassKind::Program, Some(ty)) => {
+                        self.note_init(ty);
+                        if self.is_sandbox() {
+                            self.ensure_clinit(ty)?;
+                        }
+                    }
+                    (reflect::ReflectClassKind::Framework, Some(ty)) => {
+                        self.note_init(ty);
+                        let api = jdk::class_api(&c.desc);
+                        self.note_api(api, Missing::Lookup)?;
+                    }
+                    _ => {}
+                }
+                Ok(Some(EvalValue::Class(Rc::from(&*c.desc))))
             }
-            (reflect::ReflectClassKind::Framework, Some(ty)) => {
-                self.note_init(ty);
-                let api = jdk::class_api(&c.desc);
-                self.note_api(api, Missing::Lookup)?;
+            Err(ReflectRefusal::UnknownClass) if self.is_sandbox() => {
+                let raw =
+                    String::from_utf16(&name).map_err(|_| refusal(ReflectRefusal::BadName))?;
+                let desc = if raw.starts_with('[') {
+                    raw.replace('.', "/")
+                } else {
+                    format!("L{};", raw.replace('.', "/"))
+                };
+                if crate::android_sandbox::is_known_sandbox_class(&desc)
+                    || jdk::class_api(&desc).is_some()
+                {
+                    return Ok(Some(EvalValue::Class(Rc::from(desc))));
+                }
+                Err(refusal(ReflectRefusal::UnknownClass))
             }
-            _ => {}
+            Err(e) => Err(refusal(e)),
         }
-        Ok(Some(EvalValue::Class(Rc::from(&*c.desc))))
+    }
+
+    fn is_program_desc(&self, desc: &str) -> bool {
+        self.cx
+            .program
+            .symbols()
+            .lookup_type(desc)
+            .is_some_and(|ty| self.is_program_class(ty))
     }
 
     /// Argument `i` as a `Class` value's descriptor; `null` throws in the original.
@@ -675,9 +831,23 @@ impl Evaluator<'_, '_> {
         if let Some(id) = m.id {
             return self.invoke_inner(kind, id, args);
         }
-        // A framework member the program does not reference: its row, dispatched on the
-        // receiver's class for an instance member.
-        let class = self.desc(m.home);
+        // A framework member the program does not reference: in Sandbox mode dispatch through
+        // the full sandbox framework pipeline (mocks, Android models, APK context, logging, JDK,
+        // and JdkSession); in PureFold keep strict JDK table dispatch only.
+        let class = self.desc(m.home).to_owned();
+        if self.is_sandbox() {
+            if kind == InvokeKind::Static {
+                self.note_init(m.declaring);
+            }
+            return self.sandbox_dispatch_framework(
+                &class,
+                None,
+                &m.name,
+                &m.descriptor,
+                kind,
+                args,
+            );
+        }
         let row = match args.first().filter(|_| kind != InvokeKind::Static) {
             Some(recv) => {
                 let runtime = self
@@ -685,21 +855,21 @@ impl Evaluator<'_, '_> {
                     .runtime_desc(recv)
                     .ok_or(Refusal::new(Reason::Unmodelled, "receiver class"))?;
                 jdk::lookup_dispatched(
-                    class,
+                    &class,
                     &runtime,
                     &m.name,
                     &m.descriptor,
                     self.cx.opts.min_sdk,
                 )
             }
-            None => jdk::lookup(class, &m.name, &m.descriptor),
+            None => jdk::lookup(&class, &m.name, &m.descriptor),
         };
         // The lookup that returned the handle recorded what the member's absence throws.
         let Some(row) = row else {
             self.note_api(None, Missing::Nothing)?;
             self.record_missing_env(
                 MissingEnvKind::Method,
-                class,
+                &class,
                 &m.name,
                 &m.descriptor,
                 "unmodelled framework method",
@@ -731,6 +901,287 @@ impl Evaluator<'_, '_> {
             return Err(r);
         }
         out
+    }
+
+    /// Populates `self.pending_exception` for a `Reason::Throws` refusal when not already set,
+    /// using [`jdk::classify_jdk_throw`], so sandbox `try-catch` handlers catch reflective
+    /// exceptions and uncaught throws report `EvalStatus::Threw`.
+    pub(crate) fn ensure_pending_exception(
+        &mut self,
+        class: &str,
+        name: &str,
+        res: EvalResult<Option<EvalValue>>,
+    ) -> EvalResult<Option<EvalValue>> {
+        if let Err(ref r) = res {
+            if r.reason == Reason::Throws && self.pending_exception.is_none() {
+                if let Some(exc_class) = jdk::classify_jdk_throw(class, name, r.detail) {
+                    let stack = self.capture_stack();
+                    if let Ok(id) = self.heap.alloc(Obj::Exception {
+                        class: Box::from(exc_class),
+                        message: Some(Box::from(r.detail)),
+                        message_known: false,
+                        cause: None,
+                        stack,
+                    }) {
+                        self.pending_exception = Some(id);
+                    }
+                }
+            }
+        }
+        res
+    }
+
+    /// Checks whether non-null receiver `recv` is assignable to framework target descriptor
+    /// `target_class` in sandbox reflection (`Method.invoke`).
+    fn is_framework_receiver_assignable(
+        &self,
+        recv: &EvalValue,
+        target_class: &str,
+    ) -> EvalResult<bool> {
+        if target_class == "Ljava/lang/Object;" {
+            return Ok(!matches!(
+                recv,
+                EvalValue::I32(_) | EvalValue::I64(_) | EvalValue::Par(_)
+            ));
+        }
+        if matches!(recv, EvalValue::Opaque(_)) {
+            if self.opaque_type(recv).is_some_and(|have| {
+                have == target_class
+                    || crate::android_sandbox::is_android_sandbox_subtype(have, target_class)
+                    || jdk::is_jdk_supertype(have, target_class)
+                    || self.framework_hierarchy_subtype(have, target_class)
+            }) || self.fits(recv, target_class)?
+            {
+                return Ok(true);
+            }
+            return refuse(Reason::Opaque, "opaque reflective receiver");
+        }
+        if matches!(self.instance_of(recv, target_class), Ok(true)) {
+            return Ok(true);
+        }
+        let Some(rc) = self.heap.runtime_desc(recv) else {
+            return Ok(false);
+        };
+        if &*rc == target_class
+            || crate::android_sandbox::is_android_sandbox_subtype(&rc, target_class)
+            || jdk::is_jdk_supertype(&rc, target_class)
+            || self.framework_hierarchy_subtype(&rc, target_class)
+        {
+            return Ok(true);
+        }
+        if let Some(fw) = self.framework_superclass_of(&rc) {
+            if fw == target_class
+                || crate::android_sandbox::is_android_sandbox_subtype(&fw, target_class)
+                || jdk::is_jdk_supertype(&fw, target_class)
+                || self.framework_hierarchy_subtype(&fw, target_class)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn framework_hierarchy_subtype(&self, sub: &str, sup: &str) -> bool {
+        if sub == sup {
+            return true;
+        }
+        let Some(fw) = self.cx.program.framework() else {
+            return false;
+        };
+        let mut work = vec![sub];
+        let mut seen = BTreeSet::new();
+        while let Some(cur) = work.pop() {
+            if !seen.insert(cur) || seen.len() > 64 {
+                continue;
+            }
+            let Some(sc) = fw.find(cur) else {
+                continue;
+            };
+            if let Some(parent) = sc.superclass() {
+                if parent == sup {
+                    return true;
+                }
+                work.push(parent);
+            }
+            for iface in sc.interfaces() {
+                if iface == sup {
+                    return true;
+                }
+                work.push(iface);
+            }
+        }
+        false
+    }
+
+    fn is_abstract_or_interface_framework_class(&self, class: &str) -> bool {
+        if let Some(fw) = self.cx.program.framework() {
+            if let Some(sc) = fw.find(class) {
+                let flags = AccessFlags(sc.access());
+                return flags.is_abstract() || flags.is_interface();
+            }
+        }
+        if let Some(ty) = self.cx.program.symbols().lookup_type(class) {
+            if let Some(d) = self.cx.program.class_decl(ty) {
+                return d.class_access.is_abstract() || d.class_access.is_interface();
+            }
+        }
+        matches!(
+            class,
+            "Ljava/lang/ClassLoader;"
+                | "Landroid/content/Context;"
+                | "Landroid/content/pm/PackageManager;"
+                | "Landroid/content/ContentResolver;"
+                | "Landroid/content/SharedPreferences;"
+                | "Landroid/content/SharedPreferences$Editor;"
+                | "Landroid/os/BaseBundle;"
+                | "Landroid/net/Uri;"
+                | "Ljava/io/InputStream;"
+                | "Ljava/io/OutputStream;"
+                | "Ljava/io/Reader;"
+                | "Ljava/io/Writer;"
+                | "Ljava/io/Closeable;"
+                | "Ljava/io/Flushable;"
+                | "Ljava/lang/AutoCloseable;"
+                | "Ljava/lang/Runnable;"
+                | "Ljava/lang/Number;"
+                | "Ljava/lang/CharSequence;"
+                | "Ljava/lang/Comparable;"
+                | "Ljava/nio/Buffer;"
+                | "Ljava/nio/ByteBuffer;"
+                | "Ljava/nio/CharBuffer;"
+                | "Ljava/nio/charset/Charset;"
+                | "Ljava/security/MessageDigest;"
+                | "Ljavax/crypto/Cipher;"
+                | "Ljavax/crypto/Mac;"
+                | "Ljava/util/List;"
+                | "Ljava/util/Map;"
+                | "Ljava/util/Set;"
+                | "Ljava/util/Collection;"
+                | "Ljava/util/Iterator;"
+                | "Ljava/util/Map$Entry;"
+        )
+    }
+
+    /// Invokes a sandbox-only reflective `AndroidObj::FrameworkMethod` handle (`EvalMode::Sandbox`
+    /// only), unpacking `Object[]` arguments, dispatching through the sandbox framework pipeline,
+    /// wrapping thrown exceptions in `InvocationTargetException`, and boxing primitive returns.
+    pub(crate) fn sandbox_framework_method_invoke(
+        &mut self,
+        class: &str,
+        name: &str,
+        desc: &str,
+        is_static: bool,
+        recv: &EvalValue,
+        array: &EvalValue,
+    ) -> EvalResult<Option<EvalValue>> {
+        if !self.is_sandbox() {
+            return refuse(Reason::Reflection, "framework reflective invoke");
+        }
+        if self.depth() > self.policy.max_depth {
+            return refuse(Reason::Depth, "reflective call depth");
+        }
+        self.charge(1)?;
+        let (params, ret) = dexrs_ir::split_method_descriptor(desc).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "framework method descriptor",
+        ))?;
+        let mut call = Vec::with_capacity(params.len() + usize::from(!is_static));
+        let kind = if is_static {
+            InvokeKind::Static
+        } else {
+            if recv.is_null() {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    None,
+                    "null reflective receiver",
+                );
+            }
+            if !self.is_framework_receiver_assignable(recv, class)? {
+                return self.throw_runtime(
+                    "Ljava/lang/IllegalArgumentException;",
+                    Some("object is not an instance of declaring class"),
+                    "IllegalArgumentException: wrong receiver",
+                );
+            }
+            call.push(recv.clone());
+            InvokeKind::Virtual
+        };
+        let converted = match self.convert_args(array, &params) {
+            Ok(v) => v,
+            Err(r) => {
+                return self.ensure_pending_exception(
+                    "Ljava/lang/reflect/Method;",
+                    "invoke",
+                    Err(r),
+                );
+            }
+        };
+        call.extend(converted);
+        self.reflect_depth += 1;
+        let out = self
+            .sandbox_dispatch_framework(class, None, name, desc, kind, &call)
+            .map_err(|r| self.wrap_invocation_target_exception(r));
+        self.reflect_depth -= 1;
+        let out = out?;
+        match out {
+            None => Ok(Some(EvalValue::Null)),
+            Some(v) if ret.len() == 1 => {
+                let (k, bits) =
+                    box_bits(&v, ret).ok_or(Refusal::new(Reason::Unmodelled, "result kind"))?;
+                Ok(Some(EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, bits))?)))
+            }
+            Some(v) => Ok(Some(v)),
+        }
+    }
+
+    /// Invokes a sandbox-only reflective `AndroidObj::FrameworkCtor` handle (`EvalMode::Sandbox`
+    /// only), allocating `Obj::Uninit`, unpacking `Object[]` arguments, and running `<init>`.
+    pub(crate) fn sandbox_framework_ctor_new_instance(
+        &mut self,
+        class: &str,
+        desc: &str,
+        array: &EvalValue,
+    ) -> EvalResult<Option<EvalValue>> {
+        if !self.is_sandbox() {
+            return refuse(Reason::Reflection, "framework reflective newInstance");
+        }
+        if self.depth() > self.policy.max_depth {
+            return refuse(Reason::Depth, "reflective call depth");
+        }
+        self.charge(1)?;
+        if self.is_abstract_or_interface_framework_class(class) {
+            return self.throw_runtime(
+                "Ljava/lang/InstantiationException;",
+                Some(class),
+                "InstantiationException: abstract class",
+            );
+        }
+        let (params, _) = dexrs_ir::split_method_descriptor(desc).ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "framework ctor descriptor",
+        ))?;
+        let rest = match self.convert_args(array, &params) {
+            Ok(v) => v,
+            Err(r) => {
+                return self.ensure_pending_exception(
+                    "Ljava/lang/reflect/Constructor;",
+                    "newInstance",
+                    Err(r),
+                );
+            }
+        };
+        let obj_id = self.heap.alloc(Obj::Uninit(Rc::from(class)))?;
+        let obj = EvalValue::Ref(obj_id);
+        let mut call = Vec::with_capacity(1 + rest.len());
+        call.push(obj.clone());
+        call.extend(rest);
+        self.reflect_depth += 1;
+        let res = self
+            .sandbox_dispatch_framework(class, None, "<init>", desc, InvokeKind::Direct, &call)
+            .map_err(|r| self.wrap_invocation_target_exception(r));
+        self.reflect_depth -= 1;
+        res?;
+        Ok(Some(obj))
     }
 
     /// Wraps a pending callee exception in `java.lang.reflect.InvocationTargetException`
@@ -832,7 +1283,11 @@ impl Evaluator<'_, '_> {
         Ok(Some(obj))
     }
 
-    /// `Field.get`, `getInt`, `getLong`, `getBoolean` (§8.1: checks (1) and (2)).
+    /// `Field.get`, `getInt`, `getLong`, `getBoolean`, etc. (§8.1: checks (1) and (2)).
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "JLS §5.1.2 widening to float/double rounds to nearest, as Rust's casts do"
+    )]
     fn field_get(&mut self, which: &str, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
         let (handle, accessible) = self.member_arg(args)?;
         let MemberHandle::Field(f) = handle else {
@@ -847,7 +1302,67 @@ impl Evaluator<'_, '_> {
             self.receiver_type(recv)
         };
         self.check_access(accessible, f.declaring, f.home, f.access, receiver)?;
-        let Some(id) = f.id else {
+        let v = if let Some(id) = f.id {
+            if f.is_static() {
+                let site = *self
+                    .stack
+                    .last()
+                    .ok_or(Refusal::new(Reason::Unmodelled, "calling method"))?;
+                self.static_get(site, id)?
+            } else {
+                self.check_receiver(recv, f.declaring)?;
+                self.instance_get(recv, id, &f.ty)?
+            }
+        } else if self.is_sandbox() {
+            let class = self.desc(f.declaring).to_owned();
+            if f.is_static() {
+                if let Some(mocked) = self.try_mock_field(&class, &f.name, &f.ty) {
+                    mocked?
+                } else if let Some(row) = jdk::lookup(&class, &f.name, &f.ty) {
+                    if let Some(imp) = row.imp {
+                        imp(self, row, &[])?
+                            .ok_or(Refusal::new(Reason::Unmodelled, "framework static field"))?
+                    } else {
+                        self.record_missing_env(
+                            MissingEnvKind::StaticField,
+                            &class,
+                            &f.name,
+                            &f.ty,
+                            "field outside the program's references",
+                        );
+                        return refuse(
+                            Reason::Unmodelled,
+                            "field outside the program's references",
+                        );
+                    }
+                } else {
+                    self.record_missing_env(
+                        MissingEnvKind::StaticField,
+                        &class,
+                        &f.name,
+                        &f.ty,
+                        "field outside the program's references",
+                    );
+                    return refuse(Reason::Unmodelled, "field outside the program's references");
+                }
+            } else {
+                self.check_receiver(recv, f.declaring)?;
+                if let Some(val) =
+                    self.try_android_instance_get_by_name(recv, &class, &f.name, &f.ty)?
+                {
+                    val
+                } else {
+                    self.record_missing_env(
+                        MissingEnvKind::InstanceField,
+                        &class,
+                        &f.name,
+                        &f.ty,
+                        "field outside the program's references",
+                    );
+                    return refuse(Reason::Unmodelled, "field outside the program's references");
+                }
+            }
+        } else {
             let kind = if f.is_static() {
                 MissingEnvKind::StaticField
             } else {
@@ -863,16 +1378,6 @@ impl Evaluator<'_, '_> {
             );
             return refuse(Reason::Unmodelled, "field outside the program's references");
         };
-        let v = if f.is_static() {
-            let site = *self
-                .stack
-                .last()
-                .ok_or(Refusal::new(Reason::Unmodelled, "calling method"))?;
-            self.static_get(site, id)?
-        } else {
-            self.check_receiver(recv, f.declaring)?;
-            self.instance_get(recv, id, &f.ty)?
-        };
         let ty: &str = &f.ty;
         // The getters widen as the JDK specifies; `get` boxes a primitive.
         let widened = match (which, ty) {
@@ -882,9 +1387,36 @@ impl Evaluator<'_, '_> {
                 return Ok(Some(EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, bits))?)));
             }
             ("get", _) => return Ok(Some(v)),
-            ("getInt", "B" | "S" | "C" | "I") | ("getBoolean", "Z") | ("getLong", "J") => v,
+            ("getBoolean", "Z")
+            | ("getByte", "B")
+            | ("getChar", "C")
+            | ("getShort", "B" | "S")
+            | ("getInt", "B" | "S" | "C" | "I")
+            | ("getLong", "J")
+            | ("getFloat", "F")
+            | ("getDouble", "D") => v,
             ("getLong", "B" | "S" | "C" | "I") => match v {
                 EvalValue::I32(x) => EvalValue::I64(i64::from(x)),
+                _ => return refuse(Reason::Unmodelled, "field value"),
+            },
+            ("getFloat", "B" | "S" | "C" | "I") => match v {
+                EvalValue::I32(x) => EvalValue::float(x as f32),
+                _ => return refuse(Reason::Unmodelled, "field value"),
+            },
+            ("getFloat", "J") => match v {
+                EvalValue::I64(x) => EvalValue::float(x as f32),
+                _ => return refuse(Reason::Unmodelled, "field value"),
+            },
+            ("getDouble", "B" | "S" | "C" | "I") => match v {
+                EvalValue::I32(x) => EvalValue::double(f64::from(x)),
+                _ => return refuse(Reason::Unmodelled, "field value"),
+            },
+            ("getDouble", "J") => match v {
+                EvalValue::I64(x) => EvalValue::double(x as f64),
+                _ => return refuse(Reason::Unmodelled, "field value"),
+            },
+            ("getDouble", "F") => match v {
+                EvalValue::I32(bits) => EvalValue::double(f64::from(f32::from_bits(bits as u32))),
                 _ => return refuse(Reason::Unmodelled, "field value"),
             },
             _ => return refuse(Reason::Throws, "IllegalArgumentException: field type"),
@@ -892,20 +1424,334 @@ impl Evaluator<'_, '_> {
         Ok(Some(widened))
     }
 
-    /// Read-only program reflection on `java.lang.Class` in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox):
-    /// `getDeclaredMethods`, `getMethods`, `getDeclaredFields`, `getFields`.
+    /// `Field.set`, `setBoolean`, `setByte`, `setShort`, `setChar`, `setInt`, `setLong`,
+    /// `setFloat`, `setDouble` in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) only.
+    fn field_set(&mut self, which: &str, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        if !self.is_sandbox() {
+            return refuse(Reason::Reflection, "Field.set (DEOBF §8.1)");
+        }
+        let (handle, accessible) = self.member_arg(args)?;
+        let MemberHandle::Field(f) = handle else {
+            return refuse(Reason::Unmodelled, "set on another handle");
+        };
+        let recv = args
+            .get(1)
+            .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+        let raw_val = args
+            .get(2)
+            .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+        let receiver = if f.is_static() {
+            None
+        } else {
+            self.receiver_type(recv)
+        };
+        self.check_access(accessible, f.declaring, f.home, f.access, receiver)?;
+        if !f.is_static() {
+            self.check_receiver(recv, f.declaring)?;
+        }
+        if f.access.is_final() && !accessible {
+            return self.throw_runtime(
+                "Ljava/lang/IllegalAccessException;",
+                Some("cannot set final field without setAccessible(true)"),
+                "IllegalAccessException: final field",
+            );
+        }
+        let Some(fid) = f.id else {
+            let kind = if f.is_static() {
+                MissingEnvKind::StaticField
+            } else {
+                MissingEnvKind::InstanceField
+            };
+            let class = self.desc(f.declaring).to_owned();
+            self.record_missing_env(
+                kind,
+                &class,
+                &f.name,
+                &f.ty,
+                "field outside the program's references",
+            );
+            return refuse(Reason::Unmodelled, "field outside the program's references");
+        };
+
+        let converted = if which == "set" {
+            if is_reference(&f.ty) {
+                match raw_val {
+                    v if v.is_null() => EvalValue::Null,
+                    EvalValue::Opaque(_) if self.fits(raw_val, &f.ty)? => raw_val.clone(),
+                    EvalValue::Opaque(_) => {
+                        return refuse(Reason::Opaque, "opaque Field.set value");
+                    }
+                    v if self.instance_of(v, &f.ty)? => v.clone(),
+                    _ => {
+                        return self.throw_runtime(
+                            "Ljava/lang/IllegalArgumentException;",
+                            Some("Field.set reference type mismatch"),
+                            "IllegalArgumentException",
+                        );
+                    }
+                }
+            } else {
+                let (kind, bits) = match raw_val {
+                    v if v.is_null() => {
+                        return self.throw_runtime(
+                            "Ljava/lang/IllegalArgumentException;",
+                            Some("null for primitive field"),
+                            "IllegalArgumentException",
+                        );
+                    }
+                    EvalValue::Ref(id) => match self.heap.get(*id) {
+                        Some(Obj::Boxed(k, b)) => (*k, *b),
+                        _ => {
+                            return self.throw_runtime(
+                                "Ljava/lang/IllegalArgumentException;",
+                                Some("expected boxed primitive"),
+                                "IllegalArgumentException",
+                            );
+                        }
+                    },
+                    EvalValue::Opaque(_) => {
+                        return refuse(Reason::Opaque, "opaque Field.set value");
+                    }
+                    _ => return refuse(Reason::Unmodelled, "Field.set value"),
+                };
+                match unbox_to(kind, bits, &f.ty, false) {
+                    Some(v) => v,
+                    None => {
+                        return self.throw_runtime(
+                            "Ljava/lang/IllegalArgumentException;",
+                            Some("Field.set primitive conversion mismatch"),
+                            "IllegalArgumentException",
+                        );
+                    }
+                }
+            }
+        } else {
+            let (src_kind, bits) = match (which, raw_val) {
+                ("setBoolean", EvalValue::I32(x)) => (BoxKind::Boolean, i64::from(*x != 0)),
+                ("setByte", EvalValue::I32(x)) => (BoxKind::Byte, i64::from(*x as i8)),
+                ("setShort", EvalValue::I32(x)) => (BoxKind::Short, i64::from(*x as i16)),
+                ("setChar", EvalValue::I32(x)) => (BoxKind::Char, i64::from(*x as u16)),
+                ("setInt", EvalValue::I32(x)) => (BoxKind::Int, i64::from(*x)),
+                ("setFloat", EvalValue::I32(x)) => (BoxKind::Float, i64::from(*x as u32)),
+                ("setLong", EvalValue::I64(x)) => (BoxKind::Long, *x),
+                ("setDouble", EvalValue::I64(x)) => (BoxKind::Double, *x),
+                _ => return refuse(Reason::Unmodelled, "Field.set* argument"),
+            };
+            match unbox_to(src_kind, bits, &f.ty, false) {
+                Some(v) => v,
+                None => {
+                    return self.throw_runtime(
+                        "Ljava/lang/IllegalArgumentException;",
+                        Some("Field.set* primitive conversion mismatch"),
+                        "IllegalArgumentException",
+                    );
+                }
+            }
+        };
+
+        if f.is_static() {
+            self.note_init(f.declaring);
+            self.ensure_clinit(f.declaring)?;
+            if let Some(sb) = &mut self.sandbox {
+                sb.statics.put_mutable(fid, converted);
+            }
+        } else {
+            self.instance_put(recv, fid, &f.ty, converted)?;
+        }
+        Ok(None)
+    }
+
+    /// Sandbox-only `java.lang.Class` reflection methods (`getClassLoader`, `getResourceAsStream`,
+    /// `getDeclaredMethods`, `getMethods`, `getDeclaredFields`, `getFields`).
     ///
     /// Returns `None` when not in sandbox mode, when the signature does not match, or when
-    /// the receiver names a non-program framework class (allowing fallback to `JdkSession` or
-    /// standard refusal).
+    /// a `getDeclared*`/`get*` receiver names a non-program framework class.
     pub(crate) fn try_sandbox_class_reflection(
         &mut self,
         name: &str,
         desc: &str,
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
-        if !self.policy.is_sandbox() {
+        if !self.is_sandbox() {
             return None;
+        }
+        if name == "getClassLoader" && desc == "()Ljava/lang/ClassLoader;" {
+            let res = (|| {
+                self.charge(1)?;
+                let _ = Self::class_arg(args, 0)?;
+                self.alloc_android_obj(
+                    "Ljava/lang/ClassLoader;",
+                    AndroidObj::ClassLoader {
+                        captured_dex: false,
+                    },
+                )
+                .map(Some)
+            })();
+            return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+        }
+        if name == "getResourceAsStream" && desc == "(Ljava/lang/String;)Ljava/io/InputStream;" {
+            let res = (|| {
+                self.charge(1)?;
+                let class_desc = Self::class_arg(args, 0)?;
+                let arg = args
+                    .get(1)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "getResourceAsStream arg"))?;
+                if arg.is_null() {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        None,
+                        "Class.getResourceAsStream(null)",
+                    );
+                }
+                let Some(units) = self.heap.str_of(arg)? else {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        None,
+                        "Class.getResourceAsStream(null)",
+                    );
+                };
+                self.charge(units.len() as u64)?;
+                let raw = String::from_utf16_lossy(&units);
+                self.open_resource_stream(&raw, Some(&class_desc))
+            })();
+            return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+        }
+        match (name, desc) {
+            (
+                "getAnnotations" | "getDeclaredAnnotations",
+                "()[Ljava/lang/annotation/Annotation;",
+            ) => {
+                let res = (|| {
+                    let _ = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    jdk::new_array(
+                        self,
+                        "[Ljava/lang/annotation/Annotation;",
+                        ArrData::L(Vec::new()),
+                    )
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getSigners" | "getEnumConstants", "()[Ljava/lang/Object;")
+            | ("getPackage", "()Ljava/lang/Package;")
+            | ("getProtectionDomain", "()Ljava/security/ProtectionDomain;")
+            | ("getGenericSuperclass", "()Ljava/lang/reflect/Type;") => {
+                let res = (|| {
+                    let _ = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    Ok(Some(EvalValue::Null))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getDeclaredClasses" | "getClasses" | "getInterfaces", "()[Ljava/lang/Class;") => {
+                let res = (|| {
+                    let _ = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    jdk::new_array(self, "[Ljava/lang/Class;", ArrData::L(Vec::new()))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            (
+                "getDeclaredConstructors" | "getConstructors",
+                "()[Ljava/lang/reflect/Constructor;",
+            ) => {
+                let res = (|| {
+                    let _ = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    jdk::new_array(
+                        self,
+                        "[Ljava/lang/reflect/Constructor;",
+                        ArrData::L(Vec::new()),
+                    )
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getTypeParameters", "()[Ljava/lang/reflect/TypeVariable;") => {
+                let res = (|| {
+                    let _ = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    jdk::new_array(
+                        self,
+                        "[Ljava/lang/reflect/TypeVariable;",
+                        ArrData::L(Vec::new()),
+                    )
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getEnclosingMethod", "()Ljava/lang/reflect/Method;")
+            | ("getEnclosingConstructor", "()Ljava/lang/reflect/Constructor;")
+            | ("getEnclosingClass", "()Ljava/lang/Class;") => {
+                let res = (|| {
+                    let _ = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    Ok(Some(EvalValue::Null))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getModifiers", "()I") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    let bits = self
+                        .cx
+                        .program
+                        .symbols()
+                        .lookup_type(&c)
+                        .and_then(|ty| self.cx.program.class_decl(ty))
+                        .map_or(0x0001_i32, |d| i32::from(d.access.bits() as u16));
+                    Ok(Some(EvalValue::I32(bits)))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("isArray", "()Z") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    Ok(Some(EvalValue::I32(i32::from(c.starts_with('[')))))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("isPrimitive", "()Z") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    Ok(Some(EvalValue::I32(i32::from(
+                        c.len() == 1 && !c.starts_with('L') && !c.starts_with('['),
+                    ))))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("isInterface", "()Z") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    let is_iface = self
+                        .cx
+                        .program
+                        .symbols()
+                        .lookup_type(&c)
+                        .and_then(|ty| self.cx.program.class_decl(ty))
+                        .is_some_and(|d| d.access.is_interface());
+                    Ok(Some(EvalValue::I32(i32::from(is_iface))))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("isSynthetic", "()Z") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    let is_syn = self
+                        .cx
+                        .program
+                        .symbols()
+                        .lookup_type(&c)
+                        .and_then(|ty| self.cx.program.class_decl(ty))
+                        .is_some_and(|d| d.access.is_synthetic());
+                    Ok(Some(EvalValue::I32(i32::from(is_syn))))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            _ => {}
         }
         let is_methods = match (name, desc) {
             ("getDeclaredMethods" | "getMethods", "()[Ljava/lang/reflect/Method;") => true,
@@ -914,12 +1760,27 @@ impl Evaluator<'_, '_> {
         };
         let class_desc = match Self::class_arg(args, 0) {
             Ok(c) => c,
-            Err(r) => return Some(Err(r)),
+            Err(r) => {
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, Err(r)));
+            }
         };
-        let ty = self.cx.program.symbols().lookup_type(&class_desc)?;
-        if !self.is_program_class(ty) || self.cx.program.class(ty).is_none() {
-            return None;
-        }
+        let Some(ty) = self
+            .cx
+            .program
+            .symbols()
+            .lookup_type(&class_desc)
+            .filter(|&t| self.is_program_class(t) && self.cx.program.class(t).is_some())
+        else {
+            let elem = if is_methods {
+                "[Ljava/lang/reflect/Method;"
+            } else {
+                "[Ljava/lang/reflect/Field;"
+            };
+            let res = self
+                .charge(1)
+                .and_then(|()| jdk::new_array(self, elem, ArrData::L(Vec::new())));
+            return Some(res);
+        };
         if self.depth() > self.policy.max_depth {
             return Some(refuse(Reason::Depth, "reflective call depth"));
         }
@@ -934,10 +1795,10 @@ impl Evaluator<'_, '_> {
         Some(out)
     }
 
-    /// Read-only member metadata queries on `java.lang.reflect.Field` / `Method` / `Constructor`
-    /// in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) for members not listed in the pure-fold
-    /// JDK table (`Field.getDeclaringClass`, `Field.getModifiers`, `Method.getModifiers`,
-    /// `Constructor.getModifiers`).
+    /// Sandbox-only member reflection on `java.lang.reflect.Field` / `Method` / `Constructor`
+    /// for members not listed in the pure-fold JDK table (`Field.getDeclaringClass`,
+    /// `Field.getModifiers`, `Method.getModifiers`, `Constructor.getModifiers`, `Field.set*`, and
+    /// typed primitive `Field.get*`).
     pub(crate) fn try_sandbox_member_reflection(
         &mut self,
         runtime: &str,
@@ -945,33 +1806,52 @@ impl Evaluator<'_, '_> {
         desc: &str,
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
-        if !self.policy.is_sandbox() {
+        if !self.is_sandbox() {
             return None;
         }
-        match (runtime, name, desc) {
-            ("Ljava/lang/reflect/Field;", "getDeclaringClass", "()Ljava/lang/Class;") => {
-                Some((|| {
-                    self.charge(1)?;
-                    let (h, _) = self.member_arg(args)?;
-                    let MemberHandle::Field(f) = h else {
-                        return refuse(Reason::Unmodelled, "getDeclaringClass");
-                    };
-                    Ok(Some(EvalValue::Class(Rc::from(self.desc(f.declaring)))))
-                })())
-            }
+        let res = match (runtime, name, desc) {
+            ("Ljava/lang/reflect/Field;", "getDeclaringClass", "()Ljava/lang/Class;") => (|| {
+                self.charge(1)?;
+                let (h, _) = self.member_arg(args)?;
+                let MemberHandle::Field(f) = h else {
+                    return refuse(Reason::Unmodelled, "getDeclaringClass");
+                };
+                Ok(Some(EvalValue::Class(Rc::from(self.desc(f.declaring)))))
+            })(
+            ),
             (
                 "Ljava/lang/reflect/Field;"
                 | "Ljava/lang/reflect/Method;"
                 | "Ljava/lang/reflect/Constructor;",
                 "getModifiers",
                 "()I",
-            ) => Some((|| {
+            ) => (|| {
                 self.charge(1)?;
                 let (h, _) = self.member_arg(args)?;
                 Ok(Some(EvalValue::I32(member_modifiers(&h))))
-            })()),
-            _ => None,
-        }
+            })(),
+            ("Ljava/lang/reflect/Field;", "setBoolean", "(Ljava/lang/Object;Z)V")
+            | ("Ljava/lang/reflect/Field;", "setByte", "(Ljava/lang/Object;B)V")
+            | ("Ljava/lang/reflect/Field;", "setShort", "(Ljava/lang/Object;S)V")
+            | ("Ljava/lang/reflect/Field;", "setChar", "(Ljava/lang/Object;C)V")
+            | ("Ljava/lang/reflect/Field;", "setInt", "(Ljava/lang/Object;I)V")
+            | ("Ljava/lang/reflect/Field;", "setLong", "(Ljava/lang/Object;J)V")
+            | ("Ljava/lang/reflect/Field;", "setFloat", "(Ljava/lang/Object;F)V")
+            | ("Ljava/lang/reflect/Field;", "setDouble", "(Ljava/lang/Object;D)V") => {
+                let which = name.to_owned();
+                self.charge(1).and_then(|()| self.field_set(&which, args))
+            }
+            ("Ljava/lang/reflect/Field;", "getByte", "(Ljava/lang/Object;)B")
+            | ("Ljava/lang/reflect/Field;", "getShort", "(Ljava/lang/Object;)S")
+            | ("Ljava/lang/reflect/Field;", "getChar", "(Ljava/lang/Object;)C")
+            | ("Ljava/lang/reflect/Field;", "getFloat", "(Ljava/lang/Object;)F")
+            | ("Ljava/lang/reflect/Field;", "getDouble", "(Ljava/lang/Object;)D") => {
+                let which = name.to_owned();
+                self.charge(1).and_then(|()| self.field_get(&which, args))
+            }
+            _ => return None,
+        };
+        Some(self.ensure_pending_exception(runtime, name, res))
     }
 
     /// Collects program classes to inspect for `getDeclared*` (just `[ty]`) or `get*`

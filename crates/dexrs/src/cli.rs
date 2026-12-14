@@ -14,8 +14,10 @@ use crate::commands::decompile::{DecompileArgs, FrameworkChoice};
 use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
 use crate::commands::eval::{
-    DEFAULT_DEPTH, DEFAULT_FUEL, EvalArgs, MAX_DEPTH, MAX_FUEL, parse_caller_spec, parse_mock_spec,
-    parse_overlay_path, parse_wire_spec, unescape_java_unicode, validate_cli_arg,
+    DEFAULT_DEPTH, DEFAULT_FUEL, DEFAULT_TRACE_LIMIT, EvalArgs, MAX_DEPTH, MAX_FUEL,
+    parse_caller_spec, parse_device_preset, parse_mock_spec, parse_overlay_path,
+    parse_setup_call_spec, parse_trace_limit, parse_wire_spec, unescape_java_unicode,
+    validate_cli_arg,
 };
 use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
@@ -296,7 +298,9 @@ options:
   --arg <val>              argument value in declaration order (repeatable): bare
                            literal (`true`, `false`, `null`, `\"...\"`, `<int>`) or
                            typed prefix (`null`, `z:`, `b:`, `s:`, `c:`, `i:`, `j:`,
-                           `f:`, `d:`, `str:`, `bytes:hex:`, `bytes:b64:`, `ints:`)
+                           `f:`, `d:`, `str:`, `bytes:hex:`, `bytes:b64:`, `ints:`,
+                           `longs:`, `shorts:`, `chars:`, `chars:codes:`, `booleans:`,
+                           `floats:`, `doubles:`, `strings:`)
   --mock <member>=<val>    stub a method or static field (`Lcls;->m(I)I=42`; repeatable;
                            supports `\\uXXXX` escapes)
   --overlay <path>         join a non-mutating `.dex` or `.java` overlay in memory
@@ -308,13 +312,31 @@ options:
                            stubs (strict mode)
   --fuel <N>               fuel budget (default: 500000, max: 10000000)
   --depth <N>              maximum call-stack depth (default: 16, max: 64)
-  --trace                  record and print the call trace
+  --trace                  record and print the call trace (default limit: 8192)
+  --trace-limit <N|0|none|unlimited>
+                           max call-trace entries (`0`, `none`, or `unlimited` = unlimited,
+                           bounded only by `--fuel`; implies `--trace`)
+  --trace-program-only     record only program/overlay DEX calls, skipping JDK/framework
+                           before consuming `--trace-limit` (implies `--trace`)
+  --trace-include <pat>    substring include filter on DEX method descriptor or dotted
+                           class name applied before `--trace-limit` (repeatable; implies `--trace`)
+  --trace-exclude <pat>    substring exclude filter (wins over `--trace-include`;
+                           repeatable; implies `--trace`)
   --json                   emit JSON matching `EvalResponse`
   --jdk <path>             JDK 17+ home or java executable for stateful JVM calls
   --no-jdk-helper          run without the JVM helper
   --min-sdk <N>            minimum Android API level (1..=1000) for the JVM helper
   --caller <cls:method[:line]>
                            synthetic caller frame for `getStackTrace()` inspection
+  --device <preset>        emulated Android device profile (`pixel8pro`, `pixel5`,
+                           `s24ultra`, `xiaomi14`; default: `pixel8pro`)
+  --runidbg                co-emulate `System.loadLibrary` and `ACC_NATIVE` methods via
+                           `runidbg-cli` with bidirectional JNI callbacks
+  --runidbg-path <path>    explicit path to `runidbg-cli` binary (implies `--runidbg`)
+  --setup-call <ref>       run a setup method (`Lcls;->init()V`) in the same stateful
+                           session before `--method` (repeatable; supports `\\uXXXX`)
+  --dump-artifacts <dir>   write captured VFS files and dynamically loaded DEX/JAR
+                           artifacts into <dir> using flat sanitized filenames (mode 0700)
   --ignore-checksum        accept a DEX file whose checksum does not match
   -h, --help               this text";
 
@@ -1104,10 +1126,19 @@ fn parse_eval(args: &[String]) -> Result<Command> {
     let mut fuel: Option<u64> = None;
     let mut depth: Option<usize> = None;
     let mut trace = false;
+    let mut trace_limit: Option<Option<usize>> = None;
+    let mut trace_program_only = false;
+    let mut trace_include: Vec<String> = Vec::new();
+    let mut trace_exclude: Vec<String> = Vec::new();
     let mut json = false;
     let mut jdk: Option<JdkChoice> = None;
     let mut min_sdk: Option<u32> = None;
     let mut caller = None;
+    let mut device: Option<String> = None;
+    let mut use_runidbg = false;
+    let mut runidbg_path: Option<PathBuf> = None;
+    let mut setup_calls = Vec::new();
+    let mut dump_artifacts: Option<PathBuf> = None;
     let mut ignore_checksum = false;
     let mut positional_only = false;
     let mut rest = args.iter().map(String::as_str);
@@ -1206,6 +1237,37 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                 no_value(name, inline)?;
                 trace = true;
             }
+            "--trace-limit" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let parsed = parse_trace_limit(v)?;
+                if trace_limit.replace(parsed).is_some() {
+                    return Err(usage("give `--trace-limit` once"));
+                }
+                trace = true;
+            }
+            "--trace-program-only" => {
+                no_value(name, inline)?;
+                trace_program_only = true;
+                trace = true;
+            }
+            "--trace-include" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.trim().is_empty() {
+                    return Err(usage("--trace-include needs a non-empty substring pattern"));
+                }
+                let decoded = unescape_java_unicode(v).map_err(usage)?;
+                trace_include.push(decoded);
+                trace = true;
+            }
+            "--trace-exclude" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.trim().is_empty() {
+                    return Err(usage("--trace-exclude needs a non-empty substring pattern"));
+                }
+                let decoded = unescape_java_unicode(v).map_err(usage)?;
+                trace_exclude.push(decoded);
+                trace = true;
+            }
             "--json" => {
                 no_value(name, inline)?;
                 json = true;
@@ -1246,6 +1308,40 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                 let parsed = parse_caller_spec(v)?;
                 if caller.replace(parsed).is_some() {
                     return Err(usage("give `--caller` once"));
+                }
+            }
+            "--device" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let canonical = parse_device_preset(v)?;
+                if device.replace(canonical).is_some() {
+                    return Err(usage("give `--device` once"));
+                }
+            }
+            "--runidbg" => {
+                no_value(name, inline)?;
+                use_runidbg = true;
+            }
+            "--runidbg-path" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--runidbg-path needs a non-empty binary path"));
+                }
+                if runidbg_path.replace(PathBuf::from(v)).is_some() {
+                    return Err(usage("give `--runidbg-path` once"));
+                }
+                use_runidbg = true;
+            }
+            "--setup-call" => {
+                let v = take_value(name, inline, &mut rest)?;
+                setup_calls.push(parse_setup_call_spec(v)?);
+            }
+            "--dump-artifacts" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() || v.contains('\0') {
+                    return Err(usage("--dump-artifacts needs a non-empty directory path"));
+                }
+                if dump_artifacts.replace(PathBuf::from(v)).is_some() {
+                    return Err(usage("give `--dump-artifacts` once"));
                 }
             }
             "--ignore-checksum" => {
@@ -1291,10 +1387,19 @@ fn parse_eval(args: &[String]) -> Result<Command> {
         fuel: fuel.unwrap_or(DEFAULT_FUEL),
         depth: depth.unwrap_or(DEFAULT_DEPTH),
         trace,
+        trace_limit: trace_limit.unwrap_or(Some(DEFAULT_TRACE_LIMIT)),
+        trace_program_only,
+        trace_include,
+        trace_exclude,
         json,
         jdk: jdk.unwrap_or_default(),
         min_sdk,
         caller,
+        device,
+        use_runidbg,
+        runidbg_path,
+        setup_calls,
+        dump_artifacts,
         ignore_checksum,
     }))
 }
@@ -2775,6 +2880,7 @@ mod tests {
         assert!(e.silent_logging);
         assert!(e.wires.is_empty());
         assert!(e.overlays.is_empty());
+        assert!(e.dump_artifacts.is_none());
 
         let Command::Eval(wired) = parse_ok(&[
             "eval",
@@ -2786,6 +2892,8 @@ mod tests {
             "--overlay=Hook.java",
             "--wire",
             "La/b;->bad()I=Lprobe/Hook;->good()I",
+            "--dump-artifacts",
+            "dumped_out",
             "--no-silent-logging",
         ]) else {
             panic!("eval wired");
@@ -2795,6 +2903,30 @@ mod tests {
         assert_eq!(wired.wires.len(), 1);
         assert_eq!(wired.wires[0].target_class, "La/b;");
         assert_eq!(wired.wires[0].replacement_class, "Lprobe/Hook;");
+        assert_eq!(wired.dump_artifacts, Some(PathBuf::from("dumped_out")));
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "La/b;->f()I",
+                "--dump-artifacts",
+                ""
+            ])
+            .contains("--dump-artifacts")
+        );
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "La/b;->f()I",
+                "--dump-artifacts",
+                "a",
+                "--dump-artifacts=b"
+            ])
+            .contains("once")
+        );
         assert!(
             parse_err(&[
                 "eval",
@@ -2916,6 +3048,197 @@ mod tests {
             ]),
             "give one of --jdk and --no-jdk-helper, once"
         );
+
+        let Command::Eval(w12) = parse_ok(&[
+            "eval",
+            "app.apk",
+            "--method",
+            "Lpkg/Sdk;->info()Ljava/lang/String;",
+            "--device",
+            "s24ultra",
+            "--runidbg-path",
+            "/opt/runidbg-cli",
+            "--setup-call",
+            "Lpkg/Sdk;->init()V",
+            "--setup-call=Lpkg/Sdk;->warm()V",
+        ]) else {
+            panic!("eval w12 flags");
+        };
+        assert_eq!(w12.device.as_deref(), Some("s24ultra"));
+        assert!(w12.use_runidbg);
+        assert_eq!(w12.runidbg_path, Some(PathBuf::from("/opt/runidbg-cli")));
+        assert_eq!(w12.setup_calls.len(), 2);
+
+        let Command::Eval(runidbg_only) = parse_ok(&[
+            "eval",
+            "app.apk",
+            "--method",
+            "Lpkg/Demo;->run()V",
+            "--runidbg",
+        ]) else {
+            panic!("eval --runidbg");
+        };
+        assert!(runidbg_only.use_runidbg);
+        assert!(runidbg_only.runidbg_path.is_none());
+
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "Lpkg/Sdk;->info()V",
+                "--device",
+                "iphone16"
+            ])
+            .contains("--device")
+        );
+        assert_eq!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "Lpkg/Sdk;->info()V",
+                "--runidbg=1"
+            ]),
+            "option `--runidbg` takes no value"
+        );
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "Lpkg/Sdk;->info()V",
+                "--setup-call",
+                "bad"
+            ])
+            .contains("--setup-call")
+        );
+        for flag in [
+            "--device",
+            "--runidbg",
+            "--runidbg-path",
+            "--setup-call",
+            "--trace-limit",
+            "--trace-program-only",
+            "--trace-include",
+            "--trace-exclude",
+            "longs:",
+            "shorts:",
+            "chars:",
+            "chars:codes:",
+            "booleans:",
+            "floats:",
+            "doubles:",
+            "strings:",
+        ] {
+            assert!(EVAL_USAGE.contains(flag), "EVAL_USAGE missing {flag}");
+        }
+
+        // Trace filter & limit flags imply `--trace`.
+        let Command::Eval(tl) = parse_ok(&[
+            "eval",
+            "app.apk",
+            "--method",
+            "Lpkg/Sdk;->info()V",
+            "--trace-limit",
+            "unlimited",
+            "--trace-program-only",
+            "--trace-include",
+            "pkg.Sdk",
+            "--trace-include=Lpkg/Other;",
+            "--trace-exclude",
+            "noise",
+        ]) else {
+            panic!("eval trace opts");
+        };
+        assert!(tl.trace);
+        assert_eq!(tl.trace_limit, None);
+        assert!(tl.trace_program_only);
+        assert_eq!(tl.trace_include, vec!["pkg.Sdk", "Lpkg/Other;"]);
+        assert_eq!(tl.trace_exclude, vec!["noise"]);
+
+        let Command::Eval(tl0) = parse_ok(&[
+            "eval",
+            "app.apk",
+            "--method",
+            "Lpkg/Sdk;->info()V",
+            "--trace-limit=0",
+        ]) else {
+            panic!("eval trace limit 0");
+        };
+        assert!(tl0.trace);
+        assert_eq!(tl0.trace_limit, None);
+
+        let Command::Eval(tl_num) = parse_ok(&[
+            "eval",
+            "app.apk",
+            "--method",
+            "Lpkg/Sdk;->info()V",
+            "--trace-limit",
+            "12000",
+        ]) else {
+            panic!("eval trace limit num");
+        };
+        assert!(tl_num.trace);
+        assert_eq!(tl_num.trace_limit, Some(12_000));
+
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "Lpkg/Sdk;->info()V",
+                "--trace-limit",
+                "bogus"
+            ])
+            .contains("--trace-limit")
+        );
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "Lpkg/Sdk;->info()V",
+                "--trace-include",
+                "   "
+            ])
+            .contains("--trace-include")
+        );
+        assert!(
+            parse_err(&[
+                "eval",
+                "app.apk",
+                "--method",
+                "Lpkg/Sdk;->info()V",
+                "--trace-exclude",
+                ""
+            ])
+            .contains("--trace-exclude")
+        );
+
+        // Single-pass `\uXXXX` unescaping: `\u005cu0041` decodes once to literal `\u0041` (not `A`).
+        let Command::Eval(once_m) =
+            parse_ok(&["eval", "app.dex", "--method", r"Lpkg/T;->\u005cu0041()I"])
+        else {
+            panic!("eval single unescape method");
+        };
+        assert_eq!(once_m.method.as_deref(), Some(r"Lpkg/T;->\u0041()I"));
+
+        let Command::Eval(once_cn) = parse_ok(&[
+            "eval",
+            "app.dex",
+            "--class",
+            r"pkg.\u005cu0041",
+            "--name",
+            r"\u005cu0041",
+            "--sig",
+            r"()Lpkg/\u005cu0041;",
+        ]) else {
+            panic!("eval single unescape class/name/sig");
+        };
+        assert_eq!(once_cn.class.as_deref(), Some(r"pkg.\u0041"));
+        assert_eq!(once_cn.name.as_deref(), Some(r"\u0041"));
+        assert_eq!(once_cn.sig.as_deref(), Some(r"()Lpkg/\u0041;"));
     }
 
     #[test]
