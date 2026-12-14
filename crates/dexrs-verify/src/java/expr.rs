@@ -1915,7 +1915,22 @@ fn is_enclosing_ancestor(
             return false;
         }
         let decl = cx.program.class_decl(cur_ty);
-        if decl.as_ref().is_some_and(|d| d.access.is_static()) {
+        // Kotlinc sets `ACC_STATIC` on anonymous classes declared inside an instance
+        // method/constructor even though they still capture enclosing `this`. Only treat
+        // `decl.access.is_static()` as breaking the enclosing `this` chain when `enclosing` is
+        // NOT a non-static method.
+        let encl_is_non_static_method = decl.as_ref().is_some_and(|d| {
+            matches!(d.enclosing, dexrs_model::Enclosing::Method(m)
+                if cx
+                    .program
+                    .method_def(m)
+                    .and_then(|(cd, idx)| cd.methods.get(idx))
+                    .is_some_and(|md| !md.access.is_static()))
+        });
+        if decl
+            .as_ref()
+            .is_some_and(|d| d.access.is_static() && !encl_is_non_static_method)
+        {
             return false;
         }
         let encl_ty = match decl.as_ref().map(|d| d.enclosing) {
@@ -2016,13 +2031,19 @@ fn lower_outer_this(
     }
     // Direct ancestor capture fallback (`Synthetic::Enclosing(target_ty)`).
     let symbols = low.cx.symbols();
+    let decl_is_static_class = low.cx.program.class_decl(low.class.ty).is_some_and(|d| {
+        d.access.is_static()
+            && !matches!(d.enclosing, dexrs_model::Enclosing::Method(m)
+                if low
+                    .cx
+                    .program
+                    .method_def(m)
+                    .and_then(|(cd, idx)| cd.methods.get(idx))
+                    .is_some_and(|md| !md.access.is_static()))
+    });
     let in_static_context = low.cx.placed_in_static.contains(&low.class.id)
         || low.class.access.is_static()
-        || low
-            .cx
-            .program
-            .class_decl(low.class.ty)
-            .is_some_and(|d| d.access.is_static());
+        || decl_is_static_class;
     let direct_encl = if !in_static_context
         && is_enclosing_ancestor(low.cx, low.class.id, low.class.ty, target_ty)
     {
@@ -4560,6 +4581,15 @@ fn lower_lambda_expr<'a>(
 
     match origin {
         LambdaOrigin::InvokeCustom(site) => {
+            let cs_params: Vec<TypeId> = low
+                .cx
+                .program
+                .call_site(*site)
+                .ok()
+                .and_then(|cs| symbols.get_proto(cs.proto))
+                .map(|pr| pr.params.to_vec())
+                .unwrap_or_default();
+            let captured = align_captures_to_params(low, &captured, &cs_params);
             let mut args = Vec::new();
             // Queue the implementation method if the call site's bootstrap handle names a program method.
             if let Ok(cs) = low.cx.program.call_site(*site) {
@@ -4637,13 +4667,19 @@ fn lower_lambda_expr<'a>(
                 .unwrap_or_default();
             // If the lambda class constructor captures `this` (or an enclosing `Outer.this`),
             // prepend it before the captured local arguments!
+            let mut cap_param_offset = 0usize;
             if ctor_params.len() == captured.len() + 1 {
                 if let Some(&first_ty) = ctor_params.first() {
                     if let Ok(ov) = lower_outer_this(low, first_ty, prov, fuel) {
                         call_args.push(ov);
+                        cap_param_offset = 1;
                     }
                 }
             }
+            let expected_cap_params = ctor_params
+                .get(cap_param_offset..cap_param_offset.saturating_add(captured.len()))
+                .unwrap_or(&[]);
+            let captured = align_captures_to_params(low, &captured, expected_cap_params);
             for &cap in &captured {
                 call_args.push(
                     low.ssa
@@ -4735,7 +4771,7 @@ fn lower_lambda_expr<'a>(
                     let Some(cur_ir) = (low.cx.reference)(cur) else {
                         break;
                     };
-                    let Some(fwd_m) = single_forwarded_target(&cur_ir) else {
+                    let Some(fwd_m) = single_forwarded_target(&cur_ir, symbols) else {
                         break;
                     };
                     if low.cx.program.method_def(fwd_m).is_none() || fwd_m == cur {
@@ -4777,14 +4813,61 @@ fn lower_lambda_expr<'a>(
 }
 
 /// If `ir` is a single-block forwarder whose only non-field-read/cast instruction is one `Invoke`
-/// of a `MethodId`, returns that callee `MethodId` (e.g. a d8 lambda class SAM method forwarding
-/// to `Outer.lambda$foo$0`).
-fn single_forwarded_target(ir: &dexrs_ir::MethodIr) -> Option<MethodId> {
+fn is_box_or_unbox_target(symbols: &dexrs_model::Symbols, target: InvokeTarget) -> bool {
+    let InvokeTarget::Method(mid) = target else {
+        return false;
+    };
+    symbols.get_method(mid).is_some_and(|ms| {
+        let cls = symbols.type_desc(ms.class);
+        let name = symbols.get_string(ms.name).unwrap_or("");
+        match cls {
+            "Ljava/lang/Boolean;" => matches!(name, "valueOf" | "booleanValue"),
+            "Ljava/lang/Byte;" => matches!(name, "valueOf" | "byteValue"),
+            "Ljava/lang/Short;" => matches!(name, "valueOf" | "shortValue"),
+            "Ljava/lang/Character;" => matches!(name, "valueOf" | "charValue"),
+            "Ljava/lang/Integer;" => matches!(name, "valueOf" | "intValue"),
+            "Ljava/lang/Long;" => matches!(name, "valueOf" | "longValue"),
+            "Ljava/lang/Float;" => matches!(name, "valueOf" | "floatValue"),
+            "Ljava/lang/Double;" => matches!(name, "valueOf" | "doubleValue"),
+            "Ljava/lang/Number;" => matches!(
+                name,
+                "byteValue"
+                    | "shortValue"
+                    | "intValue"
+                    | "longValue"
+                    | "floatValue"
+                    | "doubleValue"
+            ),
+            _ => false,
+        }
+    })
+}
+
+fn is_kotlin_unit_instance_field(
+    symbols: &dexrs_model::Symbols,
+    field: dexrs_ir::FieldTarget,
+) -> bool {
+    let dexrs_ir::FieldTarget::Field(fid) = field else {
+        return false;
+    };
+    symbols.get_field(fid).is_some_and(|fs| {
+        symbols.type_desc(fs.class) == "Lkotlin/Unit;"
+            && symbols.get_string(fs.name) == Some("INSTANCE")
+    })
+}
+
+/// If `ir` is a single-block forwarder whose only non-field-read/cast/box-unbox instruction is one
+/// `Invoke` of a `MethodId`, returns that callee `MethodId` (e.g. a d8 lambda class SAM method
+/// forwarding to `Outer.lambda$foo$0` or `Outer.$r8$lambda$...`).
+fn single_forwarded_target(
+    ir: &dexrs_ir::MethodIr,
+    symbols: &dexrs_model::Symbols,
+) -> Option<MethodId> {
     if ir.blocks.len() != 1 {
         return None;
     }
     let blk = ir.blocks.first()?;
-    if !matches!(blk.term, dexrs_ir::Terminator::Return(_)) {
+    if !blk.catches.is_empty() || !matches!(blk.term, dexrs_ir::Terminator::Return(_)) {
         return None;
     }
     let mut callee: Option<MethodId> = None;
@@ -4796,6 +4879,9 @@ fn single_forwarded_target(ir: &dexrs_ir::MethodIr) -> Option<MethodId> {
             dexrs_ir::Op::InstanceGet { .. }
             | dexrs_ir::Op::CheckCast { .. }
             | dexrs_ir::Op::Const { .. } => {}
+            dexrs_ir::Op::StaticGet { field, .. }
+                if is_kotlin_unit_instance_field(symbols, field) => {}
+            dexrs_ir::Op::Invoke { target, .. } if is_box_or_unbox_target(symbols, target) => {}
             dexrs_ir::Op::Invoke {
                 target: InvokeTarget::Method(m),
                 ..
@@ -4819,35 +4905,15 @@ pub(crate) fn is_absorbed_lambda_forwarder(
     ir: &dexrs_ir::MethodIr,
     cx: &super::JavaUnitCx<'_>,
 ) -> bool {
-    if single_forwarded_target(ir).is_some() {
+    let symbols = cx.symbols();
+    if single_forwarded_target(ir, symbols).is_some() {
         return true;
     }
-    let symbols = cx.symbols();
-    let is_box_or_unbox = |target: InvokeTarget| -> bool {
-        let InvokeTarget::Method(mid) = target else {
-            return false;
-        };
-        symbols.get_method(mid).is_some_and(|ms| {
-            let cls = symbols.type_desc(ms.class);
-            let name = symbols.get_string(ms.name).unwrap_or("");
-            matches!(
-                cls,
-                "Ljava/lang/Boolean;"
-                    | "Ljava/lang/Byte;"
-                    | "Ljava/lang/Short;"
-                    | "Ljava/lang/Character;"
-                    | "Ljava/lang/Integer;"
-                    | "Ljava/lang/Long;"
-                    | "Ljava/lang/Float;"
-                    | "Ljava/lang/Double;"
-            ) && (name == "valueOf" || name.ends_with("Value"))
-        })
-    };
     let is_forwarder_block = |b: dexrs_ir::BlockId| -> bool {
         let Some(blk) = ir.block(b) else {
             return false;
         };
-        if !matches!(blk.term, dexrs_ir::Terminator::Return(_)) {
+        if !blk.catches.is_empty() || !matches!(blk.term, dexrs_ir::Terminator::Return(_)) {
             return false;
         }
         let mut main_ops = 0u32;
@@ -4859,7 +4925,9 @@ pub(crate) fn is_absorbed_lambda_forwarder(
                 dexrs_ir::Op::InstanceGet { .. }
                 | dexrs_ir::Op::CheckCast { .. }
                 | dexrs_ir::Op::Const { .. } => {}
-                dexrs_ir::Op::Invoke { target, .. } if is_box_or_unbox(target) => {}
+                dexrs_ir::Op::StaticGet { field, .. }
+                    if is_kotlin_unit_instance_field(symbols, field) => {}
+                dexrs_ir::Op::Invoke { target, .. } if is_box_or_unbox_target(symbols, target) => {}
                 dexrs_ir::Op::Invoke { .. } | dexrs_ir::Op::NewArray { .. } => {
                     main_ops += 1;
                     if main_ops > 1 {
@@ -5392,6 +5460,71 @@ fn ir_calls_method(ir: &dexrs_ir::MethodIr, target: MethodId, cx: &super::JavaUn
         .any(|inst| inst_calls_method(&inst.op, target, cx))
 }
 
+fn align_captures_by_erased_types(
+    program: &dexrs_model::Program<'_>,
+    captured: &[LocalId],
+    cap_tys: &[Option<TypeId>],
+    expected_params: &[TypeId],
+) -> Vec<LocalId> {
+    if captured.len() < 2
+        || captured.len() != expected_params.len()
+        || cap_tys.len() != captured.len()
+        || cap_tys.iter().any(Option::is_none)
+    {
+        return captured.to_vec();
+    }
+    let mut used = vec![false; captured.len()];
+    let mut aligned = Vec::with_capacity(captured.len());
+    for &exp_ty in expected_params {
+        let exact = cap_tys
+            .iter()
+            .enumerate()
+            .find(|&(i, t)| !used.get(i).copied().unwrap_or(true) && *t == Some(exp_ty))
+            .map(|(i, _)| i);
+        let picked = exact.or_else(|| {
+            let mut sub_iter = cap_tys.iter().enumerate().filter(|&(i, t)| {
+                !used.get(i).copied().unwrap_or(true)
+                    && t.is_some_and(|ct| program.is_subtype(ct, exp_ty) == Subtype::Yes)
+            });
+            let first = sub_iter.next().map(|(i, _)| i)?;
+            if sub_iter.next().is_some() {
+                return None;
+            }
+            Some(first)
+        });
+        let Some(idx) = picked else {
+            return captured.to_vec();
+        };
+        if let Some(slot) = used.get_mut(idx) {
+            *slot = true;
+        }
+        let Some(&cap_local) = captured.get(idx) else {
+            return captured.to_vec();
+        };
+        aligned.push(cap_local);
+    }
+    aligned
+}
+
+fn align_captures_to_params(
+    low: &MethodLowerer<'_, '_>,
+    captured: &[LocalId],
+    expected_params: &[TypeId],
+) -> Vec<LocalId> {
+    if captured.len() < 2 || captured.len() != expected_params.len() {
+        return captured.to_vec();
+    }
+    let cap_tys: Vec<Option<TypeId>> = captured
+        .iter()
+        .map(|&l| {
+            low.locals
+                .get(l.index())
+                .and_then(|d| erase_jtype_in_scope(low, &d.ty))
+        })
+        .collect();
+    align_captures_by_erased_types(low.cx.program, captured, &cap_tys, expected_params)
+}
+
 fn collect_lambda_captures(
     params: &[LocalId],
     body: &LambdaBody,
@@ -5658,5 +5791,220 @@ fn elem_kind_of_desc(desc: &str) -> ElemKind {
         "I" | "F" => ElemKind::Int,
         "J" | "D" => ElemKind::Wide,
         _ => ElemKind::Object,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dexrs_ir::{
+        Block, BlockId, Catch, FieldTarget, Inst, InstId, MethodIr, MethodMeta, Op, Operands,
+        Terminator, ValueId,
+    };
+    use dexrs_model::Symbols;
+
+    #[test]
+    fn single_forwarded_target_handles_number_unbox_and_rejects_extra_calls_and_catches() {
+        let mut syms = Symbols::new();
+        let num_ty = syms.intern_type("Ljava/lang/Number;").unwrap();
+        let int_ty = syms.intern_type("I").unwrap();
+        let obj_ty = syms.intern_type("Ljava/lang/Object;").unwrap();
+        let foo_ty = syms.intern_type("LFoo;").unwrap();
+        let unit_ty = syms.intern_type("Lkotlin/Unit;").unwrap();
+
+        let int_val_proto = syms.intern_proto(int_ty, &[]).unwrap();
+        let int_val_name = syms.intern_string("intValue").unwrap();
+        let num_int_val = syms
+            .intern_method(num_ty, int_val_name, int_val_proto)
+            .unwrap();
+
+        let to_str_proto = syms.intern_proto(obj_ty, &[]).unwrap();
+        let to_str_name = syms.intern_string("toString").unwrap();
+        let num_to_str = syms
+            .intern_method(num_ty, to_str_name, to_str_proto)
+            .unwrap();
+
+        let lam_proto = syms.intern_proto(unit_ty, &[int_ty]).unwrap();
+        let lam_name = syms.intern_string("$r8$lambda$0").unwrap();
+        let lam_mid = syms.intern_method(foo_ty, lam_name, lam_proto).unwrap();
+
+        let unit_inst_name = syms.intern_string("INSTANCE").unwrap();
+        let unit_inst_fid = syms.intern_field(unit_ty, unit_inst_name, unit_ty).unwrap();
+        let other_fid = syms.intern_field(foo_ty, unit_inst_name, obj_ty).unwrap();
+
+        let build_ir = |ops: Vec<Op>, has_catch: bool| -> MethodIr {
+            let mut insts = Vec::new();
+            let mut inst_ids = Vec::new();
+            for op in ops {
+                let iid = InstId(insts.len() as u32);
+                insts.push(Inst {
+                    block: BlockId(0),
+                    op,
+                    at: dexrs_model::CodeUnit(0),
+                });
+                inst_ids.push(iid);
+            }
+            let catches = if has_catch {
+                vec![Catch {
+                    ty: None,
+                    handler: BlockId(0),
+                }]
+            } else {
+                Vec::new()
+            };
+            MethodIr {
+                method: MethodId(99),
+                meta: MethodMeta::default(),
+                entry: BlockId(0),
+                blocks: vec![Block {
+                    start: dexrs_model::CodeUnit(0),
+                    insts: inst_ids,
+                    term: Terminator::Return(Some(ValueId(2))),
+                    term_at: None,
+                    preds: Vec::new(),
+                    succs: Vec::new(),
+                    catches,
+                }],
+                insts,
+                values: Vec::new(),
+                operands: Vec::new(),
+                params: vec![ValueId(0)],
+                switch_tables: Vec::new(),
+                array_data: Vec::new(),
+                texts: Vec::new(),
+                externs: Vec::new(),
+                extern_fields: Vec::new(),
+                local_bindings: Vec::new(),
+                locals_ended: 0,
+            }
+        };
+
+        // Positive: `Number.intValue()` + `$r8$lambda$0` + `Unit.INSTANCE` -> forwards to `$r8$lambda$0`.
+        let ir_ok = build_ir(
+            vec![
+                Op::CheckCast {
+                    dst: ValueId(0),
+                    obj: ValueId(0),
+                    ty: num_ty,
+                },
+                Op::Invoke {
+                    dst: Some(ValueId(1)),
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(num_int_val),
+                    args: Operands::EMPTY,
+                },
+                Op::Invoke {
+                    dst: Some(ValueId(2)),
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(lam_mid),
+                    args: Operands::EMPTY,
+                },
+                Op::StaticGet {
+                    dst: ValueId(2),
+                    kind: ElemKind::Object,
+                    field: FieldTarget::Field(unit_inst_fid),
+                },
+            ],
+            false,
+        );
+        assert_eq!(single_forwarded_target(&ir_ok, &syms), Some(lam_mid));
+
+        // Negative 1: `Number.toString()` is NOT a boxing/unboxing method -> must NOT skip it!
+        let ir_non_unbox = build_ir(
+            vec![
+                Op::Invoke {
+                    dst: Some(ValueId(1)),
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(num_to_str),
+                    args: Operands::EMPTY,
+                },
+                Op::Invoke {
+                    dst: Some(ValueId(2)),
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(lam_mid),
+                    args: Operands::EMPTY,
+                },
+            ],
+            false,
+        );
+        assert_eq!(single_forwarded_target(&ir_non_unbox, &syms), None);
+
+        // Negative 2: Non-`Unit.INSTANCE` StaticGet (may trigger `<clinit>`) -> must return `None`!
+        let ir_sget = build_ir(
+            vec![
+                Op::StaticGet {
+                    dst: ValueId(1),
+                    kind: ElemKind::Object,
+                    field: FieldTarget::Field(other_fid),
+                },
+                Op::Invoke {
+                    dst: Some(ValueId(2)),
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(lam_mid),
+                    args: Operands::EMPTY,
+                },
+            ],
+            false,
+        );
+        assert_eq!(single_forwarded_target(&ir_sget, &syms), None);
+
+        // Negative 3: Non-empty catch table -> must return `None`!
+        let ir_catch = build_ir(
+            vec![Op::Invoke {
+                dst: Some(ValueId(2)),
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(lam_mid),
+                args: Operands::EMPTY,
+            }],
+            true,
+        );
+        assert_eq!(single_forwarded_target(&ir_catch, &syms), None);
+    }
+
+    #[test]
+    fn align_captures_to_params_reorders_distinct_types_and_preserves_duplicates() {
+        let path = dexrs_testkit::fixtures_dir().join("java-arith.dex");
+        let bytes = std::fs::read(&path).expect("read java-arith.dex");
+        let dex = dexrs_format::Dex::open(&bytes).expect("open dex");
+        let mut prog = dexrs_model::Program::new();
+        prog.add_dex("arith.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+
+        let syms = prog.symbols();
+        let int_ty = syms.lookup_type("I").unwrap();
+        let long_ty = syms.lookup_type("J").unwrap();
+        let obj_ty = prog.object_type();
+
+        // Positive: distinct types `[Int, Long, Object]` aligned to `[Object, Int, Long]`.
+        assert_eq!(
+            align_captures_by_erased_types(
+                &prog,
+                &[LocalId(0), LocalId(1), LocalId(2)],
+                &[Some(int_ty), Some(long_ty), Some(obj_ty)],
+                &[obj_ty, int_ty, long_ty],
+            ),
+            vec![LocalId(2), LocalId(0), LocalId(1)]
+        );
+        // Negative 1: duplicate types `[Int(0), Int(3)]` keep exact relative order `[0, 3]`.
+        assert_eq!(
+            align_captures_by_erased_types(
+                &prog,
+                &[LocalId(0), LocalId(3)],
+                &[Some(int_ty), Some(int_ty)],
+                &[int_ty, int_ty],
+            ),
+            vec![LocalId(0), LocalId(3)]
+        );
+        // Negative 2: incompatible expected types return original capture order unchanged.
+        assert_eq!(
+            align_captures_by_erased_types(
+                &prog,
+                &[LocalId(0), LocalId(1)],
+                &[Some(int_ty), Some(long_ty)],
+                &[obj_ty, obj_ty],
+            ),
+            vec![LocalId(0), LocalId(1)]
+        );
     }
 }

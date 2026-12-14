@@ -6245,3 +6245,269 @@ public class TwoStageApp extends Application {
         "{report_text}"
     );
 }
+
+#[cfg(all(feature = "vm", feature = "server"))]
+fn build_multi_pkg_arsc() -> Vec<u8> {
+    const RES_STRING_POOL_TYPE: u16 = 0x0001;
+    const RES_TABLE_TYPE: u16 = 0x0002;
+    const RES_TABLE_PACKAGE_TYPE: u16 = 0x0200;
+    const RES_TABLE_TYPE_TYPE: u16 = 0x0201;
+    const TYPE_STRING: u8 = 0x03;
+
+    fn push_hdr(buf: &mut Vec<u8>, ty: u16, hdr: u16, size: u32) {
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&hdr.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+    }
+
+    fn utf16_pool(items: &[&str]) -> Vec<u8> {
+        let mut offsets = Vec::with_capacity(items.len());
+        let mut data = Vec::new();
+        for s in items {
+            offsets.push(data.len() as u32);
+            let units: Vec<u16> = s.encode_utf16().collect();
+            data.extend_from_slice(&(units.len() as u16).to_le_bytes());
+            for u in units {
+                data.extend_from_slice(&u.to_le_bytes());
+            }
+            data.extend_from_slice(&0u16.to_le_bytes());
+        }
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+        let hdr: u16 = 28;
+        let strings_start = u32::from(hdr) + (items.len() as u32) * 4;
+        let total = strings_start + data.len() as u32;
+        let mut out = Vec::with_capacity(total as usize);
+        push_hdr(&mut out, RES_STRING_POOL_TYPE, hdr, total);
+        out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&strings_start.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        for off in offsets {
+            out.extend_from_slice(&off.to_le_bytes());
+        }
+        out.extend_from_slice(&data);
+        out
+    }
+
+    fn build_type_chunk(type_id: u8, entries: &[(u32, u32)]) -> Vec<u8> {
+        let mut config_bytes = vec![0u8; 48];
+        config_bytes[0..4].copy_from_slice(&48u32.to_le_bytes());
+        let type_hdr = (20 + config_bytes.len()) as u16;
+        let entries_start = u32::from(type_hdr) + (entries.len() as u32) * 4;
+        let type_total = entries_start + (entries.len() as u32) * 16;
+        let mut chunk = Vec::with_capacity(type_total as usize);
+        push_hdr(&mut chunk, RES_TABLE_TYPE_TYPE, type_hdr, type_total);
+        chunk.push(type_id);
+        chunk.push(0);
+        chunk.extend_from_slice(&0u16.to_le_bytes());
+        chunk.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(&entries_start.to_le_bytes());
+        chunk.extend_from_slice(&config_bytes);
+        for i in 0..entries.len() {
+            chunk.extend_from_slice(&((i as u32) * 16).to_le_bytes());
+        }
+        for &(key_idx, global_str_idx) in entries {
+            chunk.extend_from_slice(&8u16.to_le_bytes());
+            chunk.extend_from_slice(&0u16.to_le_bytes());
+            chunk.extend_from_slice(&key_idx.to_le_bytes());
+            chunk.extend_from_slice(&8u16.to_le_bytes());
+            chunk.push(0);
+            chunk.push(TYPE_STRING);
+            chunk.extend_from_slice(&global_str_idx.to_le_bytes());
+        }
+        chunk
+    }
+
+    fn build_pkg_chunk(
+        pkg_id: u32,
+        pkg_name: &str,
+        types: &[&str],
+        keys: &[&str],
+        chunks: &[Vec<u8>],
+    ) -> Vec<u8> {
+        let type_pool = utf16_pool(types);
+        let key_pool = utf16_pool(keys);
+        let pkg_hdr: u16 = 288;
+        let type_strings_off = u32::from(pkg_hdr);
+        let key_strings_off = type_strings_off + type_pool.len() as u32;
+        let chunks_len: u32 = chunks.iter().map(|c| c.len() as u32).sum();
+        let pkg_total = key_strings_off + key_pool.len() as u32 + chunks_len;
+        let mut pkg = Vec::with_capacity(pkg_total as usize);
+        push_hdr(&mut pkg, RES_TABLE_PACKAGE_TYPE, pkg_hdr, pkg_total);
+        pkg.extend_from_slice(&pkg_id.to_le_bytes());
+        let mut name_units = [0u16; 128];
+        for (dst, u) in name_units.iter_mut().zip(pkg_name.encode_utf16()) {
+            *dst = u;
+        }
+        for u in name_units {
+            pkg.extend_from_slice(&u.to_le_bytes());
+        }
+        pkg.extend_from_slice(&type_strings_off.to_le_bytes());
+        pkg.extend_from_slice(&(types.len() as u32).to_le_bytes());
+        pkg.extend_from_slice(&key_strings_off.to_le_bytes());
+        pkg.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+        pkg.extend_from_slice(&0u32.to_le_bytes());
+        pkg.extend_from_slice(&type_pool);
+        pkg.extend_from_slice(&key_pool);
+        for c in chunks {
+            pkg.extend_from_slice(c);
+        }
+        pkg
+    }
+
+    let global_pool = utf16_pool(&["DemoApp", "res/raw/payload.bin", "LibApp"]);
+    let pkg1 = build_pkg_chunk(
+        0x7f,
+        "com.example.resapp",
+        &["string", "raw"],
+        &["app_name", "payload"],
+        &[
+            build_type_chunk(1, &[(0, 0)]),
+            build_type_chunk(2, &[(1, 1)]),
+        ],
+    );
+    let pkg2 = build_pkg_chunk(
+        0x80,
+        "com.example.reslib",
+        &["string"],
+        &["app_name"],
+        &[build_type_chunk(1, &[(0, 2)])],
+    );
+
+    let table_total = (12 + global_pool.len() + pkg1.len() + pkg2.len()) as u32;
+    let mut table = Vec::with_capacity(table_total as usize);
+    push_hdr(&mut table, RES_TABLE_TYPE, 12, table_total);
+    table.extend_from_slice(&2u32.to_le_bytes());
+    table.extend_from_slice(&global_pool);
+    table.extend_from_slice(&pkg1);
+    table.extend_from_slice(&pkg2);
+    table
+}
+
+#[cfg(all(feature = "vm", feature = "server"))]
+#[test]
+fn artifact_apk_context_resource_id_resolves_all_get_identifier_forms() {
+    use dexrs::commands::eval::ArtifactApkContext;
+    use dexrs_container::Artifact;
+    use dexrs_plugin::EvalApkContext as _;
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-w16-artifact-resource-id");
+    let dex_bytes = std::fs::read(fixtures_dir().join("java-arith.dex")).unwrap();
+    let axml = build_synthetic_pkg_axml("com.example.resapp", 26);
+    let arsc = build_multi_pkg_arsc();
+
+    let apk_path = scratch.join("resid.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"classes.dex", &dex_bytes),
+            (b"AndroidManifest.xml", &axml),
+            (b"resources.arsc", &arsc),
+        ]),
+    )
+    .unwrap();
+
+    let artifact = Artifact::open(&apk_path).unwrap();
+    let ctx = ArtifactApkContext::new(&artifact);
+
+    assert_eq!(
+        ctx.resource_id("app_name", "string", "com.example.resapp"),
+        Some(0x7f01_0000)
+    );
+    assert_eq!(
+        ctx.resource_id("app_name", "string", "com.example.reslib"),
+        Some(0x8001_0000)
+    );
+    assert_eq!(ctx.resource_id("app_name", "string", ""), Some(0x7f01_0000));
+    assert_eq!(
+        ctx.resource_id("app_name", "string", "com.repackaged.other"),
+        None
+    );
+    assert_eq!(ctx.resource_id("raw/payload", "", ""), Some(0x7f02_0000));
+    assert_eq!(
+        ctx.resource_id("raw/payload", "string", "com.example.resapp"),
+        Some(0x7f02_0000)
+    );
+    assert_eq!(
+        ctx.resource_id("com.example.resapp:string/app_name", "", ""),
+        Some(0x7f01_0000)
+    );
+    assert_eq!(
+        ctx.resource_id(
+            "com.example.reslib:string/app_name",
+            "raw",
+            "com.example.resapp"
+        ),
+        Some(0x8001_0000)
+    );
+    assert_eq!(
+        ctx.resource_id(
+            "com.example.reslib:app_name",
+            "string",
+            "com.example.resapp"
+        ),
+        Some(0x8001_0000)
+    );
+    assert_eq!(ctx.resource_id("com.other:string/app_name", "", ""), None);
+    assert_eq!(
+        ctx.resource_id("com.other:string/app_name", "", "com.example.resapp"),
+        None
+    );
+    assert_eq!(
+        ctx.resource_id("com.other:app_name", "string", "com.example.resapp"),
+        None
+    );
+
+    // Single-package APK falls back for repackaged `def_pkg`, while explicit inline `pkg:` stays strict.
+    let single_arsc = build_single_string_arsc("com.example.orig", "app_name", "OrigApp");
+    let single_path = scratch.join("single-pkg-resid.apk");
+    std::fs::write(
+        &single_path,
+        stored_zip(&[
+            (b"classes.dex", &dex_bytes),
+            (b"AndroidManifest.xml", &axml),
+            (b"resources.arsc", &single_arsc),
+        ]),
+    )
+    .unwrap();
+    let single_artifact = Artifact::open(&single_path).unwrap();
+    let single_ctx = ArtifactApkContext::new(&single_artifact);
+    assert_eq!(
+        single_ctx.resource_id("app_name", "string", "com.repackaged.other"),
+        Some(0x7f01_0000)
+    );
+    assert_eq!(
+        single_ctx.resource_id("com.other:string/app_name", "", ""),
+        None
+    );
+
+    assert_eq!(
+        ctx.resource_id("does_not_exist", "string", "com.example.resapp"),
+        None
+    );
+    assert_eq!(
+        ctx.resource_id("app_name", "raw", "com.example.resapp"),
+        None
+    );
+    assert_eq!(ctx.resource_id("", "string", "com.example.resapp"), None);
+    assert_eq!(ctx.resource_id("app_name", "", "com.example.resapp"), None);
+    assert_eq!(ctx.resource_id(":string/app_name", "", ""), None);
+    assert_eq!(ctx.resource_id("com.example.resapp:string/", "", ""), None);
+    assert_eq!(
+        ctx.resource_id("com.example.resapp:/app_name", "", ""),
+        None
+    );
+
+    // APK without `resources.arsc` returns `None`.
+    let no_arsc_path = scratch.join("no-arsc.apk");
+    std::fs::write(&no_arsc_path, stored_zip(&[(b"classes.dex", &dex_bytes)])).unwrap();
+    let no_arsc_artifact = Artifact::open(&no_arsc_path).unwrap();
+    let no_arsc_ctx = ArtifactApkContext::new(&no_arsc_artifact);
+    assert_eq!(
+        no_arsc_ctx.resource_id("app_name", "string", "com.example.resapp"),
+        None
+    );
+}

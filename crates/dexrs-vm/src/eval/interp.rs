@@ -837,6 +837,18 @@ impl<'a> Evaluator<'a, '_> {
                 if matches!(v, EvalValue::Par(_)) {
                     return refuse(Reason::Opaque, "parity value stored");
                 }
+                if self.is_sandbox() {
+                    if o.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "iput on null",
+                        );
+                    }
+                    if self.try_android_instance_put(&o, field, v.clone())? {
+                        return Ok(());
+                    }
+                }
                 let (key, ty) = self.instance_field(field)?;
                 self.instance_put(&o, key, ty, v)
             }
@@ -1286,6 +1298,14 @@ impl<'a> Evaluator<'a, '_> {
     /// stores of junk and parity statics (or any program static in `EvalMode::Sandbox`).
     fn static_put(&mut self, field: FieldId, v: EvalValue) -> EvalResult<()> {
         let p = self.cx.program;
+        if self.is_sandbox() {
+            if matches!(v, EvalValue::Par(_)) {
+                return refuse(Reason::Opaque, "parity value stored");
+            }
+            if self.try_android_static_put(field, v.clone())? {
+                return Ok(());
+            }
+        }
         let Some((class, def)) = p.resolve_field_def(field) else {
             return refuse(Reason::Store, "store into a framework static");
         };

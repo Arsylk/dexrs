@@ -498,6 +498,34 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_entries_with_external_stdlib_recover_without_class_fallback() {
+        // Planet calls external `kotlin.enums.EnumEntriesKt.enumEntries(Enum[])` (not defined
+        // in `kotlin-classes.dex`): without forcing its constructors, the enums pass recovers
+        // it directly at Tier 1 with no class-level fallback and no Tier 4 constructors.
+        with_fixture("kotlin-classes.dex", |program| {
+            let planet = "fx/kotlin/classes/Planet";
+            let out = unit(program, planet, BTreeSet::new());
+            assert_eq!(
+                fallback(program, &out, planet).0,
+                None,
+                "Planet should recover via enums pass without class-level fallback:\n{}",
+                out.text
+            );
+            assert!(
+                !out.text.contains("class-level fallback: enum"),
+                "{}",
+                out.text
+            );
+            assert!(
+                out.text.contains("$ENTRIES = EnumEntriesKt.enumEntries("),
+                "{}",
+                out.text
+            );
+            assert!(out.text.contains("values())"), "{}", out.text);
+        });
+    }
+
+    #[test]
     fn a_forced_static_initialiser_keeps_the_constant_bodies() {
         // Op's <clinit> and constructors forced: the bodies Op$1..3 still print in their
         // constants, in ordinal order, and `apply` stays abstract.

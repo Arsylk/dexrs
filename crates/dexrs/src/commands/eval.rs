@@ -545,7 +545,7 @@ const MAX_SIGNING_CERTS: usize = 16;
 /// Lightweight read-only [`dexrs_plugin::EvalApkContext`] backed directly by a
 /// [`dexrs_container::Artifact`].
 #[cfg(feature = "vm")]
-pub(crate) struct ArtifactApkContext<'a> {
+pub struct ArtifactApkContext<'a> {
     artifact: &'a dexrs_container::Artifact,
     package_name: Option<String>,
     version_code: Option<i64>,
@@ -558,7 +558,9 @@ pub(crate) struct ArtifactApkContext<'a> {
 
 #[cfg(feature = "vm")]
 impl<'a> ArtifactApkContext<'a> {
-    pub(crate) fn new(artifact: &'a dexrs_container::Artifact) -> Self {
+    /// Builds an [`ArtifactApkContext`] from an opened APK or DEX artifact, parsing
+    /// `AndroidManifest.xml` and `resources.arsc` when the `server` feature is enabled.
+    pub fn new(artifact: &'a dexrs_container::Artifact) -> Self {
         #[cfg(feature = "server")]
         {
             let manifest = dexrs_server::parse_manifest_from_artifact(artifact)
@@ -750,6 +752,20 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
         #[cfg(not(feature = "server"))]
         {
             let _ = res_id;
+            None
+        }
+    }
+
+    fn resource_id(&self, name: &str, def_type: &str, def_pkg: &str) -> Option<u32> {
+        #[cfg(feature = "server")]
+        {
+            self.resources
+                .as_ref()?
+                .lookup_identifier(name, def_type, def_pkg)
+        }
+        #[cfg(not(feature = "server"))]
+        {
+            let _ = (name, def_type, def_pkg);
             None
         }
     }

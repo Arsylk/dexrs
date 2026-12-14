@@ -1644,6 +1644,23 @@ fn eval_op(
             if let Some(r) = ef.static_int_range(resolved_fid, site) {
                 return Fact::i32_bits(KnownBits32::from_range(r));
             }
+            if let Some(dexrs_vm::StaticKind::Parity(odd)) = ef.static_kind(resolved_fid) {
+                let is_long = symbols.is_some_and(|s| {
+                    s.get_field(resolved_fid)
+                        .is_some_and(|fs| s.type_desc(fs.ty) == "J")
+                });
+                return if is_long {
+                    if odd {
+                        Fact::Bits64(KnownBits64 { zeros: 0, ones: 1 })
+                    } else {
+                        Fact::Bits64(KnownBits64 { zeros: 1, ones: 0 })
+                    }
+                } else if odd {
+                    Fact::i32_bits(KnownBits32::from_bits(0, 1))
+                } else {
+                    Fact::i32_bits(KnownBits32::from_bits(1, 0))
+                };
+            }
             Fact::Bottom
         }
         Op::Invoke {
@@ -1927,6 +1944,26 @@ fn eval_binary(
                             bits.max_signed,
                             bits.nonzero,
                         );
+                    } else if op == BinOp::Add {
+                        if let Some((x, y)) = mba_add_operands(ir, kind, lhs, rhs) {
+                            if have_same_parity(ir, facts, x, y) {
+                                bits = KnownBits32::with_bounds(
+                                    bits.zeros | 1,
+                                    bits.ones & !1,
+                                    bits.min_signed,
+                                    bits.max_signed,
+                                    bits.nonzero,
+                                );
+                            } else if have_opposite_parity(ir, facts, x, y) {
+                                bits = KnownBits32::with_bounds(
+                                    bits.zeros & !1,
+                                    bits.ones | 1,
+                                    bits.min_signed,
+                                    bits.max_signed,
+                                    bits.nonzero,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -1982,6 +2019,16 @@ fn eval_binary(
                 } else if have_opposite_parity(ir, facts, lhs, rhs) {
                     bits.ones |= 1;
                     bits.zeros &= !1;
+                } else if op == BinOp::Add {
+                    if let Some((x, y)) = mba_add_operands(ir, kind, lhs, rhs) {
+                        if have_same_parity(ir, facts, x, y) {
+                            bits.zeros |= 1;
+                            bits.ones &= !1;
+                        } else if have_opposite_parity(ir, facts, x, y) {
+                            bits.ones |= 1;
+                            bits.zeros &= !1;
+                        }
+                    }
                 }
             }
             if bits.zeros == 0 && bits.ones == 0 {
@@ -2109,6 +2156,49 @@ fn is_bitwise_complement(ir: &MethodIr, facts: &[Fact], a: ValueId, b: ValueId) 
                 || (rhs == a && facts.get(lhs.index()).and_then(|f| f.as_i64()) == Some(-1))
         }
         _ => false,
+    }
+}
+
+/// Recognizes the two's-complement MBA addition identity `(x & y) + (x | y) == x + y`
+/// (in either operand order) and returns `(x, y)`.
+fn mba_add_operands(
+    ir: &MethodIr,
+    kind: NumKind,
+    lhs: ValueId,
+    rhs: ValueId,
+) -> Option<(ValueId, ValueId)> {
+    let (
+        Some(Op::Binary {
+            op: op_l,
+            kind: kl,
+            lhs: lx,
+            rhs: ly,
+            ..
+        }),
+        Some(Op::Binary {
+            op: op_r,
+            kind: kr,
+            lhs: rx,
+            rhs: ry,
+            ..
+        }),
+    ) = (def_op(ir, lhs), def_op(ir, rhs))
+    else {
+        return None;
+    };
+    if kl != kind || kr != kind {
+        return None;
+    }
+    if !matches!(
+        (op_l, op_r),
+        (BinOp::And, BinOp::Or) | (BinOp::Or, BinOp::And)
+    ) {
+        return None;
+    }
+    if (lx == rx && ly == ry) || (lx == ry && ly == rx) {
+        Some((lx, ly))
+    } else {
+        None
     }
 }
 

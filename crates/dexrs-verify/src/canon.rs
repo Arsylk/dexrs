@@ -1062,6 +1062,8 @@ pub(crate) struct UnitCanonCache {
     pure_super_ctor: RefCell<HashMap<PureSuperCtorKey, bool, FxBuildHasher>>,
     this_keeping_ctor: RefCell<HashMap<PureSuperCtorKey, bool, FxBuildHasher>>,
     no_finalizer: RefCell<HashMap<TypeId, bool, FxBuildHasher>>,
+    ctors_init_owner: RefCell<HashMap<(TypeId, TypeId), bool, FxBuildHasher>>,
+    non_null_capture_field: RefCell<HashMap<(TypeId, FieldId), bool, FxBuildHasher>>,
 }
 
 /// Optional extra metadata passed alongside a [`MethodIr`] to [`canonicalise`].
@@ -1237,6 +1239,95 @@ struct CanonCache {
     enum_entries_keeps_array: RefCell<HashMap<MethodId, bool, FxBuildHasher>>,
 }
 
+fn ctor_is_strictly_pure(
+    program: &Program<'_>,
+    reference: &dyn Fn(MethodId) -> Option<MethodIr>,
+    init_m: MethodId,
+    depth: u8,
+) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    let symbols = program.symbols();
+    let Some(ms) = symbols.get_method(init_m) else {
+        return false;
+    };
+    if symbols.get_string(ms.name) != Some("<init>") {
+        return false;
+    }
+    if symbols.type_desc(ms.class) == "Ljava/lang/Object;"
+        && symbols
+            .get_proto(ms.proto)
+            .is_some_and(|p| p.params.is_empty())
+    {
+        return true;
+    }
+    let Some(ir) = reference(init_m) else {
+        return false;
+    };
+    if ir.blocks.len() != 1 {
+        return false;
+    }
+    let Some(b) = ir.blocks.first() else {
+        return false;
+    };
+    if !b.catches.is_empty() || b.term != Terminator::Return(None) {
+        return false;
+    }
+    let Some(&this_v) = ir.params.first() else {
+        return false;
+    };
+    let mut pure_vals: BTreeSet<dexrs_ir::ValueId> = ir.params.iter().skip(1).copied().collect();
+    let mut saw_delegate_init = false;
+    for &iid in &b.insts {
+        let Some(inst) = ir.inst(iid) else {
+            return false;
+        };
+        match &inst.op {
+            Op::Const { dst, value } => {
+                if matches!(
+                    value,
+                    ConstValue::Class(_) | ConstValue::MethodHandle(_) | ConstValue::MethodType(_)
+                ) {
+                    return false;
+                }
+                pure_vals.insert(*dst);
+            }
+            Op::Unary { dst, src, .. } if pure_vals.contains(src) => {
+                pure_vals.insert(*dst);
+            }
+            Op::Binary {
+                dst, op, lhs, rhs, ..
+            } if !matches!(op, BinOp::Div | BinOp::Rem)
+                && pure_vals.contains(lhs)
+                && pure_vals.contains(rhs) =>
+            {
+                pure_vals.insert(*dst);
+            }
+            Op::InstancePut { obj, value, .. } if *obj == this_v && pure_vals.contains(value) => {}
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(sub_init),
+                args,
+            } if !saw_delegate_init
+                && *sub_init != init_m
+                && ir.operands_of(*args).first() == Some(&this_v)
+                && ir
+                    .operands_of(*args)
+                    .iter()
+                    .skip(1)
+                    .all(|a| pure_vals.contains(a))
+                && ctor_is_strictly_pure(program, reference, *sub_init, depth - 1) =>
+            {
+                saw_delegate_init = true;
+            }
+            _ => return false,
+        }
+    }
+    saw_delegate_init
+}
+
 impl CanonCache {
     fn new(program: &Program<'_>) -> Self {
         let s = program.symbols();
@@ -1345,63 +1436,264 @@ impl CanonCache {
         reference: &dyn Fn(MethodId) -> Option<MethodIr>,
         ty: TypeId,
     ) -> bool {
-        if ty == self.obj_ty
-            || Some(ty) == self.pair_ty
-            || Some(ty) == self.triple_ty
-            || Some(ty) == self.sb_ty
-        {
-            return true;
-        }
-        if let Some(&hit) = self.class_init_free.borrow().get(&ty) {
-            return hit;
-        }
+        let mut visiting: BTreeSet<TypeId> = BTreeSet::new();
+        self.class_is_init_free_depth(program, reference, ty, 4, &mut visiting)
+    }
+
+    fn class_is_init_free_depth(
+        &self,
+        program: &Program<'_>,
+        reference: &dyn Fn(MethodId) -> Option<MethodIr>,
+        ty: TypeId,
+        depth: u8,
+        visiting: &mut BTreeSet<TypeId>,
+    ) -> bool {
         let symbols = program.symbols();
-        let mut saw_unreferenced_clinit = false;
-        let mut has_clinit = |cd: &dexrs_model::ClassDef| -> bool {
-            cd.methods.iter().any(|m| {
-                if symbols
-                    .get_method(m.id)
-                    .and_then(|s| symbols.get_string(s.name))
-                    != Some("<clinit>")
-                {
-                    return false;
-                }
-                // Treat an empty `<clinit>()` (or one that only stores compile-time constants into
-                // static fields of `cd.ty` in a single catch-free block, e.g. Compose `$stable`)
-                // as side-effect-free: any read of `cd`'s static fields triggers `cd.<clinit>()`
-                // anyway, and pure `Const` + `StaticPut` to own static fields cannot throw.
-                let Some(ir) = reference(m.id) else {
-                    saw_unreferenced_clinit = true;
-                    return true;
-                };
-                let is_pure_own_clinit = ir.blocks.len() == 1
-                    && ir.blocks.first().is_some_and(|b| {
-                        b.catches.is_empty()
-                            && b.term == Terminator::Return(None)
-                            && b.insts.iter().all(|iid| {
-                                ir.inst(*iid).is_some_and(|inst| match &inst.op {
-                                    Op::Const { value, .. } => !matches!(
-                                        value,
-                                        ConstValue::Class(_)
-                                            | ConstValue::MethodHandle(_)
-                                            | ConstValue::MethodType(_)
-                                    ),
-                                    Op::StaticPut { field, .. } => {
-                                        symbols.get_field(*field).map(|fs| fs.class) == Some(cd.ty)
-                                    }
-                                    _ => false,
-                                })
-                            })
-                    });
-                !is_pure_own_clinit
-            })
+        let is_known_init_free_desc = |desc: &str| -> bool {
+            matches!(
+                desc,
+                "Ljava/lang/Object;"
+                    | "Lkotlin/Pair;"
+                    | "Lkotlin/Triple;"
+                    | "Ljava/lang/StringBuilder;"
+                    | "Ljava/lang/StringBuffer;"
+                    | "Ljava/lang/String;"
+                    | "Ljava/lang/Throwable;"
+                    | "Ljava/lang/Exception;"
+                    | "Ljava/lang/RuntimeException;"
+                    | "Ljava/lang/Error;"
+                    | "Ljava/lang/AssertionError;"
+                    | "Ljava/lang/IllegalArgumentException;"
+                    | "Ljava/lang/IllegalStateException;"
+                    | "Ljava/lang/NullPointerException;"
+                    | "Ljava/lang/UnsupportedOperationException;"
+                    | "Ljava/lang/IndexOutOfBoundsException;"
+                    | "Ljava/lang/ArrayIndexOutOfBoundsException;"
+                    | "Ljava/lang/StringIndexOutOfBoundsException;"
+                    | "Ljava/lang/ClassCastException;"
+                    | "Ljava/lang/ArithmeticException;"
+                    | "Ljava/lang/NumberFormatException;"
+                    | "Ljava/lang/SecurityException;"
+                    | "Ljava/lang/IllegalMonitorStateException;"
+                    | "Ljava/util/NoSuchElementException;"
+                    | "Ljava/io/IOException;"
+                    | "Ljava/util/ArrayList;"
+                    | "Ljava/util/HashMap;"
+                    | "Ljava/util/LinkedHashMap;"
+                    | "Ljava/util/HashSet;"
+                    | "Ljava/util/LinkedHashSet;"
+                    | "Ljava/util/ArrayDeque;"
+            )
         };
         let is_known_init_free = |t: TypeId| -> bool {
             t == self.obj_ty
                 || Some(t) == self.pair_ty
                 || Some(t) == self.triple_ty
                 || Some(t) == self.sb_ty
+                || is_known_init_free_desc(symbols.type_desc(t))
         };
+        if is_known_init_free(ty) {
+            return true;
+        }
+        if let Some(&hit) = self.class_init_free.borrow().get(&ty) {
+            return hit;
+        }
+        if depth == 0 || !visiting.insert(ty) {
+            return false;
+        }
+
+        let mut saw_unreferenced_clinit = false;
+        let mut hit_cycle_or_depth = false;
+        let mut has_clinit =
+            |cd: &dexrs_model::ClassDef, visiting: &mut BTreeSet<TypeId>| -> bool {
+                cd.methods.iter().any(|m| {
+                    if symbols
+                        .get_method(m.id)
+                        .and_then(|s| symbols.get_string(s.name))
+                        != Some("<clinit>")
+                    {
+                        return false;
+                    }
+                    // Treat an empty `<clinit>()` or one that only stores compile-time constants,
+                    // pure constant-sized arrays, or fresh instances of init-free classes constructed
+                    // with strictly pure `<init>` (e.g. Kotlin `Companion`, `object INSTANCE`, Compose
+                    // `$stable`) into static fields of `cd.ty` in a single catch-free block as
+                    // side-effect-free: any read of `cd`'s static fields triggers `cd.<clinit>()`
+                    // anyway, and these operations cannot throw or mutate external state.
+                    let Some(ir) = reference(m.id) else {
+                        saw_unreferenced_clinit = true;
+                        return true;
+                    };
+                    if ir.blocks.len() != 1 {
+                        return true;
+                    }
+                    let Some(b) = ir.blocks.first() else {
+                        return true;
+                    };
+                    if !b.catches.is_empty() || b.term != Terminator::Return(None) {
+                        return true;
+                    }
+                    let mut pure_consts: BTreeSet<dexrs_ir::ValueId> = BTreeSet::new();
+                    let mut const_i32: BTreeMap<dexrs_ir::ValueId, i32> = BTreeMap::new();
+                    let mut fresh_objs: BTreeMap<dexrs_ir::ValueId, TypeId> = BTreeMap::new();
+                    let mut fresh_arrs: BTreeMap<dexrs_ir::ValueId, (i32, bool)> = BTreeMap::new();
+                    let mut is_pure_own_clinit = true;
+                    for &iid in &b.insts {
+                        let Some(inst) = ir.inst(iid) else {
+                            is_pure_own_clinit = false;
+                            break;
+                        };
+                        match &inst.op {
+                            Op::Const { dst, value } => {
+                                if matches!(
+                                    value,
+                                    ConstValue::Class(_)
+                                        | ConstValue::MethodHandle(_)
+                                        | ConstValue::MethodType(_)
+                                ) {
+                                    is_pure_own_clinit = false;
+                                    break;
+                                }
+                                pure_consts.insert(*dst);
+                                if let ConstValue::I32(n) = value {
+                                    const_i32.insert(*dst, *n);
+                                }
+                            }
+                            Op::NewInstance { dst, ty: k_ty } => {
+                                let ok = *k_ty == cd.ty || {
+                                    if depth <= 1 || visiting.contains(k_ty) {
+                                        hit_cycle_or_depth = true;
+                                        false
+                                    } else {
+                                        self.class_is_init_free_depth(
+                                            program,
+                                            reference,
+                                            *k_ty,
+                                            depth - 1,
+                                            visiting,
+                                        )
+                                    }
+                                };
+                                if !ok {
+                                    is_pure_own_clinit = false;
+                                    break;
+                                }
+                                fresh_objs.insert(*dst, *k_ty);
+                            }
+                            Op::Invoke {
+                                dst: None,
+                                kind: InvokeKind::Direct,
+                                target: InvokeTarget::Method(init_m),
+                                args,
+                            } => {
+                                let arg_slice = ir.operands_of(*args);
+                                let ok = arg_slice
+                                    .first()
+                                    .and_then(|a0| fresh_objs.get(a0).copied())
+                                    .is_some_and(|k_ty| {
+                                        symbols.get_method(*init_m).map(|ms| ms.class) == Some(k_ty)
+                                            && arg_slice.iter().skip(1).all(|a| {
+                                                pure_consts.contains(a)
+                                                    || fresh_objs.contains_key(a)
+                                            })
+                                            && ctor_is_strictly_pure(
+                                                program,
+                                                reference,
+                                                *init_m,
+                                                depth.saturating_sub(1),
+                                            )
+                                    });
+                                if !ok {
+                                    is_pure_own_clinit = false;
+                                    break;
+                                }
+                            }
+                            Op::NewArray {
+                                dst,
+                                ty: arr_ty,
+                                len,
+                            } => {
+                                if let Some(&n) = const_i32.get(len) {
+                                    if n >= 0 {
+                                        let is_prim = symbols
+                                            .type_desc(*arr_ty)
+                                            .strip_prefix('[')
+                                            .is_some_and(|c| c.len() == 1);
+                                        fresh_arrs.insert(*dst, (n, is_prim));
+                                        continue;
+                                    }
+                                }
+                                is_pure_own_clinit = false;
+                                break;
+                            }
+                            Op::ArrayPut {
+                                kind,
+                                array,
+                                index,
+                                value,
+                            } => {
+                                let ok = const_i32.get(index).copied().is_some_and(|idx| {
+                                    idx >= 0
+                                        && fresh_arrs.get(array).is_some_and(|&(n, is_prim)| {
+                                            idx < n
+                                                && (is_prim && *kind != ElemKind::Object
+                                                    || const_i32.get(value) == Some(&0))
+                                        })
+                                });
+                                if !ok {
+                                    is_pure_own_clinit = false;
+                                    break;
+                                }
+                            }
+                            Op::StaticGet {
+                                dst,
+                                field: FieldTarget::Field(fid),
+                                ..
+                            } => {
+                                let ok = symbols.get_field(*fid).map(|fs| fs.class).is_some_and(
+                                    |f_cls| {
+                                        f_cls == cd.ty || {
+                                            if depth <= 1 || visiting.contains(&f_cls) {
+                                                hit_cycle_or_depth = true;
+                                                false
+                                            } else {
+                                                self.class_is_init_free_depth(
+                                                    program,
+                                                    reference,
+                                                    f_cls,
+                                                    depth - 1,
+                                                    visiting,
+                                                )
+                                            }
+                                        }
+                                    },
+                                );
+                                if !ok {
+                                    is_pure_own_clinit = false;
+                                    break;
+                                }
+                                pure_consts.insert(*dst);
+                            }
+                            Op::StaticPut { field, value, .. } => {
+                                let own_field =
+                                    symbols.get_field(*field).map(|fs| fs.class) == Some(cd.ty);
+                                let pure_val = pure_consts.contains(value)
+                                    || fresh_objs.contains_key(value)
+                                    || fresh_arrs.contains_key(value);
+                                if !own_field || !pure_val {
+                                    is_pure_own_clinit = false;
+                                    break;
+                                }
+                            }
+                            _ => {
+                                is_pure_own_clinit = false;
+                                break;
+                            }
+                        }
+                    }
+                    !is_pure_own_clinit
+                })
+            };
 
         let mut res = true;
         let mut iface_queue: VecDeque<TypeId> = VecDeque::new();
@@ -1425,7 +1717,7 @@ impl CanonCache {
                 res = false;
                 break;
             };
-            if has_clinit(cd) {
+            if has_clinit(cd, visiting) {
                 res = false;
                 break;
             }
@@ -1459,69 +1751,78 @@ impl CanonCache {
                         !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
                     })
             };
+            let mut fw_queue: VecDeque<&str> = VecDeque::new();
+            let mut seen_fw: BTreeSet<&str> = BTreeSet::new();
             let mut iface_steps = 0u16;
-            while let Some(iface) = iface_queue.pop_front() {
+            while iface_queue.front().is_some() || fw_queue.front().is_some() {
                 if iface_steps >= 128 {
                     res = false;
                     break;
                 }
                 iface_steps += 1;
-                if is_known_init_free(iface) {
-                    continue;
-                }
-                if let Some(icd) = program.class(iface) {
-                    // By JVM §5.5 step 7, an interface is only initialized on class
-                    // initialization if it declares at least one non-abstract, non-static
-                    // (default) method.
-                    let has_default_method = icd
-                        .methods
-                        .iter()
-                        .any(|m| !m.access.is_abstract() && !m.access.is_static());
-                    if has_default_method && has_clinit(icd) {
+                if let Some(iface) = iface_queue.pop_front() {
+                    if is_known_init_free(iface) {
+                        continue;
+                    }
+                    if let Some(icd) = program.class(iface) {
+                        // By JVM §5.5 step 7, an interface is only initialized on class
+                        // initialization if it declares at least one non-abstract, non-static
+                        // (default) method.
+                        let has_default_method = icd
+                            .methods
+                            .iter()
+                            .any(|m| !m.access.is_abstract() && !m.access.is_static());
+                        if has_default_method && has_clinit(icd, visiting) {
+                            res = false;
+                            break;
+                        }
+                        for &super_iface in &*icd.interfaces {
+                            if seen_ifaces.insert(super_iface) {
+                                iface_queue.push_back(super_iface);
+                            }
+                        }
+                        continue;
+                    }
+                    let desc = symbols.type_desc(iface);
+                    if seen_fw.insert(desc) {
+                        fw_queue.push_back(desc);
+                    }
+                } else if let Some(desc) = fw_queue.pop_front() {
+                    if is_pure_kotlin_function_iface(desc) || is_known_init_free_desc(desc) {
+                        continue;
+                    }
+                    // Framework interface: by JVM §5.5 step 7, an interface is ONLY initialized
+                    // on class initialization if it declares a non-abstract, non-static (default)
+                    // method. Fail closed if it declares any default method (framework stubs may
+                    // omit `<clinit>`); otherwise it is never initialized, and we still walk all
+                    // of its superinterfaces via `framework`.
+                    let Some(sc) = program.framework().and_then(|fw| fw.find(desc)) else {
+                        res = false;
+                        break;
+                    };
+                    let has_default_method = sc.methods().any(|m| {
+                        let acc = AccessFlags(m.access());
+                        !acc.is_abstract() && !acc.is_static()
+                    });
+                    if has_default_method {
                         res = false;
                         break;
                     }
-                    for &super_iface in &*icd.interfaces {
-                        if seen_ifaces.insert(super_iface) {
-                            iface_queue.push_back(super_iface);
+                    for super_desc in sc.interfaces() {
+                        if let Some(super_tid) = symbols.lookup_type(super_desc) {
+                            if seen_ifaces.insert(super_tid) {
+                                iface_queue.push_back(super_tid);
+                            }
+                        } else if seen_fw.insert(super_desc) {
+                            fw_queue.push_back(super_desc);
                         }
                     }
-                    continue;
-                }
-                let desc = symbols.type_desc(iface);
-                if is_pure_kotlin_function_iface(desc) {
-                    continue;
-                }
-                // Framework interface: by JVM §5.5 step 7, an interface is only initialized on
-                // class initialization if it declares a non-abstract, non-static (default) method.
-                // Reject if it declares `<clinit>` or any default method; otherwise check its
-                // superinterfaces too.
-                let Some(sc) = program.framework().and_then(|fw| fw.find(desc)) else {
-                    res = false;
-                    break;
-                };
-                let has_clinit_or_default = sc.methods().any(|m| {
-                    let acc = AccessFlags(m.access());
-                    m.name() == "<clinit>" || (!acc.is_abstract() && !acc.is_static())
-                });
-                if has_clinit_or_default {
-                    res = false;
-                    break;
-                }
-                if let Some(decl) = program.class_decl(iface) {
-                    for &super_iface in &*decl.interfaces {
-                        if seen_ifaces.insert(super_iface) {
-                            iface_queue.push_back(super_iface);
-                        }
-                    }
-                } else if sc.interfaces().len() > 0 {
-                    res = false;
-                    break;
                 }
             }
         }
 
-        if res || !saw_unreferenced_clinit {
+        visiting.remove(&ty);
+        if (res || !saw_unreferenced_clinit) && !hit_cycle_or_depth {
             let mut map = self.class_init_free.borrow_mut();
             let total = self
                 .methods
@@ -1738,17 +2039,16 @@ pub(crate) fn canonicalise(
         {
             indices_clean = false;
         }
-        // Accessor / forwarder inlining up to depth 4 (§3.9).
-        if inline_accessors(&mut c, ctx, cache, fuel).ok_or(CanonError::Budget)? {
-            indices_clean = false;
-        }
-
         let is_ctor = ctx
             .program
             .symbols()
             .get_method(ir.method)
             .and_then(|ms| ctx.program.symbols().get_string(ms.name))
             == Some("<init>");
+        // Accessor / forwarder inlining up to depth 4 (§3.9).
+        if inline_accessors(&mut c, ctx, cache, is_ctor, fuel).ok_or(CanonError::Budget)? {
+            indices_clean = false;
+        }
         for _round in 0..64 {
             fuel.consume(1).map_err(|_| CanonError::Budget)?;
             let mut changed = false;
@@ -1800,7 +2100,7 @@ pub(crate) fn canonicalise(
                 changed = true;
                 indices_clean = false;
             }
-            if canonicalise_field_accesses(&mut c, ctx, cache, is_ctor, fuel)
+            if canonicalise_field_accesses(&mut c, ctx, cache, is_ctor, &mut indices_clean, fuel)
                 .ok_or(CanonError::Budget)?
             {
                 changed = true;
@@ -2927,6 +3227,432 @@ fn field_assigned_before_super_init(
     Some(saw_ctor && direct_inits > 0)
 }
 
+/// Returns `Ok(true)` iff concrete class `cls_ty` has at least one constructor and EVERY
+/// constructor of `cls_ty` unconditionally triggers `owner_ty.<clinit>()` in its entry block
+/// before any instruction that invokes a method on or escapes `this` (e.g. protobuf
+/// `GeneratedMessageLite.Builder` constructors calling `super(Outer.DEFAULT_INSTANCE)`).
+///
+/// Under JVM §5.5, any live instance `this` of `cls_ty` inside a non-`<init>` instance method
+/// therefore guarantees `owner_ty.<clinit>()` has already executed.
+fn class_ctors_always_init_owner(
+    cls_ty: TypeId,
+    owner_ty: TypeId,
+    ctx: &CanonCtx<'_>,
+    fuel: &mut Fuel,
+) -> Result<bool, ()> {
+    if let Some(uc) = ctx.unit_cache {
+        if let Some(&hit) = uc.ctors_init_owner.borrow().get(&(cls_ty, owner_ty)) {
+            fuel.consume(1).map_err(|_| ())?;
+            return Ok(hit);
+        }
+    }
+    let res = class_ctors_always_init_owner_uncached(cls_ty, owner_ty, ctx, fuel)?;
+    if let Some(uc) = ctx.unit_cache {
+        uc.ctors_init_owner
+            .borrow_mut()
+            .insert((cls_ty, owner_ty), res);
+    }
+    Ok(res)
+}
+
+fn class_ctors_always_init_owner_uncached(
+    cls_ty: TypeId,
+    owner_ty: TypeId,
+    ctx: &CanonCtx<'_>,
+    fuel: &mut Fuel,
+) -> Result<bool, ()> {
+    let symbols = ctx.program.symbols();
+    let Some(cd) = ctx.program.class(cls_ty) else {
+        return Ok(false);
+    };
+    if cd.access.is_interface() || cd.access.is_abstract() {
+        return Ok(false);
+    }
+    let ctors: Vec<MethodId> = cd
+        .methods
+        .iter()
+        .filter(|m| {
+            symbols
+                .get_method(m.id)
+                .and_then(|ms| symbols.get_string(ms.name))
+                == Some("<init>")
+        })
+        .map(|m| m.id)
+        .collect();
+    if ctors.is_empty() || ctors.len() > 16 {
+        return Ok(false);
+    }
+    // Classify each constructor's entry block before any escaping op: either it directly triggers
+    // `owner_ty.<clinit>()`, or it delegates via `this(...)` to another constructor of `cls_ty`.
+    let mut direct_init: BTreeSet<MethodId> = BTreeSet::new();
+    let mut delegates_to: BTreeMap<MethodId, MethodId> = BTreeMap::new();
+    for &ctor in &ctors {
+        fuel.consume(1).map_err(|_| ())?;
+        let Some(ir) = (ctx.reference)(ctor) else {
+            return Ok(false);
+        };
+        let Some(entry) = ir.block(ir.entry) else {
+            return Ok(false);
+        };
+        let Some(&this_v) = ir.params.first() else {
+            return Ok(false);
+        };
+        let mut classified = false;
+        for &iid in &entry.insts {
+            fuel.consume(1).map_err(|_| ())?;
+            let Some(inst) = ir.inst(iid) else {
+                break;
+            };
+            match &inst.op {
+                Op::Const { .. }
+                | Op::Unary { .. }
+                | Op::Binary { .. }
+                | Op::Compare { .. }
+                | Op::CheckCast { .. }
+                | Op::InstanceOf { .. } => {}
+                Op::StaticGet {
+                    field: FieldTarget::Field(fid),
+                    ..
+                } => {
+                    if symbols.get_field(*fid).map(|fs| fs.class) == Some(owner_ty) {
+                        direct_init.insert(ctor);
+                        classified = true;
+                        break;
+                    }
+                    // Unrelated static op before `this` escapes cannot leak `this`.
+                }
+                Op::StaticPut { field, .. } => {
+                    if symbols.get_field(*field).map(|fs| fs.class) == Some(owner_ty) {
+                        direct_init.insert(ctor);
+                        classified = true;
+                        break;
+                    }
+                }
+                Op::NewInstance { ty, .. } => {
+                    if *ty == owner_ty {
+                        direct_init.insert(ctor);
+                        classified = true;
+                        break;
+                    }
+                }
+                Op::Invoke {
+                    kind: InvokeKind::Static,
+                    target: InvokeTarget::Method(m),
+                    args,
+                    ..
+                } => {
+                    if symbols.get_method(*m).map(|ms| ms.class) == Some(owner_ty) {
+                        direct_init.insert(ctor);
+                        classified = true;
+                        break;
+                    }
+                    if ir.operands_of(*args).contains(&this_v) {
+                        break;
+                    }
+                }
+                Op::Invoke {
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(m),
+                    args,
+                    ..
+                } if ir.operands_of(*args).first() == Some(&this_v)
+                    && symbols.get_method(*m).is_some_and(|ms| {
+                        ms.class == cls_ty && symbols.get_string(ms.name) == Some("<init>")
+                    }) =>
+                {
+                    delegates_to.insert(ctor, *m);
+                    classified = true;
+                    break;
+                }
+                // Any other invoke / heap write could escape `this` before `owner_ty.<clinit>()`.
+                _ => break,
+            }
+        }
+        if !classified {
+            return Ok(false);
+        }
+    }
+    // Every delegating constructor must transitively reach `direct_init` without cycling.
+    for &ctor in &ctors {
+        let mut cur = ctor;
+        let mut hops = 0usize;
+        while !direct_init.contains(&cur) {
+            if hops >= ctors.len() {
+                return Ok(false);
+            }
+            let Some(&next) = delegates_to.get(&cur) else {
+                return Ok(false);
+            };
+            cur = next;
+            hops += 1;
+        }
+    }
+    Ok(true)
+}
+
+/// Coinductively proves that `final` instance field `fid` (declared on `cls_ty`, with type
+/// `fs.ty`) is ALWAYS initialized to a non-null instance of `fs.ty` across every constructor
+/// call site of `cls_ty` in `program`.
+///
+/// Soundness requirements (all fail-closed):
+/// 1. `fid` is `!static && final` on `cls_ty`.
+/// 2. `cls_ty` has 1..=8 constructors, and every constructor is non-public/non-protected (or
+///    `cls_ty` itself is non-public) so external code cannot invoke it with `null`.
+/// 3. Every constructor of `cls_ty` stores a constructor parameter into `this.fid` in its entry
+///    block (with no other write to `fid` in that constructor).
+/// 4. Every call site in `program.xrefs_to_method(ctor)` (1..=32 sites total) passes either:
+///    - `this` of an instance method of a subtype of `fs.ty` (base site),
+///    - a fresh `NewInstance` of a subtype of `fs.ty` (base site),
+///    - `this.fid` on `cls_ty` itself (recursive copy, e.g. Kotlin coroutine `create()`), or
+///    - `this.outer_fid` on an enclosing class where `outer_fid` is recursively proven non-null
+///      of a subtype of `fs.ty` (base site).
+/// 5. At least one base site exists (well-founded induction).
+fn field_proven_non_null_owner_capture(
+    cls_ty: TypeId,
+    fid: FieldId,
+    ctx: &CanonCtx<'_>,
+    depth: u8,
+    visiting: &mut BTreeSet<(TypeId, FieldId)>,
+    fuel: &mut Fuel,
+) -> Result<bool, ()> {
+    if depth == 0 {
+        return Ok(false);
+    }
+    if let Some(uc) = ctx.unit_cache {
+        if let Some(&hit) = uc.non_null_capture_field.borrow().get(&(cls_ty, fid)) {
+            fuel.consume(1).map_err(|_| ())?;
+            return Ok(hit);
+        }
+    }
+    if !visiting.insert((cls_ty, fid)) {
+        return Ok(false);
+    }
+    let res =
+        field_proven_non_null_owner_capture_uncached(cls_ty, fid, ctx, depth, visiting, fuel)?;
+    visiting.remove(&(cls_ty, fid));
+    if visiting.is_empty() {
+        if let Some(uc) = ctx.unit_cache {
+            uc.non_null_capture_field
+                .borrow_mut()
+                .insert((cls_ty, fid), res);
+        }
+    }
+    Ok(res)
+}
+
+fn field_proven_non_null_owner_capture_uncached(
+    cls_ty: TypeId,
+    fid: FieldId,
+    ctx: &CanonCtx<'_>,
+    depth: u8,
+    visiting: &mut BTreeSet<(TypeId, FieldId)>,
+    fuel: &mut Fuel,
+) -> Result<bool, ()> {
+    let symbols = ctx.program.symbols();
+    let Some(fs) = symbols.get_field(fid) else {
+        return Ok(false);
+    };
+    if fs.class != cls_ty || symbols.prim(fs.ty).is_some() {
+        return Ok(false);
+    }
+    let Some(cd) = ctx.program.class(cls_ty) else {
+        return Ok(false);
+    };
+    let is_final_inst = cd
+        .fields
+        .iter()
+        .find(|f| f.id == fid)
+        .is_some_and(|f| !f.is_static && f.access.is_final());
+    if !is_final_inst {
+        return Ok(false);
+    }
+    let target_ty = fs.ty;
+    let ctors: Vec<&dexrs_model::MethodDef> = cd
+        .methods
+        .iter()
+        .filter(|m| {
+            symbols
+                .get_method(m.id)
+                .and_then(|ms| symbols.get_string(ms.name))
+                == Some("<init>")
+        })
+        .collect();
+    if ctors.is_empty() || ctors.len() > 8 {
+        return Ok(false);
+    }
+    // Closed-world check: external code outside `program` must not be able to construct `cls_ty`
+    // directly or via subclassing with a `null` argument.
+    for md in &ctors {
+        if cd.access.is_public() && (md.access.is_public() || md.access.is_protected()) {
+            return Ok(false);
+        }
+    }
+    // Map each constructor to the `args` index (1-based, since args[0] is `this`) it writes into
+    // `this.fid` in its entry block.
+    let mut ctor_param_idx: Vec<(MethodId, usize)> = Vec::with_capacity(ctors.len());
+    for md in &ctors {
+        fuel.consume(1).map_err(|_| ())?;
+        let Some(ir) = (ctx.reference)(md.id) else {
+            return Ok(false);
+        };
+        let Some(entry) = ir.block(ir.entry) else {
+            return Ok(false);
+        };
+        let Some(&this_v) = ir.params.first() else {
+            return Ok(false);
+        };
+        let mut found_idx: Option<usize> = None;
+        for &iid in &entry.insts {
+            let Some(inst) = ir.inst(iid) else {
+                continue;
+            };
+            if let Op::InstancePut {
+                obj, field, value, ..
+            } = inst.op
+            {
+                if field == fid {
+                    if obj != this_v || found_idx.is_some() {
+                        return Ok(false);
+                    }
+                    let Some(pidx) = ir.params.iter().position(|&p| p == value) else {
+                        return Ok(false);
+                    };
+                    if pidx == 0 {
+                        return Ok(false);
+                    }
+                    found_idx = Some(pidx);
+                }
+            }
+        }
+        // Fail closed if any other block in the constructor also writes `fid`.
+        for (bi, blk) in ir.blocks.iter().enumerate() {
+            if bi == ir.entry.index() {
+                continue;
+            }
+            for &iid in &blk.insts {
+                if let Some(inst) = ir.inst(iid) {
+                    if matches!(inst.op, Op::InstancePut { field, .. } if field == fid) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        let Some(pidx) = found_idx else {
+            return Ok(false);
+        };
+        ctor_param_idx.push((md.id, pidx));
+    }
+
+    let mut total_sites = 0usize;
+    let mut has_base_site = false;
+    for (ctor, pidx) in ctor_param_idx {
+        let sites = ctx.program.xrefs_to_method(ctor);
+        total_sites = total_sites.saturating_add(sites.len());
+        if total_sites > 32 {
+            return Ok(false);
+        }
+        let mut caller_methods: BTreeSet<MethodId> = BTreeSet::new();
+        for site in sites {
+            caller_methods.insert(site.method);
+        }
+        for caller_mid in caller_methods {
+            fuel.consume(1).map_err(|_| ())?;
+            let Some((caller_cd, caller_idx)) = ctx.program.method_def(caller_mid) else {
+                return Ok(false);
+            };
+            let Some(caller_md) = caller_cd.methods.get(caller_idx) else {
+                return Ok(false);
+            };
+            let caller_is_instance = !caller_md.access.is_static();
+            let Some(caller_ir) = (ctx.reference)(caller_mid) else {
+                return Ok(false);
+            };
+            let mut saw_call = false;
+            for blk in &caller_ir.blocks {
+                for &iid in &blk.insts {
+                    fuel.consume(1).map_err(|_| ())?;
+                    let Some(inst) = caller_ir.inst(iid) else {
+                        continue;
+                    };
+                    let Op::Invoke {
+                        kind: InvokeKind::Direct,
+                        target: InvokeTarget::Method(target_m),
+                        args,
+                        ..
+                    } = &inst.op
+                    else {
+                        continue;
+                    };
+                    if *target_m != ctor {
+                        continue;
+                    }
+                    saw_call = true;
+                    let Some(&arg_v) = caller_ir.operands_of(*args).get(pidx) else {
+                        return Ok(false);
+                    };
+                    // 1. `this` of an instance method of `target_ty` (or subtype).
+                    if caller_is_instance
+                        && caller_ir.params.first() == Some(&arg_v)
+                        && ctx.program.is_subtype(caller_cd.ty, target_ty) == Subtype::Yes
+                    {
+                        has_base_site = true;
+                        continue;
+                    }
+                    // Find defining op of `arg_v` in `caller_ir`.
+                    let def_op = caller_ir.insts.iter().find_map(|ci| match &ci.op {
+                        Op::NewInstance { dst, .. }
+                        | Op::InstanceGet { dst, .. }
+                        | Op::CheckCast { dst, .. }
+                            if *dst == arg_v =>
+                        {
+                            Some(&ci.op)
+                        }
+                        _ => None,
+                    });
+                    match def_op {
+                        Some(Op::NewInstance { ty: nt, .. })
+                            if ctx.program.is_subtype(*nt, target_ty) == Subtype::Yes =>
+                        {
+                            has_base_site = true;
+                        }
+                        Some(Op::InstanceGet {
+                            obj: base_obj,
+                            field: f2,
+                            ..
+                        }) if caller_is_instance && caller_ir.params.first() == Some(base_obj) => {
+                            if *f2 == fid && caller_cd.ty == cls_ty {
+                                // Coinductive self-copy (e.g. coroutine `create()` cloning `this.g`).
+                                continue;
+                            }
+                            let f2_ty_ok = symbols.get_field(*f2).is_some_and(|s| {
+                                ctx.program.is_subtype(s.ty, target_ty) == Subtype::Yes
+                            });
+                            if !f2_ty_ok
+                                || !field_proven_non_null_owner_capture(
+                                    caller_cd.ty,
+                                    *f2,
+                                    ctx,
+                                    depth - 1,
+                                    visiting,
+                                    fuel,
+                                )?
+                            {
+                                return Ok(false);
+                            }
+                            has_base_site = true;
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+            }
+            if !saw_call {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(total_sites > 0 && has_base_site)
+}
+
 /// Returns `Some(true)` iff `arg` at `(bi, ii)` is proven to be a non-null instance of `owner_ty`
 /// (or a subtype), which under JVM §5.5 guarantees `owner_ty.<clinit>()` has already run before
 /// this call site. Returns `None` on fuel exhaustion.
@@ -2994,14 +3720,20 @@ fn arg_proves_owner_initialized(
                 let Some(fname) = symbols.get_string(fs.name) else {
                     return Ok(None);
                 };
-                let is_final_synth = ctx
+                let Some((is_final, is_synthetic)) = ctx
                     .program
                     .field_def(*fid)
                     .and_then(|(cls, fidx)| cls.fields.get(fidx))
-                    .is_some_and(|fd| {
-                        !fd.is_static && fd.access.is_final() && fd.access.is_synthetic()
-                    });
-                if !is_final_synth {
+                    .map(|fd| {
+                        (
+                            !fd.is_static && fd.access.is_final(),
+                            fd.access.is_synthetic(),
+                        )
+                    })
+                else {
+                    return Ok(None);
+                };
+                if !is_final {
                     return Ok(None);
                 }
                 let enclosing_is_non_static_method = |decl: &dexrs_model::ClassDecl| {
@@ -3012,55 +3744,72 @@ fn arg_proves_owner_initialized(
                             .and_then(|(cd, idx)| cd.methods.get(idx))
                             .is_some_and(|md| !md.access.is_static()))
                 };
-                let is_enclosing_this_field = if fname.starts_with("this$") {
+                let is_enclosing_this_field = if is_synthetic && fname.starts_with("this$") {
                     // Reject static member classes even if a synthetic field is named `this$*`
                     // (while allowing kotlinc anonymous classes in instance methods).
                     ctx.program.class_decl(fs.class).is_none_or(|decl| {
                         !decl.access.is_static() || enclosing_is_non_static_method(&decl)
                     })
-                } else {
-                    if fname.starts_with("val$") || fname.starts_with("arg$") {
-                        return Ok(None);
-                    }
-                    let Some(decl) = ctx.program.class_decl(fs.class) else {
-                        return Ok(None);
-                    };
-                    if !decl.nested || decl.access.is_static() {
-                        return Ok(None);
-                    }
-                    let matches_enclosing = match decl.enclosing {
-                        dexrs_model::Enclosing::Class(t) => t == fs.ty,
-                        dexrs_model::Enclosing::Method(m) => {
-                            symbols.get_method(m).map(|ms| ms.class) == Some(fs.ty)
-                                && ctx
-                                    .program
-                                    .method_def(m)
-                                    .and_then(|(cd, idx)| cd.methods.get(idx))
-                                    .is_some_and(|md| !md.access.is_static())
+                } else if is_synthetic && !fname.starts_with("val$") && !fname.starts_with("arg$") {
+                    let heuristic_ok = ctx.program.class_decl(fs.class).is_some_and(|decl| {
+                        if !decl.nested || decl.access.is_static() {
+                            return false;
                         }
-                        dexrs_model::Enclosing::None => false,
-                    };
-                    if !matches_enclosing {
-                        return Ok(None);
-                    }
-                    // Require at most one `final synthetic` instance field of type `fs.ty` on
-                    // `fs.class` so an inner class that also captures a `val$other` local of the
-                    // outer type cannot be confused with `this$0`.
-                    let Some(cls_def) = ctx.program.class(fs.class) else {
-                        return Ok(None);
-                    };
-                    let matching_synth_fields = cls_def
-                        .fields
-                        .iter()
-                        .filter(|f| {
-                            !f.is_static
-                                && f.access.is_final()
-                                && f.access.is_synthetic()
-                                && symbols.get_field(f.id).map(|s| s.ty) == Some(fs.ty)
-                        })
-                        .count();
-                    matching_synth_fields == 1
+                        let matches_enclosing = match decl.enclosing {
+                            dexrs_model::Enclosing::Class(t) => t == fs.ty,
+                            dexrs_model::Enclosing::Method(m) => {
+                                symbols.get_method(m).map(|ms| ms.class) == Some(fs.ty)
+                                    && ctx
+                                        .program
+                                        .method_def(m)
+                                        .and_then(|(cd, idx)| cd.methods.get(idx))
+                                        .is_some_and(|md| !md.access.is_static())
+                            }
+                            dexrs_model::Enclosing::None => false,
+                        };
+                        if !matches_enclosing {
+                            return false;
+                        }
+                        let Some(cls_def) = ctx.program.class(fs.class) else {
+                            return false;
+                        };
+                        let matching_synth_fields = cls_def
+                            .fields
+                            .iter()
+                            .filter(|f| {
+                                !f.is_static
+                                    && f.access.is_final()
+                                    && f.access.is_synthetic()
+                                    && symbols.get_field(f.id).map(|s| s.ty) == Some(fs.ty)
+                            })
+                            .count();
+                        matching_synth_fields == 1
+                    });
+                    if heuristic_ok
                         && field_assigned_before_super_init(fs.class, *fid, ctx, fuel).ok_or(())?
+                    {
+                        true
+                    } else {
+                        let mut visiting = BTreeSet::new();
+                        field_proven_non_null_owner_capture(
+                            fs.class,
+                            *fid,
+                            ctx,
+                            3,
+                            &mut visiting,
+                            fuel,
+                        )?
+                    }
+                } else {
+                    let mut visiting = BTreeSet::new();
+                    field_proven_non_null_owner_capture(
+                        fs.class,
+                        *fid,
+                        ctx,
+                        3,
+                        &mut visiting,
+                        fuel,
+                    )?
                 };
                 if !is_enclosing_this_field {
                     return Ok(None);
@@ -3203,7 +3952,7 @@ fn accessor_body(
                 kind, target, args, ..
             } if is_std_box_or_unbox_invoke(symbols, *kind, target, args) => {}
             CanonOp::NewInstance { dst, .. } => {
-                if pending_new.is_some() || primary_ops > 0 {
+                if pending_new.is_some() {
                     return Ok(None);
                 }
                 pending_new = Some(*dst);
@@ -3232,7 +3981,7 @@ fn accessor_body(
             }
             _ => return Ok(None),
         }
-        if primary_ops > 1 {
+        if primary_ops > 3 {
             return Ok(None);
         }
     }
@@ -3281,11 +4030,22 @@ fn accessor_body(
         },
     };
     let is_static = md.access.is_static();
+    let first_eff_triggers_clinit = {
+        let mut triggers = false;
+        for op in &template_ops {
+            if op_triggers_class_init(symbols, op, cls.ty) {
+                triggers = true;
+                break;
+            }
+            if !op.is_pure() {
+                break;
+            }
+        }
+        triggers
+    };
     let preserves_owner_clinit = !is_static
         || cache.class_is_init_free(ctx.program, ctx.reference, cls.ty)
-        || template_ops
-            .iter()
-            .any(|op| op_triggers_class_init(symbols, op, cls.ty));
+        || first_eff_triggers_clinit;
     Ok(Some(AccessorBody::Seq {
         owner_ty: cls.ty,
         is_static,
@@ -4234,6 +4994,7 @@ fn inline_accessors(
     c: &mut CanonIr,
     ctx: &CanonCtx<'_>,
     canon_cache: &CanonCache,
+    is_ctor: bool,
     fuel: &mut Fuel,
 ) -> Option<bool> {
     let mut local_cache: Option<HashMap<MethodId, Option<AccessorBody>, FxBuildHasher>> = None;
@@ -4334,13 +5095,25 @@ fn inline_accessors(
                     };
                     // Cross-class static synthetic inlining must not drop `owner_ty.<clinit>()`:
                     // allowed only when `owner_ty` is init-free, the body triggers `owner_ty`'s
-                    // init, or a call argument proves an instance of `owner_ty` already exists.
+                    // init before any throwing op, a call argument proves an instance of
+                    // `owner_ty` already exists, or `calling_class` is a concrete class whose
+                    // every `<init>` unconditionally triggers `owner_ty.<clinit>()` before `this`
+                    // escapes (and we are in a non-`<init>` instance method).
                     if is_static && ctx.calling_class != Some(owner_ty) && !preserves_owner_clinit {
                         let mut proven = false;
                         for a in &call_args {
                             if arg_proves_owner_initialized(c, ctx, bi, ii, a, owner_ty, fuel)? {
                                 proven = true;
                                 break;
+                            }
+                        }
+                        if !proven && ctx.is_instance_method && !is_ctor {
+                            if let Some(calling_ty) = ctx.calling_class {
+                                if class_ctors_always_init_owner(calling_ty, owner_ty, ctx, fuel)
+                                    .ok()?
+                                {
+                                    proven = true;
+                                }
                             }
                         }
                         if !proven {
@@ -4902,12 +5675,80 @@ fn sink_pure_new_instances(
     if !c.blocks.iter().any(|b| {
         b.insts
             .iter()
-            .any(|i| matches!(i.op, CanonOp::NewInstance { .. }))
+            .any(|i| matches!(i.op, CanonOp::NewInstance { .. } | CanonOp::NewArray { .. }))
     }) {
         return Some(false);
     }
     let symbols = ctx.program.symbols();
     let mut changed = false;
+
+    // 0. Within a single non-try block: sink constant non-negative-length `NewArray(T[], n >= 0)`
+    //    right before its first use in the block. Sound because `n >= 0` cannot throw
+    //    `NegativeArraySizeException`, JVMS §5.5 `anewarray`/`newarray` never triggers `T.<clinit>()`,
+    //    and the fresh array reference cannot be observed before its first use.
+    for blk in &mut c.blocks {
+        if !blk.catches.is_empty() {
+            continue;
+        }
+        let mut pos = 0usize;
+        while let Some(cur_op) = blk.insts.get(pos).map(|x| &x.op) {
+            fuel.consume(1).ok()?;
+            let CanonOp::NewArray {
+                dst: arr_v,
+                len: CanonOperand::Const(CanonConst::I32(n)),
+                ..
+            } = *cur_op
+            else {
+                pos += 1;
+                continue;
+            };
+            if n < 0 {
+                pos += 1;
+                continue;
+            }
+            let mut first_use: Option<usize> = None;
+            for j in (pos + 1)..blk.insts.len() {
+                fuel.consume(1).ok()?;
+                let Some(inst_j) = blk.insts.get(j) else {
+                    break;
+                };
+                let mut uses = false;
+                inst_j.op.for_each_operand(|op| {
+                    if matches!(op, CanonOperand::Val(v) if *v == arr_v) {
+                        uses = true;
+                    }
+                });
+                if uses {
+                    first_use = Some(j);
+                    break;
+                }
+            }
+            if let Some(u) = first_use {
+                // Place `NewArray` right before any `NewInstance`/`NewArray` allocations
+                // immediately preceding `u` so Step 0 (`NewArray`) and Step 1 (`NewInstance`)
+                // never ping-pong across the fixpoint loop on `new Foo(new T[n])` or
+                // `call(new A[n], new B[m])`.
+                let mut target = u;
+                while target > pos + 1
+                    && blk.insts.get(target - 1).is_some_and(|prev| {
+                        matches!(
+                            prev.op,
+                            CanonOp::NewInstance { .. } | CanonOp::NewArray { .. }
+                        )
+                    })
+                {
+                    target -= 1;
+                }
+                if target > pos + 1 {
+                    let inst = blk.insts.remove(pos);
+                    blk.insts.insert(target - 1, inst);
+                    changed = true;
+                    continue;
+                }
+            }
+            pos += 1;
+        }
+    }
 
     // 1. Within a single non-try block: sink `NewInstance` right before its `<init>`.
     for blk in &mut c.blocks {
@@ -8793,6 +9634,109 @@ fn canonicalise_string_builders(
     }
     replace_uses_map(c, &alias_map, fuel)?;
 
+    // 1b. Eliminate `String.toString()` / `Object.toString()` on a proven non-null `String`
+    //     (`Const(Str)`, `StringBuilder.toString()`, `StringBuffer.toString()`, or
+    //     `String.valueOf(...)`): `java.lang.String` is `final` and its `toString()` literally
+    //     returns `this`, so on a proven non-null `String` the call is a pure identity no-op.
+    {
+        let mut proven_non_null_str: BTreeSet<CanonValueId> = BTreeSet::new();
+        for blk in &c.blocks {
+            for inst in &blk.insts {
+                if let CanonOp::Invoke {
+                    dst: Some(d),
+                    kind,
+                    target,
+                    ..
+                } = &inst.op
+                {
+                    let produces_non_null_str = match kind {
+                        CanonInvokeKind::Virtual => {
+                            (sb_ty.is_some_and(|t| {
+                                method_matches_ty(
+                                    symbols,
+                                    target,
+                                    t,
+                                    "toString",
+                                    Some("()Ljava/lang/String;"),
+                                )
+                            })) || (sbuf_ty.is_some_and(|t| {
+                                method_matches_ty(
+                                    symbols,
+                                    target,
+                                    t,
+                                    "toString",
+                                    Some("()Ljava/lang/String;"),
+                                )
+                            }))
+                        }
+                        CanonInvokeKind::Static => str_ty.is_some_and(|st| {
+                            method_matches_ty(symbols, target, st, "valueOf", None)
+                        }),
+                        _ => false,
+                    };
+                    if produces_non_null_str {
+                        proven_non_null_str.insert(*d);
+                    }
+                }
+            }
+        }
+        let mut to_str_aliases: BTreeMap<CanonValueId, CanonOperand> = BTreeMap::new();
+        for blk in &mut c.blocks {
+            let mut i = 0usize;
+            while i < blk.insts.len() {
+                fuel.consume(1).ok()?;
+                let drop_op = match blk.insts.get(i).map(|x| &x.op) {
+                    Some(CanonOp::Invoke {
+                        dst,
+                        kind: CanonInvokeKind::Virtual,
+                        target,
+                        args,
+                    }) if args.len() == 1
+                        && (str_ty.is_some_and(|st| {
+                            method_matches_ty(
+                                symbols,
+                                target,
+                                st,
+                                "toString",
+                                Some("()Ljava/lang/String;"),
+                            )
+                        }) || method_matches_ty(
+                            symbols,
+                            target,
+                            cache.obj_ty,
+                            "toString",
+                            Some("()Ljava/lang/String;"),
+                        )) =>
+                    {
+                        let Some(arg0) = args.first() else {
+                            i += 1;
+                            continue;
+                        };
+                        let is_proven = match arg0 {
+                            CanonOperand::Const(CanonConst::Str(_)) => true,
+                            CanonOperand::Val(v) => proven_non_null_str.contains(v),
+                            CanonOperand::Const(_) => false,
+                        };
+                        is_proven.then(|| (*dst, arg0.clone()))
+                    }
+                    _ => None,
+                };
+                if let Some((dst_opt, recv_op)) = drop_op {
+                    if let Some(d) = dst_opt {
+                        to_str_aliases.insert(d, recv_op);
+                    }
+                    blk.insts.remove(i);
+                    changed = true;
+                    continue;
+                }
+                i += 1;
+            }
+        }
+        if !to_str_aliases.is_empty() {
+            replace_uses_map(c, &to_str_aliases, fuel)?;
+        }
+    }
+
     let Some(sb_ty) = sb_ty else {
         return Some(changed);
     };
@@ -9179,6 +10123,232 @@ fn canonicalise_string_builders(
                         changed = true;
                         i += 2;
                     }
+                }
+            }
+        }
+
+        // 3b. On a fresh `StringBuilder`:
+        //     - Normalise pure constant primitive/char appends (`append(C/I/J/Z)` with a constant)
+        //       to `append(String)(Const(Str))` (exact locale-independent base-10 / UTF-16 output).
+        //     - Merge immediately-adjacent constant appends on the same fresh `sb_v` (and
+        //       `<init>(Const(Str))` immediately followed by `append(Const(Str))`), capped at
+        //       32768 UTF-16 code units, unifying javac compile-time string folding with DEX.
+        if !fresh_sbs.is_empty() {
+            const MAX_MERGED_UTF16: usize = 32_768;
+            let app_str_target = cache.sb_resolved_app_str(ctx.program, sb_ty);
+            let extract_const_append = |op: &CanonOp| -> Option<(CanonValueId, Vec<u16>, bool)> {
+                let CanonOp::Invoke {
+                    dst: None,
+                    kind: CanonInvokeKind::Virtual,
+                    target,
+                    args,
+                } = op
+                else {
+                    return None;
+                };
+                let [CanonOperand::Val(sb_v), val] = args.as_slice() else {
+                    return None;
+                };
+                if !fresh_sbs.contains(sb_v) {
+                    return None;
+                }
+                if method_matches_ty(
+                    symbols,
+                    target,
+                    sb_ty,
+                    "append",
+                    Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
+                ) {
+                    if let CanonOperand::Const(CanonConst::Str(u)) = val {
+                        return Some((*sb_v, u.to_vec(), true));
+                    }
+                } else if method_matches_ty(
+                    symbols,
+                    target,
+                    sb_ty,
+                    "append",
+                    Some("(C)Ljava/lang/StringBuilder;"),
+                ) {
+                    if let CanonOperand::Const(CanonConst::I32(ch)) = val {
+                        if (0..=0xFFFF).contains(ch) {
+                            return Some((*sb_v, vec![*ch as u16], false));
+                        }
+                    }
+                } else if method_matches_ty(
+                    symbols,
+                    target,
+                    sb_ty,
+                    "append",
+                    Some("(I)Ljava/lang/StringBuilder;"),
+                ) {
+                    if let CanonOperand::Const(CanonConst::I32(n)) = val {
+                        return Some((*sb_v, n.to_string().encode_utf16().collect(), false));
+                    }
+                } else if method_matches_ty(
+                    symbols,
+                    target,
+                    sb_ty,
+                    "append",
+                    Some("(J)Ljava/lang/StringBuilder;"),
+                ) {
+                    if let CanonOperand::Const(CanonConst::I64(n)) = val {
+                        return Some((*sb_v, n.to_string().encode_utf16().collect(), false));
+                    }
+                } else if method_matches_ty(
+                    symbols,
+                    target,
+                    sb_ty,
+                    "append",
+                    Some("(Z)Ljava/lang/StringBuilder;"),
+                ) {
+                    if let CanonOperand::Const(CanonConst::I32(b)) = val {
+                        let s = if *b != 0 { "true" } else { "false" };
+                        return Some((*sb_v, s.encode_utf16().collect(), false));
+                    }
+                }
+                None
+            };
+
+            for blk in &mut c.blocks {
+                // First normalise constant C/I/J/Z appends to `append(String)(Const(Str))`.
+                for inst in &mut blk.insts {
+                    fuel.consume(1).ok()?;
+                    if let Some((sb_v, units, already_str)) = extract_const_append(&inst.op) {
+                        if !already_str {
+                            inst.op = CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Virtual,
+                                target: app_str_target.clone(),
+                                args: vec![
+                                    CanonOperand::Val(sb_v),
+                                    CanonOperand::Const(CanonConst::Str(Rc::from(units))),
+                                ],
+                            };
+                            changed = true;
+                        }
+                    }
+                }
+                // Then merge adjacent `<init>(Str)` + `append(Str)` and `append(Str)` + `append(Str)`.
+                let mut i = 0usize;
+                while i + 1 < blk.insts.len() {
+                    fuel.consume(1).ok()?;
+                    let merge_info = match (
+                        blk.insts.get(i).map(|x| &x.op),
+                        blk.insts.get(i + 1).map(|x| &x.op),
+                    ) {
+                        (
+                            Some(CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Direct,
+                                target: t1,
+                                args: a1,
+                            }),
+                            Some(CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Virtual,
+                                target: t2,
+                                args: a2,
+                            }),
+                        ) if method_matches_ty(
+                            symbols,
+                            t1,
+                            sb_ty,
+                            "<init>",
+                            Some("(Ljava/lang/String;)V"),
+                        ) && method_matches_ty(
+                            symbols,
+                            t2,
+                            sb_ty,
+                            "append",
+                            Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
+                        ) =>
+                        {
+                            match (a1.as_slice(), a2.as_slice()) {
+                                (
+                                    [
+                                        CanonOperand::Val(sb1),
+                                        CanonOperand::Const(CanonConst::Str(u1)),
+                                    ],
+                                    [
+                                        CanonOperand::Val(sb2),
+                                        CanonOperand::Const(CanonConst::Str(u2)),
+                                    ],
+                                ) if sb1 == sb2
+                                    && fresh_sbs.contains(sb1)
+                                    && u1.len().saturating_add(u2.len()) <= MAX_MERGED_UTF16 =>
+                                {
+                                    let mut combined = Vec::with_capacity(u1.len() + u2.len());
+                                    combined.extend_from_slice(u1);
+                                    combined.extend_from_slice(u2);
+                                    Some(Rc::from(combined))
+                                }
+                                _ => None,
+                            }
+                        }
+                        (
+                            Some(CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Virtual,
+                                target: t1,
+                                args: a1,
+                            }),
+                            Some(CanonOp::Invoke {
+                                dst: None,
+                                kind: CanonInvokeKind::Virtual,
+                                target: t2,
+                                args: a2,
+                            }),
+                        ) if method_matches_ty(
+                            symbols,
+                            t1,
+                            sb_ty,
+                            "append",
+                            Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
+                        ) && method_matches_ty(
+                            symbols,
+                            t2,
+                            sb_ty,
+                            "append",
+                            Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;"),
+                        ) =>
+                        {
+                            match (a1.as_slice(), a2.as_slice()) {
+                                (
+                                    [
+                                        CanonOperand::Val(sb1),
+                                        CanonOperand::Const(CanonConst::Str(u1)),
+                                    ],
+                                    [
+                                        CanonOperand::Val(sb2),
+                                        CanonOperand::Const(CanonConst::Str(u2)),
+                                    ],
+                                ) if sb1 == sb2
+                                    && fresh_sbs.contains(sb1)
+                                    && u1.len().saturating_add(u2.len()) <= MAX_MERGED_UTF16 =>
+                                {
+                                    let mut combined = Vec::with_capacity(u1.len() + u2.len());
+                                    combined.extend_from_slice(u1);
+                                    combined.extend_from_slice(u2);
+                                    Some(Rc::from(combined))
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(combined) = merge_info {
+                        if let Some(CanonOp::Invoke { args, .. }) =
+                            blk.insts.get_mut(i).map(|x| &mut x.op)
+                        {
+                            if let Some(slot) = args.get_mut(1) {
+                                *slot = CanonOperand::Const(CanonConst::Str(combined));
+                            }
+                        }
+                        blk.insts.remove(i + 1);
+                        changed = true;
+                        continue;
+                    }
+                    i += 1;
                 }
             }
         }
@@ -10684,6 +11854,12 @@ fn eliminate_safe_casts(
             }
         }
     }
+    let mut phi_args_map: BTreeMap<CanonValueId, Vec<CanonOperand>> = BTreeMap::new();
+    for blk in &c.blocks {
+        for phi in &blk.phis {
+            phi_args_map.insert(phi.dst, phi.args.clone());
+        }
+    }
 
     for blk in &mut c.blocks {
         let mut i = 0;
@@ -10734,11 +11910,37 @@ fn eliminate_safe_casts(
                             .get(v.index())
                             .copied()
                             .flatten()
-                            .is_some_and(is_sub);
+                            .is_some_and(&is_sub);
                         let by_cs = callsite_ifaces
                             .get(v)
-                            .is_some_and(|ifaces| ifaces.iter().copied().any(is_sub));
-                        by_ty || by_cs
+                            .is_some_and(|ifaces| ifaces.iter().copied().any(&is_sub));
+                        by_ty
+                            || by_cs
+                            || phi_args_map.get(v).is_some_and(|args| {
+                                !args.is_empty()
+                                    && args.iter().any(|a| *a != CanonOperand::Val(*v))
+                                    && args.iter().all(|a| match a {
+                                        CanonOperand::Const(CanonConst::I32(0)) => true,
+                                        CanonOperand::Const(CanonConst::Str(_)) => {
+                                            cache.str_ty.is_some_and(&is_sub)
+                                        }
+                                        CanonOperand::Const(CanonConst::Class(_)) => {
+                                            cache.class_ty.is_some_and(&is_sub)
+                                        }
+                                        CanonOperand::Val(u) if u == v => true,
+                                        CanonOperand::Val(u) => {
+                                            c.value_types
+                                                .get(u.index())
+                                                .copied()
+                                                .flatten()
+                                                .is_some_and(&is_sub)
+                                                || callsite_ifaces.get(u).is_some_and(|ifaces| {
+                                                    ifaces.iter().copied().any(&is_sub)
+                                                })
+                                        }
+                                        CanonOperand::Const(_) => false,
+                                    })
+                            })
                     }
                     CanonOperand::Const(_) => false,
                 };
@@ -10895,6 +12097,100 @@ fn eliminate_safe_casts(
                         },
                     );
                 }
+            }
+            *indices_clean = false;
+            changed = true;
+            break;
+        }
+    }
+
+    // Hoist a leading `dst = CheckCast(v, T)` from the sole-predecessor non-null branch of a
+    // catch-free `If(v == 0)` / `If(v != 0)` into the end of the branching block (just before
+    // the `If`) under Java verification (`ctx.kotlin.is_none()`). Sound because
+    // `CheckCast(null, T)` is a guaranteed no-op yielding `null` under JVMS §6.5, and both blocks
+    // are catch-free with no intervening instructions between the branch and `CheckCast`.
+    // Kept disabled under Kotlin (`ctx.kotlin.is_some()`) so explicit `as T?` cast mutations before
+    // `if (x != null)` remain distinguishable from receiver coercions inside the branch.
+    if ctx.kotlin.is_none() && c.blocks.len() > 1 {
+        if changed {
+            *indices_clean = false;
+        }
+        c.ensure_indices(indices_clean, fuel)?;
+        for bi in 0..c.blocks.len() {
+            fuel.consume(1).ok()?;
+            let Some(blk_bi) = c.blocks.get(bi) else {
+                continue;
+            };
+            if !blk_bi.catches.is_empty() {
+                continue;
+            }
+            let (tested_v, nonnull_blk, null_blk) = match &blk_bi.term {
+                CanonTerm::If {
+                    pred: CanonPred::Int(Cond::Eq),
+                    lhs: CanonOperand::Val(v),
+                    rhs: CanonOperand::Const(CanonConst::I32(0)),
+                    then_,
+                    else_,
+                }
+                | CanonTerm::If {
+                    pred: CanonPred::Int(Cond::Eq),
+                    lhs: CanonOperand::Const(CanonConst::I32(0)),
+                    rhs: CanonOperand::Val(v),
+                    then_,
+                    else_,
+                } => (*v, *else_, *then_),
+                CanonTerm::If {
+                    pred: CanonPred::Int(Cond::Ne),
+                    lhs: CanonOperand::Val(v),
+                    rhs: CanonOperand::Const(CanonConst::I32(0)),
+                    then_,
+                    else_,
+                }
+                | CanonTerm::If {
+                    pred: CanonPred::Int(Cond::Ne),
+                    lhs: CanonOperand::Const(CanonConst::I32(0)),
+                    rhs: CanonOperand::Val(v),
+                    then_,
+                    else_,
+                } => (*v, *then_, *else_),
+                _ => continue,
+            };
+            if nonnull_blk.index() == bi || nonnull_blk == null_blk {
+                continue;
+            }
+            let Some(nn_blk) = c.blocks.get(nonnull_blk.index()) else {
+                continue;
+            };
+            if !nn_blk.catches.is_empty()
+                || !nn_blk.phis.is_empty()
+                || nn_blk.exception.is_some()
+                || nn_blk.preds.len() != 1
+                || nn_blk
+                    .preds
+                    .first()
+                    .is_none_or(|p| p.block != CanonBlockId(bi as u32) || p.is_catch)
+            {
+                continue;
+            }
+            let cast_dst = match nn_blk.insts.first().map(|x| &x.op) {
+                Some(CanonOp::CheckCast {
+                    dst,
+                    obj: CanonOperand::Val(cast_v),
+                    ..
+                }) if *cast_v == tested_v => *dst,
+                _ => continue,
+            };
+            let cast_inst = match c.blocks.get_mut(nonnull_blk.index()) {
+                Some(nb) if !nb.insts.is_empty() => nb.insts.remove(0),
+                _ => continue,
+            };
+            if let Some(b_mut) = c.blocks.get_mut(bi) {
+                b_mut.insts.push(cast_inst);
+                b_mut.term.for_each_operand_mut(|op| {
+                    if *op == CanonOperand::Val(tested_v) {
+                        *op = CanonOperand::Val(cast_dst);
+                    }
+                });
             }
             *indices_clean = false;
             changed = true;
@@ -13156,6 +14452,7 @@ fn canonicalise_field_accesses(
     ctx: &CanonCtx<'_>,
     cache: &CanonCache,
     is_ctor: bool,
+    indices_clean: &mut bool,
     fuel: &mut Fuel,
 ) -> Option<bool> {
     let mut changed = false;
@@ -13573,6 +14870,95 @@ fn canonicalise_field_accesses(
     if is_ctor && ctx.is_instance_method && !ctx.is_clinit {
         if let (Some(&tv), Some(cls_ty)) = (c.params.first(), ctx.calling_class) {
             let eb = c.entry.index();
+            // 4a. R8 constructor merging: when the catch-free entry block branches via `If` or
+            //     `Switch` into distinct sole-pred catch-free arms that ALL begin with
+            //     `Object.<init>(this)`, hoist `Object.<init>(this)` into the entry block before
+            //     the branch (unifying merged R8 constructors with Java's implicit `super();`).
+            let is_obj_init_on_this = |op: &CanonOp| -> bool {
+                matches!(
+                    op,
+                    CanonOp::Invoke {
+                        dst: None,
+                        kind: CanonInvokeKind::Direct,
+                        target,
+                        args,
+                    } if args.as_slice() == [CanonOperand::Val(tv)]
+                        && method_matches_ty(symbols, target, cache.obj_ty, "<init>", Some("()V"))
+                )
+            };
+            if c.blocks.len() > 1 {
+                if changed {
+                    *indices_clean = false;
+                }
+                c.ensure_indices(indices_clean, fuel)?;
+                let hoist_targets: Option<Vec<usize>> = c.blocks.get(eb).and_then(|eblk| {
+                    if !eblk.catches.is_empty()
+                        || eblk.insts.iter().any(|i| is_obj_init_on_this(&i.op))
+                    {
+                        return None;
+                    }
+                    let targets: Vec<usize> = match &eblk.term {
+                        CanonTerm::If { then_, else_, .. } => {
+                            vec![then_.index(), else_.index()]
+                        }
+                        CanonTerm::Switch { cases, default, .. } => {
+                            let mut ts: Vec<usize> = cases.values().map(|b| b.index()).collect();
+                            ts.push(default.index());
+                            ts.sort_unstable();
+                            ts.dedup();
+                            ts
+                        }
+                        _ => return None,
+                    };
+                    if targets.len() < 2 {
+                        return None;
+                    }
+                    // Ensure all targets are distinct from `eb` and from each other (for `If`).
+                    if targets.contains(&eb) {
+                        return None;
+                    }
+                    if let CanonTerm::If { then_, else_, .. } = &eblk.term {
+                        if then_ == else_ {
+                            return None;
+                        }
+                    }
+                    let eb_bid = CanonBlockId(eb as u32);
+                    let all_ok = targets.iter().all(|&ti| {
+                        c.blocks.get(ti).is_some_and(|tb| {
+                            tb.catches.is_empty()
+                                && tb.phis.is_empty()
+                                && tb.exception.is_none()
+                                && tb.preds.len() == 1
+                                && tb
+                                    .preds
+                                    .first()
+                                    .is_some_and(|p| p.block == eb_bid && !p.is_catch)
+                                && tb
+                                    .insts
+                                    .first()
+                                    .is_some_and(|inst| is_obj_init_on_this(&inst.op))
+                        })
+                    });
+                    all_ok.then_some(targets)
+                });
+                if let Some(targets) = hoist_targets {
+                    let mut hoisted: Option<CanonInst> = None;
+                    for ti in targets {
+                        if let Some(tb) = c.blocks.get_mut(ti) {
+                            if !tb.insts.is_empty() {
+                                let inst = tb.insts.remove(0);
+                                if hoisted.is_none() {
+                                    hoisted = Some(inst);
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(inst), Some(eblk)) = (hoisted, c.blocks.get_mut(eb)) {
+                        eblk.insts.push(inst);
+                        changed = true;
+                    }
+                }
+            }
             let op_uses_val = |op: &CanonOp, target_v: CanonValueId| -> bool {
                 let mut hit = false;
                 op.for_each_operand(|o| {
@@ -17124,7 +18510,9 @@ mod tests {
         c.rebuild_indices();
         let cache = CanonCache::new(&prog);
         let mut fuel = Fuel::new(100_000);
-        let changed = canonicalise_field_accesses(&mut c, &ctx, &cache, true, &mut fuel).unwrap();
+        let mut clean = true;
+        let changed =
+            canonicalise_field_accesses(&mut c, &ctx, &cache, true, &mut clean, &mut fuel).unwrap();
         assert!(
             changed,
             "StaticGet before Object.<init>() must sink after Object.<init>()"
@@ -17965,7 +19353,7 @@ mod tests {
             c.rebuild_indices();
             let cache = CanonCache::new(&prog);
             let mut fuel = Fuel::new(100_000);
-            inline_accessors(&mut c, &ctx, &cache, &mut fuel).unwrap()
+            inline_accessors(&mut c, &ctx, &cache, false, &mut fuel).unwrap()
         };
 
         // Baseline: non-synchronized static synthetic method IS inlined.
@@ -19512,5 +20900,1157 @@ mod tests {
                 .any(|i| matches!(i.op, CanonOp::InstanceGet { field: CanonField::Defined(f), .. } if f == fid)),
             "delegating this.<init>(...) must clear Step 2c forwarding"
         );
+    }
+
+    #[test]
+    fn class_is_init_free_accepts_pure_companion_and_jdk_exceptions_and_rejects_effectful_clinit() {
+        let path = dexrs_testkit::fixtures_dir().join("kotlin-classes.dex");
+        let bytes = std::fs::read(&path).expect("read kotlin-classes.dex");
+        let dex = dexrs_format::Dex::open(&bytes).expect("open kotlin-classes.dex");
+        let mut prog = Program::new();
+        prog.add_dex("kotlin-classes.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+
+        let syms = prog.symbols();
+        let obj_ty = prog.object_type();
+        let obj_init = syms
+            .method_ids()
+            .find(|&m| {
+                syms.get_method(m).is_some_and(|ms| {
+                    ms.class == obj_ty && syms.get_string(ms.name) == Some("<init>")
+                })
+            })
+            .unwrap();
+
+        // Find any class in `kotlin-classes.dex` that declares `<clinit>` and extends `Object`,
+        // plus any class with `<init>()` extending `Object` to act as a companion.
+        let (owner_ty, owner_clinit) = prog
+            .classes()
+            .find_map(|cd| {
+                if cd.superclass != Some(obj_ty) || !cd.interfaces.is_empty() {
+                    return None;
+                }
+                let clinit = cd.methods.iter().find(|m| {
+                    syms.get_method(m.id).and_then(|s| syms.get_string(s.name)) == Some("<clinit>")
+                })?;
+                Some((cd.ty, clinit.id))
+            })
+            .expect("class with <clinit> in kotlin-classes.dex");
+        let (comp_ty, comp_init) = prog
+            .classes()
+            .find_map(|cd| {
+                if cd.ty == owner_ty || cd.superclass != Some(obj_ty) || !cd.interfaces.is_empty() {
+                    return None;
+                }
+                if cd.methods.iter().any(|m| {
+                    syms.get_method(m.id).and_then(|s| syms.get_string(s.name)) == Some("<clinit>")
+                }) {
+                    return None;
+                }
+                let init = cd.methods.iter().find(|m| {
+                    syms.get_method(m.id).and_then(|s| syms.get_string(s.name)) == Some("<init>")
+                })?;
+                Some((cd.ty, init.id))
+            })
+            .expect("init-free companion class in kotlin-classes.dex");
+
+        // Pure `<init>` calling `Object.<init>()` on `comp_ty`.
+        let mut init_b = IrBuilder::new(comp_init, MethodMeta::default());
+        let ib = init_b.new_block(CodeUnit(0));
+        init_b.set_entry(ib);
+        let ithis = init_b.new_param(TypeHint::Exact(comp_ty));
+        let iargs = init_b.operands(&[ithis]);
+        init_b.push_inst(
+            ib,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(obj_init),
+                args: iargs,
+            },
+            CodeUnit(0),
+        );
+        init_b.set_term(ib, Terminator::Return(None), Some(CodeUnit(2)));
+        let pure_init_ir = init_b.finish().unwrap();
+
+        // Positive 1: `owner_ty.<clinit>()` allocates pure `comp_ty` + calls pure `<init>()` -> init-free!
+        let mut cl_b = IrBuilder::new(owner_clinit, MethodMeta::default());
+        let cb = cl_b.new_block(CodeUnit(0));
+        cl_b.set_entry(cb);
+        let nv = cl_b.new_value(TypeHint::Exact(comp_ty));
+        cl_b.push_inst(
+            cb,
+            Op::NewInstance {
+                dst: nv,
+                ty: comp_ty,
+            },
+            CodeUnit(0),
+        );
+        let cargs = cl_b.operands(&[nv]);
+        cl_b.push_inst(
+            cb,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(comp_init),
+                args: cargs,
+            },
+            CodeUnit(2),
+        );
+        cl_b.set_term(cb, Terminator::Return(None), Some(CodeUnit(4)));
+        let pure_clinit_ir = cl_b.finish().unwrap();
+
+        let cache_pos = CanonCache::new(&prog);
+        let ref_pos = |req: MethodId| -> Option<MethodIr> {
+            if req == owner_clinit {
+                Some(pure_clinit_ir.clone())
+            } else if req == comp_init {
+                Some(pure_init_ir.clone())
+            } else {
+                None
+            }
+        };
+        assert!(
+            cache_pos.class_is_init_free(&prog, &ref_pos, owner_ty),
+            "pure Companion/singleton <clinit> must be recognized as init-free"
+        );
+
+        // Positive 2: Well-known JDK exceptions (if referenced in DEX) are init-free!
+        if let Some(iae) = syms.lookup_type("Ljava/lang/IllegalArgumentException;") {
+            assert!(cache_pos.class_is_init_free(&prog, &ref_pos, iae));
+        }
+
+        // Negative 1: `<clinit>` that throws -> NOT init-free!
+        let mut bad_cl = IrBuilder::new(owner_clinit, MethodMeta::default());
+        let bcb = bad_cl.new_block(CodeUnit(0));
+        bad_cl.set_entry(bcb);
+        let null_v = bad_cl.new_value(TypeHint::Exact(owner_ty));
+        bad_cl.push_inst(
+            bcb,
+            Op::Const {
+                dst: null_v,
+                value: ConstValue::I32(0),
+            },
+            CodeUnit(0),
+        );
+        bad_cl.set_term(bcb, Terminator::Throw(null_v), Some(CodeUnit(2)));
+        let bad_clinit_ir = bad_cl.finish().unwrap();
+
+        let cache_neg = CanonCache::new(&prog);
+        let ref_neg = |req: MethodId| (req == owner_clinit).then(|| bad_clinit_ir.clone());
+        assert!(
+            !cache_neg.class_is_init_free(&prog, &ref_neg, owner_ty),
+            "throwing <clinit> must NOT be treated as init-free"
+        );
+
+        // Negative 2: `<clinit>` allocates `comp_ty` whose `<init>` is NOT pure (throws) -> NOT init-free!
+        let mut bad_init = IrBuilder::new(comp_init, MethodMeta::default());
+        let bib = bad_init.new_block(CodeUnit(0));
+        bad_init.set_entry(bib);
+        let bthis = bad_init.new_param(TypeHint::Exact(comp_ty));
+        bad_init.set_term(bib, Terminator::Throw(bthis), Some(CodeUnit(0)));
+        let bad_init_ir = bad_init.finish().unwrap();
+
+        let cache_neg2 = CanonCache::new(&prog);
+        let ref_neg2 = |req: MethodId| -> Option<MethodIr> {
+            if req == owner_clinit {
+                Some(pure_clinit_ir.clone())
+            } else if req == comp_init {
+                Some(bad_init_ir.clone())
+            } else {
+                None
+            }
+        };
+        assert!(
+            !cache_neg2.class_is_init_free(&prog, &ref_neg2, owner_ty),
+            "Companion with non-pure <init> must NOT be treated as init-free"
+        );
+    }
+
+    #[test]
+    fn class_ctors_always_init_owner_positive_and_negative() {
+        let dex_bytes = build_nested_class_dex(0x01, "this$0", false);
+        let dex = dexrs_format::Dex::open(&dex_bytes).expect("open nested dex");
+        let mut prog = Program::new();
+        prog.add_dex("builder.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+
+        let syms = prog.symbols();
+        let outer_ty = syms.lookup_type("LOuter;").unwrap();
+        let nested_ty = syms.lookup_type("LOuter$Nested;").unwrap();
+        let nested_ctor = prog.class(nested_ty).unwrap().methods[0].id;
+        let obj_init = syms
+            .method_ids()
+            .find(|&m| {
+                syms.get_method(m).is_some_and(|ms| {
+                    ms.class == prog.object_type() && syms.get_string(ms.name) == Some("<init>")
+                })
+            })
+            .unwrap();
+
+        // Positive: `Nested.<init>()` executes `NewInstance(Outer)` before any escaping op.
+        let mut b_pos = IrBuilder::new(nested_ctor, MethodMeta::default());
+        let bp = b_pos.new_block(CodeUnit(0));
+        b_pos.set_entry(bp);
+        let this_p = b_pos.new_param(TypeHint::Exact(nested_ty));
+        let nv = b_pos.new_value(TypeHint::Exact(outer_ty));
+        b_pos.push_inst(
+            bp,
+            Op::NewInstance {
+                dst: nv,
+                ty: outer_ty,
+            },
+            CodeUnit(0),
+        );
+        let oargs = b_pos.operands(&[this_p]);
+        b_pos.push_inst(
+            bp,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(obj_init),
+                args: oargs,
+            },
+            CodeUnit(2),
+        );
+        b_pos.set_term(bp, Terminator::Return(None), Some(CodeUnit(4)));
+        let pos_ir = b_pos.finish().unwrap();
+
+        let ref_pos = |req: MethodId| (req == nested_ctor).then(|| pos_ir.clone());
+        let ctx_pos = CanonCtx {
+            program: &prog,
+            calling_class: Some(nested_ty),
+            is_instance_method: true,
+            is_clinit: false,
+            reference: &ref_pos,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
+        let mut fuel = Fuel::new(100_000);
+        assert!(
+            class_ctors_always_init_owner(nested_ty, outer_ty, &ctx_pos, &mut fuel).unwrap(),
+            "constructor triggering Outer.<clinit>() before any escaping op must return true"
+        );
+
+        // Negative: `Nested.<init>()` calls `Object.<init>(this)` BEFORE `NewInstance(Outer)`
+        // (an escaping invoke happens before `Outer.<clinit>()`) -> MUST return false!
+        let mut b_neg = IrBuilder::new(nested_ctor, MethodMeta::default());
+        let bn = b_neg.new_block(CodeUnit(0));
+        b_neg.set_entry(bn);
+        let this_n = b_neg.new_param(TypeHint::Exact(nested_ty));
+        let nargs = b_neg.operands(&[this_n]);
+        b_neg.push_inst(
+            bn,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Direct,
+                target: InvokeTarget::Method(obj_init),
+                args: nargs,
+            },
+            CodeUnit(0),
+        );
+        let nv2 = b_neg.new_value(TypeHint::Exact(outer_ty));
+        b_neg.push_inst(
+            bn,
+            Op::NewInstance {
+                dst: nv2,
+                ty: outer_ty,
+            },
+            CodeUnit(2),
+        );
+        b_neg.set_term(bn, Terminator::Return(None), Some(CodeUnit(4)));
+        let neg_ir = b_neg.finish().unwrap();
+
+        let ref_neg = |req: MethodId| (req == nested_ctor).then(|| neg_ir.clone());
+        let ctx_neg = CanonCtx {
+            program: &prog,
+            calling_class: Some(nested_ty),
+            is_instance_method: true,
+            is_clinit: false,
+            reference: &ref_neg,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
+        let mut fuel2 = Fuel::new(100_000);
+        assert!(
+            !class_ctors_always_init_owner(nested_ty, outer_ty, &ctx_neg, &mut fuel2).unwrap(),
+            "constructor with an Invoke before Outer.<clinit>() must return false"
+        );
+    }
+
+    #[test]
+    fn check_cast_hoist_across_null_guard_and_phi_arm_safe_cast() {
+        let dex_bytes = build_nested_class_dex(0x01, "this$0", false);
+        let dex = dexrs_format::Dex::open(&dex_bytes).expect("open dex");
+        let mut prog = Program::new();
+        prog.add_dex("cast.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+
+        let syms = prog.symbols();
+        let outer_ty = syms.lookup_type("LOuter;").unwrap();
+        let obj_ty = prog.object_type();
+        let no_ref = |_: MethodId| None;
+        let ctx = CanonCtx {
+            program: &prog,
+            calling_class: Some(outer_ty),
+            is_instance_method: false,
+            is_clinit: false,
+            reference: &no_ref,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
+        let cache = CanonCache::new(&prog);
+
+        // Positive 1: Catch-free `if (p0 == null) goto b_null else b_nn; b_nn: v1 = (Outer) p0; return v1`
+        // -> hoisted into `b0` before `If`!
+        let make_null_guard = |nn_catches: Vec<CanonCatch>, extra_before: bool| -> CanonIr {
+            let mut nn_insts = Vec::new();
+            if extra_before {
+                nn_insts.push(CanonInst {
+                    op: CanonOp::NullCheck {
+                        obj: CanonOperand::Val(CanonValueId(0)),
+                    },
+                    prov: "nc".into(),
+                });
+            }
+            nn_insts.push(CanonInst {
+                op: CanonOp::CheckCast {
+                    dst: CanonValueId(1),
+                    obj: CanonOperand::Val(CanonValueId(0)),
+                    ty: outer_ty,
+                },
+                prov: "cc".into(),
+            });
+            let mut c = CanonIr {
+                params: vec![CanonValueId(0)],
+                entry: CanonBlockId(0),
+                blocks: vec![
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: vec![],
+                        term: CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Eq),
+                            lhs: CanonOperand::Val(CanonValueId(0)),
+                            rhs: CanonOperand::Const(CanonConst::I32(0)),
+                            then_: CanonBlockId(1),
+                            else_: CanonBlockId(2),
+                        },
+                        term_prov: "if".into(),
+                        catches: vec![],
+                        preds: vec![],
+                    },
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: vec![],
+                        term: CanonTerm::Return(Some(CanonOperand::Const(CanonConst::I32(0)))),
+                        term_prov: "null".into(),
+                        catches: vec![],
+                        preds: vec![],
+                    },
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: nn_insts,
+                        term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(1)))),
+                        term_prov: "nn".into(),
+                        catches: nn_catches,
+                        preds: vec![],
+                    },
+                ],
+                value_count: 2,
+                def_block: vec![],
+                def_is_entry: vec![],
+                value_types: vec![Some(obj_ty), Some(outer_ty)],
+            };
+            c.rebuild_indices();
+            c
+        };
+
+        let mut c_pos = make_null_guard(vec![], false);
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(eliminate_safe_casts(&mut c_pos, &ctx, &cache, &mut clean, &mut fuel).unwrap());
+        assert!(
+            matches!(
+                c_pos.blocks[0].insts.last().map(|x| &x.op),
+                Some(CanonOp::CheckCast { ty, .. }) if *ty == outer_ty
+            ),
+            "leading CheckCast in catch-free non-null arm must be hoisted into b0"
+        );
+        assert!(c_pos.blocks[2].insts.is_empty());
+
+        // Negative 1: Intervening instruction before CheckCast -> MUST NOT hoist!
+        let mut c_extra = make_null_guard(vec![], true);
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(!eliminate_safe_casts(&mut c_extra, &ctx, &cache, &mut clean, &mut fuel).unwrap());
+        assert!(c_extra.blocks[0].insts.is_empty());
+
+        // Negative 2: Non-empty catches on non-null arm -> MUST NOT hoist!
+        let mut c_catch = make_null_guard(
+            vec![CanonCatch {
+                ty: None,
+                handler: CanonBlockId(1),
+            }],
+            false,
+        );
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(!eliminate_safe_casts(&mut c_catch, &ctx, &cache, &mut clean, &mut fuel).unwrap());
+        assert!(c_catch.blocks[0].insts.is_empty());
+
+        // Positive 2 (phi-arm safe cast): `p = phi [Outer, null]` + `CheckCast(p, Outer)` -> eliminated!
+        let make_phi_cast = |arm1_ty: TypeId| -> CanonIr {
+            let mut c = CanonIr {
+                params: vec![CanonValueId(0), CanonValueId(1)],
+                entry: CanonBlockId(0),
+                blocks: vec![
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: vec![],
+                        term: CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Eq),
+                            lhs: CanonOperand::Val(CanonValueId(0)),
+                            rhs: CanonOperand::Const(CanonConst::I32(0)),
+                            then_: CanonBlockId(1),
+                            else_: CanonBlockId(2),
+                        },
+                        term_prov: "if".into(),
+                        catches: vec![],
+                        preds: vec![],
+                    },
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: vec![],
+                        term: CanonTerm::Goto(CanonBlockId(3)),
+                        term_prov: "g1".into(),
+                        catches: vec![],
+                        preds: vec![],
+                    },
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: vec![],
+                        term: CanonTerm::Goto(CanonBlockId(3)),
+                        term_prov: "g2".into(),
+                        catches: vec![],
+                        preds: vec![],
+                    },
+                    CanonBlock {
+                        phis: vec![CanonPhi {
+                            dst: CanonValueId(2),
+                            args: vec![
+                                CanonOperand::Val(CanonValueId(0)),
+                                CanonOperand::Val(CanonValueId(1)),
+                            ],
+                        }],
+                        exception: None,
+                        insts: vec![CanonInst {
+                            op: CanonOp::CheckCast {
+                                dst: CanonValueId(3),
+                                obj: CanonOperand::Val(CanonValueId(2)),
+                                ty: outer_ty,
+                            },
+                            prov: "cc".into(),
+                        }],
+                        term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(3)))),
+                        term_prov: "ret".into(),
+                        catches: vec![],
+                        preds: vec![],
+                    },
+                ],
+                value_count: 4,
+                def_block: vec![],
+                def_is_entry: vec![],
+                value_types: vec![Some(outer_ty), Some(arm1_ty), None, Some(outer_ty)],
+            };
+            c.rebuild_indices();
+            c
+        };
+
+        let mut c_phi_ok = make_phi_cast(outer_ty);
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(eliminate_safe_casts(&mut c_phi_ok, &ctx, &cache, &mut clean, &mut fuel).unwrap());
+        assert!(
+            c_phi_ok.blocks[3].insts.is_empty(),
+            "CheckCast on phi whose every arm is subtype of target must be eliminated"
+        );
+
+        // Negative 3: `p = phi [Outer, Object]` + `CheckCast(p, Outer)` -> MUST be kept!
+        let mut c_phi_bad = make_phi_cast(obj_ty);
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(
+            !eliminate_safe_casts(&mut c_phi_bad, &ctx, &cache, &mut clean, &mut fuel).unwrap()
+        );
+        assert_eq!(
+            c_phi_bad.blocks[3].insts.len(),
+            1,
+            "CheckCast on phi with Object arm must NOT be eliminated"
+        );
+    }
+
+    #[test]
+    fn string_to_string_and_adjacent_const_sb_append_positive_and_negative() {
+        let mut prog = Program::new();
+        prog.finish().expect("finish");
+        let syms = prog.symbols();
+        // Use a small real DEX that references StringBuilder & String.
+        let bytes = build_enum_entries_dex();
+        let dex = dexrs_format::Dex::open(&bytes).expect("open dex");
+        let mut prog = Program::new();
+        prog.add_dex("sb.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+        let obj_ty = prog.object_type();
+        let _ = syms;
+
+        // Construct a CanonIr with external StringBuilder/String targets using a synthetic cache.
+        let mut cache = CanonCache::new(&prog);
+        let sb_ty = TypeId(100);
+        let str_ty = TypeId(101);
+        cache.sb_ty = Some(sb_ty);
+        cache.str_ty = Some(str_ty);
+        let no_ref = |_: MethodId| None;
+        let ctx = CanonCtx {
+            program: &prog,
+            calling_class: None,
+            is_instance_method: false,
+            is_clinit: false,
+            reference: &no_ref,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
+        let ext = |cls: TypeId, name: &str, desc: &str| CanonMethod::External {
+            class: cls,
+            name: Rc::from(name),
+            desc: Rc::from(desc),
+            is_std_box_value_of: false,
+        };
+        let utf16 = |s: &str| {
+            CanonOperand::Const(CanonConst::Str(Rc::from(
+                s.encode_utf16().collect::<Vec<_>>(),
+            )))
+        };
+
+        // Positive 1 + 2: `new SB().append("a").append(33).append(')').toString().toString()`
+        // -> `new SB(); <init>("a33)"); toString()` (no redundant `String.toString()`!).
+        let mut c_pos = CanonIr {
+            params: vec![],
+            entry: CanonBlockId(0),
+            blocks: vec![CanonBlock {
+                phis: vec![],
+                exception: None,
+                insts: vec![
+                    CanonInst {
+                        op: CanonOp::NewInstance {
+                            dst: CanonValueId(0),
+                            ty: sb_ty,
+                        },
+                        prov: "new".into(),
+                    },
+                    CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Direct,
+                            target: ext(sb_ty, "<init>", "()V"),
+                            args: vec![CanonOperand::Val(CanonValueId(0))],
+                        },
+                        prov: "init".into(),
+                    },
+                    CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Virtual,
+                            target: ext(
+                                sb_ty,
+                                "append",
+                                "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+                            ),
+                            args: vec![CanonOperand::Val(CanonValueId(0)), utf16("a")],
+                        },
+                        prov: "a1".into(),
+                    },
+                    CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Virtual,
+                            target: ext(sb_ty, "append", "(I)Ljava/lang/StringBuilder;"),
+                            args: vec![
+                                CanonOperand::Val(CanonValueId(0)),
+                                CanonOperand::Const(CanonConst::I32(33)),
+                            ],
+                        },
+                        prov: "a2".into(),
+                    },
+                    CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Virtual,
+                            target: ext(sb_ty, "append", "(C)Ljava/lang/StringBuilder;"),
+                            args: vec![
+                                CanonOperand::Val(CanonValueId(0)),
+                                CanonOperand::Const(CanonConst::I32(i32::from(b')'))),
+                            ],
+                        },
+                        prov: "a3".into(),
+                    },
+                    CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: Some(CanonValueId(1)),
+                            kind: CanonInvokeKind::Virtual,
+                            target: ext(sb_ty, "toString", "()Ljava/lang/String;"),
+                            args: vec![CanonOperand::Val(CanonValueId(0))],
+                        },
+                        prov: "ts1".into(),
+                    },
+                    CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: Some(CanonValueId(2)),
+                            kind: CanonInvokeKind::Virtual,
+                            target: ext(str_ty, "toString", "()Ljava/lang/String;"),
+                            args: vec![CanonOperand::Val(CanonValueId(1))],
+                        },
+                        prov: "ts2".into(),
+                    },
+                ],
+                term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(2)))),
+                term_prov: "ret".into(),
+                catches: vec![],
+                preds: vec![],
+            }],
+            value_count: 3,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![Some(sb_ty), Some(str_ty), Some(str_ty)],
+        };
+        c_pos.rebuild_indices();
+        let mut fuel = Fuel::new(100_000);
+        for _ in 0..4 {
+            if !canonicalise_string_builders(&mut c_pos, &ctx, &cache, &mut fuel).unwrap() {
+                break;
+            }
+        }
+        assert_eq!(
+            c_pos.blocks[0].insts.len(),
+            3,
+            "expected [NewInstance, <init>(\"a33)\"), SB.toString()], got {:?}",
+            c_pos.blocks[0].insts
+        );
+        assert_eq!(
+            c_pos.blocks[0].term,
+            CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(1)))),
+            "redundant String.toString() on SB.toString() must be eliminated"
+        );
+        let init_arg = match &c_pos.blocks[0].insts[1].op {
+            CanonOp::Invoke { args, .. } => args.get(1).cloned(),
+            _ => None,
+        };
+        assert_eq!(init_arg, Some(utf16("a33)")));
+
+        // Negative: `p0.toString()` on an unproven parameter `String p0` (may be null!) MUST be kept!
+        let mut c_neg = CanonIr {
+            params: vec![CanonValueId(0)],
+            entry: CanonBlockId(0),
+            blocks: vec![CanonBlock {
+                phis: vec![],
+                exception: None,
+                insts: vec![CanonInst {
+                    op: CanonOp::Invoke {
+                        dst: Some(CanonValueId(1)),
+                        kind: CanonInvokeKind::Virtual,
+                        target: ext(obj_ty, "toString", "()Ljava/lang/String;"),
+                        args: vec![CanonOperand::Val(CanonValueId(0))],
+                    },
+                    prov: "ts".into(),
+                }],
+                term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(1)))),
+                term_prov: "ret".into(),
+                catches: vec![],
+                preds: vec![],
+            }],
+            value_count: 2,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![Some(str_ty), Some(str_ty)],
+        };
+        c_neg.rebuild_indices();
+        let mut fuel2 = Fuel::new(100_000);
+        assert!(!canonicalise_string_builders(&mut c_neg, &ctx, &cache, &mut fuel2).unwrap());
+        assert_eq!(
+            c_neg.blocks[0].insts.len(),
+            1,
+            "toString() on possibly-null parameter must NOT be eliminated"
+        );
+    }
+
+    #[test]
+    fn multi_op_accessor_inlines_and_first_eff_clinit_guard_blocks_unsafe_order() {
+        use dexrs_format::access::AccessFlags;
+
+        let flags = (AccessFlags::STATIC | AccessFlags::SYNTHETIC).bits();
+        let bytes = build_single_static_method_dex(flags);
+        let dex = dexrs_format::Dex::open(&bytes).expect("open minimal dex");
+        let mut prog = Program::new();
+        prog.add_dex("acc.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+
+        let cls_ty = prog.symbols().lookup_type("LTest;").unwrap();
+        let mid = prog.class(cls_ty).unwrap().methods[0].id;
+        let fake_fid = FieldId(0);
+
+        // Positive: synthetic static compound-assignment accessor (`InstanceGet` + `Add` + `InstancePut` = 2 primary ops).
+        let mut cb = IrBuilder::new(mid, MethodMeta::default());
+        let ce = cb.new_block(CodeUnit(0));
+        cb.set_entry(ce);
+        let cp = cb.new_param(TypeHint::Exact(cls_ty));
+        let cur_v = cb.new_value(TypeHint::Int32);
+        cb.push_inst(
+            ce,
+            Op::InstanceGet {
+                dst: cur_v,
+                kind: ElemKind::Int,
+                obj: cp,
+                field: fake_fid,
+            },
+            CodeUnit(0),
+        );
+        let one_v = cb.new_value(TypeHint::Int32);
+        cb.push_inst(
+            ce,
+            Op::Const {
+                dst: one_v,
+                value: ConstValue::I32(1),
+            },
+            CodeUnit(1),
+        );
+        let next_v = cb.new_value(TypeHint::Int32);
+        cb.push_inst(
+            ce,
+            Op::Binary {
+                dst: next_v,
+                op: BinOp::Add,
+                kind: NumKind::Int,
+                lhs: cur_v,
+                rhs: one_v,
+            },
+            CodeUnit(2),
+        );
+        cb.push_inst(
+            ce,
+            Op::InstancePut {
+                kind: ElemKind::Int,
+                obj: cp,
+                field: fake_fid,
+                value: next_v,
+            },
+            CodeUnit(3),
+        );
+        cb.set_term(ce, Terminator::Return(Some(next_v)), Some(CodeUnit(4)));
+        let callee_ir = cb.finish().unwrap();
+
+        let ref_fn = |req: MethodId| (req == mid).then(|| callee_ir.clone());
+        let ctx = CanonCtx {
+            program: &prog,
+            calling_class: Some(cls_ty),
+            is_instance_method: false,
+            is_clinit: false,
+            reference: &ref_fn,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
+        let mut c = CanonIr {
+            params: vec![CanonValueId(0)],
+            entry: CanonBlockId(0),
+            blocks: vec![CanonBlock {
+                phis: vec![],
+                exception: None,
+                insts: vec![CanonInst {
+                    op: CanonOp::Invoke {
+                        dst: Some(CanonValueId(1)),
+                        kind: CanonInvokeKind::Static,
+                        target: CanonMethod::Defined(mid),
+                        args: vec![CanonOperand::Val(CanonValueId(0))],
+                    },
+                    prov: "call".into(),
+                }],
+                term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(1)))),
+                term_prov: "ret".into(),
+                catches: vec![],
+                preds: vec![],
+            }],
+            value_count: 2,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![Some(cls_ty), None],
+        };
+        c.rebuild_indices();
+        let cache = CanonCache::new(&prog);
+        let mut fuel = Fuel::new(100_000);
+        assert!(
+            inline_accessors(&mut c, &ctx, &cache, false, &mut fuel).unwrap(),
+            "2-primary-op compound assignment synthetic accessor should be inlined"
+        );
+        assert_eq!(c.blocks[0].insts.len(), 3);
+
+        // Negative: 4 primary ops exceeds cap of 3 -> MUST NOT be recognized as accessor_body!
+        let mut cb4 = IrBuilder::new(mid, MethodMeta::default());
+        let ce4 = cb4.new_block(CodeUnit(0));
+        cb4.set_entry(ce4);
+        let cp4 = cb4.new_param(TypeHint::Exact(cls_ty));
+        let mut last_v = cp4;
+        for step in 0..4u32 {
+            let v = cb4.new_value(TypeHint::Int32);
+            cb4.push_inst(
+                ce4,
+                Op::InstanceGet {
+                    dst: v,
+                    kind: ElemKind::Int,
+                    obj: cp4,
+                    field: fake_fid,
+                },
+                CodeUnit(step),
+            );
+            last_v = v;
+        }
+        cb4.set_term(ce4, Terminator::Return(Some(last_v)), Some(CodeUnit(5)));
+        let callee4 = cb4.finish().unwrap();
+        let ref4 = |req: MethodId| (req == mid).then(|| callee4.clone());
+        let ctx4 = CanonCtx {
+            reference: &ref4,
+            ..ctx
+        };
+        let mut fuel4 = Fuel::new(100_000);
+        assert!(
+            accessor_body(mid, &ctx4, &cache, &mut fuel4)
+                .unwrap()
+                .is_none(),
+            "4-primary-op body must NOT be accepted as an accessor"
+        );
+    }
+
+    #[test]
+    fn sink_const_new_array_and_negative_negative_or_dynamic_len() {
+        let dex_bytes = build_nested_class_dex(0x01, "this$0", false);
+        let dex = dexrs_format::Dex::open(&dex_bytes).expect("open dex");
+        let mut prog = Program::new();
+        prog.add_dex("arr.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+        let no_ref = |_: MethodId| None;
+        let ctx = CanonCtx {
+            program: &prog,
+            calling_class: None,
+            is_instance_method: false,
+            is_clinit: false,
+            reference: &no_ref,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
+        let cache = CanonCache::new(&prog);
+
+        let make_arr_ir = |len: CanonOperand| -> CanonIr {
+            let mut c = CanonIr {
+                params: vec![CanonValueId(0)],
+                entry: CanonBlockId(0),
+                blocks: vec![CanonBlock {
+                    phis: vec![],
+                    exception: None,
+                    insts: vec![
+                        CanonInst {
+                            op: CanonOp::NewArray {
+                                dst: CanonValueId(1),
+                                ty: prog.object_type(),
+                                len,
+                            },
+                            prov: "na".into(),
+                        },
+                        CanonInst {
+                            op: CanonOp::Invoke {
+                                dst: Some(CanonValueId(2)),
+                                kind: CanonInvokeKind::Static,
+                                target: CanonMethod::Defined(MethodId(0)),
+                                args: vec![],
+                            },
+                            prov: "call".into(),
+                        },
+                        CanonInst {
+                            op: CanonOp::ArrayPut {
+                                kind: ElemKind::Object,
+                                array: CanonOperand::Val(CanonValueId(1)),
+                                index: CanonOperand::Const(CanonConst::I32(0)),
+                                value: CanonOperand::Val(CanonValueId(2)),
+                            },
+                            prov: "ap".into(),
+                        },
+                    ],
+                    term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(1)))),
+                    term_prov: "ret".into(),
+                    catches: vec![],
+                    preds: vec![],
+                }],
+                value_count: 3,
+                def_block: vec![],
+                def_is_entry: vec![],
+                value_types: vec![None, None, None],
+            };
+            c.rebuild_indices();
+            c
+        };
+
+        // Positive: `NewArray(1)` sinks past unrelated `Invoke` right before `ArrayPut`.
+        let mut c_pos = make_arr_ir(CanonOperand::Const(CanonConst::I32(1)));
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(sink_pure_new_instances(&mut c_pos, &ctx, &cache, &mut clean, &mut fuel).unwrap());
+        assert!(matches!(
+            c_pos.blocks[0].insts[0].op,
+            CanonOp::Invoke { .. }
+        ));
+        assert!(matches!(
+            c_pos.blocks[0].insts[1].op,
+            CanonOp::NewArray { .. }
+        ));
+
+        // Negative 1: `NewArray(-1)` throws `NegativeArraySizeException` -> MUST NOT sink!
+        let mut c_neg = make_arr_ir(CanonOperand::Const(CanonConst::I32(-1)));
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(!sink_pure_new_instances(&mut c_neg, &ctx, &cache, &mut clean, &mut fuel).unwrap());
+        assert!(matches!(
+            c_neg.blocks[0].insts[0].op,
+            CanonOp::NewArray { .. }
+        ));
+
+        // Negative 2: `NewArray(p0)` dynamic length may throw -> MUST NOT sink!
+        let mut c_dyn = make_arr_ir(CanonOperand::Val(CanonValueId(0)));
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(!sink_pure_new_instances(&mut c_dyn, &ctx, &cache, &mut clean, &mut fuel).unwrap());
+        assert!(matches!(
+            c_dyn.blocks[0].insts[0].op,
+            CanonOp::NewArray { .. }
+        ));
+
+        // Termination check: `NewArray(1)` immediately followed by `NewInstance` + `<init>(arr)`
+        // must NOT oscillate with Step 1!
+        let mut c_pair = CanonIr {
+            params: vec![],
+            entry: CanonBlockId(0),
+            blocks: vec![CanonBlock {
+                phis: vec![],
+                exception: None,
+                insts: vec![
+                    CanonInst {
+                        op: CanonOp::NewArray {
+                            dst: CanonValueId(0),
+                            ty: prog.object_type(),
+                            len: CanonOperand::Const(CanonConst::I32(1)),
+                        },
+                        prov: "na".into(),
+                    },
+                    CanonInst {
+                        op: CanonOp::NewInstance {
+                            dst: CanonValueId(1),
+                            ty: prog.object_type(),
+                        },
+                        prov: "ni".into(),
+                    },
+                    CanonInst {
+                        op: CanonOp::Invoke {
+                            dst: None,
+                            kind: CanonInvokeKind::Direct,
+                            target: CanonMethod::External {
+                                class: prog.object_type(),
+                                name: Rc::from("<init>"),
+                                desc: Rc::from("([Ljava/lang/Object;)V"),
+                                is_std_box_value_of: false,
+                            },
+                            args: vec![
+                                CanonOperand::Val(CanonValueId(1)),
+                                CanonOperand::Val(CanonValueId(0)),
+                            ],
+                        },
+                        prov: "init".into(),
+                    },
+                ],
+                term: CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(1)))),
+                term_prov: "ret".into(),
+                catches: vec![],
+                preds: vec![],
+            }],
+            value_count: 2,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![None, None],
+        };
+        c_pair.rebuild_indices();
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(
+            !sink_pure_new_instances(&mut c_pair, &ctx, &cache, &mut clean, &mut fuel).unwrap(),
+            "NewArray before NewInstance+<init>(arr) must converge immediately without ping-pong"
+        );
+    }
+
+    #[test]
+    fn object_init_hoist_across_if_positive_and_negative() {
+        let dex_bytes = build_nested_class_dex(0x01, "this$0", false);
+        let dex = dexrs_format::Dex::open(&dex_bytes).expect("open dex");
+        let mut prog = Program::new();
+        prog.add_dex("objinit.dex", dex, dexrs_model::Role::Primary)
+            .expect("add_dex");
+        prog.finish().expect("finish");
+        let outer_ty = prog.symbols().lookup_type("LOuter;").unwrap();
+        let obj_ty = prog.object_type();
+        let obj_init_target = CanonMethod::External {
+            class: obj_ty,
+            name: Rc::from("<init>"),
+            desc: Rc::from("()V"),
+            is_std_box_value_of: false,
+        };
+        let no_ref = |_: MethodId| None;
+        let ctx = CanonCtx {
+            program: &prog,
+            calling_class: Some(outer_ty),
+            is_instance_method: true,
+            is_clinit: false,
+            reference: &no_ref,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
+        let cache = CanonCache::new(&prog);
+
+        let make_ctor = |arm2_has_init: bool, arm2_has_catch: bool| -> CanonIr {
+            let init_inst = CanonInst {
+                op: CanonOp::Invoke {
+                    dst: None,
+                    kind: CanonInvokeKind::Direct,
+                    target: obj_init_target.clone(),
+                    args: vec![CanonOperand::Val(CanonValueId(0))],
+                },
+                prov: "sup".into(),
+            };
+            let arm2_insts = if arm2_has_init {
+                vec![init_inst.clone()]
+            } else {
+                vec![]
+            };
+            let arm2_catches = if arm2_has_catch {
+                vec![CanonCatch {
+                    ty: None,
+                    handler: CanonBlockId(1),
+                }]
+            } else {
+                vec![]
+            };
+            let mut c = CanonIr {
+                params: vec![CanonValueId(0), CanonValueId(1)],
+                entry: CanonBlockId(0),
+                blocks: vec![
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: vec![],
+                        term: CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Eq),
+                            lhs: CanonOperand::Val(CanonValueId(1)),
+                            rhs: CanonOperand::Const(CanonConst::I32(1)),
+                            then_: CanonBlockId(1),
+                            else_: CanonBlockId(2),
+                        },
+                        term_prov: "if".into(),
+                        catches: vec![],
+                        preds: vec![],
+                    },
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: vec![init_inst],
+                        term: CanonTerm::Return(None),
+                        term_prov: "r1".into(),
+                        catches: vec![],
+                        preds: vec![],
+                    },
+                    CanonBlock {
+                        phis: vec![],
+                        exception: None,
+                        insts: arm2_insts,
+                        term: CanonTerm::Return(None),
+                        term_prov: "r2".into(),
+                        catches: arm2_catches,
+                        preds: vec![],
+                    },
+                ],
+                value_count: 2,
+                def_block: vec![],
+                def_is_entry: vec![],
+                value_types: vec![Some(outer_ty), None],
+            };
+            c.rebuild_indices();
+            c
+        };
+
+        // Positive: both arms start with `Object.<init>(this)` -> hoisted to `b0`.
+        let mut c_pos = make_ctor(true, false);
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(
+            canonicalise_field_accesses(&mut c_pos, &ctx, &cache, true, &mut clean, &mut fuel)
+                .unwrap()
+        );
+        assert_eq!(c_pos.blocks[0].insts.len(), 1);
+        assert!(c_pos.blocks[1].insts.is_empty());
+        assert!(c_pos.blocks[2].insts.is_empty());
+
+        // Negative 1: only one arm has `Object.<init>(this)` -> MUST NOT hoist!
+        let mut c_one = make_ctor(false, false);
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(
+            !canonicalise_field_accesses(&mut c_one, &ctx, &cache, true, &mut clean, &mut fuel)
+                .unwrap()
+        );
+        assert!(c_one.blocks[0].insts.is_empty());
+
+        // Negative 2: one arm has a catch handler -> MUST NOT hoist!
+        let mut c_cat = make_ctor(true, true);
+        let mut clean = true;
+        let mut fuel = Fuel::new(100_000);
+        assert!(
+            !canonicalise_field_accesses(&mut c_cat, &ctx, &cache, true, &mut clean, &mut fuel)
+                .unwrap()
+        );
+        assert!(c_cat.blocks[0].insts.is_empty());
     }
 }

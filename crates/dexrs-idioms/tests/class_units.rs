@@ -800,6 +800,124 @@ fn enums_with_ordinals_out_of_order_are_left_alone() {
     });
 }
 
+#[test]
+fn enums_recover_narrowed_ordinal_literal_and_r8_stripped_ordinal_param() {
+    with_units(
+        "java-enums",
+        "enums_narrow_and_stripped",
+        |program, built| {
+            // 1. Narrowed byte literal ordinal (d8/R8 sharing a `const/4 0` across `int` ordinal
+            //    and a `byte` constructor argument).
+            let u = unit_of(program, built, ENUMS);
+            let lift = |m| class_common::lift_one(program, m);
+            let f = facts(program, built, u, &lift);
+            let mut unit = u.unit.clone();
+            let clinit = method(program, "Lfx/java/enums/Enums$Simple;-><clinit>()V");
+            let m = method_mut(&mut unit, clinit);
+            let mut patched = 0usize;
+            dexrs_idioms::walk::rewrite_exprs(&mut m.body.stmts, |e| {
+                if let ExprKind::New { args, .. } = &mut e.kind {
+                    if args.len() == 2 {
+                        if let ExprKind::Lit(Literal::Int(ord)) = args[1].kind {
+                            args[1] =
+                                Expr::synth(ExprKind::Lit(Literal::Byte(ord as i8)), JType::BYTE);
+                            patched += 1;
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
+            assert_eq!(patched, 3);
+            verdicts(&mut unit, &f);
+            let simple = unit
+                .class(
+                    program
+                        .class_id(ty(program, "Lfx/java/enums/Enums$Simple;"))
+                        .unwrap(),
+                )
+                .unwrap();
+            assert_eq!(simple.enum_constants.len(), 3);
+
+            // 2. R8-stripped ordinal parameter on a single-constant enum constructor:
+            //    `<init>(String name)` calling `super(name, 0)` with only 1 parameter in `params`.
+            let mut unit2 = u.unit.clone();
+            let ctor = method(
+                program,
+                "Lfx/java/enums/Enums$Simple;-><init>(Ljava/lang/String;I)V",
+            );
+            let cm = method_mut(&mut unit2, ctor);
+            assert_eq!(cm.params.len(), 2);
+            cm.params.pop();
+            for s in &mut cm.body.stmts {
+                if let Stmt::CtorCall { args, .. } = s {
+                    if args.len() == 2 {
+                        args[1] = int(0);
+                    }
+                }
+            }
+            let simple_cid = program
+                .class_id(ty(program, "Lfx/java/enums/Enums$Simple;"))
+                .unwrap();
+            let f_a = field(
+                program,
+                "Lfx/java/enums/Enums$Simple;->A:Lfx/java/enums/Enums$Simple;",
+            );
+            let f_b = field(
+                program,
+                "Lfx/java/enums/Enums$Simple;->B:Lfx/java/enums/Enums$Simple;",
+            );
+            let f_c = field(
+                program,
+                "Lfx/java/enums/Enums$Simple;->C:Lfx/java/enums/Enums$Simple;",
+            );
+            if let Some(cls) = unit2.classes.iter_mut().find(|c| c.id == simple_cid) {
+                cls.members.retain(
+                    |mem| !matches!(mem, MemberAst::Field(fl) if fl.id == f_b || fl.id == f_c),
+                );
+            }
+            let values_m = method(
+                program,
+                "Lfx/java/enums/Enums$Simple;->$values()[Lfx/java/enums/Enums$Simple;",
+            );
+            if let Some(vm) = unit2.method_mut(values_m) {
+                dexrs_idioms::walk::rewrite_exprs(&mut vm.body.stmts, |e| {
+                    if let ExprKind::NewArray {
+                        init: Some(items), ..
+                    } = &mut e.kind
+                    {
+                        items.truncate(1);
+                        return true;
+                    }
+                    false
+                });
+            }
+            let cm_clinit = method_mut(&mut unit2, clinit);
+            cm_clinit.body.stmts.retain(|s| {
+                !matches!(
+                    dexrs_idioms::walk::as_assignment(s)
+                        .and_then(|(t, _)| dexrs_idioms::walk::as_field(t)),
+                    Some((None, fld)) if fld == f_b || fld == f_c
+                )
+            });
+            dexrs_idioms::walk::rewrite_exprs(&mut cm_clinit.body.stmts, |e| {
+                if let ExprKind::New { args, .. } = &mut e.kind {
+                    if args.len() == 2 {
+                        args.pop();
+                        return true;
+                    }
+                }
+                false
+            });
+            verdicts(&mut unit2, &f);
+            let simple2 = unit2.class(simple_cid).unwrap();
+            assert_eq!(simple2.enum_constants.len(), 1);
+            assert_eq!(simple2.enum_constants[0].field, f_a);
+            assert!(unit2.method(ctor).unwrap().1.params.is_empty());
+        },
+    );
+}
+
 // ---------------------------------------------------------------------------------------
 // Lambdas
 

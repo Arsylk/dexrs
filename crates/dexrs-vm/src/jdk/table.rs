@@ -107,6 +107,16 @@ pub static MEMBERS: &[JdkMember] = &[
         Some(android::android_member),
     ),
     row(
+        "Landroid/graphics/PointF;",
+        "length",
+        "(FF)F",
+        "AndroidApiHandler",
+        Home::Rust,
+        1,
+        "android-pointf",
+        Some(android::android_member),
+    ),
+    row(
         "Landroid/media/AudioTrack;",
         "getMaxVolume",
         "()F",
@@ -4559,7 +4569,27 @@ pub static MEMBERS: &[JdkMember] = &[
     row(
         "Ljava/lang/String;",
         "<init>",
+        "([BI)V",
+        "StringHandler",
+        Home::Rust,
+        1,
+        "string",
+        Some(strings::string_member),
+    ),
+    row(
+        "Ljava/lang/String;",
+        "<init>",
         "([BII)V",
+        "StringHandler",
+        Home::Rust,
+        1,
+        "string",
+        Some(strings::string_member),
+    ),
+    row(
+        "Ljava/lang/String;",
+        "<init>",
+        "([BIII)V",
         "StringHandler",
         Home::Rust,
         1,
@@ -10450,6 +10480,10 @@ pub static CLASSES: &[JdkClass] = &[
         api: 8,
     },
     JdkClass {
+        class: "Landroid/graphics/PointF;",
+        api: 1,
+    },
+    JdkClass {
         class: "Landroid/graphics/drawable/Drawable;",
         api: 1,
     },
@@ -10958,6 +10992,15 @@ pub static CITATIONS: &[Citation] = &[
         ],
         confirmed_from: 9,
         note: "alpha, red, green, blue, rgb(int..), argb(int..): same expressions at every tag; the float and long overloads (API 26) are not ported.",
+    },
+    Citation {
+        key: "android-pointf",
+        sources: &[
+            "frameworks/base graphics/java/android/graphics/PointF.java @ android-1.6_r1, 2.3_r1, 4.0.1_r1, 4.4.4_r1, 5.0.0_r1, 7.0.0_r1, 9.0.0_r1, 12.0.0_r1, 14.0.0_r1, 16.0.0_r1",
+            "android/graphics/PointF.java @ API 37",
+        ],
+        confirmed_from: 4,
+        note: "PointF.length(float x, float y) returns (float) Math.hypot(x, y) at every tag; only exact JLS/IEEE 754 special and axis-aligned inputs (infinities, NaNs, x == 0 or y == 0, including (0.0f, 0.0f) -> +0.0f) fold, while non-axis finite pairs refuse under §3.6 P15.",
     },
     Citation {
         key: "android-textutils",

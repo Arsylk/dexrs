@@ -3148,29 +3148,39 @@ impl Evaluator<'_, '_> {
                 "JNI get_field null receiver",
             );
         }
-        if self.android_obj(&recv).is_some() {
-            self.check_vm_receiver(&recv, &class_desc)?;
-            if let Some(val) =
-                self.try_android_instance_get_by_name(&recv, &class_desc, name, descriptor)?
-            {
-                return Ok(self.export_for_jni(&val, descriptor));
+        match self.resolve_vm_program_field(&class_desc, name, descriptor, false) {
+            Ok((fid, decl_ty)) => {
+                let decl_desc = self.desc(decl_ty).to_owned();
+                self.check_vm_receiver(&recv, &decl_desc)?;
+                let EvalValue::Ref(id) = recv else {
+                    return refuse(Reason::Unmodelled, "JNI get_field non-object receiver");
+                };
+                let val = match self.heap.get(id) {
+                    Some(Obj::Scratch(s)) => s
+                        .fields
+                        .get(&fid)
+                        .cloned()
+                        .unwrap_or_else(|| default_eval_of(descriptor)),
+                    _ => return refuse(Reason::Unmodelled, "JNI get_field non-scratch receiver"),
+                };
+                Ok(self.export_for_jni(&val, descriptor))
+            }
+            Err(err) => {
+                if !self.is_sandbox()
+                    || err.reason != Reason::Unmodelled
+                    || err.detail == "Ldexrs/Vm; field is static"
+                {
+                    return Err(err);
+                }
+                self.check_vm_receiver(&recv, &class_desc)?;
+                if let Some(val) =
+                    self.try_android_instance_get_by_name(&recv, &class_desc, name, descriptor)?
+                {
+                    return Ok(self.export_for_jni(&val, descriptor));
+                }
+                Err(err)
             }
         }
-        let (fid, decl_ty) = self.resolve_vm_program_field(&class_desc, name, descriptor, false)?;
-        let decl_desc = self.desc(decl_ty).to_owned();
-        self.check_vm_receiver(&recv, &decl_desc)?;
-        let EvalValue::Ref(id) = recv else {
-            return refuse(Reason::Unmodelled, "JNI get_field non-object receiver");
-        };
-        let val = match self.heap.get(id) {
-            Some(Obj::Scratch(s)) => s
-                .fields
-                .get(&fid)
-                .cloned()
-                .unwrap_or_else(|| default_eval_of(descriptor)),
-            _ => return refuse(Reason::Unmodelled, "JNI get_field non-scratch receiver"),
-        };
-        Ok(self.export_for_jni(&val, descriptor))
     }
 
     fn jni_set_field_inner(
@@ -3192,6 +3202,9 @@ impl Evaluator<'_, '_> {
             eval_val
         };
         if is_static {
+            if self.try_android_static_put_by_name(&class_desc, name, descriptor, stored.clone())? {
+                return Ok(());
+            }
             let (fid, decl_ty) =
                 self.resolve_vm_program_field(&class_desc, name, descriptor, true)?;
             self.note_init(decl_ty);
@@ -3214,18 +3227,40 @@ impl Evaluator<'_, '_> {
                 "JNI set_field null receiver",
             );
         }
-        let (fid, decl_ty) = self.resolve_vm_program_field(&class_desc, name, descriptor, false)?;
-        let decl_desc = self.desc(decl_ty).to_owned();
-        self.check_vm_receiver(&recv, &decl_desc)?;
-        let EvalValue::Ref(id) = recv else {
-            return refuse(Reason::Unmodelled, "JNI set_field non-object receiver");
-        };
-        match self.heap.get_mut(id) {
-            Some(Obj::Scratch(s)) => {
-                s.fields.insert(fid, stored);
-                Ok(())
+        match self.resolve_vm_program_field(&class_desc, name, descriptor, false) {
+            Ok((fid, decl_ty)) => {
+                let decl_desc = self.desc(decl_ty).to_owned();
+                self.check_vm_receiver(&recv, &decl_desc)?;
+                let EvalValue::Ref(id) = recv else {
+                    return refuse(Reason::Unmodelled, "JNI set_field non-object receiver");
+                };
+                match self.heap.get_mut(id) {
+                    Some(Obj::Scratch(s)) => {
+                        s.fields.insert(fid, stored);
+                        Ok(())
+                    }
+                    _ => refuse(Reason::Store, "JNI set_field non-scratch receiver"),
+                }
             }
-            _ => refuse(Reason::Store, "JNI set_field non-scratch receiver"),
+            Err(err) => {
+                if !self.is_sandbox()
+                    || err.reason != Reason::Unmodelled
+                    || err.detail == "Ldexrs/Vm; field is static"
+                {
+                    return Err(err);
+                }
+                self.check_vm_receiver(&recv, &class_desc)?;
+                if self.try_android_instance_put_by_name(
+                    &recv,
+                    &class_desc,
+                    name,
+                    descriptor,
+                    stored,
+                )? {
+                    return Ok(());
+                }
+                Err(err)
+            }
         }
     }
 }

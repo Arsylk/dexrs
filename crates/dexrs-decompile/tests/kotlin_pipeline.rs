@@ -575,6 +575,8 @@ mod tests {
                     "resumeWith(Result.`constructor-impl`(value))",
                     "resumeWith(Result.success(value))",
                     "resumeWith(Result.success(java.lang.Integer.valueOf(value)))",
+                    "resumeWith(Result.success(i))",
+                    "resumeWith(Result.success(java.lang.Integer.valueOf(i)))",
                 ]
                 .iter()
                 .any(|want| kt.contains(want));

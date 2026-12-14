@@ -177,7 +177,14 @@ impl IrStage for StringDecrypt {
         // remains, run one more `string-decrypt` + `post cfg` pass so newly unflattened or
         // dead-branch-pruned code gets its strings decrypted immediately).
         let cfg_opts = crate::cfg::CfgDeobfOptions::from_plugin(cx.opts);
-        let mut pre = crate::cfg::clean_method(program, Some(facts), ir, &cfg_opts, fuel);
+        let mut pre = crate::cfg::clean_method_with_lift(
+            program,
+            Some(facts),
+            ir,
+            &cfg_opts,
+            Some(cx.lift),
+            fuel,
+        );
         let mut current_ir: Option<MethodIr> = pre.ir.take();
         let mut combined_record = MethodDeobf::default();
         let mut extra_cfg: Vec<crate::cfg::CfgOutcome> = Vec::new();
@@ -218,8 +225,14 @@ impl IrStage for StringDecrypt {
                 break;
             }
             let post_src = current_ir.as_ref().unwrap_or(ir);
-            let mut post =
-                crate::cfg::clean_method(program, Some(facts), post_src, &cfg_opts, fuel);
+            let mut post = crate::cfg::clean_method_with_lift(
+                program,
+                Some(facts),
+                post_src,
+                &cfg_opts,
+                Some(cx.lift),
+                fuel,
+            );
             let post_changed = if let Some(post_ir) = post.ir.take() {
                 current_ir = Some(post_ir);
                 true

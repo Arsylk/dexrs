@@ -577,7 +577,27 @@ fn cases() -> Vec<Case> {
             STR,
             "<init>",
             "([BLjava/lang/String;)V",
-            vec![A::Bytes(bytes), A::s(cs)],
+            vec![A::Bytes(bytes.clone()), A::s(cs)],
+        );
+        add(
+            STR,
+            "<init>",
+            "([BI)V",
+            vec![
+                A::Bytes(bytes.clone()),
+                A::I(*r.pick(&[0, 1, 0x7f, 0xff, 0x1234, -1])),
+            ],
+        );
+        add(
+            STR,
+            "<init>",
+            "([BIII)V",
+            vec![
+                A::Bytes(bytes),
+                A::I(*r.pick(&[0, 1, 0xff, -1])),
+                A::I(r.below(6) as i32 - 1),
+                A::I(r.below(6) as i32 - 1),
+            ],
         );
         let txt: Vec<u16> = (0..r.below(5))
             .map(|_| *r.pick(&[0x41, 0xe9, 0x20ac, 0xd83d, 0xde00, 0x7f]))

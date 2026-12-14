@@ -186,6 +186,26 @@ pub(crate) fn android_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalVal
             }
             ok_int(-1)
         }
+        ("Landroid/graphics/PointF;", "length", "(FF)F") => {
+            // AOSP frameworks/base graphics/java/android/graphics/PointF.java @
+            // android-1.6_r1 .. android-16.0.0_r1: `return (float) Math.hypot(x, y);`.
+            // Fold only inputs where JLS `Math.hypot` / IEEE 754 `hypot` is exact across every
+            // libm and ART release (infinities, NaNs, and axis-aligned values including `(0, 0)`);
+            // non-axis finite pairs refuse under §3.6 P15.
+            let (x, y) = (float(args, 0)?, float(args, 1)?);
+            let v = if x.is_infinite() || y.is_infinite() {
+                f32::INFINITY
+            } else if x.is_nan() || y.is_nan() {
+                f32::NAN
+            } else if x == 0.0 {
+                y.abs()
+            } else if y == 0.0 {
+                x.abs()
+            } else {
+                return refuse(Reason::Platform, "PointF.length non-axis");
+            };
+            ok_int(crate::eval::arith::canon_f32(v).to_bits() as i32)
+        }
         ("Landroid/media/AudioTrack;", "getMinVolume", _) => ok_int(0f32.to_bits() as i32),
         ("Landroid/media/AudioTrack;", "getMaxVolume", _) => ok_int(1f32.to_bits() as i32),
         ("Landroid/text/TextUtils;", "getOffsetBefore" | "getOffsetAfter", _) => {
@@ -481,6 +501,15 @@ fn text_index(host: &mut dyn Host, m: &JdkMember, d: &str, args: &[EvalValue]) -
     let last = m.name == "lastIndexOf";
     match d {
         "(Ljava/lang/CharSequence;C)I" | "(Ljava/lang/CharSequence;CI)I" => {
+            arg(args, 1)?;
+            if args.len() == 3 {
+                arg(args, 2)?;
+            }
+            // On an empty String, `String.indexOf(ch, from)` and `String.lastIndexOf(ch, from)`
+            // return `-1` for every `char ch` and `int from` without throwing.
+            if s.is_empty() {
+                return ok_int(-1);
+            }
             let ch = int(args, 1)?;
             let from = if args.len() == 3 {
                 int(args, 2)?
@@ -506,8 +535,19 @@ fn text_index(host: &mut dyn Host, m: &JdkMember, d: &str, args: &[EvalValue]) -
             )
         }
         "(Ljava/lang/CharSequence;CII)I" => {
-            let ch = int(args, 1)? as u16;
+            arg(args, 1)?;
             let (a, b) = (int(args, 2)?, int(args, 3)?);
+            if !last && a >= b {
+                return ok_int(-1);
+            }
+            if last {
+                let len = s.len() as i32;
+                let clamped = if b >= len { len - 1 } else { b };
+                if b < 0 || a > clamped {
+                    return ok_int(-1);
+                }
+            }
+            let ch = int(args, 1)? as u16;
             ok_int(if last {
                 last_index_of_bounded(&s, ch, a, b)?
             } else {

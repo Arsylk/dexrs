@@ -26,6 +26,7 @@
     )
 )]
 
+pub(crate) mod android_packer_sdk;
 pub mod android_sandbox;
 pub mod eval;
 pub mod facts;

@@ -18,6 +18,7 @@
 //! (`--plugins string-decrypt,cfg-deobf`), respecting [`HookSet`]'s single-[`IrStage`]
 //! contract.
 
+mod junk_fields;
 pub(crate) mod opaque;
 mod unflatten;
 
@@ -124,13 +125,17 @@ pub struct CfgStats {
     pub dispatchers_unflattened: u32,
     /// Number of constant/bridge state transitions rewired.
     pub transitions_rewired: u32,
+    /// Number of dead-only junk field writes and feeder instructions removed.
+    pub junk_insts_removed: u32,
 }
 
 impl CfgStats {
     /// Whether any CFG rewrite took place.
     #[must_use]
     pub const fn changed(self) -> bool {
-        self.opaque_branches_folded > 0 || self.dispatchers_unflattened > 0
+        self.opaque_branches_folded > 0
+            || self.dispatchers_unflattened > 0
+            || self.junk_insts_removed > 0
     }
 }
 
@@ -207,7 +212,7 @@ impl IrStage for CfgDeobf {
     ) -> StageOutcome {
         let opts = CfgDeobfOptions::from_plugin(cx.opts);
         let facts = facts.as_any().downcast_ref::<EvalFacts>();
-        let out = clean_method(program, facts, ir, &opts, fuel);
+        let out = clean_method_with_lift(program, facts, ir, &opts, Some(cx.lift), fuel);
         let mut record = MethodDeobf::default();
         if let Some(cleaned) = out.ir {
             record.folds = out.folds;
@@ -296,7 +301,7 @@ impl IrStage for CfgDeobf {
 /// Runs CFG deobfuscation (`opaque-predicates` + `unflatten`) on one method's IR without a
 /// [`Program`] symbol table (validated via [`dexrs_ir::verify`]).
 pub fn clean_cfg(ir: &MethodIr, opts: &CfgDeobfOptions, fuel: &mut Fuel) -> CfgOutcome {
-    run_cfg_passes(ir, None, None, None, None, opts, fuel)
+    run_cfg_passes(ir, None, None, None, None, None, opts, fuel)
 }
 
 /// Runs CFG deobfuscation on one method's IR with full [`Program`] symbol verification
@@ -309,12 +314,26 @@ pub(crate) fn clean_method(
     opts: &CfgDeobfOptions,
     fuel: &mut Fuel,
 ) -> CfgOutcome {
+    clean_method_with_lift(program, facts, ir, opts, None, fuel)
+}
+
+/// Runs CFG deobfuscation on one method's IR with an optional method lifter for intra-class
+/// dead-only junk instance field-write slicing.
+pub(crate) fn clean_method_with_lift(
+    program: &Program<'_>,
+    facts: Option<&EvalFacts>,
+    ir: &MethodIr,
+    opts: &CfgDeobfOptions,
+    lift: Option<junk_fields::MethodLifter<'_>>,
+    fuel: &mut Fuel,
+) -> CfgOutcome {
     run_cfg_passes(
         ir,
         Some(program.symbols()),
         Some(program.throwable_type()),
         facts,
         Some(program),
+        lift,
         opts,
         fuel,
     )
@@ -331,6 +350,7 @@ fn run_cfg_passes(
     throwable: Option<TypeId>,
     facts: Option<&EvalFacts>,
     program: Option<&Program<'_>>,
+    lift: Option<junk_fields::MethodLifter<'_>>,
     opts: &CfgDeobfOptions,
     fuel: &mut Fuel,
 ) -> CfgOutcome {
@@ -399,6 +419,23 @@ fn run_cfg_passes(
 
         if !round_changed {
             break;
+        }
+    }
+
+    // After opaque branches and flattened dispatchers settle, slice provably dead-only junk
+    // field writes (whole-program junk/parity statics and intra-class dead instance field
+    // arithmetic) along with their dead pure feeder instructions.
+    if opts.opaque_predicates && !fuel_exhausted {
+        let src = current.as_ref().unwrap_or(ir);
+        let js =
+            junk_fields::slice_dead_junk_fields(src, symbols, facts, program, lift, &mut share);
+        stats.junk_insts_removed = stats.junk_insts_removed.saturating_add(js.insts_removed);
+        folds.extend(js.folds);
+        if let Some(next_ir) = js.ir {
+            current = Some(next_ir);
+        }
+        if js.fuel_exhausted {
+            fuel_exhausted = true;
         }
     }
 
@@ -827,21 +864,47 @@ pub(crate) fn is_strictly_pure_non_throwing(ir: &MethodIr, op: &Op) -> bool {
             {
                 return true;
             }
-            // Integer div/rem never throws only when divisor is a provably non-zero constant.
-            let Some(Def::Inst(di)) = ir.value(rhs).map(|v| v.def) else {
-                return false;
+            // Integer div/rem never throws only when divisor is a provably non-zero constant
+            // (including a trivial loop-carried phi whose every non-self operand is a non-zero
+            // constant, e.g. DexGuard's `int d = 2; while (...) { ... % d; d = 2; }`).
+            let is_nonzero_const = |v: ValueId| -> bool {
+                let Some(Def::Inst(di)) = ir.value(v).map(|val| val.def) else {
+                    return false;
+                };
+                match ir.inst(di).map(|x| x.op) {
+                    Some(Op::Const {
+                        value: ConstValue::I32(k),
+                        ..
+                    }) => matches!(kind, NumKind::Int) && k != 0,
+                    Some(Op::Const {
+                        value: ConstValue::I64(k),
+                        ..
+                    }) => matches!(kind, NumKind::Long) && k != 0,
+                    _ => false,
+                }
             };
-            match ir.inst(di).map(|x| x.op) {
-                Some(Op::Const {
-                    value: ConstValue::I32(k),
-                    ..
-                }) => matches!(kind, NumKind::Int) && k != 0,
-                Some(Op::Const {
-                    value: ConstValue::I64(k),
-                    ..
-                }) => matches!(kind, NumKind::Long) && k != 0,
-                _ => false,
+            if is_nonzero_const(rhs) {
+                return true;
             }
+            if let Some(Def::Inst(di)) = ir.value(rhs).map(|val| val.def) {
+                if let Some(Op::Phi { dst, args }) = ir.inst(di).map(|x| x.op) {
+                    let ops = ir.operands_of(args);
+                    let mut saw_other = false;
+                    let mut all_nz = true;
+                    for &a in ops {
+                        if a == dst {
+                            continue;
+                        }
+                        saw_other = true;
+                        if !is_nonzero_const(a) {
+                            all_nz = false;
+                            break;
+                        }
+                    }
+                    return saw_other && all_nz;
+                }
+            }
+            false
         }
         _ => false,
     }
@@ -899,6 +962,16 @@ pub(crate) fn prune_dead_pure(ir: &MethodIr, fuel: &mut Fuel) -> Result<Option<M
         return Ok(None);
     }
 
+    rebuild_live_insts(ir, &live, fuel)
+}
+
+/// Rebuilds `ir` keeping only instructions marked `true` in `live` (blocks and edges are
+/// untouched), returning `Ok(None)` if verification fails.
+pub(crate) fn rebuild_live_insts(
+    ir: &MethodIr,
+    live: &[bool],
+    fuel: &mut Fuel,
+) -> Result<Option<MethodIr>, ()> {
     fuel.consume(
         (ir.blocks.len() + ir.insts.len() + ir.values.len() + ir.switch_tables.len()) as u64,
     )

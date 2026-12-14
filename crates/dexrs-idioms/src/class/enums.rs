@@ -779,7 +779,9 @@ fn plan(
             support.push(*d);
         }
     }
-    // Every constructor: name and ordinal only passed on.
+    // Every constructor: name and ordinal only passed on (or propagated as literals by R8,
+    // with their unused parameters either kept or removed from the constructor signature).
+    let mut kept_ctor_sigs: BTreeSet<Vec<TypeId>> = BTreeSet::new();
     for m in util::ctors(c) {
         if support.contains(&m.id) {
             continue;
@@ -787,10 +789,10 @@ fn plan(
         if !util::has_code(m) {
             return Err("a constructor is not structured");
         }
-        let (_, fixed) = ctor_drop(m, facts).ok_or("a constructor uses the name or ordinal")?;
+        let drop = ctor_drop(m, facts).ok_or("a constructor uses the name or ordinal")?;
         // One that passes literals is right only for the constant that passes the same
         // (`chain` checked it): no other may call it.
-        if fixed.is_some() && !reached.contains(&m.id) {
+        if drop.has_fixed() && !reached.contains(&m.id) {
             return Err("a constructor uses the name or ordinal");
         }
         // A `this(..)` call drops its first two arguments: its target must take the name
@@ -808,10 +810,22 @@ fn plan(
                 .and_then(|t| w.method(t))
                 .and_then(|pos| util::method_at(unit, pos))
                 .and_then(|tm| ctor_drop(tm, facts))
-                .is_some_and(|(positions, _)| positions == [0, 1]);
+                .is_some_and(|td| td.name_param == Some(0) && td.ordinal_param == Some(1));
             if !first {
                 return Err("a constructor uses the name or ordinal");
             }
+        }
+        // Dropping R8-removed parameters from two constructors must not make their erased
+        // signatures collide in Java.
+        let positions = drop.drop_positions();
+        let remaining: Vec<TypeId> = util::param_types(facts, m.id)
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !positions.contains(idx))
+            .map(|(_, &ty)| ty)
+            .collect();
+        if !kept_ctor_sigs.insert(remaining) {
+            return Err("a constructor uses the name or ordinal");
         }
     }
     // The array's own method is called by `<clinit>` alone; the array is read only by the
@@ -1424,6 +1438,18 @@ fn cleaned_values_method(
 /// it.
 const PASSED_ON: &str = "the constants' array is passed to code that may use it otherwise";
 
+/// Whether `s` is Kotlin 1.9+'s standard library `kotlin.enums.EnumEntriesKt.enumEntries(E[])`:
+/// wraps the passed array in a read-only `EnumEntriesList` without mutating or leaking it.
+fn is_kotlin_enum_entries(facts: &UnitFacts<'_>, s: MethodId) -> bool {
+    util::is_method(
+        facts,
+        s,
+        "Lkotlin/enums/EnumEntriesKt;",
+        "enumEntries",
+        "([Ljava/lang/Enum;)Lkotlin/enums/EnumEntries;",
+    )
+}
+
 /// The static method `s` statement `st` calls when it is kotlinc's `$ENTRIES` store, `G =
 /// s(a);` (or `s(a);`, its result discarded): `G` a static synthetic field of class `c`
 /// other than the array field and the constants, and the one argument the array
@@ -1468,15 +1494,22 @@ fn entries_store(
     let [a] = args.as_slice() else {
         return None;
     };
-    (is_array(a) && facts.program.method_def(*s).is_some()).then_some(*s)
+    (is_array(a) && (facts.program.method_def(*s).is_some() || is_kotlin_enum_entries(facts, *s)))
+        .then_some(*s)
 }
 
 /// Whether static method `s` (kotlinc's `EnumEntriesKt.enumEntries(E[])`, renamed or not)
 /// only keeps the array it is given, so that `values()`, a copy of it, can stand for it:
 /// on its lifted IR (bounded, charged to `fuel`), its one parameter goes only, as a
-/// non-receiver argument, to one constructor called on a new instance, and that constructor
-/// uses its parameter only to store it into a private final field its own class declares.
+/// non-receiver argument, to one constructor called on a new instance (plus at most Kotlin's
+/// `Intrinsics.checkNotNullParameter` null checks), and that constructor uses its parameter
+/// only to store it into a private final field its own class declares. When `s` is Kotlin's
+/// external stdlib `kotlin.enums.EnumEntriesKt.enumEntries(Enum[])` absent from a single-DEX
+/// slice, it is accepted by its known stdlib contract.
 fn keeps_array(facts: &UnitFacts<'_>, s: MethodId, fuel: &mut Fuel) -> Result<(), &'static str> {
+    if facts.program.method_def(s).is_none() && is_kotlin_enum_entries(facts, s) {
+        return Ok(());
+    }
     let ir = facts.ir(s).ok_or(PASSED_ON)?;
     fuel.consume(ir.insts.len() as u64 + ir.blocks.len() as u64 + 1)
         .map_err(|_| "budget")?;
@@ -1485,6 +1518,23 @@ fn keeps_array(facts: &UnitFacts<'_>, s: MethodId, fuel: &mut Fuel) -> Result<()
     };
     let mut target: Option<(MethodId, usize)> = None;
     each_use(&ir, *p, &mut |op, vals| match op {
+        Op::Invoke {
+            kind: InvokeKind::Static,
+            target: InvokeTarget::Method(t),
+            args,
+            dst: None,
+        } if util::is_method(
+            facts,
+            *t,
+            "Lkotlin/jvm/internal/Intrinsics;",
+            "checkNotNullParameter",
+            "(Ljava/lang/Object;Ljava/lang/String;)V",
+        ) =>
+        {
+            let a = ir.operands_of(*args);
+            a.first().is_some_and(|v| vals.contains(v))
+                && a.get(1).is_none_or(|v| !vals.contains(v))
+        }
         Op::Invoke {
             kind: InvokeKind::Direct,
             target: InvokeTarget::Method(t),
@@ -1624,21 +1674,41 @@ fn only_read(facts: &UnitFacts<'_>, stmts: &[Stmt], f: FieldId) -> bool {
     !w.truncated && !bad && all == good + looped
 }
 
-/// The first two parameters of enum constructor `m` (name and ordinal), when they are used
-/// only as the first two arguments of its constructor call; or, with the name or the
-/// ordinal (or both) it passes instead, when it ignores that parameter and its
-/// `Enum(String, int)` call passes a string or an int literal in its place (R8 propagates
-/// the one constant's name and ordinal into its constructor, mobywatel's `oss_licenses.n3`,
-/// or only the ordinal, gms's `zzdbx`: [`chain`] then requires the constant to pass the
-/// same).
-#[allow(
-    clippy::type_complexity,
-    reason = "the parameters and the literals they stand for"
-)]
-fn ctor_drop(
-    m: &MethodAst,
-    facts: &UnitFacts<'_>,
-) -> Option<([usize; 2], Option<(Option<String>, Option<i64>)>)> {
+/// How an enum constructor handles its implicit `name` and `ordinal` arguments.
+struct CtorDrop {
+    /// Index of the `name` parameter in `m.params` to drop, if present.
+    name_param: Option<usize>,
+    /// Index of the `ordinal` parameter in `m.params` to drop, if present.
+    ordinal_param: Option<usize>,
+    /// String literal passed directly to `Enum(String, int)`, if any.
+    fixed_name: Option<String>,
+    /// Int literal passed directly to `Enum(String, int)`, if any.
+    fixed_ordinal: Option<i64>,
+}
+
+impl CtorDrop {
+    fn drop_positions(&self) -> Vec<usize> {
+        let mut out = Vec::with_capacity(2);
+        if let Some(i) = self.name_param {
+            out.push(i);
+        }
+        if let Some(j) = self.ordinal_param {
+            out.push(j);
+        }
+        out
+    }
+
+    const fn has_fixed(&self) -> bool {
+        self.fixed_name.is_some() || self.fixed_ordinal.is_some()
+    }
+}
+
+/// The implicit `name` and `ordinal` parameters of enum constructor `m`, when they are used
+/// only as the first two arguments of its constructor call; or, with the literal name and/or
+/// ordinal it passes to `Enum(String, int)` instead (R8 propagates a single constant's name
+/// and/or ordinal into its constructor and may either leave the dead parameter or strip it
+/// from the signature: [`chain`] then requires the constant to match).
+fn ctor_drop(m: &MethodAst, facts: &UnitFacts<'_>) -> Option<CtorDrop> {
     let at = util::ctor_call_at(&m.body.stmts)?;
     let Stmt::CtorCall {
         args,
@@ -1653,34 +1723,8 @@ fn ctor_drop(
     let (Some(a0), Some(a1)) = (args.first(), args.get(1)) else {
         return None;
     };
-    // The name and ordinal parameters: the first two, or (Redex reorders a constructor's
-    // parameters) the two the `Enum(String, int)` call passes, wherever they are.
     let lit = *kind == dexrs_ast::CtorKind::Super;
-    let position = |e: &Expr| {
-        let l = walk::as_local(e)?;
-        m.params.iter().position(|p| p.local == l)
-    };
-    let positions = match (position(a0), position(a1)) {
-        (Some(i), Some(j)) if lit && i != j => [i, j],
-        _ => [0, 1],
-    };
-    let name = m.params.get(positions[0])?.local;
-    let ordinal = m.params.get(positions[1])?.local;
-    // Each of the name and the ordinal is passed on, or (in an `Enum(String, int)` call
-    // only) replaced by a literal.
-    let fixed_name = match &a0.kind {
-        ExprKind::Lit(Literal::Str(n)) if lit => Some(n.to_string_lossy()),
-        _ if walk::as_local(a0) == Some(name) => None,
-        _ => return None,
-    };
-    let fixed_ordinal = match a1.kind {
-        ExprKind::Lit(Literal::Int(o)) if lit => Some(i64::from(o)),
-        _ if walk::as_local(a1) == Some(ordinal) => None,
-        _ => return None,
-    };
-    let want = usize::from(fixed_name.is_none()) + usize::from(fixed_ordinal.is_none());
-    let fixed = (want < 2).then_some((fixed_name, fixed_ordinal));
-    if *kind == dexrs_ast::CtorKind::Super {
+    if lit {
         let target = (*ctor)?;
         if !util::is_method(
             facts,
@@ -1692,14 +1736,113 @@ fn ctor_drop(
             return None;
         }
     }
-    // Used nowhere else (nowhere at all when the call passes literals).
-    let mut uses = 0usize;
+    let position = |e: &Expr| {
+        let l = walk::as_local(e)?;
+        m.params.iter().position(|p| p.local == l)
+    };
+    let mut param_uses = vec![0usize; m.params.len()];
     let w = walk::for_each_expr(&m.body.stmts, &mut |e| {
-        if matches!(walk::as_local(e), Some(l) if l == name || l == ordinal) {
-            uses += 1;
+        if let Some(l) = walk::as_local(e) {
+            if let Some(idx) = m.params.iter().position(|p| p.local == l) {
+                if let Some(slot) = param_uses.get_mut(idx) {
+                    *slot += 1;
+                }
+            }
         }
     });
-    (!w.truncated && uses == want).then_some((positions, fixed))
+    if w.truncated {
+        return None;
+    }
+    let string_ty = util::lookup_type(facts, "Ljava/lang/String;");
+    let param_is_string = |idx: usize| {
+        m.params
+            .get(idx)
+            .and_then(|p| m.body.local(p.local))
+            .is_some_and(|l| matches!(l.ty, JType::Class { ty, .. } if Some(ty) == string_ty))
+    };
+    let param_is_int = |idx: usize| {
+        m.params
+            .get(idx)
+            .and_then(|p| m.body.local(p.local))
+            .is_some_and(|l| l.ty == JType::INT)
+    };
+    let p0 = position(a0);
+    let p1 = position(a1);
+    if !lit {
+        // Delegating `this(..)` call: must forward params 0 and 1 without using them elsewhere.
+        if p0 != Some(0) || p1 != Some(1) {
+            return None;
+        }
+        if param_uses.first() != Some(&1) || param_uses.get(1) != Some(&1) {
+            return None;
+        }
+        return Some(CtorDrop {
+            name_param: Some(0),
+            ordinal_param: Some(1),
+            fixed_name: None,
+            fixed_ordinal: None,
+        });
+    }
+    // `super(a0, a1)` calling `Enum(String, int)`.
+    let (name_param, fixed_name) = if let ExprKind::Lit(Literal::Str(n)) = &a0.kind {
+        // R8 either kept an unused String parameter at slot 0 or stripped it.
+        let dead =
+            (p1 != Some(0) && param_uses.first() == Some(&0) && param_is_string(0)).then_some(0);
+        (dead, Some(n.to_string_lossy()))
+    } else {
+        let idx = p0?;
+        if param_uses.get(idx) != Some(&1) {
+            return None;
+        }
+        (Some(idx), None)
+    };
+    let (ordinal_param, fixed_ordinal) = if let Some(o) = int_literal(a1) {
+        // R8 either kept an unused int parameter (slot 1 when name is at 0, else slot 0)
+        // or stripped it completely (e.g. `<init>(String name, String value)`).
+        let cand = usize::from(name_param == Some(0));
+        let dead =
+            (name_param != Some(cand) && param_uses.get(cand) == Some(&0) && param_is_int(cand))
+                .then_some(cand);
+        (dead, Some(o))
+    } else {
+        let idx = p1?;
+        if Some(idx) == name_param || param_uses.get(idx) != Some(&1) {
+            return None;
+        }
+        (Some(idx), None)
+    };
+    Some(CtorDrop {
+        name_param,
+        ordinal_param,
+        fixed_name,
+        fixed_ordinal,
+    })
+}
+
+/// The `int`-promotable integral literal value of `e`, including `byte`/`short`/`char`
+/// literals and integral casts over them (which d8/R8 produce when sharing a constant
+/// register between the `int` ordinal and a narrow parameter).
+fn int_literal(e: &Expr) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Lit(Literal::Int(n)) => Some(i64::from(*n)),
+        ExprKind::Lit(Literal::Byte(n)) => Some(i64::from(*n)),
+        ExprKind::Lit(Literal::Short(n)) => Some(i64::from(*n)),
+        ExprKind::Lit(Literal::Char(n)) => Some(i64::from(*n)),
+        ExprKind::Cast {
+            ty: JType::Prim(p),
+            e: inner,
+        } => {
+            let v = int_literal(inner)?;
+            match p {
+                dexrs_model::Prim::Byte => Some(i64::from(v as i8)),
+                dexrs_model::Prim::Short => Some(i64::from(v as i16)),
+                dexrs_model::Prim::Char => Some(i64::from(v as u16)),
+                dexrs_model::Prim::Int => Some(i64::from(v as i32)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Follows the constructor chain of the creation `new_expr` down to the constructor of
@@ -1804,26 +1947,34 @@ fn chain(
             }
         } else if !m.access.is_synthetic() {
             // The constructor the source constant calls.
-            let ([pn, po], fixed) =
-                ctor_drop(m, facts).ok_or("constructor uses the name or ordinal")?;
-            let (Some(n), Some(o)) = (args.get(pn), args.get(po)) else {
-                return Err("no name and ordinal");
+            let drop = ctor_drop(m, facts).ok_or("constructor uses the name or ordinal")?;
+            let name = if let Some(pn) = drop.name_param {
+                let n = args.get(pn).ok_or("no name and ordinal")?;
+                let ExprKind::Lit(Literal::Str(s)) = &n.kind else {
+                    return Err("name is no literal");
+                };
+                let s = s.to_string_lossy();
+                if drop.fixed_name.as_deref().is_some_and(|f| f != s) {
+                    return Err("constructor uses the name or ordinal");
+                }
+                s
+            } else {
+                drop.fixed_name.clone().ok_or("no name and ordinal")?
             };
-            let ExprKind::Lit(Literal::Str(name)) = &n.kind else {
-                return Err("name is no literal");
+            let ordinal = if let Some(po) = drop.ordinal_param {
+                let o = args.get(po).ok_or("no name and ordinal")?;
+                let Some(v) = int_literal(o) else {
+                    return Err("ordinal is no literal");
+                };
+                if drop.fixed_ordinal.is_some_and(|f| f != v) {
+                    return Err("constructor uses the name or ordinal");
+                }
+                v
+            } else {
+                drop.fixed_ordinal.ok_or("no name and ordinal")?
             };
-            let ExprKind::Lit(Literal::Int(ordinal)) = o.kind else {
-                return Err("ordinal is no literal");
-            };
-            if fixed.is_some_and(|(n, o)| {
-                n.is_some_and(|n| n != name.to_string_lossy())
-                    || o.is_some_and(|o| o != i64::from(ordinal))
-            }) {
-                return Err("constructor uses the name or ordinal");
-            }
-            let name = name.to_string_lossy();
-            let ordinal = i64::from(ordinal);
-            util::drop_args(&mut args, &[pn, po]);
+            let positions = drop.drop_positions();
+            util::drop_args(&mut args, &positions);
             return Ok((name, ordinal, args, body, m.id));
         }
         if class.ty == ty && m.hidden.is_none() {
@@ -2110,9 +2261,10 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan, w: &Where) {
         let Some(m) = w.method(id).and_then(|pos| util::method_at_mut(unit, pos)) else {
             continue;
         };
-        let Some((positions, _)) = ctor_drop(m, facts) else {
+        let Some(drop) = ctor_drop(m, facts) else {
             continue;
         };
+        let positions = drop.drop_positions();
         if let Some(Stmt::CtorCall {
             kind,
             args,

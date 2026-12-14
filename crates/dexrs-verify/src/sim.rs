@@ -931,41 +931,36 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
         // the same basic block are matched by dataflow DAG via saturation, so pure expression
         // scheduling differences from inlining (`dexrs-structure` expression formation) do not
         // cause spurious rejections while preserving 100% exactness.
+        //
+        // When both blocks are catch-free and one side's tail was duplicated and merged by
+        // `simplify_cfg` (e.g. `L: [e1, e2]; Ret` vs `R: b0=[e1]->Goto(tail), tail=[e2]; Ret`),
+        // step lock-step across catch-free `Goto` boundaries into `exception == None, catches == []`
+        // blocks so exact linear effect order, phis, and coverage are preserved without ever
+        // crossing a `try`/`catch` boundary or reordering any effectful instruction.
+        let mut step_bl = bl;
+        let mut step_br = br;
+        let mut step_blk_l = blk_l;
+        let mut step_blk_r = blk_r;
         eff_l.clear();
-        eff_l.extend(blk_l.insts.iter().filter(|i| !i.op.is_pure()));
+        eff_l.extend(step_blk_l.insts.iter().filter(|i| !i.op.is_pure()));
         eff_r.clear();
-        eff_r.extend(blk_r.insts.iter().filter(|i| !i.op.is_pure()));
-        // Collect pure ops dominating `(bl, br)` (from `bl`/`br` and any strict dominators) so
-        // pure-expression hoisting/sinking across dominating blocks (e.g. `IntToByte` computed
-        // before vs after a diamond) is matched accurately without allowing any reordering of
-        // effectful instructions!
-        if dominating_pure_insts_into(&pure_by_block_l, &dom_l, bl, &mut pure_l_buf, fuel).is_none()
+        eff_r.extend(step_blk_r.insts.iter().filter(|i| !i.op.is_pure()));
+        // Collect pure ops dominating `(step_bl, step_br)` (from `step_bl`/`step_br` and any
+        // strict dominators) so pure-expression hoisting/sinking across dominating blocks (e.g.
+        // `IntToByte` computed before vs after a diamond) is matched accurately without allowing
+        // any reordering of effectful instructions!
+        if dominating_pure_insts_into(&pure_by_block_l, &dom_l, step_bl, &mut pure_l_buf, fuel)
+            .is_none()
         {
             return SimResult::Budget;
         }
-        if dominating_pure_insts_into(&pure_by_block_r, &dom_r, br, &mut pure_r_buf, fuel).is_none()
+        if dominating_pure_insts_into(&pure_by_block_r, &dom_r, step_br, &mut pure_r_buf, fuel)
+            .is_none()
         {
             return SimResult::Budget;
         }
 
-        if eff_l.len() != eff_r.len() {
-            let orig_prov = eff_r
-                .get(eff_l.len())
-                .or_else(|| eff_r.first())
-                .map_or(blk_r.term_prov, |i| i.prov);
-            let print_prov = eff_l
-                .get(eff_r.len())
-                .or_else(|| eff_l.first())
-                .map_or(blk_l.term_prov, |i| i.prov);
-            return SimResult::Rejected(Rejection {
-                kind: "instruction".into(),
-                original: format!("b{}:{orig_prov} len={}", br.0, eff_r.len()).into(),
-                printed: format!("b{}:{print_prov} len={}", bl.0, eff_l.len()).into(),
-                coroutine_check: None,
-            });
-        }
-
-        let pure_ctx = if !pure_l_buf.is_empty() && !pure_r_buf.is_empty() {
+        let mut pure_ctx = if !pure_l_buf.is_empty() && !pure_r_buf.is_empty() {
             let Some(ctx) = PureIndex::build(&pure_l_buf, &pure_r_buf, fuel) else {
                 return SimResult::Budget;
             };
@@ -976,42 +971,339 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
         } else {
             None
         };
-        for (il, ir) in eff_l.iter().zip(&eff_r) {
-            match match_op(&il.op, &ir.op, &m_cur) {
-                Ok(dst_pair) => {
-                    if let Some((dl, dr)) = dst_pair {
-                        m_cur.insert_pair(dl, dr);
-                        if let Some(ctx) = &pure_ctx {
-                            if ctx.saturate_from_pair(dl, dr, &mut m_cur, fuel).is_none() {
-                                return SimResult::Budget;
+
+        if eff_l.len() == eff_r.len() {
+            for (il, ir) in eff_l.iter().zip(&eff_r) {
+                match match_op(&il.op, &ir.op, &m_cur) {
+                    Ok(dst_pair) => {
+                        if let Some((dl, dr)) = dst_pair {
+                            m_cur.insert_pair(dl, dr);
+                            if let Some(ctx) = &pure_ctx {
+                                if ctx.saturate_from_pair(dl, dr, &mut m_cur, fuel).is_none() {
+                                    return SimResult::Budget;
+                                }
                             }
                         }
                     }
+                    Err(kind) => {
+                        return SimResult::Rejected(Rejection {
+                            kind: kind.into(),
+                            original: format!("b{}:{}", step_br.0, ir.prov).into(),
+                            printed: format!("b{}:{}", step_bl.0, il.prov).into(),
+                            coroutine_check: None,
+                        });
+                    }
                 }
-                Err(kind) => {
+            }
+        } else {
+            let can_step_goto = step_blk_l.catches.is_empty() && step_blk_r.catches.is_empty();
+            if !can_step_goto {
+                let orig_prov = eff_r
+                    .get(eff_l.len())
+                    .or_else(|| eff_r.first())
+                    .map_or(step_blk_r.term_prov, |i| i.prov);
+                let print_prov = eff_l
+                    .get(eff_r.len())
+                    .or_else(|| eff_l.first())
+                    .map_or(step_blk_l.term_prov, |i| i.prov);
+                return SimResult::Rejected(Rejection {
+                    kind: "instruction".into(),
+                    original: format!("b{}:{orig_prov} len={}", step_br.0, eff_r.len()).into(),
+                    printed: format!("b{}:{print_prov} len={}", step_bl.0, eff_l.len()).into(),
+                    coroutine_check: None,
+                });
+            }
+            let mut il_idx = 0usize;
+            let mut ir_idx = 0usize;
+            let mut goto_steps = 0usize;
+            let mut visited_l: Vec<CanonBlockId> = vec![step_bl];
+            let mut visited_r: Vec<CanonBlockId> = vec![step_br];
+            loop {
+                while let (Some(il), Some(ir)) = (eff_l.get(il_idx), eff_r.get(ir_idx)) {
+                    match match_op(&il.op, &ir.op, &m_cur) {
+                        Ok(dst_pair) => {
+                            if let Some((dl, dr)) = dst_pair {
+                                m_cur.insert_pair(dl, dr);
+                                if let Some(ctx) = &pure_ctx {
+                                    if ctx.saturate_from_pair(dl, dr, &mut m_cur, fuel).is_none() {
+                                        return SimResult::Budget;
+                                    }
+                                }
+                            }
+                        }
+                        Err(kind) => {
+                            return SimResult::Rejected(Rejection {
+                                kind: kind.into(),
+                                original: format!("b{}:{}", step_br.0, ir.prov).into(),
+                                printed: format!("b{}:{}", step_bl.0, il.prov).into(),
+                                coroutine_check: None,
+                            });
+                        }
+                    }
+                    il_idx += 1;
+                    ir_idx += 1;
+                }
+                if il_idx == eff_l.len() && ir_idx == eff_r.len() {
+                    break;
+                }
+                if goto_steps >= 16 {
+                    let orig_prov = eff_r
+                        .get(ir_idx)
+                        .or_else(|| eff_r.first())
+                        .map_or(step_blk_r.term_prov, |i| i.prov);
+                    let print_prov = eff_l
+                        .get(il_idx)
+                        .or_else(|| eff_l.first())
+                        .map_or(step_blk_l.term_prov, |i| i.prov);
                     return SimResult::Rejected(Rejection {
-                        kind: kind.into(),
-                        original: format!("b{}:{}", br.0, ir.prov).into(),
-                        printed: format!("b{}:{}", bl.0, il.prov).into(),
+                        kind: "instruction".into(),
+                        original: format!("b{}:{orig_prov} len={}", step_br.0, eff_r.len()).into(),
+                        printed: format!("b{}:{print_prov} len={}", step_bl.0, eff_l.len()).into(),
                         coroutine_check: None,
                     });
+                }
+                if il_idx == eff_l.len() && ir_idx < eff_r.len() {
+                    let next_opt = match step_blk_l.term {
+                        CanonTerm::Goto(next_l) if !visited_l.contains(&next_l) => {
+                            l.blocks.get(next_l.index()).and_then(|nblk| {
+                                (nblk.exception.is_none() && nblk.catches.is_empty())
+                                    .then_some((next_l, nblk))
+                            })
+                        }
+                        _ => None,
+                    };
+                    let Some((next_l, nblk)) = next_opt else {
+                        let orig_prov = eff_r
+                            .get(ir_idx)
+                            .or_else(|| eff_r.first())
+                            .map_or(step_blk_r.term_prov, |i| i.prov);
+                        let print_prov = eff_l
+                            .get(il_idx)
+                            .or_else(|| eff_l.first())
+                            .map_or(step_blk_l.term_prov, |i| i.prov);
+                        return SimResult::Rejected(Rejection {
+                            kind: "instruction".into(),
+                            original: format!("b{}:{orig_prov} len={}", step_br.0, eff_r.len())
+                                .into(),
+                            printed: format!("b{}:{print_prov} len={}", step_bl.0, eff_l.len())
+                                .into(),
+                            coroutine_check: None,
+                        });
+                    };
+                    if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(step_bl, 0)) {
+                        *s = true;
+                    }
+                    let pl_idx = edges_l.normal(step_bl, 0);
+                    if step_phi_l(l, &dom_l, &mut m_cur, next_l, pl_idx, fuel).is_none() {
+                        return SimResult::Budget;
+                    }
+                    step_bl = next_l;
+                    step_blk_l = nblk;
+                    visited_l.push(next_l);
+                    goto_steps += 1;
+                    if let Some(s) = covered_silent_l.get_mut(step_bl.index()) {
+                        *s = true;
+                    }
+                    eff_l.clear();
+                    eff_l.extend(step_blk_l.insts.iter().filter(|i| !i.op.is_pure()));
+                    il_idx = 0;
+                    if dominating_pure_insts_into(
+                        &pure_by_block_l,
+                        &dom_l,
+                        step_bl,
+                        &mut pure_l_buf,
+                        fuel,
+                    )
+                    .is_none()
+                    {
+                        return SimResult::Budget;
+                    }
+                    pure_ctx = if !pure_l_buf.is_empty() && !pure_r_buf.is_empty() {
+                        let Some(ctx) = PureIndex::build(&pure_l_buf, &pure_r_buf, fuel) else {
+                            return SimResult::Budget;
+                        };
+                        if ctx.saturate_initial(&mut m_cur, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                        Some(ctx)
+                    } else {
+                        None
+                    };
+                } else {
+                    let next_opt = match step_blk_r.term {
+                        CanonTerm::Goto(next_r) if !visited_r.contains(&next_r) => {
+                            r.blocks.get(next_r.index()).and_then(|nblk| {
+                                (nblk.exception.is_none() && nblk.catches.is_empty())
+                                    .then_some((next_r, nblk))
+                            })
+                        }
+                        _ => None,
+                    };
+                    let Some((next_r, nblk)) = next_opt else {
+                        let orig_prov = eff_r
+                            .get(ir_idx)
+                            .or_else(|| eff_r.first())
+                            .map_or(step_blk_r.term_prov, |i| i.prov);
+                        let print_prov = eff_l
+                            .get(il_idx)
+                            .or_else(|| eff_l.first())
+                            .map_or(step_blk_l.term_prov, |i| i.prov);
+                        return SimResult::Rejected(Rejection {
+                            kind: "instruction".into(),
+                            original: format!("b{}:{orig_prov} len={}", step_br.0, eff_r.len())
+                                .into(),
+                            printed: format!("b{}:{print_prov} len={}", step_bl.0, eff_l.len())
+                                .into(),
+                            coroutine_check: None,
+                        });
+                    };
+                    if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(step_br, 0)) {
+                        *s = true;
+                    }
+                    let pr_idx = edges_r.normal(step_br, 0);
+                    if step_phi_r(r, &dom_r, &mut m_cur, next_r, pr_idx, fuel).is_none() {
+                        return SimResult::Budget;
+                    }
+                    step_br = next_r;
+                    step_blk_r = nblk;
+                    visited_r.push(next_r);
+                    goto_steps += 1;
+                    if let Some(s) = covered_silent_r.get_mut(step_br.index()) {
+                        *s = true;
+                    }
+                    eff_r.clear();
+                    eff_r.extend(step_blk_r.insts.iter().filter(|i| !i.op.is_pure()));
+                    ir_idx = 0;
+                    if dominating_pure_insts_into(
+                        &pure_by_block_r,
+                        &dom_r,
+                        step_br,
+                        &mut pure_r_buf,
+                        fuel,
+                    )
+                    .is_none()
+                    {
+                        return SimResult::Budget;
+                    }
+                    pure_ctx = if !pure_l_buf.is_empty() && !pure_r_buf.is_empty() {
+                        let Some(ctx) = PureIndex::build(&pure_l_buf, &pure_r_buf, fuel) else {
+                            return SimResult::Budget;
+                        };
+                        if ctx.saturate_initial(&mut m_cur, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                        Some(ctx)
+                    } else {
+                        None
+                    };
                 }
             }
         }
 
         // 4. Terminators.
-        // Silent-`Goto` stepping (weak bisimulation over empty `Goto` transitions, e.g. loop
-        // inversion `while (c) B` vs `if (c) do B while (c)`): if one side ends in `Goto(next)`
-        // into a block with zero effectful instructions, no `Exception` and no `catches`, while
-        // the other side ends in a non-`Goto` terminator, step across the silent `Goto` (updating
-        // `m_cur` with `next`'s phis and pure ops) and compare terminators directly!
-        let mut eff_bl = bl;
-        let mut eff_br = br;
-        let mut term_l = &blk_l.term;
-        let mut term_r = &blk_r.term;
-        for _step in 0..4 {
+        // Silent-`Goto` stepping (weak bisimulation over pure-only, catch-free `Goto` transitions,
+        // e.g. loop inversion `while (c) B` vs `if (c) do B while (c)` and controlled node
+        // splitting where one side peeled a pure-only `Goto` block into its predecessor):
+        // - If one side ends in `Goto(next)` into a pure-only, catch-free, no-exception block
+        //   while the other ends in a non-`Goto` terminator, step across `next` and compare
+        //   terminators directly.
+        // - If both sides end in `Goto` and one side targets an acyclic pure-only, catch-free,
+        //   no-exception `Goto` trampoline (such as a peeled loop-increment block), step across
+        //   the trampoline while preserving the current path's pure instructions so `saturate_pure`
+        //   can match peeled pure ops against the unpeeled trampoline before transitioning.
+        let mut eff_bl = step_bl;
+        let mut eff_br = step_br;
+        let mut term_l = &step_blk_l.term;
+        let mut term_r = &step_blk_r.term;
+        let mut silent_visited_l: Vec<CanonBlockId> = vec![eff_bl];
+        let mut silent_visited_r: Vec<CanonBlockId> = vec![eff_br];
+        for _step in 0..8 {
+            let is_pure_goto_trampoline = |ir: &CanonIr, b: CanonBlockId| -> bool {
+                ir.blocks.get(b.index()).is_some_and(|nblk| {
+                    nblk.exception.is_none()
+                        && nblk.catches.is_empty()
+                        && nblk.insts.iter().all(|i| i.op.is_pure())
+                        && matches!(nblk.term, CanonTerm::Goto(next) if next != b)
+                })
+            };
             match (term_l, term_r) {
+                (CanonTerm::Goto(next_l), CanonTerm::Goto(next_r)) => {
+                    let l_tramp = !silent_visited_l.contains(next_l)
+                        && !dom_l.dominates(next_l.index() * 2, eff_bl.index() * 2)
+                        && is_pure_goto_trampoline(l, *next_l);
+                    let r_tramp = !silent_visited_r.contains(next_r)
+                        && !dom_r.dominates(next_r.index() * 2, eff_br.index() * 2)
+                        && is_pure_goto_trampoline(r, *next_r);
+                    let l_has_pures = l_tramp
+                        && pure_by_block_l
+                            .get(next_l.index())
+                            .is_some_and(|p| !p.is_empty());
+                    let r_has_pures = r_tramp
+                        && pure_by_block_r
+                            .get(next_r.index())
+                            .is_some_and(|p| !p.is_empty());
+                    let step_l = l_tramp && (!r_tramp || (l_has_pures && !r_has_pures));
+                    let step_r = !step_l && r_tramp && (!l_tramp || (r_has_pures && !l_has_pures));
+                    if step_l {
+                        let Some(nblk) = l.blocks.get(next_l.index()) else {
+                            break;
+                        };
+                        if let Some(s) = covered_l_normal.get_mut(edges_l.normal_slot(eff_bl, 0)) {
+                            *s = true;
+                        }
+                        let pl_idx = edges_l.normal(eff_bl, 0);
+                        if step_phi_l(l, &dom_l, &mut m_cur, *next_l, pl_idx, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                        if let Some(pures) = pure_by_block_l.get(next_l.index()) {
+                            if fuel.consume(pures.len() as u64 + 1).is_err() {
+                                return SimResult::Budget;
+                            }
+                            pure_l_buf.extend(pures.iter().copied());
+                        }
+                        if saturate_pure(&pure_l_buf, &pure_r_buf, &mut m_cur, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                        eff_bl = *next_l;
+                        silent_visited_l.push(eff_bl);
+                        if let Some(s) = covered_silent_l.get_mut(eff_bl.index()) {
+                            *s = true;
+                        }
+                        term_l = &nblk.term;
+                    } else if step_r {
+                        let Some(nblk) = r.blocks.get(next_r.index()) else {
+                            break;
+                        };
+                        if let Some(s) = covered_r_normal.get_mut(edges_r.normal_slot(eff_br, 0)) {
+                            *s = true;
+                        }
+                        let pr_idx = edges_r.normal(eff_br, 0);
+                        if step_phi_r(r, &dom_r, &mut m_cur, *next_r, pr_idx, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                        if let Some(pures) = pure_by_block_r.get(next_r.index()) {
+                            if fuel.consume(pures.len() as u64 + 1).is_err() {
+                                return SimResult::Budget;
+                            }
+                            pure_r_buf.extend(pures.iter().copied());
+                        }
+                        if saturate_pure(&pure_l_buf, &pure_r_buf, &mut m_cur, fuel).is_none() {
+                            return SimResult::Budget;
+                        }
+                        eff_br = *next_r;
+                        silent_visited_r.push(eff_br);
+                        if let Some(s) = covered_silent_r.get_mut(eff_br.index()) {
+                            *s = true;
+                        }
+                        term_r = &nblk.term;
+                    } else {
+                        break;
+                    }
+                }
                 (CanonTerm::Goto(next_l), other_r) if !matches!(other_r, CanonTerm::Goto(_)) => {
+                    if silent_visited_l.contains(next_l) {
+                        break;
+                    }
                     let Some(nblk) = l.blocks.get(next_l.index()) else {
                         break;
                     };
@@ -1028,38 +1320,26 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                     if step_phi_l(l, &dom_l, &mut m_cur, *next_l, pl_idx, fuel).is_none() {
                         return SimResult::Budget;
                     }
-                    if dominating_pure_insts_into(
-                        &pure_by_block_l,
-                        &dom_l,
-                        *next_l,
-                        &mut pure_l_buf,
-                        fuel,
-                    )
-                    .is_none()
-                    {
-                        return SimResult::Budget;
-                    }
-                    if dominating_pure_insts_into(
-                        &pure_by_block_r,
-                        &dom_r,
-                        eff_br,
-                        &mut pure_r_buf,
-                        fuel,
-                    )
-                    .is_none()
-                    {
-                        return SimResult::Budget;
+                    if let Some(pures) = pure_by_block_l.get(next_l.index()) {
+                        if fuel.consume(pures.len() as u64 + 1).is_err() {
+                            return SimResult::Budget;
+                        }
+                        pure_l_buf.extend(pures.iter().copied());
                     }
                     if saturate_pure(&pure_l_buf, &pure_r_buf, &mut m_cur, fuel).is_none() {
                         return SimResult::Budget;
                     }
                     eff_bl = *next_l;
+                    silent_visited_l.push(eff_bl);
                     if let Some(s) = covered_silent_l.get_mut(eff_bl.index()) {
                         *s = true;
                     }
                     term_l = &nblk.term;
                 }
                 (other_l, CanonTerm::Goto(next_r)) if !matches!(other_l, CanonTerm::Goto(_)) => {
+                    if silent_visited_r.contains(next_r) {
+                        break;
+                    }
                     let Some(nblk) = r.blocks.get(next_r.index()) else {
                         break;
                     };
@@ -1076,32 +1356,17 @@ pub(crate) fn compare(l: &CanonIr, r: &CanonIr, fuel: &mut Fuel) -> SimResult {
                     if step_phi_r(r, &dom_r, &mut m_cur, *next_r, pr_idx, fuel).is_none() {
                         return SimResult::Budget;
                     }
-                    if dominating_pure_insts_into(
-                        &pure_by_block_l,
-                        &dom_l,
-                        eff_bl,
-                        &mut pure_l_buf,
-                        fuel,
-                    )
-                    .is_none()
-                    {
-                        return SimResult::Budget;
-                    }
-                    if dominating_pure_insts_into(
-                        &pure_by_block_r,
-                        &dom_r,
-                        *next_r,
-                        &mut pure_r_buf,
-                        fuel,
-                    )
-                    .is_none()
-                    {
-                        return SimResult::Budget;
+                    if let Some(pures) = pure_by_block_r.get(next_r.index()) {
+                        if fuel.consume(pures.len() as u64 + 1).is_err() {
+                            return SimResult::Budget;
+                        }
+                        pure_r_buf.extend(pures.iter().copied());
                     }
                     if saturate_pure(&pure_l_buf, &pure_r_buf, &mut m_cur, fuel).is_none() {
                         return SimResult::Budget;
                     }
                     eff_br = *next_r;
+                    silent_visited_r.push(eff_br);
                     if let Some(s) = covered_silent_r.get_mut(eff_br.index()) {
                         *s = true;
                     }
@@ -2935,5 +3200,151 @@ mod tests {
         let mut f1 = Fuel::new(100_000);
         let mut f2 = Fuel::new(100_000);
         assert_eq!(compare(&l1, &r1, &mut f1), compare(&l2, &r2, &mut f2));
+    }
+
+    #[test]
+    fn merged_tail_duplicated_effectful_blocks_accepted_and_negative_cases_rejected() {
+        use crate::canon::{CanonCatch, CanonField, CanonInvokeKind, CanonMethod, CanonPhi};
+        use dexrs_ir::ElemKind;
+        use dexrs_model::{FieldId, MethodId};
+
+        let iget = |dst: u32, obj: u32, fid: u32| CanonInst {
+            op: CanonOp::InstanceGet {
+                dst: CanonValueId(dst),
+                kind: ElemKind::Object,
+                obj: CanonOperand::Val(CanonValueId(obj)),
+                field: CanonField::Defined(FieldId(fid)),
+            },
+            prov: CanonProv::Static("iget"),
+        };
+        let call = |arg: u32| CanonInst {
+            op: CanonOp::Invoke {
+                dst: None,
+                kind: CanonInvokeKind::Static,
+                target: CanonMethod::Defined(MethodId(7)),
+                args: vec![CanonOperand::Val(CanonValueId(arg))],
+            },
+            prov: CanonProv::Static("call"),
+        };
+
+        // R: b0: if (p0 == 0) goto b1 else b2
+        //    b1: v2 = p1.f1; goto b3
+        //    b2: v3 = p1.f2; goto b3
+        //    b3: v4 = phi [b1: v2, b2: v3]; call(v4); return
+        let mut b3 = blk(vec![call(4)], CanonTerm::Return(None));
+        b3.phis.push(CanonPhi {
+            dst: CanonValueId(4),
+            args: vec![
+                CanonOperand::Val(CanonValueId(2)),
+                CanonOperand::Val(CanonValueId(3)),
+            ],
+        });
+        let r = ir_of(
+            vec![CanonValueId(0), CanonValueId(1)],
+            vec![
+                blk(
+                    vec![],
+                    CanonTerm::If {
+                        pred: CanonPred::Int(dexrs_ir::Cond::Eq),
+                        lhs: CanonOperand::Val(CanonValueId(0)),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_: CanonBlockId(1),
+                        else_: CanonBlockId(2),
+                    },
+                ),
+                blk(vec![iget(2, 1, 10)], CanonTerm::Goto(CanonBlockId(3))),
+                blk(vec![iget(3, 1, 11)], CanonTerm::Goto(CanonBlockId(3))),
+                b3,
+            ],
+            5,
+        );
+
+        // L (positive): b1 & b2 each have merged [iget, call]; return!
+        let l_ok = ir_of(
+            vec![CanonValueId(0), CanonValueId(1)],
+            vec![
+                blk(
+                    vec![],
+                    CanonTerm::If {
+                        pred: CanonPred::Int(dexrs_ir::Cond::Eq),
+                        lhs: CanonOperand::Val(CanonValueId(0)),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_: CanonBlockId(1),
+                        else_: CanonBlockId(2),
+                    },
+                ),
+                blk(vec![iget(2, 1, 10), call(2)], CanonTerm::Return(None)),
+                blk(vec![iget(3, 1, 11), call(3)], CanonTerm::Return(None)),
+            ],
+            4,
+        );
+        let mut fuel = Fuel::new(100_000);
+        assert_eq!(compare(&l_ok, &r, &mut fuel), SimResult::Accepted);
+
+        // Negative 1: b3 on R has a catch handler -> must NOT step across catch boundary!
+        let mut r_catch = r.clone();
+        r_catch.blocks[3].catches.push(CanonCatch {
+            ty: None,
+            handler: CanonBlockId(4),
+        });
+        let mut h_blk = blk(vec![], CanonTerm::Return(None));
+        h_blk.exception = Some(CanonValueId(5));
+        r_catch.blocks.push(h_blk);
+        r_catch.value_count = 6;
+        let mut fuel = Fuel::new(100_000);
+        assert!(matches!(
+            compare(&l_ok, &r_catch, &mut fuel),
+            SimResult::Rejected(_)
+        ));
+
+        // Negative 2: L drops `call` in one arm -> must REJECT!
+        let l_dropped = ir_of(
+            vec![CanonValueId(0), CanonValueId(1)],
+            vec![
+                blk(
+                    vec![],
+                    CanonTerm::If {
+                        pred: CanonPred::Int(dexrs_ir::Cond::Eq),
+                        lhs: CanonOperand::Val(CanonValueId(0)),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_: CanonBlockId(1),
+                        else_: CanonBlockId(2),
+                    },
+                ),
+                blk(vec![iget(2, 1, 10), call(2)], CanonTerm::Return(None)),
+                blk(vec![iget(3, 1, 11)], CanonTerm::Return(None)),
+            ],
+            4,
+        );
+        let mut fuel = Fuel::new(100_000);
+        assert!(matches!(
+            compare(&l_dropped, &r, &mut fuel),
+            SimResult::Rejected(_)
+        ));
+
+        // Negative 3: L passes wrong operand (p1 instead of v3) in one arm -> must REJECT!
+        let l_bad_op = ir_of(
+            vec![CanonValueId(0), CanonValueId(1)],
+            vec![
+                blk(
+                    vec![],
+                    CanonTerm::If {
+                        pred: CanonPred::Int(dexrs_ir::Cond::Eq),
+                        lhs: CanonOperand::Val(CanonValueId(0)),
+                        rhs: CanonOperand::Const(CanonConst::I32(0)),
+                        then_: CanonBlockId(1),
+                        else_: CanonBlockId(2),
+                    },
+                ),
+                blk(vec![iget(2, 1, 10), call(2)], CanonTerm::Return(None)),
+                blk(vec![iget(3, 1, 11), call(1)], CanonTerm::Return(None)),
+            ],
+            4,
+        );
+        let mut fuel = Fuel::new(100_000);
+        assert!(matches!(
+            compare(&l_bad_op, &r, &mut fuel),
+            SimResult::Rejected(_)
+        ));
     }
 }

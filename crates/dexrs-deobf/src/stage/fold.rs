@@ -324,12 +324,53 @@ impl<'a> Cleaner<'a, '_> {
             }
             Op::Phi { dst, args } => {
                 let ops = self.ir.operands_of(args);
-                let Some(first) = ops.first().and_then(|&a| self.value_of(a)).cloned() else {
+                // A backedge operand of a loop-carried constant phi (e.g. `i = 0; while (...) {
+                // ...; i = 0; }`) may be an unvisited `Op::Const` later in RPO; read literal
+                // `Op::Const` definitions directly as plain constants.
+                let phi_const = |a: ValueId| -> Option<(WireValue, bool)> {
+                    if let Some(w) = self.value_of(a) {
+                        return Some((w.clone(), self.is_plain(a)));
+                    }
+                    let di = self.def_inst(a)?;
+                    let Op::Const { value, .. } = self.ir.inst(di)?.op else {
+                        return None;
+                    };
+                    let w = match value {
+                        ConstValue::I32(x) => WireValue::Int(x),
+                        ConstValue::I64(x) => WireValue::Long(x),
+                        ConstValue::String(_) | ConstValue::Text(_) => {
+                            let units = self.ir.const_string(s, a)?;
+                            WireValue::String(units.into_owned().into_boxed_slice())
+                        }
+                        ConstValue::Class(t) => WireValue::Class(s.type_desc(t).into()),
+                        ConstValue::MethodHandle(_) | ConstValue::MethodType(_) => return None,
+                    };
+                    Some((w, true))
+                };
+                let Some((first, _)) = ops
+                    .iter()
+                    .copied()
+                    .filter(|&a| a != dst)
+                    .find_map(phi_const)
+                else {
                     return Ok(());
                 };
-                let all = ops.iter().all(|&a| {
-                    a == dst || self.value_of(a).is_some_and(|w| same_constant(w, &first))
-                });
+                let mut plain = true;
+                let mut all = true;
+                for &a in ops {
+                    if a == dst {
+                        continue;
+                    }
+                    match phi_const(a) {
+                        Some((w, p)) if same_constant(&w, &first) => {
+                            plain &= p;
+                        }
+                        _ => {
+                            all = false;
+                            break;
+                        }
+                    }
+                }
                 // A phi over one constant is that constant; its uses get a constant of their
                 // own when the arguments are distinct instructions, unless every argument is
                 // a plain value (§6.2): then the phi is plain too and keeps its reads.
@@ -338,7 +379,6 @@ impl<'a> Cleaner<'a, '_> {
                         .unwrap_or_default()
                         .into_owned();
                     let w = retype(&first, &desc);
-                    let plain = ops.iter().all(|&a| a == dst || self.is_plain(a));
                     if plain {
                         self.set_plain(dst);
                     } else if self.has_uses(dst) && !is_reference(&desc) {

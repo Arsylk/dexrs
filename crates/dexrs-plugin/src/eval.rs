@@ -559,6 +559,12 @@ pub trait EvalApkContext: Send + Sync {
     /// Resolves an Android string resource by its 32-bit resource ID.
     fn string_resource(&self, res_id: u32) -> Option<String>;
 
+    /// Resolves a 32-bit Android resource ID by `(name, def_type, def_package)` (for
+    /// `Resources.getIdentifier(String, String, String)`), if `resources.arsc` is available.
+    fn resource_id(&self, _name: &str, _def_type: &str, _def_pkg: &str) -> Option<u32> {
+        None
+    }
+
     /// Reads a file from the APK's `assets/` directory by relative path.
     fn read_asset(&self, path: &str) -> Option<Vec<u8>>;
 

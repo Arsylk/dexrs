@@ -13249,6 +13249,11 @@ impl EvalApkContext for ServerApkContext {
         entry.value.as_deref().map(ToOwned::to_owned)
     }
 
+    fn resource_id(&self, name: &str, def_type: &str, def_pkg: &str) -> Option<u32> {
+        self.resource_table()?
+            .lookup_identifier(name, def_type, def_pkg)
+    }
+
     fn read_asset(&self, path: &str) -> Option<Vec<u8>> {
         let (archive_entry, rel_parts) = normalize_eval_asset_path(path)?;
 

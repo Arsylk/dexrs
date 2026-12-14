@@ -7376,3 +7376,327 @@ fn eval_session_close_project_closes_bound_sessions_and_expired_call_prunes_mapp
     assert!(mgr.close_project(&p2.id).unwrap());
     assert_eq!(fake_eval.take_session_closes(), vec![s3]);
 }
+
+/// Builds a two-package `resources.arsc` defining:
+/// - `0x7f010000`: `com.example.resapp:string/app_name` = `"DemoApp"`
+/// - `0x7f020000`: `com.example.resapp:raw/payload` = `"res/raw/payload.bin"`
+/// - `0x80010000`: `com.example.reslib:string/app_name` = `"LibApp"`
+fn build_w16_resource_id_arsc() -> Vec<u8> {
+    const RES_TABLE_TYPE: u16 = 0x0002;
+    const RES_TABLE_PACKAGE_TYPE: u16 = 0x0200;
+    const RES_TABLE_TYPE_TYPE: u16 = 0x0201;
+    const TYPE_STRING: u8 = 0x03;
+
+    let global_pool = encode_utf16_string_pool(&["DemoApp", "res/raw/payload.bin", "LibApp"]);
+
+    let build_type_chunk = |type_id: u8, entries: &[(u32, u32)]| -> Vec<u8> {
+        let mut config_bytes = vec![0u8; 48];
+        config_bytes[..4].copy_from_slice(&48u32.to_le_bytes());
+        let type_hdr_size = (20 + config_bytes.len()) as u16;
+        let entries_start = u32::from(type_hdr_size) + (entries.len() as u32) * 4;
+        let type_total = entries_start + (entries.len() as u32) * 16;
+        let mut chunk = Vec::with_capacity(type_total as usize);
+        push_chunk_hdr(&mut chunk, RES_TABLE_TYPE_TYPE, type_hdr_size, type_total);
+        chunk.push(type_id);
+        chunk.push(0); // flags
+        chunk.extend_from_slice(&0u16.to_le_bytes());
+        chunk.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(&entries_start.to_le_bytes());
+        chunk.extend_from_slice(&config_bytes);
+        for i in 0..entries.len() {
+            chunk.extend_from_slice(&((i as u32) * 16).to_le_bytes());
+        }
+        for &(key_idx, global_str_idx) in entries {
+            chunk.extend_from_slice(&8u16.to_le_bytes()); // entry.size
+            chunk.extend_from_slice(&0u16.to_le_bytes()); // entry.flags
+            chunk.extend_from_slice(&key_idx.to_le_bytes());
+            chunk.extend_from_slice(&8u16.to_le_bytes()); // Res_value.size
+            chunk.push(0);
+            chunk.push(TYPE_STRING);
+            chunk.extend_from_slice(&global_str_idx.to_le_bytes());
+        }
+        chunk
+    };
+
+    let build_pkg_chunk = |pkg_id: u32,
+                           pkg_name: &str,
+                           types: &[&str],
+                           keys: &[&str],
+                           chunks: &[Vec<u8>]|
+     -> Vec<u8> {
+        let type_pool = encode_utf16_string_pool(types);
+        let key_pool = encode_utf16_string_pool(keys);
+        let pkg_hdr: u16 = 288;
+        let type_strings_off = u32::from(pkg_hdr);
+        let key_strings_off = type_strings_off + type_pool.len() as u32;
+        let chunks_len: u32 = chunks.iter().map(|c| c.len() as u32).sum();
+        let pkg_total = key_strings_off + key_pool.len() as u32 + chunks_len;
+        let mut pkg = Vec::with_capacity(pkg_total as usize);
+        push_chunk_hdr(&mut pkg, RES_TABLE_PACKAGE_TYPE, pkg_hdr, pkg_total);
+        pkg.extend_from_slice(&pkg_id.to_le_bytes());
+        let mut name_units = [0u16; 128];
+        for (dst, u) in name_units.iter_mut().zip(pkg_name.encode_utf16()) {
+            *dst = u;
+        }
+        for u in name_units {
+            pkg.extend_from_slice(&u.to_le_bytes());
+        }
+        pkg.extend_from_slice(&type_strings_off.to_le_bytes());
+        pkg.extend_from_slice(&(types.len() as u32).to_le_bytes());
+        pkg.extend_from_slice(&key_strings_off.to_le_bytes());
+        pkg.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+        pkg.extend_from_slice(&0u32.to_le_bytes());
+        pkg.extend_from_slice(&type_pool);
+        pkg.extend_from_slice(&key_pool);
+        for c in chunks {
+            pkg.extend_from_slice(c);
+        }
+        pkg
+    };
+
+    let pkg1 = build_pkg_chunk(
+        0x7f,
+        "com.example.resapp",
+        &["string", "raw"],
+        &["app_name", "payload"],
+        &[
+            build_type_chunk(1, &[(0, 0)]),
+            build_type_chunk(2, &[(1, 1)]),
+        ],
+    );
+    let pkg2 = build_pkg_chunk(
+        0x80,
+        "com.example.reslib",
+        &["string"],
+        &["app_name"],
+        &[build_type_chunk(1, &[(0, 2)])],
+    );
+
+    let table_total = (12 + global_pool.len() + pkg1.len() + pkg2.len()) as u32;
+    let mut table = Vec::with_capacity(table_total as usize);
+    push_chunk_hdr(&mut table, RES_TABLE_TYPE, 12, table_total);
+    table.extend_from_slice(&2u32.to_le_bytes());
+    table.extend_from_slice(&global_pool);
+    table.extend_from_slice(&pkg1);
+    table.extend_from_slice(&pkg2);
+    table
+}
+
+#[test]
+fn server_apk_context_resource_id_resolves_all_get_identifier_forms() {
+    #[derive(Clone, Debug)]
+    struct ResIdSnapshot {
+        separate_app: Option<u32>,
+        separate_lib: Option<u32>,
+        separate_empty_pkg: Option<u32>,
+        separate_unknown_pkg_multi: Option<u32>,
+        type_slash_name: Option<u32>,
+        type_slash_overrides_def_type: Option<u32>,
+        pkg_type_slash_name_app: Option<u32>,
+        pkg_type_slash_name_lib: Option<u32>,
+        pkg_colon_name_with_def_type: Option<u32>,
+        inline_unknown_pkg_full: Option<u32>,
+        inline_unknown_pkg_with_def_pkg: Option<u32>,
+        inline_unknown_pkg_colon_name: Option<u32>,
+        unknown_name: Option<u32>,
+        wrong_type: Option<u32>,
+        empty_name: Option<u32>,
+        empty_type: Option<u32>,
+        empty_pkg_colon: Option<u32>,
+        trailing_slash: Option<u32>,
+        empty_inline_type: Option<u32>,
+    }
+
+    struct ResIdProbeService {
+        snaps: Mutex<Vec<ResIdSnapshot>>,
+    }
+
+    impl EvalService for ResIdProbeService {
+        fn eval_method(
+            &self,
+            _program: &Program<'_>,
+            _lift: &(dyn Fn(MethodId, &mut Fuel) -> Option<dexrs_ir::MethodIr> + Sync),
+            apk_ctx: Option<&dyn EvalApkContext>,
+            _req: &EvalRequest,
+        ) -> EvalResponse {
+            let ctx = apk_ctx.expect("ServerApkContext must be provided");
+            self.snaps.lock().unwrap().push(ResIdSnapshot {
+                separate_app: ctx.resource_id("app_name", "string", "com.example.resapp"),
+                separate_lib: ctx.resource_id("app_name", "string", "com.example.reslib"),
+                separate_empty_pkg: ctx.resource_id("app_name", "string", ""),
+                separate_unknown_pkg_multi: ctx.resource_id(
+                    "app_name",
+                    "string",
+                    "com.repackaged.other",
+                ),
+                type_slash_name: ctx.resource_id("raw/payload", "", ""),
+                type_slash_overrides_def_type: ctx.resource_id(
+                    "raw/payload",
+                    "string",
+                    "com.example.resapp",
+                ),
+                pkg_type_slash_name_app: ctx.resource_id(
+                    "com.example.resapp:string/app_name",
+                    "",
+                    "",
+                ),
+                pkg_type_slash_name_lib: ctx.resource_id(
+                    "com.example.reslib:string/app_name",
+                    "raw",
+                    "com.example.resapp",
+                ),
+                pkg_colon_name_with_def_type: ctx.resource_id(
+                    "com.example.reslib:app_name",
+                    "string",
+                    "com.example.resapp",
+                ),
+                inline_unknown_pkg_full: ctx.resource_id("com.other:string/app_name", "", ""),
+                inline_unknown_pkg_with_def_pkg: ctx.resource_id(
+                    "com.other:string/app_name",
+                    "",
+                    "com.example.resapp",
+                ),
+                inline_unknown_pkg_colon_name: ctx.resource_id(
+                    "com.other:app_name",
+                    "string",
+                    "com.example.resapp",
+                ),
+                unknown_name: ctx.resource_id("does_not_exist", "string", "com.example.resapp"),
+                wrong_type: ctx.resource_id("app_name", "raw", "com.example.resapp"),
+                empty_name: ctx.resource_id("", "string", "com.example.resapp"),
+                empty_type: ctx.resource_id("app_name", "", "com.example.resapp"),
+                empty_pkg_colon: ctx.resource_id(":string/app_name", "", ""),
+                trailing_slash: ctx.resource_id("com.example.resapp:string/", "", ""),
+                empty_inline_type: ctx.resource_id("com.example.resapp:/app_name", "", ""),
+            });
+            EvalResponse {
+                status: EvalStatus::Void,
+                value: None,
+                threw_class: None,
+                threw_message: None,
+                stack_trace: Vec::new(),
+                refusal: None,
+                trace: Vec::new(),
+                mutated_statics: Vec::new(),
+                fuel_used: 1,
+            }
+        }
+    }
+
+    struct ResIdProbeFactory(Arc<ResIdProbeService>);
+
+    impl HookFactory for ResIdProbeFactory {
+        fn create(
+            &self,
+            _plugins: &[String],
+            _plugin_options: &[(String, String)],
+        ) -> Result<(PluginOptions, Box<dyn HookSession>), String> {
+            Ok((PluginOptions::new(), Box::new(NoopHookSession)))
+        }
+
+        fn eval_service(&self) -> Option<&dyn EvalService> {
+            Some(&*self.0)
+        }
+    }
+
+    let tmp = TempDir::new("w16-server-resource-id");
+    let dex_bytes = fs::read(fixture("java-invoke.dex")).unwrap();
+    let manifest_bytes = build_manifest_axml("com.example.resapp", 16);
+    let arsc_bytes = build_w16_resource_id_arsc();
+
+    // 1. ZIP APK
+    let apk_bytes = build_stored_zip(&[
+        ("classes.dex", &dex_bytes),
+        ("AndroidManifest.xml", &manifest_bytes),
+        ("resources.arsc", &arsc_bytes),
+    ]);
+    let apk_path = tmp.0.join("w16-resid.apk");
+    fs::write(&apk_path, &apk_bytes).unwrap();
+
+    // 2. Unpacked APK directory
+    let unpacked = tmp.0.join("unpacked_w16_resid");
+    fs::create_dir_all(&unpacked).unwrap();
+    fs::write(unpacked.join("classes.dex"), &dex_bytes).unwrap();
+    fs::write(unpacked.join("AndroidManifest.xml"), &manifest_bytes).unwrap();
+    fs::write(unpacked.join("resources.arsc"), &arsc_bytes).unwrap();
+
+    // 3. Single-package repackaged APK (manifest package differs from `resources.arsc` package)
+    let single_arsc = build_single_string_arsc("com.example.orig", "app_name", "OrigApp");
+    let single_apk_bytes = build_stored_zip(&[
+        ("classes.dex", &dex_bytes),
+        ("AndroidManifest.xml", &manifest_bytes),
+        ("resources.arsc", &single_arsc),
+    ]);
+    let single_apk_path = tmp.0.join("w16-resid-single.apk");
+    fs::write(&single_apk_path, &single_apk_bytes).unwrap();
+
+    let probe = Arc::new(ResIdProbeService {
+        snaps: Mutex::new(Vec::new()),
+    });
+    let mgr = ProjectManager::new(
+        DiskCache::new(tmp.0.join("cache")),
+        Arc::new(ResIdProbeFactory(Arc::clone(&probe))),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+
+    for (tag, path) in [
+        ("zip", &apk_path),
+        ("unpacked", &unpacked),
+        ("single", &single_apk_path),
+    ] {
+        let mut spec = ProjectSpec::new(path);
+        spec.project_file = Some(tmp.0.join(format!("{tag}.dexrs-project.json")));
+        let summary = mgr.open_project(spec).unwrap();
+        let (_, _, _, full_desc) = find_sample_methods(&mgr, &summary.id);
+        mgr.eval_method(
+            &summary.id,
+            EvalMethodParams {
+                target: EvalMethodTarget::FullDescriptor(full_desc),
+                ..EvalMethodParams::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    }
+
+    let snaps = probe.snaps.lock().unwrap();
+    assert_eq!(snaps.len(), 3);
+    for (mode, snap) in [("zip", &snaps[0]), ("unpacked", &snaps[1])] {
+        assert_eq!(snap.separate_app, Some(0x7f01_0000), "{mode}");
+        assert_eq!(snap.separate_lib, Some(0x8001_0000), "{mode}");
+        assert_eq!(snap.separate_empty_pkg, Some(0x7f01_0000), "{mode}");
+        assert_eq!(snap.separate_unknown_pkg_multi, None, "{mode}");
+        assert_eq!(snap.type_slash_name, Some(0x7f02_0000), "{mode}");
+        assert_eq!(
+            snap.type_slash_overrides_def_type,
+            Some(0x7f02_0000),
+            "{mode}"
+        );
+        assert_eq!(snap.pkg_type_slash_name_app, Some(0x7f01_0000), "{mode}");
+        assert_eq!(snap.pkg_type_slash_name_lib, Some(0x8001_0000), "{mode}");
+        assert_eq!(
+            snap.pkg_colon_name_with_def_type,
+            Some(0x8001_0000),
+            "{mode}"
+        );
+        assert_eq!(snap.inline_unknown_pkg_full, None, "{mode}");
+        assert_eq!(snap.inline_unknown_pkg_with_def_pkg, None, "{mode}");
+        assert_eq!(snap.inline_unknown_pkg_colon_name, None, "{mode}");
+        assert_eq!(snap.unknown_name, None, "{mode}");
+        assert_eq!(snap.wrong_type, None, "{mode}");
+        assert_eq!(snap.empty_name, None, "{mode}");
+        assert_eq!(snap.empty_type, None, "{mode}");
+        assert_eq!(snap.empty_pkg_colon, None, "{mode}");
+        assert_eq!(snap.trailing_slash, None, "{mode}");
+        assert_eq!(snap.empty_inline_type, None, "{mode}");
+    }
+
+    // Single-package repackaged APK: non-matching `def_pkg` falls back, while inline `pkg:` stays strict.
+    let single_snap = &snaps[2];
+    assert_eq!(single_snap.separate_unknown_pkg_multi, Some(0x7f01_0000));
+    assert_eq!(single_snap.separate_empty_pkg, Some(0x7f01_0000));
+    assert_eq!(single_snap.inline_unknown_pkg_full, None);
+    assert_eq!(single_snap.inline_unknown_pkg_with_def_pkg, None);
+    assert_eq!(single_snap.inline_unknown_pkg_colon_name, None);
+}

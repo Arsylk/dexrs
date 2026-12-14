@@ -457,7 +457,7 @@ impl Cx<'_, '_> {
         let Some(d) = self.declared(v).filter(|d| d.is_reference()) else {
             return base;
         };
-        if let Some((t, false)) = &base {
+        if let Some((t, _)) = &base {
             if self.own_type_wins(v, t, d) {
                 return base;
             }
@@ -510,6 +510,7 @@ impl Cx<'_, '_> {
     /// The type of a phi: the join of its operands, refined to an interface every
     /// operand implements when a use requires it and the join does not reach it.
     fn phi_type(&self, phi: InstId, v: ValueId) -> Option<(Type, bool)> {
+        const MAX_PHI_CHAIN: usize = 8;
         let Some(Op::Phi { args, .. }) = self.ir.inst(phi).map(|x| x.op) else {
             return None;
         };
@@ -536,22 +537,42 @@ impl Cx<'_, '_> {
             });
         }
         let (joined, widened) = acc?;
-        // A use the join does not meet but every operand does: the phi takes that type.
-        for u in self.ref_uses_of(v) {
-            let Some(b) = self.static_bound(&u.bound) else {
-                continue;
-            };
-            if self.erased_subtype(&joined, &b) == Subtype::Yes {
-                continue;
+        // A use the join does not meet (directly, or through a short chain of phis) that
+        // every operand meets: the phi takes that type (e.g. a common interface like
+        // `java.lang.reflect.Type` across `GenericArrayType` and `ParameterizedType`).
+        let mut queue: Vec<ValueId> = Vec::with_capacity(MAX_PHI_CHAIN);
+        queue.push(v);
+        let mut qi = 0usize;
+        while let Some(&cur) = queue.get(qi) {
+            qi += 1;
+            for u in self.ref_uses_of(cur) {
+                let Some(b) = self.static_bound(&u.bound) else {
+                    continue;
+                };
+                if self.erased_subtype(&joined, &b) == Subtype::Yes {
+                    continue;
+                }
+                if !self.charge_len(operands.len()) {
+                    return Some((joined, widened));
+                }
+                let all = operands
+                    .iter()
+                    .all(|o| matches!(o, Type::Null) || self.erased_subtype(o, &b) == Subtype::Yes);
+                if all {
+                    return Some((b, false));
+                }
             }
-            if !self.charge_len(operands.len()) {
-                break;
-            }
-            let all = operands
-                .iter()
-                .all(|o| matches!(o, Type::Null) || self.erased_subtype(o, &b) == Subtype::Yes);
-            if all {
-                return Some((b, false));
+            if queue.len() < MAX_PHI_CHAIN {
+                for &(site, _) in self.uses(cur) {
+                    let UseAt::Inst(inst_id) = site.at else {
+                        continue;
+                    };
+                    if let Some(Op::Phi { dst, .. }) = self.ir.inst(inst_id).map(|x| x.op) {
+                        if !queue.contains(&dst) && queue.len() < MAX_PHI_CHAIN {
+                            queue.push(dst);
+                        }
+                    }
+                }
             }
         }
         Some((joined, widened))

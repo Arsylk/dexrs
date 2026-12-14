@@ -520,6 +520,32 @@ fn string_constructors_and_charsets_fold_only_well_formed_input() {
             .reason,
         Reason::Throws
     );
+    // Deprecated hibyte byte[] constructors (`([BI)V` and `([BIII)V`), widely used by DexGuard.
+    let raw = h.v(&bytes(&[0x41, 0xFF, 0x00, 0x62]));
+    let s6 = new(&mut h);
+    h.call(S, "<init>", "([BI)V", &[s6.clone(), raw.clone(), i(0)])
+        .unwrap();
+    assert_eq!(h.text(&s6), "A\u{00ff}\0b");
+    let s7 = new(&mut h);
+    h.call(S, "<init>", "([BI)V", &[s7.clone(), raw.clone(), i(0x1203)])
+        .unwrap();
+    assert_eq!(h.text(&s7), "\u{0341}\u{03ff}\u{0300}\u{0362}");
+    let s8 = new(&mut h);
+    h.call(
+        S,
+        "<init>",
+        "([BIII)V",
+        &[s8.clone(), raw.clone(), i(0x01), i(1), i(2)],
+    )
+    .unwrap();
+    assert_eq!(h.text(&s8), "\u{01ff}\u{0100}");
+    let s9 = new(&mut h);
+    assert_eq!(
+        h.call(S, "<init>", "([BIII)V", &[s9, raw, i(0), i(3), i(2)])
+            .unwrap_err()
+            .reason,
+        Reason::Throws
+    );
     let x = h.s("\u{e9}");
     assert_eq!(
         ok!(h, S, "getBytes", "()[B", [x.clone()]),
@@ -3250,13 +3276,11 @@ fn p5_android_ports_fold_exactly_and_refuse_elsewhere() {
     );
 }
 
-/// The members §14 leaves unported stay unmodelled (`PointF.length` is `Math.hypot`, §3.6 P15;
-/// `ViewConfiguration.getScrollFriction` reads a resource from android-16.0.0_r1;
-/// `Process.getGidForName` is a native `getgrnam`).
+/// The members §14 leaves unported stay unmodelled (`ViewConfiguration.getScrollFriction`
+/// reads a resource from android-16.0.0_r1; `Process.getGidForName` is a native `getgrnam`).
 #[test]
 fn p5_unported_android_members_have_no_row() {
     for (c, n, d) in [
-        ("Landroid/graphics/PointF;", "length", "(FF)F"),
         (
             "Landroid/view/ViewConfiguration;",
             "getScrollFriction",
@@ -3278,6 +3302,88 @@ fn p5_unported_android_members_have_no_row() {
             r.name
         );
     }
+}
+
+#[test]
+fn pointf_length_exact_and_refused_inputs() {
+    const PF: &str = "Landroid/graphics/PointF;";
+    let mut h = TestHost::new();
+    let f = |v: f32| EvalValue::float(v);
+    let wf = |v: f32| Some(WireValue::Float(v.to_bits()));
+
+    // Exact IEEE 754 / JLS `Math.hypot` special & axis-aligned cases.
+    assert_eq!(ok!(h, PF, "length", "(FF)F", [f(0.0), f(0.0)]), wf(0.0));
+    assert_eq!(ok!(h, PF, "length", "(FF)F", [f(-0.0), f(-0.0)]), wf(0.0));
+    assert_eq!(ok!(h, PF, "length", "(FF)F", [f(0.0), f(-3.5)]), wf(3.5));
+    assert_eq!(ok!(h, PF, "length", "(FF)F", [f(-4.25), f(-0.0)]), wf(4.25));
+    assert_eq!(
+        ok!(
+            h,
+            PF,
+            "length",
+            "(FF)F",
+            [f(f32::NEG_INFINITY), f(f32::NAN)]
+        ),
+        wf(f32::INFINITY)
+    );
+    assert_eq!(
+        ok!(h, PF, "length", "(FF)F", [f(f32::NAN), f(0.0)]),
+        wf(f32::NAN)
+    );
+    // Non-axis finite pairs refuse under §3.6 P15.
+    assert_eq!(
+        why!(h, PF, "length", "(FF)F", [f(3.0), f(4.0)]),
+        Reason::Platform
+    );
+}
+
+#[test]
+fn textutils_index_of_empty_and_non_looping_accepts_opaque_char() {
+    const TU: &str = "Landroid/text/TextUtils;";
+    let mut h = TestHost::new();
+    let empty = h.s("");
+    let op_c = EvalValue::Opaque(crate::value::OpaqueId(1));
+    let op_i = EvalValue::Opaque(crate::value::OpaqueId(2));
+    assert_eq!(
+        ok!(
+            h,
+            TU,
+            "indexOf",
+            "(Ljava/lang/CharSequence;C)I",
+            [empty.clone(), op_c.clone()]
+        ),
+        Some(WireValue::Int(-1))
+    );
+    assert_eq!(
+        ok!(
+            h,
+            TU,
+            "indexOf",
+            "(Ljava/lang/CharSequence;CI)I",
+            [empty.clone(), op_c.clone(), op_i.clone()]
+        ),
+        Some(WireValue::Int(-1))
+    );
+    assert_eq!(
+        ok!(
+            h,
+            TU,
+            "lastIndexOf",
+            "(Ljava/lang/CharSequence;CI)I",
+            [empty.clone(), op_c.clone(), op_i]
+        ),
+        Some(WireValue::Int(-1))
+    );
+    assert_eq!(
+        ok!(
+            h,
+            TU,
+            "indexOf",
+            "(Ljava/lang/CharSequence;CII)I",
+            [empty, op_c, i(0), i(0)]
+        ),
+        Some(WireValue::Int(-1))
+    );
 }
 
 /// Helper to build an `Object[]` on `h`'s heap for `String.format` tests.

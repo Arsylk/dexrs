@@ -2254,6 +2254,20 @@ impl Evaluator<'_, '_> {
                         }
                     };
                 }
+                // `java.security.SecureRandom` and `java.util.UUID` are intentionally NOT on
+                // `tools/jdkhelper/src/jdkhelper/Whitelist.java` (`SecureRandom` is explicitly
+                // listed in `Whitelist.REFUSED` as non-deterministic, and `UUID` is not in
+                // `Whitelist.TABLE`), so they cannot be bridged into `JdkSession` handles and
+                // stay pure-Rust deterministic in `android_packer_sdk`.
+                AndroidObj::Packer(
+                    crate::android_packer_sdk::PackerObj::SecureRandom { .. }
+                    | crate::android_packer_sdk::PackerObj::Uuid { .. },
+                ) => {
+                    return refuse(
+                        Reason::Unrepresentable,
+                        "SecureRandom/UUID are not whitelisted for JdkSession",
+                    );
+                }
                 _ => {}
             }
         }

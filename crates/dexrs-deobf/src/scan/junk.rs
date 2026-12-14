@@ -334,22 +334,26 @@ impl Scanner<'_, '_> {
                 _ => None,
             },
             BinOp::And => {
-                bit = lit == Some(1);
+                bit = a.constant == Some(1) || b.constant == Some(1);
                 combine(af, bf, |x, y| {
-                    if y.is_const(false) {
+                    if y.is_const(false) || x.is_const(false) {
                         Some(Form::even())
                     } else if y.is_const(true) {
                         Some(x.clone())
+                    } else if x.is_const(true) {
+                        Some(y.clone())
                     } else {
                         None
                     }
                 })
             }
             BinOp::Or => combine(af, bf, |x, y| {
-                if y.is_const(true) {
+                if y.is_const(true) || x.is_const(true) {
                     Some(Form::of_const(1))
                 } else if y.is_const(false) {
                     Some(x.clone())
+                } else if x.is_const(false) {
+                    Some(y.clone())
                 } else {
                     None
                 }

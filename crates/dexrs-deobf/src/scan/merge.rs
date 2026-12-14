@@ -2440,7 +2440,22 @@ fn verify_getter_caller_uses(
                 for u in uses.of(v) {
                     charge(fuel, 1)?;
                     let i = match *u {
-                        Use::Term(_) => return Ok(false),
+                        Use::Term(b) => {
+                            if caller_ir.block(b).is_some_and(|blk| {
+                                matches!(
+                                    blk.term,
+                                    Terminator::If {
+                                        cond: dexrs_ir::Cond::Eq | dexrs_ir::Cond::Ne,
+                                        lhs,
+                                        rhs: None,
+                                        ..
+                                    } if lhs == v
+                                )
+                            }) {
+                                continue;
+                            }
+                            return Ok(false);
+                        }
                         Use::Inst(i) => i,
                     };
                     let Some(uinst) = caller_ir.inst(i) else {

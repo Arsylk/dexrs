@@ -5026,3 +5026,548 @@ fn getter_array_subclass_method_handle_and_reflection_fail_closed() {
         "subclass reflection (SubReflGetter.class.getMethod(...)) MUST fail closed in strict mode"
     );
 }
+
+#[test]
+fn dexguard_parity_counters_and_mba_fold_and_slice_soundly() {
+    let smali = r"
+.class public Lcfg/ParityCounters;
+.super Ljava/lang/Object;
+
+.field private static $10:I
+.field private static $11:I
+.field private static broken:I
+
+.method static constructor <clinit>()V
+    .registers 2
+    const/4 v0, 0x0
+    sput v0, Lcfg/ParityCounters;->$10:I
+    const/4 v1, 0x1
+    sput v1, Lcfg/ParityCounters;->$11:I
+    sput v1, Lcfg/ParityCounters;->broken:I
+    return-void
+.end method
+
+# Breaks parity of `broken` (stores even value into initially-odd static).
+.method public static breakParity()V
+    .registers 1
+    const/4 v0, 0x2
+    sput v0, Lcfg/ParityCounters;->broken:I
+    return-void
+.end method
+
+# DexGuard 2-counter parity opaque branch + MBA `(x & 0x79) + (x | 0x79)`:
+# $10 stays even, $11 stays odd, so `($11 + 19) % 2 == 0` is ALWAYS true and
+# `(($10 & 0x79) + ($10 | 0x79)) % 2 != 0` is ALWAYS true.
+.method public static compute(I)I
+    .registers 5
+    sget v0, Lcfg/ParityCounters;->$11:I
+    add-int/lit8 v0, v0, 0x13
+    rem-int/lit16 v1, v0, 0x80
+    sput v1, Lcfg/ParityCounters;->$10:I
+    rem-int/lit8 v0, v0, 0x2
+    if-nez v0, :dead_div
+
+    # MBA addition on $10 (even): (x & 0x79) + (x | 0x79) == x + 0x79 (odd!)
+    sget v0, Lcfg/ParityCounters;->$10:I
+    and-int/lit8 v1, v0, 0x79
+    or-int/lit8 v2, v0, 0x79
+    add-int v1, v1, v2
+    rem-int/lit16 v2, v1, 0x80
+    sput v2, Lcfg/ParityCounters;->$11:I
+    rem-int/lit8 v1, v1, 0x2
+    if-eqz v1, :dead_mba
+
+    add-int/lit8 v3, p0, 0x2a
+    return v3
+
+    :dead_div
+    const/16 v3, 0x35
+    const/4 v4, 0x0
+    div-int/2addr v3, v4
+    return v3
+
+    :dead_mba
+    const/16 v3, 0x3e7
+    return v3
+.end method
+
+# Negative test: `broken` has no parity invariant -> MUST NOT fold branch or slice store.
+.method public static brokenCheck(I)I
+    .registers 3
+    sget v0, Lcfg/ParityCounters;->broken:I
+    rem-int/lit8 v0, v0, 0x2
+    if-nez v0, :odd
+    add-int/lit8 v1, p0, 0x1
+    return v1
+    :odd
+    add-int/lit8 v1, p0, 0x2
+    return v1
+.end method
+";
+    let Some(dex_bytes) =
+        assemble_smali_files("parity_counters", &[("ParityCounters.smali", smali)])
+    else {
+        return;
+    };
+    let artifact =
+        Artifact::from_bytes("parity_counters.dex", Bytes::from(dex_bytes)).expect("artifact");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                entry.is_art_loadable(),
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+
+    let available: [&dyn Plugin; 2] = [&PLUGIN, &CFG_PLUGIN];
+    let opts =
+        PluginOptions::resolve(&available, &[CFG_ID], &[]).expect("resolve cfg-deobf options");
+    let lift = |m: MethodId, fuel: &mut Fuel| dexrs_lift::lift_method(&program, m, fuel).ok();
+    let cx = dexrs_plugin::StageCx {
+        opts: &opts,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let stage: &dyn dexrs_plugin::IrStage = &CFG_PLUGIN;
+    let scans: Vec<_> = program
+        .classes()
+        .map(|c| stage.scan(&program, c.id, &cx, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts = stage.merge(&program, scans, &cx, &mut Fuel::new(10_000_000));
+
+    let s = program.symbols();
+    let cls = s
+        .lookup_type("Lcfg/ParityCounters;")
+        .expect("ParityCounters");
+    let proto = s.lookup_proto_desc("(I)I").expect("(I)I");
+    let compute_m = s.lookup_method(cls, "compute", proto).expect("compute");
+    let broken_m = s
+        .lookup_method(cls, "brokenCheck", proto)
+        .expect("brokenCheck");
+    let clinit_m = s
+        .lookup_method(cls, "<clinit>", s.lookup_proto_desc("()V").expect("()V"))
+        .expect("<clinit>");
+
+    let compute_ir =
+        dexrs_lift::lift_method(&program, compute_m, &mut Fuel::new(5_000_000)).unwrap();
+    let dexrs_plugin::StageOutcome::Cleaned { ir: cleaned, .. } = stage.clean(
+        &program,
+        &*facts,
+        &compute_ir,
+        &cx,
+        &mut Fuel::new(5_000_000),
+    ) else {
+        panic!("expected compute() to be cleaned");
+    };
+    dexrs_ir::verify_with(&cleaned, s).expect("verified");
+    assert!(
+        !has_if(&cleaned),
+        "both DexGuard parity opaque branches (plain + MBA) must fold"
+    );
+    assert!(
+        !has_const_i32(&cleaned, 0x3e7),
+        "dead MBA branch must be pruned"
+    );
+    assert!(
+        !cleaned
+            .insts
+            .iter()
+            .any(|i| matches!(i.op, Op::StaticPut { .. } | Op::StaticGet { .. })),
+        "non-<clinit> parity counter updates ($10/$11) must be sliced away"
+    );
+    assert!(
+        has_const_i32(&cleaned, 0x2a),
+        "real return expression `p0 + 42` must survive"
+    );
+
+    // `<clinit>` MUST keep its initial `$10`/`$11` parity-establishing stores!
+    let clinit_ir = dexrs_lift::lift_method(&program, clinit_m, &mut Fuel::new(5_000_000)).unwrap();
+    let clinit_out = stage.clean(
+        &program,
+        &*facts,
+        &clinit_ir,
+        &cx,
+        &mut Fuel::new(5_000_000),
+    );
+    let clinit_final = match &clinit_out {
+        dexrs_plugin::StageOutcome::Cleaned { ir, .. } => ir,
+        _ => &clinit_ir,
+    };
+    let clinit_sputs = clinit_final
+        .insts
+        .iter()
+        .filter(|i| matches!(i.op, Op::StaticPut { .. }))
+        .count();
+    assert_eq!(
+        clinit_sputs, 3,
+        "<clinit> must preserve initial stores of Parity fields"
+    );
+
+    // `brokenCheck` MUST NOT fold its branch.
+    let broken_ir = dexrs_lift::lift_method(&program, broken_m, &mut Fuel::new(5_000_000)).unwrap();
+    let broken_out = stage.clean(
+        &program,
+        &*facts,
+        &broken_ir,
+        &cx,
+        &mut Fuel::new(5_000_000),
+    );
+    assert!(
+        matches!(broken_out, dexrs_plugin::StageOutcome::Unchanged { .. }),
+        "broken parity counter must NOT be folded or sliced"
+    );
+}
+
+#[test]
+fn hmeatoyster_dead_junk_instance_fields_slice_soundly_with_negative_guards() {
+    let hmeat_smali = r"
+.class public Lcfg/HmeatoysterLike;
+.super Ljava/lang/Object;
+
+.field private o:I
+.field private q:I
+.field private w:I
+.field private p:I
+.field private liveOut:I
+
+.method public constructor <init>()V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    const/4 v0, 0x3
+    iput v0, p0, Lcfg/HmeatoysterLike;->o:I
+    const/4 v0, 0x7
+    iput v0, p0, Lcfg/HmeatoysterLike;->q:I
+    return-void
+.end method
+
+.method public compute(I)I
+    .registers 5
+    iget v0, p0, Lcfg/HmeatoysterLike;->q:I
+    iget v1, p0, Lcfg/HmeatoysterLike;->o:I
+    mul-int v2, v0, v1
+    add-int/lit8 v2, v2, 0xb
+    iput v2, p0, Lcfg/HmeatoysterLike;->w:I
+    xor-int/lit8 v2, v2, 0x55
+    iput v2, p0, Lcfg/HmeatoysterLike;->p:I
+    add-int/lit8 v3, p1, 0x5
+    iput v3, p0, Lcfg/HmeatoysterLike;->liveOut:I
+    return v3
+.end method
+
+.method public getLive()I
+    .registers 2
+    iget v0, p0, Lcfg/HmeatoysterLike;->liveOut:I
+    return v0
+.end method
+
+# Negative NPE guard: nullable parameter `other` MUST NOT have its `iput` sliced!
+.method public static touchOther(Lcfg/HmeatoysterLike;)V
+    .registers 4
+    iget v0, p0, Lcfg/HmeatoysterLike;->q:I
+    iget v1, p0, Lcfg/HmeatoysterLike;->o:I
+    mul-int v2, v0, v1
+    iput v2, p0, Lcfg/HmeatoysterLike;->w:I
+    return-void
+.end method
+";
+    let dto_smali = r"
+.class public Lcfg/PlainDto;
+.super Ljava/lang/Object;
+
+.field private id:I
+.field private count:I
+
+.method public constructor <init>(II)V
+    .registers 3
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput p1, p0, Lcfg/PlainDto;->id:I
+    iput p2, p0, Lcfg/PlainDto;->count:I
+    return-void
+.end method
+";
+    let ser_smali = r"
+.class public Lcfg/SerJunk;
+.super Ljava/lang/Object;
+.implements Ljava/io/Serializable;
+
+.field private a:I
+.field private b:I
+
+.method public constructor <init>()V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    const/4 v0, 0x3
+    iput v0, p0, Lcfg/SerJunk;->a:I
+    return-void
+.end method
+
+.method public run()V
+    .registers 2
+    iget v0, p0, Lcfg/SerJunk;->a:I
+    add-int/lit8 v0, v0, 0x1
+    iput v0, p0, Lcfg/SerJunk;->b:I
+    return-void
+.end method
+";
+    let Some(dex_bytes) = assemble_smali_files(
+        "hmeatoyster_junk",
+        &[
+            ("HmeatoysterLike.smali", hmeat_smali),
+            ("PlainDto.smali", dto_smali),
+            ("SerJunk.smali", ser_smali),
+        ],
+    ) else {
+        return;
+    };
+    let artifact =
+        Artifact::from_bytes("hmeatoyster_junk.dex", Bytes::from(dex_bytes)).expect("artifact");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                entry.is_art_loadable(),
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+
+    let available: [&dyn Plugin; 2] = [&PLUGIN, &CFG_PLUGIN];
+    let opts =
+        PluginOptions::resolve(&available, &[CFG_ID], &[]).expect("resolve cfg-deobf options");
+    let lift = |m: MethodId, fuel: &mut Fuel| dexrs_lift::lift_method(&program, m, fuel).ok();
+    let cx = dexrs_plugin::StageCx {
+        opts: &opts,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let stage: &dyn dexrs_plugin::IrStage = &CFG_PLUGIN;
+    let scans: Vec<_> = program
+        .classes()
+        .map(|c| stage.scan(&program, c.id, &cx, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts = stage.merge(&program, scans, &cx, &mut Fuel::new(10_000_000));
+
+    let s = program.symbols();
+    let hm_cls = s
+        .lookup_type("Lcfg/HmeatoysterLike;")
+        .expect("HmeatoysterLike");
+    let compute_m = s
+        .lookup_method(hm_cls, "compute", s.lookup_proto_desc("(I)I").unwrap())
+        .unwrap();
+    let touch_other_m = s
+        .lookup_method(
+            hm_cls,
+            "touchOther",
+            s.lookup_proto_desc("(Lcfg/HmeatoysterLike;)V").unwrap(),
+        )
+        .unwrap();
+    let dto_cls = s.lookup_type("Lcfg/PlainDto;").expect("PlainDto");
+    let dto_init = s
+        .lookup_method(dto_cls, "<init>", s.lookup_proto_desc("(II)V").unwrap())
+        .unwrap();
+    let ser_cls = s.lookup_type("Lcfg/SerJunk;").expect("SerJunk");
+    let ser_run = s
+        .lookup_method(ser_cls, "run", s.lookup_proto_desc("()V").unwrap())
+        .unwrap();
+
+    // 1. `HmeatoysterLike.compute`: `w` and `p` writes + dead `q`/`o` reads + arithmetic MUST slice,
+    //    while `this.liveOut = p1 + 5` MUST remain!
+    let compute_ir =
+        dexrs_lift::lift_method(&program, compute_m, &mut Fuel::new(5_000_000)).unwrap();
+    let dexrs_plugin::StageOutcome::Cleaned { ir: cleaned, .. } = stage.clean(
+        &program,
+        &*facts,
+        &compute_ir,
+        &cx,
+        &mut Fuel::new(5_000_000),
+    ) else {
+        panic!("expected HmeatoysterLike.compute to be cleaned");
+    };
+    dexrs_ir::verify_with(&cleaned, s).expect("verified");
+    let remaining_iputs: Vec<_> = cleaned
+        .insts
+        .iter()
+        .filter_map(|i| match i.op {
+            Op::InstancePut { field, .. } => {
+                s.get_field(field).and_then(|fs| s.get_string(fs.name))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        remaining_iputs,
+        vec!["liveOut"],
+        "only liveOut write may survive; dead junk writes w/p must be sliced"
+    );
+    assert!(
+        !cleaned
+            .insts
+            .iter()
+            .any(|i| matches!(i.op, Op::InstanceGet { .. })),
+        "dead junk reads q/o on non-null `this` must be pruned too"
+    );
+
+    // 2. `touchOther(nullable)`: receiver is nullable param -> MUST NOT slice (preserves NPE!).
+    let touch_ir =
+        dexrs_lift::lift_method(&program, touch_other_m, &mut Fuel::new(5_000_000)).unwrap();
+    let touch_out = stage.clean(&program, &*facts, &touch_ir, &cx, &mut Fuel::new(5_000_000));
+    assert!(
+        matches!(touch_out, dexrs_plugin::StageOutcome::Unchanged { .. }),
+        "nullable parameter receiver must NOT have iput/iget sliced"
+    );
+
+    // 3. `PlainDto.<init>`: plain constructor-only field stores -> MUST NOT slice (DTO safety!).
+    let dto_ir = dexrs_lift::lift_method(&program, dto_init, &mut Fuel::new(5_000_000)).unwrap();
+    let dto_out = stage.clean(&program, &*facts, &dto_ir, &cx, &mut Fuel::new(5_000_000));
+    assert!(
+        matches!(dto_out, dexrs_plugin::StageOutcome::Unchanged { .. }),
+        "plain DTO constructor fields must NOT be sliced"
+    );
+
+    // 4. `SerJunk.run`: Serializable class -> MUST NOT slice!
+    let ser_ir = dexrs_lift::lift_method(&program, ser_run, &mut Fuel::new(5_000_000)).unwrap();
+    let ser_out = stage.clean(&program, &*facts, &ser_ir, &cx, &mut Fuel::new(5_000_000));
+    assert!(
+        matches!(ser_out, dexrs_plugin::StageOutcome::Unchanged { .. }),
+        "Serializable class fields must NOT be sliced"
+    );
+}
+
+#[test]
+fn dexguard_null_checked_byte_table_and_hibyte_string_decryptor_folds() {
+    let smali = r"
+.class public Lcfg/DgTable;
+.super Ljava/lang/Object;
+
+.field private static final $$c:[B
+
+.method static constructor <clinit>()V
+    .registers 1
+    const/4 v0, 0x4
+    new-array v0, v0, [B
+    fill-array-data v0, :arr
+    sput-object v0, Lcfg/DgTable;->$$c:[B
+    return-void
+    :arr
+    .array-data 1
+        0x1t
+        0x2t
+        0x3t
+        0x4t
+    .end array-data
+.end method
+
+.method private static $$g(I)Ljava/lang/String;
+    .registers 6
+    sget-object v0, Lcfg/DgTable;->$$c:[B
+    const/4 v1, 0x2
+    new-array v2, v1, [B
+    if-eqz v0, :null_branch
+    const/4 v3, 0x0
+    aget-byte v4, v0, v3
+    add-int/2addr v4, p0
+    int-to-byte v4, v4
+    aput-byte v4, v2, v3
+    const/4 v3, 0x1
+    aget-byte v4, v0, v3
+    add-int/2addr v4, p0
+    int-to-byte v4, v4
+    aput-byte v4, v2, v3
+    new-instance v0, Ljava/lang/String;
+    const/4 v3, 0x0
+    invoke-direct {v0, v2, v3}, Ljava/lang/String;-><init>([BI)V
+    return-object v0
+    :null_branch
+    const-string v0, ''
+    return-object v0
+.end method
+
+.method public static greeting()Ljava/lang/String;
+    .registers 1
+    const/16 v0, 0x40
+    invoke-static {v0}, Lcfg/DgTable;->$$g(I)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"
+    .replace("''", "\"\"");
+    let Some(dex_bytes) = assemble_smali_files("dg_table", &[("DgTable.smali", &smali)]) else {
+        return;
+    };
+    let artifact = Artifact::from_bytes("dg_table.dex", Bytes::from(dex_bytes)).expect("artifact");
+    let entries = artifact.dex_entries().expect("entries");
+    let mut program = Program::new();
+    program.set_framework(framework()).expect("framework");
+    for entry in &entries {
+        program
+            .add_dex_with(
+                &entry.to_string(),
+                entry.open().expect("dex"),
+                Role::Primary,
+                entry.is_art_loadable(),
+            )
+            .expect("add dex");
+    }
+    program.finish().expect("finish");
+    program.build_xrefs();
+
+    let available: [&dyn Plugin; 2] = [&PLUGIN, &CFG_PLUGIN];
+    let opts = PluginOptions::resolve(&available, &[ID, CFG_ID], &["string-decrypt.min-sdk=21"])
+        .expect("resolve options");
+    let lift = |m: MethodId, fuel: &mut Fuel| dexrs_lift::lift_method(&program, m, fuel).ok();
+    let cx = dexrs_plugin::StageCx {
+        opts: &opts,
+        jdk: None,
+        pipelines: None,
+        lift: &lift,
+    };
+    let stage: &dyn dexrs_plugin::IrStage = &PLUGIN;
+    let scans: Vec<_> = program
+        .classes()
+        .map(|c| stage.scan(&program, c.id, &cx, &mut Fuel::new(10_000_000)))
+        .collect();
+    let facts = stage.merge(&program, scans, &cx, &mut Fuel::new(10_000_000));
+
+    let s = program.symbols();
+    let cls = s.lookup_type("Lcfg/DgTable;").expect("DgTable");
+    let greeting_m = s
+        .lookup_method(
+            cls,
+            "greeting",
+            s.lookup_proto_desc("()Ljava/lang/String;").unwrap(),
+        )
+        .unwrap();
+    let ir = dexrs_lift::lift_method(&program, greeting_m, &mut Fuel::new(5_000_000)).unwrap();
+    let dexrs_plugin::StageOutcome::Cleaned {
+        ir: cleaned,
+        record,
+    } = stage.clean(&program, &*facts, &ir, &cx, &mut Fuel::new(5_000_000))
+    else {
+        panic!("expected DgTable.greeting() to fold via $$g and String([BI)V");
+    };
+    dexrs_ir::verify_with(&cleaned, s).expect("verified");
+    assert!(
+        record
+            .folds
+            .iter()
+            .any(|f| { f.value.as_ref() == Some(&dexrs_plugin::WireValue::string("AB")) }),
+        "expected greeting() to fold to \"AB\" (0x41, 0x42); folds: {:?}",
+        record.folds
+    );
+}

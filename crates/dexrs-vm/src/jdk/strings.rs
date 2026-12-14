@@ -645,6 +645,29 @@ fn string_init(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
             let (b, e) = range_of(int(args, 2)?, int(args, 3)?, c.len())?;
             Rc::from(sub(&c, b, e)?)
         }
+        "([BI)V" => {
+            let b = super::bytes(host, args, 1)?;
+            let hi = ((int(args, 2)? as u32 & 0xFF) << 8) as u16;
+            check_len(host, b.len())?;
+            host.charge(b.len() as u64)?;
+            b.iter()
+                .map(|&x| hi | u16::from(x as u8))
+                .collect::<Vec<u16>>()
+                .into()
+        }
+        "([BIII)V" => {
+            let b = super::bytes(host, args, 1)?;
+            let hi = ((int(args, 2)? as u32 & 0xFF) << 8) as u16;
+            let (from, to) = range_of(int(args, 3)?, int(args, 4)?, b.len())?;
+            check_len(host, to - from)?;
+            host.charge((to - from) as u64)?;
+            b.get(from..to)
+                .unwrap_or(&[])
+                .iter()
+                .map(|&x| hi | u16::from(x as u8))
+                .collect::<Vec<u16>>()
+                .into()
+        }
         d if d.starts_with("([B") => {
             let b = super::bytes(host, args, 1)?;
             let (from, to, cs_at) = if d.starts_with("([BII") {

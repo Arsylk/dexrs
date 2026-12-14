@@ -1187,6 +1187,20 @@ impl<'a, 'p> MethodScanner<'a, 'p> {
                         {
                             continue;
                         }
+                        // A null check (`if-eqz` / `if-nez`) neither mutates nor escapes the array.
+                        if ir.block(b).is_some_and(|blk| {
+                            matches!(
+                                blk.term,
+                                Terminator::If {
+                                    cond: dexrs_ir::Cond::Eq | dexrs_ir::Cond::Ne,
+                                    lhs,
+                                    rhs: None,
+                                    ..
+                                } if lhs == v
+                            )
+                        }) {
+                            continue;
+                        }
                         return Some(false);
                     }
                     Use::Inst(i) => i,

@@ -3229,6 +3229,201 @@ fn a_phi_with_more_than_65535_operands_types_every_one() {
     assert_eq!(t.value(phi), &prim(Prim::Int));
 }
 
+#[test]
+fn aget_boolean_in_int_or_converts_without_bottom() {
+    // `(acc << 1) | arr[i]` compiled by d8/R8 to `aget-boolean` fed directly into `or-int`.
+    // `Con::Logic` runs after `gen_arrays` pins `aget-boolean` to `Z`, so the boolean operand
+    // keeps `Z` and receives a `BoolToInt` repair rather than hitting `Bottom`.
+    let p = program("java-arrays.dex");
+    let ids = Ids { p: &p };
+    let m = own_arrays(&ids);
+    let mut b = Build::new(m);
+    let e = b.block();
+    let arr = b.param(TypeHint::Exact(ids.ty("[Z")));
+    let acc = b.param(TypeHint::Exact(ids.ty("I")));
+    let one = b.i32(e, 1);
+    let zero = b.i32(e, 0);
+    let shifted = b.op(e, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::Shl,
+        kind: NumKind::Int,
+        lhs: acc,
+        rhs: one,
+    });
+    let bit = b.op(e, TypeHint::Int32, |dst| Op::ArrayGet {
+        dst,
+        kind: ElemKind::Boolean,
+        array: arr,
+        index: zero,
+    });
+    let combined = b.op(e, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::Or,
+        kind: NumKind::Int,
+        lhs: shifted,
+        rhs: bit,
+    });
+    b.term(e, Terminator::Return(Some(combined)));
+    let ir = b.finish();
+    let or_inst = ir.value(combined).unwrap().def.inst().unwrap();
+    let decl = declared(
+        m,
+        vec![Type::Array(Box::new(prim(Prim::Boolean))), prim(Prim::Int)],
+        prim(Prim::Int),
+    );
+    let t = infer(&p, &ir, &decl);
+    assert!(
+        !t.has_bottom(),
+        "aget-boolean in or-int must not yield Bottom"
+    );
+    assert_eq!(t.value(bit), &prim(Prim::Boolean));
+    assert_eq!(t.value(combined), &prim(Prim::Int));
+    let r = t
+        .repair_at(site(or_inst, 1))
+        .expect("boolean operand of or-int gets BoolToInt repair");
+    assert_eq!(r.kind, RepairKind::Boolean);
+    assert_eq!(r.conversion, Conversion::BoolToInt);
+}
+
+#[test]
+fn stale_parameter_range_gives_way_to_external_class_with_unknown_subtyping() {
+    // d8 --release / R8 leaves only parameter debug ranges spanning the whole method; when an
+    // external class (whose hierarchy against the parameter class is Unknown because neither
+    // is defined in the program) reuses a parameter's register, the bytecode's own type wins
+    // and Marks::DECLARED_CONFLICT is set.
+    let p = program("java-types.dex");
+    let ids = Ids { p: &p };
+    let m = own(&ids);
+    let str_ty = ids.ty("Ljava/lang/String;");
+    let cs_ty = ids.ty("Ljava/lang/CharSequence;");
+    assert_eq!(p.is_subtype(cs_ty, str_ty), dexrs_model::Subtype::Unknown);
+    let mut b = Build::new(m);
+    let e = b.block();
+    let p0 = b.param(TypeHint::Exact(str_ty));
+    let cast = b.op(e, TypeHint::Exact(cs_ty), |dst| Op::CheckCast {
+        dst,
+        obj: p0,
+        ty: cs_ty,
+    });
+    b.term(e, Terminator::Return(None));
+    let ir = b.finish();
+    let mut decl = declared(m, vec![Type::class(str_ty)], prim(Prim::Void));
+    decl.locals = vec![Some(Type::class(str_ty))];
+    decl.bindings = bind_l0(&[(p0, 0), (cast, 2)]);
+    let t = infer(&p, &ir, &decl);
+    assert_eq!(t.value(cast), &Type::class(cs_ty));
+    assert!(t.marks(cast).contains(Marks::DECLARED_CONFLICT));
+}
+
+#[test]
+fn stale_parameter_range_at_loop_header_phi_gives_way_to_exception() {
+    // Tail-recursive loop back to code unit 0: parameter `l0: Object` binds the loop-header
+    // phi `v1` at @0000 rather than `v0 = param 0`. A later `Throwable` reusing `l0`'s
+    // register must still keep `Throwable` rather than widening to `Object`.
+    let p = program("java-types.dex");
+    let ids = Ids { p: &p };
+    let m = own(&ids);
+    let obj_ty = ids.ty("Ljava/lang/Object;");
+    let throwable_ty = ids.ty("Ljava/lang/Throwable;");
+    let mut b = Build::new(m);
+    let entry = b.block();
+    let header = b.block();
+    let handler = b.block();
+    let p0 = b.param(TypeHint::Exact(obj_ty));
+    b.goto(entry, header);
+    let (loop_v, loop_phi) = b.phi(header, TypeHint::Ref);
+    b.b.set_phi_args(loop_phi, &[p0, loop_v]);
+    b.b.add_catch(header, None, handler);
+    b.goto(header, header);
+    let ex = b.op(handler, TypeHint::Exact(throwable_ty), |dst| {
+        Op::Exception { dst }
+    });
+    b.term(handler, Terminator::Throw(ex));
+    let ir = b.finish();
+    let mut decl = declared(m, vec![Type::class(obj_ty)], prim(Prim::Void));
+    decl.locals = vec![Some(Type::class(obj_ty))];
+    decl.bindings = vec![
+        LocalBinding {
+            local: LocalRangeId(0),
+            value: loop_v,
+            at: CodeUnit(0),
+        },
+        LocalBinding {
+            local: LocalRangeId(0),
+            value: ex,
+            at: CodeUnit(4),
+        },
+    ];
+    let t = infer(&p, &ir, &decl);
+    assert_eq!(t.value(ex), &Type::class(throwable_ty));
+}
+
+#[test]
+fn chained_phi_of_interfaces_specialises_to_common_return_interface() {
+    // `phi1 = phi(Plus, IntOp$1)` (no direct use other than `phi2`, both implementing `IntOp`)
+    // feeding `phi2 = phi(phi1, IntOp)` returned as `IntOp`: both phis specialise to `IntOp`
+    // instead of widening to `Object`.
+    let raw = read("java-interfaces.dex");
+    let mut p = Program::new();
+    p.add_dex(
+        "java-interfaces.dex",
+        Dex::open(&raw).unwrap(),
+        Role::Primary,
+    )
+    .unwrap();
+    p.finish().unwrap();
+    let m = p
+        .classes()
+        .find_map(|c| c.methods.first().map(|md| md.id))
+        .unwrap();
+    let s = p.symbols();
+    let iface = s
+        .lookup_type("Lfx/java/interfaces/Interfaces$IntOp;")
+        .unwrap();
+    let impl1 = s
+        .lookup_type("Lfx/java/interfaces/Interfaces$Plus;")
+        .unwrap();
+    let impl2 = s
+        .lookup_type("Lfx/java/interfaces/Interfaces$IntOp$1;")
+        .unwrap();
+    let z_ty = s.lookup_type("Z").unwrap();
+    let mut b = Build::new(m);
+    let z = b.param(TypeHint::Exact(z_ty));
+    let a = b.param(TypeHint::Exact(impl1));
+    let bb = b.param(TypeHint::Exact(impl2));
+    let c = b.param(TypeHint::Exact(iface));
+    let e = b.block();
+    let b1 = b.block();
+    let b2 = b.block();
+    let j1 = b.block();
+    let b3 = b.block();
+    let j2 = b.block();
+    branch(&mut b, e, z, b1, b3);
+    branch(&mut b, b1, z, b2, j1);
+    b.goto(b2, j1);
+    let (phi1, p1) = b.phi(j1, TypeHint::Ref);
+    b.b.set_phi_args(p1, &[a, bb]);
+    b.goto(j1, j2);
+    b.goto(b3, j2);
+    let (phi2, p2) = b.phi(j2, TypeHint::Ref);
+    b.b.set_phi_args(p2, &[phi1, c]);
+    b.term(j2, Terminator::Return(Some(phi2)));
+    let ir = b.finish();
+    let decl = declared(
+        m,
+        vec![
+            prim(Prim::Boolean),
+            Type::class(impl1),
+            Type::class(impl2),
+            Type::class(iface),
+        ],
+        Type::class(iface),
+    );
+    let t = infer(&p, &ir, &decl);
+    assert_eq!(t.value(phi1), &Type::class(iface));
+    assert_eq!(t.value(phi2), &Type::class(iface));
+}
+
 // ---- docs/KOTLIN.md §2.3: the nullability dataflow of a Kotlin method ----
 
 mod nullness;

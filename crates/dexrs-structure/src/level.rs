@@ -476,14 +476,17 @@ impl Level<'_, '_, '_, '_, '_> {
             self.order()?;
             self.dominators()?;
             self.number_dom_tree()?;
-            let Some((_, v)) = self.irreducible_edge() else {
+            let Some((iu, iv)) = self.irreducible_edge() else {
                 break;
             };
             rounds += 1;
             let live = self.nodes.iter().filter(|n| !n.dead).count();
-            let block = self.nodes.get(v).map_or(self.sh.cx.ir.entry, |n| n.entry);
+            let block = self.nodes.get(iv).map_or(self.sh.cx.ir.entry, |n| n.entry);
             let limit = original.saturating_mul(4).saturating_add(64);
-            if rounds > 32 || live > limit || !self.split_sccs(limit)? {
+            if rounds > 32
+                || live > limit
+                || (!self.split_sccs(limit, None)? && !self.split_sccs(limit, Some((iu, iv)))?)
+            {
                 return Err(Error::Irreducible { block });
             }
         }
@@ -494,9 +497,19 @@ impl Level<'_, '_, '_, '_, '_> {
         Ok(())
     }
 
+    /// Whether edge `(u, v)` is a reducible back-edge to a header that encloses the
+    /// irreducible edge `outer_of`: ignoring only those edges breaks enclosing outer loops
+    /// open so an inner irreducible SCC becomes visible without detaching any inner loop.
+    fn skip_outer_back(&self, u: usize, v: usize, outer_of: Option<(usize, usize)>) -> bool {
+        outer_of.is_some_and(|(iu, iv)| {
+            self.is_back(u, v) && self.dominates(v, iu) && self.dominates(v, iv)
+        })
+    }
+
     /// The strongly connected components of the reachable nodes (Tarjan's algorithm,
-    /// without recursion), as lists of nodes.
-    fn sccs(&mut self) -> Result<Vec<Vec<usize>>> {
+    /// without recursion), as lists of nodes, optionally skipping back-edges to headers
+    /// enclosing `outer_of`.
+    fn sccs(&mut self, outer_of: Option<(usize, usize)>) -> Result<Vec<Vec<usize>>> {
         let n = self.nodes.len();
         let mut index = vec![NONE; n];
         let mut low = vec![0usize; n];
@@ -521,8 +534,14 @@ impl Level<'_, '_, '_, '_, '_> {
                         *o = true;
                     }
                 }
-                let succ = self.next_succ(x, i);
-                self.sh.cx.charge(1)?;
+                let mut succ = None;
+                while let Some(s) = self.next_succ(x, i) {
+                    self.sh.cx.charge(1)?;
+                    if !self.skip_outer_back(x, s, outer_of) {
+                        succ = Some(s);
+                        break;
+                    }
+                }
                 if let Some(s) = succ {
                     if index.get(s) == Some(&NONE) {
                         work.push((s, 0));
@@ -559,24 +578,57 @@ impl Level<'_, '_, '_, '_, '_> {
         Ok(out)
     }
 
-    /// Splits every strongly connected component with several entries: one copy of the
-    /// component per entry but the first, each entered only by the outside edges of its
-    /// entry (tail duplication in the region tree). Returns whether anything changed;
-    /// fails when the copies would take the live nodes past `limit`.
-    fn split_sccs(&mut self, limit: usize) -> Result<bool> {
-        let comps = self.sccs()?;
+    /// Nodes of component `ci` (other than `header`) reachable inside `ci` from `entries`
+    /// other than `header` without passing through `header`.
+    fn peel_set(
+        &mut self,
+        comp_of: &[usize],
+        ci: usize,
+        entries: &[usize],
+        header: usize,
+    ) -> Result<Vec<usize>> {
+        let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut stack: Vec<usize> = Vec::new();
+        let mut peel: Vec<usize> = Vec::new();
+        for &e in entries {
+            if e != header && seen.insert(e) {
+                stack.push(e);
+                peel.push(e);
+            }
+        }
+        while let Some(x) = stack.pop() {
+            let succs: Vec<usize> = self.succ_nodes(x).collect();
+            self.sh.cx.charge(succs.len() as u64 + 1)?;
+            for v in succs {
+                if v != header && comp_of.get(v).copied().unwrap_or(NONE) == ci && seen.insert(v) {
+                    stack.push(v);
+                    peel.push(v);
+                }
+            }
+        }
+        Ok(peel)
+    }
+
+    /// Splits every strongly connected component with several entries via controlled node
+    /// splitting: pick one entry `h` (forcing `0` when the region entry is in the SCC, else
+    /// minimizing the peel set), make one copy of the subgraph of the SCC reachable from the
+    /// remaining entries without passing through `h`, redirect outside edges of those entries
+    /// to the copy, and let edges to `h` from the copy return to original `h`. Thus original
+    /// `S` has unique entry `h` and growth is strictly `< |S|` per SCC (instead of
+    /// `(|E| - 1) * |S|`). Returns whether anything changed; fails when the copy would take
+    /// the live nodes past `limit`.
+    fn split_sccs(&mut self, limit: usize, outer_of: Option<(usize, usize)>) -> Result<bool> {
+        let comps = self.sccs(outer_of)?;
         let n = self.nodes.len();
-        // The component of each node of a multi-node component, and its position there.
+        // The component of each node of a multi-node component.
         let mut comp_of = vec![NONE; n];
-        let mut pos = vec![0usize; n];
         for (ci, comp) in comps.iter().enumerate() {
             if comp.len() < 2 {
                 continue;
             }
-            for (k, &x) in comp.iter().enumerate() {
-                if let (Some(c), Some(p)) = (comp_of.get_mut(x), pos.get_mut(x)) {
+            for &x in comp {
+                if let Some(c) = comp_of.get_mut(x) {
                     *c = ci;
-                    *p = k;
                 }
             }
         }
@@ -591,6 +643,9 @@ impl Level<'_, '_, '_, '_, '_> {
             edges += node.succs.len() as u64 + 1;
             for (k, (t, _)) in node.succs.iter().enumerate() {
                 if let Tgt::Node(v) = *t {
+                    if self.skip_outer_back(u, v, outer_of) {
+                        continue;
+                    }
                     let cv = comp(v, &comp_of);
                     if cv != NONE && cv != comp(u, &comp_of) {
                         into.entry(v).or_default().push((u, k));
@@ -601,6 +656,7 @@ impl Level<'_, '_, '_, '_, '_> {
         self.sh.cx.charge(edges)?;
         let mut live = self.nodes.iter().filter(|x| !x.dead).count();
         let mut changed = false;
+        let mut peel_pos = vec![NONE; n];
         for (ci, members) in comps.iter().enumerate() {
             if members.len() < 2 {
                 continue;
@@ -614,46 +670,85 @@ impl Level<'_, '_, '_, '_, '_> {
                 continue;
             }
             entries.sort_by_key(|&e| self.num(e));
-            // Every copy is made before the limit is checked again: check it first.
-            let grows = (entries.len() - 1).saturating_mul(members.len());
-            if live.saturating_add(grows) > limit {
+            // Region entry 0 has no outside edge to redirect, so it must stay as the header.
+            // Otherwise prefer the earliest-RPO entry (naturally the loop header on coroutine
+            // state machines); only probe up to 3 other candidates if the first peel would
+            // exceed `limit`.
+            let first = entries.first().copied().unwrap_or(0);
+            let mut header = first;
+            let mut peel = self.peel_set(&comp_of, ci, &entries, first)?;
+            if first != 0 && live.saturating_add(peel.len()) > limit {
+                for &cand in entries.iter().skip(1).take(3) {
+                    let p = self.peel_set(&comp_of, ci, &entries, cand)?;
+                    if p.len() < peel.len() {
+                        header = cand;
+                        peel = p;
+                        if live.saturating_add(peel.len()) <= limit {
+                            break;
+                        }
+                    }
+                }
+            }
+            if peel.is_empty() {
+                continue;
+            }
+            if live.saturating_add(peel.len()) > limit {
                 let block = entries
                     .first()
                     .and_then(|&e| self.nodes.get(e))
                     .map_or(self.sh.cx.ir.entry, |x| x.entry);
                 return Err(Error::Irreducible { block });
             }
-            for &e in entries.iter().skip(1) {
-                let base = self.nodes.len();
-                for &x in members {
-                    let copy = self.nodes.get(x).cloned();
-                    let Some(mut c) = copy else { continue };
-                    self.sh.cx.charge(c.succs.len() as u64 + 1)?;
-                    let new = base + pos.get(x).copied().unwrap_or(0);
-                    for (k, (t, _)) in c.succs.iter_mut().enumerate() {
-                        let Tgt::Node(v) = *t else { continue };
+            for (k, &x) in peel.iter().enumerate() {
+                if let Some(slot) = peel_pos.get_mut(x) {
+                    *slot = k;
+                }
+            }
+            let base = self.nodes.len();
+            for &x in &peel {
+                let copy = self.nodes.get(x).cloned();
+                let Some(mut c) = copy else { continue };
+                self.sh.cx.charge(c.succs.len() as u64 + 1)?;
+                let new = base + peel_pos.get(x).copied().unwrap_or(0);
+                for (k, (t, _)) in c.succs.iter_mut().enumerate() {
+                    let Tgt::Node(v) = *t else { continue };
+                    let pv = peel_pos.get(v).copied().unwrap_or(NONE);
+                    if pv == NONE {
                         let cv = comp(v, &comp_of);
-                        if cv == ci {
-                            *t = Tgt::Node(base + pos.get(v).copied().unwrap_or(0));
-                        } else if cv != NONE {
+                        if cv != NONE && cv != ci && !self.skip_outer_back(x, v, outer_of) {
                             // The copy also enters another component: it is retargeted
                             // with the original's edges when that component is split.
                             into.entry(v).or_default().push((new, k));
                         }
+                    } else {
+                        *t = Tgt::Node(base + pv);
                     }
-                    self.nodes.push(c);
                 }
-                // Outside edges into e now enter the copy.
-                let e_copy = base + pos.get(e).copied().unwrap_or(0);
+                self.nodes.push(c);
+            }
+            // Outside edges into every secondary entry now enter the copy.
+            for &e in &entries {
+                if e == header {
+                    continue;
+                }
+                let Some(pe) = peel_pos.get(e).copied().filter(|&p| p != NONE) else {
+                    continue;
+                };
+                let e_copy = base + pe;
                 for &(u, k) in into.get(&e).map_or(&[][..], Vec::as_slice) {
                     if let Some(slot) = self.nodes.get_mut(u).and_then(|x| x.succs.get_mut(k)) {
                         slot.0 = Tgt::Node(e_copy);
                     }
                 }
                 self.sh.cx.charge(into.get(&e).map_or(0, Vec::len) as u64)?;
-                live += members.len();
-                changed = true;
             }
+            for &x in &peel {
+                if let Some(slot) = peel_pos.get_mut(x) {
+                    *slot = NONE;
+                }
+            }
+            live += peel.len();
+            changed = true;
         }
         Ok(changed)
     }

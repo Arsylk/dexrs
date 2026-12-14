@@ -38,9 +38,10 @@ const HARD_LIMIT: u64 = 1 << 25;
 
 /// Priority levels of the constraints.
 const DEFS: usize = 0;
-const JOINS: usize = 1;
-const DECLARED: usize = 2;
-const USES: usize = 3;
+const LOGIC: usize = 1;
+const JOINS: usize = 2;
+const DECLARED: usize = 3;
+const USES: usize = 4;
 
 /// The integral category of the verifier: `boolean`, `byte`, `char`, `short`, `int`.
 const INTEGRAL: Candidates = Candidates::INT_FAMILY.union(Candidates::Z);
@@ -207,7 +208,7 @@ struct Cx<'c, 'a> {
     /// The constraints to add, in priority order, with their roles: what definitions,
     /// hints and the verifier's operand categories prove; the phi joins; the declared
     /// types of locals; what uses require.
-    pending: [Vec<(Con, Role)>; 4],
+    pending: [Vec<(Con, Role)>; 5],
     solver: Solver,
     /// Rejected constraints, in order.
     rejected: Vec<Role>,
@@ -293,7 +294,7 @@ impl<'c, 'a> Cx<'c, 'a> {
             ref_uses: Vec::new(),
             ref_use_start: Vec::new(),
             ref_use_list: Vec::new(),
-            pending: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            pending: [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             solver: Solver::new(0, limit),
             rejected: Vec::new(),
             defaulted: vec![false; nv],
@@ -731,6 +732,24 @@ impl<'c, 'a> Cx<'c, 'a> {
             .filter(|b| b.at.0 == 0)
             .map(|b| b.local)
             .collect();
+        // When a method loops back to code unit 0 (e.g. a tail-recursive loop header),
+        // the parameter's debug range at 0 binds the header phi carrying the parameter
+        // rather than the parameter value itself.
+        for (v, slot) in first.iter().enumerate() {
+            let Some(b) = slot.as_ref().filter(|b| b.at.0 == 0) else {
+                continue;
+            };
+            if let Some((_, Op::Phi { args, .. })) = self.def_op(ValueId(v as u32)) {
+                if self
+                    .ir
+                    .operands_of(*args)
+                    .iter()
+                    .any(|a| params.contains(a))
+                {
+                    param_locals.push(b.local);
+                }
+            }
+        }
         if param_locals.is_empty() {
             return;
         }
@@ -766,18 +785,19 @@ impl<'c, 'a> Cx<'c, 'a> {
 
     /// Whether `own`, the type `v`'s definition gives it, stands against `d`, the declared
     /// type of `v`'s owner (`docs/TYPES.md` §3, the local-binding row): `v` is owned by a
-    /// stale parameter range ([`Self::mark_stale_parameter_ranges`]) and `own` is a proper
-    /// subtype of `d` (a cast, call, field read, allocation, array read, phi or constant
-    /// that reuses the parameter's register). The value keeps its owner, so its name, and
-    /// takes its own type. A type with `d`'s erasure (a type variable, a parameterization:
+    /// stale parameter range ([`Self::mark_stale_parameter_ranges`]) and `own` has a
+    /// different erasure from `d` (a cast, call, field read, allocation, array read, phi or
+    /// constant that reuses the parameter's register — including external classes whose
+    /// hierarchy against `d` is unknown). The value keeps its owner, so its name, and takes
+    /// its own type. A type with `d`'s erasure (a type variable, a parameterization:
     /// `Class<?> c = (Class) o;`) does not stand: the declared type is what the erasure
-    /// stood for. Neither does a widened type, a hole or `null`.
+    /// stood for. Neither does a hole or `null`.
     fn own_type_wins(&self, v: ValueId, own: &Type, d: &Type) -> bool {
         self.stale_owned.get(v.index()).copied().unwrap_or(false)
             && own.is_reference()
             && !matches!(own, Type::Null)
             && self.sigs.erasure(self.program, own) != self.sigs.erasure(self.program, d)
-            && self.erased_subtype(own, d) == dexrs_model::Subtype::Yes
+            && self.erased_subtype(d, own) != dexrs_model::Subtype::Yes
     }
 
     // ---- constraint generation (docs/TYPES.md §3) ----
@@ -1213,8 +1233,9 @@ impl<'c, 'a> Cx<'c, 'a> {
                 let (lt, rt) = (self.term(lhs, l), self.term(rhs, r));
                 self.def_pin(lt, INTEGRAL);
                 self.def_pin(rt, INTEGRAL);
+                self.def_pin(dst.0, Candidates::Z.union(Candidates::I));
                 self.push(
-                    DEFS,
+                    LOGIC,
                     Con::Logic {
                         dst: dst.0,
                         a: lt,
@@ -1925,11 +1946,16 @@ impl<'c, 'a> Cx<'c, 'a> {
     }
 
     /// Whether the declared reference type of the local that owns `v` lost to the
-    /// bytecode: the value's type is provably not a subtype of it.
+    /// bytecode: the value's type is provably not a subtype of it, or a stale parameter
+    /// range lost to a different erased type whose subtyping against it is unknown.
     fn reference_conflict(&self, v: ValueId, t: &Type) -> bool {
         match self.declared(v) {
             Some(d) if d.is_reference() && t.is_reference() && *t != Type::Null => {
-                self.erased_subtype(t, d) == dexrs_model::Subtype::No
+                match self.erased_subtype(t, d) {
+                    dexrs_model::Subtype::No => true,
+                    dexrs_model::Subtype::Unknown => self.own_type_wins(v, t, d),
+                    dexrs_model::Subtype::Yes => false,
+                }
             }
             _ => false,
         }

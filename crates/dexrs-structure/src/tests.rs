@@ -1769,9 +1769,9 @@ fn fall_through_switches_near_the_depth_bound_stay_within_a_small_stack() {
 }
 
 #[test]
-fn a_switch_into_every_node_of_a_cycle_fails_fast() {
-    // switch (x) enters each of the 400 nodes of one cycle: splitting it would copy the
-    // cycle 399 times. It fails before copying anything.
+fn a_switch_into_every_node_of_a_cycle_structures_linearly() {
+    // switch (x) enters each of the 400 nodes of one cycle: controlled node splitting peels
+    // the cycle once (399 copied nodes, < 2x total) instead of 399 full copies.
     on_small_stack(|| {
         let p = program("java-arith.dex");
         let (mut b, x, y, decl, m) = int2(&p);
@@ -1808,10 +1808,97 @@ fn a_switch_into_every_node_of_a_cycle_fails_fast() {
         b.ret(done, Some(x));
         let ir = b.finish();
         let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
-        assert!(matches!(r, Err(Error::Irreducible { .. })), "{r:?}");
+        let s = r.expect("single cycle with 400 entries peels in linear size");
+        assert!(
+            s.ledger.occurrences.iter().all(|&o| o <= 2),
+            "{:?}",
+            s.ledger.occurrences
+        );
         assert_fast("400 entries into one cycle", d, 10);
         assert!(spent < 400 * n as u64, "{spent}");
     });
+}
+
+#[test]
+fn a_dense_irreducible_clique_fails_fast() {
+    // Complete directed graph K_12 where every node can jump to every other node: even
+    // controlled node splitting still faces an irreducible K_{m-1} on every peel, so it
+    // hits the node limit and fails fast with Error::Irreducible.
+    on_small_stack(|| {
+        let p = program("java-arith.dex");
+        let (mut b, x, y, decl, m) = int2(&p);
+        let n = 12;
+        let e = b.block();
+        let nodes: Vec<BlockId> = (0..n).map(|_| b.block()).collect();
+        let done = b.block();
+        let cases = |targets: &[BlockId]| {
+            targets
+                .iter()
+                .enumerate()
+                .map(|(k, &t)| SwitchCase {
+                    key: k as i32,
+                    target: t,
+                })
+                .collect()
+        };
+        let entry_table = b.b.add_switch_table(SwitchTable {
+            cases: cases(&nodes),
+        });
+        b.term(
+            e,
+            Terminator::Switch {
+                key: x,
+                table: entry_table,
+                default: done,
+            },
+        );
+        for &c in &nodes {
+            b.call(c, m, &[x, y], None);
+            let tbl = b.b.add_switch_table(SwitchTable {
+                cases: cases(&nodes),
+            });
+            b.term(
+                c,
+                Terminator::Switch {
+                    key: y,
+                    table: tbl,
+                    default: done,
+                },
+            );
+        }
+        b.ret(done, Some(x));
+        let ir = b.finish();
+        let (r, spent, d) = timed(&p, &ir, &decl, FUEL);
+        assert!(matches!(r, Err(Error::Irreducible { .. })), "{r:?}");
+        assert_fast("K_12 irreducible clique", d, 10);
+        assert!(spent < 500_000, "{spent}");
+    });
+}
+
+#[test]
+fn inner_irreducible_cycle_inside_outer_loop_is_split() {
+    // Single-entry outer loop headed by `outer` containing an inner irreducible cycle
+    // `a <-> b` (both entered from `outer`, and `b` also loops back to `outer`).
+    let p = program("java-arith.dex");
+    let (mut b, x, y, decl, m) = int2(&p);
+    let e = b.block();
+    let outer = b.block();
+    let a = b.block();
+    let bb = b.block();
+    let latch = b.block();
+    let done = b.block();
+    b.goto(e, outer);
+    b.branch(outer, Cond::Lt, x, Some(y), a, bb);
+    b.call(a, m, &[x, x], None);
+    b.branch(a, Cond::Eq, x, None, bb, latch);
+    b.call(bb, m, &[y, y], None);
+    b.branch(bb, Cond::Gt, y, None, a, latch);
+    b.branch(latch, Cond::Ne, x, None, outer, done);
+    b.ret(done, Some(x));
+    let ir = b.finish();
+    let (s, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(s.ledger.occurrences.iter().any(|&o| o > 1), "{text}");
+    assert!(text.contains("return"), "{text}");
 }
 
 #[test]
