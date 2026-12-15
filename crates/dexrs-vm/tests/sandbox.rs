@@ -6895,9 +6895,27 @@ fn w13a_pure_fold_isolation_for_vfs_dex_reflection_and_clock() {
             lift: &lift,
         });
 
+        // Pure JLS `ByteArrayOutputStream` (Stage 1) is deterministic and folds cleanly under PureFold.
+        {
+            let mid = find_method(p, "Ltest/W13PureIso;", "tryBaos", "()I");
+            let out = ev.call(
+                &RootCall {
+                    site: mid,
+                    kind: InvokeKind::Static,
+                    method: mid,
+                    args: vec![],
+                },
+                &mut Fuel::new(200_000),
+            );
+            assert!(
+                matches!(out.result, Ok(Returned::Value { value: WireValue::Int(0), .. })),
+                "Pure-JLS ByteArrayOutputStream should fold cleanly under PureFold, got {:?}",
+                out.result
+            );
+        }
+
         let cases: &[(&str, &str, Vec<CallArg>)] = &[
             ("tryFos", "()V", vec![]),
-            ("tryBaos", "()I", vec![]),
             (
                 "tryInMemoryDex",
                 "([B)Ljava/lang/Object;",
@@ -10643,5 +10661,627 @@ fn w16_audit_jni_field_set_get_on_app_subclass_and_packer_contracts() {
             }
         },
     )
+    .expect("smali test ran");
+}
+
+#[test]
+fn reflect_array_intrinsics_and_stream_read_fully_refusal_diagnostics() {
+    struct RefusingReadNBytesSession;
+    impl JdkSession for RefusingReadNBytesSession {
+        fn open_session(&self) -> Result<u64, JdkFailure> {
+            Ok(1)
+        }
+        fn call(&self, _session: u64, req: &SessionCall) -> Result<SessionReply, JdkFailure> {
+            match (
+                &*req.member.class,
+                &*req.member.name,
+                &*req.member.descriptor,
+            ) {
+                ("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V") => {
+                    Ok(SessionReply::Value(SessionValue::Handle {
+                        id: 9,
+                        class: "Ljava/io/ByteArrayInputStream;".into(),
+                    }))
+                }
+                ("Ljava/util/zip/GZIPInputStream;", "<init>", "(Ljava/io/InputStream;)V") => {
+                    Ok(SessionReply::Value(SessionValue::Handle {
+                        id: 10,
+                        class: "Ljava/util/zip/GZIPInputStream;".into(),
+                    }))
+                }
+                ("Ljava/io/DataInputStream;", "<init>", "(Ljava/io/InputStream;)V") => {
+                    Ok(SessionReply::Value(SessionValue::Handle {
+                        id: 11,
+                        class: "Ljava/io/DataInputStream;".into(),
+                    }))
+                }
+                ("Ljava/io/DataInputStream;", "readNBytes", "(I)[B") => Ok(SessionReply::Refused(
+                    "custom-whitelist-refusal: DataInputStream.readNBytes".into(),
+                )),
+                _ => Ok(SessionReply::Refused("unexpected".into())),
+            }
+        }
+        fn close_session(&self, _session: u64) -> Result<(), JdkFailure> {
+            Ok(())
+        }
+    }
+
+    let smali = r#"
+.class public Ltest/ReflectArrayAndStream;
+.super Ljava/lang/Object;
+
+.method public static testArrayOps()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ljava/lang/String;
+    const/4 v1, 0x3
+    invoke-static {v0, v1}, Ljava/lang/reflect/Array;->newInstance(Ljava/lang/Class;I)Ljava/lang/Object;
+    move-result-object v2
+    const/4 v3, 0x1
+    const-string v4, "ok"
+    invoke-static {v2, v3, v4}, Ljava/lang/reflect/Array;->set(Ljava/lang/Object;ILjava/lang/Object;)V
+    invoke-static {v2, v3}, Ljava/lang/reflect/Array;->get(Ljava/lang/Object;I)Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, Ljava/lang/String;
+    invoke-static {v2}, Ljava/lang/reflect/Array;->getLength(Ljava/lang/Object;)I
+    move-result v3
+
+    sget-object v0, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    const/4 v1, 0x2
+    new-array v5, v1, [I
+    const/4 v1, 0x0
+    const/4 v2, 0x2
+    aput v2, v5, v1
+    const/4 v1, 0x1
+    const/4 v2, 0x4
+    aput v2, v5, v1
+    invoke-static {v0, v5}, Ljava/lang/reflect/Array;->newInstance(Ljava/lang/Class;[I)Ljava/lang/Object;
+    move-result-object v5
+    invoke-static {v5}, Ljava/lang/reflect/Array;->getLength(Ljava/lang/Object;)I
+    move-result v1
+
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v2, ":"
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static testVoidArrayThrows()Ljava/lang/String;
+    .registers 3
+    :try_start
+    sget-object v0, Ljava/lang/Void;->TYPE:Ljava/lang/Class;
+    const/4 v1, 0x1
+    invoke-static {v0, v1}, Ljava/lang/reflect/Array;->newInstance(Ljava/lang/Class;I)Ljava/lang/Object;
+    const-string v0, "no"
+    return-object v0
+    :try_end
+    .catch Ljava/lang/IllegalArgumentException; {:try_start .. :try_end} :catch
+    :catch
+    move-exception v0
+    const-string v0, "caught-iae"
+    return-object v0
+.end method
+
+.method public static testReadFullyRefusal()V
+    .registers 5
+    const/4 v0, 0x4
+    new-array v1, v0, [B
+    new-instance v2, Ljava/io/ByteArrayInputStream;
+    invoke-direct {v2, v1}, Ljava/io/ByteArrayInputStream;-><init>([B)V
+    new-instance v4, Ljava/util/zip/GZIPInputStream;
+    invoke-direct {v4, v2}, Ljava/util/zip/GZIPInputStream;-><init>(Ljava/io/InputStream;)V
+    new-instance v3, Ljava/io/DataInputStream;
+    invoke-direct {v3, v4}, Ljava/io/DataInputStream;-><init>(Ljava/io/InputStream;)V
+    invoke-virtual {v3, v1}, Ljava/io/DataInputStream;->readFully([B)V
+    return-void
+.end method
+"#;
+
+    with_smali(&[("ReflectArrayAndStream.smali", smali)], |p| {
+        let lift = lift_fn(p);
+        let mid1 = find_method(
+            p,
+            "Ltest/ReflectArrayAndStream;",
+            "testArrayOps",
+            "()Ljava/lang/String;",
+        );
+        let rep1 = eval_sandbox(p, &lift, None, None, &base_req(mid1, Vec::new()));
+        assert_eq!(rep1.status, EvalStatus::Returned, "{rep1:?}");
+        assert_eq!(rep1.value, Some(WireValue::string("ok:3:2")));
+
+        let mid2 = find_method(
+            p,
+            "Ltest/ReflectArrayAndStream;",
+            "testVoidArrayThrows",
+            "()Ljava/lang/String;",
+        );
+        let rep2 = eval_sandbox(p, &lift, None, None, &base_req(mid2, Vec::new()));
+        assert_eq!(rep2.status, EvalStatus::Returned, "{rep2:?}");
+        assert_eq!(rep2.value, Some(WireValue::string("caught-iae")));
+
+        let mid3 = find_method(
+            p,
+            "Ltest/ReflectArrayAndStream;",
+            "testReadFullyRefusal",
+            "()V",
+        );
+        let mut req3 = base_req(mid3, Vec::new());
+        req3.use_jdk_helper = true;
+        req3.trace_calls = true;
+        let fake_sess = RefusingReadNBytesSession;
+        let report3 = eval_sandbox_report(
+            p,
+            &lift,
+            Some(&fake_sess),
+            None,
+            SandboxRequest {
+                eval: req3,
+                policy: SandboxPolicy::default(),
+                hook_host: None,
+                jni_bridge: None,
+            },
+        );
+        assert_eq!(report3.response.status, EvalStatus::Refused);
+        assert!(
+            report3
+                .response
+                .refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("custom-whitelist-refusal")),
+            "expected helper refusal detail in response.refusal, got {:?}",
+            report3.response.refusal
+        );
+        assert!(
+            report3
+                .response
+                .trace
+                .iter()
+                .any(|t| t.outcome.contains("custom-whitelist-refusal")),
+            "expected helper refusal detail in trace, got {:?}",
+            report3.response.trace
+        );
+        let me = report3
+            .missing_env
+            .iter()
+            .find(|m| m.class == "Ljava/io/DataInputStream;")
+            .expect("missing_env entry for DataInputStream");
+        assert_eq!(
+            me.name, "readFully",
+            "must record actual readFully, not read"
+        );
+        assert_eq!(me.descriptor, "([B)V");
+        assert!(me.reason.contains("custom-whitelist-refusal"));
+    })
+    .expect("smali test ran");
+}
+
+#[test]
+fn pure_rust_data_input_stream_unseeded_random_device_ranges_and_superclass_mocks() {
+    let smali = r#"
+.class public Ltest/WiseFixes;
+.super Ljava/lang/Object;
+
+.method public static testPureDataInputStream()Ljava/lang/String;
+    .registers 12
+    # Payload: int(0x01020304), short(-2), unsignedShort(0xCAFE), bool(1), byte(-5), utf("hi"), 2 raw bytes (0x41, 0x42)
+    const/16 v0, 0x10
+    new-array v1, v0, [B
+    fill-array-data v1, :payload
+    new-instance v2, Ljava/io/ByteArrayInputStream;
+    invoke-direct {v2, v1}, Ljava/io/ByteArrayInputStream;-><init>([B)V
+    new-instance v3, Ljava/io/BufferedInputStream;
+    invoke-direct {v3, v2}, Ljava/io/BufferedInputStream;-><init>(Ljava/io/InputStream;)V
+    new-instance v4, Ljava/io/DataInputStream;
+    invoke-direct {v4, v3}, Ljava/io/DataInputStream;-><init>(Ljava/io/InputStream;)V
+
+    invoke-virtual {v4}, Ljava/io/DataInputStream;->readInt()I
+    move-result v5
+    invoke-virtual {v4}, Ljava/io/DataInputStream;->readShort()S
+    move-result v6
+    invoke-virtual {v4}, Ljava/io/DataInputStream;->readUnsignedShort()I
+    move-result v7
+    invoke-virtual {v4}, Ljava/io/DataInputStream;->readBoolean()Z
+    move-result v8
+    invoke-virtual {v4}, Ljava/io/DataInputStream;->readByte()B
+    move-result v9
+    invoke-virtual {v4}, Ljava/io/DataInputStream;->readUTF()Ljava/lang/String;
+    move-result-object v10
+    const/4 v0, 0x2
+    new-array v11, v0, [B
+    invoke-virtual {v4, v11}, Ljava/io/DataInputStream;->readFully([B)V
+    new-instance v0, Ljava/lang/String;
+    invoke-direct {v0, v11}, Ljava/lang/String;-><init>([B)V
+
+    new-instance v2, Ljava/lang/StringBuilder;
+    invoke-direct {v2}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v2, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v3, ":"
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v7}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v8}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v9}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v10}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+
+    :payload
+    .array-data 1
+        0x01t 0x02t 0x03t 0x04t
+        -0x01t -0x02t
+        -0x36t -0x02t
+        0x01t
+        -0x05t
+        0x00t 0x02t 0x68t 0x69t
+        0x41t 0x42t
+    .end array-data
+.end method
+
+.method public static testUnseededRandomAndDeviceRanges()I
+    .registers 5
+    new-instance v0, Ljava/util/Random;
+    invoke-direct {v0}, Ljava/util/Random;-><init>()V
+    const/16 v1, 0x64
+    invoke-virtual {v0, v1}, Ljava/util/Random;->nextInt(I)I
+    move-result v1
+
+    invoke-static {}, Landroid/view/ViewConfiguration;->getMaximumFlingVelocity()I
+    move-result v2
+    invoke-static {}, Landroid/view/ViewConfiguration;->getLongPressTimeout()I
+    move-result v3
+    invoke-static {}, Landroid/view/KeyEvent;->getMaxKeyCode()I
+    move-result v4
+
+    add-int/2addr v2, v3
+    add-int/2addr v2, v4
+    # v1 in [0, 99], v2 = 8000 + 400 + 316 = 8716 -> return 8716 if v1 >= 0
+    if-ltz v1, :bad
+    return v2
+    :bad
+    const/4 v0, -0x1
+    return v0
+.end method
+
+.method public static testSuperclassMock()I
+    .registers 4
+    const/4 v0, 0x2
+    new-array v1, v0, [B
+    new-instance v2, Ljava/io/ByteArrayInputStream;
+    invoke-direct {v2, v1}, Ljava/io/ByteArrayInputStream;-><init>([B)V
+    new-instance v3, Ljava/io/DataInputStream;
+    invoke-direct {v3, v2}, Ljava/io/DataInputStream;-><init>(Ljava/io/InputStream;)V
+    invoke-virtual {v3}, Ljava/io/DataInputStream;->available()I
+    move-result v0
+    return v0
+.end method
+
+.method public static testStaticArgNotReceiver(Ljava/lang/String;)I
+    .registers 2
+    invoke-virtual {p0}, Ljava/lang/String;->length()I
+    move-result v0
+    return v0
+.end method
+
+.method public static testMultiDimBomb()V
+    .registers 4
+    sget-object v0, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    const/4 v1, 0x3
+    new-array v2, v1, [I
+    const/16 v3, 0x3e8
+    const/4 v1, 0x0
+    aput v3, v2, v1
+    const/4 v1, 0x1
+    aput v3, v2, v1
+    const/4 v1, 0x2
+    aput v3, v2, v1
+    invoke-static {v0, v2}, Ljava/lang/reflect/Array;->newInstance(Ljava/lang/Class;[I)Ljava/lang/Object;
+    return-void
+.end method
+"#;
+
+    with_smali(&[("WiseFixes.smali", smali)], |p| {
+        let lift = lift_fn(p);
+
+        // 1. Pure-Rust DataInputStream without JDK helper
+        let mid1 = find_method(
+            p,
+            "Ltest/WiseFixes;",
+            "testPureDataInputStream",
+            "()Ljava/lang/String;",
+        );
+        let rep1 = eval_sandbox(p, &lift, None, None, &base_req(mid1, Vec::new()));
+        assert_eq!(rep1.status, EvalStatus::Returned, "{rep1:?}");
+        assert_eq!(
+            rep1.value,
+            Some(WireValue::string("16909060:-2:51966:true:-5:hi:AB"))
+        );
+
+        // 2. Unseeded Random() + DeviceRange getters succeed in Sandbox (pixel8pro = API 34)
+        let mid2 = find_method(
+            p,
+            "Ltest/WiseFixes;",
+            "testUnseededRandomAndDeviceRanges",
+            "()I",
+        );
+        let rep2 = eval_sandbox(p, &lift, None, None, &base_req(mid2, Vec::new()));
+        assert_eq!(rep2.status, EvalStatus::Returned, "{rep2:?}");
+        assert_eq!(rep2.value, Some(WireValue::Int(8_716)));
+
+        // 2b. Verify EvalMode::PureFold STILL refuses unseeded Random() and DeviceRange!
+        let facts = EvalFacts::new();
+        let opts = DeobfOptions::default();
+        let mut ev = Evaluator::new(EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts,
+            lift: &lift,
+        });
+        let pure_res = ev.call(
+            &RootCall {
+                site: mid2,
+                kind: InvokeKind::Static,
+                method: mid2,
+                args: Vec::new(),
+            },
+            &mut Fuel::new(100_000),
+        );
+        assert!(
+            pure_res.result.is_err(),
+            "PureFold must keep refusing unseeded Random / DeviceRange, got {:?}",
+            pure_res.result
+        );
+
+        // 3. Superclass-aware mocking: mocking InputStream.available() intercepts DataInputStream.available()
+        let mid3 = find_method(p, "Ltest/WiseFixes;", "testSuperclassMock", "()I");
+        let mut req3 = base_req(mid3, Vec::new());
+        req3.mocks.push(EvalMock {
+            member: MemberRef::new("Ljava/io/InputStream;", "available", "()I"),
+            return_value: WireValue::Int(777),
+        });
+        let rep3 = eval_sandbox(p, &lift, None, None, &req3);
+        assert_eq!(rep3.status, EvalStatus::Returned, "{rep3:?}");
+        assert_eq!(rep3.value, Some(WireValue::Int(777)));
+
+        // 3b. Exact subclass mock beats superclass mock
+        req3.mocks.push(EvalMock {
+            member: MemberRef::new("Ljava/io/DataInputStream;", "available", "()I"),
+            return_value: WireValue::Int(999),
+        });
+        let rep3b = eval_sandbox(p, &lift, None, None, &req3);
+        assert_eq!(rep3b.status, EvalStatus::Returned, "{rep3b:?}");
+        assert_eq!(rep3b.value, Some(WireValue::Int(999)));
+
+        // 4. Static call must NOT falsely match a mock targeting param 0's runtime type
+        let mid4 = find_method(
+            p,
+            "Ltest/WiseFixes;",
+            "testStaticArgNotReceiver",
+            "(Ljava/lang/String;)I",
+        );
+        let mut req4 = base_req(mid4, vec![WireValue::string("abc")]);
+        req4.mocks.push(EvalMock {
+            member: MemberRef::new(
+                "Ljava/lang/CharSequence;",
+                "testStaticArgNotReceiver",
+                "(Ljava/lang/String;)I",
+            ),
+            return_value: WireValue::Int(666),
+        });
+        let rep4 = eval_sandbox(p, &lift, None, None, &req4);
+        assert_eq!(rep4.status, EvalStatus::Returned, "{rep4:?}");
+        assert_eq!(rep4.value, Some(WireValue::Int(3)));
+
+        // 5. Multi-dimensional Array.newInstance bomb fails fast with Size refusal
+        let mid5 = find_method(p, "Ltest/WiseFixes;", "testMultiDimBomb", "()V");
+        let rep5 = eval_sandbox(p, &lift, None, None, &base_req(mid5, Vec::new()));
+        assert_eq!(rep5.status, EvalStatus::Refused, "{rep5:?}");
+        assert!(
+            rep5.refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("size") || r.contains("multi-dim")),
+            "expected size refusal on [1000,1000,1000], got {:?}",
+            rep5.refusal
+        );
+    })
+    .expect("smali test ran");
+}
+
+#[test]
+fn stage1_pure_fold_supports_reflect_array_data_input_stream_and_baos() {
+    let smali = r#"
+.class public Ltest/PureStdlib;
+.super Ljava/lang/Object;
+
+.method public static pureFoldRoundTrip()Ljava/lang/String;
+    .registers 6
+    const-class v0, Ljava/lang/String;
+    const/4 v1, 0x2
+    invoke-static {v0, v1}, Ljava/lang/reflect/Array;->newInstance(Ljava/lang/Class;I)Ljava/lang/Object;
+    move-result-object v2
+    const/4 v3, 0x0
+    const-string v4, "ok"
+    invoke-static {v2, v3, v4}, Ljava/lang/reflect/Array;->set(Ljava/lang/Object;ILjava/lang/Object;)V
+    invoke-static {v2, v3}, Ljava/lang/reflect/Array;->get(Ljava/lang/Object;I)Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, Ljava/lang/String;
+
+    new-instance v0, Ljava/io/ByteArrayOutputStream;
+    invoke-direct {v0}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    const/16 v1, 0x00
+    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write(I)V
+    const/16 v1, 0x02
+    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write(I)V
+    const/16 v1, 0x76
+    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write(I)V
+    const/16 v1, 0x6d
+    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write(I)V
+    invoke-virtual {v0}, Ljava/io/ByteArrayOutputStream;->toByteArray()[B
+    move-result-object v1
+
+    new-instance v2, Ljava/io/ByteArrayInputStream;
+    invoke-direct {v2, v1}, Ljava/io/ByteArrayInputStream;-><init>([B)V
+    new-instance v3, Ljava/io/BufferedInputStream;
+    invoke-direct {v3, v2}, Ljava/io/BufferedInputStream;-><init>(Ljava/io/InputStream;)V
+    new-instance v5, Ljava/io/DataInputStream;
+    invoke-direct {v5, v3}, Ljava/io/DataInputStream;-><init>(Ljava/io/InputStream;)V
+    invoke-virtual {v5}, Ljava/io/DataInputStream;->readUTF()Ljava/lang/String;
+    move-result-object v5
+
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, ":"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+    with_smali(&[("PureStdlib.smali", smali)], |p| {
+        let lift = lift_fn(p);
+        let facts = EvalFacts::new();
+        let opts = DeobfOptions {
+            min_sdk: 21,
+            ..DeobfOptions::default()
+        };
+        let mut ev = Evaluator::new(EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts,
+            lift: &lift,
+        });
+        let mid = find_method(
+            p,
+            "Ltest/PureStdlib;",
+            "pureFoldRoundTrip",
+            "()Ljava/lang/String;",
+        );
+        let out = ev.call(
+            &RootCall {
+                site: mid,
+                kind: InvokeKind::Static,
+                method: mid,
+                args: Vec::new(),
+            },
+            &mut Fuel::new(200_000),
+        );
+        assert!(
+            matches!(
+                &out.result,
+                Ok(Returned::Value { value, .. }) if *value == WireValue::string("ok:vm")
+            ),
+            "PureFold must fold pure Array.newInstance + BAOS + BIS + DIS.readUTF, got {:?}",
+            out.result
+        );
+    })
+    .expect("smali test ran");
+}
+
+#[test]
+fn program_filter_stream_feeds_pure_rust_zip_input_stream_and_direct_byte_buffer() {
+    // A FaceTec-style decrypting `FilterInputStream` subclass wraps an XOR(0x5a)-encrypted
+    // single-entry ZIP stream ("a.txt" = "hi"), drained into a pure-Rust `ZipInputStream`,
+    // then the entry is copied into a direct `ByteBuffer` as `InMemoryDexClassLoader` callers do.
+    let smali = r"
+.class public Ltest/XorStream;
+.super Ljava/io/FilterInputStream;
+
+.method public constructor <init>(Ljava/io/InputStream;)V
+    .registers 2
+    invoke-direct {p0, p1}, Ljava/io/FilterInputStream;-><init>(Ljava/io/InputStream;)V
+    return-void
+.end method
+
+.method public read()I
+    .registers 2
+    iget-object v0, p0, Ljava/io/FilterInputStream;->in:Ljava/io/InputStream;
+    invoke-virtual {v0}, Ljava/io/InputStream;->read()I
+    move-result v0
+    if-ltz v0, :eof
+    xor-int/lit8 v0, v0, 0x5a
+    :eof
+    return v0
+.end method
+";
+    let main = r#"
+.class public Ltest/ZipBuf;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 10
+    const/16 v0, 0x25
+    new-array v1, v0, [B
+    fill-array-data v1, :payload
+    new-instance v2, Ljava/io/ByteArrayInputStream;
+    invoke-direct {v2, v1}, Ljava/io/ByteArrayInputStream;-><init>([B)V
+    new-instance v3, Ltest/XorStream;
+    invoke-direct {v3, v2}, Ltest/XorStream;-><init>(Ljava/io/InputStream;)V
+    new-instance v4, Ljava/util/zip/ZipInputStream;
+    invoke-direct {v4, v3}, Ljava/util/zip/ZipInputStream;-><init>(Ljava/io/InputStream;)V
+    invoke-virtual {v4}, Ljava/util/zip/ZipInputStream;->getNextEntry()Ljava/util/zip/ZipEntry;
+    move-result-object v5
+    invoke-virtual {v5}, Ljava/util/zip/ZipEntry;->getName()Ljava/lang/String;
+    move-result-object v5
+
+    const/4 v0, 0x2
+    new-array v6, v0, [B
+    invoke-virtual {v4, v6}, Ljava/util/zip/ZipInputStream;->read([B)I
+    move-result v7
+
+    const/4 v0, 0x4
+    invoke-static {v0}, Ljava/nio/ByteBuffer;->allocateDirect(I)Ljava/nio/ByteBuffer;
+    move-result-object v8
+    const/4 v0, 0x0
+    invoke-virtual {v8, v6, v0, v7}, Ljava/nio/ByteBuffer;->put([BII)Ljava/nio/ByteBuffer;
+    invoke-virtual {v8}, Ljava/nio/ByteBuffer;->flip()Ljava/nio/Buffer;
+    invoke-virtual {v8}, Ljava/nio/ByteBuffer;->get()B
+    move-result v9
+    invoke-virtual {v8}, Ljava/nio/ByteBuffer;->remaining()I
+    move-result v7
+
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, ":"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v9}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v7}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+
+    :payload
+    .array-data 1
+        0x0at 0x11t 0x59t 0x5et 0x4et 0x5at 0x5at 0x5at 0x5at 0x5at 0x5at 0x5at
+        0x5at 0x5at 0x5at 0x5at 0x5at 0x5at 0x58t 0x5at 0x5at 0x5at 0x58t 0x5at
+        0x5at 0x5at 0x5ft 0x5at 0x5at 0x5at 0x3bt 0x74t 0x2et 0x22t 0x2et 0x32t
+        0x33t
+    .end array-data
+.end method
+"#;
+    with_smali(&[("XorStream.smali", smali), ("ZipBuf.smali", main)], |p| {
+        let lift = lift_fn(p);
+        let mid = find_method(p, "Ltest/ZipBuf;", "run", "()Ljava/lang/String;");
+        let rep = eval_sandbox(p, &lift, None, None, &base_req(mid, Vec::new()));
+        assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
+        // 'h' = 104, one byte left after get().
+        assert_eq!(rep.value, Some(WireValue::string("a.txt:104:1")));
+    })
     .expect("smali test ran");
 }

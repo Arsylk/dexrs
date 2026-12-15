@@ -734,6 +734,199 @@ pub fn read_zip_entry(
     read_zip_entry_info(zip_bytes, &entry, max_bytes).map(Some)
 }
 
+/// Sequentially parses a `java.util.zip.ZipInputStream` byte stream from its Local File Headers
+/// (`PK\x03\x04`), supporting `STORED` (method 0) and streaming `DEFLATE` (method 8, including
+/// bit-3 trailing Data Descriptors) while enforcing [`MAX_ZIP_ENTRIES`], [`MAX_ZIP_ENTRY_BYTES`],
+/// and [`MAX_VFS_TOTAL_BYTES`].
+pub fn parse_zip_stream_entries(zip_bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, ZipReadError> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut total_decompressed: usize = 0;
+    let mut pos: usize = 0;
+
+    while pos + 4 <= zip_bytes.len() {
+        let sig = read_u32_le(zip_bytes, pos).unwrap_or(0);
+        if sig == 0x0201_4b50 || sig == 0x0605_4b50 {
+            // Reached Central Directory or EOCD: end of sequential local entries.
+            break;
+        }
+        if sig != 0x0403_4b50 {
+            if out.is_empty() {
+                // Non-ZIP prefix or empty stream: Java ZipInputStream.getNextEntry() returns null.
+                return Ok(Vec::new());
+            }
+            break;
+        }
+        if out.len() >= MAX_ZIP_ENTRIES {
+            return Err(ZipReadError::Budget(total_decompressed.max(1)));
+        }
+        if pos + 30 > zip_bytes.len() {
+            return Err(ZipReadError::Malformed {
+                message: "truncated ZIP local file header",
+                work: total_decompressed.max(1),
+            });
+        }
+        let flags = read_u16_le(zip_bytes, pos + 6).unwrap_or(0);
+        let method = read_u16_le(zip_bytes, pos + 8).unwrap_or(0);
+        let comp_size = read_u32_le(zip_bytes, pos + 18).unwrap_or(0) as usize;
+        let uncomp_size = read_u32_le(zip_bytes, pos + 22).unwrap_or(0) as usize;
+        let name_len = read_u16_le(zip_bytes, pos + 26).unwrap_or(0) as usize;
+        let extra_len = read_u16_le(zip_bytes, pos + 28).unwrap_or(0) as usize;
+
+        let name_start = pos + 30;
+        let Some(name_end) = name_start.checked_add(name_len) else {
+            return Err(ZipReadError::Malformed {
+                message: "ZIP entry name overflow",
+                work: total_decompressed.max(1),
+            });
+        };
+        let Some(data_start) = name_end.checked_add(extra_len) else {
+            return Err(ZipReadError::Malformed {
+                message: "ZIP entry extra overflow",
+                work: total_decompressed.max(1),
+            });
+        };
+        if data_start > zip_bytes.len() {
+            return Err(ZipReadError::Malformed {
+                message: "truncated ZIP local header name/extra",
+                work: total_decompressed.max(1),
+            });
+        }
+        let name = String::from_utf8_lossy(zip_bytes.get(name_start..name_end).unwrap_or(&[]))
+            .into_owned();
+        let has_data_desc = (flags & 0x0008) != 0;
+        let remaining_budget = MAX_VFS_TOTAL_BYTES.saturating_sub(total_decompressed);
+        let entry_cap = MAX_ZIP_ENTRY_BYTES.min(remaining_budget);
+
+        let (entry_data, consumed) = match method {
+            0 => {
+                // STORED
+                if comp_size > entry_cap {
+                    return Err(ZipReadError::Budget(
+                        total_decompressed.saturating_add(entry_cap).max(1),
+                    ));
+                }
+                let Some(end) = data_start.checked_add(comp_size) else {
+                    return Err(ZipReadError::Malformed {
+                        message: "ZIP stored entry overflow",
+                        work: total_decompressed.max(1),
+                    });
+                };
+                if end > zip_bytes.len() {
+                    return Err(ZipReadError::Malformed {
+                        message: "truncated ZIP stored entry",
+                        work: total_decompressed.max(1),
+                    });
+                }
+                (
+                    zip_bytes.get(data_start..end).unwrap_or(&[]).to_vec(),
+                    comp_size,
+                )
+            }
+            8 => {
+                // DEFLATE (streaming inflate so we know exact consumed bytes even with bit-3 data descriptors)
+                if !has_data_desc && uncomp_size > entry_cap {
+                    return Err(ZipReadError::Budget(
+                        total_decompressed.saturating_add(entry_cap).max(1),
+                    ));
+                }
+                let input = if !has_data_desc && comp_size > 0 {
+                    let Some(end) = data_start.checked_add(comp_size) else {
+                        return Err(ZipReadError::Malformed {
+                            message: "ZIP deflate entry overflow",
+                            work: total_decompressed.max(1),
+                        });
+                    };
+                    if end > zip_bytes.len() {
+                        return Err(ZipReadError::Malformed {
+                            message: "truncated ZIP deflate entry",
+                            work: total_decompressed.max(1),
+                        });
+                    }
+                    zip_bytes.get(data_start..end).unwrap_or(&[])
+                } else {
+                    zip_bytes.get(data_start..).unwrap_or(&[])
+                };
+                let (decompressed, in_used) =
+                    inflate_raw_bounded(input, entry_cap, total_decompressed)?;
+                let step = if !has_data_desc && comp_size > 0 {
+                    comp_size
+                } else {
+                    in_used
+                };
+                (decompressed, step)
+            }
+            _ => {
+                return Err(ZipReadError::Malformed {
+                    message: "unsupported ZIP stream compression method",
+                    work: total_decompressed.max(1),
+                });
+            }
+        };
+
+        total_decompressed = total_decompressed.saturating_add(entry_data.len());
+        out.push((name, entry_data));
+        pos = data_start.saturating_add(consumed);
+        if has_data_desc {
+            // Optional 4-byte signature `PK\x07\x08` (0x08074b50) followed by 12-byte descriptor.
+            if read_u32_le(zip_bytes, pos) == Some(0x0807_4b50) {
+                pos = pos.saturating_add(4);
+            }
+            pos = pos.saturating_add(12);
+        }
+    }
+
+    Ok(out)
+}
+
+fn inflate_raw_bounded(
+    input: &[u8],
+    max_output: usize,
+    prior_work: usize,
+) -> Result<(Vec<u8>, usize), ZipReadError> {
+    let mut state = Box::new(miniz_oxide::inflate::stream::InflateState::new(
+        miniz_oxide::DataFormat::Raw,
+    ));
+    let mut out = Vec::new();
+    let mut in_pos = 0usize;
+    let mut chunk = [0u8; 8192];
+
+    loop {
+        let slice = input.get(in_pos..).unwrap_or(&[]);
+        let res = miniz_oxide::inflate::stream::inflate(
+            &mut state,
+            slice,
+            &mut chunk,
+            miniz_oxide::MZFlush::None,
+        );
+        in_pos = in_pos.saturating_add(res.bytes_consumed);
+        if res.bytes_written > 0 {
+            if out.len().saturating_add(res.bytes_written) > max_output {
+                return Err(ZipReadError::Budget(
+                    prior_work.saturating_add(out.len()).max(1),
+                ));
+            }
+            out.extend_from_slice(chunk.get(..res.bytes_written).unwrap_or(&[]));
+        }
+        match res.status {
+            Ok(miniz_oxide::MZStatus::StreamEnd) => return Ok((out, in_pos)),
+            Ok(miniz_oxide::MZStatus::Ok) => {
+                if res.bytes_consumed == 0 && res.bytes_written == 0 {
+                    return Err(ZipReadError::Malformed {
+                        message: "truncated ZIP deflate stream",
+                        work: prior_work.saturating_add(out.len()).max(1),
+                    });
+                }
+            }
+            Ok(miniz_oxide::MZStatus::NeedDict) | Err(_) => {
+                return Err(ZipReadError::Malformed {
+                    message: "ZIP deflate stream decompression failed",
+                    work: prior_work.saturating_add(out.len()).max(1),
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -959,5 +1152,67 @@ mod tests {
         assert_eq!(vfs.generation(), gen_before + 1);
         assert!(!vfs.delete("/tmp/a"));
         assert_eq!(vfs.generation(), gen_before + 1);
+    }
+
+    #[test]
+    fn parse_zip_stream_entries_handles_stored_deflate_and_data_descriptor() {
+        let mut z = build_test_zip(&[
+            ("stored.txt", b"hello-stored", 0),
+            ("deflated.txt", b"hello-deflated-payload-12345", 8),
+        ]);
+        let entries = parse_zip_stream_entries(&z).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0],
+            ("stored.txt".to_owned(), b"hello-stored".to_vec())
+        );
+        assert_eq!(
+            entries[1],
+            (
+                "deflated.txt".to_owned(),
+                b"hello-deflated-payload-12345".to_vec()
+            )
+        );
+
+        // Bit-3 Data Descriptor DEFLATE stream (comp_size=0 in local header, trailing PK\x07\x08 + 12 bytes)
+        z.clear();
+        let comp = miniz_oxide::deflate::compress_to_vec(b"streamed-entry", 6);
+        z.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&0x0008u16.to_le_bytes()); // bit 3 data descriptor
+        z.extend_from_slice(&8u16.to_le_bytes()); // DEFLATE
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes()); // comp_size = 0
+        z.extend_from_slice(&0u32.to_le_bytes()); // uncomp_size = 0
+        z.extend_from_slice(&5u16.to_le_bytes()); // name_len
+        z.extend_from_slice(&0u16.to_le_bytes()); // extra_len
+        z.extend_from_slice(b"a.bin");
+        z.extend_from_slice(&comp);
+        z.extend_from_slice(&0x0807_4b50u32.to_le_bytes()); // data descriptor sig
+        z.extend_from_slice(&0u32.to_le_bytes()); // crc
+        z.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        z.extend_from_slice(&14u32.to_le_bytes());
+        // Second entry immediately following data descriptor
+        z.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        z.extend_from_slice(&20u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&0u32.to_le_bytes());
+        z.extend_from_slice(&3u32.to_le_bytes());
+        z.extend_from_slice(&3u32.to_le_bytes());
+        z.extend_from_slice(&5u16.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(b"b.bin");
+        z.extend_from_slice(b"XYZ");
+
+        let dd_entries = parse_zip_stream_entries(&z).unwrap();
+        assert_eq!(dd_entries.len(), 2);
+        assert_eq!(
+            dd_entries[0],
+            ("a.bin".to_owned(), b"streamed-entry".to_vec())
+        );
+        assert_eq!(dd_entries[1], ("b.bin".to_owned(), b"XYZ".to_vec()));
     }
 }

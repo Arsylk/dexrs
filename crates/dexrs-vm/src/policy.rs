@@ -629,6 +629,12 @@ pub trait JniBridgeHost {
     fn take_artifacts(&mut self) -> Vec<dexrs_plugin::EvalArtifact> {
         Vec::new()
     }
+
+    /// Optional runtime events (for example `JNIEnv->RegisterNatives` registrations) collected
+    /// by the bridge.
+    fn take_events(&mut self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
+        Vec::new()
+    }
 }
 
 impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
@@ -655,6 +661,10 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
 
     fn take_artifacts(&mut self) -> Vec<dexrs_plugin::EvalArtifact> {
         (**self).take_artifacts()
+    }
+
+    fn take_events(&mut self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
+        (**self).take_events()
     }
 }
 

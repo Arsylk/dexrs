@@ -997,6 +997,29 @@ final class SelfTest {
             check(refused(sessionCall(store, sid, "Ljava/net/URL;-><init>(Ljava/lang/String;)V", null, str("http://localhost")),
                     "whitelist"), "session refuses java.net.URL");
 
+            // Inherited InputStream methods on DataInputStream & BufferedInputStream (superclass lookup).
+            Object baisIn = valueOf(sessionCall(store, sid,
+                    "Ljava/io/ByteArrayInputStream;-><init>([B)V", null, bytes("deadbeefcafebabe")));
+            Object bisIn = valueOf(sessionCall(store, sid,
+                    "Ljava/io/BufferedInputStream;-><init>(Ljava/io/InputStream;)V", null, baisIn));
+            Object disIn = valueOf(sessionCall(store, sid,
+                    "Ljava/io/DataInputStream;-><init>(Ljava/io/InputStream;)V", null, bisIn));
+            Object first4 = valueOf(sessionCall(store, sid,
+                    "Ljava/io/DataInputStream;->readNBytes(I)[B", disIn, i(4)));
+            check(Json.write(first4).equals(Json.write(bytes("deadbeef"))),
+                    "DataInputStream inherits InputStream.readNBytes(I)[B: " + first4);
+            Object skipped = valueOf(sessionCall(store, sid,
+                    "Ljava/io/DataInputStream;->skip(J)J", disIn, Wire.prim("J", 2L)));
+            check(Json.write(skipped).equals(Json.write(Wire.prim("J", 2L))),
+                    "DataInputStream inherits InputStream.skip(J)J: " + skipped);
+            Object rest = valueOf(sessionCall(store, sid,
+                    "Ljava/io/DataInputStream;->readAllBytes()[B", disIn));
+            check(Json.write(rest).equals(Json.write(bytes("babe"))),
+                    "DataInputStream inherits InputStream.readAllBytes()[B: " + rest);
+            check(refused(sessionCall(store, sid,
+                            "Ljava/security/SecureRandom;-><init>()V", null), "not deterministic"),
+                    "REFUSED subclass constructors still refused after superclass lookup");
+
             // MAX_SESSIONS enforcement.
             List<Long> extra = new ArrayList<>();
             for (int k = 1; k < SessionStore.MAX_SESSIONS; k++) {

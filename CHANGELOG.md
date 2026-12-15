@@ -2,6 +2,26 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.8.1] - 2026-12-15
+
+Sandbox architecture + real-world unpacking release: `dexrs-vm` is split into a shared pure-JLS layer and an explicit `VmEnv` (`PureFoldEnv` / `SandboxEnv`), the 13.3k-line `android_sandbox.rs` is modularized, and the Wise / FaceTec SDK loader (`com.facetec.sdk.hm.<clinit>`) now runs end-to-end in pure Rust (`--no-jdk-helper`) up to capturing its hidden 11,708-byte stage-2 DEX (`com.facetec.sdk.hqSS`, a custom `ClassLoader`) via `InMemoryDexClassLoader(ByteBuffer)`.
+
+### Highlights
+
+- **VM architecture (`dexrs-vm`)**
+  - Stage 1: shared pure-Rust `jdk::reflect_array` (`java.lang.reflect.Array`, multi-dim allocation-bomb guard) and `jdk::io` (`ByteArrayOutputStream`, `DataInputStream`, `BufferedInputStream`, modified-UTF-8), with SDK API-level-checked table rows.
+  - Stage 2: `env.rs` `VmEnv` trait keeps `EvalMode::PureFold` isolated from sandbox/device/VFS/random approximations; `android_sandbox/` split into `context`, `data`, `collections`, `io`, `net`, `art` submodules.
+- **Sandbox models**
+  - `java.io.FilterInputStream` superclass support for program subclasses (`<init>(InputStream)`, protected `in` get/put, inherited method forwarding).
+  - Pure-Rust `java.util.zip.ZipInputStream` (`vfs::parse_zip_stream_entries`: STORED + streaming DEFLATE via `miniz_oxide`, bit-3 data descriptors, entry/size/zip-bomb caps) over any sandbox stream, including bounded draining of program-defined `InputStream` subclasses (e.g. custom decrypting streams).
+  - Mutable `java.nio.ByteBuffer.allocate`/`allocateDirect` (`put`/`get`/`flip`/`rewind`/`clear`/`position`/`limit`/`remaining`/`array`, real `BufferOverflow`/`BufferUnderflow` exceptions), accepted by `InMemoryDexClassLoader` stage-2 capture.
+  - Deterministic unseeded `new Random()` and concrete `DeviceProfile` device-range getters in Sandbox mode (never in `PureFold`); superclass/interface-aware `--mock` matching; exact `readFully`/`readNBytes` `missing_env` + `refusal_detail` in traces.
+- **CLI / MCP / LSP**
+  - `dexrs eval` accepts unpacked-APK directories (symlink-hardened); `eval --fuel` / MCP `max_fuel` cap raised `10,000,000 -> 250,000,000` (matching `MAX_SANDBOX_FUEL`).
+  - `plugin_options` echoed in `ProjectSummary`; `RegisterNatives` captured in `--runidbg` `captured_events`; tightened `--min-sdk` (API-availability floor only) and `device` help text.
+- **JDK helper**: superclass-chain whitelist lookup (`REFUSED` first, constructors excluded) and `BufferedInputStream` rows (`3,200/3,200` self-tests).
+- **Verification**: full `./scripts/check.sh --apk` green (`3,484` dev + `268` release + `63` real-APK = **`3,815` passed, 0 failed**, `192/192` neutrality, 0 clippy/rustdoc warnings).
+
 ## [0.8.0] - 2026-12-14
 
 Waves 16–17 release: empirical Android Packer SDK & anti-emulator surface (`android_packer_sdk.rs`, lazy `O(log n)` `Resources.getIdentifier`, JNI field parity), DexGuard / heavy-obfuscation deobfuscation & fallback elimination (`103 -> 0` enum fallbacks and `0` irreducible CFG fallbacks across all 5 `heavy-obfuscate*.dex` samples, `% 128` counters `-93.6%` to `-100%`), and another `-23.2%` sound verifier push (`mobywatel` Tier-1 rejections `10,403 -> 7,985`, `1.75%`, with `0` surviving mutations).

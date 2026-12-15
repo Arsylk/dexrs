@@ -1081,7 +1081,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "max_fuel",
                         prop_int_range(
-                            "Maximum execution fuel budget (default: 100000, max: 10000000).",
+                            "Maximum execution fuel budget (default: 100000, max: 250000000).",
                             1,
                             MAX_EVAL_FUEL as i64,
                         ),
@@ -1103,7 +1103,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "min_sdk",
                         prop_int_range(
-                            "Optional minimum Android API level (1..=1000); defaults to APK manifest minSdkVersion or 21.",
+                            "Optional API-availability floor (1..=1000) for VM/JVM helper API gating (defaults to APK manifest minSdkVersion or 21). Does NOT change `Build.VERSION.SDK_INT` (controlled by `device` or mocking `Landroid/os/Build$VERSION;->SDK_INT:I`).",
                             1,
                             1000,
                         ),
@@ -1149,7 +1149,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "device",
                         prop_enum(
-                            "Optional Android device profile preset (case-insensitive; configures android.os.Build.* fields and system properties).",
+                            "Optional Android device profile preset (case-insensitive; sets `Build.VERSION.SDK_INT` [pixel8pro/s24ultra/xiaomi14=34, pixel5=30], `android.os.Build.*` fields, and system properties).",
                             &["pixel8pro", "pixel5", "s24ultra", "xiaomi14"],
                         ),
                     ),
@@ -1300,7 +1300,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "min_sdk",
                         prop_int_range(
-                            "Optional minimum Android API level (1..=1000); defaults to APK manifest minSdkVersion or 21.",
+                            "Optional API-availability floor (1..=1000) for VM/JVM helper API gating (defaults to APK manifest minSdkVersion or 21). Does NOT change `Build.VERSION.SDK_INT` (controlled by `device` or mocking `Landroid/os/Build$VERSION;->SDK_INT:I`).",
                             1,
                             1000,
                         ),
@@ -1316,7 +1316,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "device",
                         prop_enum(
-                            "Optional Android device profile preset (case-insensitive; configures android.os.Build.* fields and system properties).",
+                            "Optional Android device profile preset (case-insensitive; sets `Build.VERSION.SDK_INT` [pixel8pro/s24ultra/xiaomi14=34, pixel5=30], `android.os.Build.*` fields, and system properties).",
                             &["pixel8pro", "pixel5", "s24ultra", "xiaomi14"],
                         ),
                     ),
@@ -1378,7 +1378,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "max_fuel",
                         prop_int_range(
-                            "Maximum execution fuel budget for this call (default: 100000, max: 10000000).",
+                            "Maximum execution fuel budget for this call (default: 100000, max: 250000000).",
                             1,
                             MAX_EVAL_FUEL as i64,
                         ),

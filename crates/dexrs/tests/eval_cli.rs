@@ -6511,3 +6511,38 @@ fn artifact_apk_context_resource_id_resolves_all_get_identifier_forms() {
         None
     );
 }
+
+#[cfg(feature = "vm")]
+#[test]
+fn eval_cli_accepts_unpacked_apk_directory() {
+    let dir = std::env::temp_dir().join(format!("dexrs-eval-dir-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    let fixture = dexrs_testkit::fixtures_dir().join("java-naming.dex");
+    let dex_bytes = std::fs::read(&fixture).unwrap();
+    std::fs::write(dir.join("classes.dex"), &dex_bytes).unwrap();
+    std::fs::write(dir.join("assets/hello.txt"), b"from-unpacked-dir").unwrap();
+
+    // Pick any 0-arg or simple method via `dexrs eval <dir>` — even evaluating an overlay or
+    // checking that directory opening succeeds and enters the VM (not "not a regular file").
+    let run = dexrs([
+        "eval",
+        dir.to_str().unwrap(),
+        "--method",
+        "Lfx/java/naming/Naming;->nonExistent()V",
+        "--no-jdk-helper",
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !run.stderr.contains("not a regular file") && !run.stderr.contains("Is a directory"),
+        "expected unpacked dir to open cleanly (only method-not-found), got stderr: {}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("method")
+            || run.stderr.contains("not found")
+            || run.stderr.contains("Naming"),
+        "expected method lookup error after opening unpacked dir, got stderr: {}",
+        run.stderr
+    );
+}

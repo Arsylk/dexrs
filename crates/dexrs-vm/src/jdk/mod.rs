@@ -38,8 +38,9 @@ pub(crate) mod io;
 mod math;
 mod nio;
 mod objects;
-mod random;
+pub(crate) mod random;
 pub mod ranges;
+mod reflect_array;
 pub(crate) mod stack;
 mod strings;
 mod table;
@@ -342,6 +343,19 @@ pub fn jdk_supertypes(class: &str) -> &'static [&'static str] {
         "Ljava/util/Random;" | "Ljava/lang/StackTraceElement;" | "Ljava/lang/Throwable;" => {
             &[SERIAL]
         }
+        "Ljava/io/BufferedInputStream;" => &[
+            "Ljava/io/FilterInputStream;",
+            "Ljava/io/InputStream;",
+            "Ljava/io/Closeable;",
+            "Ljava/lang/AutoCloseable;",
+        ],
+        "Ljava/io/DataInputStream;" => &[
+            "Ljava/io/FilterInputStream;",
+            "Ljava/io/InputStream;",
+            "Ljava/io/DataInput;",
+            "Ljava/io/Closeable;",
+            "Ljava/lang/AutoCloseable;",
+        ],
         "Ljava/util/zip/CRC32;" | "Ljava/util/zip/Adler32;" => &["Ljava/util/zip/Checksum;"],
         // `java.lang.Class` implements these from API 1 (`Constable` and the
         // `TypeDescriptor`s only in recent releases, so they are not listed).
@@ -833,6 +847,9 @@ pub fn equals(host: &mut dyn Host, a: &EvalValue, b: &EvalValue) -> EvalResult<b
             | Obj::Digest { .. }
             | Obj::Exception { .. }
             | Obj::ByteArrayStream { .. }
+            | Obj::ByteArrayOut(_)
+            | Obj::DataInputStream { .. }
+            | Obj::BufferedInputStream { .. }
             | Obj::Checksum { .. },
         ) => EqualsBy::Identity,
         Some(

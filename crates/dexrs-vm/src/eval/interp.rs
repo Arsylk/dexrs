@@ -47,7 +47,7 @@ fn write(frame: &mut [Option<EvalValue>], v: dexrs_ir::ValueId, value: EvalValue
 }
 
 /// The default value of a field or element of type `desc`.
-fn default_of(desc: &str) -> EvalValue {
+pub(crate) fn default_of(desc: &str) -> EvalValue {
     match desc.as_bytes().first() {
         Some(b'J' | b'D') => EvalValue::I64(0),
         Some(b'L' | b'[') => EvalValue::Null,
@@ -791,18 +791,9 @@ impl<'a> Evaluator<'a, '_> {
                 dst, obj, field, ..
             } => {
                 let o = read(frame, obj)?;
-                if self.is_sandbox() {
-                    if o.is_null() {
-                        return self.throw_runtime(
-                            "Ljava/lang/NullPointerException;",
-                            None,
-                            "iget on null",
-                        );
-                    }
-                    if let Some(val) = self.try_android_instance_get(&o, field)? {
-                        write(frame, dst, val);
-                        return Ok(());
-                    }
+                if let Some(res) = self.env_instance_get(&o, field) {
+                    write(frame, dst, res?);
+                    return Ok(());
                 }
                 let (key, ty) = match self.instance_field(field) {
                     Ok(pair) => pair,
@@ -837,17 +828,8 @@ impl<'a> Evaluator<'a, '_> {
                 if matches!(v, EvalValue::Par(_)) {
                     return refuse(Reason::Opaque, "parity value stored");
                 }
-                if self.is_sandbox() {
-                    if o.is_null() {
-                        return self.throw_runtime(
-                            "Ljava/lang/NullPointerException;",
-                            None,
-                            "iput on null",
-                        );
-                    }
-                    if self.try_android_instance_put(&o, field, v.clone())? {
-                        return Ok(());
-                    }
+                if let Some(res) = self.env_instance_put(&o, field, v.clone()) {
+                    return res;
                 }
                 let (key, ty) = self.instance_field(field)?;
                 self.instance_put(&o, key, ty, v)
@@ -1211,17 +1193,8 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 let decl = cd.ty;
                 self.note_init(decl);
-                if self.is_sandbox() {
-                    self.ensure_clinit(decl)?;
-                    if let Some(v) = self
-                        .sandbox
-                        .as_ref()
-                        .and_then(|sb| sb.statics.get_mutable(fd.id))
-                        .cloned()
-                    {
-                        return Ok(v);
-                    }
-                    return Ok(default_of(ty));
+                if let Some(res) = self.env_program_static_get(decl, fd.id, ty) {
+                    return res;
                 }
                 if let Some(sim) = &self.sim {
                     if sim.classes.contains(&decl) {
@@ -1298,13 +1271,8 @@ impl<'a> Evaluator<'a, '_> {
     /// stores of junk and parity statics (or any program static in `EvalMode::Sandbox`).
     fn static_put(&mut self, field: FieldId, v: EvalValue) -> EvalResult<()> {
         let p = self.cx.program;
-        if self.is_sandbox() {
-            if matches!(v, EvalValue::Par(_)) {
-                return refuse(Reason::Opaque, "parity value stored");
-            }
-            if self.try_android_static_put(field, v.clone())? {
-                return Ok(());
-            }
+        if let Some(res) = self.env_static_put_framework(field, v.clone()) {
+            return res;
         }
         let Some((class, def)) = p.resolve_field_def(field) else {
             return refuse(Reason::Store, "store into a framework static");
@@ -1318,24 +1286,12 @@ impl<'a> Evaluator<'a, '_> {
             .ok_or(Refusal::new(Reason::Unmodelled, "field"))?;
         let decl = cd.ty;
         self.note_init(decl);
-        if self.is_sandbox() {
-            if matches!(v, EvalValue::Par(_)) {
-                return refuse(Reason::Opaque, "parity value stored");
-            }
-            let ty_desc = p
-                .symbols()
-                .get_field(fd.id)
-                .map_or("", |fs| p.symbols().type_desc(fs.ty));
-            let stored = if is_reference(ty_desc) && v.is_null() {
-                EvalValue::Null
-            } else {
-                v
-            };
-            self.ensure_clinit(decl)?;
-            if let Some(sb) = &mut self.sandbox {
-                sb.statics.put_mutable(fd.id, stored);
-            }
-            return Ok(());
+        let ty_desc = p
+            .symbols()
+            .get_field(fd.id)
+            .map_or("", |fs| p.symbols().type_desc(fs.ty));
+        if let Some(res) = self.env_program_static_put(decl, fd.id, ty_desc, v.clone()) {
+            return res;
         }
         if let Some(sim) = &mut self.sim {
             if sim.classes.contains(&decl) {
@@ -1431,6 +1387,9 @@ impl<'a> Evaluator<'a, '_> {
             | "Ljava/util/Random;"
             | "Ljava/lang/Object;"
             | "Ljava/io/ByteArrayInputStream;"
+            | "Ljava/io/ByteArrayOutputStream;"
+            | "Ljava/io/DataInputStream;"
+            | "Ljava/io/BufferedInputStream;"
             | "Ljava/util/zip/CRC32;"
             | "Ljava/util/zip/Adler32;" => {
                 self.note_type_api(desc)?;
@@ -1454,19 +1413,12 @@ impl<'a> Evaluator<'a, '_> {
                 let id = self.heap.alloc(Obj::Uninit(class))?;
                 Ok(EvalValue::Ref(id))
             }
-            d if self.is_sandbox() && crate::android_sandbox::is_constructible_android_class(d) => {
-                let class = self.class_name(ty);
-                let id = self.heap.alloc(Obj::Uninit(class))?;
-                Ok(EvalValue::Ref(id))
+            _ => {
+                if let Some(res) = self.env_new_instance(ty, desc) {
+                    return res;
+                }
+                refuse(Reason::Unmodelled, "new-instance of a framework class")
             }
-            _ if self.has_sandbox_session() => {
-                // In Sandbox mode with a Protocol v2 JdkSession, allow creating an uninit
-                // shell whose `<init>` delegates to the session whitelist.
-                let class = self.class_name(ty);
-                let id = self.heap.alloc(Obj::Uninit(class))?;
-                Ok(EvalValue::Ref(id))
-            }
-            _ => refuse(Reason::Unmodelled, "new-instance of a framework class"),
         }
     }
 
@@ -1604,6 +1556,10 @@ impl<'a> Evaluator<'a, '_> {
         Rc::clone(self.class_names.entry(ty).or_insert_with(|| Rc::from(desc)))
     }
 
+    pub(crate) fn class_name_for_env(&mut self, ty: TypeId) -> Rc<str> {
+        self.class_name(ty)
+    }
+
     /// Whether program class `sub` is a subtype of `sup` (descriptors), by the program's
     /// hierarchy.
     fn subtype(&self, sub: &str, sup: &str) -> EvalResult<bool> {
@@ -1613,7 +1569,7 @@ impl<'a> Evaluator<'a, '_> {
         if sup.starts_with('[') {
             return Ok(false);
         }
-        if self.is_sandbox() && crate::android_sandbox::is_android_sandbox_subtype(sub, sup) {
+        if self.env_is_subtype(sub, sup) {
             return Ok(true);
         }
         let s = self.cx.program.symbols();

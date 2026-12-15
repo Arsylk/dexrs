@@ -28,6 +28,7 @@
 
 pub(crate) mod android_packer_sdk;
 pub mod android_sandbox;
+pub(crate) mod env;
 pub mod eval;
 pub mod facts;
 pub mod jdk;
@@ -66,9 +67,10 @@ pub use policy::{
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use refusal::{EvalResult, Reason, Refusal, refuse};
 pub use sandbox::{
-    MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MAX_MISSING_ENV, MAX_SANDBOX_DEPTH,
-    MAX_SANDBOX_FUEL, MAX_TOTAL_EVENT_BODY_BYTES, MAX_TRACE_ENTRIES, MissingEnv, MissingEnvKind,
-    SandboxReport, SandboxRequest, escape_non_ascii_unicode, eval_sandbox, eval_sandbox_report,
+    MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MAX_EVENT_DETAIL_BYTES,
+    MAX_EVENT_TARGET_BYTES, MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL,
+    MAX_TOTAL_EVENT_BODY_BYTES, MAX_TRACE_ENTRIES, MissingEnv, MissingEnvKind, SandboxReport,
+    SandboxRequest, escape_non_ascii_unicode, eval_sandbox, eval_sandbox_report,
     unescape_java_unicode,
 };
 pub use session::SandboxSession;

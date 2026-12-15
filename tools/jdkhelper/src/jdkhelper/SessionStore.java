@@ -467,14 +467,22 @@ final class SessionStore {
             throws Wire.Refusal, Exec.Threw {
         String sig = row.name + row.desc;
         if (row.isConstructor()) {
-            if (row.cls.equals("Ljava/io/ByteArrayOutputStream;") && sig.equals("<init>(I)V")) {
-                int sz = (Integer) args[0];
+            if ((row.cls.equals("Ljava/io/ByteArrayOutputStream;") && sig.equals("<init>(I)V"))
+                    || (row.cls.equals("Ljava/io/BufferedInputStream;")
+                            && sig.equals("<init>(Ljava/io/InputStream;I)V"))) {
+                int sz = (Integer) args[args.length - 1];
                 if (sz > 0) {
                     if (sz > Exec.MAX_SIZE || sz > session.remainingBytes()) {
                         throw new Wire.Refusal("initial buffer size exceeds cap");
                     }
                     session.chargeBytes(sz);
                 }
+            } else if (row.cls.equals("Ljava/io/BufferedInputStream;")
+                    && sig.equals("<init>(Ljava/io/InputStream;)V")) {
+                if (8192 > session.remainingBytes()) {
+                    throw new Wire.Refusal("initial buffer size exceeds cap");
+                }
+                session.chargeBytes(8192);
             } else if ((row.cls.equals("Ljava/io/StringWriter;") && sig.equals("<init>(I)V"))
                     || (row.cls.equals("Ljava/io/BufferedReader;") && sig.equals("<init>(Ljava/io/Reader;I)V"))) {
                 int sz = (Integer) args[args.length - 1];

@@ -343,6 +343,8 @@ pub struct ProjectSummary {
     pub target: OutputTarget,
     /// Enabled plugin identifiers.
     pub plugins: Vec<String>,
+    /// Configured plugin options (`key -> value`).
+    pub plugin_options: BTreeMap<String, String>,
     /// Number of loaded DEX entries.
     pub dex_count: usize,
     /// Number of defined classes.
@@ -520,7 +522,7 @@ pub const MAX_ARCHIVE_READ_BYTES: usize = 2 * 1024 * 1024;
 pub const DEFAULT_EVAL_MAX_FUEL: u64 = 100_000;
 
 /// Hard upper bound on fuel budget accepted by server interactive evaluation.
-pub const MAX_EVAL_FUEL: u64 = 10_000_000;
+pub const MAX_EVAL_FUEL: u64 = 250_000_000;
 
 /// Default call-stack depth for interactive method evaluation.
 pub const DEFAULT_EVAL_MAX_DEPTH: usize = 32;
@@ -6242,6 +6244,7 @@ impl ProjectContext<'_> {
             input_sha256: self.input_sha256.clone(),
             target: self.spec.target,
             plugins: self.spec.plugins.clone(),
+            plugin_options: self.spec.plugin_options.iter().cloned().collect(),
             dex_count: self.program.dex_count(),
             class_count: self.program.class_count(),
             method_count: self.total_methods,

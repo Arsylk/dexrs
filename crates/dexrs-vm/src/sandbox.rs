@@ -1050,7 +1050,21 @@ impl Evaluator<'_, '_> {
                     format!("refused: {r}").into_boxed_str()
                 }
             }
-            Err(r) => format!("refused: {r}").into_boxed_str(),
+            Err(r) => {
+                if let Some(detail) = self
+                    .sandbox
+                    .as_ref()
+                    .and_then(|s| s.refusal_detail.as_deref())
+                {
+                    if matches!(r.reason, Reason::HelperRefused | Reason::HelperFailure) {
+                        format!("refused: {detail}").into_boxed_str()
+                    } else {
+                        format!("refused: {r}").into_boxed_str()
+                    }
+                } else {
+                    format!("refused: {r}").into_boxed_str()
+                }
+            }
         };
         if let Some(entry) = self.sandbox.as_mut().and_then(|s| s.trace.get_mut(idx)) {
             entry.outcome = outcome;
@@ -1319,10 +1333,13 @@ impl Evaluator<'_, '_> {
         Ok(None)
     }
 
-    /// Checks user-supplied [`EvalMock`] entries for an exact `(class, name, desc)` match
-    /// (also checking receiver runtime class if applicable).
+    /// Checks user-supplied [`EvalMock`] entries for a matching `(class, name, desc)`:
+    /// checks exact `names.class` and (on instance calls) receiver `runtime_class` first, then
+    /// falls back to declared superclasses and interfaces (program hierarchy, embedded framework
+    /// `ClassSet`, JDK supertypes, and Android sandbox supertypes).
     pub(crate) fn try_mock_call(
         &mut self,
+        kind: InvokeKind,
         names: &MethodNames,
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
@@ -1330,8 +1347,14 @@ impl Evaluator<'_, '_> {
         if mocks.is_empty() {
             return None;
         }
-        let runtime_class = args.first().and_then(|a| self.heap.runtime_desc(a));
-        let matched = mocks
+        let is_static = kind == InvokeKind::Static;
+        let runtime_class = if is_static {
+            None
+        } else {
+            args.first().and_then(|a| self.heap.runtime_desc(a))
+        };
+        // 1. Exact class or (for instance calls) receiver runtime class match (highest priority).
+        if let Some(val) = mocks
             .iter()
             .find(|m| {
                 *m.member.name == *names.name
@@ -1341,9 +1364,105 @@ impl Evaluator<'_, '_> {
                             .as_deref()
                             .is_some_and(|rc| &*m.member.class == rc))
             })
-            .map(|m| m.return_value.clone())?;
+            .map(|m| m.return_value.clone())
+        {
+            return Some(self.apply_mock_return(&names.ret, &val));
+        }
 
-        Some(self.apply_mock_return(&names.ret, &matched))
+        // 2. Superclass / interface match (skip constructors — `<init>` is never inherited).
+        if &*names.name == "<init>" {
+            return None;
+        }
+        let matching_mocks: Vec<(Box<str>, WireValue)> = mocks
+            .iter()
+            .filter(|m| *m.member.name == *names.name && *m.member.descriptor == *names.desc)
+            .map(|m| (m.member.class.clone(), m.return_value.clone()))
+            .collect();
+        if matching_mocks.is_empty() {
+            return None;
+        }
+
+        let mut starts: Vec<&str> = Vec::with_capacity(2);
+        if let Some(rc) = runtime_class.as_deref() {
+            starts.push(rc);
+        }
+        if !starts.contains(&&*names.class) {
+            starts.push(&names.class);
+        }
+        for (mock_cls, val) in matching_mocks {
+            // Static methods are never inherited from `java.lang.Object`.
+            if is_static && &*mock_cls == "Ljava/lang/Object;" {
+                continue;
+            }
+            if starts
+                .iter()
+                .any(|start| self.is_mock_subtype(start, &mock_cls))
+            {
+                return Some(self.apply_mock_return(&names.ret, &val));
+            }
+        }
+        None
+    }
+
+    /// Bounded, cycle-safe subtype check used by [`Self::try_mock_call`] across program classes,
+    /// embedded framework `ClassSet`, JDK supertypes, and Android sandbox models.
+    fn is_mock_subtype(&self, sub: &str, sup: &str) -> bool {
+        if sub == sup || sup == "Ljava/lang/Object;" {
+            return true;
+        }
+        if crate::android_sandbox::is_android_sandbox_subtype(sub, sup)
+            || crate::jdk::jdk_supertypes(sub).contains(&sup)
+        {
+            return true;
+        }
+        let p = self.cx.program;
+        let s = p.symbols();
+        if let (Some(sub_ty), Some(sup_ty)) = (s.lookup_type(sub), s.lookup_type(sup)) {
+            if p.is_subtype(sub_ty, sup_ty) == dexrs_model::Subtype::Yes {
+                return true;
+            }
+        }
+        // Walk supertypes via `Program` + `jdk_supertypes` up to 32 visited classes.
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        queue.push_back(sub.to_owned());
+        seen.insert(sub.to_owned());
+        while let Some(cur) = queue.pop_front() {
+            if seen.len() >= 32 {
+                break;
+            }
+            for &jdk_sup in crate::jdk::jdk_supertypes(&cur) {
+                if jdk_sup == sup {
+                    return true;
+                }
+                if seen.insert(jdk_sup.to_owned()) {
+                    queue.push_back(jdk_sup.to_owned());
+                }
+            }
+            if let Some(cur_ty) = s.lookup_type(&cur) {
+                if let Some(super_ty) = p.superclass(cur_ty) {
+                    let sd = s.type_desc(super_ty);
+                    if sd == sup {
+                        return true;
+                    }
+                    if seen.insert(sd.to_owned()) {
+                        queue.push_back(sd.to_owned());
+                    }
+                }
+                if let Some(decl) = p.class_decl(cur_ty) {
+                    for &iface_ty in &decl.interfaces {
+                        let idesc = s.type_desc(iface_ty);
+                        if idesc == sup {
+                            return true;
+                        }
+                        if seen.insert(idesc.to_owned()) {
+                            queue.push_back(idesc.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn apply_mock_return(
@@ -1921,6 +2040,8 @@ impl Evaluator<'_, '_> {
         Some(self.exec_session_input_stream_read(
             receiver,
             member_class,
+            name,
+            desc,
             rest,
             is_fully,
             has_off_len,
@@ -1928,10 +2049,13 @@ impl Evaluator<'_, '_> {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn exec_session_input_stream_read(
         &mut self,
         receiver: &EvalValue,
         member_class: &str,
+        orig_name: &str,
+        orig_desc: &str,
         rest: &[EvalValue],
         is_fully: bool,
         has_off_len: bool,
@@ -2027,8 +2151,8 @@ impl Evaluator<'_, '_> {
                     self.record_missing_env(
                         MissingEnvKind::Method,
                         member_class,
-                        "read",
-                        if has_off_len { "([BII)I" } else { "([B)I" },
+                        orig_name,
+                        orig_desc,
                         reason.as_ref(),
                     );
                     if let Some(sb) = &mut self.sandbox {
@@ -2196,9 +2320,31 @@ impl Evaluator<'_, '_> {
                     }],
                 }));
             }
-            Some(Obj::ByteArrayStream { bytes, pos }) => {
+            Some(
+                Obj::ByteArrayStream { bytes, pos }
+                | Obj::DataInputStream {
+                    bytes,
+                    pos,
+                    closed: false,
+                }
+                | Obj::BufferedInputStream {
+                    bytes,
+                    pos,
+                    closed: false,
+                },
+            ) => {
                 let rem = bytes.get(*pos..).unwrap_or(&[]).to_vec();
                 Some(rem)
+            }
+            Some(
+                Obj::DataInputStream { closed: true, .. }
+                | Obj::BufferedInputStream { closed: true, .. },
+            ) => {
+                return self.throw_runtime(
+                    "Ljava/io/IOException;",
+                    Some("Stream closed"),
+                    "InputStream closed",
+                );
             }
             Some(Obj::Scratch(_)) => None,
             _ => return refuse(Reason::Unrepresentable, "object for session"),

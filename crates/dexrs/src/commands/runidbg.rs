@@ -397,6 +397,8 @@ pub struct RunidbgBridge {
     bridge_diagnostics: Vec<MissingEnv>,
     captured_artifacts: Vec<EvalArtifact>,
     captured_artifact_bytes: usize,
+    captured_events: Vec<dexrs_plugin::EvalCapturedEvent>,
+    seen_registered_natives: BTreeSet<String>,
 }
 
 /// Stub on non-Unix platforms (POSIX FIFOs are unavailable).
@@ -548,6 +550,8 @@ impl RunidbgBridge {
             bridge_diagnostics: Vec::new(),
             captured_artifacts: Vec::new(),
             captured_artifact_bytes: 0,
+            captured_events: Vec::new(),
+            seen_registered_natives: BTreeSet::new(),
         })
     }
 
@@ -1745,12 +1749,23 @@ impl JniBridgeHost for RunidbgBridge {
         if let Some(report) = parsed.get("report") {
             collect_runidbg_diag_report(report, &mut out);
         }
+        if let Some(regs) = parsed.get("registeredNatives") {
+            collect_registered_natives(
+                regs,
+                &mut self.seen_registered_natives,
+                &mut self.captured_events,
+            );
+        }
         out
     }
 
     fn take_artifacts(&mut self) -> Vec<EvalArtifact> {
         self.scan_guest_dexes();
         std::mem::take(&mut self.captured_artifacts)
+    }
+
+    fn take_events(&mut self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
+        std::mem::take(&mut self.captured_events)
     }
 }
 
@@ -1963,6 +1978,73 @@ fn collect_runidbg_diag_report(report: &JsonValue, out: &mut Vec<MissingEnv>) {
             });
         }
     }
+}
+
+#[cfg(unix)]
+fn collect_registered_natives(
+    regs: &JsonValue,
+    seen: &mut BTreeSet<String>,
+    events: &mut Vec<dexrs_plugin::EvalCapturedEvent>,
+) {
+    let JsonValue::Array(items) = regs else {
+        return;
+    };
+    for item in items {
+        if events.len() >= dexrs_vm::MAX_CAPTURED_EVENTS {
+            break;
+        }
+        let Some(cls_raw) = item.get("className").and_then(JsonValue::as_string) else {
+            continue;
+        };
+        let Some(name) = item.get("name").and_then(JsonValue::as_string) else {
+            continue;
+        };
+        let sig = item
+            .get("sig")
+            .and_then(JsonValue::as_string)
+            .unwrap_or_default();
+        let fn_ptr = item
+            .get("fnPtr")
+            .and_then(JsonValue::as_string)
+            .unwrap_or_else(|| "0x0".to_owned());
+        let module = item
+            .get("module")
+            .and_then(JsonValue::as_string)
+            .unwrap_or_default();
+        let offset = item.get("offset").and_then(JsonValue::as_string);
+        let cls_desc = normalize_dex_class_desc(&cls_raw);
+        let target = truncate_utf8_prefix(
+            &format!("RegisterNatives:{cls_desc}->{name}{sig}"),
+            dexrs_vm::MAX_EVENT_TARGET_BYTES,
+        );
+        let detail_raw = match (module.is_empty(), offset) {
+            (false, Some(off)) => format!("fnPtr={fn_ptr} ({module}+{off})"),
+            (false, None) => format!("fnPtr={fn_ptr} ({module})"),
+            _ => format!("fnPtr={fn_ptr}"),
+        };
+        let detail = truncate_utf8_prefix(&detail_raw, dexrs_vm::MAX_EVENT_DETAIL_BYTES);
+        let dedup_key = format!("{target}={detail}");
+        if seen.insert(dedup_key) {
+            events.push(dexrs_plugin::EvalCapturedEvent {
+                kind: dexrs_plugin::EvalEventKind::CallCapture,
+                target: target.into(),
+                detail: detail.into(),
+                body: None,
+            });
+        }
+    }
+}
+
+#[cfg(unix)]
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.get(..end).unwrap_or("").to_owned()
 }
 
 #[cfg(unix)]
@@ -2854,8 +2936,36 @@ while (true) {{
           delete report.missingJni[sig];
         }}
       }}
+      const registeredNatives = [];
+      try {{
+        for (const r of emu.jni.registeredNatives()) {{
+          if (registeredNatives.length >= 256) break;
+          const fnNum = typeof r.fnPtr === "bigint" ? r.fnPtr : BigInt(r.fnPtr || 0);
+          let modName = "";
+          let modOff = null;
+          for (const [libName, mod] of loadedModules.entries()) {{
+            if (mod && mod.base !== undefined && mod.size !== undefined) {{
+              const base = BigInt(mod.base);
+              const size = BigInt(mod.size);
+              if (fnNum >= base && fnNum < base + size) {{
+                modName = libName;
+                modOff = "0x" + (fnNum - base).toString(16);
+                break;
+              }}
+            }}
+          }}
+          registeredNatives.push({{
+            className: String(r.className || ""),
+            name: String(r.name || ""),
+            sig: String(r.sig !== undefined ? r.sig : (r.signature || "")),
+            fnPtr: "0x" + fnNum.toString(16),
+            module: modName,
+            offset: modOff,
+          }});
+        }}
+      }} catch (_) {{}}
       emu.diag.clear();
-      sendResp({{ op: "diag_result", ok: true, report }});
+      sendResp({{ op: "diag_result", ok: true, report, registeredNatives }});
     }} catch (e) {{
       sendResp({{ op: "diag_result", ok: false, error: String(e) }});
     }}
@@ -3136,6 +3246,8 @@ mod tests {
             bridge_diagnostics: Vec::new(),
             captured_artifacts: Vec::new(),
             captured_artifact_bytes: 0,
+            captured_events: Vec::new(),
+            seen_registered_natives: BTreeSet::new(),
         };
 
         // MINOR 1: boolean[] encodes as "booleans" (NOT "bytes") and round-trips cleanly.
@@ -3365,6 +3477,8 @@ mod tests {
             bridge_diagnostics: Vec::new(),
             captured_artifacts: Vec::new(),
             captured_artifact_bytes: 0,
+            captured_events: Vec::new(),
+            seen_registered_natives: BTreeSet::new(),
         };
 
         // 1. Sync a small file (`<= 4 MiB`) -> inline `vfs_write`.
@@ -3615,6 +3729,41 @@ mod tests {
         assert!(
             !ok_path.exists(),
             "temporary DEX dump must be unlinked immediately"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_registered_natives_records_and_deduplicates_module_offsets() {
+        let regs = JsonValue::Array(vec![
+            JsonValue::object([
+                ("className", JsonValue::str("com/facetec/sdk/cr")),
+                ("name", JsonValue::str("aj")),
+                ("sig", JsonValue::str("()[[B")),
+                ("fnPtr", JsonValue::str("0x7a0e0630c0")),
+                ("module", JsonValue::str("libPhoenixAndroid.so")),
+                ("offset", JsonValue::str("0x2120c0")),
+            ]),
+            JsonValue::object([
+                ("className", JsonValue::str("com/facetec/sdk/cr")),
+                ("name", JsonValue::str("aj")),
+                ("sig", JsonValue::str("()[[B")),
+                ("fnPtr", JsonValue::str("0x7a0e0630c0")),
+                ("module", JsonValue::str("libPhoenixAndroid.so")),
+                ("offset", JsonValue::str("0x2120c0")),
+            ]),
+        ]);
+        let mut seen = BTreeSet::new();
+        let mut events = Vec::new();
+        collect_registered_natives(&regs, &mut seen, &mut events);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            &*events[0].target,
+            "RegisterNatives:Lcom/facetec/sdk/cr;->aj()[[B"
+        );
+        assert_eq!(
+            &*events[0].detail,
+            "fnPtr=0x7a0e0630c0 (libPhoenixAndroid.so+0x2120c0)"
         );
     }
 }

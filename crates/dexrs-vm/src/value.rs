@@ -590,13 +590,32 @@ pub enum Obj {
         /// The object's runtime class descriptor (for example `Ljava/io/ByteArrayInputStream;`).
         class: Box<str>,
     },
-    /// Pure-Rust `java.io.ByteArrayInputStream` fallback used when reading APK assets without
-    /// an active `JdkSession`.
+    /// Pure-Rust `java.io.ByteArrayInputStream` state.
     ByteArrayStream {
         /// Underlying byte buffer.
         bytes: Rc<[u8]>,
         /// Current read position.
         pos: usize,
+    },
+    /// Pure-Rust `java.io.ByteArrayOutputStream` buffer.
+    ByteArrayOut(Vec<u8>),
+    /// Pure-Rust `java.io.DataInputStream` wrapping immutable backing bytes.
+    DataInputStream {
+        /// Backing byte buffer.
+        bytes: Rc<[u8]>,
+        /// Current read position.
+        pos: usize,
+        /// Whether the stream has been closed.
+        closed: bool,
+    },
+    /// Pure-Rust `java.io.BufferedInputStream` wrapping immutable backing bytes.
+    BufferedInputStream {
+        /// Backing byte buffer.
+        bytes: Rc<[u8]>,
+        /// Current read position.
+        pos: usize,
+        /// Whether the stream has been closed.
+        closed: bool,
     },
     /// A pure-Rust `java.util.zip.CRC32` or `java.util.zip.Adler32` instance.
     Checksum {
@@ -639,6 +658,9 @@ impl Obj {
             | Self::StackTraceElement(_)
             | Self::Remote { .. }
             | Self::ByteArrayStream { .. }
+            | Self::ByteArrayOut(_)
+            | Self::DataInputStream { .. }
+            | Self::BufferedInputStream { .. }
             | Self::Checksum { .. } => true,
         }
     }
@@ -674,6 +696,9 @@ impl Obj {
             Self::Thread => "Ljava/lang/Thread;",
             Self::StackTraceElement(_) => "Ljava/lang/StackTraceElement;",
             Self::ByteArrayStream { .. } => "Ljava/io/ByteArrayInputStream;",
+            Self::ByteArrayOut(_) => "Ljava/io/ByteArrayOutputStream;",
+            Self::DataInputStream { .. } => "Ljava/io/DataInputStream;",
+            Self::BufferedInputStream { .. } => "Ljava/io/BufferedInputStream;",
             Self::Checksum { kind, .. } => kind.class(),
         };
         Rc::from(fixed)
@@ -868,7 +893,10 @@ impl Heap {
             Obj::Builder { text, .. } => text.len(),
             Obj::Digest { data, .. } => data.len(),
             Obj::Recipe { build, .. } => recipe_units(build).saturating_add(build.len()).max(1),
-            Obj::ByteArrayStream { bytes, .. } => bytes.len().max(1),
+            Obj::ByteArrayStream { bytes, .. }
+            | Obj::DataInputStream { bytes, .. }
+            | Obj::BufferedInputStream { bytes, .. } => bytes.len().max(1),
+            Obj::ByteArrayOut(buf) => buf.len().max(1),
             Obj::Exception { message, stack, .. } => message
                 .as_ref()
                 .map_or(0, |m| m.len())

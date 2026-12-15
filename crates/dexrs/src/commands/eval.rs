@@ -35,7 +35,7 @@ use crate::{Error, Result};
 pub const DEFAULT_FUEL: u64 = 500_000;
 
 /// Maximum fuel budget allowed for `dexrs eval`.
-pub const MAX_FUEL: u64 = 10_000_000;
+pub const MAX_FUEL: u64 = 250_000_000;
 
 /// Default call-stack depth limit for `dexrs eval`.
 pub const DEFAULT_DEPTH: usize = 16;
@@ -224,9 +224,26 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
         input: "the embedded framework class set".to_owned(),
         reason,
     })?;
-    let artifact = Artifact::open(&args.path)?;
-    let entries = artifact.dex_entries()?;
-    let apk_ctx = ArtifactApkContext::new(&artifact);
+    let (artifacts, dir_root): (Vec<Artifact>, Option<PathBuf>) = if args.path.is_dir() {
+        let arts = open_dir_eval_artifacts(&args.path)?;
+        (arts, Some(args.path.clone()))
+    } else {
+        (vec![Artifact::open(&args.path)?], None)
+    };
+    let mut entries = Vec::new();
+    for art in &artifacts {
+        entries.extend(art.dex_entries()?);
+    }
+    let apk_ctx = match (&dir_root, artifacts.first()) {
+        (Some(dir), _) => CliApkContext::Dir(DirApkContext::new(dir, &artifacts)),
+        (None, Some(art)) => CliApkContext::File(ArtifactApkContext::new(art)),
+        (None, None) => {
+            return Err(Error::ClassSetInput {
+                input: args.path.display().to_string(),
+                reason: "no DEX or APK inputs found".to_owned(),
+            });
+        }
+    };
     let effective_min_sdk = args
         .min_sdk
         .or_else(|| apk_ctx.min_sdk())
@@ -541,6 +558,479 @@ const MAX_SIGNING_CERT_FILES: usize = 16;
 /// Maximum number of distinct DER X.509 signing certificates retained.
 #[cfg(feature = "vm")]
 const MAX_SIGNING_CERTS: usize = 16;
+
+/// Opens all DEX files (or fallback `base.apk`) inside an unpacked APK directory for `dexrs eval`.
+#[cfg(feature = "vm")]
+fn open_dir_eval_artifacts(dir: &Path) -> Result<Vec<dexrs_container::Artifact>> {
+    use dexrs_container::Artifact;
+
+    let read_dir = std::fs::read_dir(dir).map_err(|e| Error::ClassSetInput {
+        input: dir.display().to_string(),
+        reason: format!("cannot read unpacked APK directory: {e}"),
+    })?;
+    let mut dex_paths: Vec<PathBuf> = Vec::new();
+    let mut base_apk: Option<PathBuf> = None;
+    for entry in read_dir.flatten() {
+        let p = entry.path();
+        if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("base.apk") {
+            base_apk = Some(p);
+        } else if Path::new(name)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dex"))
+        {
+            dex_paths.push(p);
+        }
+    }
+    if dex_paths.is_empty() {
+        if let Some(apk) = base_apk {
+            return Ok(vec![Artifact::open(&apk)?]);
+        }
+        return Err(Error::ClassSetInput {
+            input: dir.display().to_string(),
+            reason: "directory contains no *.dex files or base.apk".to_owned(),
+        });
+    }
+    // Sort `classes.dex`, `classes2.dex`, ..., `classes10.dex` numerically first, then others.
+    dex_paths.sort_by(|a, b| {
+        let key = |p: &Path| -> (u8, u32, String) {
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_owned();
+            if name == "classes.dex" {
+                return (0, 1, name);
+            }
+            if let Some(rest) = name
+                .strip_prefix("classes")
+                .and_then(|s| s.strip_suffix(".dex"))
+            {
+                if let Ok(n) = rest.parse::<u32>() {
+                    return (0, n, name);
+                }
+            }
+            (1, 0, name)
+        };
+        key(a).cmp(&key(b))
+    });
+    let mut out = Vec::with_capacity(dex_paths.len());
+    for p in dex_paths {
+        out.push(Artifact::open(&p)?);
+    }
+    Ok(out)
+}
+
+/// Read-only [`dexrs_plugin::EvalApkContext`] backed by an unpacked APK directory on disk.
+#[cfg(feature = "vm")]
+struct DirApkContext<'a> {
+    dir: PathBuf,
+    artifacts: &'a [dexrs_container::Artifact],
+    package_name: Option<String>,
+    version_code: Option<i64>,
+    version_name: Option<String>,
+    min_sdk: Option<u32>,
+    #[cfg(feature = "server")]
+    resources: Option<dexrs_server::ResourceTable>,
+}
+
+#[cfg(feature = "vm")]
+impl<'a> DirApkContext<'a> {
+    fn new(dir: &Path, artifacts: &'a [dexrs_container::Artifact]) -> Self {
+        #[cfg(feature = "server")]
+        {
+            let manifest = read_dir_bounded_file(dir, "AndroidManifest.xml", 4 * 1024 * 1024)
+                .and_then(|b| dexrs_server::parse_axml(&b).ok())
+                .or_else(|| {
+                    artifacts
+                        .iter()
+                        .find_map(|a| dexrs_server::parse_manifest_from_artifact(a)?.ok())
+                });
+            let package_name = manifest
+                .as_ref()
+                .and_then(|m| (!m.package.is_empty()).then(|| m.package.to_string()));
+            let version_code = manifest.as_ref().and_then(|m| m.version_code);
+            let version_name = manifest
+                .as_ref()
+                .and_then(|m| m.version_name.as_deref())
+                .map(str::to_owned);
+            let min_sdk = manifest.as_ref().and_then(|m| m.min_sdk);
+            let resources =
+                read_dir_bounded_file(dir, "resources.arsc", dexrs_server::MAX_ARSC_BYTES as u64)
+                    .and_then(|b| dexrs_server::parse_arsc(&b).ok())
+                    .or_else(|| {
+                        artifacts
+                            .iter()
+                            .find_map(|a| dexrs_server::parse_resources_from_artifact(a)?.ok())
+                    });
+            Self {
+                dir: dir.to_path_buf(),
+                artifacts,
+                package_name,
+                version_code,
+                version_name,
+                min_sdk,
+                resources,
+            }
+        }
+        #[cfg(not(feature = "server"))]
+        {
+            Self {
+                dir: dir.to_path_buf(),
+                artifacts,
+                package_name: None,
+                version_code: None,
+                version_name: None,
+                min_sdk: None,
+            }
+        }
+    }
+}
+
+/// Resolves `rel` under `dir`, rejecting any intermediate or leaf symlink, and returns the
+/// final regular file's path + metadata when safe.
+#[cfg(feature = "vm")]
+fn resolve_dir_regular_file(dir: &Path, rel: &str) -> Option<(PathBuf, std::fs::Metadata)> {
+    let normalized = validate_apk_entry_path(rel)?;
+    let mut cur = dir.to_path_buf();
+    let parts: Vec<&str> = normalized.split('/').collect();
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() || *part == "." || *part == ".." {
+            return None;
+        }
+        cur.push(part);
+        let meta = std::fs::symlink_metadata(&cur).ok()?;
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            return None;
+        }
+        let is_last = idx + 1 == parts.len();
+        if is_last {
+            if !ft.is_file() {
+                return None;
+            }
+            return Some((cur, meta));
+        } else if !ft.is_dir() {
+            return None;
+        }
+    }
+    None
+}
+
+/// Safely reads a validated relative regular file inside `dir` (no intermediate or leaf symlinks,
+/// bounded size).
+#[cfg(feature = "vm")]
+fn read_dir_bounded_file(dir: &Path, rel: &str, max_bytes: u64) -> Option<Vec<u8>> {
+    let (full, meta) = resolve_dir_regular_file(dir, rel)?;
+    if meta.len() > max_bytes {
+        return None;
+    }
+    let bytes = std::fs::read(&full).ok()?;
+    if bytes.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(bytes)
+}
+
+#[cfg(feature = "vm")]
+impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
+    fn package_name(&self) -> Option<&str> {
+        self.package_name.as_deref()
+    }
+
+    fn version_code(&self) -> Option<i64> {
+        self.version_code
+    }
+
+    fn version_name(&self) -> Option<&str> {
+        self.version_name.as_deref()
+    }
+
+    fn min_sdk(&self) -> Option<u32> {
+        self.min_sdk
+    }
+
+    fn native_lib(&self, filename: &str) -> Option<Vec<u8>> {
+        if !crate::commands::runidbg::is_valid_native_lib_filename(filename) {
+            return None;
+        }
+        let rel = format!("lib/arm64-v8a/{filename}");
+        read_dir_bounded_file(&self.dir, &rel, MAX_NATIVE_LIB_BYTES).or_else(|| {
+            self.artifacts.iter().find_map(|a| {
+                let zip = a.zip()?;
+                let entry = zip.find(rel.as_bytes()).ok()??;
+                if entry.is_dir() || entry.uncompressed_size() > MAX_NATIVE_LIB_BYTES {
+                    return None;
+                }
+                let mut budget = MAX_NATIVE_LIB_BYTES;
+                entry
+                    .read_within(&mut budget)
+                    .ok()
+                    .map(std::borrow::Cow::into_owned)
+            })
+        })
+    }
+
+    fn list_native_libs(&self) -> Vec<String> {
+        let mut libs = std::collections::BTreeSet::new();
+        let lib_dir = self.dir.join("lib").join("arm64-v8a");
+        if let Ok(rd) = std::fs::read_dir(&lib_dir) {
+            for entry in rd.flatten() {
+                if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                    continue;
+                }
+                if let Some(name) = entry.file_name().to_str() {
+                    if crate::commands::runidbg::is_valid_native_lib_filename(name) {
+                        libs.insert(name.to_owned());
+                        if libs.len() >= MAX_NATIVE_LIBS_LIST {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        libs.into_iter().collect()
+    }
+
+    fn dex_sources(&self) -> Option<Vec<dexrs_plugin::EvalDexSource>> {
+        let mut out = Vec::new();
+        for art in self.artifacts {
+            let Ok(entries) = art.dex_entries() else {
+                continue;
+            };
+            for entry in entries {
+                out.push(dexrs_plugin::EvalDexSource {
+                    label: entry.to_string(),
+                    bytes: entry.bytes().to_vec(),
+                    header_offset: entry.header_offset(),
+                    art_loadable: entry.is_art_loadable(),
+                });
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn string_resource(&self, res_id: u32) -> Option<String> {
+        #[cfg(feature = "server")]
+        {
+            self.resources
+                .as_ref()?
+                .get(res_id)
+                .and_then(|entry| entry.value.as_deref())
+                .map(str::to_owned)
+        }
+        #[cfg(not(feature = "server"))]
+        {
+            let _ = res_id;
+            None
+        }
+    }
+
+    fn resource_id(&self, name: &str, def_type: &str, def_pkg: &str) -> Option<u32> {
+        #[cfg(feature = "server")]
+        {
+            self.resources
+                .as_ref()?
+                .lookup_identifier(name, def_type, def_pkg)
+        }
+        #[cfg(not(feature = "server"))]
+        {
+            let _ = (name, def_type, def_pkg);
+            None
+        }
+    }
+
+    fn read_asset(&self, path: &str) -> Option<Vec<u8>> {
+        let rel = sanitize_asset_rel_path(path)?;
+        read_dir_bounded_file(&self.dir, &format!("assets/{rel}"), MAX_ASSET_BYTES)
+    }
+
+    fn raw_resource(&self, res_id: u32) -> Option<Vec<u8>> {
+        let mut cur_id = res_id;
+        for _ in 0..8 {
+            let val = self.string_resource(cur_id)?;
+            if let Some(hex) = val.strip_prefix("@0x") {
+                if hex.len() == 8 {
+                    if let Ok(target_id) = u32::from_str_radix(hex, 16) {
+                        if target_id == cur_id {
+                            return None;
+                        }
+                        cur_id = target_id;
+                        continue;
+                    }
+                }
+            }
+            return self.read_apk_entry(&val);
+        }
+        None
+    }
+
+    fn read_apk_entry(&self, entry_path: &str) -> Option<Vec<u8>> {
+        read_dir_bounded_file(&self.dir, entry_path, MAX_APK_ENTRY_BYTES)
+    }
+
+    fn apk_entry_size(&self, entry_path: &str) -> Option<u64> {
+        let (_, meta) = resolve_dir_regular_file(&self.dir, entry_path)?;
+        Some(meta.len())
+    }
+
+    fn list_apk_entries(&self) -> Vec<String> {
+        let mut entries = std::collections::BTreeSet::new();
+        let mut stack: Vec<(PathBuf, String)> = vec![(self.dir.clone(), String::new())];
+        while let Some((cur, prefix)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let rel = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                if ft.is_dir() {
+                    if entries.len() < MAX_APK_ENTRIES_LIST {
+                        stack.push((entry.path(), rel));
+                    }
+                } else if ft.is_file() {
+                    let Some(normalized) = validate_apk_entry_path(&rel) else {
+                        continue;
+                    };
+                    if entries.len() < MAX_APK_ENTRIES_LIST {
+                        entries.insert(normalized.to_owned());
+                    }
+                }
+            }
+        }
+        entries.into_iter().collect()
+    }
+
+    fn apk_bytes(&self) -> Option<&[u8]> {
+        self.artifacts.iter().find_map(|a| {
+            (a.zip().is_some() && a.bytes().len() <= MAX_MOUNTED_APK_BYTES).then_some(a.bytes())
+        })
+    }
+}
+
+/// Dispatch wrapper over single-file [`ArtifactApkContext`] and unpacked-directory [`DirApkContext`].
+#[cfg(feature = "vm")]
+enum CliApkContext<'a> {
+    File(ArtifactApkContext<'a>),
+    Dir(DirApkContext<'a>),
+}
+
+#[cfg(feature = "vm")]
+impl dexrs_plugin::EvalApkContext for CliApkContext<'_> {
+    fn package_name(&self) -> Option<&str> {
+        match self {
+            Self::File(c) => c.package_name(),
+            Self::Dir(c) => c.package_name(),
+        }
+    }
+    fn version_code(&self) -> Option<i64> {
+        match self {
+            Self::File(c) => c.version_code(),
+            Self::Dir(c) => c.version_code(),
+        }
+    }
+    fn version_name(&self) -> Option<&str> {
+        match self {
+            Self::File(c) => c.version_name(),
+            Self::Dir(c) => c.version_name(),
+        }
+    }
+    fn min_sdk(&self) -> Option<u32> {
+        match self {
+            Self::File(c) => c.min_sdk(),
+            Self::Dir(c) => c.min_sdk(),
+        }
+    }
+    fn signing_certs(&self) -> Vec<Vec<u8>> {
+        match self {
+            Self::File(c) => c.signing_certs(),
+            Self::Dir(c) => c.signing_certs(),
+        }
+    }
+    fn native_lib(&self, filename: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::File(c) => c.native_lib(filename),
+            Self::Dir(c) => c.native_lib(filename),
+        }
+    }
+    fn list_native_libs(&self) -> Vec<String> {
+        match self {
+            Self::File(c) => c.list_native_libs(),
+            Self::Dir(c) => c.list_native_libs(),
+        }
+    }
+    fn dex_sources(&self) -> Option<Vec<dexrs_plugin::EvalDexSource>> {
+        match self {
+            Self::File(c) => c.dex_sources(),
+            Self::Dir(c) => c.dex_sources(),
+        }
+    }
+    fn string_resource(&self, res_id: u32) -> Option<String> {
+        match self {
+            Self::File(c) => c.string_resource(res_id),
+            Self::Dir(c) => c.string_resource(res_id),
+        }
+    }
+    fn resource_id(&self, name: &str, def_type: &str, def_pkg: &str) -> Option<u32> {
+        match self {
+            Self::File(c) => c.resource_id(name, def_type, def_pkg),
+            Self::Dir(c) => c.resource_id(name, def_type, def_pkg),
+        }
+    }
+    fn read_asset(&self, path: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::File(c) => c.read_asset(path),
+            Self::Dir(c) => c.read_asset(path),
+        }
+    }
+    fn raw_resource(&self, res_id: u32) -> Option<Vec<u8>> {
+        match self {
+            Self::File(c) => c.raw_resource(res_id),
+            Self::Dir(c) => c.raw_resource(res_id),
+        }
+    }
+    fn read_apk_entry(&self, entry_path: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::File(c) => c.read_apk_entry(entry_path),
+            Self::Dir(c) => c.read_apk_entry(entry_path),
+        }
+    }
+    fn apk_entry_size(&self, entry_path: &str) -> Option<u64> {
+        match self {
+            Self::File(c) => c.apk_entry_size(entry_path),
+            Self::Dir(c) => c.apk_entry_size(entry_path),
+        }
+    }
+    fn list_apk_entries(&self) -> Vec<String> {
+        match self {
+            Self::File(c) => c.list_apk_entries(),
+            Self::Dir(c) => c.list_apk_entries(),
+        }
+    }
+    fn apk_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::File(c) => c.apk_bytes(),
+            Self::Dir(c) => c.apk_bytes(),
+        }
+    }
+}
 
 /// Lightweight read-only [`dexrs_plugin::EvalApkContext`] backed directly by a
 /// [`dexrs_container::Artifact`].

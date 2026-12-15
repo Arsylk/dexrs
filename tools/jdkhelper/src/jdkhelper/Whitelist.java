@@ -474,6 +474,8 @@ final class Whitelist {
             "IO_MEM S Ljava/io/DataInputStream; readUTF ()Ljava/lang/String; 1",
             "IO_MEM S Ljava/io/DataInputStream; available ()I 1",
             "IO_MEM S Ljava/io/DataInputStream; close ()V 1",
+            "IO_MEM S Ljava/io/BufferedInputStream; <init> (Ljava/io/InputStream;)V 1",
+            "IO_MEM S Ljava/io/BufferedInputStream; <init> (Ljava/io/InputStream;I)V 1",
             "IO_MEM S Ljava/io/DataOutputStream; <init> (Ljava/io/OutputStream;)V 1",
             "IO_MEM S Ljava/io/DataOutputStream; write (I)V 1",
             "IO_MEM S Ljava/io/DataOutputStream; write ([B)V 1",
@@ -1028,18 +1030,47 @@ final class Whitelist {
         return Collections.unmodifiableList(TABLE_ERRORS);
     }
 
-    /** Fast exact lookup of {@code cls->name desc}, or null when not on the whitelist. */
+    /** Lookup of {@code cls->name desc} (exact first, then whitelisted superclasses), or null. */
     static Row lookup(String cls, String name, String desc) {
-        return ROWS.get(cls + "->" + name + desc);
+        String key = cls + "->" + name + desc;
+        Row r = ROWS.get(key);
+        if (r != null) {
+            return r;
+        }
+        if (REFUSED.containsKey(key) || !TABLE_CLASSES.contains(cls)
+                || "<init>".equals(name) || "<clinit>".equals(name) || !desc.startsWith("(")) {
+            return null;
+        }
+        try {
+            Class<?> cur = classOf(cls).getSuperclass();
+            while (cur != null && cur != Object.class) {
+                String supDesc = "L" + cur.getName().replace('.', '/') + ";";
+                String supKey = supDesc + "->" + name + desc;
+                if (REFUSED.containsKey(supKey)) {
+                    return null;
+                }
+                Row sr = ROWS.get(supKey);
+                if (sr != null) {
+                    return sr;
+                }
+                cur = cur.getSuperclass();
+            }
+        } catch (Wire.Refusal ignored) {
+            return null;
+        }
+        return null;
     }
 
     /** The row of {@code cls->name desc} for use {@code use}, or a refusal saying why there is none. */
     static Row find(String cls, String name, String desc, int use) throws Wire.Refusal {
         String key = cls + "->" + name + desc;
-        Row r = ROWS.get(key);
+        String why = REFUSED.get(key);
+        if (why != null) {
+            throw new Wire.Refusal(key + ": " + why);
+        }
+        Row r = lookup(cls, name, desc);
         if (r == null) {
-            String why = REFUSED.get(key);
-            throw new Wire.Refusal(why != null ? key + ": " + why : key + " is not on the helper's whitelist");
+            throw new Wire.Refusal(key + " is not on the helper's whitelist");
         }
         if ((r.use & use) == 0) {
             if (use == CALL && (r.use & SESSION) != 0 && (r.use & BUILD) == 0) {
@@ -1097,6 +1128,7 @@ final class Whitelist {
             "Ljava/io/InputStream;", "Ljava/io/OutputStream;", "Ljava/io/Reader;", "Ljava/io/Writer;",
             "Ljava/io/ByteArrayInputStream;", "Ljava/io/ByteArrayOutputStream;",
             "Ljava/io/DataInputStream;", "Ljava/io/DataOutputStream;",
+            "Ljava/io/BufferedInputStream;",
             "Ljava/io/InputStreamReader;", "Ljava/io/OutputStreamWriter;",
             "Ljava/io/BufferedReader;", "Ljava/io/StringReader;", "Ljava/io/StringWriter;",
             "Ljava/nio/charset/Charset;",

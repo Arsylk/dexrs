@@ -307,30 +307,8 @@ impl Evaluator<'_, '_> {
         names: &MethodNames,
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
-        if self.policy.is_sandbox() {
-            if let Some(mocked) = self.try_mock_call(names, args) {
-                return mocked;
-            }
-            if let Some(wired) = self.try_method_wire(kind, names, args) {
-                return wired;
-            }
-            if let Some(hooked) = self.try_hook_host(kind, names, args) {
-                return hooked;
-            }
-            if let Some(bridge) = self.try_dexrs_vm_bridge(kind, names, args) {
-                return bridge;
-            }
-            if let Some(android) = self.try_android_sandbox_call(kind, names, args) {
-                return android;
-            }
-            if !matches!(kind, InvokeKind::Static | InvokeKind::Super) {
-                if let Some(apk) = self.try_apk_context_call(names, args) {
-                    return apk;
-                }
-            }
-            if let Some(logged) = self.try_silent_logging_call(kind, names, args) {
-                return logged;
-            }
+        if let Some(res) = self.env_pre_invoke(kind, names, args) {
+            return res;
         }
         if kind == InvokeKind::Super {
             if let Some(out) = self.invoke_super(m, names, args)? {
@@ -372,9 +350,7 @@ impl Evaluator<'_, '_> {
                 if let Some((def, access, class, has_code)) = prog_def {
                     if kind == InvokeKind::Static {
                         self.note_init(class);
-                        if self.is_sandbox() {
-                            self.ensure_clinit(class)?;
-                        }
+                        self.env_ensure_clinit(class)?;
                     }
                     if let Some(EvalValue::Opaque(id)) =
                         args.first().filter(|_| kind != InvokeKind::Static)
@@ -451,7 +427,7 @@ impl Evaluator<'_, '_> {
 
     /// Checks `policy.sandbox.method_wires` for a matching declarative redirect, guarded by
     /// `self.wired_active` so a replacement may call back into the original method.
-    fn try_method_wire(
+    pub(crate) fn try_method_wire(
         &mut self,
         kind: InvokeKind,
         names: &MethodNames,
@@ -690,7 +666,7 @@ impl Evaluator<'_, '_> {
 
     /// Consults `self.hook_host` before method dispatch in `EvalMode::Sandbox` (skipped while
     /// re-entering an actively wired target).
-    fn try_hook_host(
+    pub(crate) fn try_hook_host(
         &mut self,
         kind: InvokeKind,
         names: &MethodNames,
@@ -737,7 +713,7 @@ impl Evaluator<'_, '_> {
     /// Java keywords, and `private` members) using pure-ASCII `\uXXXX` escapes.
     ///
     /// Never fires in [`EvalMode::PureFold`](crate::EvalMode::PureFold).
-    fn try_dexrs_vm_bridge(
+    pub(crate) fn try_dexrs_vm_bridge(
         &mut self,
         kind: InvokeKind,
         names: &MethodNames,
@@ -1494,7 +1470,7 @@ impl Evaluator<'_, '_> {
     /// Default silent stubs for `android.util.Log`, sandbox `System.out`/`System.err`
     /// (`PrintStream`), and `Throwable.printStackTrace()` in `EvalMode::Sandbox` when
     /// `policy.sandbox.silent_logging` is enabled. Never fires in `EvalMode::PureFold`.
-    fn try_silent_logging_call(
+    pub(crate) fn try_silent_logging_call(
         &mut self,
         kind: InvokeKind,
         names: &MethodNames,
@@ -2476,7 +2452,7 @@ impl Host for Evaluator<'_, '_> {
     }
 
     fn program_to_string(&mut self, obj: ObjId) -> EvalResult<Rc<[u16]>> {
-        if let Some(res) = self.try_android_object_to_string(obj) {
+        if let Some(res) = self.env_object_to_string(obj) {
             return res;
         }
         match self.program_override(
@@ -2495,7 +2471,7 @@ impl Host for Evaluator<'_, '_> {
     }
 
     fn program_hash_code(&mut self, obj: ObjId) -> EvalResult<i32> {
-        if let Some(res) = self.try_android_object_hash_code(obj) {
+        if let Some(res) = self.env_object_hash_code(obj) {
             return res;
         }
         match self.program_override(obj, "hashCode", "()I", &[EvalValue::Ref(obj)])? {
@@ -2541,7 +2517,7 @@ impl Host for Evaluator<'_, '_> {
     }
 
     fn program_equals(&mut self, obj: ObjId, other: &EvalValue) -> EvalResult<bool> {
-        if let Some(res) = self.try_android_object_equals(obj, other) {
+        if let Some(res) = self.env_object_equals(obj, other) {
             return res;
         }
         let args = [EvalValue::Ref(obj), other.clone()];
@@ -2771,7 +2747,7 @@ impl Evaluator<'_, '_> {
             ret: Rc::from(ret),
             params: params.iter().map(|&p| Rc::from(p)).collect(),
         };
-        if let Some(res) = self.try_mock_call(&orig_names, eval_args) {
+        if let Some(res) = self.try_mock_call(kind, &orig_names, eval_args) {
             return res;
         }
         let fw_names = if fw_class.is_some() {
@@ -2786,7 +2762,7 @@ impl Evaluator<'_, '_> {
             orig_names
         };
         if fw_class.is_some() {
-            if let Some(res) = self.try_mock_call(&fw_names, eval_args) {
+            if let Some(res) = self.try_mock_call(kind, &fw_names, eval_args) {
                 return res;
             }
         }

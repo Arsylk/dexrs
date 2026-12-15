@@ -320,7 +320,7 @@ options:
                            `[url_prefix=]status:body`; repeatable)
   --no-silent-logging      disable default silent `android.util.Log` and `System.out`/`err`
                            stubs (strict mode)
-  --fuel <N>               fuel budget (default: 500000, max: 10000000)
+  --fuel <N>               fuel budget (default: 500000, max: 250000000)
   --depth <N>              maximum call-stack depth (default: 16, max: 64)
   --trace                  record and print the call trace (default limit: 8192)
   --trace-limit <N|0|none|unlimited>
@@ -335,11 +335,14 @@ options:
   --json                   emit JSON matching `EvalResponse`
   --jdk <path>             JDK 17+ home or java executable for stateful JVM calls
   --no-jdk-helper          run without the JVM helper
-  --min-sdk <N>            minimum Android API level (1..=1000) for the JVM helper
+  --min-sdk <N>            API-availability floor (1..=1000) for VM/JVM helper API gating;
+                           does NOT change `Build.VERSION.SDK_INT` (controlled by `--device`
+                           or `--mock Landroid/os/Build$VERSION;->SDK_INT:I=<N>`)
   --caller <cls:method[:line]>
                            synthetic caller frame for `getStackTrace()` inspection
-  --device <preset>        emulated Android device profile (`pixel8pro`, `pixel5`,
-                           `s24ultra`, `xiaomi14`; default: `pixel8pro`)
+  --device <preset>        emulated Android device profile (`pixel8pro` [API 34],
+                           `pixel5` [API 30], `s24ultra` [API 34], `xiaomi14` [API 34];
+                           sets `Build.VERSION.SDK_INT` and system properties; default: `pixel8pro`)
   --runidbg                co-emulate `System.loadLibrary` and `ACC_NATIVE` methods via
                            `runidbg-cli` with bidirectional JNI callbacks
   --runidbg-path <path>    explicit path to `runidbg-cli` binary (implies `--runidbg`)
@@ -374,9 +377,11 @@ options:
   --depth <N>              maximum call-stack depth (default: 16, max: 64)
   --jdk <path>             JDK 17+ home or java executable for stateful JVM calls
   --no-jdk-helper          run without the JVM helper
-  --min-sdk <N>            minimum Android API level (1..=1000)
-  --device <preset>        emulated Android device profile (`pixel8pro`, `pixel5`,
-                           `s24ultra`, `xiaomi14`; default: `pixel8pro`)
+  --min-sdk <N>            API-availability floor (1..=1000) for VM/JVM helper API gating;
+                           does NOT change `Build.VERSION.SDK_INT` (use `--device` or `--mock`)
+  --device <preset>        emulated Android device profile (`pixel8pro` [API 34],
+                           `pixel5` [API 30], `s24ultra` [API 34], `xiaomi14` [API 34];
+                           sets `Build.VERSION.SDK_INT` and system properties; default: `pixel8pro`)
   --runidbg                co-emulate `System.loadLibrary` and `ACC_NATIVE` methods via
                            `runidbg-cli` with bidirectional JNI callbacks
   --runidbg-path <path>    explicit path to `runidbg-cli` binary (implies `--runidbg`)

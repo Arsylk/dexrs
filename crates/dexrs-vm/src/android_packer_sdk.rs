@@ -1464,6 +1464,22 @@ impl Evaluator<'_, '_> {
             val
         };
 
+        // `java.io.FilterInputStream.in` on program subclasses.
+        if name == "in" && ty == "Ljava/io/InputStream;" {
+            let is_known = class == "Ljava/io/FilterInputStream;"
+                || self
+                    .sandbox
+                    .as_ref()
+                    .is_some_and(|sb| sb.android.filter_stream_in.contains_key(&obj_id));
+            if is_known {
+                self.charge(1)?;
+                if let Some(sb) = &mut self.sandbox {
+                    sb.android.filter_stream_in.insert(obj_id, stored);
+                }
+                return Ok(true);
+            }
+        }
+
         // ClassLoader.parent (legacy + Wave 16)
         if matches!(
             class,

@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-classfile",
  "dexrs-container",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-ast"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-classfile",
  "dexrs-ir",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-classfile"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-container",
  "dexrs-testkit",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-container"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-format",
  "dexrs-testkit",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-decompile"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-classfile",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-deobf"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-container",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-format"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-insn",
  "dexrs-testkit",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-idioms"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-container",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-insn"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-container",
  "dexrs-format",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-ir"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-insn",
@@ -209,11 +209,11 @@ dependencies = [
 
 [[package]]
 name = "dexrs-json"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "dexrs-kotlin"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-classfile",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-lift"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-container",
  "dexrs-format",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-model"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-container",
  "dexrs-format",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-naming"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-classfile",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-plugin"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-idioms",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-server"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-container",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-smali"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-container",
  "dexrs-format",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-structure"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-container",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-testkit"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs",
  "dexrs-container",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-types"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-classfile",
  "dexrs-container",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-verify"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-ast",
  "dexrs-classfile",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "dexrs-vm"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dexrs-container",
  "dexrs-decompile",

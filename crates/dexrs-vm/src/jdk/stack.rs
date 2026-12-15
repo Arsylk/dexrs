@@ -248,6 +248,9 @@ pub fn classify_jdk_throw(class: &str, name: &str, detail: &str) -> Option<&'sta
             "UnsupportedEncodingException",
             "Ljava/io/UnsupportedEncodingException;",
         ),
+        ("EOFException", "Ljava/io/EOFException;"),
+        ("UTFDataFormatException", "Ljava/io/UTFDataFormatException;"),
+        ("IOException", "Ljava/io/IOException;"),
         (
             "UnsupportedCharsetException",
             "Ljava/nio/charset/UnsupportedCharsetException;",

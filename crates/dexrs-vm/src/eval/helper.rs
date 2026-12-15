@@ -330,7 +330,12 @@ impl<'a> Evaluator<'a, '_> {
         };
         self.charge(req.fuel(&reply).saturating_sub(ask))?;
         match reply {
-            JdkReply::Refused { .. } => refuse(Reason::HelperRefused, "helper refused"),
+            JdkReply::Refused { reason } => {
+                if let Some(sb) = &mut self.sandbox {
+                    sb.refusal_detail = Some(reason);
+                }
+                refuse(Reason::HelperRefused, "helper refused")
+            }
             JdkReply::Threw { .. } => refuse(Reason::Throws, "helper: the member threw"),
             JdkReply::Void if ctor => refuse(Reason::Unmodelled, "constructor reply"),
             JdkReply::Void => {

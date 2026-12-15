@@ -225,11 +225,11 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             .as_mut()
             .and_then(|s| s.refusal_detail.take());
         let mut missing_env = std::mem::take(&mut self.ev.missing_env);
-        let bridge_artifacts = if let Some(bridge) = self.ev.jni_bridge.as_mut() {
+        let (bridge_artifacts, bridge_events) = if let Some(bridge) = self.ev.jni_bridge.as_mut() {
             merge_missing_env(&mut missing_env, bridge.take_diagnostics());
-            bridge.take_artifacts()
+            (bridge.take_artifacts(), bridge.take_events())
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         if let Some(sb) = self.ev.sandbox.as_mut() {
             for art in &bridge_artifacts {
@@ -243,12 +243,18 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             .as_ref()
             .map_or_else(Vec::new, |s| s.vfs.all_artifacts());
         merge_artifacts(&mut artifacts, bridge_artifacts);
-        let events = self
+        let mut events = self
             .ev
             .sandbox
             .as_ref()
             .and_then(|sb| sb.events.get(call_event_start..))
             .map_or_else(Vec::new, <[EvalCapturedEvent]>::to_vec);
+        for ev in bridge_events {
+            if events.len() >= crate::sandbox::MAX_CAPTURED_EVENTS {
+                break;
+            }
+            events.push(ev);
+        }
 
         let response = match outcome {
             Ok(SandboxRootResult::Void) => EvalResponse {

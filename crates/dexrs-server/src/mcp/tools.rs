@@ -127,6 +127,15 @@ pub(crate) fn project_summary_json(s: &ProjectSummary) -> JsonValue {
         ("input_sha256", JsonValue::str(&s.input_sha256)),
         ("target", JsonValue::str(target)),
         ("plugins", JsonValue::strs(&s.plugins)),
+        (
+            "plugin_options",
+            JsonValue::Object(
+                s.plugin_options
+                    .iter()
+                    .map(|(k, v)| (k.clone(), JsonValue::str(v)))
+                    .collect(),
+            ),
+        ),
         ("dex_count", json_usize(s.dex_count)),
         ("class_count", json_usize(s.class_count)),
         ("method_count", json_usize(s.method_count)),
