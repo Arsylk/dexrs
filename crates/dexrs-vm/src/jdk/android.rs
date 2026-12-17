@@ -181,10 +181,21 @@ pub(crate) fn android_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalVal
             ok_int(g)
         }
         ("Landroid/graphics/ImageFormat;", "getBitsPerPixel", _) => {
-            if int(args, 0)? != 0 {
-                return refuse(Reason::Unmodelled, "image format");
-            }
-            ok_int(-1)
+            // AOSP frameworks/base graphics/java/android/graphics/ImageFormat.java
+            // `getBitsPerPixel`. Formats in the table on every release this models (API 21+)
+            // answer; formats added later (YUV_422/444_888, FLEX_*, DEPTH16, RAW12, Y8, Y16,
+            // RAW_DEPTH*, YCBCR_P010) answer -1 on older releases, so they refuse; any other
+            // value was never a format and answers -1 everywhere.
+            ok_int(match int(args, 0)? {
+                0x4 /* RGB_565 */ | 0x10 /* NV16 */ | 0x14 /* YUY2 */ | 0x20 /* RAW_SENSOR */ => 16,
+                0x3231_5659 /* YV12 */ | 0x11 /* NV21 */ | 0x23 /* YUV_420_888 */ => 12,
+                0x25 /* RAW10 */ => 10,
+                0x26 | 0x27 | 0x28 | 0x29 | 0x2A | 0x36 | 0x4436_3159 | 0x2020_3859
+                | 0x2036_3159 | 0x1002 | 0x1003 => {
+                    return refuse(Reason::Unmodelled, "image format added after API 21");
+                }
+                _ => -1,
+            })
         }
         ("Landroid/graphics/PointF;", "length", "(FF)F") => {
             // AOSP frameworks/base graphics/java/android/graphics/PointF.java @

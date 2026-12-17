@@ -15,6 +15,8 @@
 # docs/TESTING.md, "Running".
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Keep CI/check runs immune to any personal ~/.config/dexrs/default.toml on the host.
+export DEXRS_NO_DEFAULTS=1
 
 APK=0
 PREFLIGHT_ONLY=0

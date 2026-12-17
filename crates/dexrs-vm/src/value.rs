@@ -539,6 +539,16 @@ pub enum Obj {
         /// The view's position, in chars.
         position: usize,
     },
+    /// A `java.nio.ShortBuffer` / `IntBuffer` / `LongBuffer` view of a big-endian
+    /// `ByteBuffer` (the same pool idiom with wider elements), with its position in elements.
+    NumView {
+        /// The wrapped byte array.
+        array: ObjId,
+        /// The view's position, in elements.
+        position: usize,
+        /// The element width in bytes: 2 (`short`), 4 (`int`) or 8 (`long`).
+        width: u8,
+    },
     /// A resolved reflective member (`docs/DEOBF.md` §8.1): a `Method`, `Constructor` or
     /// `Field` a lookup of the evaluation returned, with whether `setAccessible(true)` ran on
     /// this handle (on the evaluated path, which is the only one an evaluation follows).
@@ -638,7 +648,8 @@ impl Obj {
             Self::Digest { .. }
             | Self::Charset(_)
             | Self::ByteBuffer { .. }
-            | Self::CharView { .. } => false,
+            | Self::CharView { .. }
+            | Self::NumView { .. } => false,
             Self::Recipe { ty, build } => build
                 .first()
                 .is_some_and(|s| &*s.member.name == "<init>" && *s.member.class == **ty),
@@ -684,6 +695,9 @@ impl Obj {
             Self::B64Decoder(_) => "Ljava/util/Base64$Decoder;",
             Self::ByteBuffer { .. } => "Ljava/nio/ByteBuffer;",
             Self::CharView { .. } => "Ljava/nio/CharBuffer;",
+            Self::NumView { width: 2, .. } => "Ljava/nio/ShortBuffer;",
+            Self::NumView { width: 4, .. } => "Ljava/nio/IntBuffer;",
+            Self::NumView { .. } => "Ljava/nio/LongBuffer;",
             Self::Recipe { ty, .. } => return Rc::clone(ty),
             Self::Member { handle, .. } => match handle {
                 MemberHandle::Method(_) => "Ljava/lang/reflect/Method;",
@@ -747,6 +761,11 @@ pub struct Heap {
 /// memory, which fuel alone does not give: one `new-array` instruction can ask for 2^22
 /// elements).
 pub const HEAP_LIMIT: usize = 1 << 24;
+
+/// The heap bound of an `EvalMode::Sandbox` session (`dexrs eval` / `unpack`): whole-app
+/// packer runs decrypt multi-megabyte payloads through many intermediate arrays, which the
+/// fold bound [`HEAP_LIMIT`] (sized for one string decryptor) cannot hold.
+pub const SANDBOX_HEAP_LIMIT: usize = 1 << 28;
 
 /// The most array elements and string code units one [`Heap::export`] produces. An array
 /// is exported at most once (a second path to it refuses, see [`Heap::export`]), so only a
@@ -921,7 +940,11 @@ impl Heap {
                 self.elements = total;
                 Ok(())
             }
-            _ => Err(size()),
+            _ => Err(size().with_message(format!(
+                "heap bound: {} elements in use + {n} requested > limit {} (the sandbox heap is \
+                 not garbage-collected; elements accumulate for the whole run)",
+                self.elements, self.limit
+            ))),
         }
     }
 

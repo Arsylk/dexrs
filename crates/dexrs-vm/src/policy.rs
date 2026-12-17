@@ -7,6 +7,7 @@
 //! logging stubs, APK context, and Protocol v2 stateful JVM sessions).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use dexrs_plugin::{EvalHttpMock, MemberRef, WireValue};
 
@@ -395,6 +396,18 @@ pub struct SandboxPolicy {
     /// Optional canned offline HTTP responses matched by URL prefix/substring when sandboxed
     /// code reads from `HttpURLConnection` / `URLConnection` (never touches a real network).
     pub http_mocks: Vec<EvalHttpMock>,
+    /// Class/package wildcard patterns whose methods short-circuit with a default zero/null/void
+    /// value (for example `"io.sentry.**"`, `"com.foo.Bar.*"`, or `"Lcom/foo/Bar;"`).
+    pub wildcard_mocks: Vec<String>,
+    /// Initial virtual filesystem overrides applied when the sandbox starts: `Some(bytes)` seeds
+    /// a file at the given VFS path, while `None` removes/hides the path.
+    pub vfs_seeds: BTreeMap<String, Option<Vec<u8>>>,
+    /// Optional Android package name override used instead of `apk_ctx.package_name()` when
+    /// initializing the sandbox VFS and answering `Context.getPackageName()`.
+    pub package_override: Option<String>,
+    /// Optional shared confined host root directory (typically a `0700` `tmpfs` rootfs shared
+    /// with `runidbg`) attached to `SandboxVfs` at session start.
+    pub vfs_rw_root: Option<PathBuf>,
 }
 
 impl Default for SandboxPolicy {
@@ -416,6 +429,10 @@ impl SandboxPolicy {
             trace: TraceConfig::new(),
             capture_calls: Vec::new(),
             http_mocks: Vec::new(),
+            wildcard_mocks: Vec::new(),
+            vfs_seeds: BTreeMap::new(),
+            package_override: None,
+            vfs_rw_root: None,
         }
     }
 
@@ -430,6 +447,10 @@ impl SandboxPolicy {
             trace: TraceConfig::new(),
             capture_calls: Vec::new(),
             http_mocks: Vec::new(),
+            wildcard_mocks: Vec::new(),
+            vfs_seeds: BTreeMap::new(),
+            package_override: None,
+            vfs_rw_root: None,
         }
     }
 
@@ -479,6 +500,78 @@ impl SandboxPolicy {
         self.http_mocks = http_mocks;
         self
     }
+
+    /// Builder helper configuring wildcard class/package noop mock patterns.
+    #[must_use]
+    pub fn with_wildcard_mocks(mut self, wildcard_mocks: Vec<String>) -> Self {
+        self.wildcard_mocks = wildcard_mocks;
+        self
+    }
+
+    /// Builder helper configuring initial VFS file seeds and deletions.
+    #[must_use]
+    pub fn with_vfs_seeds(mut self, vfs_seeds: BTreeMap<String, Option<Vec<u8>>>) -> Self {
+        self.vfs_seeds = vfs_seeds;
+        self
+    }
+
+    /// Builder helper overriding the emulated Android package name.
+    #[must_use]
+    pub fn with_package_override(mut self, package_override: Option<String>) -> Self {
+        self.package_override = package_override;
+        self
+    }
+
+    /// Builder helper attaching a shared confined `tmpfs` rootfs directory to `SandboxVfs`.
+    #[must_use]
+    pub fn with_vfs_rw_root(mut self, root: Option<PathBuf>) -> Self {
+        self.vfs_rw_root = root;
+        self
+    }
+
+    /// Returns `true` if `class_desc` (DEX descriptor like `"Lio/sentry/Sentry;"` or dotted name)
+    /// matches any configured [`Self::wildcard_mocks`] pattern.
+    #[must_use]
+    pub fn matches_wildcard_mock(&self, class_desc: &str) -> bool {
+        if self.wildcard_mocks.is_empty() {
+            return false;
+        }
+        let dotted = desc_to_dotted(class_desc);
+        self.wildcard_mocks
+            .iter()
+            .any(|pat| wildcard_pattern_matches(pat, &dotted))
+    }
+}
+
+fn desc_to_dotted(desc: &str) -> String {
+    let trimmed = desc.strip_prefix('L').unwrap_or(desc);
+    let trimmed = trimmed.strip_suffix(';').unwrap_or(trimmed);
+    trimmed.replace('/', ".")
+}
+
+fn wildcard_pattern_matches(raw_pat: &str, dotted_class: &str) -> bool {
+    let pat = desc_to_dotted(raw_pat.trim());
+    if pat.is_empty() {
+        return false;
+    }
+    if let Some(prefix) = pat.strip_suffix(".**") {
+        dotted_class == prefix
+            || dotted_class
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('$'))
+    } else if let Some(prefix) = pat.strip_suffix(".*") {
+        dotted_class == prefix
+            || dotted_class.strip_prefix(prefix).is_some_and(|rest| {
+                rest.starts_with('$')
+                    || rest
+                        .strip_prefix('.')
+                        .is_some_and(|tail| !tail.contains('.'))
+            })
+    } else if let Some(prefix) = pat.strip_suffix('*') {
+        dotted_class.starts_with(prefix)
+    } else {
+        dotted_class == pat
+    }
 }
 
 /// Details of a method invocation intercepted in [`EvalMode::Sandbox`].
@@ -516,13 +609,50 @@ pub enum HookAction {
 
 /// Callback interface for external script/host method hooks in [`EvalMode::Sandbox`].
 pub trait SandboxHookHost {
+    /// Fast O(1) pre-filter consulted before exporting arguments into a [`HookCall`].
+    /// Returning `false` skips `on_call` with zero allocation overhead.
+    fn wants_call(&self, _class: &str, _name: &str, _descriptor: &str) -> bool {
+        true
+    }
+
+    /// Fast O(1) pre-filter deciding whether [`Self::after_call`] should run after normal dispatch.
+    fn wants_after_call(&self, _class: &str, _name: &str, _descriptor: &str) -> bool {
+        false
+    }
+
     /// Called prior to dispatching a method in [`EvalMode::Sandbox`].
     fn on_call(&mut self, call: &HookCall) -> Result<HookAction, Refusal>;
+
+    /// Called after normal method dispatch completes when [`Self::wants_after_call`] is `true`.
+    /// Returning `Ok(val)` passes through or replaces the method's return value.
+    fn after_call(
+        &mut self,
+        _call: &HookCall,
+        result: Option<WireValue>,
+    ) -> Result<Option<WireValue>, Refusal> {
+        Ok(result)
+    }
 }
 
 impl<T: SandboxHookHost + ?Sized> SandboxHookHost for &mut T {
+    fn wants_call(&self, class: &str, name: &str, descriptor: &str) -> bool {
+        (**self).wants_call(class, name, descriptor)
+    }
+
+    fn wants_after_call(&self, class: &str, name: &str, descriptor: &str) -> bool {
+        (**self).wants_after_call(class, name, descriptor)
+    }
+
     fn on_call(&mut self, call: &HookCall) -> Result<HookAction, Refusal> {
         (**self).on_call(call)
+    }
+
+    fn after_call(
+        &mut self,
+        call: &HookCall,
+        result: Option<WireValue>,
+    ) -> Result<Option<WireValue>, Refusal> {
+        (**self).after_call(call, result)
     }
 }
 
@@ -598,6 +728,28 @@ pub trait JniVmView {
     /// allowing native bridges to skip `vfs_files()` cloning in O(1) when clean.
     fn vfs_generation(&self) -> u64 {
         0
+    }
+
+    /// Imports a file written by native code inside the bridge's own VFS (for example a
+    /// decrypted DEX/JAR dropped via libc `open`/`write`) into the sandbox VFS, so later Java
+    /// code such as `new DexClassLoader(path, ...)` can see it. Returns `true` on success.
+    fn vfs_import(&mut self, _path: &str, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    /// Returns the shared confined `tmpfs` rootfs directory attached to `SandboxVfs`, if any.
+    fn vfs_rw_root(&self) -> Option<&Path> {
+        None
+    }
+
+    /// Returns all active whiteout (hidden) guest paths in `SandboxVfs`.
+    fn vfs_whiteouts(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Returns snapshots of open/unlinked FDs `(fd, orig_path, bytes)` for `/proc/self/fd/<N>` parity.
+    fn vfs_open_fds(&self) -> Vec<(i32, String, Vec<u8>)> {
+        Vec::new()
     }
 }
 

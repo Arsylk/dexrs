@@ -4,7 +4,7 @@
 use dexrs_json::JsonValue;
 
 use crate::index_ext::{MAX_CALL_PATH_DEPTH, MAX_CALL_PATH_MAX_PATHS, MAX_CALL_PATH_VISITED};
-use crate::project::{MAX_EVAL_DEPTH, MAX_EVAL_FUEL};
+use crate::project::MAX_EVAL_DEPTH;
 use crate::rpc::{INVALID_PARAMS, RpcErrorObject};
 
 /// Default pagination page size for list and search tools.
@@ -987,7 +987,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
         ),
         tool_def(
             "eval_method",
-            "Evaluate a DEX method in an isolated, fuel-bounded sandbox with optional typed arguments, member mocks, declarative method wires, non-mutating `.dex`/`.java` overlays (Java overlays are compiled locally in an isolated workspace into ephemeral in-memory DEX without mutating the target APK/project, and may `import dexrs.Vm;` to invoke obfuscated/Unicode/keyword target APK methods and fields dynamically), Android device profiles (`device`), ordered stateful `setup_calls` call chains, optional `runidbg-cli` ARM64 native co-emulation (`use_runidbg` / `runidbg_path`, local sessions only), caller frame override, silent logging stubs, read-only APK manifest/resources/assets context, allowlisted JVM helper delegation (enabled by default), and structured `missing_env` diagnostics. Supports `\\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) across `method`, `class`, `name`, `descriptor`, `wires`, `mocks`, and `setup_calls`, resolves analyst-renamed class/method names from `rename_symbol`, and suggests confusable homoglyph matches on method-not-found.",
+            "Evaluate a DEX method in an isolated, fuel-bounded sandbox with optional typed arguments, composable environment `presets` (`clean-device`, `root-clean`, `telemetry-noop`, `net-offline`, `all-permissions`, `dexguard`), concrete member `mocks` + class/package `wildcard_mocks`, `vfs_seeds` (seed files or hide paths via `null`), `package_override`, declarative method `wires`, non-mutating `.dex`/`.java` `overlays` (`.java` overlays compile locally in isolation and may `import dexrs.Vm;`), Android `device` profiles, ordered stateful `setup_calls`, optional `runidbg-cli` ARM64 native co-emulation (`use_runidbg` / `runidbg_path`, local sessions only, backed by a unified shared `tmpfs` VFS), caller frame override, silent logging stubs, read-only APK manifest/resources/assets context, allowlisted JVM helper delegation (enabled by default), and structured `missing_env` diagnostics. Supports `\\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) across `method`, `class`, `name`, `descriptor`, `wires`, `mocks`, `wildcard_mocks`, and `setup_calls`, resolves analyst-renamed symbols from `rename_symbol`, and suggests confusable homoglyph matches on method-not-found.",
             schema_obj(
                 vec![
                     ("project_id", prop_project_id()),
@@ -1081,9 +1081,9 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "max_fuel",
                         prop_int_range(
-                            "Maximum execution fuel budget (default: 100000, max: 250000000).",
+                            "Maximum execution fuel budget (default: 100000; no upper limit).",
                             1,
-                            MAX_EVAL_FUEL as i64,
+                            i64::MAX,
                         ),
                     ),
                     (
@@ -1149,14 +1149,14 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "device",
                         prop_enum(
-                            "Optional Android device profile preset (case-insensitive; sets `Build.VERSION.SDK_INT` [pixel8pro/s24ultra/xiaomi14=34, pixel5=30], `android.os.Build.*` fields, and system properties).",
+                            "Optional Android device profile preset (case-insensitive; sets `Build.VERSION.SDK_INT` [pixel8pro/s24ultra/xiaomi14=34, pixel5=33], `android.os.Build.*` fields, and system properties).",
                             &["pixel8pro", "pixel5", "s24ultra", "xiaomi14"],
                         ),
                     ),
                     (
                         "use_runidbg",
                         prop_bool(
-                            "Bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli` ARM64 emulator subprocess with bidirectional JNI callbacks (default: false; disabled on remote HTTP sessions).",
+                            "Bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli` ARM64 emulator subprocess with bidirectional JNI callbacks and a unified shared `tmpfs` VFS (default: false; disabled on remote HTTP sessions).",
                         ),
                     ),
                     (
@@ -1282,6 +1282,10 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     ("caller", prop_eval_caller()),
                     ("capture_calls", prop_eval_capture_calls()),
                     ("http_mocks", prop_eval_http_mocks()),
+                    ("presets", prop_eval_presets()),
+                    ("wildcard_mocks", prop_eval_wildcard_mocks()),
+                    ("vfs_seeds", prop_eval_vfs_seeds()),
+                    ("package_override", prop_eval_package_override()),
                 ],
                 &[],
             ),
@@ -1289,7 +1293,7 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
         ),
         tool_def(
             "eval_session_open",
-            "Open a persistent stateful sandbox evaluation session bound to a project (retaining live heap, initialized statics, SharedPreferences, VFS, allowlisted JVM helper session, and optional local runidbg ARM64 process across subsequent eval_session_call invocations). Returns an opaque session_id and any setup_reports.",
+            "Open a persistent stateful sandbox evaluation session bound to a project (retaining live heap, initialized statics, SharedPreferences, VFS, allowlisted JVM helper session, and optional local runidbg ARM64 process sharing a unified `tmpfs` VFS across subsequent eval_session_call invocations). Supports composable `presets`, session-wide `mocks`, `wildcard_mocks`, `vfs_seeds`, and `package_override`. Returns an opaque session_id and any setup_reports.",
             schema_obj(
                 vec![
                     ("project_id", prop_project_id()),
@@ -1311,19 +1315,20 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                             "Silently stub `android.util.Log`, `System.out`/`err`, and `Throwable.printStackTrace` calls unless explicitly mocked or wired (default: true).",
                         ),
                     ),
+                    ("mocks", prop_eval_mocks()),
                     ("wires", prop_eval_wires()),
                     ("overlays", prop_eval_overlays()),
                     (
                         "device",
                         prop_enum(
-                            "Optional Android device profile preset (case-insensitive; sets `Build.VERSION.SDK_INT` [pixel8pro/s24ultra/xiaomi14=34, pixel5=30], `android.os.Build.*` fields, and system properties).",
+                            "Optional Android device profile preset (case-insensitive; sets `Build.VERSION.SDK_INT` [pixel8pro/s24ultra/xiaomi14=34, pixel5=33], `android.os.Build.*` fields, and system properties).",
                             &["pixel8pro", "pixel5", "s24ultra", "xiaomi14"],
                         ),
                     ),
                     (
                         "use_runidbg",
                         prop_bool(
-                            "Bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli` ARM64 emulator subprocess with bidirectional JNI callbacks (default: false; disabled on remote HTTP sessions).",
+                            "Bridge `System.loadLibrary` and `ACC_NATIVE` calls to an external `runidbg-cli` ARM64 emulator subprocess with bidirectional JNI callbacks and a unified shared `tmpfs` VFS (default: false; disabled on remote HTTP sessions).",
                         ),
                     ),
                     (
@@ -1335,6 +1340,10 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     ("setup_calls", prop_eval_setup_calls()),
                     ("capture_calls", prop_eval_capture_calls()),
                     ("http_mocks", prop_eval_http_mocks()),
+                    ("presets", prop_eval_presets()),
+                    ("wildcard_mocks", prop_eval_wildcard_mocks()),
+                    ("vfs_seeds", prop_eval_vfs_seeds()),
+                    ("package_override", prop_eval_package_override()),
                 ],
                 &[],
             ),
@@ -1378,9 +1387,9 @@ pub(crate) fn tool_definitions() -> Vec<JsonValue> {
                     (
                         "max_fuel",
                         prop_int_range(
-                            "Maximum execution fuel budget for this call (default: 100000, max: 250000000).",
+                            "Maximum execution fuel budget for this call (default: 100000; no upper limit).",
                             1,
-                            MAX_EVAL_FUEL as i64,
+                            i64::MAX,
                         ),
                     ),
                     (
@@ -1886,6 +1895,68 @@ fn prop_eval_http_mocks() -> JsonValue {
     ])
 }
 
+fn prop_eval_presets() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        ("maxItems", JsonValue::int(16)),
+        (
+            "description",
+            JsonValue::str(
+                "Composable environment preset bundles (`clean-device`, `root-clean`, `telemetry-noop`, `net-offline`, `all-permissions`, `dexguard`). Explicit `device`, `max_fuel`, `mocks`, `http_mocks`, and `vfs_seeds` override preset defaults.",
+            ),
+        ),
+        (
+            "items",
+            prop_enum(
+                "Preset bundle name.",
+                &[
+                    "clean-device",
+                    "root-clean",
+                    "telemetry-noop",
+                    "net-offline",
+                    "all-permissions",
+                    "dexguard",
+                ],
+            ),
+        ),
+    ])
+}
+
+fn prop_eval_wildcard_mocks() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("array")),
+        ("maxItems", JsonValue::int(64)),
+        (
+            "items",
+            JsonValue::object([("type", JsonValue::str("string"))]),
+        ),
+        (
+            "description",
+            JsonValue::str(
+                "Optional class/package wildcard noop patterns (<= 64; e.g. `\"io.sentry.**\"`, `\"com.foo.Bar.*\"`) returning default zero/false/null/void without executing the target method.",
+            ),
+        ),
+    ])
+}
+
+fn prop_eval_vfs_seeds() -> JsonValue {
+    JsonValue::object([
+        ("type", JsonValue::str("object")),
+        (
+            "description",
+            JsonValue::str(
+                "Optional initial VFS overrides mapping absolute Android paths (`\"/...\"`, <= 64 entries) to UTF-8 text string, `{\"text\":\"...\"}`, `{\"base64\":\"...\"}` (<= 256 KiB each, 2 MiB total), or `null` to hide/whiteout a path (e.g. `{\"/system/bin/su\": null}`). Shared across Java and `runidbg` when `use_runidbg` is enabled.",
+            ),
+        ),
+    ])
+}
+
+fn prop_eval_package_override() -> JsonValue {
+    prop_str(
+        "Optional Android package name override (e.g. `com.example.app`), used for `Context.getPackageName()`, `/data/user/0/<pkg>`, and `/data/data/<pkg>` canonicalization across Java and `runidbg`.",
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Strict JSON argument extraction helpers (schema violations -> -32602)
 // ---------------------------------------------------------------------------
@@ -2372,12 +2443,17 @@ pub(crate) fn allowed_tool_keys(name: &str) -> Option<&'static [&'static str]> {
             "caller",
             "capture_calls",
             "http_mocks",
+            "presets",
+            "wildcard_mocks",
+            "vfs_seeds",
+            "package_override",
         ]),
         "eval_session_open" => Some(&[
             "project_id",
             "project",
             "min_sdk",
             "silent_logging",
+            "mocks",
             "wires",
             "overlays",
             "device",
@@ -2386,6 +2462,10 @@ pub(crate) fn allowed_tool_keys(name: &str) -> Option<&'static [&'static str]> {
             "setup_calls",
             "capture_calls",
             "http_mocks",
+            "presets",
+            "wildcard_mocks",
+            "vfs_seeds",
+            "package_override",
         ]),
         "eval_session_call" => Some(&[
             "session_id",

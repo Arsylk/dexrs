@@ -1618,6 +1618,14 @@ impl Evaluator<'_, '_> {
                 false
             }
             AndroidObj::Packer(PackerObj::Pair { .. }) => matches!(name, "first" | "second"),
+            AndroidObj::DexPathList { .. } => matches!(
+                name,
+                "dexElements"
+                    | "nativeLibraryDirectories"
+                    | "systemNativeLibraryDirectories"
+                    | "nativeLibraryPathElements"
+                    | "definingContext"
+            ),
             _ => false,
         };
         if writable {

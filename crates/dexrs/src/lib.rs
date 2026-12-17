@@ -53,8 +53,10 @@
 
 pub mod cli;
 pub mod commands;
+pub mod defaults;
 mod error;
 pub mod jdkhelper;
 pub mod plugins;
+pub(crate) mod toml_mini;
 
 pub use error::{Error, Fault, FaultKind, Result};

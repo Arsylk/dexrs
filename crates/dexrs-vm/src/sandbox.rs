@@ -37,7 +37,7 @@ use crate::value::{
 use crate::vfs::{MAX_ZIP_ENTRY_BYTES, SandboxVfs};
 
 /// Upper bound on sandbox fuel budget (`req.max_fuel` is clamped to this).
-pub const MAX_SANDBOX_FUEL: u64 = 250_000_000;
+pub const MAX_SANDBOX_FUEL: u64 = 2_000_000_000;
 
 /// Upper bound on sandbox call-stack depth (`req.max_depth` is clamped to `1..=MAX_SANDBOX_DEPTH`).
 pub const MAX_SANDBOX_DEPTH: usize = 64;
@@ -237,111 +237,7 @@ pub struct SandboxReport {
     pub events: Vec<EvalCapturedEvent>,
 }
 
-/// Decodes Java `\uXXXX` Unicode escape sequences anywhere in `input`, combining valid UTF-16
-/// surrogate pairs (`\uD800`–`\uDBFF` immediately followed by `\uDC00`–`\uDFFF`) into single
-/// Unicode scalar values.
-///
-/// All other characters and non-`\u` backslashes (such as `\n`, `\\`, or a trailing `\`) are
-/// preserved verbatim. Returns `Err` on a malformed `\u` escape (fewer than 4 hex digits or
-/// non-hex characters) or an unpaired high/low UTF-16 surrogate.
-pub fn unescape_java_unicode(input: &str) -> Result<String, String> {
-    if !input.contains("\\u") {
-        return Ok(input.to_owned());
-    }
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'\\' && bytes.get(i + 1) == Some(&b'u') {
-            let code = parse_hex_u16(bytes, i + 2)?;
-            let start = i;
-            i += 6;
-            if (0xD800..=0xDBFF).contains(&code) {
-                if bytes.get(i) != Some(&b'\\') || bytes.get(i + 1) != Some(&b'u') {
-                    return Err(format!(
-                        "unpaired high surrogate \\u{code:04x} at byte offset {start}"
-                    ));
-                }
-                let low = parse_hex_u16(bytes, i + 2)?;
-                if !(0xDC00..=0xDFFF).contains(&low) {
-                    return Err(format!(
-                        "expected low surrogate after \\u{code:04x} at byte offset {start}, got \\u{low:04x}"
-                    ));
-                }
-                i += 6;
-                let cp = 0x1_0000 + ((u32::from(code) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
-                let ch = char::from_u32(cp).ok_or_else(|| {
-                    format!(
-                        "invalid surrogate pair \\u{code:04x}\\u{low:04x} at byte offset {start}"
-                    )
-                })?;
-                out.push(ch);
-            } else if (0xDC00..=0xDFFF).contains(&code) {
-                return Err(format!(
-                    "unpaired low surrogate \\u{code:04x} at byte offset {start}"
-                ));
-            } else {
-                let ch = char::from_u32(u32::from(code)).ok_or_else(|| {
-                    format!("invalid unicode scalar \\u{code:04x} at byte offset {start}")
-                })?;
-                out.push(ch);
-            }
-        } else {
-            let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) else {
-                break;
-            };
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    Ok(out)
-}
-
-fn parse_hex_u16(bytes: &[u8], start: usize) -> Result<u16, String> {
-    let Some(slice) = bytes.get(start..start.saturating_add(4)) else {
-        return Err(format!(
-            "malformed \\u escape at byte offset {}: expected 4 hex digits",
-            start.saturating_sub(2)
-        ));
-    };
-    let mut acc: u16 = 0;
-    for &b in slice {
-        let digit = match b {
-            b'0'..=b'9' => u16::from(b - b'0'),
-            b'a'..=b'f' => u16::from(b - b'a') + 10,
-            b'A'..=b'F' => u16::from(b - b'A') + 10,
-            _ => {
-                return Err(format!(
-                    "malformed \\u escape at byte offset {}: invalid hex digit",
-                    start.saturating_sub(2)
-                ));
-            }
-        };
-        acc = (acc << 4) | digit;
-    }
-    Ok(acc)
-}
-
-/// Encodes every non-ASCII or control character in `input` using lowercase UTF-16 `\uXXXX`
-/// escapes while preserving printable ASCII (`0x20..=0x7E`) verbatim.
-#[must_use]
-pub fn escape_non_ascii_unicode(input: &str) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        let code = ch as u32;
-        if (0x20..=0x7E).contains(&code) {
-            out.push(ch);
-        } else {
-            let mut buf = [0u16; 2];
-            for unit in ch.encode_utf16(&mut buf) {
-                let _ = write!(out, "\\u{unit:04x}");
-            }
-        }
-    }
-    out
-}
+pub use dexrs_plugin::{escape_non_ascii_unicode, unescape_java_unicode};
 
 /// Builds a ready-to-paste CLI `--mock` suggestion for a missing environment symbol.
 #[must_use]
@@ -430,6 +326,9 @@ pub const INITIAL_VIRTUAL_CLOCK_MS: i64 = 1_735_689_600_000;
 pub const INITIAL_VIRTUAL_UPTIME_MS: i64 = 10_000;
 
 /// Per-session state attached to an [`Evaluator`] while executing in [`EvalMode::Sandbox`].
+/// Most exceptions kept in [`SandboxState::thrown_log`] (the most recent ones win).
+pub(crate) const MAX_THROWN_LOG: usize = 48;
+
 pub(crate) struct SandboxState<'a> {
     /// Isolated per-session mutable static storage and lazy `<clinit>` table.
     pub statics: StaticStore<'static>,
@@ -458,6 +357,9 @@ pub(crate) struct SandboxState<'a> {
     /// Session-wide captured runtime events (bounded by [`MAX_CAPTURED_EVENTS`]).
     pub events: Vec<EvalCapturedEvent>,
     /// Cumulative raw `body` bytes retained across `events` (bounded by [`MAX_TOTAL_EVENT_BODY_BYTES`]).
+    /// The most recent exceptions raised in the sandbox (bounded ring, see
+    /// [`MAX_THROWN_LOG`]), keyed by exception object; appended to the report's events.
+    pub thrown_log: std::collections::VecDeque<(crate::value::ObjId, EvalCapturedEvent)>,
     pub event_body_bytes: usize,
     /// Persistent named heap objects saved via `"save_new:<key>:<Lpkg/Cls;>"` and retrieved via
     /// `"reuse:<key>"` across [`SandboxSession::call`](crate::SandboxSession::call) invocations.
@@ -470,9 +372,10 @@ impl<'a> SandboxState<'a> {
         apk_ctx: Option<&'a dyn EvalApkContext>,
         mocks: Vec<EvalMock>,
         trace_calls: bool,
+        package_override: Option<&str>,
     ) -> Self {
-        let pkg = apk_ctx
-            .and_then(|ctx| ctx.package_name())
+        let pkg = package_override
+            .or_else(|| apk_ctx.and_then(|ctx| ctx.package_name()))
             .unwrap_or("com.example.app");
         Self {
             statics: StaticStore::lazy_mutable(),
@@ -488,6 +391,7 @@ impl<'a> SandboxState<'a> {
             clock_ms: INITIAL_VIRTUAL_CLOCK_MS,
             uptime_ms: INITIAL_VIRTUAL_UPTIME_MS,
             events: Vec::new(),
+            thrown_log: std::collections::VecDeque::new(),
             event_body_bytes: 0,
             saved_objects: BTreeMap::new(),
         }
@@ -902,14 +806,8 @@ fn summarize_val(heap: &crate::value::Heap, v: &EvalValue) -> String {
         EvalValue::Par(_) => "<par>".to_owned(),
         EvalValue::Ref(id) => match heap.get(*id) {
             Some(Obj::Str(u)) => {
-                let prefix_units = u.get(..u.len().min(50)).unwrap_or(&[]);
-                let text = String::from_utf16_lossy(prefix_units);
-                if u.len() > 50 || text.chars().count() > 24 {
-                    let prefix: String = text.chars().take(24).collect();
-                    format!("\"{prefix}...\"")
-                } else {
-                    format!("\"{text}\"")
-                }
+                // Full string text; trace arguments are never truncated with `...`.
+                format!("\"{}\"", String::from_utf16_lossy(u))
             }
             Some(Obj::Array(a)) => format!("{}[{}]", a.ty, a.data.len()),
             Some(Obj::Remote { handle, class }) => format!("remote#{handle}({class})"),
@@ -926,10 +824,6 @@ fn summarize_args(heap: &crate::value::Heap, args: &[EvalValue]) -> Box<str> {
     for (i, a) in args.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
-        }
-        if out.len() > 112 {
-            out.push_str("...");
-            break;
         }
         out.push_str(&summarize_val(heap, a));
     }
@@ -1344,63 +1238,77 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
         let mocks = &self.sandbox.as_ref()?.mocks;
-        if mocks.is_empty() {
-            return None;
-        }
         let is_static = kind == InvokeKind::Static;
         let runtime_class = if is_static {
             None
         } else {
             args.first().and_then(|a| self.heap.runtime_desc(a))
         };
-        // 1. Exact class or (for instance calls) receiver runtime class match (highest priority).
-        if let Some(val) = mocks
-            .iter()
-            .find(|m| {
-                *m.member.name == *names.name
-                    && *m.member.descriptor == *names.desc
-                    && (*m.member.class == *names.class
-                        || runtime_class
-                            .as_deref()
-                            .is_some_and(|rc| &*m.member.class == rc))
-            })
-            .map(|m| m.return_value.clone())
-        {
-            return Some(self.apply_mock_return(&names.ret, &val));
-        }
-
-        // 2. Superclass / interface match (skip constructors — `<init>` is never inherited).
-        if &*names.name == "<init>" {
-            return None;
-        }
-        let matching_mocks: Vec<(Box<str>, WireValue)> = mocks
-            .iter()
-            .filter(|m| *m.member.name == *names.name && *m.member.descriptor == *names.desc)
-            .map(|m| (m.member.class.clone(), m.return_value.clone()))
-            .collect();
-        if matching_mocks.is_empty() {
-            return None;
-        }
-
-        let mut starts: Vec<&str> = Vec::with_capacity(2);
-        if let Some(rc) = runtime_class.as_deref() {
-            starts.push(rc);
-        }
-        if !starts.contains(&&*names.class) {
-            starts.push(&names.class);
-        }
-        for (mock_cls, val) in matching_mocks {
-            // Static methods are never inherited from `java.lang.Object`.
-            if is_static && &*mock_cls == "Ljava/lang/Object;" {
-                continue;
-            }
-            if starts
+        if !mocks.is_empty() {
+            // 1. Exact class or (for instance calls) receiver runtime class match (highest priority).
+            if let Some(val) = mocks
                 .iter()
-                .any(|start| self.is_mock_subtype(start, &mock_cls))
+                .find(|m| {
+                    *m.member.name == *names.name
+                        && *m.member.descriptor == *names.desc
+                        && (*m.member.class == *names.class
+                            || runtime_class
+                                .as_deref()
+                                .is_some_and(|rc| &*m.member.class == rc))
+                })
+                .map(|m| m.return_value.clone())
             {
                 return Some(self.apply_mock_return(&names.ret, &val));
             }
+
+            // 2. Superclass / interface match (skip constructors — `<init>` is never inherited).
+            if &*names.name != "<init>" {
+                let matching_mocks: Vec<(Box<str>, WireValue)> = mocks
+                    .iter()
+                    .filter(|m| {
+                        *m.member.name == *names.name && *m.member.descriptor == *names.desc
+                    })
+                    .map(|m| (m.member.class.clone(), m.return_value.clone()))
+                    .collect();
+                if !matching_mocks.is_empty() {
+                    let mut starts: Vec<&str> = Vec::with_capacity(2);
+                    if let Some(rc) = runtime_class.as_deref() {
+                        starts.push(rc);
+                    }
+                    if !starts.contains(&&*names.class) {
+                        starts.push(&names.class);
+                    }
+                    for (mock_cls, val) in matching_mocks {
+                        // Static methods are never inherited from `java.lang.Object`.
+                        if is_static && &*mock_cls == "Ljava/lang/Object;" {
+                            continue;
+                        }
+                        if starts
+                            .iter()
+                            .any(|start| self.is_mock_subtype(start, &mock_cls))
+                        {
+                            return Some(self.apply_mock_return(&names.ret, &val));
+                        }
+                    }
+                }
+            }
         }
+
+        // 3. Wildcard class/package noop mocks (`--mock 'io.sentry.**=noop'`).
+        let wildcard_hit = self.policy.sandbox.matches_wildcard_mock(&names.class)
+            || runtime_class
+                .as_deref()
+                .is_some_and(|rc| self.policy.sandbox.matches_wildcard_mock(rc));
+        if wildcard_hit {
+            let default_val = match &*names.ret {
+                "V" => None,
+                "Z" | "B" | "S" | "C" | "I" | "F" => Some(EvalValue::I32(0)),
+                "J" | "D" => Some(EvalValue::I64(0)),
+                _ => Some(EvalValue::Null),
+            };
+            return Some(Ok(default_val));
+        }
+
         None
     }
 
@@ -1503,6 +1411,14 @@ impl Evaluator<'_, '_> {
                 self.import(&matched, Origin::Fresh)
             })());
         }
+        if self.policy.sandbox.matches_wildcard_mock(class) {
+            let default_val = match ty {
+                "Z" | "B" | "S" | "C" | "I" | "F" => EvalValue::I32(0),
+                "J" | "D" => EvalValue::I64(0),
+                _ => EvalValue::Null,
+            };
+            return Some(Ok(default_val));
+        }
         if self.policy.is_sandbox()
             && self.policy.sandbox.silent_logging
             && class == "Ljava/lang/System;"
@@ -1557,7 +1473,12 @@ impl Evaluator<'_, '_> {
         }
 
         if is_context && name == "getPackageName" && desc == "()Ljava/lang/String;" {
-            let pkg = ctx.package_name().map(str::to_owned);
+            let pkg = self
+                .policy
+                .sandbox
+                .package_override
+                .clone()
+                .or_else(|| ctx.package_name().map(str::to_owned));
             return Some((|| {
                 self.charge(1)?;
                 if let Some(p) = pkg {
@@ -1702,7 +1623,11 @@ impl Evaluator<'_, '_> {
                 if bytes.len() > MAX_ZIP_ENTRY_BYTES {
                     let charge_amt = (bytes.len() as u64).min(self.fuel.remaining());
                     let _ = self.fuel.consume(charge_amt);
-                    return Err(Refusal::new(Reason::Budget, "APK asset exceeds budget"));
+                    return Err(Refusal::new(Reason::Budget, "APK asset exceeds budget")
+                        .with_message(format!(
+                            "{asset_entry}: {} bytes; entry cap is {MAX_ZIP_ENTRY_BYTES} bytes",
+                            bytes.len()
+                        )));
                 }
                 self.charge(bytes.len() as u64)?;
                 self.wrap_sandbox_input_stream(bytes).map(Some)
@@ -1723,9 +1648,16 @@ impl Evaluator<'_, '_> {
             .and_then(|ctx| ctx.apk_entry_size(entry_path));
         if let Some(sz) = size {
             if sz > MAX_ZIP_ENTRY_BYTES as u64 || sz > self.fuel.remaining() {
-                let charge_amt = sz.max(1).min(self.fuel.remaining());
+                let remaining = self.fuel.remaining();
+                let charge_amt = sz.max(1).min(remaining);
                 let _ = self.fuel.consume(charge_amt);
-                return Err(Refusal::new(Reason::Budget, "APK entry exceeds budget"));
+                let why = if sz > MAX_ZIP_ENTRY_BYTES as u64 {
+                    format!("entry cap is {MAX_ZIP_ENTRY_BYTES} bytes")
+                } else {
+                    format!("only {remaining} fuel left (raise --fuel)")
+                };
+                return Err(Refusal::new(Reason::Budget, "APK entry exceeds budget")
+                    .with_message(format!("{entry_path}: {sz} bytes; {why}")));
             }
         }
         Ok(())
@@ -1747,7 +1679,12 @@ impl Evaluator<'_, '_> {
             if b.len() > MAX_ZIP_ENTRY_BYTES {
                 let charge_amt = (b.len() as u64).min(self.fuel.remaining());
                 let _ = self.fuel.consume(charge_amt);
-                return Err(Refusal::new(Reason::Budget, "APK entry exceeds budget"));
+                return Err(
+                    Refusal::new(Reason::Budget, "APK entry exceeds budget").with_message(format!(
+                        "{entry_path}: {} bytes; entry cap is {MAX_ZIP_ENTRY_BYTES} bytes",
+                        b.len()
+                    )),
+                );
             }
             self.charge(b.len() as u64)?;
         }

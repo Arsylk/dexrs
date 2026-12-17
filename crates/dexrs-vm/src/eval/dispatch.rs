@@ -128,6 +128,16 @@ impl Evaluator<'_, '_> {
             .is_some_and(|c| self.cx.program.role(c.dex) == Role::Primary)
     }
 
+    /// Whether `ty` is defined by a re-loaded stage-2 payload (an entry labelled with
+    /// [`crate::STAGE2_DEX_LABEL_PREFIX`]): such a class is visible to reflective lookups only
+    /// through the dynamic `ClassLoader` that captured it, as in ART.
+    pub(crate) fn is_stage2_class(&self, ty: TypeId) -> bool {
+        let p = self.cx.program;
+        p.class(ty)
+            .and_then(|c| p.dex_info(c.dex))
+            .is_some_and(|i| i.name.starts_with(crate::STAGE2_DEX_LABEL_PREFIX))
+    }
+
     /// The class that declares the method `m` resolves to with `kind`.
     pub(crate) fn declaring_class(&self, m: MethodId, kind: InvokeKind) -> Option<TypeId> {
         self.cx
@@ -310,6 +320,47 @@ impl Evaluator<'_, '_> {
         if let Some(res) = self.env_pre_invoke(kind, names, args) {
             return res;
         }
+        let wants_after = self
+            .hook_host
+            .as_ref()
+            .is_some_and(|h| h.wants_after_call(&names.class, &names.name, &names.desc))
+            && !self.is_wired_active(kind, names, args);
+        let after_call_info = wants_after.then(|| self.build_hook_call(kind, names, args));
+        let res = self.invoke_dispatch_body(kind, m, names, args);
+        match (res, after_call_info) {
+            (Ok(ret_opt), Some(call)) => {
+                let ret_wire = ret_opt.as_ref().map(|v| {
+                    self.heap.export(v, &names.ret).unwrap_or_else(|| {
+                        let ty = self.opaque_type(v).unwrap_or(&names.ret);
+                        WireValue::Unknown {
+                            ty: Box::from(ty),
+                            receiver: false,
+                        }
+                    })
+                });
+                let updated = match self.hook_host.as_mut() {
+                    Some(host) => host.after_call(&call, ret_wire)?,
+                    None => return Ok(ret_opt),
+                };
+                if &*names.ret == "V" {
+                    return Ok(None);
+                }
+                match updated {
+                    Some(WireValue::Unknown { .. }) => Ok(ret_opt),
+                    other => self.apply_hook_return(&names.ret, other),
+                }
+            }
+            (other, _) => other,
+        }
+    }
+
+    fn invoke_dispatch_body(
+        &mut self,
+        kind: InvokeKind,
+        m: MethodId,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
         if kind == InvokeKind::Super {
             if let Some(out) = self.invoke_super(m, names, args)? {
                 return out;
@@ -672,7 +723,10 @@ impl Evaluator<'_, '_> {
         names: &MethodNames,
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
-        self.hook_host.as_ref()?;
+        let host = self.hook_host.as_ref()?;
+        if !host.wants_call(&names.class, &names.name, &names.desc) {
+            return None;
+        }
         if self.is_wired_active(kind, names, args) {
             return None;
         }
@@ -1733,9 +1787,17 @@ impl Evaluator<'_, '_> {
                     }
                 }
             }
-            EvalValue::Class(_) => {
+            EvalValue::Class(cls) => {
                 // A member of `Class` (§8.1), or `Object`'s on a `Class` value.
                 self.check_named_class("Ljava/lang/Class;", &names.class)?;
+                // `Class` objects are canonical per descriptor (one per loader, and the
+                // evaluator models one loader per name): `equals` is identity, which is
+                // descriptor equality, on every release.
+                if &*names.name == "equals" && &*names.desc == "(Ljava/lang/Object;)Z" {
+                    let eq = matches!(args.get(1), Some(EvalValue::Class(o)) if o == cls);
+                    self.charge(1)?;
+                    return Ok(Some(EvalValue::I32(i32::from(eq))));
+                }
                 if self.policy.is_sandbox() {
                     if let Some(res) =
                         self.try_sandbox_class_reflection(&names.name, &names.desc, args)
@@ -1757,7 +1819,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// The access flags and code presence of program method definition `def`.
-    fn def_flags(&self, def: MethodId) -> EvalResult<(AccessFlags, bool)> {
+    pub(crate) fn def_flags(&self, def: MethodId) -> EvalResult<(AccessFlags, bool)> {
         let (cd, i) = self
             .cx
             .program
@@ -2111,7 +2173,11 @@ impl Evaluator<'_, '_> {
         }
         let ir = self.body(def)?;
         self.stack.push(def);
-        let out = self.run_body(&ir, args);
+        let out = if let Some(res) = self.try_run_fast_scalar(def, &ir, args) {
+            res
+        } else {
+            self.run_body(&ir, args)
+        };
         self.stack.pop();
         out
     }
@@ -2161,7 +2227,12 @@ impl Evaluator<'_, '_> {
                 &names.desc,
                 "unmodelled framework method",
             );
-            return refuse(Reason::Unmodelled, "framework member");
+            return Err(
+                Refusal::new(Reason::Unmodelled, "framework member").with_message(format!(
+                    "{}->{}{} is not modelled",
+                    names.class, names.name, names.desc
+                )),
+            );
         };
         let effective_api = if &*names.class == "Ljava/util/zip/Checksum;"
             && &*names.name == "update"
@@ -2477,6 +2548,9 @@ impl Host for Evaluator<'_, '_> {
         match self.program_override(obj, "hashCode", "()I", &[EvalValue::Ref(obj)])? {
             Override::Returned(Some(EvalValue::I32(h))) => Ok(h),
             Override::Returned(_) => refuse(Reason::Unmodelled, "hashCode result"),
+            Override::Inherited if self.is_sandbox() => {
+                Ok(crate::android_sandbox::sandbox_identity_hash(obj))
+            }
             Override::Inherited => refuse(Reason::Identity, "Object.hashCode"),
         }
     }
@@ -2776,6 +2850,16 @@ impl Evaluator<'_, '_> {
         }
         if let Some(res) = self.try_silent_logging_call(kind, &fw_names, eval_args) {
             return res;
+        }
+        // A reflective `Method.invoke` of a `Class` member on a `Class` receiver: the same
+        // sandbox class-reflection models a direct call reaches.
+        if kind != InvokeKind::Static
+            && effective_class == "Ljava/lang/Class;"
+            && matches!(eval_args.first(), Some(EvalValue::Class(_)))
+        {
+            if let Some(res) = self.try_sandbox_class_reflection(name, descriptor, eval_args) {
+                return res;
+            }
         }
         let row = if kind == InvokeKind::Static {
             jdk::lookup(effective_class, name, descriptor).or_else(|| {
@@ -3322,18 +3406,42 @@ impl JniVmView for Evaluator<'_, '_> {
     fn vfs_files(&self) -> Vec<(String, Vec<u8>)> {
         self.sandbox
             .as_ref()
-            .map(|sb| {
-                sb.vfs
-                    .files()
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.to_vec()))
-                    .collect()
-            })
+            .map(|sb| sb.vfs.snapshot_files())
             .unwrap_or_default()
     }
 
     fn vfs_generation(&self) -> u64 {
         self.sandbox.as_ref().map_or(0, |sb| sb.vfs.generation())
+    }
+
+    fn vfs_import(&mut self, path: &str, bytes: &[u8]) -> bool {
+        self.sandbox
+            .as_mut()
+            .is_some_and(|sb| sb.vfs.write_bytes(path, bytes, false).is_ok())
+    }
+
+    fn vfs_rw_root(&self) -> Option<&std::path::Path> {
+        self.sandbox.as_ref().and_then(|sb| sb.vfs.rw_root())
+    }
+
+    fn vfs_whiteouts(&self) -> Vec<String> {
+        self.sandbox
+            .as_ref()
+            .map(|sb| sb.vfs.whiteouts().iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn vfs_open_fds(&self) -> Vec<(i32, String, Vec<u8>)> {
+        let Some(sb) = self.sandbox.as_ref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (&fd, (orig_path, snap)) in &sb.android.open_fds {
+            if let Some(bytes) = snap.as_ref() {
+                out.push((fd, orig_path.clone(), bytes.to_vec()));
+            }
+        }
+        out
     }
 }
 

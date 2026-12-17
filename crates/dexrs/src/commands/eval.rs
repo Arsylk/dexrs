@@ -7,12 +7,14 @@
 //! helper on first stateful JDK call unless `--no-jdk-helper` is set, and runs
 //! `dexrs_vm::eval_sandbox`.
 
+#[cfg(all(feature = "vm", feature = "server"))]
+use std::collections::HashMap;
 #[cfg(feature = "vm")]
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 use std::sync::Arc;
 #[cfg(any(feature = "vm", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +37,7 @@ use crate::{Error, Result};
 pub const DEFAULT_FUEL: u64 = 500_000;
 
 /// Maximum fuel budget allowed for `dexrs eval`.
-pub const MAX_FUEL: u64 = 250_000_000;
+pub const MAX_FUEL: u64 = 2_000_000_000;
 
 /// Default call-stack depth limit for `dexrs eval`.
 pub const DEFAULT_DEPTH: usize = 16;
@@ -115,7 +117,7 @@ pub struct EvalArgs {
     pub overlays: Vec<EvalOverlay>,
     /// Whether `android.util.Log` and `System.out`/`err` are silently stubbed (default `true`).
     pub silent_logging: bool,
-    /// Fuel budget (default [`DEFAULT_FUEL`], capped at [`MAX_FUEL`]).
+    /// Fuel budget (default [`DEFAULT_FUEL`]; no upper limit).
     pub fuel: u64,
     /// Call-stack depth limit (default [`DEFAULT_DEPTH`], capped at [`MAX_DEPTH`]).
     pub depth: usize,
@@ -155,6 +157,17 @@ pub struct EvalArgs {
     pub dump_artifacts: Option<PathBuf>,
     /// Accept a DEX file whose header checksum does not match its bytes (`--ignore-checksum`).
     pub ignore_checksum: bool,
+    /// Re-run with captured stage-2 DEX payloads joined to the program when the run stops on a
+    /// class only they define (default `true`; `--no-stage2` turns it off).
+    pub load_stage2: bool,
+    /// Wildcard class/package noop mocks (`--mock 'io.sentry.**=noop'`).
+    pub wildcard_mocks: Vec<String>,
+    /// Initial VFS seeds/deletions (`--vfs /path=@host|missing|text`).
+    pub vfs_seeds: Vec<(String, Option<Vec<u8>>)>,
+    /// Optional Android package name override (`--pkg <name>`).
+    pub package_override: Option<String>,
+    /// Optional unified JS session script controlling VFS, DEX, and native (`--script <file.js>`).
+    pub script: Option<PathBuf>,
 }
 
 impl EvalArgs {
@@ -190,6 +203,11 @@ impl EvalArgs {
             http_mocks: Vec::new(),
             dump_artifacts: None,
             ignore_checksum: false,
+            load_stage2: true,
+            wildcard_mocks: Vec::new(),
+            vfs_seeds: Vec::new(),
+            package_override: None,
+            script: None,
         }
     }
 }
@@ -215,10 +233,7 @@ pub fn eval(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalResponse> {
 #[cfg(feature = "vm")]
 pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
     use dexrs_container::Artifact;
-    use dexrs_model::{Program, Role};
-    use dexrs_plugin::{EvalApkContext, EvalOptions, EvalRequest, JdkSession};
-
-    use crate::jdkhelper::{ApiRange, CLASS_SET_API};
+    use dexrs_plugin::EvalApkContext;
 
     let set = cached_embedded_framework().map_err(|reason| Error::ClassSetInput {
         input: "the embedded framework class set".to_owned(),
@@ -260,6 +275,112 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
         })?
     };
 
+    // Stage-2 re-load loop: when a run stops on a class defined only by a captured dynamic
+    // DEX payload, the payload joins the program (labelled `stage2:<path>`, visible only
+    // through its dynamic ClassLoader) and the target re-runs from scratch.
+    let mut stage2: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut round = 0usize;
+    let (report, script_stdout) = loop {
+        let (report, out_chunk) = eval_round(
+            args,
+            set,
+            &entries,
+            &overlay_dexes,
+            &stage2,
+            &apk_ctx,
+            effective_min_sdk,
+        )?;
+        round += 1;
+        if !args.load_stage2 || args.script.is_some() || round > MAX_STAGE2_ROUNDS {
+            break (report, out_chunk);
+        }
+        let fresh = new_stage2_payloads(&report, &stage2);
+        if fresh.is_empty() {
+            break (report, out_chunk);
+        }
+        stage2.extend(fresh);
+    };
+
+    let dumped_paths = match (&args.dump_artifacts, report.artifacts.is_empty()) {
+        (Some(dir), false) => dump_artifacts_to_dir(dir, &report.artifacts)?,
+        _ => Vec::new(),
+    };
+
+    if args.json {
+        let mut val = eval_report_to_json_with_dumps(&report, &dumped_paths);
+        if !script_stdout.is_empty() {
+            if let JsonValue::Object(ref mut fields) = val {
+                fields.push(("script_stdout".to_owned(), JsonValue::str(&script_stdout)));
+            }
+        }
+        writeln!(out, "{}", val.to_json())?;
+    } else {
+        if !script_stdout.is_empty() {
+            write!(out, "{script_stdout}")?;
+            if !script_stdout.ends_with('\n') {
+                writeln!(out)?;
+            }
+        }
+        write_human(&report, &dumped_paths, out)?;
+    }
+    Ok(report)
+}
+
+/// Most stage-2 re-load rounds `dexrs eval` runs before reporting the last one.
+#[cfg(feature = "vm")]
+pub const MAX_STAGE2_ROUNDS: usize = 4;
+
+/// The captured dynamic DEX payloads of `report` that are not loaded yet and that a refusal
+/// asked for (`stage-2 dynamic DEX class ...`), deduplicated by content.
+#[cfg(feature = "vm")]
+fn new_stage2_payloads(
+    report: &EvalReport,
+    loaded: &[(String, Vec<u8>)],
+) -> Vec<(String, Vec<u8>)> {
+    let wanted = report
+        .missing_env
+        .iter()
+        .any(|m| m.reason.contains("stage-2 dynamic DEX class"));
+    if !wanted {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    for art in &report.artifacts {
+        if art.kind != dexrs_plugin::EvalArtifactKind::DynamicDex
+            || dexrs_format::Dex::open(&art.bytes).is_err()
+        {
+            continue;
+        }
+        let dup = loaded
+            .iter()
+            .chain(out.iter())
+            .any(|(_, b)| *b == art.bytes);
+        if !dup {
+            out.push((art.path.to_string(), art.bytes.clone()));
+        }
+    }
+    out
+}
+
+/// Builds a finished [`dexrs_model::Program`] over `set`, target `entries`, user `overlay_dexes`,
+/// and optional `stage2` DEX buffers.
+///
+/// When `stage2_first` is `true` (used by `dex.reloadStage2()`), stage-2 DEXes are added before
+/// primary APK entries so unpacked real classes take precedence over stage-1 stubs.
+#[cfg(feature = "vm")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_sandbox_program<'a>(
+    input_label: &str,
+    set: &'a dexrs_model::classset::ClassSet,
+    entries: &'a [dexrs_container::DexEntry<'a>],
+    overlay_dexes: &'a [(String, Vec<u8>)],
+    stage2_prefix: &str,
+    stage2: &'a [(String, Vec<u8>)],
+    stage2_first: bool,
+    ignore_checksum: bool,
+) -> Result<dexrs_model::Program<'a>> {
+    use dexrs_model::{Program, Role};
+
     let mut program = Program::new();
     let model_error = |label: String, source: dexrs_model::Error| Error::ClassSet {
         path: label,
@@ -267,12 +388,32 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
     };
     program
         .set_framework(set)
-        .map_err(|e| model_error(args.path.display().to_string(), e))?;
+        .map_err(|e| model_error(input_label.to_owned(), e))?;
+
+    let add_stage2 = |program: &mut Program<'a>| -> Result<()> {
+        for (path, bytes) in stage2 {
+            let label = format!("{stage2_prefix}{path}");
+            let dex = dexrs_format::Dex::open(bytes).map_err(|e| Error::ClassSetInput {
+                input: label.clone(),
+                reason: format!("invalid stage-2 DEX: {e}"),
+            })?;
+            program
+                .add_dex_with(&label, dex, Role::Primary, true)
+                .map_err(|e| model_error(label, e))?;
+        }
+        Ok(())
+    };
+
+    if stage2_first {
+        add_stage2(&mut program)?;
+    }
+
+    let check_overlays = (stage2.is_empty() || !stage2_first) && !overlay_dexes.is_empty();
     let mut target_classes = HashSet::new();
-    for entry in &entries {
+    for entry in entries {
         let label = entry.to_string();
         let dex = entry.open().map_err(Error::Open)?;
-        if !args.ignore_checksum {
+        if !ignore_checksum {
             let stored = dex.header().checksum;
             let computed = dex.compute_checksum();
             if stored != computed {
@@ -283,21 +424,24 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
                 });
             }
         }
-        if !overlay_dexes.is_empty() {
+        if check_overlays {
             collect_dex_class_descriptors(&dex, &mut target_classes);
         }
         program
             .add_dex_with(&label, dex, Role::Primary, entry.is_art_loadable())
-            .map_err(|e| model_error(label.clone(), e))?;
+            .map_err(|e| model_error(label, e))?;
     }
+
     if !overlay_dexes.is_empty() {
-        check_overlay_collisions(&target_classes, &overlay_dexes).map_err(|reason| {
-            Error::ClassSetInput {
-                input: args.path.display().to_string(),
-                reason,
-            }
-        })?;
-        for (label, bytes) in &overlay_dexes {
+        if check_overlays {
+            check_overlay_collisions(&target_classes, overlay_dexes).map_err(|reason| {
+                Error::ClassSetInput {
+                    input: input_label.to_owned(),
+                    reason,
+                }
+            })?;
+        }
+        for (label, bytes) in overlay_dexes {
             let dex = dexrs_format::Dex::open(bytes).map_err(|e| Error::ClassSetInput {
                 input: label.clone(),
                 reason: format!("invalid overlay DEX: {e}"),
@@ -307,9 +451,70 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
                 .map_err(|e| model_error(label.clone(), e))?;
         }
     }
+
+    if !stage2_first {
+        add_stage2(&mut program)?;
+    }
+
     program
         .finish()
-        .map_err(|e| model_error(args.path.display().to_string(), e))?;
+        .map_err(|e| model_error(input_label.to_owned(), e))?;
+    Ok(program)
+}
+
+/// One `dexrs eval` run over the target entries, overlays, and the stage-2 payloads loaded so far.
+#[cfg(feature = "vm")]
+#[allow(clippy::too_many_arguments, reason = "one evaluation round")]
+fn eval_round(
+    args: &EvalArgs,
+    set: &dexrs_model::classset::ClassSet,
+    entries: &[dexrs_container::DexEntry<'_>],
+    overlay_dexes: &[(String, Vec<u8>)],
+    stage2: &[(String, Vec<u8>)],
+    apk_ctx: &CliApkContext<'_>,
+    effective_min_sdk: u32,
+) -> Result<(EvalReport, String)> {
+    use dexrs_plugin::{EvalOptions, EvalRequest, JdkSession};
+
+    use crate::jdkhelper::{ApiRange, CLASS_SET_API};
+
+    if let Some(script_path) = args.script.as_deref() {
+        #[cfg(unix)]
+        {
+            let inputs = crate::commands::script_session::ProgramInputs {
+                input_label: args.path.display().to_string(),
+                set,
+                entries,
+                overlay_dexes,
+                ignore_checksum: args.ignore_checksum,
+            };
+            return crate::commands::script_session::run_script_session(
+                args,
+                script_path,
+                &inputs,
+                apk_ctx,
+                effective_min_sdk,
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = script_path;
+            return Err(Error::Usage(
+                "`--script` unified session requires a Unix platform".into(),
+            ));
+        }
+    }
+
+    let program = build_sandbox_program(
+        &args.path.display().to_string(),
+        set,
+        entries,
+        overlay_dexes,
+        dexrs_vm::STAGE2_DEX_LABEL_PREFIX,
+        stage2,
+        false,
+        args.ignore_checksum,
+    )?;
 
     let method = resolve_target_method(&program, args)?;
     let param_types = expected_arg_types(&program, method);
@@ -337,7 +542,7 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
         method,
         args: parsed_args,
         mocks: args.mocks.clone(),
-        max_fuel: args.fuel.min(MAX_FUEL),
+        max_fuel: args.fuel,
         max_depth: args.depth.clamp(1, MAX_DEPTH),
         use_jdk_helper: use_jdk,
         trace_calls: args.trace,
@@ -361,6 +566,10 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
         trace_exclude: args.trace_exclude.clone(),
         capture_calls: args.capture_calls.clone(),
         http_mocks: args.http_mocks.clone(),
+        wildcard_mocks: args.wildcard_mocks.clone(),
+        vfs_seeds: args.vfs_seeds.clone(),
+        package_override: args.package_override.clone(),
+        session_mocks: Vec::new(),
     };
 
     let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
@@ -370,7 +579,7 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
         &program,
         &lift,
         session,
-        Some(&apk_ctx),
+        Some(apk_ctx),
         &req,
         &opts,
         &args.jdk,
@@ -378,21 +587,7 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
     )
     .map_err(Error::Usage)?;
 
-    let dumped_paths = match (&args.dump_artifacts, report.artifacts.is_empty()) {
-        (Some(dir), false) => dump_artifacts_to_dir(dir, &report.artifacts)?,
-        _ => Vec::new(),
-    };
-
-    if args.json {
-        writeln!(
-            out,
-            "{}",
-            eval_report_to_json_with_dumps(&report, &dumped_paths).to_json()
-        )?;
-    } else {
-        write_human(&report, &dumped_paths, out)?;
-    }
-    Ok(report)
+    Ok((report, String::new()))
 }
 
 /// Stub when compiled without the `vm` feature (`--no-default-features`).
@@ -517,14 +712,17 @@ impl dexrs_plugin::JdkSession for LazyJdkSession {
     }
 }
 
-/// Maximum bytes read from a single APK `assets/` entry (4 MiB).
+/// Maximum bytes read from a single APK `assets/` entry: kept equal to
+/// `dexrs_vm::vfs::MAX_ZIP_ENTRY_BYTES` so an oversize asset is refused by the VM's
+/// `check_apk_entry_budget` (`Reason::Budget`) instead of surfacing to the guest as a
+/// misleading `FileNotFoundException` (droppers ship 20+ MiB encrypted payload assets).
 #[cfg(feature = "vm")]
-const MAX_ASSET_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ASSET_BYTES: u64 = dexrs_vm::vfs::MAX_ZIP_ENTRY_BYTES as u64;
 
 /// Maximum bytes read from an arbitrary APK ZIP entry via `read_apk_entry` / `raw_resource`
-/// (16 MiB, matching `dexrs-vm`'s `HEAP_LIMIT`).
+/// (same bound as [`MAX_ASSET_BYTES`]).
 #[cfg(feature = "vm")]
-const MAX_APK_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_APK_ENTRY_BYTES: u64 = dexrs_vm::vfs::MAX_ZIP_ENTRY_BYTES as u64;
 
 /// Maximum byte length of a validated relative APK ZIP entry path.
 #[cfg(any(feature = "vm", test))]
@@ -1419,137 +1617,7 @@ fn sanitize_asset_rel_path(path: &str) -> Option<&str> {
     has_any.then_some(path)
 }
 
-/// Decodes Java-style `\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) inside `s`.
-///
-/// Strings without `\u` pass through unchanged. Returns an error on truncated or non-hex `\u`
-/// escapes and unpaired UTF-16 surrogates.
-pub fn unescape_java_unicode(s: &str) -> std::result::Result<String, String> {
-    if !s.contains("\\u") {
-        return Ok(s.to_owned());
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(idx) = rest.find("\\u") {
-        let (prefix, after_prefix) = rest.split_at(idx);
-        out.push_str(prefix);
-        let hex_start = after_prefix.strip_prefix("\\u").unwrap_or("");
-        let (code, tail) = parse_unicode_hex4(hex_start, s)?;
-        if (0xD800..=0xDBFF).contains(&code) {
-            let Some(low_hex) = tail.strip_prefix("\\u") else {
-                return Err(format!(
-                    "malformed Unicode escape in `{s}`: unpaired high surrogate \\u{code:04x}"
-                ));
-            };
-            let (low, tail2) = parse_unicode_hex4(low_hex, s)?;
-            if !(0xDC00..=0xDFFF).contains(&low) {
-                return Err(format!(
-                    "malformed Unicode escape in `{s}`: expected low surrogate after \\u{code:04x}, got \\u{low:04x}"
-                ));
-            }
-            let cp = 0x10000 + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
-            let ch = char::from_u32(cp)
-                .ok_or_else(|| format!("invalid Unicode scalar value U+{cp:04X} in `{s}`"))?;
-            out.push(ch);
-            rest = tail2;
-        } else if (0xDC00..=0xDFFF).contains(&code) {
-            return Err(format!(
-                "malformed Unicode escape in `{s}`: unpaired low surrogate \\u{code:04x}"
-            ));
-        } else {
-            let ch = char::from_u32(u32::from(code))
-                .ok_or_else(|| format!("invalid Unicode code point \\u{code:04x} in `{s}`"))?;
-            out.push(ch);
-            rest = tail;
-        }
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-fn parse_unicode_hex4<'a>(
-    input: &'a str,
-    orig: &str,
-) -> std::result::Result<(u16, &'a str), String> {
-    let Some(hex) = input.get(..4) else {
-        return Err(format!(
-            "malformed `\\u` Unicode escape in `{orig}`: expected 4 hex digits"
-        ));
-    };
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!(
-            "malformed `\\u{hex}` Unicode escape in `{orig}`: expected 4 hex digits"
-        ));
-    }
-    let code = u16::from_str_radix(hex, 16)
-        .map_err(|_| format!("malformed `\\u{hex}` Unicode escape in `{orig}`"))?;
-    Ok((code, input.get(4..).unwrap_or("")))
-}
-
-/// Formats non-ASCII and ASCII control characters in `s` as `\uXXXX` (using UTF-16 surrogate pairs
-/// for supplementary-plane scalar values).
-#[must_use]
-pub fn escape_non_ascii_unicode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        if ch.is_ascii() && !ch.is_ascii_control() {
-            out.push(ch);
-        } else {
-            let mut buf = [0u16; 2];
-            for unit in ch.encode_utf16(&mut buf) {
-                let _ = write!(out, "\\u{unit:04x}");
-            }
-        }
-    }
-    out
-}
-
-/// Maps common Cyrillic and Greek homoglyph lookalikes used by obfuscators (as well as ASCII
-/// letters) to a lowercase ASCII confusable skeleton for method-name suggestions.
-#[must_use]
-pub fn confusable_skeleton(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        let mapped = match ch {
-            // Cyrillic & Greek homoglyph lookalikes grouped by lowercase ASCII target
-            '\u{0430}' | '\u{0410}' | '\u{0391}' | '\u{03B1}' => Some('a'), // а, А, Α, α
-            '\u{0412}' | '\u{0432}' | '\u{042C}' | '\u{044C}' | '\u{0411}' | '\u{0392}' => {
-                Some('b')
-            } // В, в, Ь, ь, Б, Β
-            '\u{0441}' | '\u{0421}' => Some('c'),                           // с, С
-            '\u{0414}' => Some('d'),                                        // Д
-            '\u{0435}' | '\u{0415}' | '\u{0395}' | '\u{03B5}' => Some('e'), // е, Е, Ε, ε
-            '\u{041D}' | '\u{043D}' | '\u{0397}' => Some('h'),              // Н, н, Η
-            '\u{0456}' | '\u{0406}' | '\u{0399}' | '\u{03B9}' => Some('i'), // і, І, Ι, ι
-            '\u{0458}' | '\u{0408}' => Some('j'),                           // ј, Ј
-            '\u{041A}' | '\u{043A}' | '\u{039A}' | '\u{03BA}' => Some('k'), // К, к, Κ, κ
-            '\u{041C}' | '\u{043C}' | '\u{039C}' => Some('m'),              // М, м, Μ
-            '\u{039D}' => Some('n'),                                        // Ν
-            '\u{043E}' | '\u{041E}' | '\u{039F}' | '\u{03BF}' => Some('o'), // о, О, Ο, ο
-            '\u{0440}' | '\u{0420}' | '\u{03A1}' | '\u{03C1}' => Some('p'), // р, Р, Ρ, ρ
-            '\u{0433}' => Some('r'),                                        // г
-            '\u{0455}' | '\u{0405}' => Some('s'),                           // ѕ, Ѕ
-            '\u{0422}' | '\u{0442}' | '\u{03A4}' | '\u{03C4}' => Some('t'), // Т, т, Τ, τ
-            '\u{03C5}' => Some('u'),                                        // υ
-            '\u{03BD}' => Some('v'),                                        // ν
-            '\u{03C9}' => Some('w'),                                        // ω
-            '\u{0445}' | '\u{0425}' | '\u{03A7}' | '\u{03C7}' => Some('x'), // х, Х, Χ, χ
-            '\u{0443}' | '\u{0423}' | '\u{03A5}' => Some('y'),              // у, У, Υ
-            '\u{0396}' => Some('z'),                                        // Ζ
-            '\u{0417}' | '\u{0437}' => Some('3'),                           // З, з
-            _ => None,
-        };
-        if let Some(ascii) = mapped {
-            out.push(ascii);
-        } else if ch.is_ascii() {
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            for lc in ch.to_lowercase() {
-                out.push(lc);
-            }
-        }
-    }
-    out
-}
+pub use dexrs_plugin::{confusable_skeleton, escape_non_ascii_unicode, unescape_java_unicode};
 
 #[cfg(feature = "vm")]
 fn format_method_suggestions(
@@ -1948,6 +2016,8 @@ fn has_explicit_arg_prefix(raw: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "null:",
         "unknown:",
+        "file:",
+        "text:",
         "z:",
         "b:",
         "s:",
@@ -2031,6 +2101,32 @@ pub fn parse_arg_value(raw: &str, expected_ty: Option<&str>) -> Result<WireValue
             ty: desc.into(),
             receiver: false,
         });
+    }
+    if let Some(path_str) = raw.strip_prefix("file:") {
+        let p = PathBuf::from(path_str);
+        let bytes = std::fs::read(&p).map_err(Error::Io)?;
+        if bytes.len() > MAX_CLI_BYTES {
+            return Err(Error::Usage(format!(
+                "file argument `{}` is {} bytes (max {MAX_CLI_BYTES})",
+                p.display(),
+                bytes.len()
+            )));
+        }
+        return Ok(WireValue::Array(WireArray::Byte(
+            bytes.into_iter().map(|b| b as i8).collect(),
+        )));
+    }
+    if let Some(path_str) = raw.strip_prefix("text:") {
+        let p = PathBuf::from(path_str);
+        let text = std::fs::read_to_string(&p).map_err(Error::Io)?;
+        if text.len() > MAX_CLI_BYTES {
+            return Err(Error::Usage(format!(
+                "text argument `{}` is {} bytes (max {MAX_CLI_BYTES})",
+                p.display(),
+                text.len()
+            )));
+        }
+        return Ok(WireValue::String(text.encode_utf16().collect()));
     }
     if let Some(rest) = raw.strip_prefix("z:") {
         return match rest {
@@ -2983,6 +3079,8 @@ pub(crate) fn build_sandbox_policy(
         None => DeviceProfile::default(),
     };
 
+    let vfs_seeds: std::collections::BTreeMap<String, Option<Vec<u8>>> =
+        opts.vfs_seeds.iter().cloned().collect();
     let mut policy = SandboxPolicy::new()
         .with_silent_logging(opts.silent_logging)
         .with_device(device)
@@ -2993,7 +3091,10 @@ pub(crate) fn build_sandbox_policy(
             exclude: opts.trace_exclude.clone(),
         })
         .with_capture_calls(opts.capture_calls.clone())
-        .with_http_mocks(opts.http_mocks.clone());
+        .with_http_mocks(opts.http_mocks.clone())
+        .with_wildcard_mocks(opts.wildcard_mocks.clone())
+        .with_vfs_seeds(vfs_seeds)
+        .with_package_override(opts.package_override.clone());
     policy.min_sdk = effective_min_sdk;
     for wire in &opts.wires {
         wire.check().map_err(|e| format!("invalid wire: {e}"))?;
@@ -3028,9 +3129,19 @@ fn execute_in_sandbox_session(
     setup_calls: &[EvalSetupCall],
     construct_args: &[(usize, String)],
 ) -> std::result::Result<dexrs_vm::SandboxReport, String> {
+    let mut policy = policy;
+    if let Some(root) = runidbg_bridge
+        .as_ref()
+        .and_then(|b| b.rootfs_dir().map(Path::to_path_buf))
+    {
+        policy.vfs_rw_root = Some(root);
+    }
     let trace_limit = policy.trace.limit;
     let mut sb_session = dexrs_vm::SandboxSession::new(program, lift, session, apk_ctx, policy);
     if let Some(bridge) = runidbg_bridge.as_mut() {
+        for p in bridge.mounted_paths() {
+            sb_session.mark_vfs_mounted(p);
+        }
         sb_session = sb_session.with_jni_bridge(bridge);
     }
 
@@ -3119,7 +3230,7 @@ fn execute_in_sandbox_session(
     Ok(main_report)
 }
 
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 pub(crate) fn run_sandbox_with_options(
     program: &dexrs_model::Program<'_>,
     lift: &(
@@ -3155,12 +3266,22 @@ pub(crate) fn run_sandbox_with_options_and_constructed(
 
     let (policy, device) = build_sandbox_policy(opts, effective_min_sdk)?;
 
+    let initial_whiteouts: Vec<String> = opts
+        .vfs_seeds
+        .iter()
+        .filter(|(_, content)| content.is_none())
+        .map(|(p, _)| p.clone())
+        .collect();
     let runidbg_bridge = if opts.use_runidbg || opts.runidbg_path.is_some() {
-        Some(crate::commands::runidbg::RunidbgBridge::spawn(
-            opts.runidbg_path.as_deref(),
-            apk_ctx,
-            device,
-        )?)
+        Some(
+            crate::commands::runidbg::RunidbgBridge::spawn_with_pkg_and_whiteouts(
+                opts.runidbg_path.as_deref(),
+                apk_ctx,
+                device,
+                opts.package_override.as_deref(),
+                &initial_whiteouts,
+            )?,
+        )
     } else {
         None
     };
@@ -3261,11 +3382,11 @@ pub(crate) fn run_sandbox_with_options_and_constructed(
 // Persistent multi-turn eval session worker pool (zero-unsafe stack ownership)
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 static EVAL_SESSION_THREAD_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Commands sent from [`EvalSessionPool`] callers to a live background session worker thread.
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 enum EvalSessionCmd {
     Call {
         req: Box<dexrs_plugin::EvalSessionCallRequest>,
@@ -3277,7 +3398,7 @@ enum EvalSessionCmd {
 }
 
 /// Handle to one live background eval session worker thread.
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 struct LiveEvalSessionHandle {
     tx: std::sync::mpsc::Sender<EvalSessionCmd>,
     alive: Arc<std::sync::atomic::AtomicBool>,
@@ -3285,10 +3406,10 @@ struct LiveEvalSessionHandle {
 }
 
 /// Drop guard marking a session worker as exited even on early error return.
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 struct SessionAliveGuard(Arc<std::sync::atomic::AtomicBool>);
 
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 impl Drop for SessionAliveGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
@@ -3302,13 +3423,13 @@ impl Drop for SessionAliveGuard {
 /// [`crate::commands::runidbg::RunidbgBridge`] directly on its stack, persisting live heap,
 /// statics, `SharedPreferences`, VFS, `JdkSession`, and warm ARM64 `runidbg` memory across
 /// multi-turn calls.
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 pub(crate) struct EvalSessionPool {
     jdk: JdkChoice,
     sessions: std::sync::Mutex<HashMap<String, LiveEvalSessionHandle>>,
 }
 
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 impl std::fmt::Debug for EvalSessionPool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let count = self.sessions.try_lock().ok().map_or(0, |map| map.len());
@@ -3319,7 +3440,7 @@ impl std::fmt::Debug for EvalSessionPool {
     }
 }
 
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 impl EvalSessionPool {
     /// Creates a new empty bounded eval session pool.
     #[must_use]
@@ -3585,7 +3706,7 @@ impl EvalSessionPool {
     }
 }
 
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 impl Drop for EvalSessionPool {
     fn drop(&mut self) {
         let handles: Vec<LiveEvalSessionHandle> = {
@@ -3608,7 +3729,7 @@ impl Drop for EvalSessionPool {
     }
 }
 
-#[cfg(feature = "vm")]
+#[cfg(all(feature = "vm", feature = "server"))]
 fn run_eval_session_worker(
     apk_ctx: &Arc<dyn dexrs_plugin::EvalApkContext>,
     opts: &dexrs_plugin::EvalOptions,
@@ -3729,11 +3850,19 @@ fn run_eval_session_worker(
         .map(|s| s as &dyn dexrs_plugin::JdkSession);
     let apk_ref: Option<&dyn dexrs_plugin::EvalApkContext> = Some(apk_ctx.as_ref());
 
+    let initial_whiteouts: Vec<String> = opts
+        .vfs_seeds
+        .iter()
+        .filter(|(_, content)| content.is_none())
+        .map(|(p, _)| p.clone())
+        .collect();
     let mut runidbg_bridge = if opts.use_runidbg || opts.runidbg_path.is_some() {
-        match crate::commands::runidbg::RunidbgBridge::spawn(
+        match crate::commands::runidbg::RunidbgBridge::spawn_with_pkg_and_whiteouts(
             opts.runidbg_path.as_deref(),
             apk_ref,
             device,
+            opts.package_override.as_deref(),
+            &initial_whiteouts,
         ) {
             Ok(bridge) => Some(bridge),
             Err(err) => {
@@ -3745,14 +3874,26 @@ fn run_eval_session_worker(
         None
     };
 
+    let mut policy = policy;
+    if let Some(root) = runidbg_bridge
+        .as_ref()
+        .and_then(|b| b.rootfs_dir().map(Path::to_path_buf))
+    {
+        policy.vfs_rw_root = Some(root);
+    }
+
     let base_capture_calls = opts.capture_calls.clone();
     let base_http_mocks = opts.http_mocks.clone();
+    let base_mocks = opts.session_mocks.clone();
 
     let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
         dexrs_lift::lift_method(&program, m, fuel).ok()
     };
     let mut sb_session = dexrs_vm::SandboxSession::new(&program, &lift, jdk_ref, apk_ref, policy);
     if let Some(bridge) = runidbg_bridge.as_mut() {
+        for p in bridge.mounted_paths() {
+            sb_session.mark_vfs_mounted(p);
+        }
         sb_session = sb_session.with_jni_bridge(bridge);
     }
 
@@ -3772,7 +3913,7 @@ fn run_eval_session_worker(
         let setup_req = dexrs_plugin::EvalRequest {
             method: setup_mid,
             args: setup.args.clone(),
-            mocks: Vec::new(),
+            mocks: base_mocks.clone(),
             max_fuel: DEFAULT_FUEL,
             max_depth: DEFAULT_DEPTH,
             use_jdk_helper: use_jdk,
@@ -3858,11 +3999,20 @@ fn run_eval_session_worker(
                         effective_http_mocks,
                     );
 
+                    let effective_mocks = if base_mocks.is_empty() {
+                        req.mocks
+                    } else if req.mocks.is_empty() {
+                        base_mocks.clone()
+                    } else {
+                        let mut merged = base_mocks.clone();
+                        merged.extend(req.mocks);
+                        merged
+                    };
                     let eval_req = dexrs_plugin::EvalRequest {
                         method: mid,
                         args: req.args,
-                        mocks: req.mocks,
-                        max_fuel: req.max_fuel.min(dexrs_vm::MAX_SANDBOX_FUEL),
+                        mocks: effective_mocks,
+                        max_fuel: req.max_fuel,
                         max_depth: req.max_depth.clamp(1, MAX_DEPTH),
                         use_jdk_helper: req.use_jdk_helper && use_jdk,
                         trace_calls: req.trace_calls,
@@ -5113,6 +5263,36 @@ fn write_human(report: &EvalReport, dumped_paths: &[PathBuf], out: &mut dyn Writ
         EvalStatus::Refused => {
             let reason = resp.refusal.as_deref().unwrap_or("refused");
             writeln!(out, "refusal: {}", Safe(reason))?;
+            for frame in &resp.stack_trace {
+                writeln!(out, "  at {}", Safe(frame.as_ref()))?;
+            }
+            if let Some(first) = report.missing_env.first() {
+                if first.descriptor.starts_with('(') {
+                    let default_ret = match first.descriptor.rsplit_once(')').map(|(_, r)| r) {
+                        Some("V") => "void",
+                        Some("Z") => "false",
+                        Some("B" | "S" | "C" | "I" | "F") => "0",
+                        Some("J" | "D") => "0L",
+                        _ => "null",
+                    };
+                    writeln!(
+                        out,
+                        "hint: mock it with --mock '{}->{}{}={default_ret}' or silence the class with --mock '{}=noop'",
+                        Safe(first.class.as_str()),
+                        Safe(first.name.as_str()),
+                        Safe(first.descriptor.as_str()),
+                        Safe(first.class.as_str()),
+                    )?;
+                } else {
+                    writeln!(
+                        out,
+                        "hint: mock this field with --mock '{}->{}:{}=null'",
+                        Safe(first.class.as_str()),
+                        Safe(first.name.as_str()),
+                        Safe(first.descriptor.as_str()),
+                    )?;
+                }
+            }
         }
     }
     if resp.status != EvalStatus::Returned && !report.missing_env.is_empty() {

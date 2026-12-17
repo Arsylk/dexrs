@@ -242,7 +242,11 @@ impl<'a> Evaluator<'a, '_> {
                 } else if self.helper.jdk.is_some() {
                     self.helper_member(row.class, row.name, row.descriptor, args)
                 } else {
-                    Err(r)
+                    Err(r.with_message(format!(
+                        "{}->{}{} runs in the JDK helper, which this run does not start \
+                         (drop --no-jdk-helper)",
+                        row.class, row.name, row.descriptor
+                    )))
                 }
             }
             out => out,
@@ -260,7 +264,12 @@ impl<'a> Evaluator<'a, '_> {
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
         let Some(jdk) = self.helper.jdk else {
-            return refuse(Reason::HelperAbsent, "helper member");
+            return Err(
+                Refusal::new(Reason::HelperAbsent, "helper member").with_message(format!(
+                    "{class}->{name}{desc} runs in the JDK helper, which this run does not start \
+                 (drop --no-jdk-helper)"
+                )),
+            );
         };
         if class == "Ljava/lang/Math;" && MATH_TRANSCENDENTALS.contains(&(name, desc)) {
             return self.math_transcendental(name, desc, args);

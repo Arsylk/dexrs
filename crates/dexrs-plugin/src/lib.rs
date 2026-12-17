@@ -61,6 +61,7 @@ mod pipeline;
 mod plugin;
 mod records;
 mod stage;
+mod unicode;
 mod value;
 
 /// The JSON reader and writer (`dexrs-json`), strings as UTF-16 code units.
@@ -71,10 +72,11 @@ pub use error::{Error, Result};
 pub use eval::{
     DEFAULT_EVAL_TRACE_LIMIT, EvalApkContext, EvalArtifact, EvalArtifactKind, EvalCallerOverride,
     EvalCapturedEvent, EvalDexSource, EvalEventKind, EvalHttpMock, EvalMethodOverride,
-    EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay, EvalReport, EvalRequest, EvalResponse,
-    EvalService, EvalSessionCallRequest, EvalSessionCloseResult, EvalSessionOpenResult,
-    EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, JdkSession, SessionCall,
-    SessionReply, SessionValue,
+    EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay, EvalPresetBundle, EvalReport, EvalRequest,
+    EvalResponse, EvalService, EvalSessionCallRequest, EvalSessionCloseResult,
+    EvalSessionOpenResult, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire,
+    JdkSession, KNOWN_EVAL_PRESETS, SessionCall, SessionReply, SessionValue, VfsSeedList,
+    expand_eval_presets,
 };
 pub use jdk::{JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest};
 pub use naming::{Accessor, LocalNameProvider, NameProvider, NameView};
@@ -90,6 +92,7 @@ pub use records::{
 pub use stage::{
     ClassScan, IrStage, MethodOutcome, StageCx, StageFacts, StageMethod, StageOutcome,
 };
+pub use unicode::{confusable_skeleton, escape_non_ascii_unicode, unescape_java_unicode};
 pub use value::{
     BuildStep, MAX_VALUE_DEPTH, MemberRef, WireArray, WireValue, is_method_descriptor,
     is_reference_descriptor, is_type_descriptor,

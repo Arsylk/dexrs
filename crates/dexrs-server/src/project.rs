@@ -522,7 +522,7 @@ pub const MAX_ARCHIVE_READ_BYTES: usize = 2 * 1024 * 1024;
 pub const DEFAULT_EVAL_MAX_FUEL: u64 = 100_000;
 
 /// Hard upper bound on fuel budget accepted by server interactive evaluation.
-pub const MAX_EVAL_FUEL: u64 = 250_000_000;
+pub const MAX_EVAL_FUEL: u64 = 2_000_000_000;
 
 /// Default call-stack depth for interactive method evaluation.
 pub const DEFAULT_EVAL_MAX_DEPTH: usize = 32;
@@ -640,6 +640,12 @@ pub struct EvalMethodParams {
     /// Optional canned offline HTTP responses matched by URL prefix/substring when sandboxed
     /// code reads from `HttpURLConnection.getInputStream()`.
     pub http_mocks: Vec<EvalHttpMock>,
+    /// Class/package wildcard noop mock patterns (e.g. `"io.sentry.**"`, `"com.foo.Bar.*"`).
+    pub wildcard_mocks: Vec<String>,
+    /// Initial VFS overrides: `Some(bytes)` seeds a file at the path, `None` hides/deletes it.
+    pub vfs_seeds: Vec<(String, Option<Vec<u8>>)>,
+    /// Optional Android package name override.
+    pub package_override: Option<String>,
 }
 
 impl Default for EvalMethodParams {
@@ -667,6 +673,9 @@ impl Default for EvalMethodParams {
             trace_exclude: Vec::new(),
             capture_calls: Vec::new(),
             http_mocks: Vec::new(),
+            wildcard_mocks: Vec::new(),
+            vfs_seeds: Vec::new(),
+            package_override: None,
         }
     }
 }
@@ -697,6 +706,14 @@ pub struct EvalSessionOpenParams {
     pub capture_calls: Vec<String>,
     /// Session-wide canned offline HTTP responses matched by URL prefix/substring.
     pub http_mocks: Vec<EvalHttpMock>,
+    /// Session-wide default member mocks applied to `setup_calls` and subsequent calls.
+    pub mocks: Vec<EvalMock>,
+    /// Class/package wildcard noop mock patterns (e.g. `"io.sentry.**"`, `"com.foo.Bar.*"`).
+    pub wildcard_mocks: Vec<String>,
+    /// Initial VFS overrides: `Some(bytes)` seeds a file at the path, `None` hides/deletes it.
+    pub vfs_seeds: Vec<(String, Option<Vec<u8>>)>,
+    /// Optional Android package name override.
+    pub package_override: Option<String>,
 }
 
 impl Default for EvalSessionOpenParams {
@@ -712,6 +729,10 @@ impl Default for EvalSessionOpenParams {
             setup_calls: Vec::new(),
             capture_calls: Vec::new(),
             http_mocks: Vec::new(),
+            mocks: Vec::new(),
+            wildcard_mocks: Vec::new(),
+            vfs_seeds: Vec::new(),
+            package_override: None,
         }
     }
 }
@@ -9576,7 +9597,7 @@ impl ProjectContext<'_> {
         let max_fuel = if params.max_fuel == 0 {
             DEFAULT_EVAL_MAX_FUEL
         } else {
-            params.max_fuel.min(MAX_EVAL_FUEL)
+            params.max_fuel
         };
         let max_depth = if params.max_depth == 0 {
             DEFAULT_EVAL_MAX_DEPTH
@@ -9617,6 +9638,10 @@ impl ProjectContext<'_> {
             trace_exclude: params.trace_exclude.clone(),
             capture_calls: params.capture_calls.clone(),
             http_mocks: params.http_mocks.clone(),
+            wildcard_mocks: params.wildcard_mocks.clone(),
+            vfs_seeds: params.vfs_seeds.clone(),
+            package_override: params.package_override.clone(),
+            session_mocks: Vec::new(),
         };
         let lift = |mid: MethodId, fuel: &mut Fuel| -> Option<dexrs_ir::MethodIr> {
             dexrs_lift::lift_method(self.program, mid, fuel).ok()
@@ -9669,6 +9694,10 @@ impl ProjectContext<'_> {
             trace_exclude: Vec::new(),
             capture_calls: params.capture_calls.clone(),
             http_mocks: params.http_mocks.clone(),
+            wildcard_mocks: params.wildcard_mocks.clone(),
+            vfs_seeds: params.vfs_seeds.clone(),
+            package_override: params.package_override.clone(),
+            session_mocks: params.mocks.clone(),
         };
         eval_service
             .open_eval_session(Arc::clone(&self.apk_ctx) as Arc<dyn EvalApkContext>, &opts)
@@ -12696,7 +12725,7 @@ fn build_eval_session_call_request(
     let max_fuel = if params.max_fuel == 0 {
         DEFAULT_EVAL_MAX_FUEL
     } else {
-        params.max_fuel.min(MAX_EVAL_FUEL)
+        params.max_fuel
     };
     let max_depth = if params.max_depth == 0 {
         DEFAULT_EVAL_MAX_DEPTH

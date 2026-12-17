@@ -96,27 +96,160 @@ impl Reason {
     }
 }
 
-/// An evaluation that stopped: the [`Reason`] and a short static detail (a member, an
-/// operation) for debugging and tests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// An evaluation that stopped: the [`Reason`], a short static detail (a member, an
+/// operation) and an optional handle to dynamic context (a message naming the class, member,
+/// path or size involved, and the VM call stack the refusal unwound through).
+///
+/// The context lives in a bounded per-thread table (see [`RefusalNote`]) so `Refusal` stays
+/// `Copy`; equality and hashing ignore it, so tests and report counters see the same
+/// `(reason, detail)` pairs as before.
+#[derive(Clone, Copy, Debug)]
 pub struct Refusal {
     /// Why.
     pub reason: Reason,
     /// What, briefly: `"aget index"`, `"String.repeat"`, ...
     pub detail: &'static str,
+    /// Handle into the per-thread context table (`0` = none).
+    ctx: u32,
+}
+
+impl PartialEq for Refusal {
+    fn eq(&self, other: &Self) -> bool {
+        self.reason == other.reason && self.detail == other.detail
+    }
+}
+
+impl Eq for Refusal {}
+
+impl std::hash::Hash for Refusal {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.reason.hash(state);
+        self.detail.hash(state);
+    }
+}
+
+/// Dynamic context attached to a [`Refusal`]: what exactly was refused, and where.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefusalNote {
+    /// Messages naming the class / member / path / size involved (innermost first).
+    pub messages: Vec<String>,
+    /// VM frames the refusal unwound through (innermost first), `Lcls;->m(desc) @pc 0x..`.
+    pub frames: Vec<String>,
+}
+
+/// How many refusal contexts one thread keeps (a ring: older handles resolve to `None`).
+const NOTE_RING: usize = 4096;
+/// Most frames recorded per refusal.
+const MAX_NOTE_FRAMES: usize = 64;
+/// Most messages recorded per refusal.
+const MAX_NOTE_MESSAGES: usize = 8;
+
+thread_local! {
+    static NOTES: std::cell::RefCell<(u32, Vec<(u32, RefusalNote)>)> =
+        const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
+fn with_note<R>(id: u32, f: impl FnOnce(&mut RefusalNote) -> R) -> Option<R> {
+    if id == 0 {
+        return None;
+    }
+    NOTES.with(|n| {
+        let mut n = n.borrow_mut();
+        let slot = (id as usize - 1) % NOTE_RING;
+        match n.1.get_mut(slot) {
+            Some((sid, note)) if *sid == id => Some(f(note)),
+            _ => None,
+        }
+    })
+}
+
+fn alloc_note() -> u32 {
+    NOTES.with(|n| {
+        let mut n = n.borrow_mut();
+        n.0 = n.0.wrapping_add(1).max(1);
+        let id = n.0;
+        let slot = (id as usize - 1) % NOTE_RING;
+        if let Some(entry) = n.1.get_mut(slot) {
+            *entry = (id, RefusalNote::default());
+        } else {
+            n.1.push((id, RefusalNote::default()));
+        }
+        id
+    })
 }
 
 impl Refusal {
     /// A refusal for `reason` at `detail`.
     #[must_use]
     pub const fn new(reason: Reason, detail: &'static str) -> Self {
-        Self { reason, detail }
+        Self {
+            reason,
+            detail,
+            ctx: 0,
+        }
     }
 
     /// The fuel ran out.
     #[must_use]
     pub const fn budget() -> Self {
         Self::new(Reason::Budget, "fuel")
+    }
+
+    fn ensure_ctx(mut self) -> Self {
+        if with_note(self.ctx, |_| ()).is_none() {
+            self.ctx = alloc_note();
+        }
+        self
+    }
+
+    /// Attaches a dynamic message (the class, member, path, size... involved).
+    #[must_use]
+    pub fn with_message(self, msg: impl Into<String>) -> Self {
+        let r = self.ensure_ctx();
+        let msg = msg.into();
+        with_note(r.ctx, |n| {
+            if n.messages.len() < MAX_NOTE_MESSAGES && !n.messages.contains(&msg) {
+                n.messages.push(msg);
+            }
+        });
+        r
+    }
+
+    /// Records one VM frame the refusal unwound through (innermost first).
+    #[must_use]
+    pub fn with_frame(self, frame: impl FnOnce() -> String) -> Self {
+        // Budget exhaustion unwinds through every frame of a deep run; only record frames
+        // for refusals that are about a specific site.
+        let r = self.ensure_ctx();
+        with_note(r.ctx, |n| {
+            if n.frames.len() < MAX_NOTE_FRAMES {
+                n.frames.push(frame());
+            }
+        });
+        r
+    }
+
+    /// The dynamic context, when it is still held by this thread.
+    #[must_use]
+    pub fn note(&self) -> Option<RefusalNote> {
+        with_note(self.ctx, |n| n.clone())
+    }
+
+    /// `reason (detail): message; message` — the one-line form with dynamic context.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let mut s = format!("{} ({})", self.reason.name(), self.detail);
+        if let Some(note) = self.note() {
+            if !note.messages.is_empty() {
+                s.push_str(": ");
+                s.push_str(&note.messages.join("; "));
+            }
+            if let Some(top) = note.frames.first() {
+                s.push_str(" at ");
+                s.push_str(top);
+            }
+        }
+        s
     }
 }
 

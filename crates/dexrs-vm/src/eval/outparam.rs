@@ -278,7 +278,9 @@ impl Evaluator<'_, '_> {
                         .collect(),
                 ),
                 Obj::Scratch(_) => (false, Vec::new()),
-                Obj::ByteBuffer { array } | Obj::CharView { array, .. } => {
+                Obj::ByteBuffer { array }
+                | Obj::CharView { array, .. }
+                | Obj::NumView { array, .. } => {
                     (false, if descend { vec![*array] } else { Vec::new() })
                 }
                 // Strings and the other objects hold no array; a string's identity is

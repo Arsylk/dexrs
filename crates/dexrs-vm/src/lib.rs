@@ -9,8 +9,9 @@
 //! - `#![forbid(unsafe_code)]` and `#![deny(clippy::print_stdout)]`.
 //! - Depends only on `dexrs-plugin`, `dexrs-model`, `dexrs-ir`, workspace-internal `dexrs-json`,
 //!   `miniz_oxide`, and `sha2`.
-//! - Never spawns processes, touches the filesystem, or depends on `dexrs-decompile`,
-//!   `dexrs-lift`, or `dexrs-server`.
+//! - Never spawns processes, opens sockets, or depends on `dexrs-decompile`, `dexrs-lift`, or
+//!   `dexrs-server`; `PureFold` performs zero host filesystem I/O, and `Sandbox` only accesses an
+//!   explicitly attached confined `vfs_rw_root` directory.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout)]
@@ -38,12 +39,18 @@ pub mod policy;
 pub mod prefix;
 pub mod reflect;
 pub mod refusal;
+pub mod registry;
 pub mod sandbox;
 pub mod session;
 pub mod stack;
 pub mod statics;
 pub mod value;
 pub mod vfs;
+
+/// DEX entry label prefix marking a stage-2 payload (captured from an `InMemoryDexClassLoader`,
+/// `DexClassLoader`, or `DexFile`) re-loaded into the program for a follow-up sandbox run.
+/// Classes of such entries resolve only through the dynamic `ClassLoader` that loaded them.
+pub const STAGE2_DEX_LABEL_PREFIX: &str = "stage2:";
 
 pub use android_sandbox::{MAX_ANDROID_JSON_NODES, PrefValue};
 pub use dexrs_plugin::{
@@ -65,7 +72,7 @@ pub use policy::{
     MemberKey, MethodWire, NativeCall, SandboxHookHost, SandboxPolicy, TraceConfig, VmPolicy,
 };
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
-pub use refusal::{EvalResult, Reason, Refusal, refuse};
+pub use refusal::{EvalResult, Reason, Refusal, RefusalNote, refuse};
 pub use sandbox::{
     MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MAX_EVENT_DETAIL_BYTES,
     MAX_EVENT_TARGET_BYTES, MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL,

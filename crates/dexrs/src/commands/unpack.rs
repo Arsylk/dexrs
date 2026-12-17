@@ -26,8 +26,8 @@ use crate::{Error, Result};
 /// Default fuel budget for `dexrs unpack` (`50_000_000`).
 pub const DEFAULT_UNPACK_FUEL: u64 = 50_000_000;
 
-/// Maximum fuel budget allowed for `dexrs unpack` (`250_000_000`, matching `dexrs-vm`).
-pub const MAX_UNPACK_FUEL: u64 = 250_000_000;
+/// Maximum fuel budget allowed for `dexrs unpack` (`2_000_000_000`, matching `dexrs-vm`).
+pub const MAX_UNPACK_FUEL: u64 = 2_000_000_000;
 
 /// Options of `dexrs unpack <apk> -o <dir>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub struct UnpackArgs {
     pub app_class: Option<String>,
     /// Also invoke `onCreate()V` in the same stateful session after `attachBaseContext`.
     pub run_on_create: bool,
-    /// Fuel budget per lifecycle call (default [`DEFAULT_UNPACK_FUEL`], capped at [`MAX_UNPACK_FUEL`]).
+    /// Fuel budget per lifecycle call (default [`DEFAULT_UNPACK_FUEL`]; no upper limit).
     pub fuel: u64,
     /// Call-stack depth limit (default [`DEFAULT_DEPTH`], capped at [`crate::commands::eval::MAX_DEPTH`]).
     pub depth: usize,
@@ -70,6 +70,14 @@ pub struct UnpackArgs {
     pub ignore_checksum: bool,
     /// Emit the JSON unpack report to standard output (`--json`).
     pub json: bool,
+    /// Wildcard class/package noop mocks (`--mock 'io.sentry.**=noop'`).
+    pub wildcard_mocks: Vec<String>,
+    /// Initial VFS seeds/deletions (`--vfs /path=@host|missing|text`).
+    pub vfs_seeds: Vec<(String, Option<Vec<u8>>)>,
+    /// Optional Android package name override (`--pkg <name>`).
+    pub package_override: Option<String>,
+    /// Optional unified single-file JS session script (`--script <file.js>`).
+    pub script: Option<PathBuf>,
 }
 
 impl UnpackArgs {
@@ -95,6 +103,10 @@ impl UnpackArgs {
             silent_logging: true,
             ignore_checksum: false,
             json: false,
+            wildcard_mocks: Vec::new(),
+            vfs_seeds: Vec::new(),
+            package_override: None,
+            script: None,
         }
     }
 }
@@ -143,6 +155,8 @@ pub struct UnpackSummary {
     pub threw_message: Option<Box<str>>,
     /// Refusal reason if the final executed lifecycle method refused.
     pub refusal: Option<Box<str>>,
+    /// Per lifecycle method outcome (an early refusal is otherwise masked by a later phase).
+    pub phases: Vec<UnpackPhase>,
     /// Cumulative fuel consumed across executed lifecycle methods.
     pub fuel_used: u64,
     /// Valid DEX files parsed from the recovered artifacts.
@@ -155,6 +169,8 @@ pub struct UnpackSummary {
     pub events: Vec<EvalCapturedEvent>,
     /// Deduplicated missing-environment diagnostics encountered during unpacking.
     pub missing_env: Vec<EvalMissingEnv>,
+    /// Captured stdout emitted by `--script <file.js>`, if any.
+    pub script_stdout: Option<String>,
     /// Path to the atomically written `<dir>/unpack-report.json`.
     pub report_path: PathBuf,
 }
@@ -169,18 +185,15 @@ pub struct UnpackSummary {
 /// [`Error::ClassNotFound`], [`Error::ClassSetInput`], or [`Error::Io`] on input/output failures.
 #[cfg(feature = "vm")]
 pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
-    use std::collections::HashSet;
-
     use dexrs_container::Artifact;
-    use dexrs_model::{Program, Role};
     use dexrs_plugin::{EvalApkContext, EvalOptions, EvalRequest, JdkSession, WireValue};
 
     use crate::commands::eval::{
         ArtifactApkContext, DEFAULT_SANDBOX_MIN_SDK, LazyJdkSession, MAX_DEPTH,
-        atomic_write_in_dir, build_sandbox_policy, cached_embedded_framework,
-        check_overlay_collisions, collect_dex_class_descriptors, convert_missing_env,
-        dump_artifacts_to_dir, ensure_symlink_safe_dump_dir, load_overlays, merge_artifacts,
-        merge_events, merge_missing_env, normalize_class_descriptor,
+        atomic_write_in_dir, build_sandbox_policy, build_sandbox_program,
+        cached_embedded_framework, convert_missing_env, dump_artifacts_to_dir,
+        ensure_symlink_safe_dump_dir, load_overlays, merge_artifacts, merge_events,
+        merge_missing_env, normalize_class_descriptor,
     };
     use crate::jdkhelper::{ApiRange, CLASS_SET_API};
 
@@ -210,227 +223,304 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
         })?
     };
 
-    let mut program = Program::new();
-    let model_error = |label: String, source: dexrs_model::Error| Error::ClassSet {
-        path: label,
-        source,
-    };
-    program
-        .set_framework(set)
-        .map_err(|e| model_error(args.path.display().to_string(), e))?;
-    let mut target_classes = HashSet::new();
-    for entry in &entries {
-        let label = entry.to_string();
-        let dex = entry.open().map_err(Error::Open)?;
-        if !args.ignore_checksum {
-            let stored = dex.header().checksum;
-            let computed = dex.compute_checksum();
-            if stored != computed {
-                return Err(Error::ChecksumMismatch {
-                    entry: label,
-                    stored,
-                    computed,
-                });
-            }
-        }
-        if !overlay_dexes.is_empty() {
-            collect_dex_class_descriptors(&dex, &mut target_classes);
-        }
-        program
-            .add_dex_with(&label, dex, Role::Primary, entry.is_art_loadable())
-            .map_err(|e| model_error(label.clone(), e))?;
-    }
-    if !overlay_dexes.is_empty() {
-        check_overlay_collisions(&target_classes, &overlay_dexes).map_err(|reason| {
-            Error::ClassSetInput {
-                input: args.path.display().to_string(),
-                reason,
-            }
-        })?;
-        for (label, bytes) in &overlay_dexes {
-            let dex = dexrs_format::Dex::open(bytes).map_err(|e| Error::ClassSetInput {
-                input: label.clone(),
-                reason: format!("invalid overlay DEX: {e}"),
-            })?;
-            program
-                .add_dex_with(label, dex, Role::Primary, true)
-                .map_err(|e| model_error(label.clone(), e))?;
-        }
-    }
-    program
-        .finish()
-        .map_err(|e| model_error(args.path.display().to_string(), e))?;
-
     let app_component_factory_desc = manifest_info
         .app_component_factory
         .as_deref()
         .and_then(|name| normalize_class_descriptor(name, "appComponentFactory").ok());
 
-    let app_class_desc = resolve_unpack_app_class(
-        &program,
-        args.app_class.as_deref(),
-        manifest_info.application_name.as_deref(),
-        app_component_factory_desc.as_deref(),
-    )?;
-
-    let attach_mid = find_method_in_hierarchy(
-        &program,
-        &app_class_desc,
-        "attachBaseContext",
-        "(Landroid/content/Context;)V",
-    );
-    let on_create_mid = find_method_in_hierarchy(&program, &app_class_desc, "onCreate", "()V");
-    let instantiate_cl_mid = find_method_in_hierarchy(
-        &program,
-        &app_class_desc,
-        "instantiateClassLoader",
-        "(Ljava/lang/ClassLoader;Landroid/content/pm/ApplicationInfo;)Ljava/lang/ClassLoader;",
-    );
-
-    if attach_mid.is_none() && on_create_mid.is_none() && instantiate_cl_mid.is_none() {
-        return Err(Error::Usage(format!(
-            "class `{app_class_desc}` defines neither `attachBaseContext(Landroid/content/Context;)V` \
-             nor `onCreate()V`; pass `--app-class <Lpkg/App;>` to select another class"
-        )));
-    }
-
-    let eval_opts = EvalOptions {
-        min_sdk: Some(effective_min_sdk),
-        silent_logging: args.silent_logging,
-        wires: args.wires.clone(),
-        overlays: Vec::new(),
-        target_method_override: None,
-        device: args.device.clone(),
-        use_runidbg: args.use_runidbg,
-        runidbg_path: args.runidbg_path.clone(),
-        setup_calls: Vec::new(),
-        trace_limit: Some(crate::commands::eval::DEFAULT_TRACE_LIMIT),
-        trace_program_only: false,
-        trace_include: Vec::new(),
-        trace_exclude: Vec::new(),
-        capture_calls: args.capture_calls.clone(),
-        http_mocks: args.http_mocks.clone(),
-    };
-    let (policy, device) =
-        build_sandbox_policy(&eval_opts, effective_min_sdk).map_err(Error::Usage)?;
-
-    let use_jdk = args.jdk != JdkChoice::Off;
-    let api = ApiRange {
-        min: effective_min_sdk,
-        max: CLASS_SET_API.max(effective_min_sdk),
-    };
-    let lazy_session = LazyJdkSession::new(args.jdk.clone(), api, args.json);
-    let session: Option<&dyn JdkSession> = use_jdk.then_some(&lazy_session as &dyn JdkSession);
-
-    let mut runidbg_bridge = if args.use_runidbg || args.runidbg_path.is_some() {
-        Some(
-            crate::commands::runidbg::RunidbgBridge::spawn(
-                args.runidbg_path.as_deref(),
-                Some(&apk_ctx),
-                device,
-            )
-            .map_err(Error::Usage)?,
-        )
-    } else {
-        None
-    };
-
-    let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
-        dexrs_lift::lift_method(&program, m, fuel).ok()
-    };
-    let mut sb_session =
-        dexrs_vm::SandboxSession::new(&program, &lift, session, Some(&apk_ctx), policy);
-    if let Some(bridge) = runidbg_bridge.as_mut() {
-        sb_session = sb_session.with_jni_bridge(bridge);
-    }
-
-    let fuel_budget = args.fuel.min(MAX_UNPACK_FUEL);
-    let max_depth = args.depth.clamp(1, MAX_DEPTH);
-
-    let mut entry_methods: Vec<String> = Vec::new();
-    let mut acc_missing_env: Vec<dexrs_vm::MissingEnv> = Vec::new();
-    let mut acc_artifacts: Vec<EvalArtifact> = Vec::new();
-    let mut acc_events: Vec<EvalCapturedEvent> = Vec::new();
-    let mut total_fuel: u64 = 0;
-    let mut last_status = EvalStatus::Void;
-    let mut last_threw_class: Option<Box<str>> = None;
-    let mut last_threw_message: Option<Box<str>> = None;
-    let mut last_refusal: Option<Box<str>> = None;
-
-    {
-        let mut run_phase = |mid: dexrs_model::MethodId,
-                             call_args: Vec<WireValue>,
-                             construct: &[(usize, String)]| {
-            let desc = program.symbols().method_descriptor(mid);
-            entry_methods.push(desc);
-            let req = EvalRequest {
-                method: mid,
-                args: call_args,
-                mocks: args.mocks.clone(),
-                max_fuel: fuel_budget,
-                max_depth,
-                use_jdk_helper: use_jdk,
-                trace_calls: false,
-                caller: None,
+    let (
+        app_class_desc,
+        entry_methods,
+        phases,
+        last_status,
+        last_threw_class,
+        last_threw_message,
+        last_refusal,
+        total_fuel,
+        acc_artifacts,
+        acc_events,
+        missing_env,
+        script_stdout,
+    ) = if let Some(script_path) = args.script.as_deref() {
+        #[cfg(unix)]
+        {
+            let inputs = crate::commands::script_session::ProgramInputs {
+                input_label: args.path.display().to_string(),
+                set,
+                entries: &entries,
+                overlay_dexes: &overlay_dexes,
+                ignore_checksum: args.ignore_checksum,
             };
-            let report = sb_session.call_with_constructed_args(&req, construct);
-            total_fuel = total_fuel.saturating_add(report.response.fuel_used);
-            last_status = report.response.status;
-            last_threw_class = report.response.threw_class;
-            last_threw_message = report.response.threw_message;
-            last_refusal = report.response.refusal;
-            merge_missing_env(&mut acc_missing_env, report.missing_env);
-            merge_artifacts(&mut acc_artifacts, report.artifacts);
-            merge_events(&mut acc_events, report.events);
+            let outcome = crate::commands::script_session::run_unpack_script_session(
+                args,
+                script_path,
+                &inputs,
+                &apk_ctx,
+                effective_min_sdk,
+                manifest_info.application_name.as_deref(),
+                app_component_factory_desc.as_deref(),
+            )?;
+            let stdout_opt = if outcome.script_stdout.is_empty() {
+                None
+            } else {
+                Some(outcome.script_stdout)
+            };
+            (
+                outcome.application_class,
+                outcome.entry_methods,
+                outcome.phases,
+                outcome.status,
+                outcome.threw_class,
+                outcome.threw_message,
+                outcome.refusal,
+                outcome.fuel_used,
+                outcome.artifacts,
+                outcome.events,
+                outcome.missing_env,
+                stdout_opt,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = script_path;
+            return Err(Error::Usage(
+                "`dexrs unpack --script` requires a Unix platform (POSIX FIFOs)".to_owned(),
+            ));
+        }
+    } else {
+        let program = build_sandbox_program(
+            &args.path.display().to_string(),
+            set,
+            &entries,
+            &overlay_dexes,
+            "",
+            &[],
+            false,
+            args.ignore_checksum,
+        )?;
+
+        let app_class_desc = resolve_unpack_app_class(
+            &program,
+            args.app_class.as_deref(),
+            manifest_info.application_name.as_deref(),
+            app_component_factory_desc.as_deref(),
+        )?;
+
+        let attach_mid = find_method_in_hierarchy(
+            &program,
+            &app_class_desc,
+            "attachBaseContext",
+            "(Landroid/content/Context;)V",
+        );
+        let on_create_mid = find_method_in_hierarchy(&program, &app_class_desc, "onCreate", "()V");
+        let instantiate_cl_mid = find_method_in_hierarchy(
+            &program,
+            &app_class_desc,
+            "instantiateClassLoader",
+            "(Ljava/lang/ClassLoader;Landroid/content/pm/ApplicationInfo;)Ljava/lang/ClassLoader;",
+        );
+
+        if attach_mid.is_none() && on_create_mid.is_none() && instantiate_cl_mid.is_none() {
+            return Err(Error::Usage(format!(
+                "class `{app_class_desc}` defines neither `attachBaseContext(Landroid/content/Context;)V` \
+                 nor `onCreate()V`; pass `--app-class <Lpkg/App;>` to select another class"
+            )));
+        }
+
+        let eval_opts = EvalOptions {
+            min_sdk: Some(effective_min_sdk),
+            silent_logging: args.silent_logging,
+            wires: args.wires.clone(),
+            overlays: Vec::new(),
+            target_method_override: None,
+            device: args.device.clone(),
+            use_runidbg: args.use_runidbg,
+            runidbg_path: args.runidbg_path.clone(),
+            setup_calls: Vec::new(),
+            trace_limit: Some(crate::commands::eval::DEFAULT_TRACE_LIMIT),
+            trace_program_only: false,
+            trace_include: Vec::new(),
+            trace_exclude: Vec::new(),
+            capture_calls: args.capture_calls.clone(),
+            http_mocks: args.http_mocks.clone(),
+            wildcard_mocks: args.wildcard_mocks.clone(),
+            vfs_seeds: args.vfs_seeds.clone(),
+            package_override: args.package_override.clone(),
+            session_mocks: Vec::new(),
+        };
+        let (policy, device) =
+            build_sandbox_policy(&eval_opts, effective_min_sdk).map_err(Error::Usage)?;
+
+        let use_jdk = args.jdk != JdkChoice::Off;
+        let api = ApiRange {
+            min: effective_min_sdk,
+            max: CLASS_SET_API.max(effective_min_sdk),
+        };
+        let lazy_session = LazyJdkSession::new(args.jdk.clone(), api, args.json);
+        let session: Option<&dyn JdkSession> = use_jdk.then_some(&lazy_session as &dyn JdkSession);
+
+        let initial_whiteouts: Vec<String> = args
+            .vfs_seeds
+            .iter()
+            .filter(|(_, content)| content.is_none())
+            .map(|(p, _)| p.clone())
+            .collect();
+        let mut runidbg_bridge = if args.use_runidbg || args.runidbg_path.is_some() {
+            Some(
+                crate::commands::runidbg::RunidbgBridge::spawn_with_pkg_and_whiteouts(
+                    args.runidbg_path.as_deref(),
+                    Some(&apk_ctx),
+                    device,
+                    args.package_override.as_deref(),
+                    &initial_whiteouts,
+                )
+                .map_err(Error::Usage)?,
+            )
+        } else {
+            None
         };
 
-        if let Some(mid) = attach_mid {
-            run_phase(
-                mid,
-                vec![
-                    WireValue::Null(app_class_desc.as_str().into()),
-                    WireValue::Null("Landroid/content/Context;".into()),
-                ],
-                &[
-                    (0, format!("save_new:app:{app_class_desc}")),
-                    (1, "same_arg:0".to_owned()),
-                ],
-            );
-            if args.run_on_create {
-                if let Some(oc_mid) = on_create_mid {
-                    run_phase(
-                        oc_mid,
-                        vec![WireValue::Null(app_class_desc.as_str().into())],
-                        &[(0, "reuse:app".to_owned())],
-                    );
-                }
+        let mut policy = policy;
+        if let Some(root) = runidbg_bridge
+            .as_ref()
+            .and_then(|b| b.rootfs_dir().map(std::path::Path::to_path_buf))
+        {
+            policy.vfs_rw_root = Some(root);
+        }
+
+        let lift = |m: dexrs_model::MethodId, fuel: &mut dexrs_ir::Fuel| {
+            dexrs_lift::lift_method(&program, m, fuel).ok()
+        };
+        let mut sb_session =
+            dexrs_vm::SandboxSession::new(&program, &lift, session, Some(&apk_ctx), policy);
+        if let Some(bridge) = runidbg_bridge.as_mut() {
+            for p in bridge.mounted_paths() {
+                sb_session.mark_vfs_mounted(p);
             }
-        } else if let Some(oc_mid) = on_create_mid {
-            run_phase(
-                oc_mid,
-                vec![WireValue::Null(app_class_desc.as_str().into())],
-                &[(0, app_class_desc.clone())],
+            sb_session = sb_session.with_jni_bridge(bridge);
+        }
+
+        let fuel_budget = args.fuel;
+        let max_depth = args.depth.clamp(1, MAX_DEPTH);
+
+        let mut entry_methods: Vec<String> = Vec::new();
+        let mut acc_missing_env: Vec<dexrs_vm::MissingEnv> = Vec::new();
+        let mut acc_artifacts: Vec<EvalArtifact> = Vec::new();
+        let mut acc_events: Vec<EvalCapturedEvent> = Vec::new();
+        let mut total_fuel: u64 = 0;
+        let mut last_status = EvalStatus::Void;
+        let mut last_threw_class: Option<Box<str>> = None;
+        let mut last_threw_message: Option<Box<str>> = None;
+        let mut last_refusal: Option<Box<str>> = None;
+        let mut phases: Vec<UnpackPhase> = Vec::new();
+
+        {
+            let mut run_phase = |mid: dexrs_model::MethodId,
+                                 call_args: Vec<WireValue>,
+                                 construct: &[(usize, String)]| {
+                let desc = program.symbols().method_descriptor(mid);
+                entry_methods.push(desc.clone());
+                let req = EvalRequest {
+                    method: mid,
+                    args: call_args,
+                    mocks: args.mocks.clone(),
+                    max_fuel: fuel_budget,
+                    max_depth,
+                    use_jdk_helper: use_jdk,
+                    trace_calls: false,
+                    caller: None,
+                };
+                let report = sb_session.call_with_constructed_args(&req, construct);
+                total_fuel = total_fuel.saturating_add(report.response.fuel_used);
+                phases.push(UnpackPhase {
+                    method: desc,
+                    status: report.response.status,
+                    threw_class: report.response.threw_class.clone(),
+                    threw_message: report.response.threw_message.clone(),
+                    refusal: report.response.refusal.clone(),
+                    stack_trace: report.response.stack_trace.clone(),
+                    fuel_used: report.response.fuel_used,
+                });
+                last_status = report.response.status;
+                last_threw_class = report.response.threw_class;
+                last_threw_message = report.response.threw_message;
+                last_refusal = report.response.refusal;
+                merge_missing_env(&mut acc_missing_env, report.missing_env);
+                merge_artifacts(&mut acc_artifacts, report.artifacts);
+                merge_events(&mut acc_events, report.events);
+            };
+
+            if let Some(mid) = attach_mid {
+                run_phase(
+                    mid,
+                    vec![
+                        WireValue::Null(app_class_desc.as_str().into()),
+                        WireValue::Null("Landroid/content/Context;".into()),
+                    ],
+                    &[
+                        (0, format!("save_new:app:{app_class_desc}")),
+                        (1, "same_arg:0".to_owned()),
+                    ],
+                );
+                if args.run_on_create {
+                    if let Some(oc_mid) = on_create_mid {
+                        run_phase(
+                            oc_mid,
+                            vec![WireValue::Null(app_class_desc.as_str().into())],
+                            &[(0, "reuse:app".to_owned())],
+                        );
+                    }
+                }
+            } else if let Some(oc_mid) = on_create_mid {
+                run_phase(
+                    oc_mid,
+                    vec![WireValue::Null(app_class_desc.as_str().into())],
+                    &[(0, app_class_desc.clone())],
+                );
+            } else if let Some(cl_mid) = instantiate_cl_mid {
+                run_phase(
+                    cl_mid,
+                    vec![
+                        WireValue::Null(app_class_desc.as_str().into()),
+                        WireValue::Null("Ljava/lang/ClassLoader;".into()),
+                        WireValue::Null("Landroid/content/pm/ApplicationInfo;".into()),
+                    ],
+                    &[(0, app_class_desc.clone())],
+                );
+            }
+        }
+
+        drop(sb_session);
+        if let Some(bridge) = runidbg_bridge.as_mut() {
+            merge_missing_env(
+                &mut acc_missing_env,
+                dexrs_vm::JniBridgeHost::take_diagnostics(bridge),
             );
-        } else if let Some(cl_mid) = instantiate_cl_mid {
-            run_phase(
-                cl_mid,
-                vec![
-                    WireValue::Null(app_class_desc.as_str().into()),
-                    WireValue::Null("Ljava/lang/ClassLoader;".into()),
-                    WireValue::Null("Landroid/content/pm/ApplicationInfo;".into()),
-                ],
-                &[(0, app_class_desc.clone())],
+            merge_artifacts(
+                &mut acc_artifacts,
+                dexrs_vm::JniBridgeHost::take_artifacts(bridge),
+            );
+            merge_events(
+                &mut acc_events,
+                dexrs_vm::JniBridgeHost::take_events(bridge),
             );
         }
-    }
 
-    drop(sb_session);
-    if let Some(bridge) = runidbg_bridge.as_mut() {
-        merge_artifacts(
-            &mut acc_artifacts,
-            dexrs_vm::JniBridgeHost::take_artifacts(bridge),
-        );
-    }
+        (
+            app_class_desc,
+            entry_methods,
+            phases,
+            last_status,
+            last_threw_class,
+            last_threw_message,
+            last_refusal,
+            total_fuel,
+            acc_artifacts,
+            acc_events,
+            convert_missing_env(acc_missing_env),
+            None,
+        )
+    };
 
     ensure_symlink_safe_dump_dir(&args.out_dir)?;
     let dumped_paths = if acc_artifacts.is_empty() {
@@ -467,11 +557,12 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
         }
     }
 
-    let missing_env = convert_missing_env(acc_missing_env);
     let report_path = args.out_dir.join("unpack-report.json");
     let summary = UnpackSummary {
-        package_name: manifest_info
-            .package_name
+        package_name: args
+            .package_override
+            .clone()
+            .or(manifest_info.package_name)
             .or_else(|| apk_ctx.package_name().map(str::to_owned)),
         application_class: app_class_desc,
         app_component_factory: app_component_factory_desc,
@@ -480,12 +571,14 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
         threw_class: last_threw_class,
         threw_message: last_threw_message,
         refusal: last_refusal,
+        phases,
         fuel_used: total_fuel,
         recovered_dexes,
         artifacts: acc_artifacts,
         dumped_paths,
         events: acc_events,
         missing_env,
+        script_stdout,
         report_path,
     };
 
@@ -558,7 +651,7 @@ fn extract_manifest_app_info(artifact: &dexrs_container::Artifact) -> ManifestAp
 
 /// Extracts `appComponentFactory` from decoded `AndroidManifest.xml` text on `<application ...>`,
 /// resolving relative class names (`.Factory` or `Factory`) against `package`.
-#[cfg(any(feature = "vm", test))]
+#[cfg(any(all(feature = "vm", feature = "server"), test))]
 fn extract_app_component_factory_from_xml(xml: &str, package: Option<&str>) -> Option<String> {
     let mut rest = xml;
     while let Some(pos) = rest.find("<application") {
@@ -580,7 +673,7 @@ fn extract_app_component_factory_from_xml(xml: &str, package: Option<&str>) -> O
     None
 }
 
-#[cfg(any(feature = "vm", test))]
+#[cfg(any(all(feature = "vm", feature = "server"), test))]
 fn find_xml_attr_value<'a>(tag_body: &'a str, attr_local_name: &str) -> Option<&'a str> {
     let needle = format!("{attr_local_name}=\"");
     let mut search = tag_body;
@@ -601,7 +694,7 @@ fn find_xml_attr_value<'a>(tag_body: &'a str, attr_local_name: &str) -> Option<&
     None
 }
 
-#[cfg(any(feature = "vm", test))]
+#[cfg(any(all(feature = "vm", feature = "server"), test))]
 fn resolve_manifest_class_name(raw: &str, package: Option<&str>) -> String {
     if let Some(pkg) = package.filter(|p| !p.is_empty()) {
         if raw.starts_with('.') {
@@ -615,7 +708,7 @@ fn resolve_manifest_class_name(raw: &str, package: Option<&str>) -> String {
 }
 
 #[cfg(feature = "vm")]
-fn resolve_unpack_app_class(
+pub(crate) fn resolve_unpack_app_class(
     program: &dexrs_model::Program<'_>,
     explicit_override: Option<&str>,
     manifest_application: Option<&str>,
@@ -701,7 +794,7 @@ fn inherits_from_framework_class(
 }
 
 #[cfg(feature = "vm")]
-fn find_method_in_hierarchy(
+pub(crate) fn find_method_in_hierarchy(
     program: &dexrs_model::Program<'_>,
     class_desc: &str,
     method_name: &str,
@@ -873,6 +966,29 @@ fn unpack_summary_to_json(
                 .map_or(JsonValue::Null, JsonValue::str),
         ),
         (
+            "phases".to_owned(),
+            JsonValue::Array(
+                summary
+                    .phases
+                    .iter()
+                    .map(|p| {
+                        let opt = |v: &Option<Box<str>>| {
+                            v.as_deref().map_or(JsonValue::Null, JsonValue::str)
+                        };
+                        JsonValue::object([
+                            ("method", JsonValue::str(&p.method)),
+                            ("status", JsonValue::str(status_str(p.status))),
+                            ("threw_class", opt(&p.threw_class)),
+                            ("threw_message", opt(&p.threw_message)),
+                            ("refusal", opt(&p.refusal)),
+                            ("stack_trace", JsonValue::strs(&p.stack_trace)),
+                            ("fuel_used", JsonValue::Number(p.fuel_used.to_string())),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
             "fuel_used".to_owned(),
             JsonValue::Number(summary.fuel_used.to_string()),
         ),
@@ -898,6 +1014,9 @@ fn unpack_summary_to_json(
             "captured_events_truncated".to_owned(),
             JsonValue::Bool(true),
         ));
+    }
+    if let Some(ref stdout) = summary.script_stdout {
+        members.push(("script_stdout".to_owned(), JsonValue::str(stdout)));
     }
     JsonValue::Object(members)
 }
@@ -938,6 +1057,30 @@ fn write_unpack_human(
             writeln!(out, "refusal: {}", Safe(reason))?;
         }
         EvalStatus::Returned | EvalStatus::Void => {}
+    }
+    for p in &summary.phases {
+        let outcome = match p.status {
+            EvalStatus::Refused => format!("refused: {}", p.refusal.as_deref().unwrap_or("?")),
+            EvalStatus::Threw => format!(
+                "threw {}{}",
+                p.threw_class.as_deref().unwrap_or("<unknown>"),
+                p.threw_message
+                    .as_deref()
+                    .map(|m| format!(": {m}"))
+                    .unwrap_or_default()
+            ),
+            other => status_str(other).to_owned(),
+        };
+        writeln!(
+            out,
+            "phase {} [fuel {}]: {}",
+            Safe(p.method.as_str()),
+            p.fuel_used,
+            Safe(outcome.as_str())
+        )?;
+        for f in &p.stack_trace {
+            writeln!(out, "    at {}", Safe(f.as_ref()))?;
+        }
     }
 
     if summary.recovered_dexes.is_empty() {
@@ -990,6 +1133,15 @@ fn write_unpack_human(
         write_missing_env_human(&summary.missing_env, out)?;
     }
 
+    if let Some(ref stdout) = summary.script_stdout {
+        if !stdout.is_empty() {
+            writeln!(out, "script_stdout:")?;
+            for line in stdout.lines() {
+                writeln!(out, "  {}", Safe(line))?;
+            }
+        }
+    }
+
     writeln!(out, "report: {}", Safe(summary.report_path.display()))?;
     writeln!(out, "fuel_used: {}", summary.fuel_used)?;
     Ok(())
@@ -1026,4 +1178,23 @@ mod tests {
             None
         );
     }
+}
+
+/// Outcome of one executed lifecycle method in `dexrs unpack`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnpackPhase {
+    /// Method descriptor.
+    pub method: String,
+    /// Status of this phase.
+    pub status: EvalStatus,
+    /// Exception class if this phase threw.
+    pub threw_class: Option<Box<str>>,
+    /// Exception message if this phase threw.
+    pub threw_message: Option<Box<str>>,
+    /// Refusal (`reason (detail): what; at frame`) if this phase refused.
+    pub refusal: Option<Box<str>>,
+    /// Java stack (threw) or VM frames the refusal unwound through (refused).
+    pub stack_trace: Vec<Box<str>>,
+    /// Fuel consumed by this phase.
+    pub fuel_used: u64,
 }

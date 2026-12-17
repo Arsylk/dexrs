@@ -1,13 +1,19 @@
-//! In-memory virtual filesystem (VFS) and bounded pure-Rust ZIP reader for
+//! Virtual filesystem (VFS) and bounded pure-Rust ZIP reader for
 //! [`EvalMode::Sandbox`](crate::EvalMode::Sandbox).
 //!
-//! Zero host filesystem access: every file written via `FileOutputStream` or created via
-//! `File.createNewFile()` lives strictly in memory inside [`SandboxVfs`], bounded by
-//! [`MAX_VFS_FILES`] and [`MAX_VFS_TOTAL_BYTES`]. Dynamically loaded stage-2 DEX/JAR payloads
-//! (`InMemoryDexClassLoader`, `DexClassLoader`, `PathClassLoader`, `DexFile`) and written VFS
-//! files are exported via [`SandboxVfs::all_artifacts`] into [`SandboxReport::artifacts`](crate::SandboxReport::artifacts).
+//! By default (`rw_root == None`, including `PureFold` and remote HTTP sessions), every file
+//! written via `FileOutputStream` or created via `File.createNewFile()` lives strictly in memory
+//! inside [`SandboxVfs`], bounded by [`MAX_VFS_FILES`] and [`MAX_VFS_TOTAL_BYTES`]. Local
+//! two-process `--runidbg` / `--script` sessions may optionally attach a confined mode-`0700`
+//! temporary `tmpfs` `rw_root` shared with `runidbg` (strictly rejecting `..`, NULs, and symlinks
+//! at every path component). Dynamically loaded stage-2 DEX/JAR payloads (`InMemoryDexClassLoader`,
+//! `DexClassLoader`, `PathClassLoader`, `DexFile`) and written VFS files are exported via
+//! [`SandboxVfs::all_artifacts`] into [`SandboxReport::artifacts`](crate::SandboxReport::artifacts).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use dexrs_plugin::{EvalArtifact, EvalArtifactKind};
@@ -15,10 +21,10 @@ use dexrs_plugin::{EvalArtifact, EvalArtifactKind};
 use crate::refusal::{Reason, Refusal};
 
 /// Maximum number of distinct files stored in [`SandboxVfs`].
-pub const MAX_VFS_FILES: usize = 128;
+pub const MAX_VFS_FILES: usize = 1024;
 
-/// Maximum cumulative bytes stored across all files in [`SandboxVfs`] (32 MiB).
-pub const MAX_VFS_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum cumulative bytes stored across all files in [`SandboxVfs`] (256 MiB).
+pub const MAX_VFS_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum number of artifacts exported by [`SandboxVfs::all_artifacts`].
 pub const MAX_CAPTURED_ARTIFACTS: usize = 128;
@@ -26,8 +32,8 @@ pub const MAX_CAPTURED_ARTIFACTS: usize = 128;
 /// Maximum number of entries parsed from an in-memory ZIP archive.
 pub const MAX_ZIP_ENTRIES: usize = 1_024;
 
-/// Maximum decompressed size of a single ZIP entry (16 MiB).
-pub const MAX_ZIP_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum decompressed size of a single ZIP entry (64 MiB).
+pub const MAX_ZIP_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum number of directories allowed in [`SandboxVfs`].
 const MAX_VFS_DIRS: usize = MAX_VFS_FILES * 8;
@@ -55,6 +61,9 @@ pub fn sanitize_package_name(raw: &str) -> String {
 pub struct SandboxVfs {
     files: BTreeMap<String, Rc<[u8]>>,
     dirs: BTreeSet<String>,
+    whiteouts: BTreeSet<String>,
+    mounted_paths: BTreeSet<String>,
+    rw_root: Option<PathBuf>,
     total_bytes: usize,
     artifacts: Vec<EvalArtifact>,
     artifact_bytes: usize,
@@ -101,6 +110,9 @@ impl SandboxVfs {
         Self {
             files: BTreeMap::new(),
             dirs,
+            whiteouts: BTreeSet::new(),
+            mounted_paths: BTreeSet::new(),
+            rw_root: None,
             total_bytes: 0,
             artifacts: Vec::new(),
             artifact_bytes: 0,
@@ -108,6 +120,117 @@ impl SandboxVfs {
             default_dir,
             generation: 0,
         }
+    }
+
+    /// Attaches a shared confined host directory (typically a `0700` `tmpfs` rootfs shared with
+    /// `runidbg`) so regular file/directory operations execute directly against the shared rootfs.
+    pub fn attach_rw_root(&mut self, root: PathBuf) {
+        let _ = fs::create_dir_all(&root);
+        for d in self.dirs.clone() {
+            if d != "/" {
+                if let Some(hp) = resolve_confined_host(&root, &d) {
+                    let _ = fs::create_dir_all(hp);
+                }
+            }
+        }
+        let existing: Vec<(String, Rc<[u8]>)> = self
+            .files
+            .iter()
+            .map(|(k, v)| (k.clone(), Rc::clone(v)))
+            .collect();
+        self.rw_root = Some(root);
+        for (p, data) in existing {
+            if let Some(hp) = self.resolve_host(&p) {
+                if let Some(parent) = hp.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&hp, &*data);
+            }
+        }
+    }
+
+    /// Returns the attached shared host rootfs directory, if any.
+    #[must_use]
+    pub fn rw_root(&self) -> Option<&Path> {
+        self.rw_root.as_deref()
+    }
+
+    /// Updates the emulated package name and ensures `/data/user/0/<pkg>/{files,cache,code_cache}`
+    /// and `/data/app/<pkg>` exist in both the in-memory and shared `rw_root` views.
+    pub fn set_package_name(&mut self, package_name: &str) {
+        let pkg = sanitize_package_name(package_name);
+        self.package_name.clone_from(&pkg);
+        self.default_dir = format!("/data/user/0/{pkg}/files");
+        for pkg_dir in [
+            format!("/data/user/0/{pkg}"),
+            format!("/data/user/0/{pkg}/files"),
+            format!("/data/user/0/{pkg}/cache"),
+            format!("/data/user/0/{pkg}/code_cache"),
+            format!("/data/app/{pkg}"),
+        ] {
+            self.dirs.insert(pkg_dir.clone());
+            if let Some(hp) = self.resolve_host(&pkg_dir) {
+                let _ = fs::create_dir_all(hp);
+            }
+        }
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    /// Marks `path` as a pre-mounted read-only artifact (e.g. `base.apk`) so [`Self::all_artifacts`]
+    /// skips re-exporting it unless overwritten by guest code.
+    pub fn mark_mounted(&mut self, path: &str) {
+        let norm = self.resolve_path(path);
+        self.mounted_paths.insert(norm);
+    }
+
+    /// Hides `path` via a whiteout entry and deletes any existing file/empty directory at `path`.
+    pub fn hide(&mut self, path: &str) {
+        let norm = self.resolve_path(path);
+        if norm == "/" {
+            return;
+        }
+        let _ = self.delete(&norm);
+        if self.whiteouts.insert(norm) {
+            self.generation = self.generation.saturating_add(1);
+        }
+    }
+
+    /// Returns `true` if `path` (or any ancestor directory) is hidden by a whiteout.
+    #[must_use]
+    pub fn is_hidden(&self, path: &str) -> bool {
+        if self.whiteouts.is_empty() {
+            return false;
+        }
+        let norm = self.resolve_path(path);
+        self.is_hidden_norm(&norm)
+    }
+
+    fn is_hidden_norm(&self, norm: &str) -> bool {
+        if self.whiteouts.is_empty() {
+            return false;
+        }
+        if self.whiteouts.contains(norm) {
+            return true;
+        }
+        let mut cur = parent_of(norm);
+        while !cur.is_empty() && cur != "/" {
+            if self.whiteouts.contains(cur) {
+                return true;
+            }
+            cur = parent_of(cur);
+        }
+        false
+    }
+
+    /// Returns all active whiteout paths.
+    #[must_use]
+    pub fn whiteouts(&self) -> &BTreeSet<String> {
+        &self.whiteouts
+    }
+
+    fn resolve_host(&self, norm: &str) -> Option<PathBuf> {
+        let root = self.rw_root.as_deref()?;
+        resolve_confined_host(root, norm)
     }
 
     /// Returns the sanitized Android package name associated with this VFS.
@@ -192,18 +315,66 @@ impl SandboxVfs {
     /// directories automatically.
     pub fn write_bytes(&mut self, path: &str, data: &[u8], append: bool) -> Result<(), Refusal> {
         let norm = self.resolve_path(path);
-        if norm == "/" || self.dirs.contains(&norm) {
+        if norm == "/" || (!self.is_hidden_norm(&norm) && self.is_directory_norm(&norm)) {
             return Err(Refusal::new(Reason::Throws, "VFS path is a directory"));
         }
         let mut anc = parent_of(&norm);
         while !anc.is_empty() && anc != "/" {
-            if self.files.contains_key(anc) {
+            if self.is_file_norm(anc) {
                 return Err(Refusal::new(
                     Reason::Throws,
                     "VFS ancestor is a regular file",
                 ));
             }
             anc = parent_of(anc);
+        }
+        self.whiteouts.remove(&norm);
+        self.mounted_paths.remove(&norm);
+        if let Some(hp) = self.resolve_host(&norm) {
+            let existing_len = fs::symlink_metadata(&hp)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map(|m| m.len() as usize);
+            if existing_len.is_none() && self.files.len() >= MAX_VFS_FILES {
+                return Err(Refusal::new(
+                    Reason::Budget,
+                    "VFS file count limit exceeded",
+                ));
+            }
+            let new_len = if append {
+                existing_len
+                    .unwrap_or(0)
+                    .checked_add(data.len())
+                    .ok_or_else(|| Refusal::new(Reason::Budget, "VFS total byte limit exceeded"))?
+            } else {
+                data.len()
+            };
+            if new_len > MAX_VFS_TOTAL_BYTES {
+                return Err(Refusal::new(
+                    Reason::Budget,
+                    "VFS total byte limit exceeded",
+                ));
+            }
+            self.register_ancestors(&norm);
+            if let Some(parent) = hp.parent() {
+                if fs::create_dir_all(parent).is_err() {
+                    return Err(Refusal::new(Reason::Throws, "VFS parent dir create failed"));
+                }
+            }
+            let write_res = if append {
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&hp)
+                    .and_then(|mut f| f.write_all(data))
+            } else {
+                fs::write(&hp, data)
+            };
+            if write_res.is_err() {
+                return Err(Refusal::new(Reason::Throws, "VFS host write failed"));
+            }
+            self.generation = self.generation.saturating_add(1);
+            return Ok(());
         }
         let existing_len = self.files.get(&norm).map(|b| b.len());
         if existing_len.is_none() && self.files.len() >= MAX_VFS_FILES {
@@ -246,18 +417,52 @@ impl SandboxVfs {
         Ok(())
     }
 
+    fn is_file_norm(&self, norm: &str) -> bool {
+        if self.is_hidden_norm(norm) {
+            return false;
+        }
+        if let Some(hp) = self.resolve_host(norm) {
+            return fs::symlink_metadata(&hp).is_ok_and(|m| m.is_file());
+        }
+        self.files.contains_key(norm)
+    }
+
+    fn is_directory_norm(&self, norm: &str) -> bool {
+        if self.is_hidden_norm(norm) {
+            return false;
+        }
+        if let Some(hp) = self.resolve_host(norm) {
+            if fs::symlink_metadata(&hp).is_ok_and(|m| m.is_dir()) {
+                return true;
+            }
+        }
+        self.dirs.contains(norm)
+    }
+
     /// Reads a zero-copy shared reference to the stored bytes of `path`, if it exists as a VFS
     /// file.
     #[must_use]
     pub fn read_rc(&self, path: &str) -> Option<Rc<[u8]>> {
         let norm = self.resolve_path(path);
+        if self.is_hidden_norm(&norm) {
+            return None;
+        }
+        if let Some(hp) = self.resolve_host(&norm) {
+            if fs::symlink_metadata(&hp).is_ok_and(|m| m.is_file()) {
+                return fs::read(&hp).ok().map(Rc::from);
+            }
+            return None;
+        }
         self.files.get(&norm).cloned()
     }
 
-    /// Reads the stored bytes of `path`, if it exists as a VFS file.
+    /// Reads the stored bytes of `path`, if it exists as an in-memory VFS file.
     #[must_use]
     pub fn read_bytes(&self, path: &str) -> Option<&[u8]> {
         let norm = self.resolve_path(path);
+        if self.is_hidden_norm(&norm) {
+            return None;
+        }
         self.files.get(&norm).map(|b| &**b)
     }
 
@@ -265,60 +470,78 @@ impl SandboxVfs {
     #[must_use]
     pub fn exists(&self, path: &str) -> bool {
         let norm = self.resolve_path(path);
-        self.files.contains_key(&norm) || self.dirs.contains(&norm)
+        self.is_file_norm(&norm) || self.is_directory_norm(&norm)
     }
 
     /// Whether `path` exists in the VFS as a regular file.
     #[must_use]
     pub fn is_file(&self, path: &str) -> bool {
         let norm = self.resolve_path(path);
-        self.files.contains_key(&norm)
+        self.is_file_norm(&norm)
     }
 
     /// Whether `path` exists in the VFS as a directory.
     #[must_use]
     pub fn is_directory(&self, path: &str) -> bool {
         let norm = self.resolve_path(path);
-        self.dirs.contains(&norm)
+        self.is_directory_norm(&norm)
     }
 
     /// Byte length of `path` if it is a regular file, or `0` otherwise.
     #[must_use]
     pub fn length(&self, path: &str) -> u64 {
-        self.read_bytes(path).map_or(0, |b| b.len() as u64)
+        let norm = self.resolve_path(path);
+        if self.is_hidden_norm(&norm) {
+            return 0;
+        }
+        if let Some(hp) = self.resolve_host(&norm) {
+            return fs::symlink_metadata(&hp)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map_or(0, |m| m.len());
+        }
+        self.files.get(&norm).map_or(0, |b| b.len() as u64)
     }
 
     /// Creates a single directory `path` if its parent directory already exists and `path` does
     /// not yet exist.
     pub fn mkdir(&mut self, path: &str) -> bool {
         let norm = self.resolve_path(path);
-        if norm == "/" || self.files.contains_key(&norm) || self.dirs.contains(&norm) {
+        if norm == "/" || self.is_file_norm(&norm) || self.is_directory_norm(&norm) {
             return false;
         }
         if self.dirs.len() >= MAX_VFS_DIRS {
             return false;
         }
         let parent = parent_of(&norm);
-        if !self.dirs.contains(parent) {
+        if !self.is_directory_norm(parent) {
             return false;
         }
-        self.dirs.insert(norm)
+        self.whiteouts.remove(&norm);
+        if let Some(hp) = self.resolve_host(&norm) {
+            if fs::create_dir(&hp).is_err() {
+                return false;
+            }
+        }
+        self.dirs.insert(norm);
+        self.generation = self.generation.saturating_add(1);
+        true
     }
 
     /// Creates directory `path` and any missing parent directories, returning `false` if `path`
     /// already exists or an ancestor is a regular file.
     pub fn mkdirs(&mut self, path: &str) -> bool {
         let norm = self.resolve_path(path);
-        if norm == "/" || self.files.contains_key(&norm) || self.dirs.contains(&norm) {
+        if norm == "/" || self.is_file_norm(&norm) || self.is_directory_norm(&norm) {
             return false;
         }
         let mut to_create = Vec::new();
         let mut cur = norm.as_str();
         while !cur.is_empty() && cur != "/" {
-            if self.files.contains_key(cur) {
+            if self.is_file_norm(cur) {
                 return false;
             }
-            if self.dirs.contains(cur) {
+            if self.is_directory_norm(cur) {
                 break;
             }
             to_create.push(cur.to_owned());
@@ -327,15 +550,38 @@ impl SandboxVfs {
         if self.dirs.len().saturating_add(to_create.len()) > MAX_VFS_DIRS {
             return false;
         }
-        for dir in to_create {
-            self.dirs.insert(dir);
+        for dir in &to_create {
+            self.whiteouts.remove(dir);
+            self.dirs.insert(dir.clone());
         }
+        if let Some(hp) = self.resolve_host(&norm) {
+            if fs::create_dir_all(&hp).is_err() {
+                return false;
+            }
+        }
+        self.generation = self.generation.saturating_add(1);
         true
     }
 
     /// Deletes a file or an empty non-root directory from the VFS.
     pub fn delete(&mut self, path: &str) -> bool {
         let norm = self.resolve_path(path);
+        if let Some(hp) = self.resolve_host(&norm) {
+            if let Ok(meta) = fs::symlink_metadata(&hp) {
+                let ok = if meta.is_dir() {
+                    norm != "/" && fs::remove_dir(&hp).is_ok()
+                } else {
+                    fs::remove_file(&hp).is_ok()
+                };
+                if ok {
+                    self.files.remove(&norm);
+                    self.dirs.remove(&norm);
+                    self.mounted_paths.remove(&norm);
+                    self.generation = self.generation.saturating_add(1);
+                    return true;
+                }
+            }
+        }
         if let Some(old) = self.files.remove(&norm) {
             self.total_bytes = self.total_bytes.saturating_sub(old.len());
             self.generation = self.generation.saturating_add(1);
@@ -358,7 +604,7 @@ impl SandboxVfs {
     #[must_use]
     pub fn list_dir(&self, path: &str) -> Option<Vec<String>> {
         let norm = self.resolve_path(path);
-        if !self.dirs.contains(&norm) {
+        if !self.is_directory_norm(&norm) {
             return None;
         }
         let prefix = if norm == "/" {
@@ -367,12 +613,27 @@ impl SandboxVfs {
             format!("{norm}/")
         };
         let mut children = BTreeSet::new();
+        if let Some(hp) = self.resolve_host(&norm) {
+            if let Ok(rd) = fs::read_dir(&hp) {
+                for ent in rd.flatten() {
+                    if let Some(name) = ent.file_name().to_str() {
+                        if name.starts_with(".dexrs_") {
+                            continue;
+                        }
+                        let child_norm = format!("{prefix}{name}");
+                        if !self.is_hidden_norm(&child_norm) {
+                            children.insert(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
         for key in self.files.keys().chain(self.dirs.iter()) {
             if key == &norm {
                 continue;
             }
             if let Some(rest) = key.strip_prefix(&prefix) {
-                if !rest.is_empty() && !rest.contains('/') {
+                if !rest.is_empty() && !rest.contains('/') && !self.is_hidden_norm(key) {
                     children.insert(rest.to_owned());
                 }
             }
@@ -445,29 +706,93 @@ impl SandboxVfs {
             out.push(art.clone());
         }
 
-        for (path, bytes) in &self.files {
-            if out.len() >= MAX_CAPTURED_ARTIFACTS {
-                break;
+        if let Some(root) = self.rw_root.as_deref() {
+            let mut host_files = Vec::new();
+            collect_rw_root_files(root, "", &mut host_files, MAX_CAPTURED_ARTIFACTS * 2);
+            host_files.sort_by(|a, b| a.0.cmp(&b.0));
+            for (guest_path, host_path) in host_files {
+                if out.len() >= MAX_CAPTURED_ARTIFACTS {
+                    break;
+                }
+                if self.is_hidden_norm(&guest_path) || self.mounted_paths.contains(&guest_path) {
+                    continue;
+                }
+                let key = (
+                    artifact_kind_ord(EvalArtifactKind::VfsFile),
+                    guest_path.clone(),
+                );
+                if !seen.insert(key) {
+                    continue;
+                }
+                let Ok(bytes) = fs::read(&host_path) else {
+                    continue;
+                };
+                if emitted_bytes
+                    .checked_add(bytes.len())
+                    .is_none_or(|t| t > MAX_VFS_TOTAL_BYTES)
+                {
+                    continue;
+                }
+                emitted_bytes = emitted_bytes.saturating_add(bytes.len());
+                out.push(EvalArtifact {
+                    kind: EvalArtifactKind::VfsFile,
+                    path: guest_path.into_boxed_str(),
+                    bytes,
+                });
             }
-            let key = (artifact_kind_ord(EvalArtifactKind::VfsFile), path.clone());
-            if !seen.insert(key) {
-                continue;
+        } else {
+            for (path, bytes) in &self.files {
+                if out.len() >= MAX_CAPTURED_ARTIFACTS {
+                    break;
+                }
+                if self.is_hidden_norm(path) || self.mounted_paths.contains(path) {
+                    continue;
+                }
+                let key = (artifact_kind_ord(EvalArtifactKind::VfsFile), path.clone());
+                if !seen.insert(key) {
+                    continue;
+                }
+                if emitted_bytes
+                    .checked_add(bytes.len())
+                    .is_none_or(|t| t > MAX_VFS_TOTAL_BYTES)
+                {
+                    continue;
+                }
+                emitted_bytes = emitted_bytes.saturating_add(bytes.len());
+                out.push(EvalArtifact {
+                    kind: EvalArtifactKind::VfsFile,
+                    path: path.clone().into_boxed_str(),
+                    bytes: bytes.to_vec(),
+                });
             }
-            if emitted_bytes
-                .checked_add(bytes.len())
-                .is_none_or(|t| t > MAX_VFS_TOTAL_BYTES)
-            {
-                continue;
-            }
-            emitted_bytes = emitted_bytes.saturating_add(bytes.len());
-            out.push(EvalArtifact {
-                kind: EvalArtifactKind::VfsFile,
-                path: path.clone().into_boxed_str(),
-                bytes: bytes.to_vec(),
-            });
         }
 
         out
+    }
+
+    /// Returns a snapshot of all current VFS files (from `rw_root` when mounted, or in-memory).
+    #[must_use]
+    pub fn snapshot_files(&self) -> Vec<(String, Vec<u8>)> {
+        if let Some(root) = self.rw_root.as_deref() {
+            let mut host_files = Vec::new();
+            collect_rw_root_files(root, "", &mut host_files, MAX_VFS_FILES);
+            host_files.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut out = Vec::new();
+            for (guest_path, host_path) in host_files {
+                if self.is_hidden_norm(&guest_path) {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(&host_path) {
+                    out.push((guest_path, bytes));
+                }
+            }
+            return out;
+        }
+        self.files
+            .iter()
+            .filter(|(k, _)| !self.is_hidden_norm(k))
+            .map(|(k, v)| (k.clone(), v.to_vec()))
+            .collect()
     }
 
     fn register_ancestors(&mut self, norm: &str) {
@@ -489,6 +814,66 @@ const fn artifact_kind_ord(kind: EvalArtifactKind) -> u8 {
         EvalArtifactKind::DynamicDex => 0,
         EvalArtifactKind::DynamicJar => 1,
         EvalArtifactKind::VfsFile => 2,
+    }
+}
+
+fn resolve_confined_host(root: &Path, norm: &str) -> Option<PathBuf> {
+    if !norm.starts_with('/') || norm.contains('\0') {
+        return None;
+    }
+    if norm == "/" {
+        return Some(root.to_path_buf());
+    }
+    let mut out = root.to_path_buf();
+    for seg in norm.trim_start_matches('/').split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        out.push(seg);
+        if let Ok(meta) = fs::symlink_metadata(&out) {
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn collect_rw_root_files(
+    dir: &Path,
+    guest_prefix: &str,
+    out: &mut Vec<(String, PathBuf)>,
+    cap: usize,
+) {
+    if out.len() >= cap {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        if out.len() >= cap {
+            break;
+        }
+        let path = ent.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = ent.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with(".dexrs_") {
+            continue;
+        }
+        let guest = format!("{guest_prefix}/{name}");
+        if meta.is_dir() {
+            collect_rw_root_files(&path, &guest, out, cap);
+        } else if meta.is_file() {
+            out.push((guest, path));
+        }
     }
 }
 
@@ -734,6 +1119,19 @@ pub fn read_zip_entry(
     read_zip_entry_info(zip_bytes, &entry, max_bytes).map(Some)
 }
 
+/// Inflates a raw DEFLATE stream (as `new Inflater(true)` or ZIP entry method 8 reads) bounded
+/// to [`MAX_ZIP_ENTRY_BYTES`]: returns the inflated bytes and the input bytes consumed.
+pub fn inflate_raw_stream(input: &[u8]) -> Result<(Vec<u8>, usize), ZipReadError> {
+    inflate_raw_bounded(input, MAX_ZIP_ENTRY_BYTES, 0)
+}
+
+/// Inflates a zlib-wrapped DEFLATE stream (RFC 1950, as default `java.util.zip.InflaterInputStream`
+/// / `new Inflater()` reads) bounded to [`MAX_ZIP_ENTRY_BYTES`]: returns the inflated bytes and
+/// the input bytes consumed.
+pub fn inflate_zlib_stream(input: &[u8]) -> Result<(Vec<u8>, usize), ZipReadError> {
+    inflate_bounded(input, MAX_ZIP_ENTRY_BYTES, 0, miniz_oxide::DataFormat::Zlib)
+}
+
 /// Sequentially parses a `java.util.zip.ZipInputStream` byte stream from its Local File Headers
 /// (`PK\x03\x04`), supporting `STORED` (method 0) and streaming `DEFLATE` (method 8, including
 /// bit-3 trailing Data Descriptors) while enforcing [`MAX_ZIP_ENTRIES`], [`MAX_ZIP_ENTRY_BYTES`],
@@ -878,14 +1276,23 @@ pub fn parse_zip_stream_entries(zip_bytes: &[u8]) -> Result<Vec<(String, Vec<u8>
     Ok(out)
 }
 
-fn inflate_raw_bounded(
+/// Inflates a raw DEFLATE stream with an explicit output cap and prior work count for budget
+/// accounting. Returns `(inflated_bytes, input_bytes_consumed)`.
+pub fn inflate_raw_bounded(
     input: &[u8],
     max_output: usize,
     prior_work: usize,
 ) -> Result<(Vec<u8>, usize), ZipReadError> {
-    let mut state = Box::new(miniz_oxide::inflate::stream::InflateState::new(
-        miniz_oxide::DataFormat::Raw,
-    ));
+    inflate_bounded(input, max_output, prior_work, miniz_oxide::DataFormat::Raw)
+}
+
+fn inflate_bounded(
+    input: &[u8],
+    max_output: usize,
+    prior_work: usize,
+    format: miniz_oxide::DataFormat,
+) -> Result<(Vec<u8>, usize), ZipReadError> {
+    let mut state = Box::new(miniz_oxide::inflate::stream::InflateState::new(format));
     let mut out = Vec::new();
     let mut in_pos = 0usize;
     let mut chunk = [0u8; 8192];

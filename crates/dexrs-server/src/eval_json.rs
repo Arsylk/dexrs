@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use dexrs_json::JsonValue;
 use dexrs_plugin::{
     EvalArtifact, EvalCallerOverride, EvalCapturedEvent, EvalHttpMock, EvalMethodOverride,
-    EvalMissingEnv, EvalMock, EvalOverlay, EvalReport, EvalResponse, EvalSessionCloseResult,
-    EvalSessionOpenResult, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire,
-    MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
+    EvalMissingEnv, EvalMock, EvalOverlay, EvalPresetBundle, EvalReport, EvalResponse,
+    EvalSessionCloseResult, EvalSessionOpenResult, EvalSetupCall, EvalStaticChange, EvalStatus,
+    EvalTraceEntry, EvalWire, KNOWN_EVAL_PRESETS, MemberRef, VfsSeedList, WireArray, WireValue,
+    expand_eval_presets, is_reference_descriptor, is_type_descriptor,
 };
 
 use crate::index_ext::parse_hex_bytes_bounded;
@@ -41,6 +42,31 @@ pub const MAX_EVAL_INLINE_JAVA_BYTES: usize = 256 * 1024;
 
 /// Supported Android device profile presets accepted by `eval_method` / `dexrs/eval`.
 pub const VALID_EVAL_DEVICES: &[&str] = &["pixel8pro", "pixel5", "s24ultra", "xiaomi14"];
+
+/// Supported composable sandbox environment preset bundles accepted by `eval_method` /
+/// `eval_session_open` / `dexrs/eval` (single source of truth in `dexrs_plugin`).
+pub const VALID_EVAL_PRESETS: &[&str] = KNOWN_EVAL_PRESETS;
+
+/// Maximum number of `presets` entries accepted per request.
+pub const MAX_EVAL_PRESETS: usize = 16;
+
+/// Maximum number of `wildcard_mocks` patterns accepted per request.
+pub const MAX_EVAL_WILDCARD_MOCKS: usize = 64;
+
+/// Maximum number of `vfs_seeds` path entries accepted per request.
+pub const MAX_EVAL_VFS_SEEDS: usize = 64;
+
+/// Maximum byte length of a single `vfs_seeds` file payload (256 KiB).
+pub const MAX_EVAL_VFS_SEED_BYTES: usize = 256 * 1024;
+
+/// Maximum cumulative byte length across all `vfs_seeds` payloads in one request (2 MiB).
+pub const MAX_EVAL_TOTAL_VFS_SEED_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum byte length of a VFS seed path.
+const MAX_EVAL_VFS_PATH_BYTES: usize = 4096;
+
+/// Maximum byte length of a `package_override` string.
+pub const MAX_EVAL_PACKAGE_NAME_LEN: usize = 256;
 
 /// Maximum byte length accepted for an explicit `runidbg_path` string.
 pub const MAX_EVAL_RUNIDBG_PATH_BYTES: usize = 4096;
@@ -849,134 +875,7 @@ fn parse_f64_value(v: &JsonValue) -> Result<f64, String> {
     }
 }
 
-/// Decodes Java-style `\uXXXX` Unicode escapes (including UTF-16 surrogate pairs) inside `s`.
-///
-/// Strings without `\u` pass through unchanged with a single allocation. Returns an error on
-/// truncated or non-hex `\u` escapes and unpaired UTF-16 surrogates.
-pub fn unescape_java_unicode(s: &str) -> Result<String, String> {
-    if !s.contains("\\u") {
-        return Ok(s.to_owned());
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(idx) = rest.find("\\u") {
-        let (prefix, after_prefix) = rest.split_at(idx);
-        out.push_str(prefix);
-        let hex_start = after_prefix.strip_prefix("\\u").unwrap_or("");
-        let (code, tail) = parse_unicode_hex4(hex_start, s)?;
-        if (0xD800..=0xDBFF).contains(&code) {
-            let Some(low_hex) = tail.strip_prefix("\\u") else {
-                return Err(format!(
-                    "malformed Unicode escape in `{s}`: unpaired high surrogate \\u{code:04x}"
-                ));
-            };
-            let (low, tail2) = parse_unicode_hex4(low_hex, s)?;
-            if !(0xDC00..=0xDFFF).contains(&low) {
-                return Err(format!(
-                    "malformed Unicode escape in `{s}`: expected low surrogate after \\u{code:04x}, got \\u{low:04x}"
-                ));
-            }
-            let cp = 0x10000 + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
-            let ch = char::from_u32(cp)
-                .ok_or_else(|| format!("invalid Unicode scalar value U+{cp:04X} in `{s}`"))?;
-            out.push(ch);
-            rest = tail2;
-        } else if (0xDC00..=0xDFFF).contains(&code) {
-            return Err(format!(
-                "malformed Unicode escape in `{s}`: unpaired low surrogate \\u{code:04x}"
-            ));
-        } else {
-            let ch = char::from_u32(u32::from(code))
-                .ok_or_else(|| format!("invalid Unicode code point \\u{code:04x} in `{s}`"))?;
-            out.push(ch);
-            rest = tail;
-        }
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-fn parse_unicode_hex4<'a>(input: &'a str, orig: &str) -> Result<(u16, &'a str), String> {
-    let Some(hex) = input.get(..4) else {
-        return Err(format!(
-            "malformed `\\u` Unicode escape in `{orig}`: expected 4 hex digits"
-        ));
-    };
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!(
-            "malformed `\\u{hex}` Unicode escape in `{orig}`: expected 4 hex digits"
-        ));
-    }
-    let code = u16::from_str_radix(hex, 16)
-        .map_err(|_| format!("malformed `\\u{hex}` Unicode escape in `{orig}`"))?;
-    Ok((code, input.get(4..).unwrap_or("")))
-}
-
-/// Formats non-ASCII and ASCII control characters in `s` as `\uXXXX` (using UTF-16 surrogate pairs
-/// for supplementary-plane scalar values).
-#[must_use]
-pub fn escape_non_ascii_unicode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        if ch.is_ascii() && !ch.is_ascii_control() {
-            out.push(ch);
-        } else {
-            let mut buf = [0u16; 2];
-            for unit in ch.encode_utf16(&mut buf) {
-                let _ = write!(out, "\\u{unit:04x}");
-            }
-        }
-    }
-    out
-}
-
-/// Maps common Cyrillic and Greek homoglyph lookalikes used by obfuscators (as well as ASCII
-/// letters) to a lowercase ASCII confusable skeleton for method-name suggestions.
-#[must_use]
-pub fn confusable_skeleton(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        let mapped = match ch {
-            // Cyrillic & Greek homoglyph lookalikes grouped by lowercase ASCII target
-            '\u{0430}' | '\u{0410}' | '\u{0391}' | '\u{03B1}' => Some('a'), // а, А, Α, α
-            '\u{0412}' | '\u{0432}' | '\u{042C}' | '\u{044C}' | '\u{0411}' | '\u{0392}' => {
-                Some('b')
-            } // В, в, Ь, ь, Б, Β
-            '\u{0441}' | '\u{0421}' => Some('c'),                           // с, С
-            '\u{0414}' => Some('d'),                                        // Д
-            '\u{0435}' | '\u{0415}' | '\u{0395}' | '\u{03B5}' => Some('e'), // е, Е, Ε, ε
-            '\u{041D}' | '\u{043D}' | '\u{0397}' => Some('h'),              // Н, н, Η
-            '\u{0456}' | '\u{0406}' | '\u{0399}' | '\u{03B9}' => Some('i'), // і, І, Ι, ι
-            '\u{0458}' | '\u{0408}' => Some('j'),                           // ј, Ј
-            '\u{041A}' | '\u{043A}' | '\u{039A}' | '\u{03BA}' => Some('k'), // К, к, Κ, κ
-            '\u{041C}' | '\u{043C}' | '\u{039C}' => Some('m'),              // М, м, Μ
-            '\u{039D}' => Some('n'),                                        // Ν
-            '\u{043E}' | '\u{041E}' | '\u{039F}' | '\u{03BF}' => Some('o'), // о, О, Ο, ο
-            '\u{0440}' | '\u{0420}' | '\u{03A1}' | '\u{03C1}' => Some('p'), // р, Р, Ρ, ρ
-            '\u{0433}' => Some('r'),                                        // г
-            '\u{0455}' | '\u{0405}' => Some('s'),                           // ѕ, Ѕ
-            '\u{0422}' | '\u{0442}' | '\u{03A4}' | '\u{03C4}' => Some('t'), // Т, т, Τ, τ
-            '\u{03C5}' => Some('u'),                                        // υ
-            '\u{03BD}' => Some('v'),                                        // ν
-            '\u{03C9}' => Some('w'),                                        // ω
-            '\u{0445}' | '\u{0425}' | '\u{03A7}' | '\u{03C7}' => Some('x'), // х, Х, Χ, χ
-            '\u{0443}' | '\u{0423}' | '\u{03A5}' => Some('y'),              // у, У, Υ
-            '\u{0396}' => Some('z'),                                        // Ζ
-            '\u{0417}' | '\u{0437}' => Some('3'),                           // З, з
-            _ => None,
-        };
-        if let Some(ascii) = mapped {
-            out.push(ascii);
-        } else if ch.is_ascii() {
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            for lc in ch.to_lowercase() {
-                out.push(lc);
-            }
-        }
-    }
-    out
-}
+pub use dexrs_plugin::{confusable_skeleton, escape_non_ascii_unicode, unescape_java_unicode};
 
 fn normalize_ref_descriptor(raw: &str) -> Result<String, String> {
     let unescaped = unescape_java_unicode(raw)?;
@@ -1216,6 +1115,8 @@ const ALLOWED_HTTP_MOCK_KEYS: &[&str] = &[
     "body_base64",
     "bodyBase64",
 ];
+
+const ALLOWED_VFS_SEED_KEYS: &[&str] = &["text", "base64"];
 
 fn reject_unknown_object_keys(v: &JsonValue, allowed: &[&str], kind: &str) -> Result<(), String> {
     if let JsonValue::Object(members) = v {
@@ -1752,6 +1653,197 @@ fn parse_one_http_mock(v: &JsonValue) -> Result<EvalHttpMock, String> {
         status,
         body,
     })
+}
+
+/// Accumulated sandbox policy defaults produced by expanding one or more `presets` names.
+pub type EvalPresetExpansion = EvalPresetBundle;
+
+/// Parses and expands an optional array (`<= MAX_EVAL_PRESETS`) of composable preset bundle names
+/// (`clean-device`, `root-clean`, `telemetry-noop`, `net-offline`, `all-permissions`, `dexguard`).
+pub fn parse_eval_presets(val: Option<&JsonValue>) -> Result<EvalPresetExpansion, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(EvalPresetExpansion::default());
+    };
+    let Some(len) = json_array_len(v) else {
+        return Err("`presets` must be a JSON array of preset names".to_owned());
+    };
+    if len > MAX_EVAL_PRESETS {
+        return Err(format!(
+            "`presets` length {len} exceeds limit of {MAX_EVAL_PRESETS}"
+        ));
+    }
+    let mut names = Vec::with_capacity(len);
+    for (idx, item) in v.items().iter().enumerate() {
+        let raw = item
+            .as_string()
+            .ok_or_else(|| format!("`presets[{idx}]` must be a string"))?;
+        names.push(raw);
+    }
+    expand_eval_presets(&names)
+}
+
+/// Parses an optional bounded array (`<= MAX_EVAL_WILDCARD_MOCKS`) of class/package wildcard noop
+/// patterns (e.g. `"io.sentry.**"`, `"com.foo.Bar.*"`).
+pub fn parse_eval_wildcard_mocks(val: Option<&JsonValue>) -> Result<Vec<String>, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(len) = json_array_len(v) else {
+        return Err("`wildcard_mocks` must be a JSON array of strings".to_owned());
+    };
+    if len > MAX_EVAL_WILDCARD_MOCKS {
+        return Err(format!(
+            "`wildcard_mocks` length {len} exceeds limit of {MAX_EVAL_WILDCARD_MOCKS}"
+        ));
+    }
+    let items = v.items();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let raw = item
+            .as_string()
+            .ok_or_else(|| format!("`wildcard_mocks[{idx}]` must be a string"))?;
+        if raw.len() > MAX_EVAL_TRACE_FILTER_LEN {
+            return Err(format!(
+                "`wildcard_mocks[{idx}]` length {} exceeds limit of {MAX_EVAL_TRACE_FILTER_LEN} bytes",
+                raw.len()
+            ));
+        }
+        let decoded = unescape_java_unicode(&raw)
+            .map_err(|e| format!("invalid `wildcard_mocks[{idx}]`: {e}"))?;
+        let trimmed = decoded.trim();
+        if trimmed.is_empty() {
+            return Err(format!("`wildcard_mocks[{idx}]` must be non-empty"));
+        }
+        out.push(trimmed.to_owned());
+    }
+    Ok(out)
+}
+
+/// Parses an optional JSON object mapping absolute VFS paths (`"/..."`) to initial file payloads or
+/// whiteouts:
+/// - `null` -> whiteout / hide path (`None`)
+/// - `"utf8 text"` -> seed file with UTF-8 bytes
+/// - `{"text": "..."}` or `{"base64": "..."}` -> seed file with text or Base64-decoded bytes
+pub fn parse_eval_vfs_seeds(val: Option<&JsonValue>) -> Result<VfsSeedList, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let JsonValue::Object(entries) = v else {
+        return Err(
+            "`vfs_seeds` must be a JSON object mapping absolute VFS paths to string, `{\"base64\":...}`, `{\"text\":...}`, or `null`"
+                .to_owned(),
+        );
+    };
+    if entries.len() > MAX_EVAL_VFS_SEEDS {
+        return Err(format!(
+            "`vfs_seeds` entry count {} exceeds limit of {MAX_EVAL_VFS_SEEDS}",
+            entries.len()
+        ));
+    }
+    let mut total_bytes: usize = 0;
+    let mut out = Vec::with_capacity(entries.len());
+    for (path, spec) in entries {
+        let trimmed = path.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('/') {
+            return Err(format!(
+                "invalid `vfs_seeds` path `{path}`: VFS path must be absolute (start with `/`)"
+            ));
+        }
+        if trimmed.contains('\0') {
+            return Err(format!(
+                "invalid `vfs_seeds` path `{path}`: must not contain NUL bytes"
+            ));
+        }
+        if trimmed.len() > MAX_EVAL_VFS_PATH_BYTES {
+            return Err(format!(
+                "invalid `vfs_seeds` path `{path}`: length exceeds limit of {MAX_EVAL_VFS_PATH_BYTES} bytes"
+            ));
+        }
+        let payload = match spec {
+            JsonValue::Null => None,
+            JsonValue::String(_) => {
+                let s = spec
+                    .as_string()
+                    .ok_or_else(|| format!("`vfs_seeds[{path}]` contains lone UTF-16 surrogate"))?;
+                if s.len() > MAX_EVAL_VFS_SEED_BYTES {
+                    return Err(format!(
+                        "`vfs_seeds[{path}]` length {} exceeds limit of {MAX_EVAL_VFS_SEED_BYTES} bytes",
+                        s.len()
+                    ));
+                }
+                Some(s.into_bytes())
+            }
+            JsonValue::Object(_) => {
+                reject_unknown_object_keys(spec, ALLOWED_VFS_SEED_KEYS, "vfs seed")?;
+                let text = strict_opt_str_aliases(spec, &["text"])?;
+                let b64 = strict_opt_str_aliases(spec, &["base64"])?;
+                match (text, b64) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "`vfs_seeds[{path}]` must specify either `text` or `base64`, not both"
+                        ));
+                    }
+                    (None, None) => {
+                        return Err(format!(
+                            "`vfs_seeds[{path}]` object requires `text` or `base64`"
+                        ));
+                    }
+                    (Some(s), None) => {
+                        if s.len() > MAX_EVAL_VFS_SEED_BYTES {
+                            return Err(format!(
+                                "`vfs_seeds[{path}]` length {} exceeds limit of {MAX_EVAL_VFS_SEED_BYTES} bytes",
+                                s.len()
+                            ));
+                        }
+                        Some(s.into_bytes())
+                    }
+                    (None, Some(b)) => Some(
+                        decode_base64(&b, MAX_EVAL_VFS_SEED_BYTES)
+                            .map_err(|e| format!("`vfs_seeds[{path}]`: {e}"))?,
+                    ),
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "`vfs_seeds[{path}]` must be a string, `{{\"base64\":...}}`, `{{\"text\":...}}`, or `null`"
+                ));
+            }
+        };
+        if let Some(ref bytes) = payload {
+            total_bytes = total_bytes.saturating_add(bytes.len());
+            if total_bytes > MAX_EVAL_TOTAL_VFS_SEED_BYTES {
+                return Err(format!(
+                    "cumulative `vfs_seeds` size exceeds limit of {MAX_EVAL_TOTAL_VFS_SEED_BYTES} bytes"
+                ));
+            }
+        }
+        out.push((trimmed.to_owned(), payload));
+    }
+    Ok(out)
+}
+
+/// Parses an optional Android `package_override` string (non-empty, no NUL bytes, `<= 256` bytes).
+pub fn parse_eval_package_override(val: Option<&JsonValue>) -> Result<Option<String>, String> {
+    let Some(v) = val.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let raw = v
+        .as_string()
+        .ok_or_else(|| "`package_override` must be a string".to_owned())?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("`package_override` must be non-empty".to_owned());
+    }
+    if trimmed.contains('\0') {
+        return Err("`package_override` must not contain NUL bytes".to_owned());
+    }
+    if trimmed.len() > MAX_EVAL_PACKAGE_NAME_LEN {
+        return Err(format!(
+            "`package_override` length {} exceeds limit of {MAX_EVAL_PACKAGE_NAME_LEN} bytes",
+            trimmed.len()
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
 }
 
 fn strict_opt_str_aliases(obj: &JsonValue, keys: &[&str]) -> Result<Option<String>, String> {

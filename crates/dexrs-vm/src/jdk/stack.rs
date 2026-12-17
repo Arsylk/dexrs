@@ -58,8 +58,13 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/net/SocketException;"
         | "Ljava/net/UnknownHostException;"
         | "Ljava/net/MalformedURLException;"
-        | "Ljava/util/zip/ZipException;" => "Ljava/io/IOException;",
+        | "Ljava/util/zip/ZipException;"
+        | "Ljava/nio/charset/CharacterCodingException;" => "Ljava/io/IOException;",
         "Ljava/util/jar/JarException;" => "Ljava/util/zip/ZipException;",
+        "Ljava/nio/charset/MalformedInputException;"
+        | "Ljava/nio/charset/UnmappableCharacterException;" => {
+            "Ljava/nio/charset/CharacterCodingException;"
+        }
         "Ljava/lang/ClassNotFoundException;"
         | "Ljava/lang/NoSuchMethodException;"
         | "Ljava/lang/NoSuchFieldException;"

@@ -446,6 +446,49 @@ impl Evaluator<'_, '_> {
                 )))),
                 _ => refuse(Reason::Unmodelled, "isVarArgs"),
             },
+            // Deprecated `Class.newInstance()`: the nullary constructor, as
+            // `getDeclaredConstructor().newInstance()` but with its checked exceptions thrown
+            // directly (no `InvocationTargetException` wrapping). Sandbox mode, program classes.
+            ("Ljava/lang/Class;", "newInstance") if self.is_sandbox() => {
+                let class = Self::class_arg(args, 0)?;
+                let p = self.cx.program;
+                let c = reflect::find_constructor(
+                    p,
+                    &class,
+                    &[],
+                    LookupScope::Declared,
+                    &mut self.fuel,
+                )
+                .map_err(refusal)?;
+                self.note_member_api(&c.name, &c.descriptor, c.home)?;
+                self.check_access(false, c.declaring, c.home, c.access, None)?;
+                let abstract_class = p
+                    .class_decl(c.declaring)
+                    .is_some_and(|d| d.class_access.is_abstract() || d.class_access.is_interface());
+                if abstract_class {
+                    return self.throw_runtime(
+                        "Ljava/lang/InstantiationException;",
+                        Some(&class),
+                        "InstantiationException: abstract class",
+                    );
+                }
+                let obj = self.new_instance(c.declaring)?;
+                self.call_member(&c, InvokeKind::Direct, std::slice::from_ref(&obj))?;
+                Ok(Some(obj))
+            }
+            // `Class.isInstance(o)`: the `instance-of` check on the class's type (`false` for
+            // `null`); a primitive class is never an instance's class.
+            ("Ljava/lang/Class;", "isInstance") => {
+                let class = Self::class_arg(args, 0)?;
+                let o = args
+                    .get(1)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+                if o.is_null() || class.len() == 1 {
+                    return Ok(Some(EvalValue::I32(0)));
+                }
+                let b = self.instance_of(o, &class)?;
+                Ok(Some(EvalValue::I32(i32::from(b))))
+            }
             _ => refuse(Reason::Reflection, row.name),
         }
     }
@@ -528,6 +571,15 @@ impl Evaluator<'_, '_> {
         let name = self.name_arg(args, 0)?;
         let p = self.cx.program;
         match reflect::class_for_name(p, &name) {
+            Ok(c) if c.ty.is_some_and(|ty| self.is_stage2_class(ty)) => {
+                // Defined only by a dynamic loader: the caller's own loader cannot see it.
+                let binary = String::from_utf16_lossy(&name);
+                self.throw_runtime(
+                    "Ljava/lang/ClassNotFoundException;",
+                    Some(&binary),
+                    "ClassNotFoundException (stage-2 class outside its loader)",
+                )
+            }
             Ok(c) => {
                 match (c.kind, c.ty) {
                     (reflect::ReflectClassKind::Program, Some(ty)) => {
@@ -557,6 +609,35 @@ impl Evaluator<'_, '_> {
                     || jdk::class_api(&desc).is_some()
                 {
                     return Ok(Some(EvalValue::Class(Rc::from(desc))));
+                }
+                // A class only a captured stage-2 payload defines: the caller's loader (the app
+                // loader) cannot see it, as in ART.
+                if self.captured_payload_defines(&raw)? {
+                    return self.throw_runtime(
+                        "Ljava/lang/ClassNotFoundException;",
+                        Some(&raw),
+                        "ClassNotFoundException (stage-2 class outside its loader)",
+                    );
+                }
+                // A boot-class-path namespace the embedded class set does not list (hidden or
+                // OEM classes such as `com.android.org.conscrypt.*`, which anti-tamper scans
+                // probe): answered as the device without it would, with `ClassNotFoundException`,
+                // and recorded so the assumption is visible.
+                if is_boot_namespace(&raw) {
+                    self.record_missing_env(
+                        crate::sandbox::MissingEnvKind::Method,
+                        &desc,
+                        "forName",
+                        "(Ljava/lang/String;)Ljava/lang/Class;",
+                        format!(
+                            "boot class `{raw}` is not in the class set: answered ClassNotFoundException"
+                        ),
+                    );
+                    return self.throw_runtime(
+                        "Ljava/lang/ClassNotFoundException;",
+                        Some(&raw),
+                        "ClassNotFoundException (boot class not in the class set)",
+                    );
                 }
                 Err(refusal(ReflectRefusal::UnknownClass))
             }
@@ -874,7 +955,12 @@ impl Evaluator<'_, '_> {
                 &m.descriptor,
                 "unmodelled framework method",
             );
-            return refuse(Reason::Unmodelled, "framework member");
+            return Err(
+                Refusal::new(Reason::Unmodelled, "framework member").with_message(format!(
+                    "{}->{}{} is not modelled (reflective call)",
+                    class, m.name, m.descriptor
+                )),
+            );
         };
         self.note_api(Some(row.api), Missing::Nothing)?;
         if kind == InvokeKind::Static {
@@ -1117,21 +1203,69 @@ impl Evaluator<'_, '_> {
             }
         };
         call.extend(converted);
+        // A program subclass overriding the framework method (a custom `ClassLoader`'s
+        // `loadClass`, `findClass`, ...): `Method.invoke` dispatches virtually, as in ART.
+        if !is_static {
+            if let Some(def) = self.program_virtual_override(recv, name, desc)? {
+                self.reflect_depth += 1;
+                let (access, has_code) = self.def_flags(def)?;
+                let out = self
+                    .interpret(def, access, has_code, &call)
+                    .map_err(|r| self.wrap_invocation_target_exception(r));
+                self.reflect_depth -= 1;
+                return box_reflective_result(self, out?, ret);
+            }
+        }
         self.reflect_depth += 1;
         let out = self
             .sandbox_dispatch_framework(class, None, name, desc, kind, &call)
             .map_err(|r| self.wrap_invocation_target_exception(r));
         self.reflect_depth -= 1;
-        let out = out?;
-        match out {
-            None => Ok(Some(EvalValue::Null)),
-            Some(v) if ret.len() == 1 => {
-                let (k, bits) =
-                    box_bits(&v, ret).ok_or(Refusal::new(Reason::Unmodelled, "result kind"))?;
-                Ok(Some(EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, bits))?)))
+        box_reflective_result(self, out?, ret)
+    }
+
+    /// The program method a virtual call of framework method `name desc` on `recv` selects,
+    /// when `recv` is a program object whose class (or a program superclass) overrides it.
+    fn program_virtual_override(
+        &mut self,
+        recv: &EvalValue,
+        name: &str,
+        desc: &str,
+    ) -> EvalResult<Option<dexrs_model::MethodId>> {
+        let EvalValue::Ref(id) = recv else {
+            return Ok(None);
+        };
+        let class = match self.heap.get(*id) {
+            Some(Obj::Scratch(s)) => Rc::clone(&s.class),
+            _ => return Ok(None),
+        };
+        let p = self.cx.program;
+        let s = p.symbols();
+        let (Some(n), Some(pr), Some(mut cur)) = (
+            s.lookup_string(name),
+            s.lookup_proto_desc(desc),
+            s.lookup_type(&class),
+        ) else {
+            return Ok(None);
+        };
+        for _ in 0..64 {
+            self.charge(1)?;
+            if !self.is_program_class(cur) {
+                return Ok(None);
             }
-            Some(v) => Ok(Some(v)),
+            if let Some(mid) = s.find_method(cur, n, pr) {
+                if let Some((cd, idx)) = p.method_def(mid) {
+                    if cd.methods.get(idx).is_some_and(|md| md.code.is_some()) {
+                        return Ok(Some(mid));
+                    }
+                }
+            }
+            let Some(sup) = p.superclass(cur) else {
+                return Ok(None);
+            };
+            cur = sup;
         }
+        Ok(None)
     }
 
     /// Invokes a sandbox-only reflective `AndroidObj::FrameworkCtor` handle (`EvalMode::Sandbox`
@@ -1589,6 +1723,26 @@ impl Evaluator<'_, '_> {
             })();
             return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
         }
+        if name == "getResource" && desc == "(Ljava/lang/String;)Ljava/net/URL;" {
+            let res = (|| {
+                self.charge(1)?;
+                let class_desc = Self::class_arg(args, 0)?;
+                let arg = args
+                    .get(1)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "getResource arg"))?;
+                let Some(units) = self.heap.str_of(arg)? else {
+                    return self.throw_runtime(
+                        "Ljava/lang/NullPointerException;",
+                        None,
+                        "Class.getResource(null)",
+                    );
+                };
+                self.charge(units.len() as u64)?;
+                let raw = String::from_utf16_lossy(&units);
+                self.resource_url(&raw, Some(&class_desc))
+            })();
+            return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+        }
         if name == "getResourceAsStream" && desc == "(Ljava/lang/String;)Ljava/io/InputStream;" {
             let res = (|| {
                 self.charge(1)?;
@@ -2033,6 +2187,40 @@ fn scope_of(name: &str) -> LookupScope {
         LookupScope::Declared
     } else {
         LookupScope::Public
+    }
+}
+
+/// Whether binary name `name` is in a namespace only the boot class path defines (an app
+/// cannot define classes there), so a class the class set does not list is absent from the
+/// device's boot class path as far as the sandbox models it.
+fn is_boot_namespace(name: &str) -> bool {
+    const BOOT: &[&str] = &[
+        "android.",
+        "com.android.",
+        "dalvik.",
+        "java.",
+        "javax.",
+        "libcore.",
+        "sun.",
+        "org.apache.harmony.",
+    ];
+    BOOT.iter().any(|p| name.starts_with(p))
+}
+
+/// `Method.invoke`'s result: `null` for `void`, a boxed primitive, or the reference itself.
+fn box_reflective_result(
+    ev: &mut Evaluator<'_, '_>,
+    out: Option<EvalValue>,
+    ret: &str,
+) -> EvalResult<Option<EvalValue>> {
+    match out {
+        None => Ok(Some(EvalValue::Null)),
+        Some(v) if ret.len() == 1 => {
+            let (k, bits) =
+                box_bits(&v, ret).ok_or(Refusal::new(Reason::Unmodelled, "result kind"))?;
+            Ok(Some(EvalValue::Ref(ev.heap.alloc(Obj::Boxed(k, bits))?)))
+        }
+        Some(v) => Ok(Some(v)),
     }
 }
 

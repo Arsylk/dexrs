@@ -15,11 +15,10 @@ use super::{Evaluator, Missing};
 use crate::facts::StaticKind;
 use crate::jdk;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
-use crate::stack::StackFrame;
 use crate::value::{ArrData, BoxKind, EvalValue, Obj, ObjId, Origin, ScratchObj, is_reference};
 
 /// Source line number at code unit `at`, or `-1` when no debug line entry covers `at`.
-fn line_at(lines: &[LineEntry], at: u32) -> i32 {
+pub(crate) fn line_at(lines: &[LineEntry], at: u32) -> i32 {
     if lines.is_empty() {
         return -1;
     }
@@ -64,46 +63,46 @@ impl<'a> Evaluator<'a, '_> {
         ir: &Rc<MethodIr>,
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
-        let frame_entry = self.make_stack_frame(ir);
-        self.call_stack.push(frame_entry);
-        self.guards.push(super::GuardFrame::Body {
+        let start_cu = ir.block(ir.entry).map_or(0, |b| b.start.0);
+        self.call_stack.push(super::LiveFrame {
+            method: ir.method,
             ir: Rc::clone(ir),
-            block: ir.entry,
+            at: start_cu,
         });
-        let out = self.run_frame(ir, args);
-        self.guards.pop();
+        let track_guards = !self.policy.is_sandbox();
+        if track_guards {
+            self.guards.push(super::GuardFrame::Body {
+                ir: Rc::clone(ir),
+                block: ir.entry,
+            });
+        }
+        let mut out = self.run_frame(ir, args);
+        if track_guards {
+            self.guards.pop();
+        }
+        // Sandbox runs (`eval` / `unpack`): record where a refusal happened so the report
+        // names the exact VM frames instead of only a static detail. Java exceptions
+        // (`Throws`) already carry their own stack trace.
+        if let Err(r) = &out {
+            if !track_guards && r.reason != Reason::Throws {
+                let at = self.call_stack.last().map_or(0, |f| f.at);
+                let label = self.names(ir.method).map_or_else(
+                    |_| format!("method#{:?}", ir.method),
+                    |n| format!("{}->{}{}", n.class, n.name, n.desc),
+                );
+                out = Err(r.with_frame(|| format!("{label} @pc 0x{at:x}")));
+            }
+        }
         self.call_stack.pop();
         out
     }
 
-    fn make_stack_frame(&mut self, ir: &MethodIr) -> StackFrame {
-        let (class_desc, method_name) = match self.names(ir.method) {
-            Ok(n) => (Box::from(&*n.class), Box::from(&*n.name)),
-            Err(_) => (Box::from("Ljava/lang/Object;"), Box::from("<unknown>")),
-        };
-        let p = self.cx.program;
-        let file_name = p
-            .method_def(ir.method)
-            .and_then(|(cd, _)| cd.source_file)
-            .and_then(|sf| p.symbols().get_string(sf))
-            .map(Box::from);
-        let start_cu = ir.block(ir.entry).map_or(0, |b| b.start.0);
-        let line_number = line_at(&ir.meta.lines, start_cu);
-        StackFrame {
-            class_desc,
-            method_name,
-            file_name,
-            line_number,
-        }
-    }
-
-    /// Updates the innermost call stack frame's line number from `ir.meta.lines`.
-    fn update_line(&mut self, ir: &MethodIr, at: u32) {
-        if !ir.meta.lines.is_empty() {
-            let line = line_at(&ir.meta.lines, at);
-            if let Some(top) = self.call_stack.last_mut() {
-                top.line_number = line;
-            }
+    /// Updates the innermost call stack frame's code-unit offset (line number is resolved lazily
+    /// only in [`Self::capture_stack`]).
+    #[inline]
+    fn update_line(&mut self, at: u32) {
+        if let Some(top) = self.call_stack.last_mut() {
+            top.at = at;
         }
     }
 
@@ -233,11 +232,96 @@ impl<'a> Evaluator<'a, '_> {
         if ir.params.len() != args.len() {
             return refuse(Reason::Unmodelled, "parameter count");
         }
-        let mut frame: Vec<Option<EvalValue>> = vec![None; ir.values.len()];
+        let mut frame = self.frame_pool.pop().unwrap_or_default();
+        frame.clear();
+        frame.resize(ir.values.len(), None);
         for (p, a) in ir.params.iter().zip(args) {
             write(&mut frame, *p, a.clone());
         }
-        let ret_desc = self.names(ir.method)?.ret.clone();
+        let out = self.run_frame_inner(ir, &mut frame);
+        frame.clear();
+        if self.frame_pool.len() < 64 {
+            self.frame_pool.push(frame);
+        }
+        out
+    }
+
+    fn frame_label(&mut self, m: dexrs_model::MethodId) -> String {
+        let at = self.call_stack.last().map_or(0, |f| f.at);
+        self.names(m).map_or_else(
+            |_| format!("method#{m:?} @pc 0x{at:x}"),
+            |n| format!("{}->{}{} @pc 0x{at:x}", n.class, n.name, n.desc),
+        )
+    }
+
+    /// Records exception `exc_id` the first time it reaches a frame's unwind step (sandbox
+    /// runs only): class, message and the frame it was raised in.
+    fn log_thrown(&mut self, exc_id: ObjId, m: dexrs_model::MethodId, _no_handlers: bool) {
+        if !self.policy.is_sandbox() {
+            return;
+        }
+        if self
+            .sandbox
+            .as_ref()
+            .is_none_or(|sb| sb.thrown_log.iter().any(|(id, _)| *id == exc_id))
+        {
+            return;
+        }
+        let Some(info) = self.heap.exception_info(exc_id) else {
+            return;
+        };
+        let msg = info.message.as_deref().unwrap_or("");
+        let target = if msg.is_empty() {
+            info.class.to_string()
+        } else {
+            format!("{}: {}", info.class, msg)
+        };
+        let mut detail = format!("thrown in {}", self.frame_label(m));
+        if let Some(cause) = info.cause.and_then(|c| self.heap.exception_info(c)) {
+            use std::fmt::Write as _;
+            let _ = write!(detail, "; caused by {}", cause.class);
+            if let Some(cm) = cause.message.as_deref() {
+                let _ = write!(detail, ": {cm}");
+            }
+        }
+        if let Some(sb) = self.sandbox.as_mut() {
+            if sb.thrown_log.len() >= crate::sandbox::MAX_THROWN_LOG {
+                sb.thrown_log.pop_front();
+            }
+            sb.thrown_log.push_back((
+                exc_id,
+                dexrs_plugin::EvalCapturedEvent {
+                    kind: dexrs_plugin::EvalEventKind::Exception,
+                    target: target.into_boxed_str(),
+                    detail: detail.into_boxed_str(),
+                    body: None,
+                },
+            ));
+        }
+    }
+
+    /// Notes which frame caught a logged exception.
+    fn log_caught(&mut self, exc_id: ObjId, m: dexrs_model::MethodId) {
+        if !self.policy.is_sandbox() {
+            return;
+        }
+        let label = self.frame_label(m);
+        if let Some(sb) = self.sandbox.as_mut() {
+            if let Some((_, ev)) = sb.thrown_log.iter_mut().rev().find(|(id, _)| *id == exc_id) {
+                if !ev.detail.contains("; caught in ") {
+                    ev.detail = format!("{}; caught in {label}", ev.detail).into_boxed_str();
+                }
+            }
+        }
+    }
+
+    fn run_frame_inner(
+        &mut self,
+        ir: &MethodIr,
+        frame: &mut [Option<EvalValue>],
+    ) -> EvalResult<Option<EvalValue>> {
+        let ret_is_ref = is_reference(&self.names(ir.method)?.ret);
+        let track_guards = !self.policy.is_sandbox();
         let mut block = ir.entry;
         let mut from: Option<(BlockId, EdgeKind)> = None;
         let mut active_exception: Option<EvalValue> = None;
@@ -245,12 +329,14 @@ impl<'a> Evaluator<'a, '_> {
             let b = ir
                 .block(block)
                 .ok_or(Refusal::new(Reason::Unmodelled, "block"))?;
-            if let Some(super::GuardFrame::Body { block: at, .. }) = self.guards.last_mut() {
-                *at = block;
+            if track_guards {
+                if let Some(super::GuardFrame::Body { block: at, .. }) = self.guards.last_mut() {
+                    *at = block;
+                }
             }
-            self.update_line(ir, b.start.0);
+            self.update_line(b.start.0);
             if let Some((pred, edge)) = from {
-                self.enter_phis(ir, block, pred, edge, &mut frame)?;
+                self.enter_phis(ir, block, pred, edge, frame)?;
             }
             let mut thrown: Option<(ObjId, Refusal)> = None;
             for &i in &b.insts {
@@ -261,16 +347,16 @@ impl<'a> Evaluator<'a, '_> {
                 if inst.op.is_phi() {
                     continue;
                 }
-                self.update_line(ir, inst.at.0);
+                self.update_line(inst.at.0);
                 if let Op::Exception { dst } = inst.op {
                     self.charge(1)?;
                     let Some(exc) = active_exception.take() else {
                         return refuse(Reason::Unmodelled, "handler entry");
                     };
-                    write(&mut frame, dst, exc);
+                    write(frame, dst, exc);
                     continue;
                 }
-                if let Err(r) = self.exec(ir.method, ir, &inst, &mut frame) {
+                if let Err(r) = self.exec(ir.method, ir, &inst, frame) {
                     if r.reason == Reason::Throws {
                         if let Some(exc_id) = self.pending_exception.take() {
                             thrown = Some((exc_id, r));
@@ -285,7 +371,7 @@ impl<'a> Evaluator<'a, '_> {
             if thrown.is_none() {
                 self.charge(1)?;
                 if let Some(at) = b.term_at {
-                    self.update_line(ir, at.0);
+                    self.update_line(at.0);
                 }
                 let (next, edge) = match b.term {
                     Terminator::Goto(t) => (
@@ -305,8 +391,8 @@ impl<'a> Evaluator<'a, '_> {
                     } => {
                         let taken = self.condition(
                             cond,
-                            &read(&frame, lhs)?,
-                            rhs.map(|r| read(&frame, r)).transpose()?.as_ref(),
+                            &read(frame, lhs)?,
+                            rhs.map(|r| read(frame, r)).transpose()?.as_ref(),
                         )?;
                         if taken {
                             (then_, EdgeKind::IfTrue)
@@ -319,7 +405,7 @@ impl<'a> Evaluator<'a, '_> {
                         table,
                         default,
                     } => {
-                        let k = match read(&frame, key)? {
+                        let k = match read(frame, key)? {
                             EvalValue::I32(k) => k,
                             EvalValue::Opaque(_) => {
                                 return refuse(Reason::Opaque, "switch on opaque");
@@ -336,17 +422,17 @@ impl<'a> Evaluator<'a, '_> {
                     }
                     Terminator::Return(v) => {
                         let Some(v) = v else { return Ok(None) };
-                        let mut value = read(&frame, v)?;
+                        let mut value = read(frame, v)?;
                         if matches!(value, EvalValue::Par(_)) {
                             return refuse(Reason::Opaque, "parity value returned");
                         }
-                        if is_reference(&ret_desc) && value.is_null() {
+                        if ret_is_ref && value.is_null() {
                             value = EvalValue::Null;
                         }
                         return Ok(Some(value));
                     }
                     Terminator::Throw(v) => {
-                        let val = read(&frame, v)?;
+                        let val = read(frame, v)?;
                         if val.is_null() {
                             let stack = self.capture_stack();
                             let npe = self.heap.alloc(Obj::Exception {
@@ -381,6 +467,7 @@ impl<'a> Evaluator<'a, '_> {
             }
 
             if let Some((exc_id, refusal)) = thrown {
+                self.log_thrown(exc_id, ir.method, b.catches.is_empty());
                 if self.policy.allow_catch_unwinding {
                     let mut matched = None;
                     for c in &b.catches {
@@ -395,6 +482,7 @@ impl<'a> Evaluator<'a, '_> {
                         }
                     }
                     if let Some(c) = matched {
+                        self.log_caught(exc_id, ir.method);
                         active_exception = Some(EvalValue::Ref(exc_id));
                         from = Some((block, EdgeKind::Catch(c.ty)));
                         block = c.handler;
@@ -426,21 +514,26 @@ impl<'a> Evaluator<'a, '_> {
         else {
             return refuse(Reason::Unmodelled, "edge");
         };
-        let mut assigned = Vec::new();
+        let mut assigned = std::mem::take(&mut self.phi_scratch);
+        assigned.clear();
         for &i in &b.insts {
             let Some(inst) = ir.inst(i) else { continue };
             let Op::Phi { dst, args } = inst.op else {
                 break;
             };
-            self.charge(1)?;
-            let src = ir
-                .operands_of(args)
-                .get(j)
-                .copied()
-                .ok_or(Refusal::new(Reason::Unmodelled, "phi operand"))?;
+            if let Err(e) = self.charge(1) {
+                assigned.clear();
+                self.phi_scratch = assigned;
+                return Err(e);
+            }
+            let Some(&src) = ir.operands_of(args).get(j) else {
+                assigned.clear();
+                self.phi_scratch = assigned;
+                return refuse(Reason::Unmodelled, "phi operand");
+            };
             assigned.push((dst, read(frame, src)));
         }
-        for (dst, v) in assigned {
+        for (dst, v) in assigned.drain(..) {
             match v {
                 Ok(v) => write(frame, dst, v),
                 Err(_) => {
@@ -450,6 +543,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
             }
         }
+        self.phi_scratch = assigned;
         Ok(())
     }
 
@@ -679,8 +773,18 @@ impl<'a> Evaluator<'a, '_> {
                     );
                 }
                 let n = n as usize;
-                if n > jdk::MAX_SIZE_ARG || n > self.effective_opts().max_table_size as usize {
-                    return refuse(Reason::Size, "new-array");
+                // Fold runs bound one allocation by the decryptor-sized limits; sandbox runs
+                // (whole-app packers) are bounded by the sandbox heap itself.
+                if !self.is_sandbox()
+                    && (n > jdk::MAX_SIZE_ARG || n > self.effective_opts().max_table_size as usize)
+                {
+                    let desc = self.desc(ty);
+                    return Err(Refusal::new(Reason::Size, "new-array").with_message(format!(
+                        "new {}[{n}] exceeds the fold bound (max-size-arg {}, max-table-size {})",
+                        desc.get(1..).unwrap_or(desc),
+                        jdk::MAX_SIZE_ARG,
+                        self.effective_opts().max_table_size
+                    )));
                 }
                 self.charge(n as u64)?;
                 let desc = self.desc(ty);
@@ -1352,10 +1456,11 @@ impl<'a> Evaluator<'a, '_> {
                     hit_throwable = true;
                     continue;
                 }
-                return refuse(
+                return Err(Refusal::new(
                     Reason::Unmodelled,
                     "scratch object with a framework superclass",
-                );
+                )
+                .with_message(format!("superclass {super_desc} is not modelled")));
             }
             // The walk is work: one unit per class (§1.5).
             self.charge(walked)?;
@@ -1406,7 +1511,13 @@ impl<'a> Evaluator<'a, '_> {
             d if super::HELPER_CONSTRUCTED.contains(&d) => {
                 // A JDK object of the helper (§3.4) or sandbox Protocol v2 session.
                 if self.helper.jdk.is_none() && !self.has_sandbox_session() {
-                    return refuse(Reason::HelperAbsent, "new-instance of a helper class");
+                    return Err(Refusal::new(
+                        Reason::HelperAbsent,
+                        "new-instance of a helper class",
+                    )
+                    .with_message(format!(
+                        "new {desc} needs the JDK helper (drop --no-jdk-helper)"
+                    )));
                 }
                 self.note_type_api(desc)?;
                 let class = self.class_name(ty);
@@ -1417,7 +1528,10 @@ impl<'a> Evaluator<'a, '_> {
                 if let Some(res) = self.env_new_instance(ty, desc) {
                     return res;
                 }
-                refuse(Reason::Unmodelled, "new-instance of a framework class")
+                Err(
+                    Refusal::new(Reason::Unmodelled, "new-instance of a framework class")
+                        .with_message(format!("new {desc}: class not modelled by the sandbox")),
+                )
             }
         }
     }

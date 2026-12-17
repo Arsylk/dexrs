@@ -31,6 +31,7 @@
 mod appended;
 pub mod arith;
 mod dispatch;
+mod fast_arith;
 mod frozen;
 mod helper;
 mod interp;
@@ -334,6 +335,15 @@ impl Missing {
     }
 }
 
+/// Compact active call-stack entry; materialized into [`StackFrame`] lazily in
+/// [`Evaluator::capture_stack`].
+#[derive(Clone, Debug)]
+pub(crate) struct LiveFrame {
+    pub(crate) method: MethodId,
+    pub(crate) ir: Rc<MethodIr>,
+    pub(crate) at: u32,
+}
+
 /// The handlers of one frame above the root site whose code the evaluation runs: the block
 /// an interpreted body is in, or the handlers of the block a straight-line prefix is in.
 #[derive(Clone, Debug)]
@@ -427,8 +437,15 @@ pub struct Evaluator<'a, 'p> {
     out_memo: HashMap<(RootCall, u16), OutParamOutcome>,
     /// Execution policy ([`EvalMode::PureFold`] by default, or [`EvalMode::Sandbox`]).
     pub(crate) policy: VmPolicy,
-    /// Active synthetic JVM call stack (outermost first; innermost frame last).
-    pub(crate) call_stack: Vec<StackFrame>,
+    /// Active synthetic JVM call stack (outermost first; innermost frame last), materialized
+    /// lazily into [`StackFrame`] only in [`Self::capture_stack`].
+    pub(crate) call_stack: Vec<LiveFrame>,
+    /// Reusable per-call register frame buffers to avoid heap allocation on hot calls.
+    pub(crate) frame_pool: Vec<Vec<Option<EvalValue>>>,
+    /// Reusable scratch buffer for `enter_phis` to avoid heap allocation on loop back-edges.
+    pub(crate) phi_scratch: Vec<(dexrs_ir::ValueId, EvalResult<EvalValue>)>,
+    /// Precompiled pure-scalar fast paths cached per `MethodId` (`None` = ineligible).
+    pub(crate) fast_scalar: HashMap<MethodId, Option<Rc<fast_arith::FastScalarFn>>>,
     /// Optional synthetic caller frame below the root call (enables `getStackTrace()` in
     /// `PureFold` when statically known, or carries `EvalCallerOverride` in `Sandbox`).
     pub(crate) caller_frame: Option<StackFrame>,
@@ -519,6 +536,9 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             out_memo: HashMap::new(),
             policy: VmPolicy::pure_fold(),
             call_stack: Vec::new(),
+            frame_pool: Vec::new(),
+            phi_scratch: Vec::new(),
+            fast_scalar: HashMap::new(),
             caller_frame: None,
             pending_exception: None,
             sandbox: None,
@@ -677,7 +697,34 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     /// root caller frame last).
     #[must_use]
     pub(crate) fn capture_stack(&self) -> Vec<StackFrame> {
-        let mut frames: Vec<StackFrame> = self.call_stack.iter().rev().cloned().collect();
+        let p = self.cx.program;
+        let s = p.symbols();
+        let mut frames: Vec<StackFrame> = self
+            .call_stack
+            .iter()
+            .rev()
+            .map(|lf| {
+                let (class_desc, method_name) = match s.get_method(lf.method) {
+                    Some(m) => (
+                        Box::from(s.type_desc(m.class)),
+                        Box::from(s.get_string(m.name).unwrap_or("<unknown>")),
+                    ),
+                    None => (Box::from("Ljava/lang/Object;"), Box::from("<unknown>")),
+                };
+                let file_name = p
+                    .method_def(lf.method)
+                    .and_then(|(cd, _)| cd.source_file)
+                    .and_then(|sf| s.get_string(sf))
+                    .map(Box::from);
+                let line_number = interp::line_at(&lf.ir.meta.lines, lf.at);
+                StackFrame {
+                    class_desc,
+                    method_name,
+                    file_name,
+                    line_number,
+                }
+            })
+            .collect();
         if let Some(caller) = &self.caller_frame {
             frames.push(caller.clone());
         }
@@ -1136,14 +1183,26 @@ impl<'a, 'p> Evaluator<'a, 'p> {
 
     /// Charges `units` of fuel.
     pub(crate) fn charge(&mut self, units: u64) -> EvalResult<()> {
-        self.fuel.consume(units).map_err(Refusal::from)
+        self.fuel.consume(units).map_err(|e| {
+            let r = Refusal::from(e);
+            if self.policy.is_sandbox() {
+                r.with_message("fuel exhausted (raise --fuel)")
+            } else {
+                r
+            }
+        })
     }
 
-    /// The lifted body of `m`, charging its lift cost on every use (a failed lift's too),
-    /// so that the body cache changes no fuel count.
+    /// The lifted body of `m`.
+    ///
+    /// In `PureFold` mode, charges the lift cost on every cache hit too so that the body cache
+    /// changes no fuel count. In `Sandbox` mode, lift cost is charged once on cache miss so hot
+    /// loops calling helper methods do not re-pay lift cost on every invocation.
     pub(crate) fn body(&mut self, m: MethodId) -> EvalResult<Rc<MethodIr>> {
         if let Some((ir, cost)) = self.bodies.get(&m).cloned() {
-            self.charge(cost)?;
+            if !self.policy.is_sandbox() {
+                self.charge(cost)?;
+            }
             return ir.ok_or(Refusal::new(Reason::Lift, "callee does not lift"));
         }
         let before = self.fuel.remaining();

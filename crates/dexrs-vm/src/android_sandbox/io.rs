@@ -92,6 +92,51 @@ impl Evaluator<'_, '_> {
         norm == self.virtual_apk_path()
     }
 
+    /// The `lib<name>.so` file name when `raw_path` is the app's extracted native library
+    /// `/data/app/<pkg>/lib/arm64/<file>` of an `.so` the APK ships under `lib/arm64-v8a/`.
+    pub(super) fn virtual_native_lib_file(&self, raw_path: &str) -> Option<String> {
+        let ctx = self.sandbox.as_ref()?.apk_ctx?;
+        let norm = self.resolve_vfs_path(raw_path);
+        let dir = format!("/data/app/{}/lib/arm64/", self.effective_package_name());
+        let file = norm.strip_prefix(&dir)?;
+        if file.contains('/')
+            || !std::path::Path::new(file)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("so"))
+        {
+            return None;
+        }
+        ctx.list_native_libs()
+            .iter()
+            .any(|n| n == file)
+            .then(|| file.to_owned())
+    }
+
+    /// Bytes of the app's extracted native library at `raw_path` (see
+    /// [`virtual_native_lib_file`](Self::virtual_native_lib_file)), charged per byte and bounded
+    /// by [`vfs::MAX_ZIP_ENTRY_BYTES`].
+    pub(super) fn read_virtual_native_lib(
+        &mut self,
+        raw_path: &str,
+    ) -> EvalResult<Option<Vec<u8>>> {
+        let Some(file) = self.virtual_native_lib_file(raw_path) else {
+            return Ok(None);
+        };
+        let bytes = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.apk_ctx)
+            .and_then(|ctx| ctx.native_lib(&file));
+        let Some(bytes) = bytes else {
+            return Ok(None);
+        };
+        if bytes.len() > vfs::MAX_ZIP_ENTRY_BYTES {
+            return refuse(Reason::Size, "native library exceeds budget");
+        }
+        self.charge(bytes.len() as u64)?;
+        Ok(Some(bytes))
+    }
+
     pub(super) fn is_apk_zip_path(&self, raw_path: &str) -> bool {
         self.is_virtual_apk_path(raw_path)
     }
@@ -115,8 +160,41 @@ impl Evaluator<'_, '_> {
         path: &str,
         name: &str,
         desc: &str,
+        args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
         match (name, desc) {
+            ("renameTo", "(Ljava/io/File;)Z") => {
+                let src_path = path.to_owned();
+                let dst_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if dst_arg.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "File.renameTo(null)",
+                        );
+                    }
+                    let dst_path = match self.android_obj(&dst_arg) {
+                        Some(AndroidObj::File(p)) => p.clone(),
+                        _ => return Ok(Some(EvalValue::boolean(false))),
+                    };
+                    let src_abs = self.resolve_vfs_path(&src_path);
+                    let dst_abs = self.resolve_vfs_path(&dst_path);
+                    let bytes = self
+                        .sandbox
+                        .as_ref()
+                        .and_then(|sb| sb.vfs.read_rc(&src_abs));
+                    let Some(bytes) = bytes else {
+                        return Ok(Some(EvalValue::boolean(false)));
+                    };
+                    if let Some(sb) = self.sandbox.as_mut() {
+                        sb.vfs.write_bytes(&dst_abs, &bytes, false)?;
+                        sb.vfs.delete(&src_abs);
+                    }
+                    Ok(Some(EvalValue::boolean(true)))
+                })())
+            }
             ("getPath", "()Ljava/lang/String;") => {
                 let p = path.to_owned();
                 Some(self.charge(1).and_then(|()| self.alloc_str(&p).map(Some)))
@@ -124,6 +202,17 @@ impl Evaluator<'_, '_> {
             ("getAbsolutePath", "()Ljava/lang/String;") => {
                 let abs = self.resolve_vfs_path(path);
                 Some(self.charge(1).and_then(|()| self.alloc_str(&abs).map(Some)))
+            }
+            ("isAbsolute", "()Z") => {
+                let abs = path.starts_with('/');
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(abs))))
+            }
+            ("getAbsoluteFile" | "getCanonicalFile", "()Ljava/io/File;") => {
+                let abs = self.resolve_vfs_path(path);
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(abs))
+                        .map(Some)
+                }))
             }
             ("getCanonicalPath", "()Ljava/lang/String;") => {
                 let canon = self.resolve_vfs_path(path);
@@ -167,6 +256,7 @@ impl Evaluator<'_, '_> {
                 Some((|| {
                     self.charge(1)?;
                     let ok = self.is_virtual_apk_path(&path)
+                        || self.virtual_native_lib_file(&path).is_some()
                         || self.sandbox.as_ref().is_some_and(|sb| sb.vfs.exists(&path));
                     Ok(Some(EvalValue::boolean(ok)))
                 })())
@@ -176,6 +266,7 @@ impl Evaluator<'_, '_> {
                 Some((|| {
                     self.charge(1)?;
                     let ok = self.is_virtual_apk_path(&path)
+                        || self.virtual_native_lib_file(&path).is_some()
                         || self
                             .sandbox
                             .as_ref()
@@ -201,10 +292,12 @@ impl Evaluator<'_, '_> {
                     let len = if let Some(n) = self
                         .sandbox
                         .as_ref()
-                        .and_then(|sb| sb.vfs.read_bytes(&path))
-                        .map(|b| b.len() as i64)
+                        .filter(|sb| sb.vfs.is_file(&path))
+                        .map(|sb| sb.vfs.length(&path) as i64)
                     {
                         n
+                    } else if let Some(bytes) = self.read_virtual_native_lib(&path)? {
+                        bytes.len() as i64
                     } else if self.is_virtual_apk_path(&path) {
                         let entries = self
                             .sandbox
@@ -441,6 +534,25 @@ impl Evaluator<'_, '_> {
                 })())
             }
             ("flush", "()V") => Some(self.charge(1).map(|()| None)),
+            ("getChannel", "()Ljava/nio/channels/FileChannel;") => {
+                Some(self.alloc_file_channel(recv_id))
+            }
+            ("getFD", "()Ljava/io/FileDescriptor;") => Some((|| {
+                self.charge(1)?;
+                let fd = 100i32.saturating_add((recv_id.0 % 10_000) as i32);
+                let path = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::FileOutputStream { path, .. }) => Some(path.clone()),
+                    _ => None,
+                };
+                if let (Some(p), Some(sb)) = (path, self.sandbox.as_mut()) {
+                    sb.android.open_fds.insert(fd, (p, None));
+                }
+                self.alloc_android_obj(
+                    "Ljava/io/FileDescriptor;",
+                    AndroidObj::FileDescriptor { fd },
+                )
+                .map(Some)
+            })()),
             ("close", "()V") => Some((|| {
                 self.charge(1)?;
                 if let Some(AndroidObj::FileOutputStream { closed, .. }) = self
@@ -566,12 +678,18 @@ impl Evaluator<'_, '_> {
         ))?;
         let raw_path = self.read_path_arg(&path_arg, "FileInputStream(null)")?;
         let norm = self.resolve_vfs_path(&raw_path);
-        let Some(data) = self.sandbox.as_ref().and_then(|sb| sb.vfs.read_rc(&norm)) else {
-            return self.throw_runtime(
-                "Ljava/io/FileNotFoundException;",
-                Some(&norm),
-                "FileInputStream not found",
-            );
+        let data = match self.sandbox.as_ref().and_then(|sb| sb.vfs.read_rc(&norm)) {
+            Some(d) => d,
+            None => match self.read_virtual_native_lib(&norm)? {
+                Some(bytes) => Rc::from(bytes),
+                None => {
+                    return self.throw_runtime(
+                        "Ljava/io/FileNotFoundException;",
+                        Some(&norm),
+                        "FileInputStream not found",
+                    );
+                }
+            },
         };
         self.init_android_obj(
             &recv,
@@ -779,6 +897,9 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
         match (name, desc) {
+            ("getChannel", "()Ljava/nio/channels/FileChannel;") => {
+                Some(self.alloc_file_channel(recv_id))
+            }
             ("read", "()I") => Some((|| {
                 self.charge(1)?;
                 let Some(AndroidObj::FileInputStream { data, pos, closed }) = self
@@ -867,6 +988,22 @@ impl Evaluator<'_, '_> {
                     *closed = true;
                 }
                 Ok(None)
+            })()),
+            ("getFD", "()Ljava/io/FileDescriptor;") => Some((|| {
+                self.charge(1)?;
+                let fd = 100i32.saturating_add((recv_id.0 % 10_000) as i32);
+                let path = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::FileOutputStream { path, .. }) => Some(path.clone()),
+                    _ => None,
+                };
+                if let (Some(p), Some(sb)) = (path, self.sandbox.as_mut()) {
+                    sb.android.open_fds.insert(fd, (p, None));
+                }
+                self.alloc_android_obj(
+                    "Ljava/io/FileDescriptor;",
+                    AndroidObj::FileDescriptor { fd },
+                )
+                .map(Some)
             })()),
             ("readAllBytes", "()[B") => Some((|| {
                 self.charge(1)?;
@@ -1037,19 +1174,76 @@ impl Evaluator<'_, '_> {
             })()),
             ("readUTF", "()Ljava/lang/String;") => Some(self.fis_read_utf(recv_id)),
             ("markSupported", "()Z") => {
-                Some(self.charge(1).map(|()| Some(EvalValue::boolean(false))))
+                let ok = self.fis_mark_supported(recv_id);
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(ok))))
             }
-            ("mark", "(I)V") => Some(self.charge(1).map(|()| None)),
+            ("mark", "(I)V") => {
+                let limit = args.get(1)?.as_i32()?;
+                Some((|| {
+                    self.charge(1)?;
+                    if !self.fis_mark_supported(recv_id) {
+                        return Ok(None);
+                    }
+                    let pos = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::FileInputStream { pos, .. }) => *pos,
+                        _ => return refuse(Reason::Unmodelled, "not a stream"),
+                    };
+                    if let Some(sb) = &mut self.sandbox {
+                        sb.android
+                            .stream_marks
+                            .insert(recv_id, (pos, limit.max(0) as usize));
+                    }
+                    Ok(None)
+                })())
+            }
             ("reset", "()V") => Some((|| {
                 self.charge(1)?;
-                self.throw_runtime(
-                    "Ljava/io/IOException;",
-                    Some("mark/reset not supported"),
-                    "InputStream.reset",
-                )
+                let mark = self
+                    .sandbox
+                    .as_ref()
+                    .and_then(|sb| sb.android.stream_marks.get(&recv_id).copied());
+                let (Some((mark_pos, limit)), true) = (mark, self.fis_mark_supported(recv_id))
+                else {
+                    return self.throw_runtime(
+                        "Ljava/io/IOException;",
+                        Some("Resetting to invalid mark"),
+                        "InputStream.reset",
+                    );
+                };
+                let Some(AndroidObj::FileInputStream { pos, closed, .. }) =
+                    self.android_obj_by_id_mut(recv_id)
+                else {
+                    return refuse(Reason::Unmodelled, "not a stream");
+                };
+                if *closed {
+                    return self.throw_runtime(
+                        "Ljava/io/IOException;",
+                        Some("Stream closed"),
+                        "InputStream.reset",
+                    );
+                }
+                // `BufferedInputStream` invalidates a mark read past its readlimit (once the
+                // buffer is refilled); a mark within the limit always resets.
+                if pos.saturating_sub(mark_pos) > limit.max(8192) {
+                    return self.throw_runtime(
+                        "Ljava/io/IOException;",
+                        Some("Resetting to invalid mark"),
+                        "InputStream.reset",
+                    );
+                }
+                *pos = mark_pos;
+                Ok(None)
             })()),
             _ => None,
         }
+    }
+
+    /// Whether the sandbox stream `id` supports `mark`/`reset`: a `BufferedInputStream`, or a
+    /// stream wrapping a `ByteArrayInputStream` (not a raw `FileInputStream`).
+    fn fis_mark_supported(&self, id: ObjId) -> bool {
+        self.heap
+            .get(id)
+            .is_some_and(|o| &*o.class() == "Ljava/io/BufferedInputStream;")
     }
 
     pub(super) fn fis_take_up_to(
@@ -2034,6 +2228,253 @@ impl Evaluator<'_, '_> {
         refuse(Reason::Unmodelled, "program InputStream has no read method")
     }
 
+    /// `java.util.zip.Inflater()` / `Inflater(boolean nowrap)`: records whether raw DEFLATE
+    /// (`nowrap = true`) or RFC 1950 zlib (`nowrap = false`, default) is requested.
+    pub(super) fn handle_zip_inflater_init(
+        &mut self,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "Inflater.<init> receiver");
+        };
+        let nowrap = match desc {
+            "()V" => false,
+            "(Z)V" => args.get(1).and_then(EvalValue::as_i32).unwrap_or(0) != 0,
+            _ => return refuse(Reason::Unmodelled, "Inflater constructor"),
+        };
+        self.init_android_obj(
+            &recv,
+            "Ljava/util/zip/Inflater;",
+            AndroidObj::ZipInflater { nowrap },
+        )?;
+        Ok(None)
+    }
+
+    /// `java.util.zip.InflaterInputStream(InputStream[, Inflater[, int]])`: inflates the whole
+    /// zlib stream (default `Inflater`, `nowrap = false`) or raw DEFLATE stream (`Inflater(true)`)
+    /// from its inner `InputStream` (drained once, bounded by [`vfs::MAX_ZIP_ENTRY_BYTES`]) and
+    /// exposes it as one entry readable through the `ZipInputStream` cursor.
+    pub(super) fn handle_inflater_input_stream_init(
+        &mut self,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "InflaterInputStream.<init> receiver");
+        };
+        if !matches!(
+            desc,
+            "(Ljava/io/InputStream;)V"
+                | "(Ljava/io/InputStream;Ljava/util/zip/Inflater;)V"
+                | "(Ljava/io/InputStream;Ljava/util/zip/Inflater;I)V"
+        ) {
+            return refuse(Reason::Unmodelled, "InflaterInputStream constructor");
+        }
+        let Some(inner) = args.get(1).cloned() else {
+            return refuse(Reason::Unmodelled, "InflaterInputStream inner stream");
+        };
+        if inner.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                Some("in is null"),
+                "InflaterInputStream(null)",
+            );
+        }
+        let mut nowrap = false;
+        if desc != "(Ljava/io/InputStream;)V" {
+            let Some(inf) = args.get(2) else {
+                return refuse(Reason::Unmodelled, "InflaterInputStream inflater arg");
+            };
+            if inf.is_null() {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    Some("inf is null"),
+                    "InflaterInputStream(in, null)",
+                );
+            }
+            if let EvalValue::Ref(id) = inf {
+                if let Some(AndroidObj::ZipInflater { nowrap: nw }) = self.android_obj_by_id(*id) {
+                    nowrap = *nw;
+                }
+            }
+        }
+        if desc == "(Ljava/io/InputStream;Ljava/util/zip/Inflater;I)V" {
+            if let Some(size) = args.get(3).and_then(EvalValue::as_i32) {
+                if size <= 0 {
+                    return self.throw_runtime(
+                        "Ljava/lang/IllegalArgumentException;",
+                        Some("buffer size <= 0"),
+                        "InflaterInputStream size <= 0",
+                    );
+                }
+            }
+        }
+        let (data, pos) = self.read_sandbox_stream_backing(&inner)?;
+        let raw = data.get(pos..).unwrap_or(&[]);
+        self.charge(1u64.saturating_add(raw.len() as u64))?;
+        let inflate_res = if nowrap {
+            vfs::inflate_raw_stream(raw)
+        } else {
+            vfs::inflate_zlib_stream(raw)
+        };
+        let inflated = match inflate_res {
+            Ok((bytes, _)) => bytes,
+            Err(vfs::ZipReadError::Budget(work)) => {
+                self.charge(work as u64)?;
+                return refuse(Reason::Size, "InflaterInputStream exceeds budget");
+            }
+            Err(vfs::ZipReadError::Malformed { message, .. }) => {
+                return self.throw_runtime("Ljava/util/zip/ZipException;", Some(message), message);
+            }
+        };
+        self.charge(inflated.len() as u64)?;
+        let inflated: Rc<[u8]> = Rc::from(inflated);
+        self.init_android_obj(
+            &recv,
+            "Ljava/util/zip/InflaterInputStream;",
+            AndroidObj::ZipInputStream {
+                entries: Vec::new(),
+                entry_idx: 0,
+                cur_data: Some(Rc::clone(&inflated)),
+                cur_pos: 0,
+                closed: false,
+            },
+        )?;
+        Ok(None)
+    }
+
+    /// `java.util.zip.GZIPInputStream(InputStream[, int])`: parses the RFC 1952 member header
+    /// (FEXTRA/FNAME/FCOMMENT/FHCRC), raw-inflates the body, checks the CRC-32/ISIZE trailer
+    /// (`ZipException("Corrupt GZIP trailer")` like libcore) and, as libcore does, continues
+    /// through concatenated members. Exposed through the `ZipInputStream` cursor like
+    /// `InflaterInputStream`.
+    pub(super) fn handle_gzip_input_stream_init(
+        &mut self,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(recv) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "GZIPInputStream.<init> receiver");
+        };
+        if !matches!(
+            desc,
+            "(Ljava/io/InputStream;)V" | "(Ljava/io/InputStream;I)V"
+        ) {
+            return refuse(Reason::Unmodelled, "GZIPInputStream constructor");
+        }
+        let Some(inner) = args.get(1).cloned() else {
+            return refuse(Reason::Unmodelled, "GZIPInputStream inner stream");
+        };
+        if inner.is_null() {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                Some("in is null"),
+                "GZIPInputStream(null)",
+            );
+        }
+        if desc == "(Ljava/io/InputStream;I)V" {
+            if let Some(size) = args.get(2).and_then(EvalValue::as_i32) {
+                if size <= 0 {
+                    return self.throw_runtime(
+                        "Ljava/lang/IllegalArgumentException;",
+                        Some("buffer size <= 0"),
+                        "GZIPInputStream size <= 0",
+                    );
+                }
+            }
+        }
+        let (data, pos) = self.read_sandbox_stream_backing(&inner)?;
+        let raw = data.get(pos..).unwrap_or(&[]);
+        self.charge(1u64.saturating_add(raw.len() as u64))?;
+        let mut out: Vec<u8> = Vec::new();
+        let mut off = 0usize;
+        let mut first = true;
+        loop {
+            let rest = raw.get(off..).unwrap_or(&[]);
+            if !first && !rest.starts_with(&[0x1f, 0x8b]) {
+                // libcore stops at trailing garbage after a complete member.
+                break;
+            }
+            let hdr_len = match gzip_header_len(rest) {
+                Ok(n) => n,
+                Err(msg) => {
+                    if first && rest.is_empty() {
+                        return self.throw_runtime(
+                            "Ljava/io/EOFException;",
+                            None,
+                            "GZIPInputStream empty input",
+                        );
+                    }
+                    if first {
+                        return self.throw_runtime("Ljava/util/zip/ZipException;", Some(msg), msg);
+                    }
+                    break;
+                }
+            };
+            first = false;
+            let body = rest.get(hdr_len..).unwrap_or(&[]);
+            let (bytes, used) = match vfs::inflate_raw_stream(body) {
+                Ok(r) => r,
+                Err(vfs::ZipReadError::Budget(work)) => {
+                    self.charge(work as u64)?;
+                    return refuse(Reason::Size, "GZIPInputStream exceeds budget");
+                }
+                Err(vfs::ZipReadError::Malformed { message, .. }) => {
+                    return self.throw_runtime(
+                        "Ljava/util/zip/ZipException;",
+                        Some(message),
+                        message,
+                    );
+                }
+            };
+            let Some(&[t0, t1, t2, t3, t4, t5, t6, t7]) = body.get(used..used.saturating_add(8))
+            else {
+                return self.throw_runtime(
+                    "Ljava/io/EOFException;",
+                    Some("Unexpected end of ZLIB input stream"),
+                    "GZIPInputStream truncated trailer",
+                );
+            };
+            let crc = u32::from_le_bytes([t0, t1, t2, t3]);
+            let isize = u32::from_le_bytes([t4, t5, t6, t7]);
+            #[allow(clippy::cast_possible_truncation)]
+            let ok = crate::jdk::zip::crc32_update(0, &bytes) == crc && bytes.len() as u32 == isize;
+            if !ok {
+                return self.throw_runtime(
+                    "Ljava/util/zip/ZipException;",
+                    Some("Corrupt GZIP trailer"),
+                    "GZIPInputStream corrupt trailer",
+                );
+            }
+            self.charge(bytes.len() as u64)?;
+            if out.len().saturating_add(bytes.len()) > vfs::MAX_ZIP_ENTRY_BYTES {
+                return refuse(Reason::Size, "GZIPInputStream exceeds budget");
+            }
+            out.extend_from_slice(&bytes);
+            off = off
+                .saturating_add(hdr_len)
+                .saturating_add(used)
+                .saturating_add(8);
+        }
+        let inflated: Rc<[u8]> = Rc::from(out);
+        self.init_android_obj(
+            &recv,
+            "Ljava/util/zip/GZIPInputStream;",
+            AndroidObj::ZipInputStream {
+                entries: Vec::new(),
+                entry_idx: 0,
+                cur_data: Some(Rc::clone(&inflated)),
+                cur_pos: 0,
+                closed: false,
+            },
+        )?;
+        Ok(None)
+    }
+
     pub(super) fn handle_zip_input_stream_init(
         &mut self,
         desc: &str,
@@ -2441,6 +2882,7 @@ impl Evaluator<'_, '_> {
                 pos: 0,
                 limit: cap,
                 direct,
+                little_endian: false,
             },
         )
         .map(Some)
@@ -2479,6 +2921,42 @@ impl Evaluator<'_, '_> {
                 _ => refuse(Reason::Unmodelled, "not a ByteBuffer"),
             },
             ("isReadOnly", "(") => Ok(Some(EvalValue::boolean(false))),
+            ("order", "(") => match self.android_obj_by_id(recv_id) {
+                Some(AndroidObj::NioByteBuffer { little_endian, .. }) => {
+                    let le = *little_endian;
+                    self.byte_order_singleton(le).map(Some)
+                }
+                _ => refuse(Reason::Unmodelled, "not a ByteBuffer"),
+            },
+            ("order", "(Ljava/nio/ByteOrder;") => {
+                let ord_id = match args.get(1) {
+                    Some(EvalValue::Ref(id)) => *id,
+                    _ => {
+                        return Some(self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "ByteBuffer.order(null)",
+                        ));
+                    }
+                };
+                let le = match self.android_obj_by_id(ord_id) {
+                    Some(AndroidObj::Native(h)) => h
+                        .borrow()
+                        .as_any()
+                        .downcast_ref::<crate::registry::builtins::ByteOrderObj>()
+                        .map(|o| o.little_endian),
+                    _ => None,
+                };
+                let Some(le) = le else {
+                    return Some(refuse(Reason::Unmodelled, "ByteBuffer.order non-ByteOrder"));
+                };
+                if let Some(AndroidObj::NioByteBuffer { little_endian, .. }) =
+                    self.android_obj_by_id_mut(recv_id)
+                {
+                    *little_endian = le;
+                }
+                Ok(Some(this))
+            }
             ("hasArray", "(") => match self.android_obj_by_id(recv_id) {
                 Some(AndroidObj::NioByteBuffer { direct, .. }) => {
                     Ok(Some(EvalValue::boolean(!*direct)))
@@ -2631,9 +3109,213 @@ impl Evaluator<'_, '_> {
                 self.charge(signed.len() as u64)?;
                 self.heap.array("[B", ArrData::B(signed)).map(Some)
             })(),
+            ("arrayOffset", "(") => Ok(Some(EvalValue::I32(0))),
+            ("slice" | "duplicate", "(") => (|| {
+                self.charge(1)?;
+                let Some(AndroidObj::NioByteBuffer {
+                    data,
+                    pos,
+                    limit,
+                    direct,
+                    little_endian,
+                }) = self.android_obj_by_id(recv_id)
+                else {
+                    return refuse(Reason::Unmodelled, "not a ByteBuffer");
+                };
+                let (new_data, new_pos, new_limit, new_direct, new_le) = if name == "slice" {
+                    let slice = data.get(*pos..*limit).unwrap_or(&[]).to_vec();
+                    let len = slice.len();
+                    (slice, 0, len, *direct, *little_endian)
+                } else {
+                    (data.clone(), *pos, *limit, *direct, *little_endian)
+                };
+                self.alloc_android_obj(
+                    "Ljava/nio/ByteBuffer;",
+                    AndroidObj::NioByteBuffer {
+                        data: new_data,
+                        pos: new_pos,
+                        limit: new_limit,
+                        direct: new_direct,
+                        little_endian: new_le,
+                    },
+                )
+                .map(Some)
+            })(),
+            ("getShort" | "getChar", "(" | "(I") => {
+                let idx = args.get(1).and_then(EvalValue::as_i32);
+                self.nio_bb_get_fixed(recv_id, idx, 2).map(|(b, le)| {
+                    let v = if le {
+                        u16::from_le_bytes([b[0], b[1]])
+                    } else {
+                        u16::from_be_bytes([b[0], b[1]])
+                    };
+                    let out = if name == "getShort" {
+                        i32::from(v as i16)
+                    } else {
+                        i32::from(v)
+                    };
+                    Some(EvalValue::I32(out))
+                })
+            }
+            ("getInt" | "getFloat", "(" | "(I") => {
+                let idx = args.get(1).and_then(EvalValue::as_i32);
+                self.nio_bb_get_fixed(recv_id, idx, 4).map(|(b, le)| {
+                    let bits = if le {
+                        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+                    } else {
+                        u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+                    };
+                    Some(EvalValue::I32(bits as i32))
+                })
+            }
+            ("getLong" | "getDouble", "(" | "(I") => {
+                let idx = args.get(1).and_then(EvalValue::as_i32);
+                self.nio_bb_get_fixed(recv_id, idx, 8).map(|(b, le)| {
+                    let bits = if le {
+                        u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+                    } else {
+                        u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+                    };
+                    Some(EvalValue::I64(bits as i64))
+                })
+            }
+            ("putShort" | "putChar", "(S" | "(C" | "(IS" | "(IC") => {
+                let indexed = params.starts_with("(I");
+                let idx = if indexed { args.get(1)?.as_i32() } else { None };
+                let v = args.get(if indexed { 2 } else { 1 })?.as_i32()? as u16;
+                self.nio_bb_put_fixed(recv_id, idx, 2, |le| {
+                    if le {
+                        v.to_le_bytes().to_vec()
+                    } else {
+                        v.to_be_bytes().to_vec()
+                    }
+                })
+                .map(|()| Some(this))
+            }
+            ("putInt" | "putFloat", "(I" | "(F" | "(II" | "(IF") => {
+                let indexed = params.len() == 3;
+                let idx = if indexed { args.get(1)?.as_i32() } else { None };
+                let bits = args.get(if indexed { 2 } else { 1 })?.as_i32()? as u32;
+                self.nio_bb_put_fixed(recv_id, idx, 4, |le| {
+                    if le {
+                        bits.to_le_bytes().to_vec()
+                    } else {
+                        bits.to_be_bytes().to_vec()
+                    }
+                })
+                .map(|()| Some(this))
+            }
+            ("putLong" | "putDouble", "(J" | "(D" | "(IJ" | "(ID") => {
+                let indexed = params.starts_with("(I");
+                let idx = if indexed { args.get(1)?.as_i32() } else { None };
+                let EvalValue::I64(v) = args.get(if indexed { 2 } else { 1 })? else {
+                    return None;
+                };
+                let bits = *v as u64;
+                self.nio_bb_put_fixed(recv_id, idx, 8, |le| {
+                    if le {
+                        bits.to_le_bytes().to_vec()
+                    } else {
+                        bits.to_be_bytes().to_vec()
+                    }
+                })
+                .map(|()| Some(this))
+            }
             _ => return None,
         };
         Some(res)
+    }
+
+    fn nio_bb_get_fixed(
+        &mut self,
+        recv_id: ObjId,
+        idx: Option<i32>,
+        width: usize,
+    ) -> EvalResult<([u8; 8], bool)> {
+        self.charge(1)?;
+        let Some(AndroidObj::NioByteBuffer {
+            data,
+            pos,
+            limit,
+            little_endian,
+            ..
+        }) = self.android_obj_by_id_mut(recv_id)
+        else {
+            return refuse(Reason::Unmodelled, "not a ByteBuffer");
+        };
+        let start = if let Some(i) = idx {
+            if i < 0 || (i as usize).saturating_add(width) > *limit {
+                return self.throw_runtime(
+                    "Ljava/lang/IndexOutOfBoundsException;",
+                    None,
+                    "ByteBuffer indexed get",
+                );
+            }
+            i as usize
+        } else {
+            if pos.saturating_add(width) > *limit {
+                return self.throw_runtime(
+                    "Ljava/nio/BufferUnderflowException;",
+                    None,
+                    "ByteBuffer relative get",
+                );
+            }
+            let s = *pos;
+            *pos += width;
+            s
+        };
+        let mut out = [0u8; 8];
+        if let (Some(dst), Some(src)) = (out.get_mut(..width), data.get(start..start + width)) {
+            dst.copy_from_slice(src);
+        }
+        Ok((out, *little_endian))
+    }
+
+    fn nio_bb_put_fixed(
+        &mut self,
+        recv_id: ObjId,
+        idx: Option<i32>,
+        width: usize,
+        encode: impl FnOnce(bool) -> Vec<u8>,
+    ) -> EvalResult<()> {
+        self.charge(1)?;
+        let Some(AndroidObj::NioByteBuffer {
+            data,
+            pos,
+            limit,
+            little_endian,
+            ..
+        }) = self.android_obj_by_id_mut(recv_id)
+        else {
+            return refuse(Reason::Unmodelled, "not a ByteBuffer");
+        };
+        let le = *little_endian;
+        let bytes = encode(le);
+        let start = if let Some(i) = idx {
+            if i < 0 || (i as usize).saturating_add(width) > *limit {
+                return self.throw_runtime(
+                    "Ljava/lang/IndexOutOfBoundsException;",
+                    None,
+                    "ByteBuffer indexed put",
+                );
+            }
+            i as usize
+        } else {
+            if pos.saturating_add(width) > *limit {
+                return self.throw_runtime(
+                    "Ljava/nio/BufferOverflowException;",
+                    None,
+                    "ByteBuffer relative put",
+                );
+            }
+            let s = *pos;
+            *pos += width;
+            s
+        };
+        if let (Some(dst), Some(src)) = (data.get_mut(start..start + width), bytes.get(..width)) {
+            dst.copy_from_slice(src);
+        }
+        Ok(())
     }
 
     fn nio_bb_read(
@@ -2748,4 +3430,88 @@ impl Evaluator<'_, '_> {
         *pos += src.len();
         Ok(())
     }
+
+    // =========================================================================
+    // java.nio.charset.CharsetDecoder (newDecoder(): REPORT on malformed input)
+    // =========================================================================
+
+    pub(super) fn try_charset_decoder_call(
+        &mut self,
+        cs: crate::value::CharsetKind,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        match (name, desc) {
+            ("decode", "(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;") => {
+                let buf = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let Some(bytes) = self.extract_byte_buffer_bytes(&buf)? else {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "CharsetDecoder.decode(null)",
+                        );
+                    };
+                    let signed: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
+                    match crate::jdk::charset_decode(&signed, cs) {
+                        Ok(units) => {
+                            // `decode(...).toString()` is all callers read: answer the text as a
+                            // `String` (a `CharSequence`, like the real `CharBuffer`).
+                            self.charge(units.len() as u64)?;
+                            self.heap.string(units).map(Some)
+                        }
+                        Err(r) if r.reason == Reason::Unmodelled => self.throw_runtime(
+                            "Ljava/nio/charset/MalformedInputException;",
+                            Some("Input length = 1"),
+                            "CharsetDecoder.decode malformed input",
+                        ),
+                        Err(r) => Err(r),
+                    }
+                })())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Length of an RFC 1952 gzip member header (`ID1 ID2 CM FLG MTIME XFL OS` + optional
+/// FEXTRA/FNAME/FCOMMENT/FHCRC), with libcore's error messages for bad magic/method.
+fn gzip_header_len(b: &[u8]) -> Result<usize, &'static str> {
+    let &[id1, id2, cm, flg, ..] = b.get(..10).ok_or("Unexpected end of ZLIB input stream")? else {
+        return Err("Unexpected end of ZLIB input stream");
+    };
+    if id1 != 0x1f || id2 != 0x8b {
+        return Err("Not in GZIP format");
+    }
+    if cm != 8 {
+        return Err("Unsupported compression method");
+    }
+    let mut i = 10usize;
+    if flg & 0x04 != 0 {
+        let &[lo, hi] = b
+            .get(i..i + 2)
+            .ok_or("Unexpected end of ZLIB input stream")?
+        else {
+            return Err("Unexpected end of ZLIB input stream");
+        };
+        i += 2 + usize::from(u16::from_le_bytes([lo, hi]));
+    }
+    for bit in [0x08u8, 0x10] {
+        if flg & bit != 0 {
+            let z = b
+                .get(i..)
+                .and_then(|r| r.iter().position(|&c| c == 0))
+                .ok_or("Unexpected end of ZLIB input stream")?;
+            i += z + 1;
+        }
+    }
+    if flg & 0x02 != 0 {
+        i += 2;
+    }
+    if i > b.len() {
+        return Err("Unexpected end of ZLIB input stream");
+    }
+    Ok(i)
 }

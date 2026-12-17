@@ -15,14 +15,18 @@ use crate::commands::disasm::DisasmOptions;
 use crate::commands::dump::{DumpOptions, Section};
 use crate::commands::eval::{
     DEFAULT_DEPTH, DEFAULT_FUEL, DEFAULT_TRACE_LIMIT, EvalArgs, MAX_CAPTURE_CALL_PATTERNS,
-    MAX_DEPTH, MAX_FUEL, MAX_HTTP_MOCKS, normalize_class_descriptor, parse_caller_spec,
-    parse_capture_call_spec, parse_device_preset, parse_http_mock_spec, parse_mock_spec,
-    parse_overlay_path, parse_setup_call_spec, parse_trace_limit, parse_wire_spec,
-    unescape_java_unicode, validate_cli_arg,
+    MAX_DEPTH, MAX_HTTP_MOCKS, normalize_class_descriptor, parse_caller_spec,
+    parse_capture_call_spec, parse_device_preset, parse_http_mock_spec, parse_overlay_path,
+    parse_setup_call_spec, parse_trace_limit, parse_wire_spec, unescape_java_unicode,
+    validate_cli_arg,
 };
 use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
-use crate::commands::unpack::{DEFAULT_UNPACK_FUEL, MAX_UNPACK_FUEL, UnpackArgs};
+use crate::commands::unpack::{DEFAULT_UNPACK_FUEL, UnpackArgs};
+use crate::commands::vm_config::{
+    INLINE_PROBE_METHOD, ParsedMock, expand_presets, load_scenario_config, parse_mock_or_wildcard,
+    parse_vfs_spec, wrap_inline_java,
+};
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
 use dexrs_decompile::{OutputTarget, StrippedKotlinMode, VerifyMode};
@@ -45,12 +49,19 @@ commands:
                  evaluate a DEX method in the fuel-bounded sandbox
   unpack <apk> -o <dir>
                  unpack stage-2 DEX/JAR/VFS payloads from a packed APK
+  vm classes [--filter <pat>] [--json]
+                 list VM classes and methods registered in ClassRegistry
   plugins        the plugins compiled into this build, with their options
   lsp [options]  LSP 3.17 language server (stdio or --connect)
   mcp [options]  MCP 2025-03-26 server (stdio, --http, or --connect)
   serve [options]
                  shared multi-project daemon (Unix sockets and/or HTTP)
   help           this text
+
+defaults:
+  Per-command default arguments are loaded from ~/.config/dexrs/default.toml
+  ($XDG_CONFIG_HOME/dexrs/default.toml, or $DEXRS_CONFIG). Pass --no-defaults
+  or set DEXRS_NO_DEFAULTS=1 to ignore defaults.
 
 run `dexrs <command> --help` for the options of a command.";
 
@@ -280,11 +291,17 @@ options:
 pub const EVAL_USAGE: &str = "\
 usage: dexrs eval [options] <file> --method <Lcls;->name(desc)ret>
    or: dexrs eval [options] <file> --class <name> --name <method> [--sig <proto>]
+   or: dexrs eval [options] <file> --java '<snippet>'
+   or: dexrs eval [options] <file> --script <solve.js>
+   or: dexrs eval --config <scenario.toml> [overrides...]
 
-Evaluates a single DEX method in the fuel-bounded interactive sandbox
-(`docs/VM.md` §2-§3), with lazy per-run mutable statics, full `try/catch`
-unwinding, optional read-only APK assets/resources context, user mocks,
-synthetic caller frames, and optional Protocol v2 stateful JVM helper calls.
+Evaluates a DEX method, inline Java probe, or unified single-file JS session
+in the fuel-bounded interactive sandbox (`docs/VM.md` §2-§3), with lazy per-run
+mutable statics, full `try/catch` unwinding, read-only APK assets/resources
+context, composable `--preset` bundles, user mocks (exact, dotted, or wildcard
+`pkg.**=noop`), VFS seeding/whiteouts, synthetic caller frames, Protocol v2
+stateful JVM helper calls, and two-process `--runidbg` ARM64 co-emulation
+sharing a unified `tmpfs` VFS.
 
 Method/class/descriptor options (`--method`, `--class`, `--name`, `--sig`,
 `--mock`, `--wire`) accept Java-style `\\uXXXX` Unicode escapes (including
@@ -299,15 +316,30 @@ options:
   --class <name>           target class descriptor (`La/b;`) or dotted name (`a.b`)
   --name <method>          target method name (requires `--class`; supports `\\uXXXX`)
   --sig <proto>            method prototype descriptor (e.g. `(I)Ljava/lang/String;`)
+  --java <snippet>         compile & run an inline Java probe (`__DexrsProbe.run(Context ctx)`
+                           with `import dexrs.Vm;`)
+  --script <file.js>       run a unified single-file JS session controlling shared `tmpfs`
+                           VFS (`vfs`), Java/DEX (`dex`), and ARM64 native (`native`/`emu`)
+                           in two isolated processes (implies `--runidbg`)
+  --config <scenario.toml> load declarative TOML scenario (CLI flags override file values)
+  --preset <name>          apply a composable environment preset (repeatable: `clean-device`,
+                           `root-clean`, `telemetry-noop`, `net-offline`, `all-permissions`,
+                           `dexguard`)
   --arg <val>              argument value in declaration order (repeatable): bare
                            literal (`true`, `false`, `null`, `\"...\"`, `<int>`), typed
                            prefix (`null`, `z:`, `b:`, `s:`, `c:`, `i:`, `j:`, `f:`, `d:`,
-                           `str:`, `bytes:hex:`, `bytes:b64:`, `ints:`, `longs:`, `shorts:`,
-                           `chars:`, `chars:codes:`, `booleans:`, `floats:`, `doubles:`,
-                           `strings:`), live sandbox context (`context:`, `ctx:`), or
-                           0-arg instance (`new:<Lpkg/Cls;>`, `new:<pkg.Cls>`)
-  --mock <member>=<val>    stub a method or static field (`Lcls;->m(I)I=42`; repeatable;
-                           supports `\\uXXXX` escapes)
+                           `str:`, `bytes:hex:`, `bytes:b64:`, `file:<path>`, `text:<path>`,
+                           `ints:`, `longs:`, `shorts:`, `chars:`, `chars:codes:`,
+                           `booleans:`, `floats:`, `doubles:`, `strings:`), live sandbox
+                           context (`context:`, `ctx:`), or 0-arg instance
+                           (`new:<Lpkg/Cls;>`, `new:<pkg.Cls>`)
+  --mock <spec>            stub a method/static field (`Lcls;->m(I)I=42`, dotted
+                           `pkg.Cls.m(I)I=42`) or wildcard noop (`io.sentry.**=noop`;
+                           repeatable; supports `\\uXXXX` escapes)
+  --vfs <path>=<val>       seed or hide a VFS path (`@<host_file>`, `missing`, or UTF-8
+                           text; repeatable; shared with `runidbg` when `--runidbg` is set)
+  --pkg <name>             override Android package name (`Context.getPackageName()` and
+                           `/data/data/<pkg>` -> `/data/user/0/<pkg>` canonicalization)
   --overlay <path>         join a non-mutating `.dex` or `.java` overlay in memory
                            without modifying the target APK/DEX (repeatable; `.java`
                            overlays may `import dexrs.Vm;`)
@@ -320,7 +352,7 @@ options:
                            `[url_prefix=]status:body`; repeatable)
   --no-silent-logging      disable default silent `android.util.Log` and `System.out`/`err`
                            stubs (strict mode)
-  --fuel <N>               fuel budget (default: 500000, max: 250000000)
+  --fuel <N>               fuel budget (default: 500000; no upper limit)
   --depth <N>              maximum call-stack depth (default: 16, max: 64)
   --trace                  record and print the call trace (default limit: 8192)
   --trace-limit <N|0|none|unlimited>
@@ -341,21 +373,27 @@ options:
   --caller <cls:method[:line]>
                            synthetic caller frame for `getStackTrace()` inspection
   --device <preset>        emulated Android device profile (`pixel8pro` [API 34],
-                           `pixel5` [API 30], `s24ultra` [API 34], `xiaomi14` [API 34];
+                           `pixel5` [API 33], `s24ultra` [API 34], `xiaomi14` [API 34];
                            sets `Build.VERSION.SDK_INT` and system properties; default: `pixel8pro`)
   --runidbg                co-emulate `System.loadLibrary` and `ACC_NATIVE` methods via
-                           `runidbg-cli` with bidirectional JNI callbacks
+                           `runidbg-cli` with bidirectional JNI callbacks and a unified
+                           shared `tmpfs` VFS
   --runidbg-path <path>    explicit path to `runidbg-cli` binary (implies `--runidbg`)
   --setup-call <ref>       run a setup method (`Lcls;->init()V`) in the same stateful
                            session before `--method` (repeatable; supports `\\uXXXX`)
   --dump-artifacts <dir>   write captured VFS files and dynamically loaded DEX/JAR
                            artifacts into <dir> using flat sanitized filenames (mode 0700)
   --ignore-checksum        accept a DEX file whose checksum does not match
+  --no-stage2              do not re-run with captured stage-2 DEX payloads loaded when
+                           the run stops on a class only they define (default: re-run,
+                           up to 4 rounds; the classes stay visible only through their
+                           dynamic ClassLoader)
   -h, --help               this text";
 
 /// The usage text of `unpack`.
 pub const UNPACK_USAGE: &str = "\
 usage: dexrs unpack [options] <apk> -o <dir>
+   or: dexrs unpack --config <scenario.toml> [overrides...]
 
 Automatically discovers the APK's custom `Application` subclass (or
 `appComponentFactory`) from `AndroidManifest.xml`, instantiates it inside the
@@ -365,27 +403,46 @@ atomically dumps all recovered stage-2 DEX/JAR/VFS payloads into `<dir>`, and
 writes `<dir>/unpack-report.json` with DEX class/method counts, SHA-256 digests,
 captured C2/exec events, and `missing_env` hints.
 
+When `--script <file.js>` is supplied, the unified JS session runs with shared
+`tmpfs` VFS + Java (`dex`) + ARM64 native (`native`/`emu`) hooks; if the script
+only registers hooks without calling `dex.unpack()`, the unpack lifecycle runs
+automatically while all Java and native hooks remain live.
+
 options:
   -o, --output <dir>       output directory for recovered payloads and
                            `unpack-report.json` (required)
+  --script <file.js>       run a unified JS hook/session script alongside unpacking
+                           (auto-runs unpack after hook setup if `dex.unpack()` is
+                           not called explicitly; implies `--runidbg`)
+  --config <scenario.toml> load declarative TOML scenario (CLI flags override file values)
+  --preset <name>          apply a composable environment preset (repeatable: `clean-device`,
+                           `root-clean`, `telemetry-noop`, `net-offline`, `all-permissions`,
+                           `dexguard`)
   --app-class <Lpkg/App;>  override the discovered `Application` class
                            (accepts `Lpkg/App;` or dotted `pkg.App`)
   --run-on-create          also invoke `onCreate()V` in the same stateful session
                            after `attachBaseContext(Context)`
-  --fuel <N>               fuel budget per lifecycle call (default: 50000000,
-                           max: 250000000)
+  --fuel <N>               fuel budget per lifecycle call (default: 50000000;
+                           no upper limit)
   --depth <N>              maximum call-stack depth (default: 16, max: 64)
   --jdk <path>             JDK 17+ home or java executable for stateful JVM calls
   --no-jdk-helper          run without the JVM helper
   --min-sdk <N>            API-availability floor (1..=1000) for VM/JVM helper API gating;
                            does NOT change `Build.VERSION.SDK_INT` (use `--device` or `--mock`)
   --device <preset>        emulated Android device profile (`pixel8pro` [API 34],
-                           `pixel5` [API 30], `s24ultra` [API 34], `xiaomi14` [API 34];
+                           `pixel5` [API 33], `s24ultra` [API 34], `xiaomi14` [API 34];
                            sets `Build.VERSION.SDK_INT` and system properties; default: `pixel8pro`)
   --runidbg                co-emulate `System.loadLibrary` and `ACC_NATIVE` methods via
-                           `runidbg-cli` with bidirectional JNI callbacks
+                           `runidbg-cli` with bidirectional JNI callbacks and a unified
+                           shared `tmpfs` VFS
   --runidbg-path <path>    explicit path to `runidbg-cli` binary (implies `--runidbg`)
-  --mock <member>=<val>    stub a method or static field (`Lcls;->m(I)I=42`; repeatable)
+  --mock <spec>            stub a method/static field (`Lcls;->m(I)I=42`, dotted
+                           `pkg.Cls.m(I)I=42`) or wildcard noop (`io.sentry.**=noop`;
+                           repeatable)
+  --vfs <path>=<val>       seed or hide a VFS path (`@<host_file>`, `missing`, or UTF-8
+                           text; repeatable; shared with `runidbg`)
+  --pkg <name>             override Android package name (`Context.getPackageName()` and
+                           `/data/data/<pkg>` -> `/data/user/0/<pkg>` canonicalization)
   --wire <target>=<repl>   redirect method calls (`Ltarget;->m(D)R=Lprobe/K;->impl(D)R`;
                            repeatable)
   --overlay <path>         join a non-mutating `.dex` or `.java` overlay in memory
@@ -638,6 +695,16 @@ pub enum Command {
     Eval(EvalArgs),
     /// Run `unpack`.
     Unpack(UnpackArgs),
+    /// Run `vm classes`.
+    VmClasses {
+        /// Optional case-insensitive substring filter.
+        filter: Option<String>,
+        /// Include all `jdk::table` pure-Rust and helper-backed classes in addition to
+        /// `ClassRegistry` (`--all`).
+        all: bool,
+        /// Emit machine-readable JSON instead of human text (`--json`).
+        json: bool,
+    },
     /// List the plugins of this build.
     Plugins,
     /// Run the LSP 3.17 server (`dexrs lsp`).
@@ -655,7 +722,12 @@ where
     S: AsRef<str>,
 {
     let args: Vec<String> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
-    let Some((first, rest)) = args.split_first() else {
+    let slice = if args.first().map(String::as_str) == Some("--no-defaults") {
+        args.get(1..).unwrap_or_default()
+    } else {
+        args.as_slice()
+    };
+    let Some((first, rest)) = slice.split_first() else {
         return Ok(Command::Help(USAGE));
     };
     match first.as_str() {
@@ -669,6 +741,7 @@ where
         "export" => parse_export(rest),
         "eval" => parse_eval(rest),
         "unpack" => parse_unpack(rest),
+        "vm" => parse_vm(rest),
         "plugins" => parse_plugins(rest),
         "lsp" => parse_lsp(rest),
         "mcp" => parse_mcp(rest),
@@ -1185,6 +1258,13 @@ fn parse_eval(args: &[String]) -> Result<Command> {
     let mut sig: Option<String> = None;
     let mut raw_args: Vec<String> = Vec::new();
     let mut mocks = Vec::new();
+    let mut wildcard_mocks: Vec<String> = Vec::new();
+    let mut vfs_seeds: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    let mut package_override: Option<String> = None;
+    let mut presets: Vec<String> = Vec::new();
+    let mut inline_java: Option<String> = None;
+    let mut script_path: Option<PathBuf> = None;
+    let mut config_path: Option<PathBuf> = None;
     let mut wires = Vec::new();
     let mut overlays = Vec::new();
     let mut silent_logging = true;
@@ -1207,6 +1287,7 @@ fn parse_eval(args: &[String]) -> Result<Command> {
     let mut http_mocks = Vec::new();
     let mut dump_artifacts: Option<PathBuf> = None;
     let mut ignore_checksum = false;
+    let mut load_stage2 = true;
     let mut positional_only = false;
     let mut rest = args.iter().map(String::as_str);
 
@@ -1266,7 +1347,57 @@ fn parse_eval(args: &[String]) -> Result<Command> {
             }
             "--mock" => {
                 let v = take_value(name, inline, &mut rest)?;
-                mocks.push(parse_mock_spec(v)?);
+                match parse_mock_or_wildcard(v)? {
+                    ParsedMock::Member(m) => mocks.push(m),
+                    ParsedMock::Wildcard(w) => wildcard_mocks.push(w),
+                }
+            }
+            "--preset" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.trim().is_empty() {
+                    return Err(usage("--preset needs a non-empty preset name"));
+                }
+                presets.push(v.to_owned());
+            }
+            "--vfs" => {
+                let v = take_value(name, inline, &mut rest)?;
+                vfs_seeds.push(parse_vfs_spec(v, None)?);
+            }
+            "--pkg" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.trim().is_empty() {
+                    return Err(usage("--pkg needs a non-empty package name"));
+                }
+                if package_override.replace(v.trim().to_owned()).is_some() {
+                    return Err(usage("give `--pkg` once"));
+                }
+            }
+            "--java" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.trim().is_empty() {
+                    return Err(usage("--java needs a non-empty Java snippet"));
+                }
+                if inline_java.replace(v.to_owned()).is_some() {
+                    return Err(usage("give `--java` once"));
+                }
+            }
+            "--script" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--script needs a JS session file path"));
+                }
+                if script_path.replace(PathBuf::from(v)).is_some() {
+                    return Err(usage("give `--script` once"));
+                }
+            }
+            "--config" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--config needs a TOML scenario file path"));
+                }
+                if config_path.replace(PathBuf::from(v)).is_some() {
+                    return Err(usage("give `--config` once"));
+                }
             }
             "--overlay" => {
                 let v = take_value(name, inline, &mut rest)?;
@@ -1286,7 +1417,7 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                     v.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
                         usage(format!("--fuel needs a positive integer, not `{v}`"))
                     })?;
-                if fuel.replace(n.min(MAX_FUEL)).is_some() {
+                if fuel.replace(n).is_some() {
                     return Err(usage("give `--fuel` once"));
                 }
             }
@@ -1433,17 +1564,130 @@ fn parse_eval(args: &[String]) -> Result<Command> {
                 no_value(name, inline)?;
                 ignore_checksum = true;
             }
+            "--no-stage2" => {
+                no_value(name, inline)?;
+                load_stage2 = false;
+            }
             _ => return Err(usage(format!("unknown option `{name}` for eval"))),
         }
     }
 
+    if let Some(cfg_file) = config_path.as_deref() {
+        let cfg = load_scenario_config(cfg_file)?;
+        if path.is_none() {
+            path = cfg.apk;
+        }
+        if method.is_none()
+            && class.is_none()
+            && method_name.is_none()
+            && inline_java.is_none()
+            && script_path.is_none()
+        {
+            method = cfg.method;
+            class = cfg.class;
+            method_name = cfg.name;
+            sig = cfg.sig;
+            inline_java = cfg.java;
+            script_path = cfg.script;
+        }
+        if device.is_none() {
+            if let Some(d) = cfg.device {
+                device = Some(parse_device_preset(&d)?);
+            }
+        }
+        if package_override.is_none() {
+            package_override = cfg.pkg;
+        }
+        if fuel.is_none() {
+            fuel = cfg.fuel;
+        }
+        if depth.is_none() {
+            depth = cfg.depth.map(|n| n.min(MAX_DEPTH));
+        }
+        if min_sdk.is_none() {
+            min_sdk = cfg.min_sdk;
+        }
+        if !use_runidbg && cfg.runidbg == Some(true) {
+            use_runidbg = true;
+        }
+        if runidbg_path.is_none() {
+            runidbg_path = cfg.runidbg_path;
+        }
+        if dump_artifacts.is_none() {
+            dump_artifacts = cfg.dump_artifacts;
+        }
+        if !trace && cfg.trace == Some(true) {
+            trace = true;
+        }
+        if !trace_program_only && cfg.trace_program_only == Some(true) {
+            trace_program_only = true;
+            trace = true;
+        }
+        if trace_limit.is_none() {
+            if let Some(lim) = cfg.trace_limit {
+                trace_limit = Some(Some(lim));
+                trace = true;
+            }
+        }
+        if !ignore_checksum && cfg.ignore_checksum == Some(true) {
+            ignore_checksum = true;
+        }
+        if load_stage2 && cfg.no_stage2 == Some(true) {
+            load_stage2 = false;
+        }
+        prepend_vec(&mut presets, cfg.presets);
+        prepend_vec(&mut raw_args, cfg.args);
+        prepend_vec(&mut overlays, cfg.overlays);
+        prepend_vec(&mut mocks, cfg.mocks);
+        prepend_vec(&mut wildcard_mocks, cfg.wildcard_mocks);
+        prepend_vec(&mut vfs_seeds, cfg.vfs_seeds);
+        prepend_vec(&mut wires, cfg.wires);
+        prepend_vec(&mut capture_calls, cfg.capture_calls);
+        prepend_vec(&mut http_mocks, cfg.http_mocks);
+    }
+
+    apply_vm_presets(
+        &presets,
+        &mut device,
+        &mut fuel,
+        &mut mocks,
+        &mut wildcard_mocks,
+        &mut vfs_seeds,
+        &mut http_mocks,
+    )?;
+
+    if let Some(snippet) = inline_java {
+        if script_path.is_some()
+            || method.is_some()
+            || class.is_some()
+            || method_name.is_some()
+            || sig.is_some()
+        {
+            return Err(usage(
+                "cannot combine `--java` with `--script`, `--method`, `--class`, `--name`, or `--sig`",
+            ));
+        }
+        overlays.push(wrap_inline_java(&snippet));
+        method = Some(INLINE_PROBE_METHOD.to_owned());
+        if raw_args.is_empty() {
+            raw_args.push("context:".to_owned());
+        }
+    }
+
     let path = path.ok_or_else(|| usage("eval needs a file"))?;
+    if script_path.is_some()
+        && (method.is_some() || class.is_some() || method_name.is_some() || sig.is_some())
+    {
+        return Err(usage(
+            "cannot combine `--script` with `--method`, `--class`, `--name`, or `--sig`",
+        ));
+    }
     if method.is_some() && (class.is_some() || method_name.is_some() || sig.is_some()) {
         return Err(usage(
             "cannot combine `--method` with `--class`, `--name`, or `--sig`",
         ));
     }
-    if method.is_none() {
+    if script_path.is_none() && method.is_none() {
         match (&class, &method_name) {
             (Some(_), Some(_)) => {}
             (Some(_), None) => {
@@ -1452,7 +1696,7 @@ fn parse_eval(args: &[String]) -> Result<Command> {
             (None, Some(_)) => return Err(usage("eval with `--name` also needs `--class <name>`")),
             (None, None) => {
                 return Err(usage(
-                    "eval needs `--method <ref>` or `--class <name> --name <method>`",
+                    "eval needs `--method <ref>`, `--java '<snippet>'`, `--script <file.js>`, or `--class <name> --name <method>`",
                 ));
             }
         }
@@ -1488,6 +1732,11 @@ fn parse_eval(args: &[String]) -> Result<Command> {
         http_mocks,
         dump_artifacts,
         ignore_checksum,
+        load_stage2,
+        wildcard_mocks,
+        vfs_seeds,
+        package_override,
+        script: script_path,
     }))
 }
 
@@ -1504,6 +1753,12 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
     let mut use_runidbg = false;
     let mut runidbg_path: Option<PathBuf> = None;
     let mut mocks = Vec::new();
+    let mut wildcard_mocks: Vec<String> = Vec::new();
+    let mut vfs_seeds: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    let mut package_override: Option<String> = None;
+    let mut presets: Vec<String> = Vec::new();
+    let mut config_path: Option<PathBuf> = None;
+    let mut script_path: Option<PathBuf> = None;
     let mut wires = Vec::new();
     let mut overlays = Vec::new();
     let mut capture_calls = Vec::new();
@@ -1549,7 +1804,7 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
                     v.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
                         usage(format!("--fuel needs a positive integer, not `{v}`"))
                     })?;
-                if fuel.replace(n.min(MAX_UNPACK_FUEL)).is_some() {
+                if fuel.replace(n).is_some() {
                     return Err(usage("give `--fuel` once"));
                 }
             }
@@ -1617,7 +1872,49 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
             }
             "--mock" => {
                 let v = take_value(name, inline, &mut rest)?;
-                mocks.push(parse_mock_spec(v)?);
+                match parse_mock_or_wildcard(v)? {
+                    ParsedMock::Member(m) => mocks.push(m),
+                    ParsedMock::Wildcard(w) => wildcard_mocks.push(w),
+                }
+            }
+            "--preset" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.trim().is_empty() {
+                    return Err(usage("--preset needs a non-empty preset name"));
+                }
+                presets.push(v.to_owned());
+            }
+            "--vfs" => {
+                let v = take_value(name, inline, &mut rest)?;
+                vfs_seeds.push(parse_vfs_spec(v, None)?);
+            }
+            "--pkg" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.trim().is_empty() {
+                    return Err(usage("--pkg needs a non-empty package name"));
+                }
+                if package_override.replace(v.trim().to_owned()).is_some() {
+                    return Err(usage("give `--pkg` once"));
+                }
+            }
+            "--config" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.is_empty() {
+                    return Err(usage("--config needs a TOML scenario file path"));
+                }
+                if config_path.replace(PathBuf::from(v)).is_some() {
+                    return Err(usage("give `--config` once"));
+                }
+            }
+            "--script" => {
+                let v = take_value(name, inline, &mut rest)?;
+                if v.trim().is_empty() {
+                    return Err(usage("--script needs a JS script file path"));
+                }
+                if script_path.replace(PathBuf::from(v)).is_some() {
+                    return Err(usage("give `--script` once"));
+                }
+                use_runidbg = true;
             }
             "--wire" => {
                 let v = take_value(name, inline, &mut rest)?;
@@ -1661,6 +1958,75 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
         }
     }
 
+    if let Some(cfg_file) = config_path.as_deref() {
+        let cfg = load_scenario_config(cfg_file)?;
+        if path.is_none() {
+            path = cfg.apk;
+        }
+        if out_dir.is_none() {
+            out_dir = cfg.out_dir;
+        }
+        if script_path.is_none() {
+            if let Some(s) = cfg.script {
+                script_path = Some(s);
+                use_runidbg = true;
+            }
+        }
+        if app_class.is_none() {
+            if let Some(ac) = cfg.app_class {
+                app_class = Some(normalize_class_descriptor(&ac, "app_class")?);
+            }
+        }
+        if !run_on_create && cfg.run_on_create == Some(true) {
+            run_on_create = true;
+        }
+        if device.is_none() {
+            if let Some(d) = cfg.device {
+                device = Some(parse_device_preset(&d)?);
+            }
+        }
+        if package_override.is_none() {
+            package_override = cfg.pkg;
+        }
+        if fuel.is_none() {
+            fuel = cfg.fuel;
+        }
+        if depth.is_none() {
+            depth = cfg.depth.map(|n| n.min(MAX_DEPTH));
+        }
+        if min_sdk.is_none() {
+            min_sdk = cfg.min_sdk;
+        }
+        if !use_runidbg && cfg.runidbg == Some(true) {
+            use_runidbg = true;
+        }
+        if runidbg_path.is_none() {
+            runidbg_path = cfg.runidbg_path;
+        }
+        if !ignore_checksum && cfg.ignore_checksum == Some(true) {
+            ignore_checksum = true;
+        }
+
+        prepend_vec(&mut presets, cfg.presets);
+        prepend_vec(&mut overlays, cfg.overlays);
+        prepend_vec(&mut mocks, cfg.mocks);
+        prepend_vec(&mut wildcard_mocks, cfg.wildcard_mocks);
+        prepend_vec(&mut vfs_seeds, cfg.vfs_seeds);
+        prepend_vec(&mut wires, cfg.wires);
+        prepend_vec(&mut capture_calls, cfg.capture_calls);
+        prepend_vec(&mut http_mocks, cfg.http_mocks);
+    }
+
+    apply_vm_presets(
+        &presets,
+        &mut device,
+        &mut fuel,
+        &mut mocks,
+        &mut wildcard_mocks,
+        &mut vfs_seeds,
+        &mut http_mocks,
+    )?;
+
     let path = path.ok_or_else(|| usage("unpack needs an APK or DEX file"))?;
     let out_dir = out_dir.ok_or_else(|| usage("unpack needs -o <dir>"))?;
 
@@ -1684,7 +2050,108 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
         silent_logging,
         ignore_checksum,
         json,
+        wildcard_mocks,
+        vfs_seeds,
+        package_override,
+        script: script_path,
     }))
+}
+
+fn prepend_vec<T>(dst: &mut Vec<T>, mut prefix: Vec<T>) {
+    if prefix.is_empty() {
+        return;
+    }
+    prefix.append(dst);
+    *dst = prefix;
+}
+
+fn apply_vm_presets(
+    presets: &[String],
+    device: &mut Option<String>,
+    fuel: &mut Option<u64>,
+    mocks: &mut Vec<dexrs_plugin::EvalMock>,
+    wildcard_mocks: &mut Vec<String>,
+    vfs_seeds: &mut Vec<(String, Option<Vec<u8>>)>,
+    http_mocks: &mut Vec<dexrs_plugin::EvalHttpMock>,
+) -> Result<()> {
+    if presets.is_empty() {
+        return Ok(());
+    }
+    let bundle = expand_presets(presets)?;
+    if device.is_none() {
+        *device = bundle.default_device;
+    }
+    if fuel.is_none() {
+        if let Some(min_f) = bundle.min_fuel {
+            *fuel = Some(min_f);
+        }
+    }
+    prepend_vec(mocks, bundle.mocks);
+    prepend_vec(wildcard_mocks, bundle.wildcard_mocks);
+    prepend_vec(vfs_seeds, bundle.vfs_seeds);
+    prepend_vec(http_mocks, bundle.http_mocks);
+    Ok(())
+}
+
+const VM_USAGE: &str = "\
+usage: dexrs vm <subcommand> [options]
+
+subcommands:
+  classes [--filter <pat>] [--all] [--json]
+                             list classes, fields, and methods in ClassRegistry
+                             (add --all to include the full jdk::table catalog)
+
+options:
+  --filter <pat>             case-insensitive substring filter on class/member name
+  --all                      include pure-Rust and JVM-helper classes from jdk::table
+  --json                     emit machine-readable JSON
+  -h, --help                 this text";
+
+fn parse_vm(args: &[String]) -> Result<Command> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Ok(Command::Help(VM_USAGE));
+    };
+    match sub.as_str() {
+        "-h" | "--help" | "help" => Ok(Command::Help(VM_USAGE)),
+        "classes" => {
+            let mut filter: Option<String> = None;
+            let mut all = false;
+            let mut json = false;
+            let mut iter = rest.iter().map(String::as_str);
+            while let Some(arg) = iter.next() {
+                let (name, inline) = split_option(arg);
+                match name {
+                    "-h" | "--help" => return Ok(Command::Help(VM_USAGE)),
+                    "--all" => {
+                        no_value(name, inline)?;
+                        all = true;
+                    }
+                    "--json" => {
+                        no_value(name, inline)?;
+                        json = true;
+                    }
+                    "--filter" => {
+                        let v = take_value(name, inline, &mut iter)?;
+                        if filter.replace(v.to_owned()).is_some() {
+                            return Err(usage("give `--filter` once"));
+                        }
+                    }
+                    _ if is_option(arg) => {
+                        return Err(usage(format!("unknown option `{name}` for vm classes")));
+                    }
+                    _ => {
+                        if filter.replace(arg.to_owned()).is_some() {
+                            return Err(usage(format!("unexpected argument `{arg}`")));
+                        }
+                    }
+                }
+            }
+            Ok(Command::VmClasses { filter, all, json })
+        }
+        other => Err(usage(format!(
+            "unknown `vm` subcommand `{other}` (expected `classes`)"
+        ))),
+    }
 }
 
 fn parse_plugins(args: &[String]) -> Result<Command> {
@@ -3137,7 +3604,7 @@ mod tests {
             "--mock",
             "La/b;->key()I=7",
             "--fuel",
-            "999999999",
+            "99999999999",
             "--depth=128",
             "--trace",
             "--json",
@@ -3154,7 +3621,8 @@ mod tests {
         assert_eq!(e.method.as_deref(), Some("La/b;->foo(I)Ljava/lang/String;"));
         assert_eq!(e.args, vec!["42", "str:hi"]);
         assert_eq!(e.mocks.len(), 1);
-        assert_eq!(e.fuel, MAX_FUEL);
+        // `--fuel` is honored as given (99999999999), no upper cap.
+        assert_eq!(e.fuel, 99_999_999_999);
         assert_eq!(e.depth, MAX_DEPTH);
         assert!(e.trace && e.json && e.ignore_checksum);
         assert_eq!(e.jdk, JdkChoice::Off);
@@ -3264,7 +3732,7 @@ mod tests {
         assert_eq!(parse_err(&["eval"]), "eval needs a file");
         assert_eq!(
             parse_err(&["eval", "a.dex"]),
-            "eval needs `--method <ref>` or `--class <name> --name <method>`"
+            "eval needs `--method <ref>`, `--java '<snippet>'`, `--script <file.js>`, or `--class <name> --name <method>`"
         );
         assert_eq!(
             parse_err(&["eval", "a.dex", "--class", "a.B"]),
@@ -3625,7 +4093,7 @@ mod tests {
             "pkg.PackerApp",
             "--run-on-create",
             "--fuel",
-            "999999999",
+            "99999999999",
             "--depth=32",
             "--no-jdk-helper",
             "--min-sdk",
@@ -3654,7 +4122,8 @@ mod tests {
         assert_eq!(full.out_dir, PathBuf::from("stage2_out"));
         assert_eq!(full.app_class.as_deref(), Some("Lpkg/PackerApp;"));
         assert!(full.run_on_create);
-        assert_eq!(full.fuel, MAX_UNPACK_FUEL);
+        // `--fuel` is honored as given (99999999999), no upper cap.
+        assert_eq!(full.fuel, 99_999_999_999);
         assert_eq!(full.depth, 32);
         assert_eq!(full.jdk, JdkChoice::Off);
         assert_eq!(full.min_sdk, Some(28));
@@ -3682,6 +4151,47 @@ mod tests {
         assert!(
             parse_err(&["unpack", "packed.apk", "-o", "out", "--app-class", ""])
                 .contains("--app-class")
+        );
+
+        let Command::Unpack(scripted) = parse_ok(&[
+            "unpack",
+            "packed.apk",
+            "-o",
+            "out",
+            "--script",
+            "hooks.js",
+            "--preset",
+            "dexguard",
+        ]) else {
+            panic!("unpack scripted");
+        };
+        assert_eq!(scripted.script, Some(PathBuf::from("hooks.js")));
+        assert!(scripted.use_runidbg);
+        assert!(!scripted.mocks.is_empty());
+        assert!(!scripted.wildcard_mocks.is_empty());
+    }
+
+    #[test]
+    fn vm_classes_arguments() {
+        let Command::VmClasses { filter, all, json } = parse_ok(&["vm", "classes"]) else {
+            panic!("vm classes");
+        };
+        assert!(filter.is_none());
+        assert!(!all);
+        assert!(!json);
+
+        let Command::VmClasses { filter, all, json } =
+            parse_ok(&["vm", "classes", "--filter", "Concurrent", "--all", "--json"])
+        else {
+            panic!("vm classes json");
+        };
+        assert_eq!(filter.as_deref(), Some("Concurrent"));
+        assert!(all);
+        assert!(json);
+
+        assert_eq!(
+            parse_err(&["vm", "classes", "--json=1"]),
+            "option `--json` takes no value"
         );
     }
 }

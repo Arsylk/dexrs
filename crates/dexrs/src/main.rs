@@ -37,6 +37,10 @@ fn main() -> ExitCode {
             )));
         }
     };
+    let args = match dexrs::defaults::expand_args_from_env(&args) {
+        Ok(args) => args,
+        Err(e) => return fail(&e),
+    };
     let command = match cli::parse(&args) {
         Ok(command) => command,
         Err(e) => return fail(&e),
@@ -62,6 +66,9 @@ fn main() -> ExitCode {
         Command::Plugins => run(|out| dexrs::plugins::list(out)),
         Command::Eval(options) => run(|out| dexrs::commands::eval(&options, out).map(|_| ())),
         Command::Unpack(options) => run(|out| dexrs::commands::unpack(&options, out).map(|_| ())),
+        Command::VmClasses { filter, all, json } => {
+            run(|out| dexrs::commands::vm_config::vm_classes(filter.as_deref(), all, json, out))
+        }
         Command::Export(options) => run(|out| {
             dexrs::commands::export(&options, out).and_then(|r| {
                 verdict(r.first_error().map(|e| match e {

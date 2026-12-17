@@ -511,6 +511,15 @@ pub struct EvalOptions {
     /// Optional canned offline HTTP responses matched by URL prefix/substring when sandboxed
     /// code reads from `HttpURLConnection.getInputStream()`.
     pub http_mocks: Vec<EvalHttpMock>,
+    /// Class/package wildcard noop mock patterns (e.g. `"io.sentry.**"`, `"com.foo.Bar.*"`).
+    pub wildcard_mocks: Vec<String>,
+    /// Initial VFS overrides: `Some(bytes)` seeds a file at the path, `None` hides/deletes it.
+    pub vfs_seeds: VfsSeedList,
+    /// Optional Android package name override.
+    pub package_override: Option<String>,
+    /// Optional session-wide default member mocks applied to `setup_calls` and every
+    /// `eval_session_call` (per-call mocks take precedence).
+    pub session_mocks: Vec<EvalMock>,
 }
 
 impl Default for EvalOptions {
@@ -531,8 +540,170 @@ impl Default for EvalOptions {
             trace_exclude: Vec::new(),
             capture_calls: Vec::new(),
             http_mocks: Vec::new(),
+            wildcard_mocks: Vec::new(),
+            vfs_seeds: Vec::new(),
+            package_override: None,
+            session_mocks: Vec::new(),
         }
     }
+}
+
+/// Initial VFS seed/whiteout list: `Some(bytes)` seeds a file, `None` hides/whiteouts the path.
+pub type VfsSeedList = Vec<(String, Option<Vec<u8>>)>;
+
+/// Known composable sandbox preset bundle names supported across CLI, scripts, MCP, and LSP.
+pub const KNOWN_EVAL_PRESETS: &[&str] = &[
+    "clean-device",
+    "root-clean",
+    "telemetry-noop",
+    "net-offline",
+    "all-permissions",
+    "dexguard",
+];
+
+/// Accumulated sandbox defaults produced by expanding one or more [`KNOWN_EVAL_PRESETS`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EvalPresetBundle {
+    /// Concrete member mocks contributed by presets.
+    pub mocks: Vec<EvalMock>,
+    /// Class/package wildcard noop patterns contributed by presets.
+    pub wildcard_mocks: Vec<String>,
+    /// Initial VFS seeds or whiteouts (`None`) contributed by presets.
+    pub vfs_seeds: VfsSeedList,
+    /// Canned offline HTTP responses contributed by presets.
+    pub http_mocks: Vec<EvalHttpMock>,
+    /// Default device profile applied when the caller did not specify one explicitly.
+    pub default_device: Option<String>,
+    /// Minimum fuel floor applied when the caller kept the default fuel budget.
+    pub min_fuel: Option<u64>,
+}
+
+/// Expands one or more composable preset bundle names (`clean-device`, `root-clean`,
+/// `telemetry-noop`, `net-offline`, `all-permissions`, `dexguard`) into an [`EvalPresetBundle`].
+///
+/// # Errors
+///
+/// Returns an error message when an unknown preset name is supplied.
+pub fn expand_eval_presets(names: &[String]) -> std::result::Result<EvalPresetBundle, String> {
+    let mut out = EvalPresetBundle::default();
+    for raw in names {
+        apply_one_eval_preset(raw.trim(), &mut out)?;
+    }
+    Ok(out)
+}
+
+fn preset_str_value(s: &str) -> WireValue {
+    WireValue::String(s.encode_utf16().collect::<Vec<u16>>().into_boxed_slice())
+}
+
+fn apply_one_eval_preset(
+    name: &str,
+    out: &mut EvalPresetBundle,
+) -> std::result::Result<(), String> {
+    match name.to_ascii_lowercase().as_str() {
+        "clean-device" => {
+            if out.default_device.is_none() {
+                out.default_device = Some("pixel8pro".to_owned());
+            }
+            out.mocks.push(EvalMock {
+                member: MemberRef::new("Landroid/os/Debug;", "isDebuggerConnected", "()Z"),
+                return_value: WireValue::Boolean(false),
+            });
+            out.mocks.push(EvalMock {
+                member: MemberRef::new("Landroid/os/Debug;", "waitingForDebugger", "()Z"),
+                return_value: WireValue::Boolean(false),
+            });
+            out.mocks.push(EvalMock {
+                member: MemberRef::new("Landroid/os/Build;", "TAGS", "Ljava/lang/String;"),
+                return_value: preset_str_value("release-keys"),
+            });
+            out.mocks.push(EvalMock {
+                member: MemberRef::new("Landroid/os/Build;", "TYPE", "Ljava/lang/String;"),
+                return_value: preset_str_value("user"),
+            });
+        }
+        "root-clean" => {
+            for su_path in [
+                "/system/bin/su",
+                "/system/xbin/su",
+                "/sbin/su",
+                "/su/bin/su",
+                "/data/local/su",
+                "/data/local/bin/su",
+                "/data/local/xbin/su",
+                "/system/app/Superuser.apk",
+                "/sbin/.magisk",
+                "/data/adb/magisk",
+            ] {
+                out.vfs_seeds.push((su_path.to_owned(), None));
+            }
+            out.wildcard_mocks
+                .push("com.scottyab.rootbeer.**".to_owned());
+        }
+        "telemetry-noop" => {
+            for pat in [
+                "io.sentry.**",
+                "com.google.firebase.analytics.**",
+                "com.google.firebase.crashlytics.**",
+                "com.appsflyer.**",
+                "com.adjust.sdk.**",
+                "com.facebook.appevents.**",
+                "com.datadog.android.**",
+                "com.bugsnag.android.**",
+                "com.mixpanel.android.**",
+                "com.amplitude.**",
+                "com.segment.analytics.**",
+            ] {
+                out.wildcard_mocks.push(pat.to_owned());
+            }
+        }
+        "net-offline" => {
+            out.http_mocks.push(EvalHttpMock {
+                url_prefix: Box::from(""),
+                status: 200,
+                body: b"{}".to_vec(),
+            });
+        }
+        "all-permissions" => {
+            out.mocks.push(EvalMock {
+                member: MemberRef::new(
+                    "Landroid/content/Context;",
+                    "checkSelfPermission",
+                    "(Ljava/lang/String;)I",
+                ),
+                return_value: WireValue::Int(0),
+            });
+            out.mocks.push(EvalMock {
+                member: MemberRef::new(
+                    "Landroid/content/Context;",
+                    "checkCallingOrSelfPermission",
+                    "(Ljava/lang/String;)I",
+                ),
+                return_value: WireValue::Int(0),
+            });
+            out.mocks.push(EvalMock {
+                member: MemberRef::new(
+                    "Landroid/content/pm/PackageManager;",
+                    "checkPermission",
+                    "(Ljava/lang/String;Ljava/lang/String;)I",
+                ),
+                return_value: WireValue::Int(0),
+            });
+        }
+        "dexguard" => {
+            apply_one_eval_preset("clean-device", out)?;
+            apply_one_eval_preset("root-clean", out)?;
+            apply_one_eval_preset("telemetry-noop", out)?;
+            out.min_fuel = Some(out.min_fuel.unwrap_or(0).max(50_000_000));
+        }
+        _ => {
+            return Err(format!(
+                "unknown preset `{name}`: expected one of {}",
+                KNOWN_EVAL_PRESETS.join(", ")
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// One canned offline HTTP response for sandboxed `HttpURLConnection` calls (never opens a real
@@ -760,6 +931,10 @@ pub enum EvalEventKind {
     ProcessExec,
     /// A tapped method call matching `EvalOptions::capture_calls` (arguments + return value).
     CallCapture,
+    /// A Java exception raised inside the sandbox (framework- or guest-thrown), with where it
+    /// was thrown and which frame caught it: shows the real failure behind a guest that
+    /// swallows or re-wraps errors.
+    Exception,
 }
 
 impl EvalEventKind {
@@ -772,6 +947,7 @@ impl EvalEventKind {
             Self::SocketConnect => "socket_connect",
             Self::ProcessExec => "process_exec",
             Self::CallCapture => "call_capture",
+            Self::Exception => "exception",
         }
     }
 }

@@ -6546,3 +6546,140 @@ fn eval_cli_accepts_unpacked_apk_directory() {
         run.stderr
     );
 }
+
+#[cfg(all(feature = "vm", feature = "server"))]
+#[test]
+fn eval_reloads_captured_stage2_dex_and_runs_its_code() {
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available");
+        return;
+    }
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-stage2-reload");
+    let Some(stage2_dex_path) = compile_java_to_dex(
+        &scratch,
+        "stage2",
+        "Hidden.java",
+        r#"
+package hidden;
+
+public class Hidden {
+    public static String secret(String seed) {
+        return new StringBuilder(seed).reverse().toString() + "-" + Hidden.class.getClassLoader().getClass().getName();
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let stage2 = std::fs::read(&stage2_dex_path).unwrap();
+    let enc: Vec<u8> = stage2.iter().map(|&b| b ^ 0x5A).collect();
+
+    let Some(stage1_dex_path) = compile_java_to_dex(
+        &scratch,
+        "stage1",
+        "Loader.java",
+        r#"
+package pkg;
+
+import android.content.Context;
+import dalvik.system.InMemoryDexClassLoader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+
+public class Loader {
+    public static String run(Context ctx) throws Exception {
+        InputStream in = ctx.getAssets().open("p.bin");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[256];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+        }
+        byte[] b = out.toByteArray();
+        for (int i = 0; i < b.length; i++) {
+            b[i] ^= 0x5A;
+        }
+        ByteBuffer direct = ByteBuffer.allocateDirect(b.length);
+        direct.put(b);
+        direct.position(0);
+        ClassLoader cl = new InMemoryDexClassLoader(direct, Loader.class.getClassLoader());
+        boolean hiddenFromApp;
+        try {
+            Class.forName("hidden.Hidden");
+            hiddenFromApp = false;
+        } catch (ClassNotFoundException e) {
+            hiddenFromApp = true;
+        }
+        Class<?> c = cl.loadClass("hidden/Hidden");
+        String s = (String) c.getMethod("secret", String.class).invoke(null, "abc");
+        return s + ":" + hiddenFromApp;
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let stage1 = std::fs::read(&stage1_dex_path).unwrap();
+    let axml = build_synthetic_pkg_axml("com.test.reload", 26);
+    let apk = scratch.join("reload.apk");
+    std::fs::write(
+        &apk,
+        stored_zip(&[
+            (b"classes.dex", &stage1),
+            (b"AndroidManifest.xml", &axml),
+            (b"assets/p.bin", &enc),
+        ]),
+    )
+    .unwrap();
+
+    let common = [
+        "eval",
+        apk.to_str().unwrap(),
+        "--method",
+        "Lpkg/Loader;->run(Landroid/content/Context;)Ljava/lang/String;",
+        "--arg",
+        "context:",
+        "--no-jdk-helper",
+        "--fuel",
+        "50000000",
+        "--json",
+    ];
+    let run = dexrs(common);
+    assert_eq!(
+        run.code, 0,
+        "stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    let report = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+    assert_eq!(
+        report
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("returned"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("cba-dalvik.system.InMemoryDexClassLoader:true"),
+        "{}",
+        run.stdout
+    );
+
+    // `--no-stage2` keeps the old behaviour: a refusal naming the captured class.
+    let mut off: Vec<&str> = common.to_vec();
+    off.push("--no-stage2");
+    let run_off = dexrs(off);
+    assert_eq!(run_off.code, 0, "stderr: {}", run_off.stderr);
+    assert!(
+        run_off
+            .stdout
+            .contains("stage-2 dynamic DEX class hidden.Hidden"),
+        "{}",
+        run_off.stdout
+    );
+}

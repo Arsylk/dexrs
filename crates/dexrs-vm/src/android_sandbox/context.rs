@@ -22,6 +22,25 @@ impl Evaluator<'_, '_> {
             return refuse(Reason::Unmodelled, "loadLibrary missing argument");
         };
         let lib_name = self.read_str_req(&arg, "loadLibrary(null)")?;
+        if is_path {
+            // If loading an unlinked/duped `/proc/.../fd/<N>` path, materialize its bytes into
+            // the sandbox VFS under `lib_name` so native bridges (`runidbg`) can stage and load it.
+            if let Some(fd_str) = lib_name
+                .rsplit_once("/fd/")
+                .map(|(_, tail)| tail)
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            {
+                if let Ok(fd_num) = fd_str.parse::<i32>() {
+                    let fd_bytes = self.sandbox.as_ref().and_then(|sb| {
+                        let (orig_path, snap) = sb.android.open_fds.get(&fd_num)?;
+                        snap.clone().or_else(|| sb.vfs.read_rc(orig_path))
+                    });
+                    if let (Some(bytes), Some(sb)) = (fd_bytes, self.sandbox.as_mut()) {
+                        let _ = sb.vfs.write_bytes(&lib_name, &bytes, false);
+                    }
+                }
+            }
+        }
         if self.in_jni_bridge {
             return refuse(Reason::Unmodelled, "nested native library load re-entry");
         }
@@ -54,7 +73,104 @@ impl Evaluator<'_, '_> {
         desc: &str,
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
+        if let Some(handler) = crate::registry::registry().static_method(class, name, desc) {
+            return Some(handler(self, class, name, desc, args));
+        }
         match (class, name, desc) {
+            ("Landroid/system/Os;", "gettid" | "getpid", "()I") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::I32(10_001))))
+            }
+            ("Landroid/system/Os;", "getuid" | "geteuid" | "getgid" | "getegid", "()I") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::I32(10_000))))
+            }
+            (
+                "Landroid/system/Os;",
+                "dup",
+                "(Ljava/io/FileDescriptor;)Ljava/io/FileDescriptor;",
+            ) => {
+                let fd_arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if fd_arg.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            Some("fd == null"),
+                            "Os.dup(null)",
+                        );
+                    }
+                    let old_fd = match self.android_obj(&fd_arg) {
+                        Some(AndroidObj::FileDescriptor { fd }) => *fd,
+                        _ => return refuse(Reason::Unmodelled, "Os.dup non-FileDescriptor"),
+                    };
+                    let new_fd = if let Some(sb) = self.sandbox.as_mut() {
+                        let n = 20_000i32.saturating_add(sb.android.next_dup_fd);
+                        sb.android.next_dup_fd = sb.android.next_dup_fd.saturating_add(1);
+                        if let Some((orig_path, snap)) = sb.android.open_fds.get(&old_fd).cloned() {
+                            let bytes = snap.or_else(|| sb.vfs.read_rc(&orig_path));
+                            sb.android.open_fds.insert(n, (orig_path, bytes));
+                        }
+                        n
+                    } else {
+                        old_fd.saturating_add(1000)
+                    };
+                    self.alloc_android_obj(
+                        "Ljava/io/FileDescriptor;",
+                        AndroidObj::FileDescriptor { fd: new_fd },
+                    )
+                    .map(Some)
+                })())
+            }
+            ("Landroid/system/Os;", "close", "(Ljava/io/FileDescriptor;)V") => {
+                let fd_arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    if let Some(AndroidObj::FileDescriptor { fd }) = self.android_obj(&fd_arg) {
+                        let fd_num = *fd;
+                        if let Some(sb) = self.sandbox.as_mut() {
+                            sb.android.open_fds.remove(&fd_num);
+                        }
+                    }
+                    Ok(None)
+                })())
+            }
+            ("Landroid/system/Os;", "remove", "(Ljava/lang/String;)V") => {
+                let path_arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let p = self.read_str_req(&path_arg, "Os.remove(null)")?;
+                    if let Some(sb) = self.sandbox.as_mut() {
+                        let _ = sb.vfs.delete(&p);
+                    }
+                    Ok(None)
+                })())
+            }
+            ("Landroid/system/Os;", "chmod", "(Ljava/lang/String;I)V") => {
+                Some(self.charge(1).map(|()| None))
+            }
+            ("Landroid/system/Os;", "readlink", "(Ljava/lang/String;)Ljava/lang/String;") => {
+                let path_arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let p = self.read_str_req(&path_arg, "Os.readlink(null)")?;
+                    if let Some(fd_str) = p
+                        .rsplit_once("/fd/")
+                        .map(|(_, tail)| tail)
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                    {
+                        if let Ok(fd_num) = fd_str.parse::<i32>() {
+                            if let Some(orig) = self
+                                .sandbox
+                                .as_ref()
+                                .and_then(|sb| sb.android.open_fds.get(&fd_num))
+                                .map(|(orig_path, _)| orig_path.clone())
+                            {
+                                return self.alloc_str(&orig).map(Some);
+                            }
+                        }
+                    }
+                    self.alloc_str(&p).map(Some)
+                })())
+            }
             (
                 "Landroid/provider/Settings$Secure;",
                 "getString",
@@ -80,6 +196,207 @@ impl Evaluator<'_, '_> {
                 let cap = args.first()?.clone();
                 let direct = name == "allocateDirect";
                 Some(self.nio_byte_buffer_allocate(&cap, direct))
+            }
+            (
+                "Ljava/util/concurrent/ConcurrentHashMap;",
+                "newKeySet",
+                "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;"
+                | "(I)Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
+            ) => Some((|| {
+                self.charge(1)?;
+                if let Some(cap) = args.first().and_then(EvalValue::as_i32) {
+                    if cap < 0 {
+                        return self.throw_runtime(
+                            "Ljava/lang/IllegalArgumentException;",
+                            None,
+                            "ConcurrentHashMap.newKeySet negative capacity",
+                        );
+                    }
+                }
+                self.alloc_android_obj(
+                    "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
+                    AndroidObj::HashSet { items: Vec::new() },
+                )
+                .map(Some)
+            })()),
+            ("Landroid/app/Application;", "getProcessName", "()Ljava/lang/String;") => {
+                let pkg = self.effective_package_name();
+                Some(self.charge(1).and_then(|()| self.alloc_str(&pkg).map(Some)))
+            }
+            (
+                "Ljava/lang/String;",
+                "join",
+                "(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;",
+            ) => {
+                let delim_val = args.first()?.clone();
+                let iter_val = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let delim = self.read_str_req(&delim_val, "String.join null delimiter")?;
+                    if iter_val.is_null() {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "String.join null elements",
+                        );
+                    }
+                    let elems: Vec<EvalValue> = match self.android_obj(&iter_val) {
+                        Some(AndroidObj::ArrayList(v)) => v.clone(),
+                        Some(AndroidObj::HashSet { items }) => items.clone(),
+                        _ => return refuse(Reason::Unmodelled, "String.join unsupported Iterable"),
+                    };
+                    let mut out = String::new();
+                    for (i, item) in elems.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(&delim);
+                        }
+                        if item.is_null() {
+                            out.push_str("null");
+                        } else if let Some(s) = self.read_str_opt(item)? {
+                            out.push_str(&s);
+                        } else {
+                            return refuse(Reason::Unmodelled, "String.join non-string element");
+                        }
+                    }
+                    self.alloc_str(&out).map(Some)
+                })())
+            }
+            (
+                "Ljava/net/InetAddress;",
+                "getByAddress",
+                "([B)Ljava/net/InetAddress;" | "(Ljava/lang/String;[B)Ljava/net/InetAddress;",
+            ) => {
+                let (host_arg, bytes_arg) = if desc.starts_with("([B)") {
+                    (None, args.first()?.clone())
+                } else {
+                    (args.first().cloned(), args.get(1)?.clone())
+                };
+                Some((|| {
+                    self.charge(1)?;
+                    let raw: Vec<u8> = match self.heap.array_of(&bytes_arg) {
+                        Ok(Some(a)) => match &a.data {
+                            ArrData::B(b) => b.iter().map(|&x| x as u8).collect(),
+                            _ => return refuse(Reason::Unmodelled, "InetAddress.getByAddress"),
+                        },
+                        _ => {
+                            return self.throw_runtime(
+                                "Ljava/net/UnknownHostException;",
+                                Some("addr is of illegal length"),
+                                "InetAddress.getByAddress(null)",
+                            );
+                        }
+                    };
+                    let ip_str = match raw.as_slice() {
+                        [a, b, c, d] => format!("{a}.{b}.{c}.{d}"),
+                        s if s.len() == 16 => {
+                            let parts: Vec<String> = s
+                                .chunks_exact(2)
+                                .filter_map(|c| {
+                                    let [hi, lo] = *c else { return None };
+                                    Some(format!("{:x}", u16::from_be_bytes([hi, lo])))
+                                })
+                                .collect();
+                            parts.join(":")
+                        }
+                        _ => {
+                            return self.throw_runtime(
+                                "Ljava/net/UnknownHostException;",
+                                Some("addr is of illegal length"),
+                                "InetAddress.getByAddress bad length",
+                            );
+                        }
+                    };
+                    let host = match host_arg {
+                        Some(ref h) if !h.is_null() => {
+                            self.read_str_opt(h)?.unwrap_or_else(|| ip_str.clone())
+                        }
+                        _ => ip_str.clone(),
+                    };
+                    self.alloc_android_obj(
+                        "Ljava/net/InetAddress;",
+                        AndroidObj::InetAddr { host, ip: ip_str },
+                    )
+                    .map(Some)
+                })())
+            }
+            (
+                "Landroid/system/Os;",
+                "stat" | "lstat",
+                "(Ljava/lang/String;)Landroid/system/StructStat;",
+            ) => {
+                let path_arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let raw = self.read_str_req(&path_arg, "Os.stat(null)")?;
+                    let abs = self.resolve_vfs_path(&raw);
+                    let size = if let Some(b) =
+                        self.sandbox.as_ref().and_then(|sb| sb.vfs.read_rc(&abs))
+                    {
+                        b.len() as i64
+                    } else if let Some(b) = self.virtual_native_lib_file(&raw) {
+                        b.len() as i64
+                    } else {
+                        0i64
+                    };
+                    let mode = if self
+                        .sandbox
+                        .as_ref()
+                        .is_some_and(|sb| sb.vfs.is_directory(&abs))
+                    {
+                        0o04_0755
+                    } else {
+                        0o10_0644
+                    };
+                    self.alloc_native(crate::registry::builtins::make_native(
+                        crate::registry::builtins::StructStatObj {
+                            size,
+                            mode,
+                            mtime: 1_700_000_000,
+                            uid: 10_000,
+                            gid: 10_000,
+                            ino: 1,
+                            dev: 1,
+                        },
+                    ))
+                    .map(Some)
+                })())
+            }
+            (
+                "Landroid/system/Os;",
+                "fstat",
+                "(Ljava/io/FileDescriptor;)Landroid/system/StructStat;",
+            ) => {
+                let fd_arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let fd_num = match self.android_obj(&fd_arg) {
+                        Some(AndroidObj::FileDescriptor { fd }) => *fd,
+                        _ => -1,
+                    };
+                    let size = self
+                        .sandbox
+                        .as_ref()
+                        .and_then(|sb| {
+                            sb.android.open_fds.get(&fd_num).and_then(|(p, snap)| {
+                                snap.as_ref()
+                                    .map(|b| b.len() as i64)
+                                    .or_else(|| sb.vfs.read_rc(p).map(|b| b.len() as i64))
+                            })
+                        })
+                        .unwrap_or(0);
+                    self.alloc_native(crate::registry::builtins::make_native(
+                        crate::registry::builtins::StructStatObj {
+                            size,
+                            mode: 0o10_0644,
+                            mtime: 1_700_000_000,
+                            uid: 10_000,
+                            gid: 10_000,
+                            ino: i64::from(fd_num.max(1)),
+                            dev: 1,
+                        },
+                    ))
+                    .map(Some)
+                })())
             }
             ("Landroid/os/Build;", "getSerial", "()Ljava/lang/String;") => Some(
                 self.charge(1)
@@ -127,6 +444,46 @@ impl Evaluator<'_, '_> {
             }
             ("Landroid/os/Process;", "myPid" | "myTid", "()I") => {
                 Some(self.charge(1).map(|()| Some(EvalValue::I32(10_001))))
+            }
+            (
+                "Landroid/os/Process;",
+                "getGidForName" | "getUidForName",
+                "(Ljava/lang/String;)I",
+            ) => {
+                let arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let Some(n) = self.read_str_opt(&arg)? else {
+                        return self.throw_runtime(
+                            "Ljava/lang/NullPointerException;",
+                            None,
+                            "getGidForName(null)",
+                        );
+                    };
+                    // bionic `android_ids` (system/core/libcutils/include/private/android_filesystem_config.h):
+                    // the AID names a zygote-forked app may resolve; anything else answers -1.
+                    let id = match n.as_str() {
+                        "root" => 0,
+                        "system" => 1000,
+                        "radio" => 1001,
+                        "bluetooth" => 1002,
+                        "graphics" => 1003,
+                        "input" => 1004,
+                        "audio" => 1005,
+                        "camera" => 1006,
+                        "log" => 1007,
+                        "media" => 1013,
+                        "shell" => 2000,
+                        "cache" => 2001,
+                        "net_bt_admin" => 3001,
+                        "net_bt" => 3002,
+                        "inet" => 3003,
+                        "net_raw" => 3004,
+                        "nobody" => 9999,
+                        _ => -1,
+                    };
+                    Ok(Some(EvalValue::I32(id)))
+                })())
             }
             ("Landroid/os/Process;", "myUid", "()I") => {
                 Some(self.charge(1).map(|()| Some(EvalValue::I32(10_123))))
@@ -269,6 +626,66 @@ impl Evaluator<'_, '_> {
                 );
                 Ok(Some(EvalValue::I64(ms)))
             })()),
+            ("Ljava/lang/System;", "identityHashCode", "(Ljava/lang/Object;)I") => {
+                let o = args.first()?.clone();
+                Some(self.charge(1).map(|()| {
+                    Some(EvalValue::I32(match o {
+                        EvalValue::Ref(id) => super::sandbox_identity_hash(id),
+                        // Class objects are canonical per descriptor in the sandbox.
+                        EvalValue::Class(desc) => super::sandbox_class_identity_hash(&desc),
+                        _ => 0,
+                    }))
+                }))
+            }
+            (
+                "Ljava/lang/System;",
+                "getProperty",
+                "(Ljava/lang/String;)Ljava/lang/String;"
+                | "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            ) => {
+                let key_arg = args.first()?.clone();
+                let def_arg = args.get(1).cloned();
+                Some((|| {
+                    self.charge(1)?;
+                    let key = self.read_str_req(&key_arg, "System.getProperty(null)")?;
+                    if key.is_empty() {
+                        return self.throw_runtime(
+                            "Ljava/lang/IllegalArgumentException;",
+                            Some("key can't be empty"),
+                            "System.getProperty(\"\")",
+                        );
+                    }
+                    let pkg = self.effective_package_name();
+                    match android_system_property(&key, &pkg) {
+                        Some(v) => self.alloc_str(&v).map(Some),
+                        None => Ok(Some(def_arg.unwrap_or(EvalValue::Null))),
+                    }
+                })())
+            }
+            // `Math.random()`: `nextDouble()` of one process-wide generator, deterministic in
+            // the sandbox (never in `EvalMode::PureFold`, where the row has no model).
+            ("Ljava/lang/Math;" | "Ljava/lang/StrictMath;", "random", "()D") => Some((|| {
+                self.charge(1)?;
+                let Some(sb) = self.sandbox.as_mut() else {
+                    return refuse(Reason::Unmodelled, "Math.random outside the sandbox");
+                };
+                let state = if let Some(s) = sb.android.math_random_state {
+                    s
+                } else {
+                    let n = sb.android.next_random_seed;
+                    sb.android.next_random_seed = n.wrapping_add(1);
+                    let seed = 0x5A17_0000_0000_0001u64 ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    crate::jdk::random::scramble(seed as i64)
+                };
+                let (s1, hi) = crate::jdk::random::next(state, 26);
+                let (s2, lo) = crate::jdk::random::next(s1, 27);
+                sb.android.math_random_state = Some(s2);
+                // `Random.nextDouble`: a 53-bit integer, exact in an `f64`, scaled by 2^-53.
+                #[allow(clippy::cast_precision_loss, reason = "53-bit value, exact in f64")]
+                let v = ((i64::from(hi) << 27) + i64::from(lo)) as f64 * f64::powi(2.0, -53);
+                Ok(Some(EvalValue::double(v)))
+            })(
+            )),
             ("Ljava/lang/System;", "nanoTime", "()J") => Some((|| {
                 self.charge(1)?;
                 let ns = self.sandbox.as_mut().map_or(
@@ -496,9 +913,12 @@ impl Evaluator<'_, '_> {
     ) -> Option<EvalResult<Option<EvalValue>>> {
         let recv = args.first()?.clone();
         match (name, desc) {
-            ("<init>", "()V" | "(Landroid/content/Context;)V") | ("onCreate", "()V") => {
-                Some(self.charge(1).map(|()| None))
-            }
+            ("<init>", "()V" | "(Landroid/content/Context;)V")
+            | ("onCreate", "()V")
+            | (
+                "registerActivityLifecycleCallbacks" | "unregisterActivityLifecycleCallbacks",
+                "(Landroid/app/Application$ActivityLifecycleCallbacks;)V",
+            ) => Some(self.charge(1).map(|()| None)),
             ("attachBaseContext", "(Landroid/content/Context;)V") => {
                 let base = args.get(1).cloned();
                 Some((|| {
@@ -512,12 +932,13 @@ impl Evaluator<'_, '_> {
             }
             ("getPackageName", "()Ljava/lang/String;") => {
                 let has_apk_ctx = self.sandbox.as_ref().is_some_and(|s| s.apk_ctx.is_some());
-                let pkg = self
-                    .sandbox
-                    .as_ref()
-                    .and_then(|s| s.apk_ctx)
-                    .and_then(|c| c.package_name())
-                    .map(str::to_owned);
+                let pkg = self.policy.sandbox.package_override.clone().or_else(|| {
+                    self.sandbox
+                        .as_ref()
+                        .and_then(|s| s.apk_ctx)
+                        .and_then(|c| c.package_name())
+                        .map(str::to_owned)
+                });
                 Some((|| {
                     self.charge(1)?;
                     if let Some(p) = pkg {
@@ -808,10 +1229,21 @@ impl Evaluator<'_, '_> {
             AndroidObj::Bundle(_) => self.try_bundle_call(recv_id, name, desc, args),
             AndroidObj::Intent { .. } => self.try_intent_call(recv_id, name, desc, args),
             AndroidObj::Uri(raw) => self.try_uri_call(raw, name, desc, args),
-            AndroidObj::File(path) => self.try_file_call(path, name, desc),
+            AndroidObj::File(path) => self.try_file_call(path, name, desc, args),
             AndroidObj::Path(path) => self.try_nio_path_call(path, name, desc),
             AndroidObj::ArrayList(_) => self.try_array_list_call(recv_id, name, desc, args),
             AndroidObj::ListIter { .. } => self.try_list_iter_call(recv_id, name, desc),
+            AndroidObj::HashMap { .. }
+                if self.heap.runtime_desc(&EvalValue::Ref(recv_id)).as_deref()
+                    == Some("Ljava/util/concurrent/ConcurrentHashMap;")
+                    && concurrent_map_null_arg(name, desc, args) =>
+            {
+                Some(self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    None,
+                    "ConcurrentHashMap null key/value",
+                ))
+            }
             AndroidObj::HashMap { .. } => self
                 .try_hash_map_call(recv_id, name, desc, args)
                 .or_else(|| self.try_array_map_extra_call(recv_id, name, desc, args)),
@@ -845,13 +1277,35 @@ impl Evaluator<'_, '_> {
             AndroidObj::FileInputStream { .. } => {
                 self.try_file_input_stream_call(recv_id, name, desc, args)
             }
+            AndroidObj::RandomAccessFile { .. } => {
+                self.try_random_access_file_call(recv_id, name, desc, args)
+            }
+            AndroidObj::FileChannel { .. } => self.try_file_channel_call(recv_id, name, desc, args),
+            AndroidObj::FileLock { .. } => self.try_file_lock_call(recv_id, name, desc),
             AndroidObj::ByteArrayOutputStream { .. } => {
                 self.try_byte_array_output_stream_call(recv_id, name, desc, args)
             }
             AndroidObj::ZipFile { .. } => self.try_zip_file_call(recv_id, name, desc, args),
+            AndroidObj::CharsetDecoder(cs) => self.try_charset_decoder_call(*cs, name, desc, args),
             AndroidObj::NioByteBuffer { .. } => {
                 self.try_nio_byte_buffer_call(recv_id, name, desc, args)
             }
+            AndroidObj::Native(handle) => {
+                let cls = handle.borrow().class_desc();
+                let handler = crate::registry::registry().instance_method(cls, name, desc)?;
+                Some(handler(self, recv_id, handle, name, desc, args))
+            }
+            AndroidObj::ZipInflater { .. } => match (name, desc) {
+                ("end" | "reset", "()V") => Some(self.charge(1).map(|()| None)),
+                _ => None,
+            },
+            AndroidObj::FileDescriptor { fd } => match (name, desc) {
+                ("sync", "()V") => Some(self.charge(1).map(|()| None)),
+                ("valid", "()Z") => {
+                    Some(self.charge(1).map(|()| Some(EvalValue::boolean(*fd >= 0))))
+                }
+                _ => None,
+            },
             AndroidObj::ZipInputStream { .. } => {
                 self.try_zip_input_stream_call(recv_id, name, desc, args)
             }
@@ -1616,4 +2070,72 @@ impl Evaluator<'_, '_> {
         };
         Some(val.to_owned())
     }
+
+    pub(crate) fn byte_order_singleton(&mut self, little_endian: bool) -> EvalResult<EvalValue> {
+        let cached = self.sandbox.as_ref().and_then(|sb| {
+            if little_endian {
+                sb.android.byte_order_le
+            } else {
+                sb.android.byte_order_be
+            }
+        });
+        if let Some(id) = cached {
+            return Ok(EvalValue::Ref(id));
+        }
+        let val = self.alloc_native(crate::registry::builtins::make_native(
+            crate::registry::builtins::ByteOrderObj { little_endian },
+        ))?;
+        if let (EvalValue::Ref(id), Some(sb)) = (&val, self.sandbox.as_mut()) {
+            if little_endian {
+                sb.android.byte_order_le = Some(*id);
+            } else {
+                sb.android.byte_order_be = Some(*id);
+            }
+        }
+        Ok(val)
+    }
+}
+
+/// Whether a `ConcurrentHashMap` call passes a `null` key or value, which it rejects with
+/// `NullPointerException` (unlike `HashMap`).
+fn concurrent_map_null_arg(name: &str, desc: &str, args: &[EvalValue]) -> bool {
+    let n = match (name, desc) {
+        ("put" | "putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => 2,
+        (
+            "get" | "containsKey" | "remove",
+            "(Ljava/lang/Object;)Ljava/lang/Object;" | "(Ljava/lang/Object;)Z",
+        )
+        | ("containsValue", "(Ljava/lang/Object;)Z") => 1,
+        _ => 0,
+    };
+    args.iter().skip(1).take(n).any(EvalValue::is_null)
+}
+
+/// The `System.getProperty` values ART's `System.initUnchangeableSystemProperties` and the
+/// zygote set for an arm64 app process of package `pkg` (`None` for an unset key).
+fn android_system_property(key: &str, pkg: &str) -> Option<String> {
+    let v = match key {
+        "java.io.tmpdir" => return Some(format!("/data/user/0/{pkg}/cache")),
+        "user.home" | "user.name" | "java.specification.vendor" | "java.vm.vendor.url" => "",
+        "user.dir" | "java.home" | "file.separator" => "/",
+        "path.separator" => ":",
+        "line.separator" => "\n",
+        "file.encoding" | "sun.jnu.encoding" | "native.encoding" => "UTF-8",
+        "java.vm.name" => "Dalvik",
+        "java.vm.vendor" | "java.vendor" => "The Android Project",
+        "java.vm.version" => "2.1.0",
+        "java.vm.specification.version" | "java.specification.version" => "0.9",
+        "java.version" => "0",
+        "java.class.version" => "50.0",
+        "java.class.path" => ".",
+        "java.library.path" => "/system/lib64:/system_ext/lib64",
+        "java.vendor.url" => "http://www.android.com/",
+        "os.name" => "Linux",
+        "os.arch" => "aarch64",
+        "os.version" => "6.1.75-android14-11",
+        "http.agent" => "Dalvik/2.1.0 (Linux; U; Android 14)",
+        "android.icu.library.version" => "72.1",
+        _ => return None,
+    };
+    Some(v.to_owned())
 }

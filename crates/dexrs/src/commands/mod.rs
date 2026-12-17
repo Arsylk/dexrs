@@ -18,11 +18,14 @@ pub mod mcp;
 pub(crate) mod render;
 #[cfg(feature = "vm")]
 pub mod runidbg;
+#[cfg(all(feature = "vm", unix))]
+pub mod script_session;
 #[cfg(feature = "server")]
 pub mod serve;
 #[cfg(feature = "server")]
 pub mod server_hooks;
 pub mod unpack;
+pub mod vm_config;
 
 pub use classset::{
     ClassSetOptions, ClassSetProblem, ClassSetProblemKind, ClassSetSummary, InputKind,

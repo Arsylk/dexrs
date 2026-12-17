@@ -510,6 +510,27 @@ impl Evaluator<'_, '_> {
                 };
                 Ok(Some(EvalValue::I32(len)))
             })()),
+            ("keys", "()Ljava/util/Iterator;") => Some((|| {
+                self.charge(1)?;
+                let keys: Vec<String> = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::JsonObject(map)) => map.keys().cloned().collect(),
+                    _ => Vec::new(),
+                };
+                let mut items = Vec::with_capacity(keys.len());
+                for k in keys {
+                    items.push(self.alloc_str(&k)?);
+                }
+                let list_val =
+                    self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(items))?;
+                let EvalValue::Ref(list_id) = list_val else {
+                    return refuse(Reason::Unmodelled, "JSONObject.keys list");
+                };
+                self.alloc_android_obj(
+                    "Ljava/util/Iterator;",
+                    AndroidObj::ListIter { list_id, idx: 0 },
+                )
+                .map(Some)
+            })()),
             ("remove", "(Ljava/lang/String;)Ljava/lang/Object;") => {
                 let key_arg = args.get(1)?.clone();
                 Some((|| {

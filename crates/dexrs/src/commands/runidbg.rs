@@ -260,6 +260,7 @@ fn generate_runidbg_entropy_hex() -> String {
 struct RunidbgTempDir {
     root: PathBuf,
     dex_dump_dir: PathBuf,
+    rootfs_dir: PathBuf,
 }
 
 #[cfg(unix)]
@@ -267,38 +268,62 @@ impl RunidbgTempDir {
     fn create() -> std::result::Result<Self, String> {
         use std::os::unix::fs::DirBuilderExt as _;
 
-        let base = std::env::temp_dir();
-        for _ in 0..16 {
-            let dir = base.join(format!("dexrs-runidbg-{}", generate_runidbg_entropy_hex()));
-            let mut builder = std::fs::DirBuilder::new();
-            builder.mode(0o700);
-            match builder.create(&dir) {
-                Ok(()) => {
-                    let dex_dump_dir = dir.join("dex_dumps");
-                    let mut sub = std::fs::DirBuilder::new();
-                    sub.mode(0o700);
-                    if let Err(e) = sub.create(&dex_dump_dir) {
-                        let _ = std::fs::remove_dir_all(&dir);
-                        return Err(format!(
-                            "cannot create runidbg dex_dumps dir `{}`: {e}",
-                            dex_dump_dir.display()
-                        ));
+        // Prefer `/dev/shm` (Linux RAM-backed tmpfs) for zero-disk-I/O shared VFS, falling back to
+        // `std::env::temp_dir()` when `/dev/shm` is unavailable or not writable.
+        let shm = PathBuf::from("/dev/shm");
+        let candidates: Vec<PathBuf> = if shm.is_dir() {
+            vec![shm, std::env::temp_dir()]
+        } else {
+            vec![std::env::temp_dir()]
+        };
+        let mut last_err = String::new();
+        for base in candidates {
+            for _ in 0..16 {
+                let dir = base.join(format!("dexrs-runidbg-{}", generate_runidbg_entropy_hex()));
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                match builder.create(&dir) {
+                    Ok(()) => {
+                        let dex_dump_dir = dir.join("dex_dumps");
+                        let rootfs_dir = dir.join("rootfs");
+                        let mut sub = std::fs::DirBuilder::new();
+                        sub.mode(0o700);
+                        if let Err(e) = sub.create(&dex_dump_dir) {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            return Err(format!(
+                                "cannot create runidbg dex_dumps dir `{}`: {e}",
+                                dex_dump_dir.display()
+                            ));
+                        }
+                        if let Err(e) = sub.create(&rootfs_dir) {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            return Err(format!(
+                                "cannot create runidbg rootfs dir `{}`: {e}",
+                                rootfs_dir.display()
+                            ));
+                        }
+                        return Ok(Self {
+                            root: dir,
+                            dex_dump_dir,
+                            rootfs_dir,
+                        });
                     }
-                    return Ok(Self {
-                        root: dir,
-                        dex_dump_dir,
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => {
-                    return Err(format!(
-                        "cannot create runidbg temp workspace `{}`: {e}",
-                        dir.display()
-                    ));
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => {
+                        last_err = format!(
+                            "cannot create runidbg temp workspace `{}`: {e}",
+                            dir.display()
+                        );
+                        break;
+                    }
                 }
             }
         }
-        Err("cannot create unique runidbg temp workspace after 16 attempts".to_owned())
+        Err(if last_err.is_empty() {
+            "cannot create unique runidbg temp workspace after 16 attempts".to_owned()
+        } else {
+            last_err
+        })
     }
 
     fn path(&self) -> &Path {
@@ -307,6 +332,10 @@ impl RunidbgTempDir {
 
     fn dex_dump_dir(&self) -> &Path {
         &self.dex_dump_dir
+    }
+
+    fn rootfs_dir(&self) -> &Path {
+        &self.rootfs_dir
     }
 }
 
@@ -388,9 +417,14 @@ pub struct RunidbgBridge {
     child: Child,
     stderr_buf: Arc<Mutex<Vec<u8>>>,
     stderr_thread: Option<std::thread::JoinHandle<()>>,
+    stdout_buf: Arc<Mutex<Vec<u8>>>,
+    stdout_thread: Option<std::thread::JoinHandle<()>>,
     staged_libs: BTreeSet<String>,
+    mounted_paths: Vec<String>,
     synced_vfs: BTreeMap<String, Vec<u8>>,
     synced_vfs_gen: u64,
+    synced_whiteouts: BTreeSet<String>,
+    synced_fd_lens: BTreeMap<i32, usize>,
     alive: bool,
     next_bridge_id: u32,
     obj_handles: BTreeMap<u32, WireValue>,
@@ -434,6 +468,116 @@ impl RunidbgBridge {
     ) -> std::result::Result<Self, String> {
         Err("runidbg ARM64 native bridge requires a Unix platform (POSIX FIFOs)".to_owned())
     }
+
+    /// Spawns with package override (unavailable on non-Unix platforms).
+    pub fn spawn_with_pkg(
+        _explicit_cli: Option<&Path>,
+        _apk_ctx: Option<&dyn EvalApkContext>,
+        _device: DeviceProfile,
+        _package_override: Option<&str>,
+    ) -> std::result::Result<Self, String> {
+        Err("runidbg ARM64 native bridge requires a Unix platform (POSIX FIFOs)".to_owned())
+    }
+
+    /// Spawns with package override and initial whiteouts (unavailable on non-Unix platforms).
+    pub(crate) fn spawn_with_pkg_and_whiteouts(
+        _explicit_cli: Option<&Path>,
+        _apk_ctx: Option<&dyn EvalApkContext>,
+        _device: DeviceProfile,
+        _package_override: Option<&str>,
+        _initial_whiteouts: &[String],
+    ) -> std::result::Result<Self, String> {
+        Err("runidbg ARM64 native bridge requires a Unix platform (POSIX FIFOs)".to_owned())
+    }
+
+    /// Returns the shared rootfs directory (always `None` on non-Unix).
+    #[must_use]
+    pub fn rootfs_dir(&self) -> Option<&Path> {
+        None
+    }
+
+    /// Returns pre-mounted guest paths (always empty on non-Unix).
+    #[must_use]
+    pub fn mounted_paths(&self) -> &[String] {
+        &[]
+    }
+}
+
+#[cfg(unix)]
+impl RunidbgBridge {
+    /// One-line summary of the bridge diagnostic just recorded, attached to the refusal so the
+    /// caller sees *what* failed (library, method, crash site) without opening `missing_env`.
+    fn last_diag_summary(&self) -> String {
+        let Some(d) = self.bridge_diagnostics.last() else {
+            return String::new();
+        };
+        let target = if d.class.starts_with("runidbg:") {
+            format!("{} {}", d.class, d.name)
+        } else {
+            format!("{}->{}{}", d.class, d.name, d.descriptor)
+        };
+        format!("{target}: {}", summarize_runidbg_error(&d.reason))
+    }
+}
+
+/// Condenses a runidbg error (possibly a multi-line guest crash report) into one line:
+/// fault reason, faulting PC/symbol, the first backtrace frames and any unimplemented-HLE
+/// breadcrumbs (the usual root cause of a guest crash).
+#[cfg(unix)]
+fn summarize_runidbg_error(err: &str) -> String {
+    if !err.contains("Crash Report") {
+        let first = err
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or(err)
+            .trim();
+        return first.chars().take(400).collect();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(head) = err.lines().next() {
+        let head = head
+            .split("Error:")
+            .next()
+            .unwrap_or(head)
+            .trim()
+            .trim_end_matches(':');
+        if !head.is_empty() {
+            parts.push(head.to_owned());
+        }
+    }
+    let field = |key: &str| {
+        err.lines()
+            .find(|l| l.trim_start().starts_with(key))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim().to_owned())
+    };
+    if let Some(r) = field("Reason") {
+        parts.push(format!("guest crash {r}"));
+    }
+    if let Some(pc) = field("Fault PC") {
+        parts.push(format!("pc {pc}"));
+    }
+    let frames: Vec<String> = err
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('#') && !l.contains("RET_MAGIC"))
+        .take(3)
+        .map(|l| l.split_whitespace().skip(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    if !frames.is_empty() {
+        parts.push(format!("bt: {}", frames.join(" <- ")));
+    }
+    let unimpl: Vec<&str> = err
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains("UNIMPL") || l.contains("ENOENT"))
+        .map(|l| l.split_once(']').map_or(l, |(_, r)| r).trim())
+        .take(4)
+        .collect();
+    if !unimpl.is_empty() {
+        parts.push(format!("unimplemented/missing: {}", unimpl.join(", ")));
+    }
+    parts.join("; ")
 }
 
 #[cfg(not(unix))]
@@ -471,6 +615,92 @@ impl RunidbgBridge {
         apk_ctx: Option<&dyn EvalApkContext>,
         device: DeviceProfile,
     ) -> std::result::Result<Self, String> {
+        Self::spawn_with_pkg(explicit_cli, apk_ctx, device, None)
+    }
+
+    /// Like [`Self::spawn`], honoring an explicit `--pkg` package-name override and exposing a
+    /// shared `0700` `tmpfs` `rootfs/` mounted read-write by both `dexrs-vm` and `runidbg`.
+    pub fn spawn_with_pkg(
+        explicit_cli: Option<&Path>,
+        apk_ctx: Option<&dyn EvalApkContext>,
+        device: DeviceProfile,
+        package_override: Option<&str>,
+    ) -> std::result::Result<Self, String> {
+        Self::spawn_internal(
+            explicit_cli,
+            apk_ctx,
+            device,
+            package_override,
+            &[],
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Like [`Self::spawn_with_pkg`], also pre-applying initial VFS whiteouts (e.g. from
+    /// `--preset root-clean` / `--vfs /path=missing`) before any native library loads.
+    pub(crate) fn spawn_with_pkg_and_whiteouts(
+        explicit_cli: Option<&Path>,
+        apk_ctx: Option<&dyn EvalApkContext>,
+        device: DeviceProfile,
+        package_override: Option<&str>,
+        initial_whiteouts: &[String],
+    ) -> std::result::Result<Self, String> {
+        Self::spawn_internal(
+            explicit_cli,
+            apk_ctx,
+            device,
+            package_override,
+            initial_whiteouts,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Spawns `runidbg-cli` in unified `--script <file.js>` session mode where `user_script`
+    /// controls `vfs`, `dex`, and `native` from a single JavaScript file while sharing the
+    /// `0700` `tmpfs` `rootfs/` with `dexrs-vm`.
+    ///
+    /// When `auto_unpack` is `Some((app_class_override, run_on_create))` (used by `dexrs unpack
+    /// --script`), the runner automatically invokes `dex.unpack(...)` after the user script
+    /// completes if the script did not call `dex.unpack()` itself — keeping all registered Java
+    /// and ARM64 native hooks live for the unpack lifecycle.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_script(
+        explicit_cli: Option<&Path>,
+        apk_ctx: Option<&dyn EvalApkContext>,
+        device: DeviceProfile,
+        package_override: Option<&str>,
+        initial_whiteouts: &[String],
+        user_script: &str,
+        script_dir: Option<&Path>,
+        auto_unpack: Option<(Option<&str>, bool)>,
+    ) -> std::result::Result<Self, String> {
+        Self::spawn_internal(
+            explicit_cli,
+            apk_ctx,
+            device,
+            package_override,
+            initial_whiteouts,
+            Some(user_script),
+            script_dir,
+            auto_unpack,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_internal(
+        explicit_cli: Option<&Path>,
+        apk_ctx: Option<&dyn EvalApkContext>,
+        device: DeviceProfile,
+        package_override: Option<&str>,
+        initial_whiteouts: &[String],
+        user_script: Option<&str>,
+        script_dir: Option<&Path>,
+        auto_unpack: Option<(Option<&str>, bool)>,
+    ) -> std::result::Result<Self, String> {
         let cli_path = locate_runidbg_cli(explicit_cli)?;
         let temp_dir = RunidbgTempDir::create()?;
         let libs_dir = temp_dir.path().join("libs");
@@ -488,8 +718,8 @@ impl RunidbgBridge {
         create_private_fifo(&req_fifo)?;
         create_private_fifo(&resp_fifo)?;
 
-        let pkg_name = apk_ctx
-            .and_then(EvalApkContext::package_name)
+        let pkg_name = package_override
+            .or_else(|| apk_ctx.and_then(EvalApkContext::package_name))
             .unwrap_or("com.example.app");
         let (apk_host_path, apk_mount_paths) = match apk_ctx.and_then(EvalApkContext::apk_bytes) {
             Some(bytes) if bytes.len() <= MAX_MOUNTED_APK_BYTES => {
@@ -498,27 +728,47 @@ impl RunidbgBridge {
             }
             _ => (None, Vec::new()),
         };
+        let mut mounted_paths = apk_mount_paths.clone();
+        for lib in &staged_libs {
+            mounted_paths.push(format!("/data/local/tmp/{lib}"));
+        }
         let script_src = build_bridge_js(
             &libs_dir,
             temp_dir.dex_dump_dir(),
+            Some(temp_dir.rootfs_dir()),
             pkg_name,
-            device.as_str(),
+            device,
             apk_host_path.as_deref(),
             &apk_mount_paths,
+            initial_whiteouts,
+            user_script,
+            script_dir,
+            auto_unpack,
         );
         let script_path = temp_dir.path().join("bridge.js");
         std::fs::write(&script_path, script_src)
             .map_err(|e| format!("failed to write runidbg bridge.js: {e}"))?;
 
-        let mut child = Command::new(&cli_path)
-            .args(["--log-level", "error", "run"])
+        let capture_stdout = user_script.is_some();
+        let mut cmd = Command::new(&cli_path);
+        cmd.args(["--log-level", "error", "run"])
             .arg(&script_path)
             .arg("--")
             .arg(&req_fifo)
             .arg(&resp_fifo)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stdout(if capture_stdout {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stderr(Stdio::piped());
+        if let Some(dir) = script_dir {
+            if dir.is_dir() {
+                cmd.current_dir(dir);
+            }
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn runidbg-cli `{}`: {e}", cli_path.display()))?;
 
@@ -534,6 +784,35 @@ impl RunidbgBridge {
             })
             .ok();
 
+        let stdout_buf = Arc::new(Mutex::new(Vec::new()));
+        let stdout_thread = if let Some(stdout_pipe) = child.stdout.take() {
+            let stdout_sink = Arc::clone(&stdout_buf);
+            std::thread::Builder::new()
+                .name("dexrs-runidbg-stdout".to_owned())
+                .spawn(move || {
+                    const MAX_SCRIPT_STDOUT: usize = 2 * 1024 * 1024;
+                    let mut buf = [0u8; 4096];
+                    let mut r = stdout_pipe;
+                    loop {
+                        match r.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                let mut guard = stdout_sink
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let room = MAX_SCRIPT_STDOUT.saturating_sub(guard.len());
+                                if let Some(slice) = buf.get(..n.min(room)) {
+                                    guard.extend_from_slice(slice);
+                                }
+                            }
+                        }
+                    }
+                })
+                .ok()
+        } else {
+            None
+        };
+
         Ok(Self {
             temp_dir,
             req_fifo,
@@ -541,9 +820,14 @@ impl RunidbgBridge {
             child,
             stderr_buf,
             stderr_thread,
+            stdout_buf,
+            stdout_thread,
             staged_libs,
+            mounted_paths,
             synced_vfs: BTreeMap::new(),
             synced_vfs_gen: 0,
+            synced_whiteouts: initial_whiteouts.iter().cloned().collect(),
+            synced_fd_lens: BTreeMap::new(),
             alive: true,
             next_bridge_id: 1,
             obj_handles: BTreeMap::new(),
@@ -553,6 +837,171 @@ impl RunidbgBridge {
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
         })
+    }
+
+    pub(crate) fn req_fifo_path(&self) -> &Path {
+        &self.req_fifo
+    }
+
+    pub(crate) fn resp_fifo_path(&self) -> &Path {
+        &self.resp_fifo
+    }
+
+    /// Drains already-captured bridge artifacts, events, and diagnostics without issuing further
+    /// FIFO RPCs (safe after `script_done` when the `QuickJS` process has finished exiting).
+    pub(crate) fn drain_captured(
+        &mut self,
+    ) -> (
+        Vec<EvalArtifact>,
+        Vec<dexrs_plugin::EvalCapturedEvent>,
+        Vec<MissingEnv>,
+    ) {
+        self.sweep_rootfs_artifacts();
+        (
+            std::mem::take(&mut self.captured_artifacts),
+            std::mem::take(&mut self.captured_events),
+            std::mem::take(&mut self.bridge_diagnostics),
+        )
+    }
+
+    /// Walks the shared confined `rootfs/` directory and collects any regular files written
+    /// directly by ARM64 native code (`openat`/`write`) or unified scripts, classifying valid
+    /// DEX/JAR payloads as [`EvalArtifactKind::DynamicDex`] / [`EvalArtifactKind::DynamicJar`]
+    /// and everything else as [`EvalArtifactKind::VfsFile`].
+    fn sweep_rootfs_artifacts(&mut self) {
+        let rootfs = self.temp_dir.rootfs_dir().to_path_buf();
+        sweep_rootfs_dir_into(
+            &rootfs,
+            &self.mounted_paths,
+            &self.staged_libs,
+            &mut self.captured_artifacts,
+            &mut self.captured_artifact_bytes,
+        );
+    }
+
+    pub(crate) fn read_script_msg(&mut self) -> std::result::Result<JsonValue, String> {
+        let raw = self.read_fifo_timeout(Duration::from_secs(120))?;
+        rpc_debug_log("<<", &raw);
+        JsonValue::parse_compact(raw.trim())
+            .map_err(|e| format!("malformed JSON from unified script: {e}"))
+    }
+
+    pub(crate) fn send_script_reply(&mut self, msg: &JsonValue) -> std::result::Result<(), String> {
+        let json = msg.to_json();
+        rpc_debug_log(">>", &json);
+        self.write_fifo_timeout(json, RPC_TIMEOUT)
+    }
+
+    pub(crate) fn encode_wire_json(&mut self, v: &WireValue) -> JsonValue {
+        self.encode_wire_value(v)
+    }
+
+    pub(crate) fn decode_wire_json(
+        &self,
+        val: &JsonValue,
+        expected_ty: Option<&str>,
+    ) -> Option<WireValue> {
+        self.decode_wire_value(val, expected_ty)
+    }
+
+    pub(crate) fn finish_and_take_stdout(&mut self) -> String {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                self.alive = false;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(t) = self.stdout_thread.take() {
+            let _ = t.join();
+        }
+        let guard = self
+            .stdout_buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        String::from_utf8_lossy(&guard).into_owned()
+    }
+
+    /// Stateless synchronous FIFO round-trip (`req_fifo` write -> `resp_fifo` read) used by
+    /// `ScriptHookHost` so nested `dex.hook` RPCs never contend with `&mut RunidbgBridge`.
+    pub(crate) fn raw_fifo_roundtrip(
+        req_fifo: &Path,
+        resp_fifo: &Path,
+        payload: String,
+        timeout: Duration,
+    ) -> std::result::Result<JsonValue, String> {
+        rpc_debug_log(">>", &payload);
+        let req_p = req_fifo.to_path_buf();
+        let (wtx, wrx) = mpsc::sync_channel::<std::io::Result<()>>(1);
+        let wh = std::thread::Builder::new()
+            .name("dexrs-hook-tx".to_owned())
+            .spawn(move || {
+                let res = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&req_p)
+                    .and_then(|mut f| f.write_all(payload.as_bytes()));
+                let _ = wtx.send(res);
+            })
+            .map_err(|e| format!("failed to spawn hook FIFO writer: {e}"))?;
+        match wrx.recv_timeout(timeout) {
+            Ok(Ok(())) => {
+                let _ = wh.join();
+            }
+            Ok(Err(e)) => {
+                let _ = wh.join();
+                return Err(format!("dex.hook FIFO write failed: {e}"));
+            }
+            Err(_) => {
+                return Err("dex.hook FIFO write timed out".to_owned());
+            }
+        }
+
+        let resp_p = resp_fifo.to_path_buf();
+        let (rtx, rrx) = mpsc::sync_channel::<std::result::Result<String, String>>(1);
+        let rh = std::thread::Builder::new()
+            .name("dexrs-hook-rx".to_owned())
+            .spawn(move || {
+                let res = (|| -> std::result::Result<String, String> {
+                    let f = std::fs::File::open(&resp_p)
+                        .map_err(|e| format!("open resp.fifo failed: {e}"))?;
+                    let mut buf = Vec::new();
+                    f.take((MAX_RPC_FRAME_BYTES as u64).saturating_add(1))
+                        .read_to_end(&mut buf)
+                        .map_err(|e| format!("read resp.fifo failed: {e}"))?;
+                    String::from_utf8(buf)
+                        .map_err(|e| format!("dex.hook reply is not valid UTF-8: {e}"))
+                })();
+                let _ = rtx.send(res);
+            })
+            .map_err(|e| format!("failed to spawn hook FIFO reader: {e}"))?;
+        let raw = match rrx.recv_timeout(timeout) {
+            Ok(Ok(s)) => {
+                let _ = rh.join();
+                s
+            }
+            Ok(Err(e)) => {
+                let _ = rh.join();
+                return Err(e);
+            }
+            Err(_) => return Err("dex.hook FIFO read timed out".to_owned()),
+        };
+        rpc_debug_log("<<", &raw);
+        JsonValue::parse_compact(raw.trim())
+            .map_err(|e| format!("malformed JSON in dex.hook reply: {e}"))
+    }
+
+    /// Returns the shared `0700` `tmpfs` rootfs directory mounted by both `dexrs-vm` and `runidbg`.
+    #[must_use]
+    pub fn rootfs_dir(&self) -> Option<&Path> {
+        Some(self.temp_dir.rootfs_dir())
+    }
+
+    /// Returns guest paths pre-mounted into the shared rootfs (e.g. `base.apk`, staged `.so`s)
+    /// that `SandboxVfs` should exclude from guest-dropped artifact collection unless overwritten.
+    #[must_use]
+    pub fn mounted_paths(&self) -> &[String] {
+        &self.mounted_paths
     }
 
     fn captured_stderr(&self) -> String {
@@ -1023,6 +1472,27 @@ impl RunidbgBridge {
                     .unwrap_or_default();
                 Some(WireValue::Array(WireArray::Long(items)))
             }
+            "object_array" => {
+                let ty = val
+                    .get("ty")
+                    .and_then(JsonValue::as_string)
+                    .or_else(|| expected_ty.map(str::to_owned))
+                    .unwrap_or_else(|| "[Ljava/lang/Object;".to_owned());
+                let elem_ty = ty.strip_prefix('[').unwrap_or("Ljava/lang/Object;");
+                let items = val
+                    .get("v")
+                    .map(|arr| {
+                        arr.items()
+                            .iter()
+                            .filter_map(|el| self.decode_wire_value(el, Some(elem_ty)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(WireValue::Array(WireArray::Ref {
+                    ty: ty.into(),
+                    items,
+                }))
+            }
             "object" => {
                 if let Some(bid) = val
                     .get("bridge_id")
@@ -1044,6 +1514,33 @@ impl RunidbgBridge {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// Imports guest files that native code wrote into `runidbg`'s VFS (announced via
+    /// `vfsExports` on a `jni_callback`) into the dexrs sandbox VFS.
+    fn import_guest_vfs_exports(&mut self, msg: &JsonValue, vm: &mut dyn JniVmView) {
+        let Some(exports) = msg.get("vfsExports") else {
+            return;
+        };
+        let dex_dump_dir = self.temp_dir.dex_dump_dir().to_path_buf();
+        let Ok(canonical_dump_dir) = std::fs::canonicalize(&dex_dump_dir) else {
+            return;
+        };
+        for item in exports.items() {
+            let Some(guest) = item.get("path").and_then(JsonValue::as_string) else {
+                continue;
+            };
+            let Some(host) = item.get("host_path").and_then(JsonValue::as_string) else {
+                continue;
+            };
+            let Some(bytes) = read_and_unlink_dex_dump(&dex_dump_dir, &canonical_dump_dir, &host)
+            else {
+                continue;
+            };
+            if vm.vfs_import(&guest, &bytes) {
+                self.synced_vfs.insert(guest.clone(), bytes);
+            }
         }
     }
 
@@ -1262,10 +1759,10 @@ impl RunidbgBridge {
                 caller: None,
                 suggested_mock: "verify Java-dropped VFS file path and size".to_owned(),
             });
-            return Err(Refusal::new(
-                Reason::Unmodelled,
-                "runidbg VFS sync transport error",
-            ));
+            return Err(
+                Refusal::new(Reason::Unmodelled, "runidbg VFS sync transport error")
+                    .with_message(self.last_diag_summary()),
+            );
         }
         let raw = match self.read_fifo_timeout(RPC_TIMEOUT) {
             Ok(v) => v,
@@ -1279,10 +1776,10 @@ impl RunidbgBridge {
                     caller: None,
                     suggested_mock: "verify Java-dropped VFS file path and size".to_owned(),
                 });
-                return Err(Refusal::new(
-                    Reason::Unmodelled,
-                    "runidbg VFS sync response error",
-                ));
+                return Err(
+                    Refusal::new(Reason::Unmodelled, "runidbg VFS sync response error")
+                        .with_message(self.last_diag_summary()),
+                );
             }
         };
         let parsed = JsonValue::parse_compact(raw.trim()).map_err(|_| {
@@ -1309,7 +1806,8 @@ impl RunidbgBridge {
                 caller: None,
                 suggested_mock: "verify Java-dropped VFS file path and size".to_owned(),
             });
-            return Err(Refusal::new(Reason::Unmodelled, "runidbg VFS sync failed"));
+            return Err(Refusal::new(Reason::Unmodelled, "runidbg VFS sync failed")
+                .with_message(self.last_diag_summary()));
         }
         Ok(())
     }
@@ -1320,6 +1818,32 @@ impl RunidbgBridge {
     /// frames never approach [`MAX_RPC_FRAME_BYTES`], and recording [`MissingEnv`] diagnostics
     /// whenever [`MAX_VFS_SYNC_FILES`] or [`MAX_VFS_SYNC_TOTAL_BYTES`] caps drop a file.
     fn sync_vfs(&mut self, vm: &dyn JniVmView) -> Result<(), Refusal> {
+        // Unified tmpfs rootfs fast path: regular files & directories are already shared in real
+        // time on `rootfs/` with zero IPC and zero caps. Only sync whiteouts and unlinked FD
+        // snapshots (`/proc/self/fd/<N>`).
+        if let Some(rw_root) = vm.vfs_rw_root() {
+            for w in vm.vfs_whiteouts() {
+                if self.synced_whiteouts.insert(w.clone()) {
+                    let req = JsonValue::object([
+                        ("op", JsonValue::str("vfs_hide")),
+                        ("path", JsonValue::str(&w)),
+                    ]);
+                    self.send_vfs_op(&req, &w, "vfs_hide")?;
+                }
+            }
+            for (fd, _orig, bytes) in vm.vfs_open_fds() {
+                if self.synced_fd_lens.get(&fd) == Some(&bytes.len()) {
+                    continue;
+                }
+                let fd_dir = rw_root.join("proc/self/fd");
+                if std::fs::create_dir_all(&fd_dir).is_ok() {
+                    let _ = std::fs::write(fd_dir.join(fd.to_string()), &bytes);
+                    self.synced_fd_lens.insert(fd, bytes.len());
+                }
+            }
+            return Ok(());
+        }
+
         let vfs_gen = vm.vfs_generation();
         if vfs_gen != 0 && vfs_gen == self.synced_vfs_gen {
             return Ok(());
@@ -1427,7 +1951,8 @@ impl RunidbgBridge {
                         return Err(Refusal::new(
                             Reason::Unmodelled,
                             "runidbg VFS host staging error",
-                        ));
+                        )
+                        .with_message(self.last_diag_summary()));
                     }
                 };
                 let req = JsonValue::object([
@@ -1456,9 +1981,11 @@ impl RunidbgBridge {
         expected_op: &str,
         vm: &mut dyn JniVmView,
     ) -> std::result::Result<JsonValue, String> {
+        rpc_debug_log(">>", &request_json);
         self.write_fifo_timeout(request_json, RPC_TIMEOUT)?;
         for _ in 0..=MAX_JNI_CALLBACKS_PER_CALL {
             let raw = self.read_fifo_timeout(RPC_TIMEOUT)?;
+            rpc_debug_log("<<", &raw);
             let parsed = JsonValue::parse_compact(raw.trim())
                 .map_err(|e| format!("malformed JSON from runidbg bridge: {e}"))?;
             let op = parsed
@@ -1466,11 +1993,30 @@ impl RunidbgBridge {
                 .and_then(JsonValue::as_string)
                 .unwrap_or_default();
             if op == "jni_callback" {
-                let reply = self.dispatch_jni_callback(&parsed, vm);
+                if vm.vfs_rw_root().is_none() {
+                    self.import_guest_vfs_exports(&parsed, vm);
+                }
+                let mut reply = self.dispatch_jni_callback(&parsed, vm);
+                // Bundle any newly added whiteouts onto the callback reply so native code sees
+                // them immediately on resume (re-entrancy-safe via `with_uc` in runidbg).
+                let new_whiteouts: Vec<JsonValue> = vm
+                    .vfs_whiteouts()
+                    .into_iter()
+                    .filter(|w| self.synced_whiteouts.insert(w.clone()))
+                    .map(|w| JsonValue::str(&w))
+                    .collect();
+                if !new_whiteouts.is_empty() {
+                    if let JsonValue::Object(ref mut fields) = reply {
+                        fields.push(("whiteouts".to_owned(), JsonValue::Array(new_whiteouts)));
+                    }
+                }
                 self.write_fifo_timeout(reply.to_json(), RPC_TIMEOUT)?;
                 continue;
             }
             if op == expected_op {
+                if vm.vfs_rw_root().is_none() {
+                    self.import_guest_vfs_exports(&parsed, vm);
+                }
                 return Ok(parsed);
             }
             return Err(format!(
@@ -1514,6 +2060,14 @@ impl RunidbgBridge {
         let Some(dexes) = parsed.get("dexes") else {
             return;
         };
+        self.ingest_scanned_dexes(dexes);
+    }
+
+    /// Ingests a `scanGuestDexes()` JSON array (either from `scan_dex_result` or `script_done`),
+    /// verifying each dumped file stays inside `dex_dumps/`, validating header magic + Adler-32 in
+    /// Rust, unlinking each temporary dump, and appending bounded [`EvalArtifactKind::DynamicDex`]
+    /// entries to [`Self::captured_artifacts`].
+    pub(crate) fn ingest_scanned_dexes(&mut self, dexes: &JsonValue) {
         let dex_dump_dir = self.temp_dir.dex_dump_dir();
         let Ok(canonical_dump_dir) = std::fs::canonicalize(dex_dump_dir) else {
             return;
@@ -1570,7 +2124,43 @@ impl JniBridgeHost for RunidbgBridge {
         is_path: bool,
         vm: &mut dyn JniVmView,
     ) -> Result<(), Refusal> {
-        let Some(lib_name) = normalize_library_filename(name_or_path, is_path) else {
+        // When `System.load(path)` / `Runtime.load(path)` targets an ELF written by Java into
+        // the sandbox VFS (including unlinked `/proc/.../fd/<N>` descriptors), stage those
+        // decrypted bytes into `libs/` and load them instead of any encrypted APK stub.
+        let mut vfs_staged_name: Option<String> = None;
+        if is_path {
+            let vfs_match = vm
+                .vfs_files()
+                .into_iter()
+                .find(|(p, bytes)| p == name_or_path && bytes.starts_with(b"\x7fELF"));
+            if let Some((_, bytes)) = vfs_match {
+                let staged_name =
+                    normalize_library_filename(name_or_path, true).unwrap_or_else(|| {
+                        let tail = name_or_path.rsplit('/').next().unwrap_or("vfs");
+                        let clean: String = tail
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .collect();
+                        format!(
+                            "libvfs_{}.so",
+                            if clean.is_empty() { "mem" } else { &clean }
+                        )
+                    });
+                let dst = self.temp_dir.path().join("libs").join(&staged_name);
+                if std::fs::write(&dst, &bytes).is_err() {
+                    return Err(Refusal::new(
+                        Reason::Unmodelled,
+                        "failed to stage VFS native library",
+                    ));
+                }
+                self.staged_libs.insert(staged_name.clone());
+                vfs_staged_name = Some(staged_name);
+            }
+        }
+
+        let Some(lib_name) =
+            vfs_staged_name.or_else(|| normalize_library_filename(name_or_path, is_path))
+        else {
             self.bridge_diagnostics.push(MissingEnv {
                 kind: MissingEnvKind::NativeMethod,
                 class: "Ljava/lang/System;".to_owned(),
@@ -1582,10 +2172,10 @@ impl JniBridgeHost for RunidbgBridge {
                     "ensure `{name_or_path}` is a valid arm64-v8a .so library in the APK"
                 ),
             });
-            return Err(Refusal::new(
-                Reason::Unmodelled,
-                "invalid native library name",
-            ));
+            return Err(
+                Refusal::new(Reason::Unmodelled, "invalid native library name")
+                    .with_message(self.last_diag_summary()),
+            );
         };
         if !self.staged_libs.contains(&lib_name) {
             self.bridge_diagnostics.push(MissingEnv {
@@ -1597,10 +2187,10 @@ impl JniBridgeHost for RunidbgBridge {
                 caller: None,
                 suggested_mock: format!("provide lib/arm64-v8a/{lib_name} in the APK"),
             });
-            return Err(Refusal::new(
-                Reason::Unmodelled,
-                "native library not found in APK",
-            ));
+            return Err(
+                Refusal::new(Reason::Unmodelled, "native library not found in APK")
+                    .with_message(self.last_diag_summary()),
+            );
         }
 
         self.sync_vfs(vm)?;
@@ -1624,7 +2214,8 @@ impl JniBridgeHost for RunidbgBridge {
                 return Err(Refusal::new(
                     Reason::Unmodelled,
                     "runidbg failed to load native library",
-                ));
+                )
+                .with_message(self.last_diag_summary()));
             }
         };
 
@@ -1644,10 +2235,10 @@ impl JniBridgeHost for RunidbgBridge {
                 caller: None,
                 suggested_mock: format!("inspect JNI_OnLoad / dependencies of `{lib_name}`"),
             });
-            Err(Refusal::new(
-                Reason::Unmodelled,
-                "runidbg native library load failed",
-            ))
+            Err(
+                Refusal::new(Reason::Unmodelled, "runidbg native library load failed")
+                    .with_message(self.last_diag_summary()),
+            )
         }
     }
 
@@ -1691,7 +2282,8 @@ impl JniBridgeHost for RunidbgBridge {
                 return Err(Refusal::new(
                     Reason::Unmodelled,
                     "runidbg native call transport error",
-                ));
+                )
+                .with_message(self.last_diag_summary()));
             }
         };
 
@@ -1712,10 +2304,10 @@ impl JniBridgeHost for RunidbgBridge {
                     call.class, call.name, call.descriptor
                 ),
             });
-            return Err(Refusal::new(
-                Reason::Unmodelled,
-                "runidbg native call failed",
-            ));
+            return Err(
+                Refusal::new(Reason::Unmodelled, "runidbg native call failed")
+                    .with_message(self.last_diag_summary()),
+            );
         }
 
         let ret_ty = call.descriptor.rsplit_once(')').map_or("V", |(_, r)| r);
@@ -1761,6 +2353,7 @@ impl JniBridgeHost for RunidbgBridge {
 
     fn take_artifacts(&mut self) -> Vec<EvalArtifact> {
         self.scan_guest_dexes();
+        self.sweep_rootfs_artifacts();
         std::mem::take(&mut self.captured_artifacts)
     }
 
@@ -1791,6 +2384,112 @@ impl Drop for RunidbgBridge {
         }
         if let Some(t) = self.stderr_thread.take() {
             let _ = t.join();
+        }
+        if let Some(t) = self.stdout_thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn sweep_rootfs_dir_into(
+    rootfs: &Path,
+    mounted_paths: &[String],
+    staged_libs: &BTreeSet<String>,
+    out: &mut Vec<EvalArtifact>,
+    total_bytes: &mut usize,
+) {
+    const MAX_SWEEP_DEPTH: usize = 16;
+    const MAX_SWEEP_FILES: usize = MAX_VFS_SYNC_FILES;
+
+    let mut stack: Vec<(PathBuf, String, usize)> = vec![(rootfs.to_path_buf(), String::new(), 0)];
+    let mut visited = 0usize;
+    while let Some((dir, rel_prefix, depth)) = stack.pop() {
+        if depth > MAX_SWEEP_DEPTH || visited >= MAX_SWEEP_FILES {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<std::fs::DirEntry> = rd.flatten().collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            if visited >= MAX_SWEEP_FILES {
+                break;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let guest_path = if rel_prefix.is_empty() {
+                format!("/{name}")
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+            if meta.file_type().is_dir() {
+                stack.push((entry.path(), guest_path, depth + 1));
+                continue;
+            }
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            // Skip pre-mounted base.apk and staged native libraries copied into /data/local/tmp.
+            if mounted_paths.iter().any(|m| m == &guest_path) {
+                continue;
+            }
+            if let Some(lib_name) = guest_path.strip_prefix("/data/local/tmp/") {
+                if staged_libs.contains(lib_name) {
+                    continue;
+                }
+            }
+            let file_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+            if file_len == 0
+                || file_len > MAX_GUEST_DEX_SINGLE_BYTES
+                || total_bytes.saturating_add(file_len) > MAX_GUEST_DEX_TOTAL_BYTES
+            {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let kind = if verify_dex_adler32(&bytes).is_some() {
+                EvalArtifactKind::DynamicDex
+            } else if bytes.starts_with(b"PK")
+                && dexrs_container::Artifact::from_bytes(
+                    &guest_path,
+                    dexrs_container::Bytes::from(bytes.clone()),
+                )
+                .and_then(|a| a.dex_entries().map(|e| !e.is_empty()))
+                .unwrap_or(false)
+            {
+                EvalArtifactKind::DynamicJar
+            } else {
+                EvalArtifactKind::VfsFile
+            };
+            visited += 1;
+            if let Some(existing) = out
+                .iter_mut()
+                .find(|a| a.kind == kind && a.path.as_ref() == guest_path.as_str())
+            {
+                if existing.bytes != bytes {
+                    *total_bytes = total_bytes
+                        .saturating_sub(existing.bytes.len())
+                        .saturating_add(bytes.len());
+                    existing.bytes = bytes;
+                }
+            } else {
+                *total_bytes = total_bytes.saturating_add(bytes.len());
+                out.push(EvalArtifact {
+                    kind,
+                    path: guest_path.into(),
+                    bytes,
+                });
+            }
         }
     }
 }
@@ -2220,762 +2919,136 @@ fn read_and_unlink_dex_dump(
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn build_bridge_js(
     libs_dir: &Path,
     dex_dump_dir: &Path,
+    rootfs_dir: Option<&Path>,
     package_name: &str,
-    device_preset: &str,
+    device: DeviceProfile,
     apk_host_path: Option<&Path>,
     apk_mount_paths: &[String],
+    initial_whiteouts: &[String],
+    user_script: Option<&str>,
+    script_dir: Option<&Path>,
+    auto_unpack: Option<(Option<&str>, bool)>,
 ) -> String {
     let apk_host_json = match apk_host_path {
         Some(p) => JsonValue::str(&p.to_string_lossy()),
         None => JsonValue::Null,
     };
+    let rootfs_json = match rootfs_dir {
+        Some(p) => JsonValue::str(&p.to_string_lossy()),
+        None => JsonValue::Null,
+    };
+    let script_dir_json = match script_dir {
+        Some(p) => JsonValue::str(&p.to_string_lossy()),
+        None => JsonValue::Null,
+    };
     let apk_mount_json =
         JsonValue::Array(apk_mount_paths.iter().map(|p| JsonValue::str(p)).collect());
+    let whiteouts_json = JsonValue::Array(
+        initial_whiteouts
+            .iter()
+            .map(|p| JsonValue::str(p))
+            .collect(),
+    );
+    let auto_unpack_json = match auto_unpack {
+        Some((app_class, run_on_create)) => JsonValue::object([
+            (
+                "appClass",
+                app_class.map_or(JsonValue::Null, JsonValue::str),
+            ),
+            ("runOnCreate", JsonValue::Bool(run_on_create)),
+        ]),
+        None => JsonValue::Null,
+    };
     let config_json = JsonValue::object([
         ("libsDir", JsonValue::str(&libs_dir.to_string_lossy())),
         (
             "dexDumpDir",
             JsonValue::str(&dex_dump_dir.to_string_lossy()),
         ),
+        ("rootfsDir", rootfs_json),
+        ("scriptDir", script_dir_json),
         ("packageName", JsonValue::str(package_name)),
-        ("device", JsonValue::str(device_preset)),
+        ("device", JsonValue::str(device.as_str())),
+        ("sdkInt", JsonValue::int(i64::from(device.sdk_int()))),
         ("apkHostPath", apk_host_json),
         ("apkMountPaths", apk_mount_json),
+        ("initialWhiteouts", whiteouts_json),
+        ("autoUnpack", auto_unpack_json),
+        (
+            "timeoutMs",
+            JsonValue::str(
+                &std::env::var("DEXRS_RUNIDBG_TIMEOUT_MS")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(20_000)
+                    .to_string(),
+            ),
+        ),
+        (
+            "maxInstructions",
+            JsonValue::str(
+                &std::env::var("DEXRS_RUNIDBG_MAX_INSNS")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(5_000_000)
+                    .to_string(),
+            ),
+        ),
     ])
     .to_json();
 
-    format!(
-        r#"// Auto-generated dexrs <-> runidbg bidirectional JNI RPC bridge.
-const CONFIG = {config_json};
-const reqPath = args[0];
-const respPath = args[1];
+    let mut script = String::with_capacity(
+        config_json.len()
+            + BRIDGE_JS_CORE.len()
+            + user_script.map_or(128, |s| s.len() + SCRIPT_TAIL_JS.len()),
+    );
+    script.push_str(
+        "// Auto-generated dexrs <-> runidbg bidirectional JNI RPC bridge.\nconst CONFIG = ",
+    );
+    script.push_str(&config_json);
+    script.push_str(";\n");
+    script.push_str(BRIDGE_JS_CORE);
+    match user_script {
+        None => script.push_str(
+            "while (true) {\n  let msg;\n  try {\n    msg = recvReq();\n  } catch (e) {\n    break;\n  }\n  if (!handleHostOp(msg)) break;\n}\n",
+        ),
+        Some(src) => {
+            if let Some((pre, post)) = SCRIPT_TAIL_JS.split_once("// __DEXRS_USER_SCRIPT__") {
+                script.push_str(pre);
+                script.push_str(src);
+                script.push_str(post);
+            } else {
+                script.push_str(SCRIPT_TAIL_JS);
+            }
+        }
+    }
+    script
+}
 
-const emu = Emu.create({{
-  packageName: CONFIG.packageName,
-  device: CONFIG.device,
-  searchPaths: [CONFIG.libsDir],
-  realClock: false,
-}});
-emu.diag.enable();
-emu.setLimits({{ timeoutMs: 20000, maxInstructions: 5000000 }});
+#[cfg(unix)]
+const BRIDGE_JS_CORE: &str = include_str!("runidbg_bridge.js");
 
-if (CONFIG.apkHostPath && Array.isArray(CONFIG.apkMountPaths) && CONFIG.apkMountPaths.length > 0) {{
-  const apkBytes = fs.readBytes(CONFIG.apkHostPath);
-  for (let i = 0; i < CONFIG.apkMountPaths.length; i++) {{
-    emu.vfs.writeFile(String(CONFIG.apkMountPaths[i]), apkBytes);
-  }}
-}}
+#[cfg(unix)]
+const SCRIPT_TAIL_JS: &str = include_str!("runidbg_script_tail.js");
 
-const loadedModules = new Map();
-const bridgeIdToJniRef = new Map();
-const jniRefToBridgeId = new Map();
-const handledJniSigs = new Set();
-const seenDexSigs = new Set();
-let nextDexDumpIdx = 0;
-
-function readLe32(bytes, off) {{
-  return (
-    (bytes[off] |
-      (bytes[off + 1] << 8) |
-      (bytes[off + 2] << 16) |
-      (bytes[off + 3] << 24)) >>>
-    0
-  );
-}}
-
-function isValidDexMagic(bytes) {{
-  if (!bytes || bytes.length < 0x70) return false;
-  if (
-    bytes[0] !== 0x64 ||
-    bytes[1] !== 0x65 ||
-    bytes[2] !== 0x78 ||
-    bytes[3] !== 0x0a ||
-    bytes[4] !== 0x30 ||
-    bytes[7] !== 0x00
-  ) {{
-    return false;
-  }}
-  const d5 = bytes[5];
-  const d6 = bytes[6];
-  return (d5 === 0x33 && d6 >= 0x35 && d6 <= 0x39) || (d5 === 0x34 && d6 >= 0x30 && d6 <= 0x31);
-}}
-
-function adler32Dex(bytes) {{
-  const MOD_ADLER = 65521;
-  let a = 1;
-  let b = 0;
-  let i = 12;
-  const n = bytes.length;
-  while (i < n) {{
-    let end = i + 4096;
-    if (end > n) end = n;
-    while (i < end) {{
-      a += bytes[i++];
-      b += a;
-    }}
-    a %= MOD_ADLER;
-    b %= MOD_ADLER;
-  }}
-  return (((b << 16) | a) >>> 0);
-}}
-
-function scanGuestDexes() {{
-  const MAX_SCAN_BYTES = 64 * 1024 * 1024;
-  const MAX_SCAN_HITS = 16;
-  const MAX_DEX_SIZE = 16 * 1024 * 1024;
-  const DEX_HEADER_SIZE = 0x70;
-  const DEX_ENDIAN_TAG = 0x12345678;
-
-  const ranges = [];
-  let heapBase = 0x50000000;
-  let heapLen = 0x02000000;
-  try {{
-    const layout = emu.mem.heapLayout(0);
-    if (layout && layout.heapBaseHex) {{
-      const parsedBase = parseInt(layout.heapBaseHex, 16);
-      if (Number.isFinite(parsedBase) && parsedBase > 0) heapBase = parsedBase;
-    }}
-    if (layout && typeof layout.heapHighWater === "number" && layout.heapHighWater >= 0) {{
-      heapLen = Math.min(Math.max(layout.heapHighWater + 0x100000, 0x400000), 32 * 1024 * 1024);
-    }}
-  }} catch (_) {{}}
-  ranges.push([heapBase, heapLen]);
-
-  let scannedBudget = MAX_SCAN_BYTES - Math.min(heapLen, MAX_SCAN_BYTES);
-  try {{
-    const mods = emu.modules();
-    for (let i = 0; i < mods.length && scannedBudget > 0; i++) {{
-      const m = mods[i];
-      if (m && m.base >= 0x40000000 && m.base < 0x50000000 && m.size > 0) {{
-        const len = Math.min(m.size, MAX_DEX_SIZE, scannedBudget);
-        if (len >= DEX_HEADER_SIZE) {{
-          ranges.push([m.base, len]);
-          scannedBudget -= len;
-        }}
-      }}
-    }}
-  }} catch (_) {{}}
-  if (scannedBudget >= 0x00800000) {{
-    ranges.push([0x70000000, 0x00800000]);
-    scannedBudget -= 0x00800000;
-  }}
-  // Anonymous mmap pool (0x58000000..0x5c000000): `emu.mem.scan` skips unmapped holes natively.
-  ranges.push([0x58000000, 0x04000000]);
-
-  const dexes = [];
-  const seenAddrs = new Set();
-  for (let r = 0; r < ranges.length && dexes.length < MAX_SCAN_HITS; r++) {{
-    const start = ranges[r][0];
-    const len = ranges[r][1];
-    let hits;
-    try {{
-      hits = emu.mem.scan(start, len, "64 65 78 0a 30 ?? ?? 00");
-    }} catch (_) {{
-      continue;
-    }}
-    if (!Array.isArray(hits)) continue;
-    for (let h = 0; h < hits.length && dexes.length < MAX_SCAN_HITS; h++) {{
-      const addr = hits[h];
-      if (seenAddrs.has(addr)) continue;
-      seenAddrs.add(addr);
-      let hdr;
-      try {{
-        hdr = emu.mem.readBytes(addr, DEX_HEADER_SIZE);
-      }} catch (_) {{
-        continue;
-      }}
-      if (!isValidDexMagic(hdr)) continue;
-      const headerSize = readLe32(hdr, 0x24);
-      const endianTag = readLe32(hdr, 0x28);
-      const fileSize = readLe32(hdr, 0x20);
-      if (
-        headerSize !== DEX_HEADER_SIZE ||
-        endianTag !== DEX_ENDIAN_TAG ||
-        fileSize < DEX_HEADER_SIZE ||
-        fileSize > MAX_DEX_SIZE
-      ) {{
-        continue;
-      }}
-      const storedChecksum = readLe32(hdr, 8);
-      const preKey = fileSize + ":" + storedChecksum;
-      if (seenDexSigs.has(preKey)) continue;
-      let raw;
-      try {{
-        raw = emu.mem.readBytes(addr, fileSize);
-      }} catch (_) {{
-        continue;
-      }}
-      if (!raw || raw.length !== fileSize) continue;
-      const computed = adler32Dex(raw);
-      if (computed !== storedChecksum) continue;
-      const sigKey = fileSize + ":" + computed;
-      if (seenDexSigs.has(sigKey)) continue;
-      seenDexSigs.add(sigKey);
-      const hostPath = CONFIG.dexDumpDir + "/dex_" + nextDexDumpIdx++ + ".dex";
-      fs.writeBytes(hostPath, raw);
-      dexes.push({{
-        addr: "0x" + addr.toString(16),
-        size: fileSize,
-        adler32: computed,
-        host_path: hostPath,
-      }});
-    }}
-  }}
-  return dexes;
-}}
-
-function sendResp(obj) {{
-  fs.writeText(respPath, JSON.stringify(obj));
-}}
-
-function recvReq() {{
-  return JSON.parse(fs.readText(reqPath));
-}}
-
-function fromHex(h) {{
-  if (!h || h.length === 0) return new Uint8Array(0);
-  const out = new Uint8Array(h.length >> 1);
-  for (let i = 0; i < out.length; i++) {{
-    out[i] = parseInt(h.substr(i * 2, 2), 16) & 0xff;
-  }}
-  return out;
-}}
-
-const B64_TABLE = new Int16Array(128).fill(-1);
-{{
-  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  for (let i = 0; i < alpha.length; i++) B64_TABLE[alpha.charCodeAt(i)] = i;
-}}
-
-function fromBase64(s) {{
-  if (!s || s.length === 0) return new Uint8Array(0);
-  let len = s.length;
-  while (len > 0 && s.charCodeAt(len - 1) === 61) len--;
-  const out = new Uint8Array((len * 3) >> 2);
-  let oi = 0;
-  let i = 0;
-  while (i + 4 <= len) {{
-    const a = B64_TABLE[s.charCodeAt(i) & 127];
-    const b = B64_TABLE[s.charCodeAt(i + 1) & 127];
-    const c = B64_TABLE[s.charCodeAt(i + 2) & 127];
-    const d = B64_TABLE[s.charCodeAt(i + 3) & 127];
-    out[oi++] = (a << 2) | (b >> 4);
-    out[oi++] = ((b & 15) << 4) | (c >> 2);
-    out[oi++] = ((c & 3) << 6) | d;
-    i += 4;
-  }}
-  const rem = len - i;
-  if (rem === 2) {{
-    const a = B64_TABLE[s.charCodeAt(i) & 127];
-    const b = B64_TABLE[s.charCodeAt(i + 1) & 127];
-    out[oi++] = (a << 2) | (b >> 4);
-  }} else if (rem === 3) {{
-    const a = B64_TABLE[s.charCodeAt(i) & 127];
-    const b = B64_TABLE[s.charCodeAt(i + 1) & 127];
-    const c = B64_TABLE[s.charCodeAt(i + 2) & 127];
-    out[oi++] = (a << 2) | (b >> 4);
-    out[oi++] = ((b & 15) << 4) | (c >> 2);
-  }}
-  return out;
-}}
-
-function f32FromBits(bits) {{
-  const buf = new ArrayBuffer(4);
-  const dv = new DataView(buf);
-  dv.setUint32(0, bits >>> 0, true);
-  return dv.getFloat32(0, true);
-}}
-
-function f32ToBits(v) {{
-  const buf = new ArrayBuffer(4);
-  const dv = new DataView(buf);
-  dv.setFloat32(0, Number(v), true);
-  return dv.getUint32(0, true);
-}}
-
-function f64FromBitsStr(bitsStr) {{
-  const buf = new ArrayBuffer(8);
-  const dv = new DataView(buf);
-  const bi = BigInt(bitsStr);
-  dv.setUint32(0, Number(bi & 0xffffffffn), true);
-  dv.setUint32(4, Number((bi >> 32n) & 0xffffffffn), true);
-  return dv.getFloat64(0, true);
-}}
-
-function f64ToBitsStr(v) {{
-  const buf = new ArrayBuffer(8);
-  const dv = new DataView(buf);
-  dv.setFloat64(0, Number(v), true);
-  const lo = BigInt(dv.getUint32(0, true));
-  const hi = BigInt(dv.getUint32(4, true));
-  return ((hi << 32n) | lo).toString();
-}}
-
-function parseMethodSig(sig) {{
-  const params = [];
-  if (!sig || sig[0] !== "(") return {{ params, ret: sig || "V" }};
-  let i = 1;
-  while (i < sig.length && sig[i] !== ")") {{
-    const start = i;
-    while (sig[i] === "[") i++;
-    if (sig[i] === "L") {{
-      const semi = sig.indexOf(";", i);
-      if (semi < 0) break;
-      i = semi + 1;
-    }} else {{
-      i++;
-    }}
-    params.push(sig.slice(start, i));
-  }}
-  const ret = sig[i] === ")" ? sig.slice(i + 1) : "V";
-  return {{ params, ret }};
-}}
-
-function dexToSlash(ty) {{
-  if (!ty) return "java/lang/Object";
-  if (ty.startsWith("L") && ty.endsWith(";")) return ty.slice(1, -1);
-  return ty.replace(/\./g, "/");
-}}
-
-function encodeJniArgToWire(val, paramSig) {{
-  if (paramSig === "Z") return {{ t: "bool", v: Boolean(val) }};
-  if (paramSig === "B") return {{ t: "byte", v: (Number(val) << 24) >> 24 }};
-  if (paramSig === "S") return {{ t: "short", v: (Number(val) << 16) >> 16 }};
-  if (paramSig === "C") return {{ t: "char", v: Number(val) & 0xffff }};
-  if (paramSig === "I") return {{ t: "int", v: Number(val) | 0 }};
-  if (paramSig === "J") {{
-    const s = typeof val === "bigint" ? BigInt.asIntN(64, val).toString() : Math.trunc(Number(val)).toString();
-    return {{ t: "long", v: s }};
-  }}
-  if (paramSig === "F") return {{ t: "float", bits: f32ToBits(val) }};
-  if (paramSig === "D") return {{ t: "double", bits: f64ToBitsStr(val) }};
-
-  // Reference type
-  if (val === null || val === undefined || val === 0 || val === 0n) {{
-    return {{ t: "null", ty: paramSig || "Ljava/lang/Object;" }};
-  }}
-  if (typeof val === "string") {{
-    return {{ t: "string", v: val }};
-  }}
-  if (typeof val === "number" || typeof val === "bigint") {{
-    const ref = typeof val === "bigint" ? Number(val) : val;
-    if (jniRefToBridgeId.has(ref)) {{
-      return {{ t: "object", ty: paramSig || "Ljava/lang/Object;", bridge_id: jniRefToBridgeId.get(ref) }};
-    }}
-    const desc = emu.jni.describeObject(ref);
-    if ((desc && desc.kind === "string") || paramSig === "Ljava/lang/String;") {{
-      const s = emu.jni.getString(ref);
-      if (s !== null) return {{ t: "string", v: s }};
-    }}
-    if ((desc && desc.kind === "boolean[]") || paramSig === "[Z") {{
-      const b = emu.jni.getBytes(ref);
-      if (b !== null) return {{ t: "booleans", v: Array.from(b, (x) => x !== 0) }};
-    }}
-    if ((desc && desc.kind === "byte[]") || paramSig === "[B") {{
-      const b = emu.jni.getBytes(ref);
-      if (b !== null) return {{ t: "bytes", hex: hex(b) }};
-    }}
-    if ((desc && desc.kind === "int[]") || paramSig === "[I") {{
-      const ints = emu.jni.getInts(ref);
-      if (ints !== null) return {{ t: "ints", v: Array.from(ints) }};
-    }}
-    if ((desc && desc.kind === "char[]") || paramSig === "[C") {{
-      const chars = emu.jni.getChars(ref);
-      if (chars !== null) return {{ t: "chars", v: Array.from(chars) }};
-    }}
-    if ((desc && desc.kind === "long[]") || paramSig === "[J") {{
-      const longs = emu.jni.getLongs(ref);
-      if (longs !== null) return {{ t: "longs", v: Array.from(longs, (x) => x.toString()) }};
-    }}
-    if (paramSig === "[Ljava/lang/String;") {{
-      const arr = emu.jni.getStringArray(ref);
-      if (arr !== null) return {{ t: "strings", ty: "[Ljava/lang/String;", v: arr }};
-    }}
-    const ty = desc && desc.className ? ("L" + desc.className + ";") : (paramSig || "Ljava/lang/Object;");
-    return {{ t: "object", ty }};
-  }}
-  return {{ t: "null", ty: paramSig || "Ljava/lang/Object;" }};
-}}
-
-function decodeWireToJniValue(w, forNativeArg) {{
-  if (!w || w.t === "void") return forNativeArg ? 0 : null;
-  switch (w.t) {{
-    case "null":
-      return forNativeArg ? 0 : null;
-    case "bool":
-      return forNativeArg ? (w.v ? 1 : 0) : Boolean(w.v);
-    case "byte":
-      return forNativeArg ? (Number(w.v) & 0xff) : Number(w.v);
-    case "short":
-      return forNativeArg ? (Number(w.v) & 0xffff) : Number(w.v);
-    case "char":
-      return Number(w.v) & 0xffff;
-    case "int":
-      return forNativeArg ? (Number(w.v) >>> 0) : (Number(w.v) | 0);
-    case "long":
-      return forNativeArg ? BigInt.asUintN(64, BigInt(w.v)) : BigInt(w.v);
-    case "float":
-      return forNativeArg ? (w.bits >>> 0) : f32FromBits(w.bits);
-    case "double":
-      return forNativeArg ? BigInt(w.bits) : f64FromBitsStr(w.bits);
-    case "string":
-      return emu.jni.newString(w.v);
-    case "bytes":
-      return emu.jni.newByteArray(fromHex(w.hex));
-    case "booleans":
-      return emu.jni.newByteArray(Uint8Array.from(w.v, (b) => (b ? 1 : 0)));
-    case "ints":
-      return emu.jni.newIntArray(w.v);
-    case "chars":
-      return emu.jni.newCharArray(w.v);
-    case "longs":
-      return emu.jni.newLongArray(w.v.map((s) => BigInt(s)));
-    case "strings":
-      return emu.jni.newStringArray(w.v.map((s) => (s === null ? "" : String(s))));
-    case "class":
-      return emu.jni.findClass(dexToSlash(w.ty));
-    case "object": {{
-      if (w.bridge_id !== undefined && bridgeIdToJniRef.has(w.bridge_id)) {{
-        return bridgeIdToJniRef.get(w.bridge_id);
-      }}
-      const ref = emu.jni.newObject(dexToSlash(w.ty));
-      const refKey = typeof ref === "bigint" ? Number(ref) : ref;
-      if (w.bridge_id !== undefined) {{
-        bridgeIdToJniRef.set(w.bridge_id, refKey);
-        jniRefToBridgeId.set(refKey, w.bridge_id);
-      }}
-      return refKey;
-    }}
-    default:
-      return forNativeArg ? 0 : null;
-  }}
-}}
-
-function decodeNativeReturn(retVal, retSig) {{
-  if (!retSig || retSig === "V") return {{ t: "void" }};
-  if (retSig === "Z") return {{ t: "bool", v: (Number(retVal) & 1) !== 0 }};
-  if (retSig === "B") return {{ t: "byte", v: (Number(retVal) << 24) >> 24 }};
-  if (retSig === "S") return {{ t: "short", v: (Number(retVal) << 16) >> 16 }};
-  if (retSig === "C") return {{ t: "char", v: Number(retVal) & 0xffff }};
-  if (retSig === "I") return {{ t: "int", v: Number(retVal) | 0 }};
-  if (retSig === "J") {{
-    const x0 = BigInt.asIntN(64, emu.regs.get64("x0"));
-    return {{ t: "long", v: x0.toString() }};
-  }}
-  if (retSig === "F" || retSig === "D") {{
-    throw new Error("floating-point native JNI arguments/returns are not supported by runidbg bridge");
-  }}
-  if (!retVal || retVal === 0 || retVal === 0n) {{
-    return {{ t: "null", ty: retSig }};
-  }}
-  const key = typeof retVal === "bigint" ? Number(retVal) : retVal;
-  if (jniRefToBridgeId.has(key)) {{
-    return {{ t: "object", ty: retSig, bridge_id: jniRefToBridgeId.get(key) }};
-  }}
-  const desc = emu.jni.describeObject(key);
-  if (retSig === "Ljava/lang/String;" || (desc && desc.kind === "string")) {{
-    const s = emu.jni.getString(key);
-    return s === null ? {{ t: "null", ty: retSig }} : {{ t: "string", v: s }};
-  }}
-  if (retSig === "[Z" || (desc && desc.kind === "boolean[]")) {{
-    const b = emu.jni.getBytes(key);
-    return b === null ? {{ t: "null", ty: retSig }} : {{ t: "booleans", v: Array.from(b, (x) => x !== 0) }};
-  }}
-  if (retSig === "[B" || (desc && desc.kind === "byte[]")) {{
-    const b = emu.jni.getBytes(key);
-    return b === null ? {{ t: "null", ty: retSig }} : {{ t: "bytes", hex: hex(b) }};
-  }}
-  if (retSig === "[I" || (desc && desc.kind === "int[]")) {{
-    const ints = emu.jni.getInts(key);
-    return ints === null ? {{ t: "null", ty: retSig }} : {{ t: "ints", v: Array.from(ints) }};
-  }}
-  if (retSig === "[C" || (desc && desc.kind === "char[]")) {{
-    const chars = emu.jni.getChars(key);
-    return chars === null ? {{ t: "null", ty: retSig }} : {{ t: "chars", v: Array.from(chars) }};
-  }}
-  if (retSig === "[J" || (desc && desc.kind === "long[]")) {{
-    const longs = emu.jni.getLongs(key);
-    return longs === null ? {{ t: "null", ty: retSig }} : {{ t: "longs", v: Array.from(longs, (x) => x.toString()) }};
-  }}
-  if (retSig === "[Ljava/lang/String;") {{
-    const arr = emu.jni.getStringArray(key);
-    return arr === null ? {{ t: "null", ty: retSig }} : {{ t: "strings", ty: "[Ljava/lang/String;", v: arr }};
-  }}
-  return {{ t: "object", ty: retSig }};
-}}
-
-function jniMangle(s) {{
-  let out = "";
-  for (let i = 0; i < s.length; i++) {{
-    const c = s[i];
-    if (c === "_") out += "_1";
-    else if (c === ";") out += "_2";
-    else if (c === "[") out += "_3";
-    else if (c === "/") out += "_";
-    else out += c;
-  }}
-  return out;
-}}
-
-function findStaticJniSymbol(cls, name, sig) {{
-  const shortSym = "Java_" + jniMangle(cls) + "_" + jniMangle(name);
-  const parenEnd = sig.indexOf(")");
-  const paramPart = sig.startsWith("(") && parenEnd > 0 ? sig.slice(1, parenEnd) : "";
-  const longSym = shortSym + "__" + jniMangle(paramPart);
-  for (const mod of loadedModules.values()) {{
-    const a1 = mod.symbol(longSym);
-    if (a1) return a1;
-  }}
-  for (const mod of loadedModules.values()) {{
-    const a2 = mod.symbol(shortSym);
-    if (a2) return a2;
-  }}
-  return null;
-}}
-
-emu.jni.onUnhandled((info) => {{
-  const parsedSig = parseMethodSig(info.sig || "");
-  const rawArgs = Array.isArray(info.args) ? info.args : [];
-  const wireArgs = [];
-  for (let i = 0; i < rawArgs.length; i++) {{
-    const pSig = parsedSig.params[i] || (info.sig && !info.sig.startsWith("(") ? info.sig : "Ljava/lang/Object;");
-    wireArgs.push(encodeJniArgToWire(rawArgs[i], pSig));
-  }}
-  const thisObj = info.thisObj ? (typeof info.thisObj === "bigint" ? Number(info.thisObj) : info.thisObj) : 0;
-  const thisBridgeId = jniRefToBridgeId.has(thisObj) ? jniRefToBridgeId.get(thisObj) : null;
-
-  sendResp({{
-    op: "jni_callback",
-    kind: info.kind,
-    className: info.className,
-    thisObj: thisObj,
-    thisBridgeId: thisBridgeId,
-    name: info.name,
-    sig: info.sig,
-    isStatic: Boolean(info.isStatic),
-    args: wireArgs,
-  }});
-
-  const reply = recvReq();
-  if (!reply || !reply.ok) {{
-    return undefined;
-  }}
-  handledJniSigs.add(info.className + "." + info.name + info.sig);
-  return decodeWireToJniValue(reply.value, false);
-}});
-
-while (true) {{
-  let msg;
-  try {{
-    msg = recvReq();
-  }} catch (e) {{
-    break;
-  }}
-  if (!msg || msg.op === "quit") {{
-    break;
-  }}
-
-  if (msg.op === "vfs_write") {{
-    try {{
-      const bytes = msg.b64 !== undefined ? fromBase64(msg.b64) : fromHex(msg.hex || "");
-      emu.vfs.writeFile(String(msg.path), bytes);
-      sendResp({{ op: "vfs_result", ok: true }});
-    }} catch (e) {{
-      sendResp({{ op: "vfs_result", ok: false, error: String(e) }});
-    }}
-    continue;
-  }}
-
-  if (msg.op === "vfs_write_host") {{
-    try {{
-      const bytes = fs.readBytes(String(msg.host_path));
-      emu.vfs.writeFile(String(msg.path), bytes);
-      sendResp({{ op: "vfs_result", ok: true }});
-    }} catch (e) {{
-      sendResp({{ op: "vfs_result", ok: false, error: String(e) }});
-    }}
-    continue;
-  }}
-
-  if (msg.op === "vfs_unlink") {{
-    try {{
-      const p = String(msg.path);
-      if (typeof emu.vfs.removeFile === "function") {{
-        emu.vfs.removeFile(p);
-      }} else if (typeof emu.vfs.deleteFile === "function") {{
-        emu.vfs.deleteFile(p);
-      }} else if (typeof emu.vfs.unlink === "function") {{
-        emu.vfs.unlink(p);
-      }} else {{
-        emu.vfs.writeFile(p, new Uint8Array(0));
-      }}
-      sendResp({{ op: "vfs_result", ok: true }});
-    }} catch (e) {{
-      sendResp({{ op: "vfs_result", ok: false, error: String(e) }});
-    }}
-    continue;
-  }}
-
-  if (msg.op === "load") {{
-    try {{
-      if (loadedModules.has(msg.lib)) {{
-        sendResp({{ op: "load_result", ok: true, already_loaded: true }});
-      }} else {{
-        const fullPath = CONFIG.libsDir + "/" + msg.lib;
-        const mod = emu.load(fullPath);
-        loadedModules.set(msg.lib, mod);
-        const ver = emu.jniOnLoad(mod);
-        sendResp({{ op: "load_result", ok: true, jni_version: ver }});
-      }}
-    }} catch (e) {{
-      sendResp({{ op: "load_result", ok: false, error: String(e) }});
-    }}
-    continue;
-  }}
-
-  if (msg.op === "call_native") {{
-    try {{
-      const parsedSig = parseMethodSig(msg.sig || "()V");
-      const allArgs = Array.isArray(msg.args) ? msg.args : [];
-      let thisRef = 0;
-      let paramWireArgs = allArgs;
-      if (!msg.is_static && allArgs.length > 0) {{
-        thisRef = decodeWireToJniValue(allArgs[0], true);
-        paramWireArgs = allArgs.slice(1);
-      }}
-      const hasFloatArg =
-        parsedSig.params.some((p) => p === "F" || p === "D") ||
-        paramWireArgs.some((a) => a && (a.t === "float" || a.t === "double"));
-      const hasFloatRet = parsedSig.ret === "F" || parsedSig.ret === "D";
-      if (hasFloatArg || hasFloatRet) {{
-        sendResp({{
-          op: "call_result",
-          ok: false,
-          error: "floating-point native JNI arguments/returns are not supported by runidbg bridge",
-        }});
-        continue;
-      }}
-      const jniArgs = paramWireArgs.map((a) => decodeWireToJniValue(a, true));
-
-      const regs = emu.jni.registeredNatives();
-      const exactHit = regs.find(
-        (r) =>
-          r.className === msg.class &&
-          r.name === msg.name &&
-          (r.sig !== undefined ? r.sig : r.signature) === msg.sig
-      );
-
-      let targetAddr = null;
-      if (exactHit) {{
-        targetAddr = exactHit.fnPtr;
-      }} else {{
-        targetAddr = findStaticJniSymbol(msg.class, msg.name, msg.sig || "()V");
-        if (!targetAddr) {{
-          throw new Error("native method not registered or exported: " + msg.class + "." + msg.name + msg.sig);
-        }}
-      }}
-
-      const secondArg = !msg.is_static && thisRef !== 0 ? thisRef : emu.jni.findClass(msg.class);
-      // runidbg's `emu.call` marshals JS arguments through f64 (`toAddr`), which truncates
-      // negative or > 2^53 64-bit `long` values. Patch `x2..x7` via a one-shot entry hook
-      // using exact 64-bit BigInt `ctx.setReg` so every bit of every `long` arrives intact.
-      const bigIntFixups = [];
-      for (let i = 0; i < jniArgs.length && i < 6; i++) {{
-        const a = jniArgs[i];
-        if (typeof a === "bigint" && a > 9007199254740991n) {{
-          bigIntFixups.push(["x" + (i + 2), BigInt.asIntN(64, a)]);
-        }}
-      }}
-      let ret;
-      let entryHook = null;
-      if (bigIntFixups.length > 0 && emu.backend === "unicorn") {{
-        entryHook = emu.hook.code(
-          targetAddr,
-          (ctx) => {{
-            for (let i = 0; i < bigIntFixups.length; i++) {{
-              ctx.setReg(bigIntFixups[i][0], bigIntFixups[i][1]);
-            }}
-          }},
-          {{ once: true }}
-        );
-      }}
-      try {{
-        ret = emu.call(targetAddr, emu.jni.envPtr, secondArg, ...jniArgs);
-      }} finally {{
-        if (entryHook) {{
-          entryHook.detach();
-        }}
-      }}
-
-      const decoded = decodeNativeReturn(ret, parsedSig.ret);
-      sendResp({{ op: "call_result", ok: true, value: decoded }});
-    }} catch (e) {{
-      sendResp({{ op: "call_result", ok: false, error: String(e) }});
-    }}
-    continue;
-  }}
-
-  if (msg.op === "scan_dex") {{
-    try {{
-      const dexes = scanGuestDexes();
-      sendResp({{ op: "scan_dex_result", ok: true, dexes }});
-    }} catch (e) {{
-      sendResp({{ op: "scan_dex_result", ok: false, error: String(e) }});
-    }}
-    continue;
-  }}
-
-  if (msg.op === "diag") {{
-    try {{
-      const report = emu.diag.report();
-      if (report && report.missingJni) {{
-        for (const sig of handledJniSigs) {{
-          delete report.missingJni[sig];
-        }}
-      }}
-      const registeredNatives = [];
-      try {{
-        for (const r of emu.jni.registeredNatives()) {{
-          if (registeredNatives.length >= 256) break;
-          const fnNum = typeof r.fnPtr === "bigint" ? r.fnPtr : BigInt(r.fnPtr || 0);
-          let modName = "";
-          let modOff = null;
-          for (const [libName, mod] of loadedModules.entries()) {{
-            if (mod && mod.base !== undefined && mod.size !== undefined) {{
-              const base = BigInt(mod.base);
-              const size = BigInt(mod.size);
-              if (fnNum >= base && fnNum < base + size) {{
-                modName = libName;
-                modOff = "0x" + (fnNum - base).toString(16);
-                break;
-              }}
-            }}
-          }}
-          registeredNatives.push({{
-            className: String(r.className || ""),
-            name: String(r.name || ""),
-            sig: String(r.sig !== undefined ? r.sig : (r.signature || "")),
-            fnPtr: "0x" + fnNum.toString(16),
-            module: modName,
-            offset: modOff,
-          }});
-        }}
-      }} catch (_) {{}}
-      emu.diag.clear();
-      sendResp({{ op: "diag_result", ok: true, report, registeredNatives }});
-    }} catch (e) {{
-      sendResp({{ op: "diag_result", ok: false, error: String(e) }});
-    }}
-    continue;
-  }}
-
-  sendResp({{ op: "error", ok: false, error: "unknown op: " + String(msg.op) }});
-}}
-"#
-    )
+/// Appends one bridge RPC message to `$DEXRS_RUNIDBG_LOG` (debugging aid; off when unset).
+fn rpc_debug_log(dir: &str, msg: &str) {
+    use std::io::Write as _;
+    let Some(path) = std::env::var_os("DEXRS_RUNIDBG_LOG") else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let cut: String = msg.chars().take(4000).collect();
+        let _ = writeln!(f, "{dir} {cut}");
+    }
 }
 
 #[cfg(test)]
@@ -3105,10 +3178,15 @@ mod tests {
         let js = build_bridge_js(
             Path::new("/tmp/libs"),
             Path::new("/tmp/dex_dumps"),
+            None,
             "com.example.app",
-            "pixel8pro",
+            DeviceProfile::Pixel8Pro,
             Some(Path::new("/tmp/base.apk")),
             &mount_paths,
+            &[],
+            None,
+            None,
+            None,
         );
         // MAJOR 5: BigInt preserved directly (never Number(BigInt.asUintN(...)))
         assert!(
@@ -3237,9 +3315,14 @@ mod tests {
             child,
             stderr_buf: Arc::new(Mutex::new(Vec::new())),
             stderr_thread: None,
+            stdout_buf: Arc::new(Mutex::new(Vec::new())),
+            stdout_thread: None,
             staged_libs: BTreeSet::new(),
+            mounted_paths: Vec::new(),
             synced_vfs: BTreeMap::new(),
             synced_vfs_gen: 0,
+            synced_whiteouts: BTreeSet::new(),
+            synced_fd_lens: BTreeMap::new(),
             alive: false,
             next_bridge_id: 1,
             obj_handles: BTreeMap::new(),
@@ -3468,9 +3551,14 @@ mod tests {
             child,
             stderr_buf: Arc::new(Mutex::new(Vec::new())),
             stderr_thread: None,
+            stdout_buf: Arc::new(Mutex::new(Vec::new())),
+            stdout_thread: None,
             staged_libs: BTreeSet::new(),
+            mounted_paths: Vec::new(),
             synced_vfs: BTreeMap::new(),
             synced_vfs_gen: 0,
+            synced_whiteouts: BTreeSet::new(),
+            synced_fd_lens: BTreeMap::new(),
             alive: true,
             next_bridge_id: 1,
             obj_handles: BTreeMap::new(),
@@ -3600,10 +3688,15 @@ mod tests {
         let js = build_bridge_js(
             Path::new("/tmp/libs"),
             Path::new("/tmp/dex_dumps"),
+            None,
             "com.example.unpacker",
-            "pixel8pro",
+            DeviceProfile::Pixel8Pro,
             Some(Path::new("/tmp/base.apk")),
             &mount_paths,
+            &[],
+            None,
+            None,
+            None,
         );
         assert!(js.contains("\"apkHostPath\":\"/tmp/base.apk\""));
         assert!(js.contains(
@@ -3765,5 +3858,55 @@ mod tests {
             &*events[0].detail,
             "fnPtr=0x7a0e0630c0 (libPhoenixAndroid.so+0x2120c0)"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_rootfs_captures_native_files_and_dex_skips_staged_and_symlinks() {
+        let dir = RunidbgTempDir::create().unwrap();
+        let rootfs = dir.rootfs_dir();
+        std::fs::create_dir_all(rootfs.join("data/user/0/com.app/files")).unwrap();
+        std::fs::create_dir_all(rootfs.join("data/local/tmp")).unwrap();
+        std::fs::create_dir_all(rootfs.join("data/app/com.app")).unwrap();
+
+        // Native-written VFS file + valid synthetic DEX
+        std::fs::write(
+            rootfs.join("data/user/0/com.app/files/secret.bin"),
+            b"KEY42",
+        )
+        .unwrap();
+        let dex_bytes = make_synthetic_dex(*b"038", b"native-dropped-stage2");
+        std::fs::write(
+            rootfs.join("data/user/0/com.app/files/stage2.dex"),
+            &dex_bytes,
+        )
+        .unwrap();
+        // Mounted APK and staged native lib must be skipped
+        std::fs::write(rootfs.join("data/app/com.app/base.apk"), b"PK\x03\x04apk").unwrap();
+        std::fs::write(rootfs.join("data/local/tmp/libnative.so"), b"\x7fELF").unwrap();
+        // Symlink must be skipped
+        let _ = std::os::unix::fs::symlink(
+            "/etc/passwd",
+            rootfs.join("data/user/0/com.app/files/link"),
+        );
+
+        let mounted = vec!["/data/app/com.app/base.apk".to_owned()];
+        let mut staged = BTreeSet::new();
+        staged.insert("libnative.so".to_owned());
+        let mut arts = Vec::new();
+        let mut total = 0usize;
+        sweep_rootfs_dir_into(rootfs, &mounted, &staged, &mut arts, &mut total);
+
+        assert_eq!(arts.len(), 2, "arts: {arts:?}");
+        assert!(arts.iter().any(|a| {
+            a.kind == EvalArtifactKind::VfsFile
+                && &*a.path == "/data/user/0/com.app/files/secret.bin"
+                && a.bytes == b"KEY42"
+        }));
+        assert!(arts.iter().any(|a| {
+            a.kind == EvalArtifactKind::DynamicDex
+                && &*a.path == "/data/user/0/com.app/files/stage2.dex"
+                && a.bytes == dex_bytes
+        }));
     }
 }

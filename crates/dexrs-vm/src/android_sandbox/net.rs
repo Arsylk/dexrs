@@ -239,6 +239,32 @@ impl Evaluator<'_, '_> {
                 )
                 .map(Some)
             })()),
+            ("openStream", "()Ljava/io/InputStream;")
+                if raw_owned.starts_with("jar:file:") && raw_owned.contains("!/") =>
+            {
+                Some((|| {
+                    self.charge(1)?;
+                    let Some((jar, entry)) = raw_owned
+                        .strip_prefix("jar:file:")
+                        .and_then(|r| r.split_once("!/"))
+                    else {
+                        return refuse(Reason::Unmodelled, "jar URL");
+                    };
+                    let bytes = if self.is_virtual_apk_path(jar) {
+                        self.read_apk_entry_bounded(entry)?
+                    } else {
+                        None
+                    };
+                    match bytes {
+                        Some(b) => self.wrap_sandbox_input_stream(b).map(Some),
+                        None => self.throw_runtime(
+                            "Ljava/io/FileNotFoundException;",
+                            Some(&raw_owned),
+                            "jar URL entry not found",
+                        ),
+                    }
+                })())
+            }
             ("openStream", "()Ljava/io/InputStream;") => Some((|| {
                 self.charge(1)?;
                 let (status, body) = self.lookup_http_mock(&raw_owned);

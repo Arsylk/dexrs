@@ -7,8 +7,299 @@ use crate::value::{ArrData, BoxKind, EvalValue, Obj};
 
 type R = EvalResult<Option<EvalValue>>;
 
+/// A primitive value of a typed `Array.getX` / `setX`, by its JLS kind.
+#[derive(Clone, Copy)]
+enum Prim {
+    Z(bool),
+    B(i8),
+    C(u16),
+    S(i16),
+    I(i32),
+    J(i64),
+    F(f32),
+    D(f64),
+}
+
+/// The JLS widening rank of a numeric primitive kind (`byte < short < int < long < float <
+/// double`, `char` widening like `short` but not from it). `None` for `boolean`.
+const fn rank(code: u8) -> Option<u8> {
+    match code {
+        b'B' => Some(0),
+        b'S' | b'C' => Some(1),
+        b'I' => Some(2),
+        b'J' => Some(3),
+        b'F' => Some(4),
+        b'D' => Some(5),
+        _ => None,
+    }
+}
+
+/// Whether a `from` value widens (or is identical) to `to` under JLS §5.1.2.
+const fn widens(from: u8, to: u8) -> bool {
+    if from == to {
+        return true;
+    }
+    match (from, to) {
+        (b'Z', _) | (_, b'Z' | b'B' | b'C') | (b'C', b'S') => false,
+        _ => match (rank(from), rank(to)) {
+            (Some(a), Some(b)) => a < b,
+            _ => false,
+        },
+    }
+}
+
+impl Prim {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Z(_) => b'Z',
+            Self::B(_) => b'B',
+            Self::C(_) => b'C',
+            Self::S(_) => b'S',
+            Self::I(_) => b'I',
+            Self::J(_) => b'J',
+            Self::F(_) => b'F',
+            Self::D(_) => b'D',
+        }
+    }
+
+    fn as_i64(self) -> i64 {
+        match self {
+            Self::Z(b) => i64::from(b),
+            Self::B(v) => i64::from(v),
+            Self::C(v) => i64::from(v),
+            Self::S(v) => i64::from(v),
+            Self::I(v) => i64::from(v),
+            Self::J(v) => v,
+            Self::F(v) => v as i64,
+            Self::D(v) => v as i64,
+        }
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "JLS §5.1.2 widening to float rounds"
+    )]
+    fn as_f64(self) -> f64 {
+        match self {
+            Self::F(v) => f64::from(v),
+            Self::D(v) => v,
+            Self::J(v) => v as f64,
+            other => other.as_i64() as f64,
+        }
+    }
+
+    /// This value widened to kind `to` (`Some` only when [`widens`] allows it).
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "JLS §5.1.2 widening: integral to float/double rounds to nearest"
+    )]
+    fn widen(self, to: u8) -> Option<Self> {
+        if !widens(self.code(), to) {
+            return None;
+        }
+        Some(match to {
+            b'Z' => self,
+            b'B' => Self::B(self.as_i64() as i8),
+            b'C' => Self::C(self.as_i64() as u16),
+            b'S' => Self::S(self.as_i64() as i16),
+            b'I' => Self::I(self.as_i64() as i32),
+            b'J' => Self::J(self.as_i64()),
+            b'F' => match self {
+                Self::J(v) => Self::F(v as f32),
+                Self::F(_) => self,
+                other => Self::F(other.as_i64() as f32),
+            },
+            b'D' => Self::D(self.as_f64()),
+            _ => return None,
+        })
+    }
+
+    /// The `EvalValue` register form of this value.
+    fn to_value(self) -> EvalValue {
+        match self {
+            Self::Z(b) => EvalValue::I32(i32::from(b)),
+            Self::B(v) => EvalValue::I32(i32::from(v)),
+            Self::C(v) => EvalValue::I32(i32::from(v)),
+            Self::S(v) => EvalValue::I32(i32::from(v)),
+            Self::I(v) => EvalValue::I32(v),
+            Self::J(v) => EvalValue::I64(v),
+            Self::F(v) => EvalValue::I32(v.to_bits() as i32),
+            Self::D(v) => EvalValue::I64(v.to_bits() as i64),
+        }
+    }
+}
+
+/// The element kind code (`Z`, `B`, ..., `D`) of a primitive array, `None` for `Object[]`.
+const fn elem_code(data: &ArrData) -> Option<u8> {
+    Some(match data {
+        ArrData::Z(_) => b'Z',
+        ArrData::B(_) => b'B',
+        ArrData::C(_) => b'C',
+        ArrData::S(_) => b'S',
+        ArrData::I(_) => b'I',
+        ArrData::J(_) => b'J',
+        ArrData::F(_) => b'F',
+        ArrData::D(_) => b'D',
+        ArrData::L(_) => return None,
+    })
+}
+
+/// The value at `i` of a primitive array.
+fn elem_at(data: &ArrData, i: usize) -> Option<Prim> {
+    Some(match data {
+        ArrData::Z(v) => Prim::Z(*v.get(i)?),
+        ArrData::B(v) => Prim::B(*v.get(i)?),
+        ArrData::C(v) => Prim::C(*v.get(i)?),
+        ArrData::S(v) => Prim::S(*v.get(i)?),
+        ArrData::I(v) => Prim::I(*v.get(i)?),
+        ArrData::J(v) => Prim::J(*v.get(i)?),
+        ArrData::F(v) => Prim::F(f32::from_bits(*v.get(i)?)),
+        ArrData::D(v) => Prim::D(f64::from_bits(*v.get(i)?)),
+        ArrData::L(_) => return None,
+    })
+}
+
+/// Stores `p` (already of the element kind) at `i`.
+fn store_at(data: &mut ArrData, i: usize, p: Prim) {
+    match (data, p) {
+        (ArrData::Z(v), Prim::Z(x)) => v.get_mut(i).map(|s| *s = x),
+        (ArrData::B(v), Prim::B(x)) => v.get_mut(i).map(|s| *s = x),
+        (ArrData::C(v), Prim::C(x)) => v.get_mut(i).map(|s| *s = x),
+        (ArrData::S(v), Prim::S(x)) => v.get_mut(i).map(|s| *s = x),
+        (ArrData::I(v), Prim::I(x)) => v.get_mut(i).map(|s| *s = x),
+        (ArrData::J(v), Prim::J(x)) => v.get_mut(i).map(|s| *s = x),
+        (ArrData::F(v), Prim::F(x)) => v.get_mut(i).map(|s| *s = x.to_bits()),
+        (ArrData::D(v), Prim::D(x)) => v.get_mut(i).map(|s| *s = x.to_bits()),
+        _ => None,
+    };
+}
+
+/// The typed `Array.getX(Object, int)` (`code` is the result kind) and
+/// `Array.setX(Object, int, x)` (`code` is the argument kind).
+fn typed_access(host: &mut dyn Host, code: u8, set: bool, args: &[EvalValue]) -> R {
+    let arr_arg = arg(args, 0)?.clone();
+    if arr_arg.is_null() {
+        return refuse(Reason::Throws, "NullPointerException: array == null");
+    }
+    let idx = int(args, 1)?;
+    let value = if set {
+        let raw = arg(args, 2)?;
+        let bits = match raw {
+            EvalValue::I32(v) => i64::from(*v),
+            EvalValue::I64(v) => *v,
+            EvalValue::Opaque(_) => return refuse(Reason::Opaque, "Array.setX opaque value"),
+            _ => return refuse(Reason::Unmodelled, "Array.setX value"),
+        };
+        Some(match code {
+            b'Z' => Prim::Z(bits != 0),
+            b'B' => Prim::B(bits as i8),
+            b'C' => Prim::C(bits as u16),
+            b'S' => Prim::S(bits as i16),
+            b'I' => Prim::I(bits as i32),
+            b'J' => Prim::J(bits),
+            b'F' => Prim::F(f32::from_bits(bits as u32)),
+            b'D' => Prim::D(f64::from_bits(bits as u64)),
+            _ => return refuse(Reason::Unmodelled, "Array.setX kind"),
+        })
+    } else {
+        None
+    };
+    let EvalValue::Ref(id) = arr_arg else {
+        return match arr_arg {
+            EvalValue::Opaque(_) => refuse(Reason::Opaque, "Array typed access opaque"),
+            _ => refuse(
+                Reason::Throws,
+                "IllegalArgumentException: Argument is not an array",
+            ),
+        };
+    };
+    let Some(Obj::Array(a)) = host.heap_mut().get_mut(id) else {
+        return refuse(
+            Reason::Throws,
+            "IllegalArgumentException: Argument is not an array",
+        );
+    };
+    let Some(elem) = elem_code(&a.data) else {
+        return refuse(
+            Reason::Throws,
+            "IllegalArgumentException: argument type mismatch",
+        );
+    };
+    if idx < 0 || (idx as usize) >= a.data.len() {
+        return refuse(
+            Reason::Throws,
+            "ArrayIndexOutOfBoundsException: Array typed access OOB",
+        );
+    }
+    let i = idx as usize;
+    if let Some(v) = value {
+        let Some(w) = v.widen(elem) else {
+            return refuse(
+                Reason::Throws,
+                "IllegalArgumentException: argument type mismatch",
+            );
+        };
+        store_at(&mut a.data, i, w);
+        return Ok(None);
+    }
+    let Some(w) = elem_at(&a.data, i).and_then(|e| e.widen(code)) else {
+        return refuse(
+            Reason::Throws,
+            "IllegalArgumentException: argument type mismatch",
+        );
+    };
+    Ok(Some(w.to_value()))
+}
+
+/// The kind code of a typed accessor name (`getInt` -> `I`, `setByte` -> `B`).
+fn typed_code(name: &str) -> Option<(u8, bool)> {
+    let (set, kind) = if let Some(k) = name.strip_prefix("get") {
+        (false, k)
+    } else {
+        (true, name.strip_prefix("set")?)
+    };
+    let code = match kind {
+        "Boolean" => b'Z',
+        "Byte" => b'B',
+        "Char" => b'C',
+        "Short" => b'S',
+        "Int" => b'I',
+        "Long" => b'J',
+        "Float" => b'F',
+        "Double" => b'D',
+        _ => return None,
+    };
+    Some((code, set))
+}
+
+/// `java.lang.reflect.Modifier`'s static predicates and `toString(int)`-free helpers: bit tests
+/// on the JLS access-flag constants (`Modifier.java`, identical on every release).
+pub(crate) fn modifier_member(_host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
+    let flags = int(args, 0)?;
+    let bit = match m.name {
+        "isPublic" => 0x0001,
+        "isPrivate" => 0x0002,
+        "isProtected" => 0x0004,
+        "isStatic" => 0x0008,
+        "isFinal" => 0x0010,
+        "isSynchronized" => 0x0020,
+        "isVolatile" => 0x0040,
+        "isTransient" => 0x0080,
+        "isNative" => 0x0100,
+        "isInterface" => 0x0200,
+        "isAbstract" => 0x0400,
+        "isStrict" => 0x0800,
+        _ => return refuse(Reason::Unmodelled, "Modifier member"),
+    };
+    Ok(Some(EvalValue::I32(i32::from(flags & bit != 0))))
+}
+
 /// Emulates `java.lang.reflect.Array` static methods in pure Rust.
 pub(crate) fn reflect_array_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
+    if let Some((code, set)) = typed_code(m.name) {
+        return typed_access(host, code, set, args);
+    }
     match (m.name, m.descriptor) {
         ("newInstance", "(Ljava/lang/Class;I)Ljava/lang/Object;") => {
             let cls_arg = arg(args, 0)?;

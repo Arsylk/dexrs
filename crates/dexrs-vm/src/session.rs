@@ -22,8 +22,8 @@ use crate::options::DeobfOptions;
 use crate::policy::{JniBridgeHost, SandboxHookHost, SandboxPolicy, VmPolicy};
 use crate::refusal::Reason;
 use crate::sandbox::{
-    MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL, MissingEnv, SandboxReport,
-    SandboxRootResult, SandboxState, collect_mutated_statics, run_sandbox_root_with_constructed,
+    MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MissingEnv, SandboxReport, SandboxRootResult, SandboxState,
+    collect_mutated_statics, run_sandbox_root_with_constructed,
 };
 use crate::stack::StackFrame;
 use crate::vfs::MAX_CAPTURED_ARTIFACTS;
@@ -86,9 +86,30 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         vm_policy.sandbox = policy;
 
         let mut ev = Evaluator::new(cx);
+        ev.heap = crate::value::Heap::with_limit(crate::value::SANDBOX_HEAP_LIMIT);
         ev.policy = vm_policy;
         ev.sandbox_opts = Some(sandbox_opts);
-        ev.sandbox = Some(SandboxState::new(session, apk_ctx, Vec::new(), false));
+        let mut sb = SandboxState::new(
+            session,
+            apk_ctx,
+            Vec::new(),
+            false,
+            ev.policy.sandbox.package_override.as_deref(),
+        );
+        if let Some(root) = ev.policy.sandbox.vfs_rw_root.clone() {
+            sb.vfs.attach_rw_root(root);
+        }
+        for (path, content) in &ev.policy.sandbox.vfs_seeds {
+            match content {
+                Some(bytes) => {
+                    let _ = sb.vfs.write_bytes(path, bytes, false);
+                }
+                None => {
+                    sb.vfs.hide(path);
+                }
+            }
+        }
+        ev.sandbox = Some(sb);
         Self {
             ev,
             jdk_session: session,
@@ -159,6 +180,101 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         self.ev.policy.sandbox.http_mocks = http_mocks;
     }
 
+    /// Updates the emulated package name on this live session and its VFS.
+    pub fn set_package_name(&mut self, pkg: impl Into<String>) {
+        let pkg = pkg.into();
+        self.ev.policy.sandbox.package_override = Some(pkg.clone());
+        if let Some(sb) = self.ev.sandbox.as_mut() {
+            sb.vfs.set_package_name(&pkg);
+        }
+    }
+
+    /// Updates the emulated [`crate::DeviceProfile`] on this live session.
+    pub fn set_device(&mut self, device: crate::DeviceProfile) {
+        self.ev.policy.sandbox.device = device;
+    }
+
+    /// Adds a wildcard class/package noop mock pattern to this live session.
+    pub fn add_wildcard_mock(&mut self, pattern: impl Into<String>) {
+        self.ev.policy.sandbox.wildcard_mocks.push(pattern.into());
+    }
+
+    /// Adds a declarative [`crate::MethodWire`] redirect to this live session.
+    pub fn add_wire(&mut self, wire: crate::MethodWire) {
+        self.ev.policy.sandbox.add_wire(wire);
+    }
+
+    /// Appends a canned offline HTTP response to this live session.
+    pub fn add_http_mock(&mut self, mock: dexrs_plugin::EvalHttpMock) {
+        self.ev.policy.sandbox.http_mocks.push(mock);
+    }
+
+    /// Marks `path` as pre-mounted read-only so [`Self::artifacts`] skips re-dumping it.
+    pub fn mark_vfs_mounted(&mut self, path: &str) {
+        if let Some(sb) = self.ev.sandbox.as_mut() {
+            sb.vfs.mark_mounted(path);
+        }
+    }
+
+    /// Hides `path` via a whiteout in the session's VFS.
+    pub fn hide_vfs_path(&mut self, path: &str) {
+        if let Some(sb) = self.ev.sandbox.as_mut() {
+            sb.vfs.hide(path);
+        }
+    }
+
+    /// Writes `data` to `path` in the session's VFS.
+    pub fn vfs_write_bytes(&mut self, path: &str, data: &[u8]) -> bool {
+        self.ev
+            .sandbox
+            .as_mut()
+            .is_some_and(|sb| sb.vfs.write_bytes(path, data, false).is_ok())
+    }
+
+    /// Reads `path` from the session's VFS.
+    #[must_use]
+    pub fn vfs_read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.ev
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.vfs.read_rc(path))
+            .map(|b| b.to_vec())
+    }
+
+    /// Deletes `path` from the session's VFS.
+    pub fn vfs_delete(&mut self, path: &str) -> bool {
+        self.ev
+            .sandbox
+            .as_mut()
+            .is_some_and(|sb| sb.vfs.delete(path))
+    }
+
+    /// Creates directory `path` (and parents) in the session's VFS.
+    pub fn vfs_mkdirs(&mut self, path: &str) -> bool {
+        self.ev
+            .sandbox
+            .as_mut()
+            .is_some_and(|sb| sb.vfs.mkdirs(path))
+    }
+
+    /// Returns whether `path` exists in the session's VFS.
+    #[must_use]
+    pub fn vfs_exists(&self, path: &str) -> bool {
+        self.ev
+            .sandbox
+            .as_ref()
+            .is_some_and(|sb| sb.vfs.exists(path))
+    }
+
+    /// Lists direct children of directory `path` in the session's VFS.
+    #[must_use]
+    pub fn vfs_list_dir(&self, path: &str) -> Option<Vec<String>> {
+        self.ev
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.vfs.list_dir(path))
+    }
+
     /// Invokes `req.method` with `req.args` inside this live sandbox session, preserving heap
     /// objects, initialized classes, mutated statics, `SharedPreferences`, loaded native
     /// libraries, and any active Protocol v2 [`JdkSession`].
@@ -177,7 +293,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         req: &EvalRequest,
         construct_args: &[(usize, String)],
     ) -> SandboxReport {
-        let budget = req.max_fuel.min(MAX_SANDBOX_FUEL);
+        let budget = req.max_fuel;
         let max_depth = req.max_depth.clamp(1, MAX_SANDBOX_DEPTH);
 
         // Reset ONLY per-call transient state; preserve Heap, StaticStore, SharedPreferences,
@@ -202,6 +318,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             sb.mocks.clone_from(&req.mocks);
             sb.trace_calls = req.trace_calls;
             sb.trace.clear();
+            sb.thrown_log.clear();
             sb.refusal_detail = None;
             sb.session = if req.use_jdk_helper {
                 self.jdk_session
@@ -255,6 +372,10 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             }
             events.push(ev);
         }
+        // Exceptions raised during this call (own bounded ring, never crowds out C2 events).
+        if let Some(sb) = self.ev.sandbox.as_mut() {
+            events.extend(sb.thrown_log.drain(..).map(|(_, ev)| ev));
+        }
 
         let response = match outcome {
             Ok(SandboxRootResult::Void) => EvalResponse {
@@ -307,13 +428,26 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
                         }
                     }
                 }
-                let msg = refusal_detail.unwrap_or_else(|| refusal.to_string().into_boxed_str());
+                // `reason (detail): what exactly; at innermost VM frame`, plus any session /
+                // helper detail; the full VM frame list goes to `stack_trace`.
+                let mut msg = refusal.describe();
+                if let Some(extra) = refusal_detail {
+                    if !msg.contains(&*extra) {
+                        msg.push_str(" | ");
+                        msg.push_str(&extra);
+                    }
+                }
+                let frames = refusal
+                    .note()
+                    .map(|n| n.frames.into_iter().map(String::into_boxed_str).collect())
+                    .unwrap_or_default();
+                let msg = msg.into_boxed_str();
                 EvalResponse {
                     status: EvalStatus::Refused,
                     value: None,
                     threw_class: None,
                     threw_message: None,
-                    stack_trace: Vec::new(),
+                    stack_trace: frames,
                     refusal: Some(msg),
                     trace,
                     mutated_statics,

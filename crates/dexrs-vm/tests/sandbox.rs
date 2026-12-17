@@ -11285,3 +11285,392 @@ fn program_filter_stream_feeds_pure_rust_zip_input_stream_and_direct_byte_buffer
     })
     .expect("smali test ran");
 }
+
+#[test]
+fn dex_path_list_native_library_directories_are_mutable_and_load_class_accepts_slashes() {
+    let smali = r"
+.class public Ltest/NativeDirs;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 9
+    const-class v0, Ltest/NativeDirs;
+    invoke-virtual {v0}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v1
+
+    const-class v2, Ldalvik/system/BaseDexClassLoader;
+    const-string v3, 'pathList'
+    invoke-virtual {v2, v3}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v3
+    const/4 v4, 0x1
+    invoke-virtual {v3, v4}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v3, v1}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v3
+
+    const-class v2, Ldalvik/system/DexPathList;
+    const-string v5, 'nativeLibraryDirectories'
+    invoke-virtual {v2, v5}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v5
+    invoke-virtual {v5, v4}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v5, v3}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v6
+    check-cast v6, Ljava/util/List;
+
+    new-instance v7, Ljava/io/File;
+    const-string v8, '/data/user/0/x/app_lib'
+    invoke-direct {v7, v8}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    const/4 v8, 0x0
+    invoke-interface {v6, v8, v7}, Ljava/util/List;->add(ILjava/lang/Object;)V
+    invoke-virtual {v5, v3, v6}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
+
+    # Read back through a fresh Field.get: the mutation is visible.
+    invoke-virtual {v5, v3}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v6
+    check-cast v6, Ljava/util/List;
+    invoke-interface {v6}, Ljava/util/List;->size()I
+    move-result v7
+    invoke-interface {v6, v8}, Ljava/util/List;->get(I)Ljava/lang/Object;
+    move-result-object v8
+    check-cast v8, Ljava/io/File;
+    invoke-virtual {v8}, Ljava/io/File;->getPath()Ljava/lang/String;
+    move-result-object v8
+
+    # ART loadClass maps '/' to '.'.
+    const-string v2, 'test/NativeDirs'
+    invoke-virtual {v1, v2}, Ljava/lang/ClassLoader;->loadClass(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v2
+    invoke-virtual {v2}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v2
+
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v0, v7}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v1, ':'
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v8}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"
+    .replace('\'', "\"");
+    with_smali(&[("NativeDirs.smali", &smali)], |p| {
+        let lift = lift_fn(p);
+        let mid = find_method(p, "Ltest/NativeDirs;", "run", "()Ljava/lang/String;");
+        let rep = eval_sandbox(p, &lift, None, None, &base_req(mid, Vec::new()));
+        assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            rep.value,
+            Some(WireValue::string(
+                "2:/data/user/0/x/app_lib:test.NativeDirs"
+            ))
+        );
+    })
+    .expect("smali test ran");
+}
+
+#[test]
+fn packer_loader_reflection_and_runtime_surface() {
+    let smali = r"
+.class public Ltest/MyLoader;
+.super Ljava/lang/ClassLoader;
+
+.method public constructor <init>(Ljava/lang/ClassLoader;)V
+    .registers 2
+    invoke-direct {p0, p1}, Ljava/lang/ClassLoader;-><init>(Ljava/lang/ClassLoader;)V
+    return-void
+.end method
+
+.method protected loadClass(Ljava/lang/String;Z)Ljava/lang/Class;
+    .registers 3
+    const-class v0, Ltest/Loaded;
+    return-object v0
+.end method
+";
+    let loaded = r"
+.class public Ltest/Loaded;
+.super Ljava/lang/Object;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+";
+    let main = r"
+.class public Ltest/Surface;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 10
+    const-class v0, Ltest/Surface;
+    invoke-virtual {v0}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v1
+
+    # Program ClassLoader subclass: super(parent) + reflective virtual dispatch to its override.
+    new-instance v2, Ltest/MyLoader;
+    invoke-direct {v2, v1}, Ltest/MyLoader;-><init>(Ljava/lang/ClassLoader;)V
+    const-class v3, Ljava/lang/ClassLoader;
+    const-string v4, 'loadClass'
+    const/4 v5, 0x2
+    new-array v5, v5, [Ljava/lang/Class;
+    const-class v6, Ljava/lang/String;
+    const/4 v7, 0x0
+    aput-object v6, v5, v7
+    sget-object v6, Ljava/lang/Boolean;->TYPE:Ljava/lang/Class;
+    const/4 v7, 0x1
+    aput-object v6, v5, v7
+    invoke-virtual {v3, v4, v5}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v4
+    const/4 v7, 0x1
+    invoke-virtual {v4, v7}, Ljava/lang/reflect/Method;->setAccessible(Z)V
+    const/4 v5, 0x2
+    new-array v5, v5, [Ljava/lang/Object;
+    const-string v6, 'x.Y'
+    const/4 v7, 0x0
+    aput-object v6, v5, v7
+    sget-object v6, Ljava/lang/Boolean;->FALSE:Ljava/lang/Boolean;
+    const/4 v7, 0x1
+    aput-object v6, v5, v7
+    invoke-virtual {v4, v2, v5}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v3
+    check-cast v3, Ljava/lang/Class;
+
+    # Class.newInstance + Class.isInstance.
+    invoke-virtual {v3}, Ljava/lang/Class;->newInstance()Ljava/lang/Object;
+    move-result-object v4
+    invoke-virtual {v3, v4}, Ljava/lang/Class;->isInstance(Ljava/lang/Object;)Z
+    move-result v5
+
+    # ClassLoader.getParent of the subclass is the app loader.
+    invoke-virtual {v2}, Ljava/lang/ClassLoader;->getParent()Ljava/lang/ClassLoader;
+    move-result-object v6
+    if-eq v6, v1, :same
+    const/4 v5, 0x0
+    :same
+
+    # findLibrary on an APK without the .so answers null.
+    const-string v7, 'nope'
+    invoke-virtual {v1, v7}, Ljava/lang/ClassLoader;->findLibrary(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v7
+    if-eqz v7, :nolib
+    const/4 v5, 0x0
+    :nolib
+
+    # Typed reflective array access with widening.
+    const/4 v7, 0x4
+    new-array v7, v7, [B
+    const/4 v8, 0x2
+    const/16 v9, -0x7
+    invoke-static {v7, v8, v9}, Ljava/lang/reflect/Array;->setByte(Ljava/lang/Object;IB)V
+    invoke-static {v7, v8}, Ljava/lang/reflect/Array;->getInt(Ljava/lang/Object;I)I
+    move-result v8
+
+    # System.getProperty + identityHashCode stability.
+    const-string v9, 'os.arch'
+    invoke-static {v9}, Ljava/lang/System;->getProperty(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v9
+    invoke-static {v4}, Ljava/lang/System;->identityHashCode(Ljava/lang/Object;)I
+    move-result v6
+    invoke-static {v4}, Ljava/lang/System;->identityHashCode(Ljava/lang/Object;)I
+    move-result v7
+    if-ne v6, v7, :unstable
+    if-eqz v6, :unstable
+    goto :stable
+    :unstable
+    const/4 v5, 0x0
+    :stable
+
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    const-string v1, ':'
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v8}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v9}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"
+    .replace('\'', "\"");
+    with_smali(
+        &[
+            ("MyLoader.smali", smali),
+            ("Loaded.smali", loaded),
+            ("Surface.smali", &main),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let mid = find_method(p, "Ltest/Surface;", "run", "()Ljava/lang/String;");
+            let mut req = base_req(mid, Vec::new());
+            req.trace_calls = true;
+            let rep = eval_sandbox(p, &lift, None, None, &req);
+            assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(rep.value, Some(WireValue::string("true:-7:aarch64")));
+        },
+    )
+    .expect("smali test ran");
+}
+
+#[test]
+fn fast_arith_scalar_loops_overflow_fuel_and_try_catch_guard() {
+    let smali = r"
+.class public Ltest/FastArith;
+.super Ljava/lang/Object;
+
+# Pure-scalar loop with phi swap, shifts, and packed-switch (compiled by fast_arith).
+.method public static mix(I)J
+    .registers 8
+    # p0 = v7 (rounds)
+    const-wide/16 v0, 0x1
+    const-wide/16 v2, 0x3
+    const/4 v4, 0x0
+    :loop
+    if-ge v4, v7, :done
+    and-int/lit8 v5, v4, 0x3
+    packed-switch v5, :pswitch_data
+    :case_def
+    xor-long/2addr v0, v2
+    goto :step
+    :case_0
+    add-long/2addr v0, v2
+    goto :step
+    :case_1
+    const/4 v6, 0x1
+    shl-long v2, v2, v6
+    xor-long/2addr v0, v2
+    goto :step
+    :case_2
+    # Swap (v0, v2) to exercise simultaneous phi copy semantics.
+    move-wide v5, v0
+    move-wide v0, v2
+    move-wide v2, v5
+    :step
+    add-int/lit8 v4, v4, 0x1
+    goto :loop
+    :done
+    return-wide v0
+
+    :pswitch_data
+    .packed-switch 0x0
+        :case_0
+        :case_1
+        :case_2
+    .end packed-switch
+.end method
+
+# JLS edge cases: INT_MIN / -1 == INT_MIN, 1 << -1 == INT_MIN.
+.method public static edgeCases()I
+    .registers 4
+    const v0, -0x80000000
+    const/4 v1, -0x1
+    div-int v2, v0, v1
+    const/4 v3, 0x1
+    shl-int v3, v3, v1
+    xor-int/2addr v2, v3
+    return v2
+.end method
+
+# Uncaught div-by-zero in fast_arith must throw ArithmeticException cleanly in Sandbox.
+.method public static uncaughtDivZero(I)I
+    .registers 3
+    const/16 v0, 0x2a
+    div-int v1, v0, v2
+    return v1
+.end method
+
+# Same div-by-zero inside a try/catch must bypass fast_arith (!ir.meta.tries.is_empty())
+# and unwind into the catch handler cleanly.
+.method public static caughtDivZero(I)I
+    .registers 3
+    const/16 v0, 0x2a
+    :try_start
+    div-int v1, v0, v2
+    :try_end
+    return v1
+    .catch Ljava/lang/ArithmeticException; {:try_start .. :try_end} :catch
+    :catch
+    move-exception v0
+    const/16 v0, -0x3e7
+    return v0
+.end method
+";
+
+    // Independent Rust reference implementation of `mix(rounds)` to verify exact equivalence.
+    let expected_mix = |rounds: i32| -> i64 {
+        let mut v0: i64 = 1;
+        let mut v2: i64 = 3;
+        for i in 0..rounds {
+            match i & 3 {
+                0 => v0 = v0.wrapping_add(v2),
+                1 => {
+                    v2 = v2.wrapping_shl(1);
+                    v0 ^= v2;
+                }
+                2 => std::mem::swap(&mut v0, &mut v2),
+                _ => v0 ^= v2,
+            }
+        }
+        v0
+    };
+
+    with_smali(&[("FastArith.smali", smali)], |p| {
+        let lift = lift_fn(p);
+
+        // 1. Scalar loop with switch & phi swap matches reference exactly.
+        let mix = find_method(p, "Ltest/FastArith;", "mix", "(I)J");
+        let rep = eval_sandbox(
+            p,
+            &lift,
+            None,
+            None,
+            &base_req(mix, vec![WireValue::Int(64)]),
+        );
+        assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(rep.value, Some(WireValue::Long(expected_mix(64))));
+
+        // 2. Fuel exhaustion refuses deterministically inside fast_arith.
+        let mut tight = base_req(mix, vec![WireValue::Int(10_000)]);
+        tight.max_fuel = 50;
+        let tight_rep = eval_sandbox(p, &lift, None, None, &tight);
+        assert_eq!(tight_rep.status, EvalStatus::Refused, "{tight_rep:?}");
+
+        // 3. INT_MIN / -1 == INT_MIN and (1 << -1) == INT_MIN -> xor == 0.
+        let edges = find_method(p, "Ltest/FastArith;", "edgeCases", "()I");
+        let edge_rep = eval_sandbox(p, &lift, None, None, &base_req(edges, Vec::new()));
+        assert_eq!(edge_rep.status, EvalStatus::Returned, "{edge_rep:?}");
+        assert_eq!(edge_rep.value, Some(WireValue::Int(0)));
+
+        // 4. Uncaught div-by-zero throws ArithmeticException.
+        let uncaught = find_method(p, "Ltest/FastArith;", "uncaughtDivZero", "(I)I");
+        let unc_rep = eval_sandbox(
+            p,
+            &lift,
+            None,
+            None,
+            &base_req(uncaught, vec![WireValue::Int(0)]),
+        );
+        assert_eq!(unc_rep.status, EvalStatus::Threw, "{unc_rep:?}");
+        assert_eq!(
+            unc_rep.threw_class.as_deref(),
+            Some("Ljava/lang/ArithmeticException;")
+        );
+
+        // 5. Caught div-by-zero bypasses fast_arith and returns -999.
+        let caught = find_method(p, "Ltest/FastArith;", "caughtDivZero", "(I)I");
+        let caught_rep = eval_sandbox(
+            p,
+            &lift,
+            None,
+            None,
+            &base_req(caught, vec![WireValue::Int(0)]),
+        );
+        assert_eq!(caught_rep.status, EvalStatus::Returned, "{caught_rep:?}");
+        assert_eq!(caught_rep.value, Some(WireValue::Int(-999)));
+    })
+    .expect("smali test ran");
+}

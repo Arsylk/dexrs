@@ -392,6 +392,39 @@ pub(crate) fn string_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValu
                 _ => ok_bool(false),
             }
         }
+        "equalsIgnoreCase" => {
+            let s = this(host, args)?;
+            let other = arg(args, 1)?;
+            match other {
+                o if o.is_null() => ok_bool(false),
+                EvalValue::Ref(id) => match host.heap().get(*id) {
+                    Some(Obj::Str(t)) => {
+                        if s.len() != t.len() {
+                            return ok_bool(false);
+                        }
+                        let eq = s.iter().zip(t.iter()).all(|(&a, &b)| {
+                            if a == b {
+                                return true;
+                            }
+                            if a < 128 && b < 128 {
+                                return (a as u8).eq_ignore_ascii_case(&(b as u8));
+                            }
+                            match (char::from_u32(u32::from(a)), char::from_u32(u32::from(b))) {
+                                (Some(ca), Some(cb)) => {
+                                    ca.to_uppercase().eq(cb.to_uppercase())
+                                        || ca.to_lowercase().eq(cb.to_lowercase())
+                                }
+                                _ => false,
+                            }
+                        });
+                        ok_bool(eq)
+                    }
+                    _ => ok_bool(false),
+                },
+                EvalValue::Opaque(_) => refuse(Reason::Opaque, "equalsIgnoreCase with opaque"),
+                _ => ok_bool(false),
+            }
+        }
         "hashCode" => ok_int(java_hash(&this(host, args)?)),
         "compareTo" => {
             let s = this(host, args)?;
@@ -404,6 +437,58 @@ pub(crate) fn string_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValu
                 Err(e) => return Err(e),
             };
             ok_int(compare(&s, &t))
+        }
+        "compareToIgnoreCase" => {
+            let s = this(host, args)?;
+            let t = match host.heap().str_of(arg(args, 1)?) {
+                Ok(Some(t)) => t,
+                Ok(None) => return refuse(Reason::Throws, "compareToIgnoreCase null"),
+                Err(e) => return Err(e),
+            };
+            for (&a, &b) in s.iter().zip(t.iter()) {
+                if a != b {
+                    let au = char::from_u32(u32::from(a))
+                        .and_then(|c| c.to_uppercase().next())
+                        .and_then(|c| c.to_lowercase().next())
+                        .map_or(u32::from(a), u32::from);
+                    let bu = char::from_u32(u32::from(b))
+                        .and_then(|c| c.to_uppercase().next())
+                        .and_then(|c| c.to_lowercase().next())
+                        .map_or(u32::from(b), u32::from);
+                    if au != bu {
+                        return ok_int(au as i32 - bu as i32);
+                    }
+                }
+            }
+            ok_int(s.len() as i32 - t.len() as i32)
+        }
+        "isBlank" => {
+            let s = this(host, args)?;
+            let blank = s
+                .iter()
+                .all(|&u| char::from_u32(u32::from(u)).is_some_and(char::is_whitespace));
+            ok_bool(blank)
+        }
+        "strip" | "stripLeading" | "stripTrailing" => {
+            let s = this(host, args)?;
+            let is_ws = |&u: &u16| char::from_u32(u32::from(u)).is_some_and(char::is_whitespace);
+            let start = if m.name == "stripTrailing" {
+                0
+            } else {
+                s.iter().position(|u| !is_ws(u)).unwrap_or(s.len())
+            };
+            let end = if m.name == "stripLeading" {
+                s.len()
+            } else {
+                s.iter()
+                    .rposition(|u| !is_ws(u))
+                    .map_or(0, |p| p + 1)
+                    .max(start)
+            };
+            if start == 0 && end == s.len() {
+                return Ok(Some(arg(args, 0)?.clone()));
+            }
+            new_string(host, sub(&s, start, end)?)
         }
         "startsWith" => {
             let s = this(host, args)?;

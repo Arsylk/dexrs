@@ -44,7 +44,7 @@ mod reflect_array;
 pub(crate) mod stack;
 mod strings;
 mod table;
-mod zip;
+pub(crate) mod zip;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -56,7 +56,7 @@ use crate::options::DeobfOptions;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::value::{ArrData, BoxKind, CharsetKind, EvalValue, Heap, Obj, ObjId};
 
-pub use charset::charset_by_name;
+pub use charset::{charset_by_name, decode as charset_decode};
 pub use stack::{
     classify_jdk_throw, format_throwable, is_exception_class, is_jdk_exception_subtype,
     is_modelled_throwable,
@@ -264,6 +264,16 @@ pub fn lookup(class: &str, name: &str, descriptor: &str) -> Option<&'static JdkM
     INDEX
         .get(&(class, name, descriptor))
         .and_then(|&i| MEMBERS.get(i))
+        .or_else(|| {
+            // Every modelled throwable shares `Throwable`'s constructors (`stack::
+            // throwable_member`); code compiled against the SDK only names constructors the
+            // class declares, so e.g. `IllegalStateException(String, Throwable)` resolves to
+            // the `Throwable` row of the same descriptor.
+            (name == "<init>" && class != "Ljava/lang/Throwable;" && is_modelled_throwable(class))
+                .then(|| INDEX.get(&("Ljava/lang/Throwable;", name, descriptor)))
+                .flatten()
+                .and_then(|&i| MEMBERS.get(i))
+        })
 }
 
 /// The classes whose instance calls dispatch on the receiver's run-time class
@@ -370,6 +380,9 @@ pub fn jdk_supertypes(class: &str) -> &'static [&'static str] {
         "Ljava/util/Locale;" => &["Ljava/lang/Cloneable;", SERIAL],
         "Ljava/nio/ByteBuffer;" => &["Ljava/nio/Buffer;", CMP],
         "Ljava/nio/CharBuffer;" => &["Ljava/nio/Buffer;", CMP, "Ljava/lang/Appendable;", CS],
+        "Ljava/nio/ShortBuffer;" | "Ljava/nio/IntBuffer;" | "Ljava/nio/LongBuffer;" => {
+            &["Ljava/nio/Buffer;", CMP]
+        }
         // The other JDK objects of the helper (§3.4), by the classes of API 1.
         "Ljava/math/RoundingMode;" => &["Ljava/lang/Enum;", SERIAL, CMP],
         "Ljavax/crypto/spec/SecretKeySpec;" => &[
@@ -857,6 +870,7 @@ pub fn equals(host: &mut dyn Host, a: &EvalValue, b: &EvalValue) -> EvalResult<b
             | Obj::B64Decoder(_)
             | Obj::ByteBuffer { .. }
             | Obj::CharView { .. }
+            | Obj::NumView { .. }
             | Obj::Member { .. }
             | Obj::Uninit(_)
             | Obj::Thread
@@ -920,6 +934,22 @@ pub(crate) fn locale_field(
 /// The language of a modelled `Locale`'s language and country (`en` of `en_US`).
 pub(crate) fn locale_language(tag: &str) -> &str {
     tag.split('_').next().unwrap_or("")
+}
+
+/// `Boolean.TRUE` and `Boolean.FALSE`.
+pub(crate) fn boolean_constant_field(
+    host: &mut dyn Host,
+    m: &JdkMember,
+    _args: &[EvalValue],
+) -> EvalResult<Option<EvalValue>> {
+    let bit = match m.name {
+        "TRUE" => 1,
+        "FALSE" => 0,
+        _ => return refuse(Reason::Unmodelled, "Boolean field"),
+    };
+    host.heap_mut()
+        .alloc(Obj::Boxed(BoxKind::Boolean, bit))
+        .map(|id| Some(EvalValue::Ref(id)))
 }
 
 /// The primitive `TYPE` fields of the wrapper classes: `int.class` and friends.

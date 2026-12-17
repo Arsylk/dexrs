@@ -19,8 +19,9 @@ use crate::eval_json::{
     DEFAULT_EVAL_TRACE_LIMIT, DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json,
     eval_session_close_to_json, eval_session_open_to_json, parse_eval_args, parse_eval_caller,
     parse_eval_capture_calls, parse_eval_device, parse_eval_http_mocks, parse_eval_min_sdk,
-    parse_eval_mocks, parse_eval_overlays, parse_eval_runidbg_path, parse_eval_setup_calls,
-    parse_eval_trace_filters, parse_eval_trace_limit, parse_eval_wires,
+    parse_eval_mocks, parse_eval_overlays, parse_eval_package_override, parse_eval_presets,
+    parse_eval_runidbg_path, parse_eval_setup_calls, parse_eval_trace_filters,
+    parse_eval_trace_limit, parse_eval_vfs_seeds, parse_eval_wildcard_mocks, parse_eval_wires,
 };
 use crate::filter::{BUILTIN_PRESETS, PackageFilterStats, SavedPreset};
 use crate::index::StringMatchMode;
@@ -46,8 +47,7 @@ use crate::mappings::{DEFAULT_MAX_MAPPING_BYTES, MappingFormat, MappingImportOpt
 use crate::project::{
     BufferDecompileOverrides, CursorTarget, DEFAULT_EVAL_MAX_DEPTH, DEFAULT_EVAL_MAX_FUEL,
     DisasmFormat, EvalMethodParams, EvalMethodTarget, EvalSessionCallParams, EvalSessionOpenParams,
-    FallbackScope, FilterState, MAX_EVAL_DEPTH, MAX_EVAL_FUEL, ProjectId, ProjectInputKind,
-    XrefDirection,
+    FallbackScope, FilterState, MAX_EVAL_DEPTH, ProjectId, ProjectInputKind, XrefDirection,
 };
 use crate::rpc::{INTERNAL_ERROR, RpcErrorObject};
 use crate::uri::path_to_uri;
@@ -2727,17 +2727,20 @@ pub(crate) fn handle_eval<W: Write + Send>(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_args(v).map_err(invalid_params)?,
     };
-    let mocks = match params.get("mocks") {
+    let preset = parse_eval_presets(params.get("presets")).map_err(invalid_params)?;
+    let explicit_mocks = match params.get("mocks") {
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
     };
+    let mut mocks = preset.mocks;
+    mocks.extend(explicit_mocks);
     let max_fuel = match strict_eval_int_aliases(params, &["maxFuel", "max_fuel"])? {
-        None => DEFAULT_EVAL_MAX_FUEL,
+        None => DEFAULT_EVAL_MAX_FUEL.max(preset.min_fuel.unwrap_or(0)),
         Some(n) => {
             if n < 1 {
                 return Err(invalid_params(format!("`maxFuel` must be >= 1, got {n}")));
             }
-            (n as u64).min(MAX_EVAL_FUEL)
+            n as u64
         }
     };
     let max_depth = match strict_eval_int_aliases(params, &["maxDepth", "max_depth"])? {
@@ -2803,7 +2806,9 @@ pub(crate) fn handle_eval<W: Write + Send>(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
     };
-    let device = parse_eval_device(params.get("device")).map_err(invalid_params)?;
+    let device = parse_eval_device(params.get("device"))
+        .map_err(invalid_params)?
+        .or(preset.default_device);
     let use_runidbg =
         strict_eval_bool_aliases(params, &["useRunidbg", "use_runidbg"])?.unwrap_or(false);
     let runidbg_path = match strict_eval_string_aliases(params, &["runidbgPath", "runidbg_path"])? {
@@ -2815,7 +2820,23 @@ pub(crate) fn handle_eval<W: Write + Send>(
     let capture_calls_val = strict_eval_json_aliases(params, "captureCalls", "capture_calls")?;
     let capture_calls = parse_eval_capture_calls(capture_calls_val).map_err(invalid_params)?;
     let http_mocks_val = strict_eval_json_aliases(params, "httpMocks", "http_mocks")?;
-    let http_mocks = parse_eval_http_mocks(http_mocks_val).map_err(invalid_params)?;
+    let mut http_mocks = parse_eval_http_mocks(http_mocks_val).map_err(invalid_params)?;
+    http_mocks.extend(preset.http_mocks);
+    let wildcard_val = strict_eval_json_aliases(params, "wildcardMocks", "wildcard_mocks")?;
+    let mut wildcard_mocks = preset.wildcard_mocks;
+    wildcard_mocks.extend(parse_eval_wildcard_mocks(wildcard_val).map_err(invalid_params)?);
+    let vfs_val = strict_eval_json_aliases(params, "vfsSeeds", "vfs_seeds")?;
+    let mut vfs_seeds = preset.vfs_seeds;
+    vfs_seeds.extend(parse_eval_vfs_seeds(vfs_val).map_err(invalid_params)?);
+    let package_override = match strict_eval_string_aliases(
+        params,
+        &["packageOverride", "package_override", "pkg"],
+    )? {
+        None => None,
+        Some(s) => {
+            parse_eval_package_override(Some(&JsonValue::str(&s))).map_err(invalid_params)?
+        }
+    };
 
     let eval_params = EvalMethodParams {
         target,
@@ -2840,6 +2861,9 @@ pub(crate) fn handle_eval<W: Write + Send>(
         trace_exclude,
         capture_calls,
         http_mocks,
+        wildcard_mocks,
+        vfs_seeds,
+        package_override,
     };
 
     let report = ctx
@@ -2878,6 +2902,13 @@ pub(crate) fn handle_eval_session_open<W: Write + Send>(
         .resolve_default_project(explicit_pid.as_ref())
         .map_err(|e| project_err_to_rpc(&e))?;
 
+    let preset = parse_eval_presets(params.get("presets")).map_err(invalid_params)?;
+    let explicit_mocks = match params.get("mocks") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
+    };
+    let mut mocks = preset.mocks;
+    mocks.extend(explicit_mocks);
     let min_sdk = match strict_eval_int_aliases(params, &["minSdk", "min_sdk"])? {
         None => None,
         Some(n) => Some(parse_eval_min_sdk(&JsonValue::int(n)).map_err(invalid_params)?),
@@ -2892,7 +2923,9 @@ pub(crate) fn handle_eval_session_open<W: Write + Send>(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
     };
-    let device = parse_eval_device(params.get("device")).map_err(invalid_params)?;
+    let device = parse_eval_device(params.get("device"))
+        .map_err(invalid_params)?
+        .or(preset.default_device);
     let use_runidbg =
         strict_eval_bool_aliases(params, &["useRunidbg", "use_runidbg"])?.unwrap_or(false);
     let runidbg_path = match strict_eval_string_aliases(params, &["runidbgPath", "runidbg_path"])? {
@@ -2904,7 +2937,23 @@ pub(crate) fn handle_eval_session_open<W: Write + Send>(
     let capture_calls_val = strict_eval_json_aliases(params, "captureCalls", "capture_calls")?;
     let capture_calls = parse_eval_capture_calls(capture_calls_val).map_err(invalid_params)?;
     let http_mocks_val = strict_eval_json_aliases(params, "httpMocks", "http_mocks")?;
-    let http_mocks = parse_eval_http_mocks(http_mocks_val).map_err(invalid_params)?;
+    let mut http_mocks = parse_eval_http_mocks(http_mocks_val).map_err(invalid_params)?;
+    http_mocks.extend(preset.http_mocks);
+    let wildcard_val = strict_eval_json_aliases(params, "wildcardMocks", "wildcard_mocks")?;
+    let mut wildcard_mocks = preset.wildcard_mocks;
+    wildcard_mocks.extend(parse_eval_wildcard_mocks(wildcard_val).map_err(invalid_params)?);
+    let vfs_val = strict_eval_json_aliases(params, "vfsSeeds", "vfs_seeds")?;
+    let mut vfs_seeds = preset.vfs_seeds;
+    vfs_seeds.extend(parse_eval_vfs_seeds(vfs_val).map_err(invalid_params)?);
+    let package_override = match strict_eval_string_aliases(
+        params,
+        &["packageOverride", "package_override", "pkg"],
+    )? {
+        None => None,
+        Some(s) => {
+            parse_eval_package_override(Some(&JsonValue::str(&s))).map_err(invalid_params)?
+        }
+    };
 
     let open_params = EvalSessionOpenParams {
         min_sdk,
@@ -2917,6 +2966,10 @@ pub(crate) fn handle_eval_session_open<W: Write + Send>(
         setup_calls,
         capture_calls,
         http_mocks,
+        mocks,
+        wildcard_mocks,
+        vfs_seeds,
+        package_override,
     };
 
     let res = ctx
@@ -2987,7 +3040,7 @@ pub(crate) fn handle_eval_session_call<W: Write + Send>(
             if n < 1 {
                 return Err(invalid_params(format!("`maxFuel` must be >= 1, got {n}")));
             }
-            (n as u64).min(MAX_EVAL_FUEL)
+            n as u64
         }
     };
     let max_depth = match strict_eval_int_aliases(params, &["maxDepth", "max_depth"])? {

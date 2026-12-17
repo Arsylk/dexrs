@@ -19,8 +19,9 @@ use crate::eval_json::{
     DEFAULT_EVAL_TRACE_LIMIT, DEFAULT_SILENT_LOGGING, DEFAULT_USE_JDK_HELPER, eval_report_to_json,
     eval_session_close_to_json, eval_session_open_to_json, parse_eval_args, parse_eval_caller,
     parse_eval_capture_calls, parse_eval_device, parse_eval_http_mocks, parse_eval_min_sdk,
-    parse_eval_mocks, parse_eval_overlays, parse_eval_runidbg_path, parse_eval_setup_calls,
-    parse_eval_trace_filters, parse_eval_trace_limit, parse_eval_wires,
+    parse_eval_mocks, parse_eval_overlays, parse_eval_package_override, parse_eval_presets,
+    parse_eval_runidbg_path, parse_eval_setup_calls, parse_eval_trace_filters,
+    parse_eval_trace_limit, parse_eval_vfs_seeds, parse_eval_wildcard_mocks, parse_eval_wires,
 };
 use crate::filter::BUILTIN_PRESETS;
 use crate::index::{
@@ -46,8 +47,8 @@ use crate::project::{
     ArchiveEntryEncoding, BufferDecompileOverrides, DEFAULT_ARCHIVE_READ_BYTES,
     DEFAULT_EVAL_MAX_DEPTH, DEFAULT_EVAL_MAX_FUEL, DisasmFormat, EvalMethodParams,
     EvalMethodTarget, EvalSessionCallParams, EvalSessionOpenParams, FallbackScope, FilterState,
-    HierarchyDirection, MAX_ARCHIVE_READ_BYTES, MAX_EVAL_DEPTH, MAX_EVAL_FUEL, ProjectError,
-    ProjectId, ProjectInputKind, ProjectManager, ProjectSpec, ProjectSummary, XrefDirection,
+    HierarchyDirection, MAX_ARCHIVE_READ_BYTES, MAX_EVAL_DEPTH, ProjectError, ProjectId,
+    ProjectInputKind, ProjectManager, ProjectSpec, ProjectSummary, XrefDirection,
 };
 use crate::rpc::RpcErrorObject;
 
@@ -2622,11 +2623,20 @@ fn tool_eval_method(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_args(v).map_err(invalid_params)?,
     };
-    let mocks = match args.get("mocks") {
+    let preset = parse_eval_presets(args.get("presets")).map_err(invalid_params)?;
+    let explicit_mocks = match args.get("mocks") {
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
     };
-    let max_fuel = opt_u64_clamped(args, "max_fuel", DEFAULT_EVAL_MAX_FUEL, 1, MAX_EVAL_FUEL)?;
+    let mut mocks = preset.mocks;
+    mocks.extend(explicit_mocks);
+    let explicit_max_fuel = args.get("max_fuel").is_some_and(|v| !v.is_null());
+    let mut max_fuel = opt_u64_clamped(args, "max_fuel", DEFAULT_EVAL_MAX_FUEL, 1, u64::MAX)?;
+    if !explicit_max_fuel {
+        if let Some(floor) = preset.min_fuel {
+            max_fuel = max_fuel.max(floor);
+        }
+    }
     let max_depth =
         opt_usize_clamped(args, "max_depth", DEFAULT_EVAL_MAX_DEPTH, 1, MAX_EVAL_DEPTH)?;
     let use_jdk_helper = opt_bool(args, "use_jdk_helper")?.unwrap_or(DEFAULT_USE_JDK_HELPER);
@@ -2662,13 +2672,23 @@ fn tool_eval_method(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
     };
-    let device = parse_eval_device(args.get("device")).map_err(invalid_params)?;
+    let device = parse_eval_device(args.get("device"))
+        .map_err(invalid_params)?
+        .or(preset.default_device);
     let use_runidbg = opt_bool(args, "use_runidbg")?.unwrap_or(false);
     let runidbg_path = parse_eval_runidbg_path(args.get("runidbg_path")).map_err(invalid_params)?;
     let setup_calls = parse_eval_setup_calls(args.get("setup_calls")).map_err(invalid_params)?;
     let capture_calls =
         parse_eval_capture_calls(args.get("capture_calls")).map_err(invalid_params)?;
-    let http_mocks = parse_eval_http_mocks(args.get("http_mocks")).map_err(invalid_params)?;
+    let mut http_mocks = parse_eval_http_mocks(args.get("http_mocks")).map_err(invalid_params)?;
+    http_mocks.extend(preset.http_mocks);
+    let mut wildcard_mocks = preset.wildcard_mocks;
+    wildcard_mocks
+        .extend(parse_eval_wildcard_mocks(args.get("wildcard_mocks")).map_err(invalid_params)?);
+    let mut vfs_seeds = preset.vfs_seeds;
+    vfs_seeds.extend(parse_eval_vfs_seeds(args.get("vfs_seeds")).map_err(invalid_params)?);
+    let package_override =
+        parse_eval_package_override(args.get("package_override")).map_err(invalid_params)?;
 
     let params = EvalMethodParams {
         target,
@@ -2693,6 +2713,9 @@ fn tool_eval_method(
         trace_exclude,
         capture_calls,
         http_mocks,
+        wildcard_mocks,
+        vfs_seeds,
+        package_override,
     };
 
     let report = match manager.eval_method_report(&pid, params, cancel) {
@@ -2721,6 +2744,13 @@ fn tool_eval_session_open(
         Err(err_val) => return Ok(err_val),
     };
 
+    let preset = parse_eval_presets(args.get("presets")).map_err(invalid_params)?;
+    let explicit_mocks = match args.get("mocks") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
+    };
+    let mut mocks = preset.mocks;
+    mocks.extend(explicit_mocks);
     let min_sdk = match args.get("min_sdk") {
         None | Some(JsonValue::Null) => None,
         Some(v) => Some(parse_eval_min_sdk(v).map_err(invalid_params)?),
@@ -2734,13 +2764,23 @@ fn tool_eval_session_open(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_overlays(v).map_err(invalid_params)?,
     };
-    let device = parse_eval_device(args.get("device")).map_err(invalid_params)?;
+    let device = parse_eval_device(args.get("device"))
+        .map_err(invalid_params)?
+        .or(preset.default_device);
     let use_runidbg = opt_bool(args, "use_runidbg")?.unwrap_or(false);
     let runidbg_path = parse_eval_runidbg_path(args.get("runidbg_path")).map_err(invalid_params)?;
     let setup_calls = parse_eval_setup_calls(args.get("setup_calls")).map_err(invalid_params)?;
     let capture_calls =
         parse_eval_capture_calls(args.get("capture_calls")).map_err(invalid_params)?;
-    let http_mocks = parse_eval_http_mocks(args.get("http_mocks")).map_err(invalid_params)?;
+    let mut http_mocks = parse_eval_http_mocks(args.get("http_mocks")).map_err(invalid_params)?;
+    http_mocks.extend(preset.http_mocks);
+    let mut wildcard_mocks = preset.wildcard_mocks;
+    wildcard_mocks
+        .extend(parse_eval_wildcard_mocks(args.get("wildcard_mocks")).map_err(invalid_params)?);
+    let mut vfs_seeds = preset.vfs_seeds;
+    vfs_seeds.extend(parse_eval_vfs_seeds(args.get("vfs_seeds")).map_err(invalid_params)?);
+    let package_override =
+        parse_eval_package_override(args.get("package_override")).map_err(invalid_params)?;
 
     let params = EvalSessionOpenParams {
         min_sdk,
@@ -2753,6 +2793,10 @@ fn tool_eval_session_open(
         setup_calls,
         capture_calls,
         http_mocks,
+        mocks,
+        wildcard_mocks,
+        vfs_seeds,
+        package_override,
     };
 
     let res = match manager.eval_session_open(&pid, params, cancel) {
@@ -2813,7 +2857,7 @@ fn tool_eval_session_call(
         None | Some(JsonValue::Null) => Vec::new(),
         Some(v) => parse_eval_mocks(v).map_err(invalid_params)?,
     };
-    let max_fuel = opt_u64_clamped(args, "max_fuel", DEFAULT_EVAL_MAX_FUEL, 1, MAX_EVAL_FUEL)?;
+    let max_fuel = opt_u64_clamped(args, "max_fuel", DEFAULT_EVAL_MAX_FUEL, 1, u64::MAX)?;
     let max_depth =
         opt_usize_clamped(args, "max_depth", DEFAULT_EVAL_MAX_DEPTH, 1, MAX_EVAL_DEPTH)?;
     let use_jdk_helper = opt_bool(args, "use_jdk_helper")?.unwrap_or(DEFAULT_USE_JDK_HELPER);

@@ -395,6 +395,115 @@ impl Evaluator<'_, '_> {
         Ok(pl_val)
     }
 
+    /// `DexPathList.nativeLibraryDirectories` / `systemNativeLibraryDirectories`: a cached
+    /// mutable `ArrayList<File>` (app lib dir, or `/system/lib64` + `/system_ext/lib64`), so
+    /// packers that prepend their own extraction directory see the change.
+    pub(super) fn dex_path_list_native_dirs(
+        &mut self,
+        pl_id: ObjId,
+        system: bool,
+    ) -> EvalResult<EvalValue> {
+        self.charge(1)?;
+        let key = if system {
+            "systemNativeLibraryDirectories"
+        } else {
+            "nativeLibraryDirectories"
+        };
+        if let Some(v) = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.android.packer.obj_fields.get(&(pl_id, key.to_owned())))
+            .cloned()
+        {
+            return Ok(v);
+        }
+        let dirs = self.dex_path_list_dir_strings(system);
+        let mut items = Vec::with_capacity(dirs.len());
+        for d in dirs {
+            items.push(self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(d))?);
+        }
+        let list = self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(items))?;
+        self.put_packer_obj_field(pl_id, key, list.clone())?;
+        Ok(list)
+    }
+
+    /// `DexPathList.nativeLibraryPathElements`: one `NativeLibraryElement` per app then system
+    /// native library directory, cached like `nativeLibraryDirectories`.
+    pub(super) fn dex_path_list_native_elements(&mut self, pl_id: ObjId) -> EvalResult<EvalValue> {
+        const KEY: &str = "nativeLibraryPathElements";
+        self.charge(1)?;
+        if let Some(v) = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.android.packer.obj_fields.get(&(pl_id, KEY.to_owned())))
+            .cloned()
+        {
+            return Ok(v);
+        }
+        let mut dirs = self.dex_path_list_dir_strings(false);
+        dirs.extend(self.dex_path_list_dir_strings(true));
+        let mut items = Vec::with_capacity(dirs.len());
+        for d in dirs {
+            items.push(self.alloc_android_obj(
+                "Ldalvik/system/DexPathList$NativeLibraryElement;",
+                AndroidObj::NativeLibraryElement {
+                    path: d,
+                    zip_dir: None,
+                },
+            )?);
+        }
+        let arr = self.heap.array(
+            "[Ldalvik/system/DexPathList$NativeLibraryElement;",
+            ArrData::L(items),
+        )?;
+        self.put_packer_obj_field(pl_id, KEY, arr.clone())?;
+        Ok(arr)
+    }
+
+    fn dex_path_list_dir_strings(&self, system: bool) -> Vec<String> {
+        if system {
+            vec!["/system/lib64".to_owned(), "/system_ext/lib64".to_owned()]
+        } else {
+            let pkg = self.effective_package_name();
+            vec![format!("/data/app/{pkg}/lib/arm64")]
+        }
+    }
+
+    /// `super(parent)` / `super()` from a program `ClassLoader` subclass (such as a packer's
+    /// custom stage-2 loader): the object stays a program instance whose overrides dispatch
+    /// normally; only the parent link (`getParent()`, the `parent` field) is recorded.
+    /// `ClassLoader()` takes the app class loader as parent, as `getSystemClassLoader()` does.
+    pub(super) fn handle_program_class_loader_super_init(
+        &mut self,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let Some(EvalValue::Ref(id)) = args.first().cloned() else {
+            return refuse(Reason::Unmodelled, "ClassLoader.<init> receiver");
+        };
+        if !matches!(self.heap.get(id), Some(Obj::Scratch(_))) {
+            // `ClassLoader` is abstract: only a subclass reaches here.
+            return refuse(Reason::Unmodelled, "ClassLoader.<init> on a non-subclass");
+        }
+        let parent = if desc == "()V" {
+            self.current_app_class_loader()?
+        } else {
+            args.get(1).cloned().unwrap_or(EvalValue::Null)
+        };
+        if let Some(sb) = &mut self.sandbox {
+            match parent {
+                EvalValue::Ref(pid) => {
+                    sb.android.classloader_parents.insert(id, pid);
+                }
+                _ => {
+                    sb.android.classloader_parents.remove(&id);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn handle_dex_file_init(
         &mut self,
         desc: &str,
@@ -489,10 +598,15 @@ impl Evaluator<'_, '_> {
             format!("L{};", binary_name.replace('.', "/"))
         };
         let p = self.cx.program;
-        let in_program = p
+        let stage2_ty = p
             .symbols()
             .lookup_type(&desc)
-            .is_some_and(|ty| self.is_program_class(ty) || p.class_decl(ty).is_some());
+            .filter(|&ty| self.is_stage2_class(ty));
+        // A re-loaded stage-2 class is visible only through the dynamic loader that captured it.
+        let in_program = p.symbols().lookup_type(&desc).is_some_and(|ty| {
+            (self.is_program_class(ty) || p.class_decl(ty).is_some())
+                && (captured_dex || !self.is_stage2_class(ty))
+        });
         let in_framework = p.framework().and_then(|f| f.find(&desc)).is_some();
         if in_program
             || in_framework
@@ -509,7 +623,16 @@ impl Evaluator<'_, '_> {
             }
             return Ok(Some(EvalValue::Class(Rc::from(desc))));
         }
-        if captured_dex {
+        if captured_dex && stage2_ty.is_none() {
+            // Every payload a dynamic loader holds has a known class list and none defines the
+            // class: ART's `BaseDexClassLoader.findClass` throws `ClassNotFoundException`.
+            if let Some(false) = self.captured_payloads_define(binary_name)? {
+                return self.throw_runtime(
+                    "Ljava/lang/ClassNotFoundException;",
+                    Some(binary_name),
+                    "ClassNotFoundException (not in any captured stage-2 payload)",
+                );
+            }
             self.record_missing_env(
                 MissingEnvKind::Method,
                 &desc,
@@ -527,6 +650,51 @@ impl Evaluator<'_, '_> {
             Some(binary_name),
             "ClassNotFoundException",
         )
+    }
+
+    /// Whether any captured dynamic-loader payload defines `binary_name`: `Some(true)` or
+    /// `Some(false)` when every non-APK payload path bound to a dynamic `ClassLoader` has a
+    /// parsed class list, `None` when one of them is unknown (unparsable or not captured).
+    pub(super) fn captured_payloads_define(
+        &mut self,
+        binary_name: &str,
+    ) -> EvalResult<Option<bool>> {
+        let apk = self.virtual_apk_path();
+        let paths: Vec<String> = self
+            .sandbox
+            .as_ref()
+            .map(|sb| {
+                sb.android
+                    .classloader_dex_paths
+                    .values()
+                    .flatten()
+                    .filter(|p| **p != apk)
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        for path in paths {
+            self.charge(1)?;
+            let classes = self.dex_classes_for_path(&path)?;
+            if classes.is_empty() {
+                return Ok(None);
+            }
+            if classes.iter().any(|c| c == binary_name) {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
+    }
+
+    /// Whether a captured stage-2 payload (bound to a dynamic `ClassLoader`) defines
+    /// `binary_name` (`false` when unknown).
+    pub(crate) fn captured_payload_defines(&mut self, binary_name: &str) -> EvalResult<bool> {
+        Ok(self.captured_payloads_define(binary_name)? == Some(true))
     }
 
     pub(super) fn handle_class_for_name_3(
@@ -553,7 +721,40 @@ impl Evaluator<'_, '_> {
                 })
             )
         });
-        self.resolve_class_by_binary_name(&binary_name, captured_dex, initialize)
+        let out = self.resolve_class_by_binary_name(&binary_name, captured_dex, initialize)?;
+        if let (true, Some(EvalValue::Ref(loader))) = (captured_dex, loader_arg) {
+            self.note_stage2_defining_loader(out.as_ref(), *loader);
+        }
+        Ok(out)
+    }
+
+    /// Records `loader` as the defining loader of `class` when it is a re-loaded stage-2 class
+    /// that no loader defined yet (ART defines a class once, in the first loader that finds it).
+    fn note_stage2_defining_loader(&mut self, class: Option<&EvalValue>, loader: ObjId) {
+        let Some(EvalValue::Class(desc)) = class else {
+            return;
+        };
+        let Some(label) = self.stage2_payload_label(desc) else {
+            return;
+        };
+        if let Some(sb) = &mut self.sandbox {
+            sb.android
+                .stage2_defining_loaders
+                .entry(label)
+                .or_insert(loader);
+        }
+    }
+
+    /// The DEX entry label of the re-loaded stage-2 payload defining class `desc`, if any.
+    pub(super) fn stage2_payload_label(&self, desc: &str) -> Option<String> {
+        let p = self.cx.program;
+        let ty = p.symbols().lookup_type(desc)?;
+        if !self.is_stage2_class(ty) {
+            return None;
+        }
+        p.class(ty)
+            .and_then(|c| p.dex_info(c.dex))
+            .map(|i| i.name.to_string())
     }
 
     pub(super) fn try_classloader_call(
@@ -566,14 +767,72 @@ impl Evaluator<'_, '_> {
     ) -> Option<EvalResult<Option<EvalValue>>> {
         match (name, desc) {
             (
-                "loadClass",
+                "loadClass" | "findClass",
                 "(Ljava/lang/String;)Ljava/lang/Class;" | "(Ljava/lang/String;Z)Ljava/lang/Class;",
             ) => {
                 let cls_arg = args.get(1)?.clone();
                 Some((|| {
                     self.charge(1)?;
                     let bin = self.read_str_req(&cls_arg, "ClassLoader.loadClass(null)")?;
-                    self.resolve_class_by_binary_name(&bin, captured_dex, false)
+                    // ART: BaseDexClassLoader -> DexFile.defineClassNative maps names through
+                    // DotToDescriptor, so slash-separated names resolve too (Class.forName does
+                    // not accept them).
+                    let bin = if bin.starts_with('[') {
+                        bin
+                    } else {
+                        bin.replace('/', ".")
+                    };
+                    let out = self.resolve_class_by_binary_name(&bin, captured_dex, false)?;
+                    if captured_dex {
+                        self.note_stage2_defining_loader(out.as_ref(), recv_id);
+                    }
+                    Ok(out)
+                })())
+            }
+            // Nothing a sandbox loader defined is cached as "loaded" yet: ART answers `null` until
+            // its own `defineClass`/`findClass` ran, and callers then fall back to `findClass`
+            // or the parent.
+            ("findLoadedClass", "(Ljava/lang/String;)Ljava/lang/Class;") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::Null)))
+            }
+            // `BaseDexClassLoader.findLibrary`: the app's extracted `lib<name>.so` when the APK ships
+            // it for the emulated ABI, `null` otherwise (as ART does when no directory holds it).
+            ("findLibrary", "(Ljava/lang/String;)Ljava/lang/String;") => {
+                let lib_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let Some(lib) = self.read_str_opt(&lib_arg)? else {
+                        return Ok(Some(EvalValue::Null));
+                    };
+                    let file = format!("lib{lib}.so");
+                    let ships = self
+                        .sandbox
+                        .as_ref()
+                        .and_then(|sb| sb.apk_ctx)
+                        .is_some_and(|ctx| ctx.list_native_libs().contains(&file));
+                    if !ships {
+                        return Ok(Some(EvalValue::Null));
+                    }
+                    let pkg = self.effective_package_name();
+                    self.alloc_str(&format!("/data/app/{pkg}/lib/arm64/{file}"))
+                        .map(Some)
+                })())
+            }
+            // `ClassLoader.getResource`: a `jar:file:<apk>!/<name>` URL for an APK entry the app
+            // loader can see (BaseDexClassLoader -> DexPathList.findResource), `null` otherwise
+            // (absolute filesystem paths are not resource names).
+            ("getResource", "(Ljava/lang/String;)Ljava/net/URL;") => {
+                let res_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let Some(raw) = self.read_str_opt(&res_arg)? else {
+                        return Ok(Some(EvalValue::Null));
+                    };
+                    // `ClassLoader` names are absolute; a leading `/` names nothing.
+                    if raw.starts_with('/') {
+                        return Ok(Some(EvalValue::Null));
+                    }
+                    self.resource_url(&raw, None)
                 })())
             }
             ("getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;") => {
@@ -735,14 +994,10 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// Reads an APK entry (falling back to VFS) as a sandbox `InputStream` for
-    /// `Class.getResourceAsStream` and `ClassLoader.getResourceAsStream`.
-    pub(crate) fn open_resource_stream(
-        &mut self,
-        raw: &str,
-        owner_class_desc: Option<&str>,
-    ) -> EvalResult<Option<EvalValue>> {
-        let candidates: Vec<String> = if let Some(stripped) = raw.strip_prefix('/') {
+    /// The APK entry names a resource lookup tries, as `Class.getResource*` resolves them:
+    /// `/a/b` is absolute, `a/b` is relative to the owner class's package.
+    fn resource_candidates(raw: &str, owner_class_desc: Option<&str>) -> Vec<String> {
+        if let Some(stripped) = raw.strip_prefix('/') {
             vec![stripped.to_owned()]
         } else if let Some(owner) = owner_class_desc {
             let pkg_dir = owner
@@ -755,7 +1010,45 @@ impl Evaluator<'_, '_> {
             }
         } else {
             vec![raw.to_owned()]
-        };
+        }
+    }
+
+    /// `Class.getResource` / `ClassLoader.getResource`: a `jar:file:<apk>!/<entry>` URL for an
+    /// APK entry the app loader (`DexPathList.findResource`) sees, `null` otherwise.
+    pub(crate) fn resource_url(
+        &mut self,
+        raw: &str,
+        owner_class_desc: Option<&str>,
+    ) -> EvalResult<Option<EvalValue>> {
+        for cand in Self::resource_candidates(raw, owner_class_desc) {
+            self.charge(1)?;
+            if cand.is_empty() {
+                continue;
+            }
+            let present = self
+                .sandbox
+                .as_ref()
+                .and_then(|sb| sb.apk_ctx)
+                .and_then(|ctx| ctx.apk_entry_size(&cand))
+                .is_some();
+            if present {
+                let url = format!("jar:file:{}!/{cand}", self.virtual_apk_path());
+                return self
+                    .alloc_android_obj("Ljava/net/URL;", AndroidObj::Url(url))
+                    .map(Some);
+            }
+        }
+        Ok(Some(EvalValue::Null))
+    }
+
+    /// Reads an APK entry (falling back to VFS) as a sandbox `InputStream` for
+    /// `Class.getResourceAsStream` and `ClassLoader.getResourceAsStream`.
+    pub(crate) fn open_resource_stream(
+        &mut self,
+        raw: &str,
+        owner_class_desc: Option<&str>,
+    ) -> EvalResult<Option<EvalValue>> {
+        let candidates = Self::resource_candidates(raw, owner_class_desc);
 
         for cand in &candidates {
             if let Some(bytes) = self.read_apk_entry_bounded(cand)? {
@@ -844,6 +1137,13 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
         match (name, desc) {
+            ("getContextClassLoader", "()Ljava/lang/ClassLoader;") => Some(
+                self.charge(1)
+                    .and_then(|()| self.current_app_class_loader().map(Some)),
+            ),
+            ("setContextClassLoader", "(Ljava/lang/ClassLoader;)V") => {
+                Some(self.charge(1).map(|()| None))
+            }
             ("start", "()V") => Some((|| {
                 self.charge(1)?;
                 let already_started = matches!(
@@ -1515,13 +1815,28 @@ impl Evaluator<'_, '_> {
             ("Ldalvik/system/DexPathList;", "dexElements") => {
                 return Some(("[Ldalvik/system/DexPathList$Element;".to_owned(), false));
             }
+            (
+                "Ldalvik/system/DexPathList;",
+                "nativeLibraryDirectories" | "systemNativeLibraryDirectories",
+            ) => return Some(("Ljava/util/List;".to_owned(), false)),
+            ("Ldalvik/system/DexPathList;", "nativeLibraryPathElements") => {
+                return Some((
+                    "[Ldalvik/system/DexPathList$NativeLibraryElement;".to_owned(),
+                    false,
+                ));
+            }
+            ("Ldalvik/system/DexPathList;", "definingContext") => {
+                return Some(("Ljava/lang/ClassLoader;".to_owned(), false));
+            }
             ("Ldalvik/system/DexPathList$Element;", "dexFile") => {
                 return Some(("Ldalvik/system/DexFile;".to_owned(), false));
             }
-            ("Ldalvik/system/DexPathList$Element;", "path" | "file") => {
+            ("Ldalvik/system/DexPathList$Element;", "path" | "file")
+            | ("Ldalvik/system/DexPathList$NativeLibraryElement;", "path") => {
                 return Some(("Ljava/io/File;".to_owned(), false));
             }
-            ("Ldalvik/system/DexFile;", "mFileName") => {
+            ("Ldalvik/system/DexFile;", "mFileName")
+            | ("Ldalvik/system/DexPathList$NativeLibraryElement;", "zipDir") => {
                 return Some(("Ljava/lang/String;".to_owned(), false));
             }
             ("Ldalvik/system/DexFile;", "mCookie" | "mInternalCookie") => {
@@ -1529,6 +1844,9 @@ impl Evaluator<'_, '_> {
             }
             ("Landroid/app/ActivityThread;", "mInitialApplication") => {
                 return Some(("Landroid/app/Application;".to_owned(), false));
+            }
+            ("Ljava/io/FileDescriptor;", "descriptor" | "fd") => {
+                return Some(("I".to_owned(), false));
             }
             _ => {}
         }

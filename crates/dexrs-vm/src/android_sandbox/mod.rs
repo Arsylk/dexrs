@@ -24,6 +24,7 @@ use crate::value::{ArrData, BoxKind, EvalValue, Obj, ObjId, ScratchObj, is_refer
 use crate::vfs::{self, MAX_VFS_TOTAL_BYTES};
 
 mod art;
+mod channel;
 mod collections;
 mod context;
 mod data;
@@ -120,6 +121,8 @@ pub(crate) enum AndroidObj {
         idx: usize,
     },
     Url(String),
+    /// A `java.nio.charset.CharsetDecoder` (`newDecoder()`, `REPORT` on malformed input).
+    CharsetDecoder(crate::value::CharsetKind),
     HttpConn {
         url: String,
         method: String,
@@ -172,6 +175,24 @@ pub(crate) enum AndroidObj {
         pos: usize,
         closed: bool,
     },
+    /// `java.io.RandomAccessFile` over a sandbox VFS path.
+    RandomAccessFile {
+        path: String,
+        pos: usize,
+        writable: bool,
+        closed: bool,
+    },
+    /// `java.nio.channels.FileChannel` of a `RandomAccessFile`/`FileInputStream`/`FileOutputStream`.
+    FileChannel {
+        owner: ObjId,
+        closed: bool,
+    },
+    /// `java.nio.channels.FileLock` (always granted: the sandbox is single-process).
+    FileLock {
+        channel: ObjId,
+        valid: bool,
+        shared: bool,
+    },
     ByteArrayOutputStream {
         buf: Vec<u8>,
     },
@@ -186,6 +207,15 @@ pub(crate) enum AndroidObj {
         pos: usize,
         limit: usize,
         direct: bool,
+        little_endian: bool,
+    },
+    /// Any class registered in [`crate::registry::ClassRegistry`].
+    Native(crate::registry::NativeHandle),
+    ZipInflater {
+        nowrap: bool,
+    },
+    FileDescriptor {
+        fd: i32,
     },
     ZipInputStream {
         entries: Vec<(String, Rc<[u8]>)>,
@@ -208,6 +238,12 @@ pub(crate) enum AndroidObj {
     DexPathElement {
         dex_file: ObjId,
         path: String,
+    },
+    /// `dalvik.system.DexPathList$NativeLibraryElement` (API 26+): a native library search
+    /// directory, or a `zipDir` inside an APK.
+    NativeLibraryElement {
+        path: String,
+        zip_dir: Option<String>,
     },
     DexFile {
         path: String,
@@ -292,15 +328,38 @@ pub(crate) struct AndroidSandboxState {
     pub next_dex_cookie: i64,
     /// Monotonic deterministic seed counter for unseeded `new java.util.Random()` in sandbox mode.
     pub next_random_seed: u64,
+    /// Scrambled 48-bit state of the deterministic generator behind `Math.random()` (lazily
+    /// seeded like an unseeded `Random`, as `Math.RandomNumberGeneratorHolder` is).
+    pub math_random_state: Option<i64>,
     /// Protected `java.io.FilterInputStream.in` backing stream for program subclasses.
     pub filter_stream_in: BTreeMap<ObjId, EvalValue>,
+    /// `mark(readlimit)` position of a sandbox `BufferedInputStream`, as `(pos, readlimit)`.
+    pub stream_marks: BTreeMap<ObjId, (usize, usize)>,
+    /// Defining dynamic `ClassLoader` of each re-loaded stage-2 payload (by its DEX entry
+    /// label), recorded the first time a loader that captured it resolves one of its classes:
+    /// classes the payload's code then names resolve through the same loader, as in ART.
+    pub stage2_defining_loaders: BTreeMap<String, ObjId>,
     /// Wave 16 packer SDK runtime graph and deterministic PRNG state.
     pub packer: crate::android_packer_sdk::PackerSdkState,
+    /// Open synthetic file descriptors (`fd -> (vfs_path, optional_unlinked_bytes)`), used by
+    /// `FileOutputStream.getFD()`, `android.system.Os.dup/close/readlink`, and `System.load("/proc/.../fd/N")`.
+    pub open_fds: OpenFdTable,
+    /// Monotonic counter for synthetic `Os.dup` file descriptors.
+    pub next_dup_fd: i32,
+    /// Cached `ByteOrder.LITTLE_ENDIAN` and `ByteOrder.BIG_ENDIAN` singletons (for `==` identity).
+    pub byte_order_le: Option<ObjId>,
+    pub byte_order_be: Option<ObjId>,
 }
+
+/// Table of open synthetic file descriptors (`fd -> (vfs_path, optional_unlinked_bytes)`).
+pub type OpenFdTable = BTreeMap<i32, (String, Option<Rc<[u8]>>)>;
 
 /// Whether `desc` is an Android/IO class whose `new-instance` is permitted in `EvalMode::Sandbox`.
 #[must_use]
 pub(crate) fn is_constructible_android_class(desc: &str) -> bool {
+    if let Some(c) = crate::registry::registry().is_constructible(desc) {
+        return c;
+    }
     matches!(
         desc,
         "Lorg/json/JSONObject;"
@@ -312,16 +371,21 @@ pub(crate) fn is_constructible_android_class(desc: &str) -> bool {
             | "Ljava/util/LinkedList;"
             | "Ljava/util/HashMap;"
             | "Ljava/util/LinkedHashMap;"
+            | "Ljava/util/concurrent/ConcurrentHashMap;"
             | "Ljava/util/HashSet;"
             | "Ljava/util/LinkedHashSet;"
             | "Ljava/io/FileOutputStream;"
             | "Ljava/io/FileInputStream;"
+            | "Ljava/io/FileDescriptor;"
             | "Ljava/io/BufferedInputStream;"
             | "Ljava/io/DataInputStream;"
             | "Ljava/io/BufferedOutputStream;"
             | "Ljava/io/ByteArrayOutputStream;"
             | "Ljava/util/zip/ZipFile;"
+            | "Ljava/util/zip/Inflater;"
             | "Ljava/util/zip/ZipInputStream;"
+            | "Ljava/util/zip/InflaterInputStream;"
+            | "Ljava/nio/charset/CharsetDecoder;"
             | "Ljava/util/zip/ZipEntry;"
             | "Ljava/util/zip/ZipException;"
             | "Ldalvik/system/InMemoryDexClassLoader;"
@@ -383,6 +447,7 @@ pub(crate) fn is_known_sandbox_class(desc: &str) -> bool {
                 | "Ljava/lang/ClassLoader;"
                 | "Ldalvik/system/DexPathList;"
                 | "Ldalvik/system/DexPathList$Element;"
+                | "Ldalvik/system/DexPathList$NativeLibraryElement;"
                 | "Ljava/util/Enumeration;"
                 | "Ljava/lang/Runnable;"
                 | "Ljava/io/InputStream;"
@@ -473,6 +538,9 @@ pub(crate) fn is_android_sandbox_subtype(sub: &str, sup: &str) -> bool {
     if sub == sup || sup == "Ljava/lang/Object;" {
         return true;
     }
+    if let Some(ok) = crate::registry::registry().is_subtype(sub, sup) {
+        return ok;
+    }
     match sub {
         "Landroid/app/Application;" | "Landroid/app/Activity;" | "Landroid/app/Service;" => {
             matches!(
@@ -532,6 +600,13 @@ pub(crate) fn is_android_sandbox_subtype(sub: &str, sup: &str) -> bool {
                 | "Ljava/lang/Cloneable;"
                 | "Ljava/io/Serializable;"
         ),
+        "Ljava/util/concurrent/ConcurrentHashMap;" => matches!(
+            sup,
+            "Ljava/util/AbstractMap;"
+                | "Ljava/util/Map;"
+                | "Ljava/util/concurrent/ConcurrentMap;"
+                | "Ljava/io/Serializable;"
+        ),
         "Ljava/util/LinkedHashMap;" => matches!(
             sup,
             "Ljava/util/HashMap;"
@@ -568,6 +643,7 @@ pub(crate) fn is_android_sandbox_subtype(sub: &str, sup: &str) -> bool {
         | "Ljava/util/Iterator;"
         | "Ldalvik/system/DexPathList;"
         | "Ldalvik/system/DexPathList$Element;"
+        | "Ldalvik/system/DexPathList$NativeLibraryElement;"
         | "Ldalvik/system/DexFile;"
         | "Ljava/util/Enumeration;"
         | "Landroid/app/ActivityThread;"
@@ -615,6 +691,14 @@ pub(crate) fn is_android_sandbox_subtype(sub: &str, sup: &str) -> bool {
             matches!(sup, "Ljava/io/Closeable;" | "Ljava/lang/AutoCloseable;")
         }
         "Ljava/nio/ByteBuffer;" => matches!(sup, "Ljava/nio/Buffer;" | "Ljava/lang/Comparable;"),
+        "Ljava/nio/charset/CharsetDecoder;" | "Ljava/util/zip/Inflater;" => false,
+        "Ljava/util/zip/InflaterInputStream;" => matches!(
+            sup,
+            "Ljava/io/FilterInputStream;"
+                | "Ljava/io/InputStream;"
+                | "Ljava/io/Closeable;"
+                | "Ljava/lang/AutoCloseable;"
+        ),
         "Ljava/util/zip/ZipInputStream;" => matches!(
             sup,
             "Ljava/util/zip/InflaterInputStream;"
@@ -683,6 +767,23 @@ fn system_service_class(service_name: &str) -> &'static str {
 impl Evaluator<'_, '_> {
     /// Allocates a sandbox-only Android object on the heap (`Obj::Scratch`) and registers its
     /// rich state in `SandboxState::android.objects`.
+    pub(crate) fn alloc_native(
+        &mut self,
+        handle: crate::registry::NativeHandle,
+    ) -> EvalResult<EvalValue> {
+        let class = handle.borrow().class_desc();
+        self.alloc_android_obj(class, AndroidObj::Native(handle))
+    }
+
+    pub(crate) fn init_native_obj(
+        &mut self,
+        recv: &EvalValue,
+        handle: crate::registry::NativeHandle,
+    ) -> EvalResult<()> {
+        let class = handle.borrow().class_desc();
+        self.init_android_obj(recv, class, AndroidObj::Native(handle))
+    }
+
     pub(crate) fn alloc_android_obj(
         &mut self,
         class: &str,
@@ -886,6 +987,9 @@ impl Evaluator<'_, '_> {
     ) -> Option<EvalResult<EvalValue>> {
         if !self.is_sandbox() {
             return None;
+        }
+        if let Some(f) = crate::registry::registry().static_field(class, name, ty) {
+            return Some(f(self, class, name, ty));
         }
         let device = self.policy.sandbox.device;
         match (class, name, ty) {
@@ -1099,6 +1203,21 @@ impl Evaluator<'_, '_> {
             return Ok(None);
         };
         match aobj {
+            AndroidObj::FileDescriptor { fd } => match (name, ty) {
+                ("descriptor" | "fd", "I") => {
+                    self.charge(1)?;
+                    Ok(Some(EvalValue::I32(fd)))
+                }
+                _ => Ok(None),
+            },
+            AndroidObj::Native(handle) => {
+                let cls = handle.borrow().class_desc();
+                if let Some(f) = crate::registry::registry().instance_field(cls, name, ty) {
+                    f(self, &handle, name, ty)
+                } else {
+                    Ok(None)
+                }
+            }
             AndroidObj::PackageInfo {
                 pkg,
                 ver_name,
@@ -1198,6 +1317,41 @@ impl Evaluator<'_, '_> {
             }
             AndroidObj::DexPathList { elements } => match (name, ty) {
                 (
+                    "nativeLibraryDirectories" | "systemNativeLibraryDirectories",
+                    "Ljava/util/List;" | "Ljava/lang/Object;",
+                ) => {
+                    let EvalValue::Ref(pl_id) = *obj else {
+                        return Ok(None);
+                    };
+                    self.dex_path_list_native_dirs(pl_id, name == "systemNativeLibraryDirectories")
+                        .map(Some)
+                }
+                (
+                    "nativeLibraryPathElements",
+                    "[Ldalvik/system/DexPathList$NativeLibraryElement;"
+                    | "[Ljava/lang/Object;"
+                    | "Ljava/lang/Object;",
+                ) => {
+                    let EvalValue::Ref(pl_id) = *obj else {
+                        return Ok(None);
+                    };
+                    self.dex_path_list_native_elements(pl_id).map(Some)
+                }
+                ("definingContext", "Ljava/lang/ClassLoader;" | "Ljava/lang/Object;") => {
+                    self.charge(1)?;
+                    let EvalValue::Ref(pl_id) = *obj else {
+                        return Ok(None);
+                    };
+                    let owner = self.sandbox.as_ref().and_then(|sb| {
+                        sb.android
+                            .classloader_path_lists
+                            .iter()
+                            .find(|(_, v)| **v == pl_id)
+                            .map(|(k, _)| *k)
+                    });
+                    Ok(Some(owner.map_or(EvalValue::Null, EvalValue::Ref)))
+                }
+                (
                     "dexElements",
                     "[Ldalvik/system/DexPathList$Element;"
                     | "[Ljava/lang/Object;"
@@ -1208,6 +1362,21 @@ impl Evaluator<'_, '_> {
                     self.heap
                         .array("[Ldalvik/system/DexPathList$Element;", ArrData::L(vals))
                         .map(Some)
+                }
+                _ => Ok(None),
+            },
+            AndroidObj::NativeLibraryElement { path, zip_dir } => match (name, ty) {
+                ("path", "Ljava/io/File;" | "Ljava/lang/Object;") => {
+                    self.charge(1)?;
+                    self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(path))
+                        .map(Some)
+                }
+                ("zipDir", "Ljava/lang/String;") => {
+                    self.charge(1)?;
+                    match zip_dir {
+                        Some(z) => self.alloc_str(&z).map(Some),
+                        None => Ok(Some(EvalValue::Null)),
+                    }
                 }
                 _ => Ok(None),
             },
@@ -1260,6 +1429,22 @@ impl Evaluator<'_, '_> {
         let name = &*names.name;
         let desc = &*names.desc;
 
+        // 1a. Hidden `Runtime.load(String, ClassLoader)` / `loadLibrary0(ClassLoader, String)`
+        //     (what `System.load`/`loadLibrary` call; packers reach them reflectively).
+        if class == "Ljava/lang/Runtime;" && kind != InvokeKind::Static {
+            let lib_idx = match (name, desc) {
+                ("load", "(Ljava/lang/String;Ljava/lang/ClassLoader;)V") => Some(1),
+                ("load0" | "loadLibrary0", "(Ljava/lang/Class;Ljava/lang/String;)V")
+                | ("loadLibrary0", "(Ljava/lang/ClassLoader;Ljava/lang/String;)V") => Some(2),
+                _ => None,
+            };
+            if let Some(i) = lib_idx {
+                let is_path = name != "loadLibrary0";
+                let lib_arg = args.get(i).cloned();
+                return Some(self.handle_load_library(class, name, desc, is_path, lib_arg));
+            }
+        }
+
         // 1. System.loadLibrary / System.load (and Runtime equivalents)
         if matches!(class, "Ljava/lang/System;" | "Ljava/lang/Runtime;")
             && matches!(name, "loadLibrary" | "load")
@@ -1310,10 +1495,47 @@ impl Evaluator<'_, '_> {
             && desc == "()Ljava/lang/ClassLoader;"
             && matches!(recv, EvalValue::Class(_))
         {
+            if let EvalValue::Class(cls) = recv {
+                let defining = self.stage2_payload_label(cls).and_then(|label| {
+                    self.sandbox
+                        .as_ref()
+                        .and_then(|sb| sb.android.stage2_defining_loaders.get(&label).copied())
+                });
+                if let Some(loader) = defining {
+                    return Some(self.charge(1).map(|()| Some(EvalValue::Ref(loader))));
+                }
+            }
             return Some(
                 self.charge(1)
                     .and_then(|()| self.current_app_class_loader().map(Some)),
             );
+        }
+
+        // Class objects are canonical per descriptor: `hashCode()` is their identity hash.
+        if (class == "Ljava/lang/Class;" || class == "Ljava/lang/Object;")
+            && name == "hashCode"
+            && desc == "()I"
+        {
+            if let EvalValue::Class(cls) = recv {
+                let h = sandbox_class_identity_hash(cls);
+                return Some(self.charge(1).map(|()| Some(EvalValue::I32(h))));
+            }
+        }
+
+        // `Charset.newDecoder()`: a REPORT-mode decoder over the modelled charset.
+        if name == "newDecoder" && desc == "()Ljava/nio/charset/CharsetDecoder;" {
+            if let EvalValue::Ref(id) = recv {
+                if let Some(Obj::Charset(cs)) = self.heap.get(*id) {
+                    let cs = *cs;
+                    return Some(self.charge(1).and_then(|()| {
+                        self.alloc_android_obj(
+                            "Ljava/nio/charset/CharsetDecoder;",
+                            AndroidObj::CharsetDecoder(cs),
+                        )
+                        .map(Some)
+                    }));
+                }
+            }
         }
 
         // Class.getSuperclass() for sandbox ART/Android framework classes.
@@ -1348,6 +1570,11 @@ impl Evaluator<'_, '_> {
 
         // Constructors for sandbox-modelled classes
         if name == "<init>" {
+            if class == "Ljava/lang/ClassLoader;"
+                && matches!(desc, "()V" | "(Ljava/lang/ClassLoader;)V")
+            {
+                return Some(self.handle_program_class_loader_super_init(desc, args));
+            }
             match class {
                 "Lorg/json/JSONObject;" => return Some(self.handle_json_object_init(desc, args)),
                 "Lorg/json/JSONArray;" => return Some(self.handle_json_array_init(desc, args)),
@@ -1356,11 +1583,20 @@ impl Evaluator<'_, '_> {
                 "Ljava/io/File;" => return Some(self.handle_file_init(desc, args)),
                 "Ljava/util/ArrayList;" => return Some(self.handle_array_list_init(desc, args)),
                 "Ljava/util/LinkedList;" => return Some(self.handle_linked_list_init(desc, args)),
-                "Ljava/util/HashMap;" | "Ljava/util/LinkedHashMap;" => {
+                "Ljava/util/HashMap;"
+                | "Ljava/util/LinkedHashMap;"
+                | "Ljava/util/concurrent/ConcurrentHashMap;" => {
                     return Some(self.handle_hash_map_init(class, desc, args));
                 }
                 "Ljava/util/HashSet;" | "Ljava/util/LinkedHashSet;" => {
                     return Some(self.handle_hash_set_init(class, desc, args));
+                }
+                _ if crate::registry::registry().ctor(class, desc).is_some() => {
+                    let ctor = crate::registry::registry().ctor(class, desc)?;
+                    let Some(recv) = args.first().cloned() else {
+                        return Some(refuse(Reason::Unmodelled, "native ctor receiver"));
+                    };
+                    return Some(ctor(self, &recv, desc, args).map(|()| None));
                 }
                 "Ljava/net/URL;" => return Some(self.handle_url_init(desc, args)),
                 "Ljava/net/InetSocketAddress;" => {
@@ -1375,6 +1611,9 @@ impl Evaluator<'_, '_> {
                 }
                 "Ljava/io/FileInputStream;" => {
                     return Some(self.handle_file_input_stream_init(desc, args));
+                }
+                "Ljava/io/RandomAccessFile;" => {
+                    return Some(self.handle_random_access_file_init(desc, args));
                 }
                 "Ljava/io/BufferedInputStream;" => {
                     if let Some(EvalValue::Ref(id)) = args.get(1) {
@@ -1421,6 +1660,20 @@ impl Evaluator<'_, '_> {
                     return Some(self.handle_byte_array_output_stream_init(desc, args));
                 }
                 "Ljava/util/zip/ZipFile;" => return Some(self.handle_zip_file_init(desc, args)),
+                "Ljava/util/zip/Inflater;" => {
+                    return Some(self.handle_zip_inflater_init(desc, args));
+                }
+                "Ljava/util/zip/InflaterInputStream;" => {
+                    return Some(self.handle_inflater_input_stream_init(desc, args));
+                }
+                "Ljava/util/zip/GZIPInputStream;" => {
+                    // With a JDK helper session, the real `GZIPInputStream` runs there (the
+                    // established precedence); the pure-Rust model covers `--no-jdk-helper`.
+                    if self.has_sandbox_session() {
+                        return Some(self.session_member(class, name, desc, args));
+                    }
+                    return Some(self.handle_gzip_input_stream_init(desc, args));
+                }
                 "Ljava/util/zip/ZipInputStream;" => {
                     if let Some(EvalValue::Ref(id)) = args.get(1) {
                         if matches!(self.heap.get(*id), Some(Obj::Remote { .. }))
@@ -1626,6 +1879,21 @@ impl Evaluator<'_, '_> {
                 return self.try_handler_call(*id, &names.name, &names.desc, args);
             }
         }
+        // A program `ClassLoader` subclass reaching the framework's own members (`getParent`,
+        // `findLoadedClass`, `findLibrary`, ...): the same models as a sandbox loader, with no
+        // captured payload of its own.
+        if matches!(
+            fw_class,
+            "Ljava/lang/ClassLoader;"
+                | "Ldalvik/system/BaseDexClassLoader;"
+                | "Ldalvik/system/PathClassLoader;"
+                | "Ldalvik/system/DexClassLoader;"
+                | "Ldalvik/system/InMemoryDexClassLoader;"
+        ) {
+            if let Some(EvalValue::Ref(id)) = args.first() {
+                return self.try_classloader_call(*id, false, &names.name, &names.desc, args);
+            }
+        }
         None
     }
 
@@ -1734,6 +2002,24 @@ impl Evaluator<'_, '_> {
             }
             AndroidObj::JsonNull => 0,
             AndroidObj::Packer(pobj) => return self.packer_object_hash_code_depth(&pobj, depth),
+            // Objects whose `hashCode` is `Object`'s: a deterministic identity hash.
+            AndroidObj::ClassLoader { .. }
+            | AndroidObj::DexPathList { .. }
+            | AndroidObj::DexPathElement { .. }
+            | AndroidObj::NativeLibraryElement { .. }
+            | AndroidObj::DexFile { .. }
+            | AndroidObj::FileInputStream { .. }
+            | AndroidObj::FileOutputStream { .. }
+            | AndroidObj::RandomAccessFile { .. }
+            | AndroidObj::FileChannel { .. }
+            | AndroidObj::FileLock { .. }
+            | AndroidObj::FileDescriptor { .. }
+            | AndroidObj::Native(_)
+            | AndroidObj::ZipFile { .. }
+            | AndroidObj::ZipInflater { .. }
+            | AndroidObj::ZipInputStream { .. }
+            | AndroidObj::Runtime
+            | AndroidObj::ActivityThread => sandbox_identity_hash(obj),
             _ => return None,
         };
         Some(Ok(h))
@@ -1923,11 +2209,17 @@ fn sandbox_builtin_method_sig(
             "get",
             "(Ljava/lang/String;)" | "(Ljava/lang/String;Ljava/lang/String;)",
         )
-        | ("Landroid/app/ActivityThread;", "currentPackageName", "()") => {
-            ("Ljava/lang/String;", true)
-        }
-        ("Landroid/os/SystemProperties;", "getInt", "(Ljava/lang/String;I)")
+        | ("Landroid/app/ActivityThread;", "currentPackageName", "()")
+        | (
+            "Ljava/lang/System;",
+            "getProperty",
+            "(Ljava/lang/String;)" | "(Ljava/lang/String;Ljava/lang/String;)",
+        ) => ("Ljava/lang/String;", true),
+        ("Ljava/lang/Math;" | "Ljava/lang/StrictMath;", "random", "()") => ("D", true),
+        ("Ljava/lang/System;", "identityHashCode", "(Ljava/lang/Object;)")
+        | ("Landroid/os/SystemProperties;", "getInt", "(Ljava/lang/String;I)")
         | ("Landroid/os/Process;", "myPid" | "myUid" | "myTid", "()")
+        | ("Landroid/os/Process;", "getGidForName" | "getUidForName", "(Ljava/lang/String;)")
         | ("Landroid/os/UserHandle;", "myUserId", "()")
         | ("Landroid/os/UserHandle;", "getUserId", "(I)") => ("I", true),
         ("Landroid/app/ActivityThread;", "currentActivityThread", "()") => {
@@ -1974,12 +2266,30 @@ fn sandbox_builtin_method_sig(
             | "Ldalvik/system/DexClassLoader;"
             | "Ldalvik/system/PathClassLoader;"
             | "Ldalvik/system/InMemoryDexClassLoader;",
-            "loadClass",
+            "loadClass" | "findClass",
             "(Ljava/lang/String;)" | "(Ljava/lang/String;Z)",
+        )
+        | (
+            "Ljava/lang/ClassLoader;"
+            | "Ldalvik/system/BaseDexClassLoader;"
+            | "Ldalvik/system/DexClassLoader;"
+            | "Ldalvik/system/PathClassLoader;"
+            | "Ldalvik/system/InMemoryDexClassLoader;",
+            "findLoadedClass",
+            "(Ljava/lang/String;)",
         )
         | ("Ldalvik/system/DexFile;", "loadClass", "(Ljava/lang/String;Ljava/lang/ClassLoader;)") => {
             ("Ljava/lang/Class;", false)
         }
+        (
+            "Ljava/lang/ClassLoader;"
+            | "Ldalvik/system/BaseDexClassLoader;"
+            | "Ldalvik/system/DexClassLoader;"
+            | "Ldalvik/system/PathClassLoader;"
+            | "Ldalvik/system/InMemoryDexClassLoader;",
+            "getResource",
+            "(Ljava/lang/String;)",
+        ) => ("Ljava/net/URL;", false),
         ("Ldalvik/system/DexFile;", "loadDex", "(Ljava/lang/String;Ljava/lang/String;I)") => {
             ("Ldalvik/system/DexFile;", true)
         }
@@ -1995,9 +2305,25 @@ fn sandbox_builtin_method_sig(
             "()",
         ) => ("Z", false),
         ("Ldalvik/system/DexFile;", "close", "()")
+        | ("Ljava/lang/Runtime;", "load", "(Ljava/lang/String;Ljava/lang/ClassLoader;)")
+        | (
+            "Ljava/lang/Runtime;",
+            "loadLibrary0",
+            "(Ljava/lang/ClassLoader;Ljava/lang/String;)" | "(Ljava/lang/Class;Ljava/lang/String;)",
+        )
+        | ("Ljava/lang/Runtime;", "load0", "(Ljava/lang/Class;Ljava/lang/String;)")
         | ("Ljava/lang/Thread;", "start" | "run" | "join", "()")
         | ("Ljava/io/ByteArrayOutputStream;", "write", "(I)" | "([B)" | "([BII)") => ("V", false),
         ("Ldalvik/system/DexFile;" | "Ljava/lang/Thread;", "getName", "()")
+        | (
+            "Ljava/lang/ClassLoader;"
+            | "Ldalvik/system/BaseDexClassLoader;"
+            | "Ldalvik/system/DexClassLoader;"
+            | "Ldalvik/system/PathClassLoader;"
+            | "Ldalvik/system/InMemoryDexClassLoader;",
+            "findLibrary",
+            "(Ljava/lang/String;)",
+        )
         | (
             "Ljava/io/File;",
             "getPath" | "getAbsolutePath" | "getCanonicalPath" | "getName" | "getParent"
@@ -2094,6 +2420,9 @@ fn parse_dex_class_binary_names(bytes: &[u8]) -> Option<Vec<String>> {
 }
 
 fn sandbox_framework_superclass(cls: &str) -> Option<&'static str> {
+    if let Some(sc) = crate::registry::registry().superclass(cls) {
+        return Some(sc);
+    }
     match cls {
         "Ldalvik/system/PathClassLoader;"
         | "Ldalvik/system/DexClassLoader;"
@@ -2102,6 +2431,7 @@ fn sandbox_framework_superclass(cls: &str) -> Option<&'static str> {
         "Ljava/lang/ClassLoader;"
         | "Ldalvik/system/DexPathList;"
         | "Ldalvik/system/DexPathList$Element;"
+        | "Ldalvik/system/DexPathList$NativeLibraryElement;"
         | "Ldalvik/system/DexFile;"
         | "Landroid/app/ActivityThread;"
         | "Landroid/os/UserHandle;"
@@ -2111,7 +2441,9 @@ fn sandbox_framework_superclass(cls: &str) -> Option<&'static str> {
         }
         "Landroid/content/ContextWrapper;" => Some("Landroid/content/Context;"),
         "Ljava/util/LinkedHashMap;" => Some("Ljava/util/HashMap;"),
-        "Ljava/util/HashMap;" => Some("Ljava/util/AbstractMap;"),
+        "Ljava/util/HashMap;" | "Ljava/util/concurrent/ConcurrentHashMap;" => {
+            Some("Ljava/util/AbstractMap;")
+        }
         "Ljava/util/LinkedHashSet;" => Some("Ljava/util/HashSet;"),
         "Ljava/util/HashSet;" => Some("Ljava/util/AbstractSet;"),
         "Ljava/util/LinkedList;" => Some("Ljava/util/AbstractSequentialList;"),
@@ -2504,4 +2836,21 @@ fn file_parent(path: &str) -> Option<&str> {
     }
     let idx = path.rfind('/')?;
     if idx == 0 { Some("/") } else { path.get(..idx) }
+}
+
+/// Deterministic sandbox `System.identityHashCode` for heap object `id`: a non-negative,
+/// non-zero 31-bit value (ART's identity hashes are positive 28-bit lock-word values; only the
+/// determinism and range matter to callers). Sandbox mode only, never `EvalMode::PureFold`.
+#[must_use]
+pub(crate) fn sandbox_identity_hash(id: ObjId) -> i32 {
+    let mixed = (u64::from(id.0) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let h = ((mixed >> 33) as u32) & 0x0FFF_FFFF;
+    (h | 1) as i32
+}
+
+/// Deterministic sandbox identity hash of the canonical `Class` object for descriptor `desc`.
+#[must_use]
+pub(crate) fn sandbox_class_identity_hash(desc: &str) -> i32 {
+    let units: Vec<u16> = desc.encode_utf16().collect();
+    (java_hash(&units) & 0x0FFF_FFFF) | 1
 }
