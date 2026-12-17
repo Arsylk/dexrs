@@ -31,16 +31,17 @@ dexrs disasm app.apk --class com.example.Auth --offsets
 dexrs decompile app.apk --class com.example.Auth \
   --plugins string-decrypt,cfg-deobf,smart-naming --resolve-resources
 
-# Unpack a stage-2 DEX dropper headlessly in one command (pure Rust, zero overlays)
-dexrs unpack dropper.apk -o ./unpacked
+# Unpack a stage-2 DEX dropper headlessly (pure Rust, or with --runidbg / --script hooks)
+dexrs unpack dropper.apk -o ./unpacked --preset dexguard --runidbg
 
-# Evaluate a decryptor or native JNI entrypoint in the sandboxed VM (with optional ARM64 runidbg co-emulation)
+# Evaluate a decryptor, inline Java probe, or unified VFS+Java+ARM64 JS session
 dexrs eval app.apk \
   --method "Lcom/example/Crypto;->dec(Ljava/lang/String;)Ljava/lang/String;" \
   --arg "str:aGVsbG8="
 
-dexrs eval protected.apk --runidbg --dump-artifacts ./recovered \
-  --method "Lcom/example/Loader;->init(Landroid/content/Context;)V" --arg "context:"
+dexrs eval app.apk --java 'return ctx.getPackageName();' --pkg com.target.app
+dexrs eval protected.apk --preset dexguard --script solve.js --dump-artifacts ./recovered
+dexrs vm classes --filter ConcurrentHashMap --json
 
 # Export an APK to Kotlin (falling back to Java per unit when needed)
 dexrs export app.apk -o ./out --target kotlin
@@ -50,6 +51,32 @@ dexrs export stripped.apk -o ./out --target kotlin --kotlin-stripped=auto
 
 # List built-in plugins and their -P flags
 dexrs plugins
+```
+
+## Per-Command Defaults (`~/.config/dexrs/default.toml`)
+
+Define default CLI arguments per subcommand in `~/.config/dexrs/default.toml` (respecting `$XDG_CONFIG_HOME/dexrs/default.toml`, or overridden via `$DEXRS_CONFIG`). Precedence is `CLI > --config scenario.toml > ~/.config/dexrs/default.toml`: explicit CLI flags and scenario settings override single-value/mutually-exclusive defaults while repeatable flags (`--preset`, `--mock`, `--vfs`, `-P`, etc.) compose cleanly. Pass `dexrs --no-defaults <cmd> ...` or set `DEXRS_NO_DEFAULTS=1` to bypass.
+
+```toml
+# ~/.config/dexrs/default.toml
+[decompile]
+target = "kotlin"
+plugins = ["string-decrypt", "cfg-deobf", "smart-naming"]
+resolve-resources = true
+
+[eval]
+device = "pixel8pro"
+preset = ["dexguard"]
+fuel = 50_000_000
+
+[eval.vfs]
+"/system/bin/su" = "missing"
+
+[unpack]
+flags = ["--preset", "dexguard", "--runidbg", "--run-on-create"]
+
+[vm.classes]
+json = true
 ```
 
 ## What it does
@@ -62,8 +89,8 @@ dexrs plugins
   - `cfg-deobf` eliminates opaque predicates (whole-program `StaticIntRange`, 2-counter parity, MBA `(x & y) + (x | y)`), slices provably dead-junk static/instance field arithmetic (`% 128` DexGuard counters), and unflattens switch-dispatcher state machines with fail-closed IR verification.
   - `smart-naming` renames locals, fields, classes, and trivial accessors from types and class hierarchy.
 - **Headless sandboxed VM, malware unpacker, & ARM64 JNI co-emulation.**
-  - `dexrs unpack <apk> -o <dir>` auto-discovers `Application` / `appComponentFactory` from binary `AndroidManifest.xml`, runs `attachBaseContext` (and optional `--run-on-create`) inside `dexrs-vm`, models the empirical Android Packer SDK (`ActivityThread`, `LoadedApk`, `ContextImpl`, `PackageManager`/`SigningInfo`, `Resources.getIdentifier`, `AssetManager`, `SandboxVfs`, pure-Rust `ZipFile` & collections), and atomically dumps recovered stage-2 DEX/JAR artifacts plus `unpack-report.json`.
-  - `dexrs eval` (plus MCP `eval_method` / `eval_session_{open,call,close}` and LSP `dexrs/eval` / `dexrs/evalSession*`) supports non-mutating `--overlay` (`.dex`/`.java` with built-in `Ldexrs/Vm;` bridge), `--wire` method redirects, `--mock` / `--mock-http`, `--capture-call`, offline C2/DNS/Socket/`Runtime.exec` capture (`captured_events`), unlimited filtered call traces, and optional bidirectional DEX ↔ ARM64 `.so` co-emulation via `--runidbg` (including `base.apk` VFS mounting and SIMD guest-heap DEX scanning).
+  - `dexrs unpack <apk> -o <dir>` auto-discovers `Application` / `appComponentFactory` from binary `AndroidManifest.xml`, runs `attachBaseContext` / `onCreate` / `instantiateClassLoader` inside `dexrs-vm` (with optional `--runidbg` ARM64 co-emulation and `--script <hooks.js>`), models the empirical Android Packer SDK & `ClassRegistry` (`dexrs vm classes [--json]`), and atomically dumps recovered stage-2 DEX/JAR artifacts plus `unpack-report.json`.
+  - `dexrs eval` (plus MCP `eval_method` / `eval_session_{open,call,close}` and LSP `dexrs/eval` / `dexrs/evalSession*`) supports composable `--preset` bundles (`clean-device`, `root-clean`, `telemetry-noop`, `net-offline`, `all-permissions`, `dexguard`), dotted & wildcard `--mock` (`io.sentry.**=noop`), `--vfs`, `--pkg`, inline `--java` probes, declarative `--config <scenario.toml>`, non-mutating `--overlay` (`.dex`/`.java` with `Ldexrs/Vm;`), `--wire`, `--mock-http`, `--capture-call`, offline C2/DNS/Socket/`Runtime.exec` capture (`captured_events`), unified single-file JS sessions (`--script <solve.js>` with live `dex.reloadStage2()`), and two-process bidirectional DEX ↔ ARM64 `.so` co-emulation via `--runidbg` sharing a confined `0700` `/dev/shm` `tmpfs` VFS + SIMD guest-heap DEX scanner.
 - **LSP and MCP servers.** `dexrs lsp`, `dexrs mcp` (**32 MCP tools**, including persistent multi-turn sandbox eval sessions), and `dexrs serve` share an on-demand engine that indexes symbols, strings, xrefs, call graphs, binary `AndroidManifest.xml`, and `resources.arsc` upfront (with inline `R.*` annotations), then decompiles classes lazily into a disk cache. Renames, comments, and package filters persist in `<input>.dexrs-project.json`.
 - **Deterministic output.** Passes use fuel budgets rather than wall-clock timeouts. Exports are byte-identical from 1 to 16 threads, and `export --nav` emits `nav.jsonl` cross-references with zero overhead when off.
 

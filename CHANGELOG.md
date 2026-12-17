@@ -2,6 +2,30 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.9.0] - 2026-12-17
+
+Unified VFS + single-file JS scripting + single-source-of-truth `ClassRegistry` release: `dexrs-vm` adds a declarative `ClassRegistry`, a guarded scalar arithmetic fast path, and open-FD snapshot tracking; `dexrs` and `runidbg` now share a confined `0700` `/dev/shm` `tmpfs` virtual filesystem across two separate processes; `dexrs eval` and `dexrs unpack` support unified `--script <solve.js>` sessions with live `dex.reloadStage2()`; and ergonomic presets, wildcard mocks, `--vfs`, `--pkg`, `--java`, `--config`, and `dexrs vm classes [--json]` land across CLI, MCP, and LSP.
+
+### Highlights
+
+- **`dexrs-vm` Architecture & Real-World Packer Coverage**
+  - **Single-source-of-truth `ClassRegistry` (`crates/dexrs-vm/src/registry/`)**: consolidated class constructibility, transitive `instance-of`/`check-cast`/`Class.getSuperclass()` hierarchy, constructors, static/instance methods, fields, and `dexrs vm classes [--filter <pat>] [--all] [--json]` introspection (`--all` also surfaces the full `jdk::table` pure-Rust/helper/reflection catalog with API levels) into declarative `ClassDef` records (`ConcurrentHashMap` + `KeySetView`, `AtomicReference`, `AtomicBoolean`, `AtomicInteger`, `AtomicLong`, `StringTokenizer`, `ByteOrder`, `Application.getProcessName()`, `GZIPInputStream`/`DeflaterInputStream`, `RandomAccessFile`, `FileChannel`, `ParcelFileDescriptor`, `Os.open`/`dup`/`close`/`remove`/`fstat`, and more).
+  - **Pure-Rust JDK parity**: added `String.equalsIgnoreCase`, `Locale`, `Pattern`/`Matcher`, `ByteBuffer` extensions, and open-FD snapshot tracking (`Os.dup` → `Os.remove` → `/proc/self/fd/N` unlinked ELF/DEX loading).
+  - **Generic scalar arithmetic fast path (`crates/dexrs-vm/src/eval/fast_arith.rs`)**: compiles pure catch-free (`ir.meta.tries.is_empty()`) register-level scalar/array loops into compact bytecode for order-of-magnitude faster custom crypto/XOR/key-schedule loops without weakening fuel or exception soundness.
+- **Unified Two-Process `tmpfs` Virtual Filesystem (`dexrs` ↔ `runidbg`)**
+  - Both `dexrs-vm` (`SandboxVfs` via confined `vfs_rw_root`) and `runidbg-cli` (`mountRoot`) now mount the same exclusive mode-`0700` `/dev/shm` `tmpfs` `rootfs/` across two separate processes (no compiled-in native emulator).
+  - Full `/data/data/<pkg>` → `/data/user/0/<pkg>` canonicalization, synchronized whiteouts (`--vfs <path>=missing`, `vfs.hide`), automatic `rootfs/` artifact sweeping on session close (capturing files & DEX/JAR payloads written directly by ARM64 native code), and clean `include_str!`-backed QuickJS bridge files (`runidbg_bridge.js`, `runidbg_script_tail.js`).
+- **Unified Single-File JS Sessions (`--script <solve.js>`) on `eval` & `unpack`**
+  - `dexrs eval <apk> --script <solve.js>` and `dexrs unpack <apk> -o <dir> --script <solve.js>` drive `vfs`, `dex` (`mock`, `wire`, live `SandboxHookHost` `hook`, `call`/`tryCall`, `unpack`, `artifacts`, **`reloadStage2`**), and `native` (`onLoad`, `onAfterLoad`, `load`, `importReplace`, `importHook`, `scanDex`) from one JS file (typed in `docs/dexrs-session.d.ts`).
+  - `dex.reloadStage2(opts?)` rebuilds the live `Program` and `SandboxSession` with newly unpacked/VFS/guest-memory stage-2 DEX payloads (giving stage-2 precedence over stage-1 stubs) while keeping the live `runidbg` subprocess, shared `tmpfs` VFS, mocks, wires, presets, and `dex.hook` callbacks intact.
+  - In `dexrs unpack --script <hooks.js>`, hook-only scripts automatically run `attachBaseContext`/`onCreate`/`instantiateClassLoader` while all Java and ARM64 hooks stay live, and `script_stdout` is persisted into `unpack-report.json`.
+- **Ergonomic CLI, TOML Scenarios, & Full MCP/LSP Parity (`dexrs-plugin`, `dexrs-server`, `dexrs`)**
+  - Single-source-of-truth composable presets (`clean-device`, `root-clean`, `telemetry-noop`, `net-offline`, `all-permissions`, `dexguard`) in `dexrs-plugin` (`expand_eval_presets`), shared across CLI (`--preset`), MCP (`eval_method`, `eval_session_open`), LSP (`dexrs/eval`, `dexrs/evalSessionOpen`), and JS (`vfs.preset`).
+  - Dotted shorthand & wildcard mocks (`--mock 'com.foo.Bar.baz()Z=false'`, `--mock 'io.sentry.**=noop'`), `--vfs <path>=@file|missing|text`, `--pkg <name>`, inline `--java '<snippet>'` probes, declarative `--config <scenario.toml>`, `file:`/`text:` `--arg` loaders, and `dexrs vm classes [--filter <pat>] [--json]`.
+  - Updated `dexrs unpack` with full `--runidbg` + `--script` support, unified `tmpfs` VFS, and guest-memory DEX scanning.
+  - Added per-command user defaults from `~/.config/dexrs/default.toml` (`$XDG_CONFIG_HOME/dexrs/default.toml` or `$DEXRS_CONFIG`; skip with `--no-defaults` or `DEXRS_NO_DEFAULTS=1`), supporting `[<cmd>]` tables, `[<cmd>.<opt>]` subtables, and `flags = [...]` with `CLI > --config scenario.toml > default.toml` precedence (`crates/dexrs/src/defaults.rs`, shared `toml_mini.rs`).
+  - Consolidated shared Java `\uXXXX` / homoglyph codecs into `dexrs-plugin::unicode` and unified sandbox `Program` assembly across `eval`, `unpack`, and `script_session`.
+
 ## [0.8.1] - 2026-12-15
 
 Sandbox architecture + real-world unpacking release: `dexrs-vm` is split into a shared pure-JLS layer and an explicit `VmEnv` (`PureFoldEnv` / `SandboxEnv`), the 13.3k-line `android_sandbox.rs` is modularized, and the Wise / FaceTec SDK loader (`com.facetec.sdk.hm.<clinit>`) now runs end-to-end in pure Rust (`--no-jdk-helper`) up to capturing its hidden 11,708-byte stage-2 DEX (`com.facetec.sdk.hqSS`, a custom `ClassLoader`) via `InMemoryDexClassLoader(ByteBuffer)`.
