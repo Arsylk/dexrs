@@ -47,7 +47,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 
 ### Verification
 
-- TBD
+- 3,527 dev, 283 release and 63 real-APK tests passed, 0 failed, in one gate run; plugin neutrality, clippy and rustdoc clean.
 
 ### API changes
 
