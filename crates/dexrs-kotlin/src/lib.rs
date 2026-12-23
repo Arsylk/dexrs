@@ -115,6 +115,7 @@ pub use metadata::{
     SYNTHETIC_CLASS_KIND,
 };
 pub use names::{JvmNameResolver, PREDEFINED_STRINGS};
+pub use pass::properties::field_property;
 pub use pass::{KotlinRow, NoOpRow, RowPlace, RowScope, early, late, passes};
 pub use plan::{
     CandidateCounts, Census, CensusEntry, ClassMeta, Construct, DefaultStub, DefaultStubKind,

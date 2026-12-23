@@ -1582,6 +1582,61 @@ fn cross_unit_property_will_fold(
     true
 }
 
+/// The property that `field` backs, when the property's own unit folds it and an access to the
+/// field is an access to the property (no delegate, no custom accessor): what an access from
+/// another unit prints by name.
+#[must_use]
+pub fn field_property(
+    program: &Program<'_>,
+    kp: &KotlinProgram,
+    field: FieldId,
+) -> Option<PropertyId> {
+    let decl = kp.decl_of_field(field)?;
+    let MemberDeclKind::Field(idx) = decl.kind else {
+        return None;
+    };
+    let km_prop = kp.index().property(decl)?;
+    let group = kp
+        .facts()
+        .property_groups(decl.class)
+        .get(idx as usize)
+        .filter(|g| g.field == Some(field))?;
+    if km_prop.flags.is_delegated()
+        || km_prop.receiver_parameter_type.is_some()
+        || !km_prop.context_parameters.is_empty()
+        || (km_prop.getter.flags.is_not_default() && group.getter.is_some())
+        || (km_prop
+            .setter
+            .as_ref()
+            .is_some_and(|s| s.flags.is_not_default())
+            && group.setter.is_some())
+    {
+        return None;
+    }
+    let native = has_native_accessor(program, km_prop, group);
+    if property_accessor_requires_plain_fn(program, kp, decl.class, km_prop, group) {
+        // The property row then declares the field alone, as a private property.
+        let folds = matches!(
+            kp.metadata(decl.class).map(|m| &m.metadata),
+            Some(KotlinMetadata::Class(kc))
+                if !kc.flags.is_value() && (native || kc.flags.is_data())
+        ) && !km_prop.flags.is_lateinit()
+            && property_field_access_ok(program, kp, decl.class, km_prop, group, field);
+        return folds.then(|| prop_id(decl.class, idx));
+    }
+    // The `const`, `lateinit` and `@JvmField` rows fold on the field alone.
+    let field_only = km_prop.flags.is_const()
+        || km_prop.flags.is_lateinit()
+        || (group.getter.is_none()
+            && group.setter.is_none()
+            && program
+                .field_def(field)
+                .and_then(|(cd, i)| cd.fields.get(i))
+                .is_some_and(|fd| fd.access.is_public() || fd.access.is_protected()));
+    (field_only || cross_unit_property_will_fold(program, kp, decl.class, idx as usize, km_prop))
+        .then(|| prop_id(decl.class, idx))
+}
+
 /// Shared lookup state and per-pass resolution cache for [`rewrite_kotlin_property_calls`].
 struct PropRewriteCx<'a, 'p> {
     program: &'a Program<'p>,

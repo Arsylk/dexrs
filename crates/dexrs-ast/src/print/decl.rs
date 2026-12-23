@@ -300,6 +300,7 @@ impl<'a> Printer<'a> {
                 number_duplicates: self.number_duplicates,
                 kotlin: false,
                 in_accessor: false,
+                field_props: None,
             };
             name_locals(&inputs, locals, params, stmts, exprs)
         };

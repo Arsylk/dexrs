@@ -1010,6 +1010,21 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// The name an access to `field` prints: that of the property the field backs, so that the
+    /// access and the declaration agree (metadata keeps the source name where the obfuscator
+    /// renamed the field), else the field's own.
+    fn kt_field_name(&self, field: FieldId, write: bool) -> &'a str {
+        if let Some(p) = self.ktp.field_props.get(&field) {
+            let same = if write { p.write } else { p.read };
+            if same {
+                return p.name;
+            }
+        } else if let Some(name) = self.env.kotlin_field_property(field) {
+            return name;
+        }
+        self.aliases.field_name(self.symbols, field)
+    }
+
     fn kt_field_access(
         &mut self,
         obj: Option<&'a Expr>,
@@ -1017,7 +1032,7 @@ impl<'a> Printer<'a> {
         no_recv: bool,
         nav_kind: NavKind,
     ) {
-        let name = self.aliases.field_name(self.symbols, field);
+        let name = self.kt_field_name(field, nav_kind == NavKind::FieldWrite);
         let nav_target = NavTarget::Field(field);
         if no_recv {
             self.kt_ident_nav(name, nav_kind, nav_target);

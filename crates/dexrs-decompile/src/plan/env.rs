@@ -867,8 +867,10 @@ pub(crate) fn add_kotlin_facts(
             }
         }
     }
-    // 4. Cross-unit Kotlin property names referenced by `PropRef::Kotlin(p)`.
+    // 4. Cross-unit Kotlin property names referenced by `PropRef::Kotlin(p)`, or by an access to
+    //    the property's backing field.
     let mut props: BTreeSet<dexrs_ast::PropertyId> = BTreeSet::new();
+    let mut fields: BTreeSet<dexrs_model::FieldId> = BTreeSet::new();
     let mut collect_prop = |e: &dexrs_ast::Expr| match &e.kind {
         dexrs_ast::ExprKind::PropertyRead {
             prop: dexrs_ast::PropRef::Kotlin(p),
@@ -879,6 +881,9 @@ pub(crate) fn add_kotlin_facts(
             ..
         } => {
             props.insert(*p);
+        }
+        dexrs_ast::ExprKind::Field { field, .. } => {
+            fields.insert(*field);
         }
         _ => {}
     };
@@ -945,6 +950,32 @@ pub(crate) fn add_kotlin_facts(
             }
         }
     }
+    let own_props: BTreeMap<dexrs_model::FieldId, &dexrs_ast::PropertyAst> = ast
+        .classes
+        .iter()
+        .filter_map(|c| c.kotlin.as_deref())
+        .flat_map(|k| &k.properties)
+        .filter_map(|p| Some((p.field?, p)))
+        .collect();
+    let mut field_props: Vec<(dexrs_model::FieldId, dexrs_ast::PropertyId)> = Vec::new();
+    for f in fields {
+        let decl_f = crate::finish::resolve_declaring_field_id(program, f);
+        if let Some(p) = own_props.get(&decl_f) {
+            // The printer names `decl_f` itself; `f` differs when it goes through a subclass.
+            if f != decl_f && p.delegate.is_none() && p.get_body.is_none() && p.set_body.is_none() {
+                env.add_kotlin_field_property(f, &p.name);
+            }
+        } else if let Some(pid) = dexrs_kotlin::field_property(program, kp, decl_f) {
+            let elsewhere_in_kotlin = ast.classes.iter().all(|c| c.id != pid.class)
+                && plan
+                    .unit_of(pid.class)
+                    .is_some_and(|u| ku.is_kotlin_unit(u));
+            if elsewhere_in_kotlin {
+                props.insert(pid);
+                field_props.push((f, pid));
+            }
+        }
+    }
     let user_field_targets: BTreeSet<dexrs_model::FieldId> = user_renames
         .filter(|u| !u.fields.is_empty())
         .map(|ur| {
@@ -995,6 +1026,11 @@ pub(crate) fn add_kotlin_facts(
             if let Some(def) = program.get_class_by_id(p.class) {
                 env.add_kotlin_property_owner(p, def.ty);
             }
+        }
+    }
+    for (f, p) in field_props {
+        if let Some(name) = env.kotlin_property(p).map(str::to_owned) {
+            env.add_kotlin_field_property(f, &name);
         }
     }
 }

@@ -589,15 +589,22 @@ needs:
   known `Nullable`: a `Nullable` local, or a local initialised from a nullable cast or a
   nullable field read, with the same positions and the same argument. Outside a dereference
   `!!` is printed only when the value is proven non-null: a call of a JVM-only helper of the
-  unit every `return` of which is surely non-null (`surely_non_null_helpers`), a cast of a
+  unit every `return` of which is surely non-null (`surely_non_null_helpers`), a call of
+  `Arrays.copyOf` or `copyOfRange` (each returns a new array or throws), a cast of a
   surely non-null value, or an expression whose IR value `dexrs-types`'s nullness dataflow
   proves `Nullability::NotNull` at that use site (e.g. past `checkNotNullParameter`,
   `checkParameterIsNotNull`, `checkNotNullExpressionValue`, or an `instanceof` guard), where
   it never throws. Every other use of a nullable value in a non-null argument, store, cast or
   return slot drops the method a tier (§5.3).
-- **Varargs.** An array or `null` passed to a vararg parameter has no Kotlin form without
-  the spread operator `*`, which the AST does not hold: the method drops a tier (`no Kotlin
-  form: array passed to a vararg`, on `Call`, `New`, `KCall` and `KNew`). A fresh array
+- **Varargs.** An array passed to a vararg parameter prints with the spread operator
+  (`*arr`, `ExprKind::Spread`) when it is non-null, or proven non-null by the rule above
+  (`maybe_spread_vararg_arg`). Spreading `null` would throw where the original passes it on,
+  so an array that may be `null`, or a literal `null`, drops the method a tier (`no Kotlin
+  form: array passed to a vararg`, on `Call`, `New`, `KCall` and `KNew`). The exception is a
+  literal `null` passed to `Class.getMethod`, `getDeclaredMethod`, `getConstructor` or
+  `getDeclaredConstructor`, `Method.invoke` or `Constructor.newInstance`, which take it to
+  mean no arguments: the argument is left out (`null_vararg_is_empty`; the canonicalisation of
+  `docs/VERIFY.md` §3 equates the two forms). A fresh array
   literal (including `new T[0]` and kotlinc's spread copy `Arrays.copyOf(literal, n)`) in a
   Java or Kotlin `vararg` method's vararg slot prints as separate arguments when no method of
   the class with the same name (from the program or the framework class set) could take the
@@ -1330,7 +1337,13 @@ the member that absorbed it, four-space layout).
   (§4.11). R8-renamed property getters and setters whose JVM name is a valid Kotlin identifier
   (no forbidden JVM characters) print as plain `fun <jvm_name>(...)` (leaving the property
   unfolded, or folding a data class's backing field as `private val`) rather than falling back
-  as an unproducible JVM name. A member whose JVM name none of these produces makes its class
+  as an unproducible JVM name. A property whose accessor is native although the metadata does
+  not say `external` (a packer moved the body out) prints the same way: its accessors as plain
+  `external fun`s, its backing field as a `private val`/`var` with the property's name. An access to a property's backing field prints the property's name,
+  in the declaring unit and in other Kotlin units (`dexrs_kotlin::field_property`,
+  `NameEnv::add_kotlin_field_property`), so that it matches the declaration where the
+  obfuscator renamed the field; a delegate field and the field of a property with custom
+  accessors keep the JVM name, as does every access from a Java unit. A member whose JVM name none of these produces makes its class
   have no Kotlin form (§6.2). A private JVM-only `$lambda$` helper is renamed to `$lmb$`
   (`NameEnv::add_kotlin_method_rename`), because kotlinc generates `$lambda$` names of its own
   for the printed lambdas and would report a JVM declaration clash; the helper is private, so
@@ -1349,7 +1362,10 @@ type parameters with variance and bounds, supertypes with their type arguments, 
 constructor and its properties, functions with `suspend`, `inline`, `infix`, `operator`,
 `tailrec`, `external`, parameter defaults by §4.5 and `vararg`, properties by §4.9, type
 aliases, enum entries, sealed subclasses), checked against the JVM declarations: a metadata
-declaration whose JVM signature does not match the member is not used (§2.1).
+declaration whose JVM signature does not match the member is not used (§2.1). A native method
+prints `external` whatever its metadata says, without `inline`, `reified` and `tailrec`, which
+Kotlin does not allow or which describe a body that is gone (`jvm_body_modifiers`): a packer
+that moves bodies into native code leaves the metadata of the ordinary function.
 
 A class without metadata in a Kotlin unit prints from its JVM declarations only in a
 *JVM-faithful form*: a class whose every member has a Kotlin declaration that compiles to the

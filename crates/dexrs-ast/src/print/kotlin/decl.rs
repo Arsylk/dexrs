@@ -575,6 +575,7 @@ impl<'a> Printer<'a> {
                 number_duplicates: self.number_duplicates,
                 kotlin: true,
                 in_accessor: self.ktp.in_accessor,
+                field_props: Some(&self.ktp.field_props),
             };
             name_locals_with_blocks(&inputs, locals, params, &[], blocks, exprs)
         };
@@ -620,6 +621,7 @@ impl<'a> Printer<'a> {
                 number_duplicates: self.number_duplicates,
                 kotlin: true,
                 in_accessor: self.ktp.in_accessor,
+                field_props: Some(&self.ktp.field_props),
             };
             name_locals(&inputs, locals, params, stmts, exprs)
         };

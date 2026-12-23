@@ -144,6 +144,57 @@ mod tests {
         assert_eq!(tree(&dir_off), tree(&dir_kt));
     }
 
+    /// Metadata that no longer describes the bytecode (`data/packed_account.smali`): a native
+    /// method prints `external`, never `abstract`, and a native getter is not taken for the
+    /// default one; a property's renamed field prints as the property; and `null` for a vararg is
+    /// left out only where it is documented to mean no arguments.
+    #[test]
+    fn packed_class_prints_externals_property_names_and_empty_varargs() {
+        let smali = include_str!("data/packed_account.smali");
+        let classes = [("Account.smali".to_owned(), smali.to_owned())];
+        let Some((_scratch, dex)) = common::smali::assemble("packed-account", &classes) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let opts = DecompileOptions {
+            target: OutputTarget::Kotlin,
+            threads: 1,
+            ..DecompileOptions::default()
+        };
+        let plan = dexrs_decompile::plan(&program, &opts, &Hooks::none());
+        let ty = program
+            .symbols()
+            .lookup_type("Lfx/kotlin/basics/Account;")
+            .unwrap();
+        let unit = plan.unit_of(program.class_id(ty).unwrap()).unwrap();
+        let out =
+            dexrs_decompile::decompile_unit(&program, &plan, unit, &opts, &Hooks::none()).unwrap();
+        let kt = &out.text;
+
+        assert!(
+            kt.contains("external fun deposit(amount: Long): Long"),
+            "{kt}"
+        );
+        assert!(kt.contains("external fun getId(): Int"), "{kt}");
+        assert!(!kt.contains("abstract"), "{kt}");
+
+        assert!(kt.contains("var balance: Long"), "{kt}");
+        assert!(kt.contains("this.balance != 0L"), "{kt}");
+        assert!(!kt.contains("this.initial"), "{kt}");
+
+        assert!(kt.contains(".getMethod(\"get\")"), "{kt}");
+        assert!(kt.contains(".invoke(null)"), "{kt}");
+        let refused = kt
+            .matches("no Kotlin form: array passed to a vararg")
+            .count();
+        assert!(
+            refused > 0,
+            "`String.format(\"x\", null)` must be refused:\n{kt}"
+        );
+    }
+
     #[test]
     fn common_fold_records_are_populated_for_verifier() {
         let framework = common::embedded();
