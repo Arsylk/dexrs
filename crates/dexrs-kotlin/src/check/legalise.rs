@@ -56,7 +56,9 @@ impl Pass for KotlinLegalise {
     }
 
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
-        let mut changed = false;
+        // The non-null parameters of static methods without metadata, which every body below
+        // and its callers are typed by.
+        let mut changed = super::param_null::infer(unit, facts, fuel);
         let lease = super::CacheLease::for_legalise(facts);
         let known = lease.known();
         let overload_cache = lease.overload();
@@ -13730,7 +13732,11 @@ fn synth_static_helper_decl(
             .and_then(|d| d.name_hint.as_ref().and_then(|h| h.text()))
             .filter(|n| !n.is_empty())
             .map_or_else(|| format!("p{}", idx + 1).into(), Into::into);
-        let pty = if jty.is_primitive() {
+        // `param_null::infer` may have found the parameter non-null.
+        let non_null = decl
+            .and_then(|d| d.kotlin.as_ref())
+            .is_some_and(|k| k.null == KNull::NotNull);
+        let pty = if jty.is_primitive() || non_null {
             KType::not_null(jty)
         } else {
             KType::nullable(jty)

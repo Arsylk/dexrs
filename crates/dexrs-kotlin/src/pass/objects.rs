@@ -679,7 +679,7 @@ fn class_has_clinit(program: &Program<'_>, cd: &ClassDef) -> bool {
 /// Checks whether `ty` and every superclass up to `Ljava/lang/Object;` (and optionally
 /// `Lkotlin/collections/AbstractList;` when `allow_kotlin_abstract_list` is true) are defined in
 /// `program` and carry no `<clinit>`.
-fn class_and_supers_have_no_clinit(
+pub(crate) fn class_and_supers_have_no_clinit(
     program: &Program<'_>,
     ty: TypeId,
     allow_kotlin_abstract_list: bool,
