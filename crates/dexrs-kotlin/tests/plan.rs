@@ -2204,6 +2204,99 @@ fn runtime_unit_deduplicates_multiple_string_xrefs_and_allows_no_ctor() {
     });
 }
 
+/// A static another unit calls stays on its class: an `inner` class has no companion for it
+/// (`docs/KOTLIN.md` §5.2, §6.2), a plain class does.
+#[test]
+fn leftover_static_of_an_inner_class_refuses_the_unit() {
+    let mut dex = MiniDex::default();
+    let class = |desc: &str, name: &str, flags: i32| {
+        let st = d2_string_table(1);
+        let cls = Pb::default()
+            .int(PbClass::FLAGS, flags)
+            .int(PbClass::FQ_NAME, 0);
+        MiniClass {
+            desc: desc.to_owned(),
+            super_desc: Some("Ljava/lang/Object;".to_owned()),
+            access: 0x0011,
+            source_file: None,
+            fields: Vec::new(),
+            methods: vec![MiniMethod {
+                name: "go".to_owned(),
+                proto: ("V".to_owned(), Vec::new()),
+                access: 0x1009, // public static synthetic
+                registers: 0,
+                ins: 0,
+                outs: 0,
+                insns: vec![0x000e],
+                patches: Vec::new(),
+            }],
+            meta: Some(MiniMeta {
+                kind: 1,
+                d1: vec![st.jvm_d1(&cls)],
+                d2: vec![name.to_owned()],
+                xs: None,
+            }),
+        }
+    };
+    dex.classes.push(class("Lt/Plain;", "t/Plain", 6));
+    dex.classes.push(class("Lt/Outer;", "t/Outer", 6));
+    dex.classes
+        .push(class("Lt/Outer$In;", "t/Outer.In", 6 | (1 << 9)));
+    let call = |at: usize, owner: &str| {
+        (
+            at,
+            DexPatch::Method(
+                owner.to_owned(),
+                "go".to_owned(),
+                "V".to_owned(),
+                Vec::new(),
+            ),
+        )
+    };
+    dex.classes.push(MiniClass {
+        desc: "Lt/Merged;".to_owned(),
+        super_desc: Some("Ljava/lang/Object;".to_owned()),
+        access: 0x0011,
+        source_file: None,
+        fields: Vec::new(),
+        methods: vec![MiniMethod {
+            name: "run".to_owned(),
+            proto: ("V".to_owned(), Vec::new()),
+            access: 0x0009,
+            registers: 0,
+            ins: 0,
+            outs: 0,
+            insns: vec![0x0071, 0x0000, 0x0000, 0x0071, 0x0000, 0x0000, 0x000e],
+            patches: vec![call(1, "Lt/Plain;"), call(4, "Lt/Outer$In;")],
+        }],
+        meta: None,
+    });
+    let bytes = dex.build();
+    run_mini_dex(&bytes, |program| {
+        let unit_plan = plan_util::build_units(program);
+        let opts = KotlinOptions::default();
+        let mut fuel = Fuel::new(opts.budgets.plan);
+        let lift = |m| plan_util::lift_method(program, m);
+        let kp = plan(program, &opts, &lift, &mut fuel);
+        let ku = languages(&kp, program, unit_plan.units(), None, &lift, &mut fuel);
+        let reasons = |desc: &str| -> Vec<String> {
+            let ty = program.symbols().lookup_type(desc).unwrap();
+            let uid = unit_plan.unit_of(program.class_id(ty).unwrap()).unwrap();
+            let language = ku.language(uid).expect("candidate unit");
+            language
+                .reasons
+                .iter()
+                .map(|r| r.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(reasons("Lt/Plain;"), Vec::<String>::new());
+        assert_eq!(
+            reasons("Lt/Outer;"),
+            ["no Kotlin form: Lt/Outer$In;: static method go in an inner class"]
+        );
+    });
+}
+
 #[test]
 fn check_kotlin_form_and_multifile_forwarder_regressions() {
     // Build a DEX testing:
