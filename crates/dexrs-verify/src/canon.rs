@@ -6362,6 +6362,68 @@ fn method_matches(
     }
 }
 
+/// Kotlin omits a `null` vararg of a reflective framework method that documents it as "no
+/// arguments" (`Class.getMethod(name, null)`, `Method.invoke(obj, null)`:
+/// [`dexrs_kotlin::null_vararg_is_empty`]), and the call without it passes a new empty array.
+/// Rewrites an empty array used only as that argument to `null`, so both forms compare equal.
+fn canonicalise_empty_reflective_varargs(
+    c: &mut CanonIr,
+    program: &Program<'_>,
+    fuel: &mut Fuel,
+) -> Option<bool> {
+    let mut empty: BTreeSet<CanonValueId> = BTreeSet::new();
+    for inst in c.blocks.iter().flat_map(|b| &b.insts) {
+        fuel.consume(1).ok()?;
+        if let CanonOp::NewArray {
+            dst,
+            len: CanonOperand::Const(CanonConst::I32(0)),
+            ..
+        } = &inst.op
+        {
+            empty.insert(*dst);
+        }
+    }
+    if empty.is_empty() {
+        return Some(false);
+    }
+    let symbols = program.symbols();
+    let null_is_empty = |target: &CanonMethod| match target {
+        CanonMethod::Defined(m) | CanonMethod::Raw(m) => symbols.get_method(*m).is_some_and(|ms| {
+            dexrs_kotlin::null_vararg_is_empty(
+                symbols.type_desc(ms.class),
+                symbols.get_string(ms.name).unwrap_or(""),
+                &symbols.proto_descriptor(ms.proto),
+            )
+        }),
+        CanonMethod::External {
+            class, name, desc, ..
+        } => dexrs_kotlin::null_vararg_is_empty(symbols.type_desc(*class), name, desc),
+        _ => false,
+    };
+    let uses = count_uses(c, fuel)?;
+    let mut dropped: BTreeSet<CanonValueId> = BTreeSet::new();
+    for inst in c.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let CanonOp::Invoke { target, args, .. } = &mut inst.op
+            && let Some(last) = args.last_mut()
+            && let CanonOperand::Val(v) = last
+            && empty.contains(v)
+            && uses.get(v.index()) == Some(&1)
+            && null_is_empty(target)
+        {
+            dropped.insert(*v);
+            *last = CanonOperand::Const(CanonConst::I32(0));
+        }
+    }
+    if dropped.is_empty() {
+        return Some(false);
+    }
+    for blk in &mut c.blocks {
+        blk.insts
+            .retain(|i| !matches!(&i.op, CanonOp::NewArray { dst, .. } if dropped.contains(dst)));
+    }
+    Some(true)
+}
+
 enum KotlinRoleAction {
     None,
     Remove,
@@ -6860,6 +6922,7 @@ fn canonicalise_kotlin_roles(
             }
         }
     }
+    changed |= canonicalise_empty_reflective_varargs(c, ctx.program, fuel)?;
     // (c) If block `bi` has a single non-catch predecessor `p` that ended with a branch testing
     //     `t = InstanceOf(x, T)` and `bi` is the true-edge of `x instanceof T`, then `CheckCast(x, T)`
     //     in `bi` cannot throw and is an identity (`dst -> x`).
@@ -11320,8 +11383,32 @@ fn canonicalise_null_checks(
     }
     for blk in &c.blocks {
         for inst in &blk.insts {
-            if let CanonOp::NewInstance { dst, .. } | CanonOp::NewArray { dst, .. } = inst.op {
-                always_non_null.insert(dst);
+            match &inst.op {
+                CanonOp::NewInstance { dst, .. } | CanonOp::NewArray { dst, .. } => {
+                    always_non_null.insert(*dst);
+                }
+                // `Arrays.copyOf` returns a new array or throws (Kotlin's `*arr` copies `arr`).
+                CanonOp::Invoke {
+                    dst: Some(dst),
+                    kind: CanonInvokeKind::Static,
+                    target,
+                    ..
+                } if ["copyOf", "copyOfRange"].iter().any(|n| {
+                    cache.arrays_ty.is_some()
+                        && method_matches(ctx.program, target, "Ljava/util/Arrays;", n, None)
+                }) =>
+                {
+                    always_non_null.insert(*dst);
+                }
+                // A cast passes the value through.
+                CanonOp::CheckCast {
+                    dst,
+                    obj: CanonOperand::Val(v),
+                    ..
+                } if always_non_null.contains(v) => {
+                    always_non_null.insert(*dst);
+                }
+                _ => {}
             }
         }
     }
