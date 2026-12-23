@@ -1200,6 +1200,9 @@ impl<'a> Printer<'a> {
         } else if !a.is_synthetic() {
             self.kt_no_form(None, "package-private field");
             self.out.w("internal ");
+        } else if container == Container::Statics {
+            // Without it the field would sit behind an accessor of the companion.
+            self.out.w("@JvmField ");
         }
         let is_val = a.is_final();
         self.out.w(if is_val { "val " } else { "var " });
