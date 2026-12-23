@@ -2045,7 +2045,7 @@ pub(crate) fn canonicalise(
             .get_method(ir.method)
             .and_then(|ms| ctx.program.symbols().get_string(ms.name))
             == Some("<init>");
-        // Accessor / forwarder inlining up to depth 4 (§3.9).
+        // Accessor / forwarder inlining up to depth 8 (§3.9).
         if inline_accessors(&mut c, ctx, cache, is_ctor, fuel).ok_or(CanonError::Budget)? {
             indices_clean = false;
         }
@@ -2124,10 +2124,43 @@ pub(crate) fn canonicalise(
                 break;
             }
         }
+        if split_try_blocks(&mut c, fuel).ok_or(CanonError::Budget)? {
+            indices_clean = false;
+            for _round in 0..64 {
+                if !simplify_cfg(&mut c, &mut indices_clean, fuel).ok_or(CanonError::Budget)? {
+                    break;
+                }
+                indices_clean = false;
+            }
+        }
         c.ensure_indices(&mut indices_clean, fuel)
             .ok_or(CanonError::Budget)?;
         Ok(c)
     })
+}
+
+/// Runs the control-flow rules of [`canonicalise`] again until nothing changes: the Kotlin
+/// comparison removes checks and casts after it (§3.7, §3.10), which can leave a block empty or
+/// a block of a `try` with nothing that can throw.
+pub(crate) fn settle_cfg(c: &mut CanonIr, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<()> {
+    let mut indices_clean = false;
+    for _round in 0..64 {
+        fuel.consume(1).ok()?;
+        let mut changed = canonicalise_catches_and_monitors(c, ctx, &mut indices_clean, fuel)?;
+        indices_clean &= !changed;
+        if eliminate_dead_code(c, fuel)? {
+            changed = true;
+            indices_clean = false;
+        }
+        if simplify_cfg(c, &mut indices_clean, fuel)? {
+            changed = true;
+            indices_clean = false;
+        }
+        if !changed {
+            break;
+        }
+    }
+    c.ensure_indices(&mut indices_clean, fuel)
 }
 
 /// Resolves a method target under §3.8 using `cache`.
@@ -2176,7 +2209,11 @@ fn resolve_method_target_cached(
                 let is_box =
                     is_std_box_value_of(program.symbols(), em.class, &em.name, &em.descriptor);
                 CanonMethod::External {
-                    class: em.class,
+                    class: if kind == InvokeKind::Interface {
+                        root_super_interface_decl(program, em.class, &em.name, &em.descriptor)
+                    } else {
+                        em.class
+                    },
                     name: Rc::from(&*em.name),
                     desc: Rc::from(&*em.descriptor),
                     is_std_box_value_of: is_box,
@@ -3148,6 +3185,63 @@ fn op_triggers_class_init(symbols: &dexrs_model::Symbols, op: &CanonOp, owner_ty
     }
 }
 
+/// Whether `op` defines a value the bytecode types `boolean`: an `instance-of`, or a call or
+/// field read whose declared type is `Z`.
+fn op_yields_boolean(symbols: &dexrs_model::Symbols, op: &CanonOp) -> bool {
+    match op {
+        CanonOp::InstanceOf { .. } => true,
+        CanonOp::Invoke { target, .. } => match target {
+            CanonMethod::Defined(m) | CanonMethod::Raw(m) => symbols
+                .get_method(*m)
+                .and_then(|ms| symbols.get_proto(ms.proto))
+                .is_some_and(|p| symbols.prim(p.ret) == Some(dexrs_model::Prim::Boolean)),
+            CanonMethod::External { desc, .. } => desc.ends_with(")Z"),
+            CanonMethod::Polymorphic { .. } | CanonMethod::CallSite(_) => false,
+        },
+        CanonOp::InstanceGet { field, .. } | CanonOp::StaticGet { field, .. } => match field {
+            CanonField::Defined(f) | CanonField::Raw(f) => symbols
+                .get_field(*f)
+                .is_some_and(|fs| symbols.prim(fs.ty) == Some(dexrs_model::Prim::Boolean)),
+            CanonField::External { desc, .. } => &**desc == "Z",
+        },
+        _ => false,
+    }
+}
+
+/// Returns `true` iff `op` reads, writes or calls an instance member that `owner_ty` itself
+/// declares `private`.
+///
+/// In a Kotlin unit such an access from another class *is* a call of a static accessor of
+/// `owner_ty`: kotlinc emits no nest-mate access, so the printed `outer.f = v` compiles to
+/// `Owner.access$setF$p(outer, v)`, which evaluates the operands, initialises `owner_ty`, then
+/// makes the access and throws there when the receiver is `null`. An accessor whose first
+/// effect is one therefore loses nothing when §3.9 inlines it: the inlined access still stands
+/// for the initialisation, on both sides.
+fn op_is_private_instance_access(program: &Program<'_>, op: &CanonOp, owner_ty: TypeId) -> bool {
+    match op {
+        CanonOp::InstanceGet {
+            field: CanonField::Defined(fid),
+            ..
+        }
+        | CanonOp::InstancePut {
+            field: CanonField::Defined(fid),
+            ..
+        } => program
+            .field_def(*fid)
+            .and_then(|(cls, i)| (cls.ty == owner_ty).then(|| cls.fields.get(i))?)
+            .is_some_and(|fd| !fd.is_static && fd.access.is_private()),
+        CanonOp::Invoke {
+            kind: CanonInvokeKind::PrivateSelf,
+            target: CanonMethod::Defined(mid),
+            ..
+        } => program
+            .method_def(*mid)
+            .and_then(|(cls, i)| (cls.ty == owner_ty).then(|| cls.methods.get(i))?)
+            .is_some_and(|md| !md.access.is_static() && md.access.is_private()),
+        _ => false,
+    }
+}
+
 /// Returns `true` iff every `<init>` constructor of `cls_ty` either delegates to another `<init>`
 /// of `cls_ty` or unconditionally assigns `fid` on `this` from a non-`this` parameter before
 /// invoking `super.<init>` in its entry block (with at least one direct initialising constructor).
@@ -4033,7 +4127,9 @@ fn accessor_body(
     let first_eff_triggers_clinit = {
         let mut triggers = false;
         for op in &template_ops {
-            if op_triggers_class_init(symbols, op, cls.ty) {
+            if op_triggers_class_init(symbols, op, cls.ty)
+                || (ctx.kotlin.is_some() && op_is_private_instance_access(ctx.program, op, cls.ty))
+            {
                 triggers = true;
                 break;
             }
@@ -6326,6 +6422,32 @@ fn method_matches_ty(
     }
 }
 
+/// [`method_matches_ty`] for a static member of a multi-file facade: `target` is resolved
+/// (§3.8), so in a program that defines the facade it names the part class the facade inherits
+/// the member from (`CollectionsKt` -> `CollectionsKt__CollectionsKt`).
+fn method_matches_facade(
+    program: &Program<'_>,
+    target: &CanonMethod,
+    facade_ty: TypeId,
+    name: &str,
+    desc: &str,
+) -> bool {
+    let symbols = program.symbols();
+    if method_matches_ty(symbols, target, facade_ty, name, Some(desc)) {
+        return true;
+    }
+    let CanonMethod::Defined(mid) = target else {
+        return false;
+    };
+    symbols.lookup_proto_desc(desc).is_some_and(|proto| {
+        symbols
+            .lookup_method(facade_ty, name, proto)
+            .and_then(|m| program.resolve_method_def(m, InvokeKind::Static))
+            .and_then(|(cid, i)| program.class_by_id(cid).methods.get(i))
+            .is_some_and(|md| md.id == *mid)
+    })
+}
+
 /// Checks if `m` is `class_desc->name(desc)`.
 fn method_matches(
     program: &Program<'_>,
@@ -8220,23 +8342,18 @@ fn canonicalise_kotlin_stdlib_inlines(
                     args,
                 } if args.is_empty()
                     && ck_ty.is_some_and(|ckt| {
-                        method_matches_ty(symbols, target, ckt, "throwIndexOverflow", Some("()V"))
-                            || method_matches_ty(
-                                symbols,
-                                target,
-                                ckt,
-                                "throwCountOverflow",
-                                Some("()V"),
-                            )
+                        ["throwIndexOverflow", "throwCountOverflow"]
+                            .into_iter()
+                            .any(|n| method_matches_facade(ctx.program, target, ckt, n, "()V"))
                     }) =>
                 {
                     if let Some(ckt) = ck_ty {
-                        if method_matches_ty(
-                            symbols,
+                        if method_matches_facade(
+                            ctx.program,
                             target,
                             ckt,
                             "throwIndexOverflow",
-                            Some("()V"),
+                            "()V",
                         ) {
                             Action::OverflowThrow("Index overflow has happened.")
                         } else {
@@ -8269,7 +8386,7 @@ fn canonicalise_kotlin_stdlib_inlines(
                     args,
                 } if args.len() == 1
                     && maps_kt_ty.is_some_and(|mt| {
-                        method_matches_ty(symbols, target, mt, "mapCapacity", Some("(I)I"))
+                        method_matches_facade(ctx.program, target, mt, "mapCapacity", "(I)I")
                     }) =>
                 {
                     Action::MapCapacity {
@@ -8822,8 +8939,9 @@ fn canonicalise_kotlin_stdlib_inlines(
                         continue;
                     };
                     let (cont_bid, old_catches, term_prov) = split_block_removing_inst(c, bi, i);
+                    // Resolved as §3.8 resolves the printed `close()` (`AutoCloseable.close`).
                     let close_target = CanonMethod::External {
-                        class: c_ty,
+                        class: root_super_interface_decl(ctx.program, c_ty, "close", "()V"),
                         name: Rc::from("close"),
                         desc: Rc::from("()V"),
                         is_std_box_value_of: false,
@@ -9479,6 +9597,29 @@ fn canonicalise_kotlin_stdlib_inlines(
     Some(changed)
 }
 
+/// The parameters (by index) that `insts`, the start of `c`'s entry block, null-checks before
+/// anything else. A check of a parameter further down is the body's own (`checkNotNull(p)`
+/// before an array store): it stays in both forms and is compared, but it is no entry check.
+pub(crate) fn leading_checked_params(c: &CanonIr, insts: &[CanonInst]) -> BTreeSet<usize> {
+    insts
+        .iter()
+        .take_while(|inst| {
+            matches!(
+                inst.op,
+                CanonOp::NullCheck { .. }
+                    | CanonOp::ContinuationOf { .. }
+                    | CanonOp::ComposeMarker { .. }
+            )
+        })
+        .filter_map(|inst| match &inst.op {
+            CanonOp::NullCheck {
+                obj: CanonOperand::Val(v),
+            } => c.params.iter().position(|p| p == v),
+            _ => None,
+        })
+        .collect()
+}
+
 /// §3.10 D6(a): removes leading `NullCheck(param)` instructions in the lowered entry block that
 /// the reference lacks (R8 removed parameter null checks on non-null Kotlin parameters, or
 /// kotlinc omitted checks in a coroutine state machine), returning the count of removed checks
@@ -9487,17 +9628,7 @@ pub(crate) fn strip_added_param_checks(canon_l: &mut CanonIr, canon_r: &CanonIr)
     let Some(entry_r) = canon_r.blocks.get(canon_r.entry.index()) else {
         return 0;
     };
-    let mut ref_checked: BTreeSet<usize> = BTreeSet::new();
-    for inst in &entry_r.insts {
-        if let CanonOp::NullCheck {
-            obj: CanonOperand::Val(v),
-        } = &inst.op
-        {
-            if let Some(idx) = canon_r.params.iter().position(|p| p == v) {
-                ref_checked.insert(idx);
-            }
-        }
-    }
+    let ref_checked = leading_checked_params(canon_r, &entry_r.insts);
     let Some(entry_l) = canon_l.blocks.get_mut(canon_l.entry.index()) else {
         return 0;
     };
@@ -11323,6 +11454,19 @@ fn canonicalise_null_checks(
             if let CanonOp::NewInstance { dst, .. } | CanonOp::NewArray { dst, .. } = inst.op {
                 always_non_null.insert(dst);
             }
+            // `Boolean.TRUE` and `Boolean.FALSE`, which the platform sets before use.
+            if let CanonOp::StaticGet {
+                dst,
+                field: CanonField::External { class, name, .. },
+                ..
+            } = &inst.op
+            {
+                if matches!(&**name, "TRUE" | "FALSE")
+                    && symbols.type_desc(*class) == "Ljava/lang/Boolean;"
+                {
+                    always_non_null.insert(*dst);
+                }
+            }
         }
     }
 
@@ -11330,9 +11474,16 @@ fn canonicalise_null_checks(
     for bi in 0..c.blocks.len() {
         let mut i = 0;
         let mut derefed_before: BTreeSet<CanonValueId> = BTreeSet::new();
+        // Values a kept `NullCheck` proved non-null with only pure instructions since: a second
+        // check of one cannot throw. (Not across an effect, so that §3.10 D6(a) still sees a
+        // body check of a parameter apart from the entry check kotlinc adds.)
+        let mut just_checked: BTreeSet<CanonValueId> = BTreeSet::new();
         while let Some(cur_op) = c.blocks.get(bi).and_then(|b| b.insts.get(i)).map(|x| &x.op) {
             fuel.consume(1).ok()?;
             let CanonOp::NullCheck { obj } = cur_op else {
+                if !cur_op.is_pure() {
+                    just_checked.clear();
+                }
                 // Track values dereferenced earlier in this block (only when no catches on block).
                 if c.blocks.get(bi).is_some_and(|b| b.catches.is_empty()) {
                     if let Some(v) = dereferenced_val(cur_op) {
@@ -11342,10 +11493,38 @@ fn canonicalise_null_checks(
                 i += 1;
                 continue;
             };
+            // `y = CheckCast(x); NullCheck(y)` is `NullCheck(x); y = CheckCast(x)`: a cast lets
+            // `null` through, so either way `null` throws the `NullPointerException`, and any
+            // other value meets the cast alone.
+            if let (CanonOperand::Val(y), Some(prev)) = (obj, i.checked_sub(1)) {
+                let y = *y;
+                let cast_src = match c.blocks.get(bi).and_then(|b| b.insts.get(prev)) {
+                    Some(CanonInst {
+                        op: CanonOp::CheckCast { dst, obj: src, .. },
+                        ..
+                    }) if *dst == y => Some(src.clone()),
+                    _ => None,
+                };
+                if let Some(src) = cast_src {
+                    if let Some(blk) = c.blocks.get_mut(bi) {
+                        blk.insts.swap(prev, i);
+                        if let Some(moved) = blk.insts.get_mut(prev) {
+                            moved.op = CanonOp::NullCheck { obj: src };
+                        }
+                    }
+                    changed = true;
+                    i = prev;
+                    continue;
+                }
+            }
             let obj = obj.clone();
             let already_non_null = match &obj {
                 CanonOperand::Const(CanonConst::Str(_) | CanonConst::Class(_)) => true,
-                CanonOperand::Val(v) => always_non_null.contains(v) || derefed_before.contains(v),
+                CanonOperand::Val(v) => {
+                    always_non_null.contains(v)
+                        || derefed_before.contains(v)
+                        || just_checked.contains(v)
+                }
                 CanonOperand::Const(_) => false,
             };
             if already_non_null {
@@ -11460,6 +11639,9 @@ fn canonicalise_null_checks(
                 }
                 changed = true;
                 continue;
+            }
+            if let CanonOperand::Val(v) = obj {
+                just_checked.insert(v);
             }
             i += 1;
         }
@@ -12769,6 +12951,29 @@ fn canonicalise_conditions(
         }
     };
 
+    // Values the bytecode types `boolean`, where some `If` compares a value with `1`: such a
+    // value is `0` or `1`, so `== 1` (Kotlin's `x == true`) is `!= 0`.
+    let compares_with_one = c.blocks.iter().any(|b| {
+        matches!(
+            b.term,
+            CanonTerm::If {
+                rhs: CanonOperand::Const(CanonConst::I32(1)),
+                ..
+            }
+        )
+    });
+    let mut booleans: BTreeSet<CanonValueId> = BTreeSet::new();
+    if compares_with_one {
+        for inst in c.blocks.iter().flat_map(|b| &b.insts) {
+            fuel.consume(1).ok()?;
+            if let Some(dst) = inst.op.dst() {
+                if op_yields_boolean(ctx.program.symbols(), &inst.op) {
+                    booleans.insert(dst);
+                }
+            }
+        }
+    }
+
     // Precompute which blocks have phis, and track If polarity flips where `then_ == else_`.
     let has_phis: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
     let mut swapped_self_ifs: Vec<(CanonBlockId, CanonBlockId)> = Vec::new();
@@ -12893,6 +13098,20 @@ fn canonicalise_conditions(
                     }
                     const_folded_ifs.push((CanonBlockId(bi as u32), false, *then_, *else_));
                     continue;
+                }
+            }
+
+            // 4c. A `boolean` compared with `1`.
+            if let (
+                CanonPred::Int(cond @ (Cond::Eq | Cond::Ne)),
+                CanonOperand::Val(v),
+                CanonOperand::Const(CanonConst::I32(k @ 1)),
+            ) = (*pred, &*lhs, &mut *rhs)
+            {
+                if booleans.contains(v) {
+                    *k = 0;
+                    *pred = CanonPred::Int(cond.negated());
+                    changed = true;
                 }
             }
 
@@ -16716,13 +16935,9 @@ fn simplify_cfg(c: &mut CanonIr, indices_clean: &mut bool, fuel: &mut Fuel) -> O
             let b2_no_catch = b2_blk.catches.is_empty();
             let b2_no_throw = !b2_blk.insts.iter().any(|i| i.op.can_throw())
                 && !matches!(b2_blk.term, CanonTerm::Throw(_));
-            let b1_empty_adopts_b2_catches = b1_no_catch
-                && b1_blk.insts.is_empty()
-                && b2_blk.catches.iter().all(|ca| {
-                    c.blocks
-                        .get(ca.handler.index())
-                        .is_some_and(|hb| hb.phis.is_empty())
-                });
+            // `b1` has no instruction and `b2` no phi, so what a handler's phi takes along
+            // `b2`'s edge is defined at `b1`'s entry too, and the edge moves as it is.
+            let b1_empty_adopts_b2_catches = b1_no_catch && b1_blk.insts.is_empty();
             if !((b2_no_catch && (b1_no_catch || b2_no_throw)) || b1_empty_adopts_b2_catches) {
                 break;
             }
@@ -16841,6 +17056,107 @@ fn simplify_cfg(c: &mut CanonIr, indices_clean: &mut bool, fuel: &mut Fuel) -> O
         changed = true;
     }
     Some(changed)
+}
+
+/// Splits every block of a `try` before each instruction that can throw, as the lifter splits
+/// the bytecode: a rule above may have left several in one block (d8's one `filled-new-array`
+/// becomes a `new-array` and its stores) where the other side has a block for each. A part with
+/// nothing that can throw has no handler. The handlers' phis take along each part's edge what
+/// they took along the block's, a value defined at its entry.
+fn split_try_blocks(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
+    let n = c.blocks.len();
+    let mut cuts: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (bi, blk) in c.blocks.iter().enumerate() {
+        if blk.catches.is_empty() {
+            continue;
+        }
+        fuel.consume(blk.insts.len() as u64).ok()?;
+        let at: Vec<usize> = blk
+            .insts
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, inst)| inst.op.can_throw())
+            .map(|(i, _)| i)
+            .collect();
+        if !at.is_empty() {
+            cuts.push((bi, at));
+        }
+    }
+    if cuts.is_empty() {
+        return Some(false);
+    }
+    c.rebuild_indices_fueled(fuel)?;
+    let old_preds: Vec<Vec<CanonPredEdge>> = c.blocks.iter().map(|b| b.preds.clone()).collect();
+    // The block each block was part of.
+    let mut origin: Vec<usize> = (0..n).collect();
+    for (bi, at) in cuts {
+        let Some(blk) = c.blocks.get_mut(bi) else {
+            continue;
+        };
+        let catches = blk.catches.clone();
+        let mut parts: Vec<Vec<CanonInst>> = Vec::with_capacity(at.len());
+        for &i in at.iter().rev() {
+            parts.push(blk.insts.split_off(i));
+        }
+        parts.reverse();
+        let term_prov = blk.term_prov;
+        let first_new = CanonBlockId(origin.len() as u32);
+        let term = std::mem::replace(&mut blk.term, CanonTerm::Goto(first_new));
+        if !blk.insts.iter().any(|inst| inst.op.can_throw()) {
+            blk.catches.clear();
+        }
+        let last = parts.len() - 1;
+        for (k, insts) in parts.into_iter().enumerate() {
+            let next = CanonBlockId(origin.len() as u32 + 1);
+            origin.push(bi);
+            c.blocks.push(CanonBlock {
+                phis: Vec::new(),
+                exception: None,
+                insts,
+                term: if k == last {
+                    term.clone()
+                } else {
+                    CanonTerm::Goto(next)
+                },
+                term_prov,
+                catches: catches.clone(),
+                preds: Vec::new(),
+            });
+        }
+    }
+    c.rebuild_indices_fueled(fuel)?;
+    // Phi operands follow the edges: the `k`-th edge of its kind out of a part is the `k`-th of
+    // that kind out of the block it was cut from.
+    for (bi, old) in old_preds.iter().enumerate() {
+        let Some(blk) = c.blocks.get_mut(bi) else {
+            continue;
+        };
+        if blk.phis.is_empty() {
+            continue;
+        }
+        fuel.consume(blk.preds.len() as u64).ok()?;
+        let mut slots_of: BTreeMap<(usize, bool), Vec<usize>> = BTreeMap::new();
+        for (slot, p) in old.iter().enumerate() {
+            let key = (p.block.index(), p.is_catch);
+            slots_of.entry(key).or_default().push(slot);
+        }
+        let mut taken: BTreeMap<(usize, bool), usize> = BTreeMap::new();
+        let mut from: Vec<usize> = Vec::with_capacity(blk.preds.len());
+        for p in &blk.preds {
+            let k = taken.entry((p.block.index(), p.is_catch)).or_default();
+            let was = origin.get(p.block.index()).copied()?;
+            from.push(slots_of.get(&(was, p.is_catch))?.get(*k).copied()?);
+            *k += 1;
+        }
+        for phi in &mut blk.phis {
+            phi.args = from
+                .iter()
+                .map(|&slot| phi.args.get(slot).cloned())
+                .collect::<Option<_>>()?;
+        }
+    }
+    Some(true)
 }
 
 fn prune_unreachable(c: &mut CanonIr, fuel: &mut Fuel) -> Option<bool> {
@@ -17616,6 +17932,80 @@ mod tests {
         cyc.rebuild_indices();
         let mut fuel2 = Fuel::new(10_000);
         assert!(simplify_cfg(&mut cyc, &mut false, &mut fuel2).is_some());
+    }
+
+    #[test]
+    fn try_blocks_split_before_each_throwing_instruction() {
+        let check = |v: u32| CanonInst {
+            op: CanonOp::NullCheck {
+                obj: CanonOperand::Val(CanonValueId(v)),
+            },
+            prov: "c".into(),
+        };
+        let block = |insts, phis, exception, catches, term| CanonBlock {
+            phis,
+            exception,
+            insts,
+            term,
+            term_prov: "t".into(),
+            catches,
+            preds: vec![],
+        };
+        let handler = vec![CanonCatch {
+            ty: None,
+            handler: CanonBlockId(2),
+        }];
+        // `try { b0: check v0; b1: check v0, check v1 } catch { b2: phi(v0, v1) }`.
+        let mut c = CanonIr {
+            entry: CanonBlockId(0),
+            params: vec![CanonValueId(0), CanonValueId(1)],
+            blocks: vec![
+                block(
+                    vec![check(0)],
+                    vec![],
+                    None,
+                    handler.clone(),
+                    CanonTerm::Goto(CanonBlockId(1)),
+                ),
+                block(
+                    vec![check(0), check(1)],
+                    vec![],
+                    None,
+                    handler.clone(),
+                    CanonTerm::Return(None),
+                ),
+                block(
+                    vec![],
+                    vec![CanonPhi {
+                        dst: CanonValueId(3),
+                        args: vec![
+                            CanonOperand::Val(CanonValueId(0)),
+                            CanonOperand::Val(CanonValueId(1)),
+                        ],
+                    }],
+                    Some(CanonValueId(2)),
+                    vec![],
+                    CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(3)))),
+                ),
+            ],
+            value_count: 4,
+            def_block: vec![],
+            def_is_entry: vec![],
+            value_types: vec![None; 4],
+        };
+        let mut fuel = Fuel::new(10_000);
+        assert_eq!(split_try_blocks(&mut c, &mut fuel), Some(true));
+        assert_eq!(split_try_blocks(&mut c, &mut fuel), Some(false));
+        assert_eq!(c.blocks.len(), 4);
+        assert!(c.blocks.iter().all(|b| b.insts.len() <= 1));
+        assert_eq!(c.blocks[3].catches, handler);
+        assert_eq!(c.blocks[1].term, CanonTerm::Goto(CanonBlockId(3)));
+        // Both parts of `b1` hand the handler what `b1` handed it.
+        let args: Vec<_> = (c.blocks[2].preds.iter().map(|p| p.block.0))
+            .zip(c.blocks[2].phis[0].args.iter().cloned())
+            .collect();
+        let val = |v: u32| CanonOperand::Val(CanonValueId(v));
+        assert_eq!(args, [(0, val(0)), (1, val(1)), (3, val(1))]);
     }
 
     #[test]

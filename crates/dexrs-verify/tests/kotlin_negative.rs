@@ -1462,6 +1462,175 @@ fn coroutine_neg_6_suspend_return_cast_requires_declared_return_type() {
     );
 }
 
+// ===========================================================================
+// Accessor tests (`docs/VERIFY.md` §3.9)
+// ===========================================================================
+
+/// An accessor's reference IR: `body` pushes the instructions and returns the result.
+fn accessor_ir(
+    program: &Program<'_>,
+    mid: MethodId,
+    body: impl FnOnce(&mut IrBuilder, BlockId, &[dexrs_ir::ValueId]) -> Option<dexrs_ir::ValueId>,
+) -> MethodIr {
+    let lifted = lift_ref(program, mid).expect("accessor IR");
+    let symbols = program.symbols();
+    let proto = symbols.get_method(mid).expect("method").proto;
+    let mut b = IrBuilder::new(mid, lifted.meta);
+    let entry = b.new_block(CodeUnit(0));
+    b.set_entry(entry);
+    let params: Vec<_> = (symbols.get_proto(proto).expect("proto").params.iter())
+        .map(|&t| b.new_param(TypeHint::Exact(t)))
+        .collect();
+    let ret = body(&mut b, entry, &params);
+    b.set_term(entry, Terminator::Return(ret), Some(CodeUnit(9)));
+    b.finish().expect("accessor IR")
+}
+
+#[test]
+fn accessor_expansion_past_an_effectful_initialiser_stays_exact() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/accessors/accessors.dex");
+    let artifact = Artifact::open(&path).expect("open accessors.dex");
+    let entries = artifact.dex_entries().expect("entries");
+    let program = load_program(&entries, embedded_framework());
+    let (unit, store, kp) = decompile_unit_for(&program, &[], "Owner$Peer;->store(");
+    let find = |s: &str| find_method(&program, s);
+    let (load, call) = (find("Owner$Peer;->load("), find("Owner$Peer;->call("));
+    let (set_first, join) = (find("->access$setFirst$p("), find("->access$join("));
+    let invs = BTreeMap::new();
+
+    // As compiled: `Owner.<clinit>` prints, and the three accessor calls are still accepted.
+    let lift = |m: MethodId| lift_ref(&program, m);
+    for mid in [store, load, call, find("Owner;->reset(")] {
+        let verdict = run_verify_with_ref(&program, &unit, &kp, &invs, &lift, mid);
+        assert_eq!(verdict, Verdict::Accepted, "{mid:?}");
+    }
+    // The file's functions: a `vararg` of a primitive, a generic result unboxed through
+    // `Number`, and a loop at the entry.
+    for name in ["AccessorsKt;->total(", "AccessorsKt;->spin("] {
+        let (unit, mid, kp) = decompile_unit_for(&program, &[], name);
+        let verdict = run_verify_with_ref(&program, &unit, &kp, &invs, &lift, mid);
+        assert_eq!(verdict, Verdict::Accepted, "{name}");
+    }
+
+    let owner = program
+        .symbols()
+        .lookup_type("Lfx/accessors/Owner;")
+        .expect("Owner");
+    let field = |name: &str| {
+        let str_ty = program.symbols().lookup_type("Ljava/lang/String;").unwrap();
+        let f = program.symbols().lookup_field(owner, name, str_ty);
+        f.expect("field")
+    };
+    let put = |b: &mut IrBuilder, at: BlockId, p: &[dexrs_ir::ValueId], name: &str, pc: u32| {
+        b.push_inst(
+            at,
+            Op::InstancePut {
+                kind: dexrs_ir::ElemKind::Object,
+                obj: p[0],
+                field: field(name),
+                value: p[1],
+            },
+            CodeUnit(pc),
+        );
+    };
+    let ready = find("->ready(");
+    let run_ready = |b: &mut IrBuilder, at: BlockId, pc: u32| {
+        let args = b.operands(&[]);
+        b.push_inst(
+            at,
+            Op::Invoke {
+                dst: None,
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(ready),
+                args,
+            },
+            CodeUnit(pc),
+        );
+    };
+    let owner_join = match lift_ref(&program, join).expect("join").insts[0].op {
+        Op::Invoke { target, .. } => target,
+        ref op => panic!("access$join is no forwarder: {op:?}"),
+    };
+
+    // The printed code stays the same; the accessor it stands for does something else.
+    let string = |b: &mut IrBuilder| b.new_value(TypeHint::Ref);
+    let wrong: [(&str, MethodId, MethodId, MethodIr); 5] = [
+        (
+            "writes another field",
+            store,
+            set_first,
+            accessor_ir(&program, set_first, |b, e, p| {
+                put(b, e, p, "second", 0);
+                None
+            }),
+        ),
+        (
+            "writes two fields",
+            store,
+            set_first,
+            accessor_ir(&program, set_first, |b, e, p| {
+                put(b, e, p, "first", 0);
+                put(b, e, p, "second", 2);
+                None
+            }),
+        ),
+        (
+            "has an effect before the write",
+            store,
+            set_first,
+            accessor_ir(&program, set_first, |b, e, p| {
+                run_ready(b, e, 0);
+                put(b, e, p, "first", 3);
+                None
+            }),
+        ),
+        (
+            "has an effect after the write",
+            store,
+            set_first,
+            accessor_ir(&program, set_first, |b, e, p| {
+                put(b, e, p, "first", 0);
+                run_ready(b, e, 2);
+                None
+            }),
+        ),
+        (
+            "swaps its arguments",
+            call,
+            join,
+            accessor_ir(&program, join, |b, e, p| {
+                let dst = string(b);
+                let args = b.operands(&[p[0], p[2], p[1]]);
+                b.push_inst(
+                    e,
+                    Op::Invoke {
+                        dst: Some(dst),
+                        kind: InvokeKind::Direct,
+                        target: owner_join,
+                        args,
+                    },
+                    CodeUnit(0),
+                );
+                Some(dst)
+            }),
+        ),
+    ];
+    for (what, caller, accessor, ir) in wrong {
+        let reference = |m: MethodId| {
+            if m == accessor {
+                Some(ir.clone())
+            } else {
+                lift_ref(&program, m)
+            }
+        };
+        let verdict = run_verify_with_ref(&program, &unit, &kp, &invs, &reference, caller);
+        assert!(
+            matches!(verdict, Verdict::Rejected(_)),
+            "an accessor that {what} must be rejected, got {verdict:?}"
+        );
+    }
+}
+
 #[test]
 fn a_prologue_constant_the_body_uses_stays_that_constant() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/accessors/accessors.dex");
