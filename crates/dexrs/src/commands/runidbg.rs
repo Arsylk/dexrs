@@ -98,15 +98,15 @@ const MAX_MOUNTED_APK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum number of guest-memory DEX artifacts recovered per bridge session.
 #[cfg(unix)]
-const MAX_GUEST_DEX_ARTIFACTS: usize = 16;
+const MAX_GUEST_DEX_ARTIFACTS: usize = 64;
 
-/// Maximum byte length of a single guest-memory DEX payload (64 MiB).
+/// Maximum byte length of a single guest-memory DEX payload (128 MiB).
 #[cfg(any(unix, test))]
-const MAX_GUEST_DEX_SINGLE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_GUEST_DEX_SINGLE_BYTES: usize = 128 * 1024 * 1024;
 
-/// Cumulative byte cap across all guest-memory DEX artifacts retained by one bridge session (256 MiB).
+/// Cumulative byte cap across all guest-memory DEX artifacts retained by one bridge session (512 MiB).
 #[cfg(unix)]
-const MAX_GUEST_DEX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const MAX_GUEST_DEX_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 
 /// Standard DEX header length (`0x70` bytes).
 #[cfg(any(unix, test))]
@@ -2496,9 +2496,12 @@ impl JniBridgeHost for RunidbgHost {
             bridge.sync_vfs(vm)?;
             lib_name
         };
+        // `path` is where the library lies on the device, which decides whether a guest `dlopen`
+        // finds it by file name.
         let req = JsonValue::object([
             ("op", JsonValue::str("load")),
             ("lib", JsonValue::str(&lib_name)),
+            ("path", JsonValue::str(if is_path { name_or_path } else { "" })),
         ]);
         let resp = self.round_trip(&req, "load_result", vm);
         self.0.borrow_mut().finish_load(&lib_name, resp)

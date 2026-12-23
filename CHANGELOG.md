@@ -32,9 +32,9 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 - `TreeMap` iterated in hash order, and `ArrayDeque` and `LinkedList` cost O(n) at the front.
 - `File.renameTo` failed on directories, and created missing parents of its target.
 - A path hidden with `--vfs <path>=missing` stayed hidden from the other process after one of them created it again.
-- `System.load` of a second library with a known file name loaded the first one.
+- `System.load` of a second library with a known file name loaded the first one (needs a runidbg build with content-based library matching).
 - `new Intent(context, Class)` put the class in `getPackage()`.
-- Limits: `--dump-artifacts` takes 512 artifacts and 512 MiB, and the JVM helper 2^24 elements per value and 128 MiB per session.
+- Limits: `--dump-artifacts` takes 512 artifacts and 512 MiB, and the JVM helper 2^24 elements per value and 128 MiB per session. DEX payloads captured from native memory may number 64, with 128 MiB each and 512 MiB together; the memory scan stopped at 16 MiB each before.
 
 ### Verification
 

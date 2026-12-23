@@ -98,9 +98,10 @@ function adler32Dex(bytes) {
 }
 
 function scanGuestDexes() {
-  const MAX_SCAN_BYTES = 64 * 1024 * 1024;
-  const MAX_SCAN_HITS = 16;
-  const MAX_DEX_SIZE = 16 * 1024 * 1024;
+  // `MAX_GUEST_DEX_ARTIFACTS` and `MAX_GUEST_DEX_SINGLE_BYTES` of runidbg.rs.
+  const MAX_SCAN_HITS = 64;
+  const MAX_DEX_SIZE = 128 * 1024 * 1024;
+  const MAX_SCAN_BYTES = 256 * 1024 * 1024;
   const DEX_HEADER_SIZE = 0x70;
   const DEX_ENDIAN_TAG = 0x12345678;
 
@@ -114,7 +115,8 @@ function scanGuestDexes() {
       if (Number.isFinite(parsedBase) && parsedBase > 0) heapBase = parsedBase;
     }
     if (layout && typeof layout.heapHighWater === "number" && layout.heapHighWater >= 0) {
-      heapLen = Math.min(Math.max(layout.heapHighWater + 0x100000, 0x400000), 32 * 1024 * 1024);
+      // The heap ends where the mmap pool begins (0x58000000).
+      heapLen = Math.min(Math.max(layout.heapHighWater + 0x100000, 0x400000), 0x08000000);
     }
   } catch (_) {}
   ranges.push([heapBase, heapLen]);
@@ -137,8 +139,8 @@ function scanGuestDexes() {
     ranges.push([0x70000000, 0x00800000]);
     scannedBudget -= 0x00800000;
   }
-  // Anonymous mmap pool (0x58000000..0x5c000000): `emu.mem.scan` skips unmapped holes natively.
-  ranges.push([0x58000000, 0x04000000]);
+  // Anonymous mmap pool (0x58000000..0x60000000): `emu.mem.scan` skips unmapped holes natively.
+  ranges.push([0x58000000, 0x08000000]);
 
   const dexes = [];
   const seenAddrs = new Set();
@@ -1156,7 +1158,7 @@ function handleHostOp(msg) {
         // Expose the staged .so to the guest VFS at /data/local/tmp/<lib> so a self-ELF
         // parser (dladdr + fopen /data/local/tmp/...) can read its section headers.
         try { emu.vfs.writeFile("/data/local/tmp/" + msg.lib, fs.readBytes(fullPath)); } catch (_) {}
-        const mod = emu.load(fullPath);
+        const mod = emu.load(fullPath, msg.path ? { guestPath: msg.path } : {});
         loadedModules.set(msg.lib, mod);
         runNativeHooks(nativeOnLoadHooks, msg.lib, mod);
         const ver = emu.jniOnLoad(mod);
