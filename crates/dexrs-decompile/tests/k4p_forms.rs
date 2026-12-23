@@ -127,6 +127,40 @@ fn jvm_overloads_on_the_primary_constructor() {
     }
 }
 
+/// Leftover statics (`docs/KOTLIN.md` §5.2): the lambda bodies and forwarder R8 left on
+/// `Holder` print in a companion written for them, and calls name the class.
+#[test]
+fn leftover_lambda_bodies_print_in_a_companion() {
+    let text = printed_kotlin(
+        &fixture("kotlin-lambdas.r8.dex"),
+        "lambdas",
+        "Lfx/kotlin/lambdas/Holder;",
+    );
+    assert!(!text.contains("no Kotlin form"), "{text}");
+    let (class, companion) = text
+        .split_once("companion object {")
+        .unwrap_or_else(|| panic!("no companion: {text}"));
+    assert!(class.contains("Holder.`inc$lmb$0`(this, i)"), "{text}");
+    assert!(
+        companion.contains("@JvmStatic private fun `inc$lmb$0`("),
+        "{text}"
+    );
+}
+
+/// A static without metadata types a parameter it dereferences first as non-null when its
+/// callers allow it (`docs/KOTLIN.md` §5.3).
+#[test]
+fn a_dereferenced_parameter_without_metadata_prints_non_null() {
+    for dex in both("functions") {
+        let text = printed_kotlin(&dex, "functions", "Lfx/kotlin/functions/FunctionsKt;");
+        let (_, helper) = text
+            .split_once("private fun `localFunctions$addTwice`(")
+            .unwrap_or_else(|| panic!("no helper: {text}"));
+        let head = helper.lines().next().unwrap();
+        assert!(head.contains(": Ref.IntRef, "), "{head}");
+    }
+}
+
 /// Form 9: d8's synthetic `LambdaMethod` annotation class is hidden once all lambda classes fold
 /// in `CollectionsKt` (AST-level element body suppression is tested in `dexrs-ast/tests/kotlin.rs`).
 #[test]
