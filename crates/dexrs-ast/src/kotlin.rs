@@ -680,6 +680,12 @@ impl KFlags {
     pub const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
+
+    /// The flags without those of `other`.
+    #[must_use]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
 }
 
 /// A JVM annotation Kotlin writes for a JVM fact (`docs/KOTLIN.md` §5.2).

@@ -832,7 +832,8 @@ pub(crate) fn add_kotlin_facts(
                 if vp.flags.is_noinline() {
                     pf = pf.with(dexrs_ast::KFlags::NOINLINE);
                 }
-                if pf != dexrs_ast::KFlags::NONE {
+                // Both need `inline`, which a native method does not print.
+                if pf != dexrs_ast::KFlags::NONE && !m.access.is_native() {
                     env.add_kotlin_param_flags(m.id, idx, pf);
                 }
                 if vp

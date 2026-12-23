@@ -65,6 +65,54 @@ pub(crate) const fn km_modality(m: KmModality) -> Modality {
     }
 }
 
+/// The modality and flags of a function whose JVM method has access flags `access`, from those
+/// its metadata (or its JVM shape) gives.
+///
+/// A method without code is not always abstract: a `native` one prints `external`, whatever the
+/// metadata says, since a packer that moves bodies into native code leaves the `@Metadata` of the
+/// ordinary function behind. Kotlin allows `external` with neither `abstract` nor `inline`, and
+/// `tailrec` describes a body that is gone.
+#[must_use]
+pub(crate) const fn jvm_body_modifiers(
+    access: AccessFlags,
+    modality: Modality,
+    flags: KFlags,
+) -> (Modality, KFlags) {
+    if access.is_native() {
+        let modality = match modality {
+            Modality::Abstract => Modality::Open,
+            other => other,
+        };
+        let flags = flags
+            .without(KFlags::INLINE)
+            .without(KFlags::TAILREC)
+            .with(KFlags::EXTERNAL);
+        (modality, flags)
+    } else if access.is_abstract() {
+        (Modality::Abstract, flags)
+    } else {
+        (modality, flags)
+    }
+}
+
+/// The type parameters of `kf`, printed for a JVM method with access flags `access`: `reified`
+/// needs `inline`, which a native method does not keep ([`jvm_body_modifiers`]).
+#[must_use]
+pub(crate) fn fun_type_params(
+    symbols: &Symbols,
+    scope: &TpScope<'_>,
+    access: AccessFlags,
+    kf: &KmFunction,
+) -> Vec<KTypeParam> {
+    let mut tps = km_type_params(symbols, scope, &kf.type_parameters);
+    if access.is_native() {
+        for tp in &mut tps {
+            tp.reified = false;
+        }
+    }
+    tps
+}
+
 /// Maps `KmVariance` to `KVariance`.
 #[must_use]
 pub(crate) const fn km_variance(v: KmVariance) -> KVariance {
@@ -976,7 +1024,7 @@ pub(crate) fn build_fun_decl(
     let s = program.symbols();
     let class_scope = class_tp_scope(program, kp, class.id);
     let fn_scope = class_scope.with(&kf.type_parameters);
-    let type_params = km_type_params(s, &fn_scope, &kf.type_parameters);
+    let type_params = fun_type_params(s, &fn_scope, m.access, kf);
 
     let (receiver, receiver_local, val_offset) = if let Some(r_km) = &kf.receiver_parameter_type {
         let p0 = m.params.first()?;
@@ -1065,10 +1113,13 @@ pub(crate) fn build_fun_decl(
         // final invoke(...)` overriding `FunctionN.invoke`.
         visibility = KVisibility::Public;
     }
-    let mut modality = km_modality(kf.flags.modality());
-    if m.has_no_body() && !kf.flags.is_external() {
-        modality = Modality::Abstract;
-    } else if is_iface && modality == Modality::Final && visibility != KVisibility::Private {
+    let (mut modality, flags) =
+        jvm_body_modifiers(m.access, km_modality(kf.flags.modality()), flags);
+    if !m.has_no_body()
+        && is_iface
+        && modality == Modality::Final
+        && visibility != KVisibility::Private
+    {
         modality = Modality::Open;
     }
 

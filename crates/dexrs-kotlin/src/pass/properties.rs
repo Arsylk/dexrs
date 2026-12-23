@@ -500,9 +500,27 @@ fn backing_field_ctor_init(
     }
 }
 
-/// Whether any resolved accessor (getter or setter) of `km_prop` on `cid` was renamed by R8 to a
-/// JVM name that cannot be produced via `@get:JvmName`/`@set:JvmName` and must stay as a plain
-/// `fun <jvm_name>(...)`.
+/// Whether an accessor of `km_prop` is `native` although the property is not `external`: a packer
+/// moved its body into native code, which the metadata does not say. Such a property has no
+/// property form (a `val x` with a default accessor would read the field instead of calling it),
+/// so its accessors stay plain `external fun`s.
+pub(crate) fn has_native_accessor(
+    program: &Program<'_>,
+    km_prop: &KmProperty,
+    group: &PropertyGroup,
+) -> bool {
+    !km_prop.flags.is_external()
+        && [group.getter, group.setter].into_iter().flatten().any(|m| {
+            program
+                .method_def(m)
+                .and_then(|(cd, i)| cd.methods.get(i))
+                .is_some_and(|md| md.access.is_native())
+        })
+}
+
+/// Whether any resolved accessor (getter or setter) of `km_prop` on `cid` is native
+/// ([`has_native_accessor`]), or was renamed by R8 to a JVM name that cannot be produced via
+/// `@get:JvmName`/`@set:JvmName`, and must stay as a plain `fun <jvm_name>(...)`.
 fn property_accessor_requires_plain_fn(
     program: &Program<'_>,
     kp: &KotlinProgram,
@@ -510,6 +528,9 @@ fn property_accessor_requires_plain_fn(
     km_prop: &KmProperty,
     group: &PropertyGroup,
 ) -> bool {
+    if has_native_accessor(program, km_prop, group) {
+        return true;
+    }
     let Some(def) = program.get_class_by_id(cid) else {
         return false;
     };
@@ -728,14 +749,17 @@ impl Pass for PropertyPass {
                 if group.field.is_none() && group.getter.is_none() && group.setter.is_none() {
                     continue;
                 }
-                // If an accessor was renamed by R8 to a JVM name that cannot carry `@JvmName`
-                // (`open`/`abstract`/`override`/interface), do NOT fold that accessor into a
-                // Kotlin property: leave the getter/setter as a plain `fun <jvm_name>(...)`.
+                // If an accessor is native, or was renamed by R8 to a JVM name that cannot carry
+                // `@JvmName` (`open`/`abstract`/`override`/interface), do NOT fold that accessor
+                // into a Kotlin property: leave the getter/setter as a plain
+                // `fun <jvm_name>(...)`.
                 // For a `data class` property with a backing field, fold ONLY the backing field
-                // as `private val`/`var` (no accessor hidden) so `data class` still folds cleanly.
+                // as `private val`/`var` (no accessor hidden) so `data class` still folds cleanly;
+                // the same for a native accessor, which keeps the field's source name.
                 let plain_fn_accessor =
                     property_accessor_requires_plain_fn(program, kp, cid, km_prop, group);
-                if plain_fn_accessor && (!kc.flags.is_data() || group.field.is_none()) {
+                let field_only = kc.flags.is_data() || has_native_accessor(program, km_prop, group);
+                if plain_fn_accessor && (!field_only || group.field.is_none()) {
                     continue;
                 }
                 // Already folded?
@@ -784,8 +808,8 @@ impl Pass for PropertyPass {
                     fuel,
                 );
                 let (folded_getter, folded_setter, setter_access) = if plain_fn_accessor {
-                    // Keep the R8-renamed override getter/setter as a plain method and declare
-                    // the backing field as a `private` final property (generates no accessor).
+                    // Keep the native or R8-renamed accessors as plain methods and declare the
+                    // backing field as a `private` final property (generates no accessor).
                     modifiers.visibility = KVisibility::Private;
                     modifiers.modality = Modality::Final;
                     modifiers.flags = KFlags::NONE;
@@ -1466,6 +1490,9 @@ fn cross_unit_property_will_fold(
         return false;
     };
     if group.field.is_none() && group.getter.is_none() && group.setter.is_none() {
+        return false;
+    }
+    if has_native_accessor(program, km_prop, group) {
         return false;
     }
     if km_prop.flags.is_lateinit() {
@@ -2535,6 +2562,9 @@ impl Pass for LateinitPass {
                 let Some(fid) = group.field else {
                     continue;
                 };
+                if has_native_accessor(program, km_prop, group) {
+                    continue;
+                }
                 if unit
                     .class(cid)
                     .and_then(|c| c.kotlin.as_deref())
@@ -3121,6 +3151,9 @@ impl Pass for TopLevelPropertyPass {
                 continue;
             };
             if group.field.is_none() && group.getter.is_none() && group.setter.is_none() {
+                continue;
+            }
+            if has_native_accessor(program, km_prop, group) {
                 continue;
             }
             if unit
