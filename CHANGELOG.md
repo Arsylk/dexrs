@@ -2,6 +2,49 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.10.0] - 2026-12-22
+
+Sandbox fidelity release: the framework classes packers move data through (streams, `java.util.zip`, crypto, collections, NIO buffers, threads, exceptions) are rewritten as faithful pure-Rust models behind one declaration each, and Java and native code can call into each other to any depth. On a batch of 50 recent malware APKs, `dexrs unpack --runidbg --no-jdk-helper` runs 45 to completion, up from 16. This release changes nothing in `EvalMode::PureFold` or in decompiled output.
+
+### Highlights
+
+- **Framework classes (`crates/dexrs-vm/src/registry/`, `docs/VM.md` §8)**
+  - One `class!` block now defines a class: hierarchy, constructors, fields and methods. It replaces the separate tables that had to agree with each other. A new class goes in one place.
+  - Streams, readers and writers read through the object they wrap instead of copying it, and call a program subclass's overrides exactly where the JDK does. This covers `Data*`, `Buffered*`, `Pushback*`, `Sequence*`, `Checked*`, `Digest*`, `Cipher*`, `GZIP*`, `Zip*` and `Print*`.
+  - `Inflater` and `Deflater` keep zlib's exact consumption, status and error messages over a resumable inflater.
+  - `Cipher` (AES, DES, DESede and RC4 in ECB, CBC, CTR, CFB, OFB and GCM), `Mac`, PBKDF2 and `KeyGenerator` run in Rust. RSA, `BigInteger` and regular expressions still use the JVM helper.
+  - `HashMap`, `TreeMap`, `ArrayDeque`, `PriorityQueue` and the other collections have the JDK's iteration order, resizing, views and fail-fast iterators.
+  - The seven NIO buffer types share memory with their arrays and views. `FileChannel` reads, writes, maps and transfers.
+  - `Thread`, `Handler`, `HandlerThread`, executors, latches, `Locale`, `Enum`, atomic field updaters, `File` permissions, filters and `createTempFile`, `DexPathList.makePathElements`, `Resources.getResourceName` and more are modelled.
+- **Java and native code (`docs/VM.md` §9)**
+  - Java that a JNI callback runs can call native methods and load libraries itself. Such calls were refused before.
+  - What Java writes into an array native code passed, such as `InputStream.read(byte[])`, now reaches the native array.
+  - `IsSameObject` holds for a Java object that crosses the bridge twice.
+  - Native code can open the APK's assets, and a native call may run 2 billion instructions (was 50 million) within its 20 seconds.
+- **App start-up**: `attachBaseContext` gets a real `ContextImpl` instead of the `Application` itself, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance.
+- **Hostile inputs**
+  - Manifests padded to tens of megabytes, compressed over 100 times, or followed by garbage are read. Every command now reads the manifest the same way.
+  - `dexrs disasm` writes an `array-data` payload of an impossible element width as a comment instead of failing the class.
+
+### Fixes
+
+- `DataOutputStream.writeFloat` and `writeDouble` wrote wrong bytes.
+- `TreeMap` iterated in hash order, and `ArrayDeque` and `LinkedList` cost O(n) at the front.
+- `File.renameTo` failed on directories, and created missing parents of its target.
+- A path hidden with `--vfs <path>=missing` stayed hidden from the other process after one of them created it again.
+- `System.load` of a second library with a known file name loaded the first one.
+- `new Intent(context, Class)` put the class in `getPackage()`.
+- Limits: `--dump-artifacts` takes 512 artifacts and 512 MiB, and the JVM helper 2^24 elements per value and 128 MiB per session.
+
+### Verification
+
+- 3,517 dev, 281 release and 63 real-APK tests passed, 0 failed; plugin neutrality, clippy and rustdoc clean.
+
+### API changes
+
+- `JniBridgeHost` methods take `&self`. `JniVmView` gains `take_mutated_args` and `vfs_read`, and `EvalApkContext` gains `resource_entry`.
+- `dexrs_server::extract_manifest_from_zip` is replaced by `read_manifest`.
+
 ## [0.9.0] - 2026-12-17
 
 Unified VFS + single-file JS scripting + single-source-of-truth `ClassRegistry` release: `dexrs-vm` adds a declarative `ClassRegistry`, a guarded scalar arithmetic fast path, and open-FD snapshot tracking; `dexrs` and `runidbg` now share a confined `0700` `/dev/shm` `tmpfs` virtual filesystem across two separate processes; `dexrs eval` and `dexrs unpack` support unified `--script <solve.js>` sessions with live `dex.reloadStage2()`; and ergonomic presets, wildcard mocks, `--vfs`, `--pkg`, `--java`, `--config`, and `dexrs vm classes [--json]` land across CLI, MCP, and LSP.
