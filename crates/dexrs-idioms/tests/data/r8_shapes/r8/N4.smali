@@ -2,12 +2,12 @@
 .super Ljava/lang/Enum;
 
 # kotlinc's $ENTRIES shape as d8 leaves it without R8 (the array field read back and cast),
-# names kept, through the stand-in r8/EE.a.
+# names kept, through the stand-in r8/EK.enumEntries.
 
 .field public static final enum ONE:Lr8/N4;
 .field public static final enum TWO:Lr8/N4;
 .field private static final synthetic $VALUES:[Lr8/N4;
-.field private static final synthetic $ENTRIES:Lr8/EL;
+.field private static final synthetic $ENTRIES:Lr8/EKL;
 
 .method static constructor <clinit>()V
     .registers 3
@@ -26,9 +26,9 @@
     sput-object v0, Lr8/N4;->$VALUES:[Lr8/N4;
     sget-object v0, Lr8/N4;->$VALUES:[Lr8/N4;
     check-cast v0, [Ljava/lang/Enum;
-    invoke-static {v0}, Lr8/EE;->a([Ljava/lang/Enum;)Lr8/EL;
+    invoke-static {v0}, Lr8/EK;->enumEntries([Ljava/lang/Enum;)Lr8/EKL;
     move-result-object v0
-    sput-object v0, Lr8/N4;->$ENTRIES:Lr8/EL;
+    sput-object v0, Lr8/N4;->$ENTRIES:Lr8/EKL;
     return-void
 .end method
 
@@ -56,8 +56,8 @@
     return-object v0
 .end method
 
-.method public static getEntries()Lr8/EL;
+.method public static getEntries()Lr8/EKL;
     .registers 1
-    sget-object v0, Lr8/N4;->$ENTRIES:Lr8/EL;
+    sget-object v0, Lr8/N4;->$ENTRIES:Lr8/EKL;
     return-object v0
 .end method

@@ -3,7 +3,7 @@
 
 # mobywatel androidx.datastore.preferences.protobuf.s1$b/u (protobuf FieldType): a static
 # final field of another program class (JT's constant INT, `e`) read into a register before
-# the first constant and reused by the second.
+# the first constant and reused by the second and by C, whose field R8 removed.
 
 .field public static final enum A:Lr8/FT;
 .field public static final enum B:Lr8/FT;
@@ -11,7 +11,7 @@
 .field private final d:Lr8/JT;
 
 .method static constructor <clinit>()V
-    .registers 5
+    .registers 6
     new-instance v0, Lr8/FT;
     sget-object v3, Lr8/JT;->e:Lr8/JT;
     const-string v1, "A"
@@ -23,7 +23,11 @@
     const/4 v4, 0x1
     invoke-direct {v1, v2, v4, v3}, Lr8/FT;-><init>(Ljava/lang/String;ILr8/JT;)V
     sput-object v1, Lr8/FT;->B:Lr8/FT;
-    filled-new-array {v0, v1}, [Lr8/FT;
+    new-instance v2, Lr8/FT;
+    const-string v4, "C"
+    const/4 v5, 0x2
+    invoke-direct {v2, v4, v5, v3}, Lr8/FT;-><init>(Ljava/lang/String;ILr8/JT;)V
+    filled-new-array {v0, v1, v2}, [Lr8/FT;
     move-result-object v0
     sput-object v0, Lr8/FT;->c:[Lr8/FT;
     return-void

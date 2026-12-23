@@ -336,6 +336,11 @@ impl Where {
         w
     }
 
+    /// The position of the class of type `ty`.
+    pub(crate) fn class(&self, ty: TypeId) -> Option<usize> {
+        self.by_ty.get(&ty).copied()
+    }
+
     /// The position of method `m`.
     pub(crate) fn method(&self, m: MethodId) -> Option<(usize, usize)> {
         self.methods.get(&m).copied()
