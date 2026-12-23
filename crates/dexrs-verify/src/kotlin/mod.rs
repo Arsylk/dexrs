@@ -3749,7 +3749,19 @@ fn eliminate_dead_unit_reads(
             }
             b
         };
-        c.entry = resolve_blk(c.entry);
+        // As in `simplify_cfg`, a block other blocks jump to does not become the entry.
+        let new_entry = resolve_blk(c.entry);
+        let entry_i = c.entry.index();
+        let is_shared = c.blocks.iter().enumerate().any(|(i, blk)| {
+            i != entry_i
+                && redirect.get(i).copied().flatten().is_none()
+                && (blk.term.targets().into_iter())
+                    .chain(blk.catches.iter().map(|ca| ca.handler))
+                    .any(|t| resolve_blk(t) == new_entry)
+        });
+        if !is_shared {
+            c.entry = new_entry;
+        }
         for blk in &mut c.blocks {
             blk.term.for_each_target_mut(|t| *t = resolve_blk(*t));
             for cat in &mut blk.catches {

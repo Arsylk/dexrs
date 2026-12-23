@@ -1461,3 +1461,43 @@ fn coroutine_neg_6_suspend_return_cast_requires_declared_return_type() {
         "explicit `as Sub` on `suspend fun getAny(): Any` must be accepted, got {verdict_any_cast:?}"
     );
 }
+
+#[test]
+fn a_prologue_constant_the_body_uses_stays_that_constant() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/accessors/accessors.dex");
+    let artifact = Artifact::open(&path).expect("open accessors.dex");
+    let entries = artifact.dex_entries().expect("entries");
+    let program = load_program(&entries, embedded_framework());
+    let (mut unit, mid, kp) = decompile_unit_for(&program, &[], "AccessorsKt;->spin(");
+    // `return "done"`, the constant counted to the deleted prologue, as where d8 loads it above
+    // a coroutine's state machine.
+    let ir = lift_ref(&program, mid).expect("ir");
+    let done = (ir.insts.iter())
+        .position(|i| {
+            let Op::Const { dst, .. } = i.op else {
+                return false;
+            };
+            (ir.blocks.iter()).any(|b| b.term == Terminator::Return(Some(dst)))
+        })
+        .expect("the returned constant");
+    let mut invs = BTreeMap::new();
+    invs.insert(
+        mid,
+        Inversion {
+            deleted_blocks: Vec::new(),
+            deleted_edges: Vec::new(),
+            deleted_insts: vec![(InstId(done as u32), DeletedRole::Prologue)],
+            remap: empty_remap(&program, mid),
+        },
+    );
+    let lift = |m: MethodId| lift_ref(&program, m);
+    let verdict = run_verify_with_ref(&program, &unit, &kp, &invs, &lift, mid);
+    assert_eq!(verdict, Verdict::AcceptedCanonical);
+
+    let Some(Stmt::Return(Some(e))) = method_mut(&mut unit, mid).body.stmts.last_mut() else {
+        panic!("spin ends in a return");
+    };
+    e.kind = ExprKind::Lit(Literal::Str("gone".into()));
+    let verdict = run_verify_with_ref(&program, &unit, &kp, &invs, &lift, mid);
+    assert!(matches!(verdict, Verdict::Rejected(_)), "got {verdict:?}");
+}

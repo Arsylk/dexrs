@@ -16303,6 +16303,30 @@ fn simplify_cfg(c: &mut CanonIr, indices_clean: &mut bool, fuel: &mut Fuel) -> O
                     *slot = CanonBlockId(i as u32);
                 }
             }
+            // The entry block has an entry edge that `preds` does not list, so it must have no
+            // listed one: a loop header that became the entry would seem reached by its back
+            // edge alone, and the loop's exit test would fold to the back edge's outcome.
+            let entry_i = c.entry.index();
+            let new_entry = redirect.get(entry_i).copied().unwrap_or(c.entry);
+            let is_redirected = |i: usize| {
+                redirect
+                    .get(i)
+                    .is_some_and(|r: &CanonBlockId| r.index() != i)
+            };
+            let leads_to_new_entry =
+                |t: CanonBlockId| redirect.get(t.index()).copied().unwrap_or(t) == new_entry;
+            fuel.consume(n as u64).ok()?;
+            let has_other_pred = c.blocks.iter().enumerate().any(|(i, blk)| {
+                let mut hit = false;
+                blk.term.for_each_target(|t| hit |= leads_to_new_entry(t));
+                hit |= blk.catches.iter().any(|ca| leads_to_new_entry(ca.handler));
+                hit && i != entry_i && !is_redirected(i)
+            });
+            if has_other_pred {
+                if let Some(slot) = redirect.get_mut(entry_i) {
+                    *slot = c.entry;
+                }
+            }
             let still_has = redirect.iter().enumerate().any(|(i, r)| r.index() != i);
             if still_has {
                 if let Some(&ent_r) = redirect.get(c.entry.index()) {
