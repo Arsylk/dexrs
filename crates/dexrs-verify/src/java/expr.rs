@@ -232,6 +232,9 @@ pub(crate) fn lower_expr_to_type<'a>(
             return Ok(val);
         }
     }
+    if low.cx.kotlin.is_some() && target_ty.is_reference() && expr.ty.is_reference() {
+        return crate::kotlin::expr::cast_generic_result(low, expr, val, target_ty, fuel);
+    }
     convert_value(low, val, &expr.ty, target_ty, expr.prov, fuel)
 }
 
@@ -667,7 +670,7 @@ fn cached_class_sig(low: &MethodLowerer<'_, '_>, ty: TypeId) -> Option<Rc<ClassS
     parsed
 }
 
-fn cached_method_sig(
+pub(crate) fn cached_method_sig(
     low: &MethodLowerer<'_, '_>,
     mid: MethodId,
     kind: InvokeKind,
@@ -1679,6 +1682,15 @@ fn lower_expr_inner<'a>(
             args,
             ..
         } => {
+            if let (Some(kp), Some(r), [a]) = (low.cx.kotlin, recv.as_deref(), args.as_slice()) {
+                if &**name == "compareTo" && matches!(r.ty, JType::Prim(_)) {
+                    if let Some(v) = crate::kotlin::expr::lower_prim_compare_to(
+                        low, kp, r, a, descriptor, expr.prov, fuel,
+                    )? {
+                        return Ok(v);
+                    }
+                }
+            }
             let eid = low.ssa.add_extern(ExternMethod {
                 class: *class,
                 name: name.clone(),

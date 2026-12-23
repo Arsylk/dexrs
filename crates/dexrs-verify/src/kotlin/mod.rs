@@ -805,7 +805,9 @@ fn lower_primary_ctor<'a>(
     // Entry parameter checks.
     if !m.access.is_private() && !m.access.is_synthetic() {
         for p in &primary.params {
-            if p.ty.null() == dexrs_ast::KNull::NotNull && !matches!(p.ty.ty, JType::Prim(_)) {
+            if p.vararg
+                || (p.ty.null() == dexrs_ast::KNull::NotNull && !matches!(p.ty.ty, JType::Prim(_)))
+            {
                 let vk = low.var_of(p.local);
                 let pv = low.ssa.read_var(vk, fuel).map_err(ssa_to_unverified)?;
                 stmt::emit_param_null_check(&mut low, kp, pv, &p.name, fuel)?;
