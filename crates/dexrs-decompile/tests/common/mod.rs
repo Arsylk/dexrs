@@ -45,6 +45,21 @@ pub fn embedded() -> &'static ClassSet {
     &SET
 }
 
+/// The lines of a printed Kotlin file, numbered from 0, each cut at its first comment: empty
+/// inside a block comment of several lines, where a fallback quotes the method's Java form or
+/// its IR (`docs/KOTLIN.md` §6.1).
+pub fn kotlin_code(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut in_comment = false;
+    text.lines().enumerate().map(move |(i, line)| {
+        if in_comment {
+            in_comment = !line.trim_end().ends_with("*/");
+            return (i, "");
+        }
+        in_comment = line.trim() == "/*";
+        (i, line.split("/*").next().unwrap_or(""))
+    })
+}
+
 /// Opens an artifact, panicking with its path on failure.
 pub fn open(path: &Path) -> Artifact {
     Artifact::open(path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()))

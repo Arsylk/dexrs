@@ -464,7 +464,7 @@ const META_ANNOTATIONS: [&str; 4] = [
 /// definitely assigned). Without an IR (a forced method, a failed lift) every static field
 /// that is final, or of an interface, and has no non-default `static_values` entry counts
 /// as assigned: a default entry may be d8's filler for a field `<clinit>` assigns.
-fn clinit_stores(cx: &Cx<'_, '_>, def: &ClassDef) -> BTreeSet<FieldId> {
+pub(crate) fn clinit_stores(cx: &Cx<'_, '_>, def: &ClassDef) -> BTreeSet<FieldId> {
     let p = cx.program;
     let s = p.symbols();
     let mut out = BTreeSet::new();

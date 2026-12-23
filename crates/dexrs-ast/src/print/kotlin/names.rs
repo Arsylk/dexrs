@@ -176,19 +176,28 @@ fn decapitalize_smart(s: &str) -> String {
 }
 
 /// Comment text for Kotlin, whose block comments nest: every `*/` written `* /` and every
-/// `/*` written `/ *`, a character the printer never writes replaced by `?`
-/// (`docs/KOTLIN.md` §5.4).
+/// `/*` written `/ *`, a character that is not printable written as `\uXXXX`
+/// (`docs/KOTLIN.md` §5.4). A backslash stays single, unlike in a Java comment: Kotlin
+/// reads no Unicode escape outside a literal.
 #[must_use]
 pub(crate) fn escape_kotlin_comment(text: &str) -> String {
-    let base = crate::literal::escape_comment(text);
-    let mut out = String::with_capacity(base.len());
-    let mut prev_slash = false;
-    for c in base.chars() {
-        if prev_slash && c == '*' {
+    let mut out = String::with_capacity(text.len());
+    let mut prev = '\0';
+    for c in text.chars() {
+        if matches!((prev, c), ('*', '/') | ('/', '*')) {
             out.push(' ');
         }
-        out.push(c);
-        prev_slash = c == '/';
+        if crate::literal::is_printable(c) {
+            out.push(c);
+        } else {
+            let mut buf = [0u16; 2];
+            for u in c.encode_utf16(&mut buf) {
+                use std::fmt::Write as _;
+                // Writing to a String cannot fail.
+                let _ = write!(out, "\\u{u:04x}");
+            }
+        }
+        prev = c;
     }
     out
 }
@@ -399,5 +408,6 @@ mod tests {
     fn nested_comment_openers_are_broken() {
         assert_eq!(escape_kotlin_comment("a /* b */ c"), "a / * b * / c");
         assert_eq!(escape_kotlin_comment("//*"), "// *");
+        assert_eq!(escape_kotlin_comment("/*/ \"\\n\""), "/ * / \"\\n\"");
     }
 }

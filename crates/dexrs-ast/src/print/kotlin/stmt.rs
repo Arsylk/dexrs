@@ -359,11 +359,9 @@ impl<'a> Printer<'a> {
                 }
             }
             Stmt::Comment(text) => {
-                self.out.w("/* ");
-                self.out.w(&super::names::escape_kotlin_comment(
-                    &text.replace('\n', " "),
-                ));
-                self.out.w(" */");
+                // A fallback comment holds code: it keeps its lines.
+                self.kt_comment_lines(text.trim_end_matches('\n'));
+                self.out.reopen_line();
             }
             Stmt::Assert { cond, message } => {
                 self.out.w("assert(");

@@ -1,7 +1,8 @@
 //! Bodies of the listing and bytecode tiers (`docs/DECOMPILE.md` §11).
 //!
 //! The method's IR listing (tier 3) or its smali (tier 4; when that fails, the error and
-//! the code item's code units in hex) goes into a comment, followed by a body that keeps
+//! the code item's code units in hex) goes into a comment (in a Kotlin unit the method's
+//! Java form instead, when it has one, [`crate::java_forms`]), followed by a body that keeps
 //! the class compilable:
 //!
 //! - a method throws `new UnsupportedOperationException("dex-rs: <reason>")`;
@@ -24,7 +25,7 @@ use std::fmt::Write as _;
 use dexrs_ast::{
     Body, CtorKind, Expr, ExprKind, JType, Literal, MethodAst, MethodKind, Stmt, Tier,
 };
-use dexrs_idioms::Plan;
+use dexrs_idioms::{IdiomTarget, Plan};
 use dexrs_ir::{ConstValue, EdgeKind, Fuel, MethodIr, Op, Terminator};
 use dexrs_model::{ClassDef, ClassId, MethodDef, MethodId, Program, Subtype, TypeId};
 
@@ -130,7 +131,7 @@ fn reason_text(st: &MethodState) -> String {
 }
 
 /// Fills `body` (holding the parameters already) with the stub of `shape` for method
-/// `m` at the state's tier, and the listing or smali comment; `generic` says whether the
+/// `m` at the state's tier, and the Java form, listing or smali comment; `generic` says whether the
 /// class prints its generic header (a constructor's `super(..)` defaults are cast through it
 /// only then, [`SuperCtor::call`]).
 pub(crate) fn fill(
@@ -147,9 +148,10 @@ pub(crate) fn fill(
         return;
     }
     let reason = reason_text(st);
-    let comment = match st.tier {
-        Tier::Listing => cx.listing(st.id),
-        _ => cx.smali(info, st.id),
+    let comment = match (cx.java_form(st.id), st.tier) {
+        (Some(java), _) => java.to_owned(),
+        (None, Tier::Listing) => cx.listing(st.id),
+        (None, _) => cx.smali(info, st.id),
     };
     m.tier = if st.tier < Tier::Listing {
         Tier::Bytecode
@@ -163,6 +165,23 @@ pub(crate) fn fill(
         else_: Vec::new(),
     };
     let mut stmts = vec![Stmt::Comment(comment.into())];
+    if cx.target == IdiomTarget::Kotlin {
+        // Kotlin's constructor call stands in the header: what precedes it does not print,
+        // and the `throw` needs no guard after it.
+        let call = match &shape {
+            Shape::Ctor => Some(super_call(cx, info, generic)),
+            Shape::RecordCtor(canonical, types) => {
+                Some(record_this_call(cx, info, *canonical, types))
+            }
+            Shape::Method | Shape::StaticInit | Shape::ThrowOnly => None,
+        };
+        if let Some(call) = call {
+            stmts.insert(0, call);
+            stmts.push(throw);
+            body.stmts = stmts;
+            return;
+        }
+    }
     match shape {
         Shape::Method | Shape::ThrowOnly => stmts.push(throw),
         Shape::StaticInit => stmts.push(guarded),
