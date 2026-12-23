@@ -6,7 +6,7 @@
 //!   fallback; one the pass rewrote, with or without constants, does not. The constants
 //!   come from the `ACC_ENUM` fields in ordinal order ([`crate::enum_order`]), each passing cast default
 //!   arguments to an enum constructor (whose `name` and `ordinal` parameters Java does not
-//!   write); `values()`, `valueOf(String)`, `$values()` and `$VALUES` are hidden; a
+//!   write), with a comment saying so when the enum's constructors take any; `values()`, `valueOf(String)`, `$values()` and `$VALUES` are hidden; a
 //!   constant whose field `<clinit>` assigns an instance of a subclass prints that subclass
 //!   as its body, without its constructors; a subclass of the enum never prints as a class.
 //!   javac's constant bodies are `ACC_ENUM` anonymous classes, kotlinc's enum entry classes
@@ -40,6 +40,9 @@ use crate::driver::{Cx, MethodState};
 use crate::enum_order::ConstantOrder;
 use crate::names::default_value;
 use crate::stubs::throw_stmt;
+
+/// The comment on an enum constant whose real constructor arguments the fallback drops.
+const ARGS_DROPPED: &str = "dex-rs: constructor arguments not recovered";
 
 /// The name of the method an interface's fallback field initialisers call.
 pub(crate) const CLINIT_FAILED: &str = "dexrs$clinitFailed";
@@ -251,6 +254,8 @@ fn enum_fallback(
         .collect();
     // Constructors: no name and ordinal parameters; bodies only throw.
     let mut ctor_params: Option<Vec<JType>> = None;
+    // Whether a constructor of the source takes arguments the constants do not print.
+    let mut takes_args = false;
     for &m in &ctors {
         if let Some(ma) = ast.method_mut(m) {
             let drop_two = ma.params.len() >= 2 && {
@@ -270,6 +275,7 @@ fn enum_fallback(
             if drop_two {
                 ma.params.drain(..2);
             }
+            takes_args |= !ma.params.is_empty() && !ma.access.is_synthetic();
             if ctor_params.is_none() {
                 ctor_params = Some(
                     ma.params
@@ -291,6 +297,11 @@ fn enum_fallback(
         .iter()
         .map(default_value)
         .collect();
+    let comments: Vec<Box<str>> = if takes_args || !args.is_empty() {
+        vec![ARGS_DROPPED.into()]
+    } else {
+        Vec::new()
+    };
     let mut matched: BTreeSet<ClassId> = BTreeSet::new();
     let mut enum_constants = Vec::new();
     for &f in &facts.constants {
@@ -312,7 +323,7 @@ fn enum_fallback(
             body,
             locals: Vec::new(),
             annotations,
-            comments: Vec::new(),
+            comments: comments.clone(),
         });
         hide_keys.push(MemberKey::Field(f));
     }

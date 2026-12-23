@@ -1131,6 +1131,16 @@ fn enums_are_recognised_by_their_static_initialiser() {
             "Lr8/E9;",
             "a constant without a field has a name Java cannot declare"
         ));
+        // R8 inlined the constructor, and <clinit> reads B's local after the array.
+        assert!(
+            r.fired(ENUMS, "Lr8/E18;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/E18;")
+        );
+        let java = r.java("Lr8/E18;");
+        assert!(java.contains("    A,\n    B;"), "{java}");
+        assert!(java.contains(".add(E18.A);"), "{java}");
+        assert!(java.contains(".add(valueOf(\"B\"));"), "{java}");
         // R8's ordinal literal in the constructor: right for the one constant passing it.
         assert!(
             r.fired(ENUMS, "Lr8/E8;", "enum constants recovered"),
@@ -1229,14 +1239,15 @@ fn kotlin_enum_entries_keep_a_static_block_reading_values() {
             "{}",
             r.failure("Lr8/N3;-><clinit>()V")
         );
-        // d8 without R8: the array field read back and cast.
+        // d8 without R8: the array field read back and cast, enumEntries and the constructor
+        // of its list each checking the array first (Intrinsics.checkNotNullParameter).
         let java = r.java("Lr8/N4;");
         assert!(
             r.fired(ENUMS, "Lr8/N4;", "enum constants recovered"),
             "{java}"
         );
         assert!(
-            java.contains("$ENTRIES = EE.a((Enum[]) values());"),
+            java.contains("$ENTRIES = EK.enumEntries((Enum[]) values());"),
             "{java}"
         );
         assert!(
@@ -1373,14 +1384,15 @@ fn d8_hoisted_enum_arguments_print_in_the_constants() {
         let r = run_planned(program, false, Some("Lr8/"));
         assert!(r.fired(ENUMS, "Lr8/JT;", "enum constants recovered"));
         // FT (protobuf FieldType) reads JT's constant INT into a register before its first
-        // constant and reuses it: both constants read it.
+        // constant and reuses it: every constant reads it, C too, created in the array itself.
         let java = r.java("Lr8/FT;");
         assert!(
             r.fired(ENUMS, "Lr8/FT;", "enum constants recovered"),
             "{java}"
         );
         assert!(java.contains("A(JT.INT),"), "{java}");
-        assert!(java.contains("B(JT.INT);"), "{java}");
+        assert!(java.contains("B(JT.INT),"), "{java}");
+        assert!(java.contains("C(JT.INT);"), "{java}");
         // FT2 first reads it in its second constant: JT's initialiser would run later.
         assert!(
             r.left(

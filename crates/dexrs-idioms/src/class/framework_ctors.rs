@@ -56,6 +56,12 @@ const SDK: &str = "Android SDK sources 37.0 r2 (source-37.0_r02.zip)";
 pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
     // An empty default constructor; no instance fields; superclass Object.
     ThisKeepingCtor {
+        class: "Landroid/accessibilityservice/AccessibilityService$GestureResultCallback;",
+        proto: "()V",
+        pure: true,
+        source: "android/accessibilityservice/AccessibilityService.java GestureResultCallback (default constructor, no fields) -> Object()",
+    },
+    ThisKeepingCtor {
         class: "Landroid/animation/AnimatorListenerAdapter;",
         proto: "()V",
         pure: true,

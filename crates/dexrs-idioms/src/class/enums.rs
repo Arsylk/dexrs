@@ -13,9 +13,12 @@
 //! constructor of the enum taking the name and ordinal first and passing them to
 //! `Enum(String, int)` (or, R8's propagation into an enum's one constant, passing that
 //! constant's own name or ordinal, or both, as literals); a creation of the enum that
-//! `<clinit>` keeps in a local stored in no field, which only the constants' array reads
-//! (a constant whose field R8 or Redex removed), is a constant printed under its name
-//! ([`JEnumConstantNamed`]) when Java can declare that name; the name is the one the constant's field
+//! `<clinit>` keeps in a local stored in no field (a constant whose field R8 or Redex
+//! removed), is a constant printed under its name ([`JEnumConstantNamed`]) when Java can
+//! declare that name, and what `<clinit>` reads of the local after the constants' array
+//! (`map.put(1, l)`) becomes `valueOf(name)`; R8 may have inlined trivial constructors, so
+//! an enum without constructors is created through `Enum(String, int)` directly, and a
+//! subclass through the enum's constructor; the name is the one the constant's field
 //! prints under (an R8-renamed field would change `name()`: left alone until the alias
 //! table names such fields), the ordinal its position, the other arguments need no
 //! variable of `<clinit>`. A delegating constructor's argument may compute from its
@@ -163,6 +166,9 @@ struct Plan {
     support: Vec<MethodId>,
     /// R8's locals holding a constant, read later: replaced by the constant's field.
     shared: BTreeMap<LocalId, FieldId>,
+    /// The locals holding a constant without a field that are read after the array, with the
+    /// `valueOf(name)` each read becomes.
+    named_reads: BTreeMap<LocalId, Expr>,
     /// The local the array was built in, when kotlinc's `$ENTRIES` store still reads it:
     /// replaced by `values()`.
     array_local: Option<LocalId>,
@@ -583,7 +589,11 @@ fn plan(
     if prealloc.is_none() {
         let items = array_items(facts, stmts.get(i..).unwrap_or_default());
         for (k, x) in items.iter().enumerate().skip(built) {
-            let x = util::strip_repairs(x);
+            // The hoisted values it reads were all read by a constant before it (`pending`).
+            let mut x = util::strip_repairs(x).clone();
+            if !util::subst_locals_expr(&mut x, &hoisted) {
+                return Err("code too deep to search");
+            }
             if !matches!(x.kind, ExprKind::New { .. } | ExprKind::Call { .. })
                 || !pending.is_empty()
                 || x.ty.class_id().is_none()
@@ -591,7 +601,7 @@ fn plan(
                 break;
             }
             let (name, ordinal, args, body, through) =
-                chain(unit, facts, w, c.ty, x, &mut delegates)?;
+                chain(unit, facts, w, c.ty, &x, &mut delegates)?;
             reached.insert(through);
             if body.is_some() {
                 return Err("a constant without a field has a body");
@@ -613,15 +623,6 @@ fn plan(
                 args,
                 body,
             });
-        }
-    }
-    // The hoisted values leave `<clinit>` with the constants: nothing after them reads one.
-    if !hoisted.is_empty() {
-        let after: Vec<Stmt> = clinit.body.stmts.get(i..).unwrap_or_default().to_vec();
-        if !util::surely_none(&after, |e| {
-            walk::as_local(e).is_some_and(|l| hoisted.contains_key(&l))
-        }) {
-            return Err("a hoisted constant argument is read after the constants");
         }
     }
     // The array of the constants into one static field, whatever its name (R8 renames
@@ -659,9 +660,9 @@ fn plan(
             }
         }
     };
-    // The constants without a field are read by the array alone (`plan` matched each read
-    // there to its slot), and never again.
-    if !named_locals.is_empty() {
+    // The hoisted values leave `<clinit>` with the constants and their array: nothing
+    // after them reads one.
+    if !hoisted.is_empty() {
         let after: Vec<Stmt> = clinit
             .body
             .stmts
@@ -669,9 +670,33 @@ fn plan(
             .unwrap_or_default()
             .to_vec();
         if !util::surely_none(&after, |e| {
-            walk::as_local(e).is_some_and(|l| named_locals.contains(&l))
+            walk::as_local(e).is_some_and(|l| hoisted.contains_key(&l))
         }) {
-            return Err("a constant without a field is read after the constants' array");
+            return Err("a hoisted constant argument is read after the constants");
+        }
+    }
+    // A constant without a field that `<clinit>` reads again after the array (a static map of
+    // the constants): the local goes, so each read becomes `valueOf(name)`, the same instance
+    // (its name is unique, and the constants' array is set before the static block runs).
+    let mut named_reads: BTreeMap<LocalId, Expr> = BTreeMap::new();
+    if !named_locals.is_empty() {
+        let after = clinit.body.stmts.get(i + found.used..).unwrap_or_default();
+        let string = util::lookup_type(facts, "Ljava/lang/String;").ok_or("no String class")?;
+        let names: BTreeMap<LocalId, &str> = constants
+            .iter()
+            .filter_map(|k| Some((k.local?, k.name.as_str())))
+            .collect();
+        let w = walk::for_each_expr(after, &mut |e| {
+            let named = walk::as_local(e).and_then(|l| Some((l, *names.get(&l)?)));
+            if let Some((l, name)) = named {
+                named_reads.entry(l).or_insert_with(|| {
+                    let name = Expr::lit(Literal::Str(name.into()), JType::class(string));
+                    generated_call(c.ty, Generated::ValueOf, Some(name))
+                });
+            }
+        });
+        if w.truncated {
+            return Err("code too deep to search");
         }
     }
     let values_field = found.field;
@@ -895,6 +920,7 @@ fn plan(
         renamed,
         support,
         shared,
+        named_reads,
         array_local: found.local.filter(|_| !entries.is_empty()),
     })
 }
@@ -1501,9 +1527,9 @@ fn entries_store(
 /// Whether static method `s` (kotlinc's `EnumEntriesKt.enumEntries(E[])`, renamed or not)
 /// only keeps the array it is given, so that `values()`, a copy of it, can stand for it:
 /// on its lifted IR (bounded, charged to `fuel`), its one parameter goes only, as a
-/// non-receiver argument, to one constructor called on a new instance (plus at most Kotlin's
-/// `Intrinsics.checkNotNullParameter` null checks), and that constructor uses its parameter
-/// only to store it into a private final field its own class declares. When `s` is Kotlin's
+/// non-receiver argument, to one constructor called on a new instance, and that constructor
+/// uses its parameter only to store it into a private final field its own class declares,
+/// both besides Kotlin's `Intrinsics.checkNotNullParameter` null checks. When `s` is Kotlin's
 /// external stdlib `kotlin.enums.EnumEntriesKt.enumEntries(Enum[])` absent from a single-DEX
 /// slice, it is accepted by its known stdlib contract.
 fn keeps_array(facts: &UnitFacts<'_>, s: MethodId, fuel: &mut Fuel) -> Result<(), &'static str> {
@@ -1518,23 +1544,7 @@ fn keeps_array(facts: &UnitFacts<'_>, s: MethodId, fuel: &mut Fuel) -> Result<()
     };
     let mut target: Option<(MethodId, usize)> = None;
     each_use(&ir, *p, &mut |op, vals| match op {
-        Op::Invoke {
-            kind: InvokeKind::Static,
-            target: InvokeTarget::Method(t),
-            args,
-            dst: None,
-        } if util::is_method(
-            facts,
-            *t,
-            "Lkotlin/jvm/internal/Intrinsics;",
-            "checkNotNullParameter",
-            "(Ljava/lang/Object;Ljava/lang/String;)V",
-        ) =>
-        {
-            let a = ir.operands_of(*args);
-            a.first().is_some_and(|v| vals.contains(v))
-                && a.get(1).is_none_or(|v| !vals.contains(v))
-        }
+        _ if is_null_check(facts, &ir, op, vals) => true,
         Op::Invoke {
             kind: InvokeKind::Direct,
             target: InvokeTarget::Method(t),
@@ -1568,6 +1578,7 @@ fn keeps_array(facts: &UnitFacts<'_>, s: MethodId, fuel: &mut Fuel) -> Result<()
     let q = *cir.params.get(k).ok_or(PASSED_ON)?;
     let mut stored = false;
     each_use(&cir, q, &mut |op, vals| match op {
+        _ if is_null_check(facts, &cir, op, vals) => true,
         Op::InstancePut {
             obj, field, value, ..
         } if *obj == this && vals.contains(value) && !vals.contains(obj) => {
@@ -1583,6 +1594,30 @@ fn keeps_array(facts: &UnitFacts<'_>, s: MethodId, fuel: &mut Fuel) -> Result<()
         _ => false,
     })?;
     if stored { Ok(()) } else { Err(PASSED_ON) }
+}
+
+/// Whether `op` of `ir` is Kotlin's parameter null check,
+/// `Intrinsics.checkNotNullParameter(v, "name")`, of one of the values `vals`: it only
+/// throws when the value is null, which the constants' array never is.
+fn is_null_check(facts: &UnitFacts<'_>, ir: &MethodIr, op: &Op, vals: &BTreeSet<ValueId>) -> bool {
+    let Op::Invoke {
+        kind: InvokeKind::Static,
+        target: InvokeTarget::Method(t),
+        args,
+        dst: None,
+    } = op
+    else {
+        return false;
+    };
+    let a = ir.operands_of(*args);
+    util::is_method(
+        facts,
+        *t,
+        "Lkotlin/jvm/internal/Intrinsics;",
+        "checkNotNullParameter",
+        "(Ljava/lang/Object;Ljava/lang/String;)V",
+    ) && a.first().is_some_and(|v| vals.contains(v))
+        && a.get(1).is_none_or(|v| !vals.contains(v))
 }
 
 /// Calls `ok` on every instruction of `ir` that uses value `v` or a cast of it (with the set
@@ -1724,17 +1759,8 @@ fn ctor_drop(m: &MethodAst, facts: &UnitFacts<'_>) -> Option<CtorDrop> {
         return None;
     };
     let lit = *kind == dexrs_ast::CtorKind::Super;
-    if lit {
-        let target = (*ctor)?;
-        if !util::is_method(
-            facts,
-            target,
-            "Ljava/lang/Enum;",
-            "<init>",
-            "(Ljava/lang/String;I)V",
-        ) {
-            return None;
-        }
+    if lit && !is_enum_ctor(facts, (*ctor)?) {
+        return None;
     }
     let position = |e: &Expr| {
         let l = walk::as_local(e)?;
@@ -1846,8 +1872,9 @@ fn int_literal(e: &Expr) -> Option<i64> {
 }
 
 /// Follows the constructor chain of the creation `new_expr` down to the constructor of
-/// enum `ty` that takes the name and ordinal first: the name, the ordinal, the arguments
-/// after them, the anonymous subclass created, if any, and that constructor. The enum's own
+/// enum `ty` that takes the name and ordinal first (or to `Enum(String, int)` itself, for an
+/// enum without constructors): the name, the ordinal, the arguments after them, the
+/// anonymous subclass created, if any, and that constructor. The enum's own
 /// synthetic constructors it delegates through join `delegates`.
 #[allow(clippy::type_complexity, reason = "one tuple of the chain's results")]
 fn chain(
@@ -1858,14 +1885,14 @@ fn chain(
     new_expr: &Expr,
     delegates: &mut BTreeSet<MethodId>,
 ) -> Result<(String, i64, Vec<Expr>, Option<(usize, ClassId)>, MethodId), &'static str> {
-    let (first, args) = match &new_expr.kind {
+    let (first, args, created) = match &new_expr.kind {
         ExprKind::New {
             ctor: Some(first),
             args,
             outer: None,
             body: None,
-            ..
-        } => (*first, args.clone()),
+            ty: t,
+        } => (*first, args.clone(), t.class_id()),
         // Redex's creating method: a static method of the enum whose body is `return new
         // E(p0, p1, ..);`, its parameters passed on in order, each once; the call evaluates
         // its arguments as the creation would. It joins `delegates` (only `<clinit>` may call
@@ -1888,7 +1915,7 @@ fn chain(
                 args: inner,
                 outer: None,
                 body: None,
-                ..
+                ty: t,
             } = &util::strip_repairs(e).kind
             else {
                 return Err("constant is no creation");
@@ -1905,13 +1932,43 @@ fn chain(
                 return Err("constant is no creation");
             }
             delegates.insert(*f);
-            (*c0, args.clone())
+            (*c0, args.clone(), t.class_id())
         }
         _ => return Err("constant is no creation"),
     };
+    let created = created.ok_or("constant is no creation")?;
     let mut ctor = first;
     let mut args: Vec<Expr> = args;
+    // R8 inlines trivial constructors: a constant body may be created through the enum's own
+    // constructor, and the enum through `Enum(String, int)`. The class created still says
+    // whether the constant has a body. Java runs the constructors the creation skips, so a
+    // skipped class must declare none.
+    let has_ctor = |t: TypeId| {
+        facts
+            .program
+            .class(t)
+            .is_none_or(|d| d.methods.iter().any(|m| util::is_ctor(facts, m.id)))
+    };
     let mut body: Option<(usize, ClassId)> = None;
+    if created != ty {
+        if util::method_class(facts, first) != Some(created) && has_ctor(created) {
+            return Err("constant bypasses its class's constructors");
+        }
+        body = Some(constant_body(unit, facts, w, ty, created)?);
+    }
+    if is_enum_ctor(facts, first) {
+        if has_ctor(ty) {
+            return Err("constant bypasses its class's constructors");
+        }
+        let [n, o] = args.as_slice() else {
+            return Err("no name and ordinal");
+        };
+        let ExprKind::Lit(Literal::Str(n)) = &n.kind else {
+            return Err("name is no literal");
+        };
+        let o = int_literal(o).ok_or("ordinal is no literal")?;
+        return Ok((n.to_string_lossy(), o, Vec::new(), body, first));
+    }
     for _ in 0..16 {
         let pos = w.method(ctor).ok_or("constructor outside the unit")?;
         let m = util::method_at(unit, pos).ok_or("constructor outside the unit")?;
@@ -1923,25 +1980,8 @@ fn chain(
             return Err("argument count differs");
         }
         if class.ty != ty {
-            // A constant body: an ACC_ENUM anonymous subclass of the enum.
-            let def = facts
-                .program
-                .class(class.ty)
-                .ok_or("subclass not defined")?;
-            let anonymous = facts
-                .program
-                .class_decl(class.ty)
-                .is_some_and(|d| d.nested && d.simple_name.is_none());
-            // javac's ACC_ENUM anonymous body; or any other subclass of the enum (R8's
-            // stripped bodies, kotlinc's named entry classes) that only this constant's
-            // creation names.
-            if def.superclass != Some(ty)
-                || !(def.access.is_enum() && anonymous || only_created_by_clinit(facts, class, ty))
-            {
-                return Err("constant of another class");
-            }
             match body {
-                None => body = Some((pos.0, class.id)),
+                None => body = Some(constant_body(unit, facts, w, ty, class.ty)?),
                 Some((_, id)) if id == class.id => {}
                 Some(_) => return Err("constant through two subclasses"),
             }
@@ -2041,6 +2081,43 @@ fn chain(
         args = mapped;
     }
     Err("constructor chain too long")
+}
+
+/// The position and id of `sub`, a constant body of enum `ty` in the unit: javac's `ACC_ENUM`
+/// anonymous subclass, or any other subclass of the enum (R8's stripped bodies, kotlinc's
+/// named entry classes) that only one constant's creation names.
+fn constant_body(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    w: &Where,
+    ty: TypeId,
+    sub: TypeId,
+) -> Result<(usize, ClassId), &'static str> {
+    const OUTSIDE: &str = "constant body outside the unit";
+    let at = w.class(sub).ok_or(OUTSIDE)?;
+    let class = unit.classes.get(at).ok_or(OUTSIDE)?;
+    let def = facts.program.class(sub).ok_or("subclass not defined")?;
+    let anonymous = facts
+        .program
+        .class_decl(sub)
+        .is_some_and(|d| d.nested && d.simple_name.is_none());
+    if def.superclass != Some(ty)
+        || !(def.access.is_enum() && anonymous || only_created_by_clinit(facts, class, ty))
+    {
+        return Err("constant of another class");
+    }
+    Ok((at, class.id))
+}
+
+/// Whether `m` is `java.lang.Enum(String, int)`.
+fn is_enum_ctor(facts: &UnitFacts<'_>, m: MethodId) -> bool {
+    util::is_method(
+        facts,
+        m,
+        "Ljava/lang/Enum;",
+        "<init>",
+        "(Ljava/lang/String;I)V",
+    )
 }
 
 /// The value argument `e` of a delegating constructor call stands for once its parameters
@@ -2312,6 +2389,7 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan, w: &Where) {
             })
             .collect();
         util::subst_locals(&mut m.body.stmts, &shared);
+        util::subst_locals(&mut m.body.stmts, &p.named_reads);
         // kotlinc's `$ENTRIES` store passes `values()` instead of the array's local.
         if let (Some(a), Some(t)) = (p.array_local, ty) {
             let values = BTreeMap::from([(a, generated_call(t, Generated::Values, None))]);

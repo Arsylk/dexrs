@@ -11,8 +11,8 @@
 //!   `java.lang.Enum(String, int)` call: the ordinal reaching it is a parameter of the
 //!   called constructor (javac's and d8's second one, wherever R8 moved it) or a constant
 //!   (R8 propagates the ordinal of a constant built through a constructor of its own).
-//!   Only the calls the verifier allows are followed: the constructor called on `new C` is
-//!   one of `C`'s, and a constructor of class `D` delegates to one of `D`'s (`this(..)`) or
+//!   Only the calls ART allows are followed: the constructor called on `new C` is one of
+//!   `C`'s, or of a superclass's when R8 inlined those between them, and a constructor of class `D` delegates to one of `D`'s (`this(..)`) or
 //!   of its direct superclass (`super(..)`). The ordinals are used when every constant has
 //!   one and no two are equal; gaps are allowed (R8 removes the field of a constant nothing
 //!   reads, keeping its instance).
@@ -541,7 +541,8 @@ fn new_instance(ir: &MethodIr, v: ValueId) -> Option<TypeId> {
 }
 
 /// The constructor call on each fresh object of `ir`, in one pass: the first direct call of
-/// a constructor of the allocated class with the object as receiver, and its arguments.
+/// a constructor of the allocated class ([`constructs`]) with the object as receiver, and its
+/// arguments.
 fn creations(
     p: &Program<'_>,
     src: &dyn IrSource,
@@ -581,12 +582,21 @@ fn creations(
             let Some(alloc) = new_instance(ir, recv) else {
                 continue;
             };
-            if ctor_class(p, m) == Some(alloc) {
+            if ctor_class(p, m).is_some_and(|c| constructs(p, c, alloc)) {
                 out.entry(recv).or_insert_with(|| (m, args.to_vec()));
             }
         }
     }
     out
+}
+
+/// Whether a constructor of class `ctor` may be called on `new alloc`: `alloc` itself, or
+/// one of its next superclasses (at most [`MAX_CHAIN`] up), whose constructor R8 calls
+/// directly after inlining the trivial ones below it.
+fn constructs(p: &Program<'_>, ctor: TypeId, alloc: TypeId) -> bool {
+    std::iter::successors(Some(alloc), |&t| p.class(t).and_then(|d| d.superclass))
+        .take(MAX_CHAIN)
+        .any(|t| t == ctor)
 }
 
 /// The constructor static method `m` forwards to when it is Redex's creating method of an
