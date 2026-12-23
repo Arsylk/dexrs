@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dexrs_ast::{ConcatMode, GroupId, JvmDefaultMode};
 use dexrs_idioms::{DeclRefs, KotlinPlan, RefKey, UnitId, UnitPlan};
 use dexrs_ir::{BlockId, Fuel, InvokeKind, InvokeTarget, Op, Terminator, ValueId};
-use dexrs_model::{ClassDef, ClassId, Enclosing, MethodId, Program, TypeId};
+use dexrs_model::{ClassDef, ClassId, Enclosing, MethodId, Program, Subtype, TypeId};
 use rayon::prelude::*;
 
 /// Dense O(1) mapping from `ClassId` to its owning `UnitId`.
@@ -1231,8 +1231,16 @@ fn check_kotlin_form(
             )));
         }
         // §6.2 second bullet: check that every metadata-declared member's JVM name can be
-        // produced by kotlinc (§5.1).
-        return check_member_jvm_names(kp, program, def, unit_module);
+        // produced by kotlinc (§5.1), then that the statics no row folds have a companion.
+        return check_member_jvm_names(kp, program, def, unit_module).or_else(|| {
+            check_leftover_statics(
+                kp,
+                program,
+                def,
+                |c| class_to_unit.get(c) == Some(uid),
+                fuel,
+            )
+        });
     }
 
     let desc = program.symbols().type_desc(def.ty);
@@ -1407,6 +1415,132 @@ fn check_kotlin_form(
         }
     }
 
+    None
+}
+
+/// Checks that the static methods certain to stay on metadata class `def` have a Kotlin form
+/// (`docs/KOTLIN.md` §5.2): the printer puts them in the companion object, which an `inner`,
+/// local or anonymous class cannot have, and where a method of the companion's own with the
+/// same name would clash when one call could take either.
+///
+/// A static stays for certain when the metadata does not declare it and it is native, or is
+/// called from another unit: no row folds a body another unit calls (R8 merges lambda classes
+/// of several units and leaves their bodies behind as such methods). `$default` stubs and the
+/// `@JvmStatic` twins of companion functions are folded across units, and a static only its
+/// own unit calls is most often a lambda body, so neither refuses here; one that does stay
+/// prints with the printer's marker.
+fn check_leftover_statics(
+    kp: &KotlinProgram,
+    program: &Program<'_>,
+    def: &ClassDef,
+    in_unit: impl Fn(ClassId) -> bool,
+    fuel: &mut Fuel,
+) -> Option<KotlinRefusal> {
+    let Some(KotlinMetadata::Class(kc)) = kp.metadata(def.id).map(|m| &m.metadata) else {
+        return None;
+    };
+    let facts = kp.facts();
+    if facts.objects().contains(&def.id)
+        || facts.companions().contains_key(&def.id)
+        || matches!(
+            kc.flags.kind(),
+            Some(crate::km::KmClassKind::Object | crate::km::KmClassKind::CompanionObject)
+        )
+    {
+        return None;
+    }
+    let s = program.symbols();
+    // A local class's name starts with a dot (`.pkg/Outer$f$1`).
+    let homeless = if kc.flags.is_inner() {
+        Some("an inner class")
+    } else if kc.name.starts_with('.') {
+        Some("a local class")
+    } else {
+        None
+    };
+    let companion = def.fields.iter().find_map(|f| {
+        let c = program.class_id(s.field(f.id).ty).filter(|_| f.is_static)?;
+        (facts.companions().get(&c) == Some(&def.id) && in_unit(c)).then_some(c)
+    });
+    let companion = companion.and_then(|c| program.get_class_by_id(c));
+    if homeless.is_none() && companion.is_none() {
+        return None;
+    }
+    let params = |m: MethodId| {
+        s.get_method(m)
+            .and_then(|x| s.get_proto(x.proto))
+            .map_or(&[][..], |p| &p.params[..])
+    };
+    // Whether some call could take either method: no parameter has two types no argument fits.
+    let overlap = |a: MethodId, b: MethodId| {
+        let (a, b) = (params(a), params(b));
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(&x, &y)| {
+                x == y
+                    || (s.is_primitive(x) != s.is_primitive(y))
+                    || (!s.is_primitive(x)
+                        && (program.is_subtype(x, y) != Subtype::No
+                            || program.is_subtype(y, x) != Subtype::No))
+            })
+    };
+    for m in &def.methods {
+        let name = shape::name(program, m.id);
+        if !m.access.is_static()
+            || name == "<clinit>"
+            || kp.decl_of_method(m.id).is_some()
+            || facts.default_stubs().contains_key(&m.id)
+        {
+            continue;
+        }
+        let sites = program.xrefs_to_method(m.id);
+        if fuel.consume((sites.len() as u64).max(1)).is_err() {
+            return None;
+        }
+        let stays = m.access.is_native()
+            || sites.iter().any(|site| {
+                !program
+                    .method_def(site.method)
+                    .is_some_and(|(cd, _)| in_unit(cd.id))
+            });
+        if !stays {
+            continue;
+        }
+        let desc = s.type_desc(def.ty);
+        if let Some(place) = homeless {
+            return Some(KotlinRefusal::new(format!(
+                "no Kotlin form: {desc}: static method {name} in {place}"
+            )));
+        }
+        let clash = companion.is_some_and(|k| {
+            let same_name = |own: MethodId| {
+                shape::name(program, own) == name
+                    || kp
+                        .decl_of_method(own)
+                        .and_then(|d| kp.index().function(d))
+                        .is_some_and(|f| f.name == name)
+            };
+            let own: Vec<MethodId> = k
+                .methods
+                .iter()
+                .filter(|own| !own.access.is_static() && same_name(own.id))
+                .map(|own| own.id)
+                .collect();
+            // The static twin of a `@JvmStatic` function only calls it.
+            let twin = own.iter().any(|&o| {
+                params(o) == params(m.id)
+                    && program
+                        .xrefs_to_method(o)
+                        .iter()
+                        .any(|site| site.method == m.id)
+            });
+            !twin && own.iter().any(|&o| overlap(o, m.id))
+        });
+        if clash {
+            return Some(KotlinRefusal::new(format!(
+                "no Kotlin form: {desc}: static method {name} clashing with a companion member"
+            )));
+        }
+    }
     None
 }
 
