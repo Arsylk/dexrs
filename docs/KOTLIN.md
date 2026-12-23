@@ -676,7 +676,7 @@ reads; 13,106 empty static blocks; 266 interfaces with JVM default methods and n
 |---|---|---|---|---|
 | metadata annotations | `kotlin.Metadata`, `kotlin.coroutines.jvm.internal.DebugMetadata`, `dalvik.annotation.SourceDebugExtension` and `kotlin.jvm.internal.SourceDebugExtension` on a class of a Kotlin unit, by the runtime map's annotation roles | the class prints as a Kotlin declaration (kotlinc writes these annotations for every class it compiles) | not printed; their content feeds §2 | a Java unit (prints them as today, §1.2) |
 | implicit `Unit` | `return Unit.INSTANCE` (the `Unit` role's field) as the last statement on a path of a function or lambda whose Kotlin return type is `Unit` (metadata, or the lambda's function type), or `Unit.INSTANCE` as an expression statement | the value is the `Unit` singleton read through its field (reading it initialises `Unit`, which is initialised by any Kotlin code that runs) | `return` without a value, removed when last; the statement removed | a read used as a value (`val u = Unit` prints `Unit`) |
-| static block | `<clinit>` statements of a Kotlin class after §4.9 and §4.10 took their property initialisers, enum entries and companion creation | none left, or every left statement is the initialiser part of a `companion object` or `object` declaration (§4.10) | no `static { }`; the statements go to the object's `init { }` in order | statements left in a class with no object to hold them: the class has no Kotlin form (§6.2) |
+| static block | `<clinit>` statements of a Kotlin class after §4.9 and §4.10 took their property initialisers, enum entries and companion creation | none left, or every left statement is the initialiser part of a `companion object` or `object` declaration (§4.10) | no `static { }`; the statements go to the object's `init { }` in order, after the leftover static fields they store (§5.2) | statements left in a class with no object to hold them: the class has no Kotlin form (§6.2), except the initialiser of a `$WhenMappings` table that stayed or of a lambda or function-reference class, which prints in the class's own object (§5.2) |
 | inline markers | a local whose debug name starts with `$i$f$` or `$i$a$`, bound to a `Const 0` with no use | always (an unused constant has no effect; kotlinc regenerates the markers in its own debug builds) | no declaration | none |
 | reified marker | a synthetic method whose `KmFunction` has `isInline` and a `reified` type parameter, holding `reifiedOperationMarker(k, "T")` before a placeholder operation (`instance-of`, `check-cast`, `const-class`, `new-array` of `Object`) | every placeholder is directly preceded by its marker, `k` names the operation (`ReifiedTypeInliner`'s kinds, prior art §10), `"T"` names a reified parameter | `inline fun <reified T>`; the placeholder prints `x is T`, `x as T`, `x as? T`, `T::class.java`, `arrayOfNulls<T>(n)`; the markers removed | a marker of kind 6 (`typeOf`) or 7 (`catch`), which print the method at its JVM form with the marker calls kept |
 | interface defaults (`enable`) | an interface method with a body, its `static synthetic access$<m>$jd(I)` accessor (body: `invoke-super I.m` on its parameter), a `DefaultImpls` class (k = 3) of `@Deprecated` static forwarders to the accessors, and in each class implementing the interface directly a bridge whose body is only `invoke-super I.m(params in order)` with the result returned | the accessor, the forwarders and the bridges have exactly those bodies; nothing outside the interface, `DefaultImpls` and the bridges' classes calls the accessor; nothing calls a `DefaultImpls` method except other `DefaultImpls` methods | the interface method prints with its body; accessor, `DefaultImpls` and bridges hidden (kotlinc regenerates all of them under `-jvm-default=enable`, the 2.4.21 default) | a bridge whose class also overrides the method with a body (it is then that override) |
@@ -1132,7 +1132,7 @@ mappings. Prior art §6.
 
 | pass | shape | exact when | rewrite | refused |
 |---|---|---|---|---|
-| enum `when` | `switch (M.$EnumSwitchMapping$n[e.ordinal()])` through a mapping class `M` (static synthetic `int[]` fields; `<clinit>` creates each with `E.values().length` and fills it with `try { map[E.X.ordinal()] = k } catch (NoSuchFieldError) {}` per entry), recognised by that shape and the k = 3 metadata or the synthetic flag, never by the `$WhenMappings` name | the map's `<clinit>` has that shape for every entry and every case key is mapped; `M` is read only by such switches; the subject `e` is read once; the subject prints with a non-null type, or as `e!!` (whose check is the dereference's, §3.3), so that a null `e` throws the same `NullPointerException` from `ordinal()` that the original raises, unless the original has kotlinc's null branch for a nullable subject (`e == null ? -1 : M.map[e.ordinal()]`), which then prints as the `null ->` arm | `when (e) { A, B -> .. null -> .. else -> .. }`; `M` hidden once no printed body reads it | a key mapped by no entry; a map read elsewhere; a nullable printed subject without the `-1` branch that cannot print as `e!!` |
+| enum `when` | `switch (M.$EnumSwitchMapping$n[e.ordinal()])` through a mapping class `M` (static synthetic `int[]` fields; `<clinit>` creates each with `E.values().length` and fills it with `try { map[E.X.ordinal()] = k } catch (NoSuchFieldError) {}` per entry), recognised by that shape and the k = 3 metadata or the synthetic flag, never by the `$WhenMappings` name | the map's `<clinit>` has that shape for every entry and every case key is mapped; `M` is read only by such switches; the subject `e` is read once; the subject prints with a non-null type, or as `e!!` (whose check is the dereference's, §3.3), so that a null `e` throws the same `NullPointerException` from `ordinal()` that the original raises, unless the original has kotlinc's null branch for a nullable subject (`e == null ? -1 : M.map[e.ordinal()]`), which then prints as the `null ->` arm | `when (e) { A, B -> .. null -> .. else -> .. }`; `M` hidden once no printed body reads it; a table that stays prints as an `object` (§5.2), `private` when only its enclosing class reads it | a key mapped by no entry; a map read elsewhere; a nullable printed subject without the `-1` branch that cannot print as `e!!` |
 | enum `when`, raw | `switch (e.ordinal())` (R8's rewrite) | the `docs/DECOMPILE.md` §8 enum-switch row's condition (every key the ordinal of one constant) | as above | as that row |
 | exhaustive `when` | an enum or sealed `when` whose `default`/`else` arm is only `throw new NoWhenBranchMatchedException()` (by the class's name, or a class extending `RuntimeException` whose every construction in the program is either without arguments in an exhaustive `when`'s default or the inlined lateinit throw of §2.2, since R8 merges the two exception classes when the stdlib is program input) | every constant, or every sealed subclass by metadata `sealedSubclasses`, has an arm | `else` dropped; the `when` prints as an expression where its value is used | a hierarchy closed in the program but not `sealed` (kotlinc rejects the `when` without `else`): the `else -> throw ..` arm stays |
 | string `when` | kotlinc's single `hashCode()` switch whose buckets test `equals` against constants and jump to the arm bodies, with a null test before it when the subject is nullable, or an `equals` chain below three arms | every `equals` compares the same subject with a constant whose `hashCode()` is the bucket's key; the subject is evaluated once | `when (s) { "a" -> .. }` | a bucket comparing two subjects |
@@ -1366,13 +1366,49 @@ same JVM member, namely
   `override` is required for every method that overrides or implements one, framework ones
   included);
 - constructors as secondary constructors `constructor(..) : super(..)` / `: this(..)`;
-- static members only in an `object` (`@JvmStatic`, static backing fields) or a facade.
+- static members only in an `object` (`@JvmStatic`, static backing fields), a facade, or the
+  class's companion (below).
 
-A class with a package-private member that is not synthetic, a static member outside an
-object or facade, a field with a JVM flag Kotlin cannot set, or any other member outside this
-list has no Kotlin form. kotlinc adds members to some forms (`entries` to an enum, the
+A class with a package-private member that is not synthetic, a static member the plan finds
+in a class without metadata that is no object or facade, a field with a JVM flag Kotlin cannot
+set, or any other member outside this list has no Kotlin form. kotlinc adds members to some forms (`entries` to an enum, the
 `Companion` field to a class with a companion); such additions are allowed, since no
 original caller can observe them, and are listed by the declarations oracle (§10.4).
+
+**Leftover statics** (`print/kotlin/statics.rs`). A static member no pass folded, in a class
+that is no object (R8 merges lambda classes of several units into one and leaves the lambda
+bodies and their synthetic forwarders on the classes they came from; a `private const` keeps
+its field), prints in the class's companion object: its own, under whatever name R8 gave it, or
+a `companion object` written for them at the end of the class. The AST keeps the member on its
+class; only the text moves.
+
+- A method prints `@JvmStatic fun`, a native one `@JvmStatic external fun`. kotlinc writes a
+  static method with the same name, descriptor and visibility on the *outer* class, so Java
+  callers and other Kotlin files calling `Outer.m(..)` bind as before (checked with 2.4.21).
+- A `static final` field of a primitive type or `String` with a literal value prints
+  `const val`, with its visibility; another field `private val`/`var` or `@JvmField val`/`var`.
+  kotlinc keeps each as a static field of the outer class. The fields print before the
+  companion's properties and `init` blocks. A `final` field that one `init` block stores
+  exactly once, at its top level, prints without an initialiser and the store as
+  `this.f = ..`, which is how Kotlin initialises it (`Outer.f = ..` would be a reassignment);
+  no order between initialisers changes. A `final` field that only holds a fresh object or
+  array prints `T`, every other reference field `T?`.
+- References inside the unit name the class (`Outer.m(this)`, `Outer.f`): Kotlin prefers an
+  instance member of the same name to a companion's for a bare name.
+- In an interface a private static prints as a private companion function without
+  `@JvmStatic` (which must be public there), and fields print only when all are `const`, or
+  all are public and final and the interface has no companion of its own.
+- A class without metadata, supertypes, constructors and instance members (a `$WhenMappings`
+  table some use of which stayed) prints as an `object` with `@JvmField` arrays and an `init`
+  block: no instance or subclass of it can exist.
+
+An `inner`, local or anonymous class can hold no companion. There, and for a method with the
+name of one of the companion's own that some call could take as well (every parameter pair has
+an argument that fits both), a field with the name of the companion
+or of one of its properties, a `final` field whose store is conditional, a field whose
+initialiser ran among the companion properties' own, and a new companion where a member is
+already called `Companion`, the member prints with a "no Kotlin form" marker; a method drops to
+its bytecode tier. The plan sends the unit to Java before that where it can tell (§6.2).
 
 **Annotations.** Runtime-visible and build-visible annotations print with Kotlin syntax
 (`@A(x = 1, y = [1, 2])`, `X::class` for a class value) and a use-site target where Kotlin
@@ -1435,6 +1471,19 @@ Nullability (§2.3) prints as follows.
   form (an override whose `Object`-erased type-parameter parameters cannot be typed exactly,
   such as the `ObservableProperty` objects regenerated from `Delegates.observable`, then
   fails kotlinc with `NOTHING_TO_OVERRIDE`).
+- **Parameters of a static method without metadata** (`check/param_null.rs`) print `T` instead
+  of `T?` when `null` cannot get past the start of the body: every run dereferences the
+  parameter (a call or field receiver, `!!`, an array length) or passes it to a parameter
+  declared non-null, reading its IR in order up to the first call, creation, store, cast,
+  branch, handler or static read of another class and no further. A call of a static method or
+  constructor counts only when no static initialiser can run before the callee sees its
+  arguments. No other Kotlin unit calls the method, no method handle names it, and every call
+  in the unit passes a value the type tables know non-null (§2.3); one that may pass `null`
+  keeps the parameter `T?`, and with it those that relied on it. The rule reads the IR and the
+  declarations, never the AST, so every round of `finish` gives the same answer. Raw `FunctionN` parameters are
+  left to `refine_private_r8_helpers`. The descriptor is unchanged; kotlinc adds a parameter
+  check to a non-private function, which the verifier counts as `param-check-added`
+  (`docs/VERIFY.md` §3.10).
 - **Mapped collections in casts and type tests** print read-only (`as List<*>`,
   `is Collection<*>`), by §3.3's cast rule.
 
@@ -1566,6 +1615,13 @@ holds, each a report reason `kotlin: java fallback: <reason>`:
   arguments §4.10's object row cannot print as `object X : Super(args)` still falls back as
   `no Kotlin form: <desc>: object superclass delegation` (34 units on mobywatel, 74 before
   the AST gained the form in Wave 3);
+- a static method of a class with metadata is certain to stay and has no companion to go to
+  (§5.2): the class is `inner` or local, or its companion declares a method with the same name
+  that some call could take as well (`no Kotlin form: <desc>: static method <m> in an inner class`, `.. in a
+  local class`, `.. clashing with a companion member`). A static stays for certain when the
+  metadata does not declare it, it is no `$default` stub, and it is native or called from
+  another unit; one only its own unit calls is most often a lambda body a pass folds, and
+  does not refuse here;
 - a member's JVM name cannot be produced (§5.1; R8-renamed property getters/setters whose JVM
   name is a valid Kotlin identifier print as plain `fun <jvm_name>(...)` instead of falling
   back);

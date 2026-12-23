@@ -1039,9 +1039,13 @@ impl<'a> Printer<'a> {
                 self.kt_top_level_nav(&pkg, name, Some((nav_kind, nav_target, nav_target)));
                 return;
             }
-            if !self.is_current(c) {
-                self.kt_class_ref(c);
-                self.out.w(".");
+            if self.kt_static_qualified(c) {
+                if nav_kind == NavKind::FieldWrite && self.kt_initialises_static(c) {
+                    self.out.w("this.");
+                } else {
+                    self.kt_class_ref(c);
+                    self.out.w(".");
+                }
             }
         }
         self.kt_ident_nav(name, nav_kind, nav_target);
@@ -1272,7 +1276,7 @@ impl<'a> Printer<'a> {
                         self.kt_args(args);
                         return;
                     }
-                    if !self.is_current(c) {
+                    if self.kt_static_qualified(c) {
                         self.kt_class_ref(c);
                         self.out.w(".");
                     }
@@ -1426,7 +1430,7 @@ impl<'a> Printer<'a> {
                         self.kt_kargs_call(k);
                         return;
                     }
-                    if !self.is_current(c) {
+                    if self.kt_static_qualified(c) {
                         self.kt_class_ref(c);
                         self.out.w(".");
                     }
@@ -2070,6 +2074,7 @@ impl<'a> Printer<'a> {
             }
         }
         match qualifier {
+            JRefQualifier::Type(_) if method.is_some_and(|m| self.kt_static_ref_owner(m)) => {}
             JRefQualifier::Type(t) => self.kt_ty(t, KtNull::NotNull),
             JRefQualifier::Expr(e) => self.kt_expr(e, P_POSTFIX),
             JRefQualifier::Super => self.out.w("super"),
@@ -2157,6 +2162,7 @@ impl<'a> Printer<'a> {
                 }
                 if let Some(r) = recv {
                     self.kt_expr(r, P_POSTFIX);
+                } else if self.kt_static_ref_owner(*m) {
                 } else if let Some(sym) = self.symbols.get_method(*m) {
                     self.kt_ty(&JType::class(sym.class), KtNull::NotNull);
                 }

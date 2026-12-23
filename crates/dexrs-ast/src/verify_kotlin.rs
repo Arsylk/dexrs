@@ -302,7 +302,7 @@ fn backing_fields_not_assigned_in_init(decl: &KotlinClassDecl) -> Check {
 /// Whether some expression of `stmts` (nested statements, blocks and lambdas included)
 /// satisfies `f`; `true` when the walk gives up (too deep), so a caller refusing on a hit
 /// stays exact.
-fn stmts_have(stmts: &[Stmt], f: &dyn Fn(&Expr) -> bool) -> bool {
+pub(crate) fn stmts_have(stmts: &[Stmt], f: &dyn Fn(&Expr) -> bool) -> bool {
     fn expr(e: &Expr, f: &dyn Fn(&Expr) -> bool, depth: usize) -> bool {
         if depth > MAX_HAVE_DEPTH || f(e) {
             return true;

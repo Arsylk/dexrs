@@ -1670,12 +1670,26 @@ impl<'s, 'a> Cx<'s, 'a> {
             None
         };
         let km_ext_offset = km_fn.map_or(0, |f| usize::from(f.receiver_parameter_type.is_some()));
+        // A static of this unit without metadata prints a parameter found non-null as `T`
+        // (`param_null::infer`), so its callers here must fit that.
+        let unit_static = (decl.is_none() && kind == InvokeKind::Static)
+            .then(|| find_method(self.scope, m))
+            .flatten();
         let mut out = Vec::with_capacity(proto.params.len());
         for (i, p) in proto.params.iter().enumerate() {
             let ty = desc_jtype(program, *p)?;
-            let null = decl
-                .and_then(|d| d.params.get(i + usize::from(instance)))
-                .map_or(Null::Platform, Null::of_slot);
+            let non_null = unit_static.is_some_and(|x| {
+                x.params
+                    .get(i)
+                    .and_then(|p| x.body.local(p.local)?.kotlin.as_ref())
+                    .is_some_and(|k| k.null == KNull::NotNull)
+            });
+            let null = if non_null {
+                Null::NotNull
+            } else {
+                decl.and_then(|d| d.params.get(i + usize::from(instance)))
+                    .map_or(Null::Platform, Null::of_slot)
+            };
             let mut kty = of_jtype(&self.known, &ty, null);
             // A generic or `vararg` Kotlin parameter erases to `Object` / `Object[]` on the JVM;
             // keep its nullability but mark it undecided so `Array<String>` fits `vararg T`.

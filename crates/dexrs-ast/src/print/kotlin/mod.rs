@@ -14,6 +14,7 @@
 //!   [`MethodAst::kotlin`](crate::MethodAst::kotlin) when a pass filled them, otherwise from
 //!   the JVM declarations in their JVM-faithful form; a declaration with no Kotlin form
 //!   prints a marker kotlinc rejects and is listed in [`KotlinOutput::no_form`];
+//! - the static members a class keeps, in its companion object ([`statics`]);
 //! - types (§5.3) through the mapped-types table, with `?` where the type is nullable;
 //! - literals and comments (§5.4), every `/*` and `*/` of a comment's text broken;
 //! - the statement and expression forms of §5.5;
@@ -22,12 +23,13 @@
 mod decl;
 mod expr;
 mod names;
+mod statics;
 mod stmt;
 mod types;
 
 use std::collections::BTreeSet;
 
-use dexrs_model::{MethodId, Symbols};
+use dexrs_model::{MethodId, Symbols, TypeId};
 
 use super::{PrintContext, Printer};
 use crate::env::NameEnv;
@@ -542,6 +544,11 @@ pub(super) struct KtPrint<'a> {
     /// element is the function's name, the label a capture of the receiver inside such a
     /// member prints with (`this@name`).
     pub this_local: Option<(crate::expr::LocalId, usize, Option<Box<str>>)>,
+    /// The classes of the unit whose leftover statics print outside the class body
+    /// ([`statics`]).
+    pub static_owners: BTreeSet<TypeId>,
+    /// The `init` block of a companion holding leftover statics, while it prints.
+    pub(self) static_init: Option<statics::StaticInitScope>,
 }
 
 impl Printer<'_> {

@@ -16,7 +16,7 @@ use dexrs_ast::{
 };
 use dexrs_idioms::{IdiomTarget, Pass, UnitFacts, printed_refs_without, walk};
 use dexrs_ir::{ConstValue, Def, Fuel, InvokeTarget, MethodIr, Op, ValueId};
-use dexrs_model::{ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
+use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
 use dexrs_types::Nullability;
 
 use crate::km::KmModality;
@@ -2108,10 +2108,73 @@ impl Pass for EnumWhenPass {
                     c.kotlin_log.push(("enum when", KLog::Rewrite));
                     changed = true;
                 }
+            } else if mapping_used_by_holder_only(facts.program, unit, cid, fuel) {
+                // A table some use of which stayed prints as an `object` (`docs/KOTLIN.md`
+                // §5.2), private like the synthetic class kotlinc wrote it as.
+                if let Some(c) = unit.classes.iter_mut().find(|c| c.id == cid) {
+                    if !c.access.is_private() {
+                        c.access = c
+                            .access
+                            .without(AccessFlags::PUBLIC | AccessFlags::PROTECTED)
+                            .with(AccessFlags::PRIVATE);
+                        changed = true;
+                    }
+                }
             }
         }
         changed
     }
+}
+
+/// Whether mapping class `cid` is a member of a class of `unit` and only the code of that
+/// class, the classes nested in it and its own `<clinit>` name it, so it can be `private`.
+fn mapping_used_by_holder_only(
+    program: &Program<'_>,
+    unit: &UnitAst,
+    cid: ClassId,
+    fuel: &mut Fuel,
+) -> bool {
+    let Some(holder) = unit
+        .classes
+        .iter()
+        .find(|c| c.member_classes().any(|m| m == cid))
+    else {
+        return false;
+    };
+    let mut inside = vec![holder.id];
+    let mut next = 0usize;
+    while let Some(c) = inside.get(next).copied() {
+        next += 1;
+        if fuel.consume(1).is_err() {
+            return false;
+        }
+        if let Some(c) = unit.class(c) {
+            for m in c.member_classes() {
+                if !inside.contains(&m) {
+                    inside.push(m);
+                }
+            }
+        }
+    }
+    let Some(def) = program.get_class_by_id(cid) else {
+        return false;
+    };
+    let mut sites: Vec<_> = program
+        .xrefs_to_type(def.ty)
+        .iter()
+        .map(|s| s.method)
+        .collect();
+    for f in &def.fields {
+        sites.extend(program.xrefs_to_field(f.id).iter().map(|s| s.method));
+    }
+    if fuel.consume(sites.len() as u64).is_err() {
+        return false;
+    }
+    sites.iter().all(|&m| {
+        program
+            .method_def(m)
+            .is_some_and(|(cd, _)| inside.contains(&cd.id))
+    })
 }
 
 // ============================================================================
