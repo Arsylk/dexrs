@@ -147,11 +147,16 @@ mod tests {
     /// Metadata that no longer describes the bytecode (`data/packed_account.smali`): a native
     /// method prints `external`, never `abstract`, and a native getter is not taken for the
     /// default one; a property's renamed field prints as the property; and `null` for a vararg is
-    /// left out only where it is documented to mean no arguments.
+    /// left out only where it is documented to mean no arguments. A capture stored before a
+    /// framework constructor that keeps `this` to itself is stored after it.
     #[test]
     fn packed_class_prints_externals_property_names_and_empty_varargs() {
         let smali = include_str!("data/packed_account.smali");
-        let classes = [("Account.smali".to_owned(), smali.to_owned())];
+        let receiver = include_str!("data/packed_account_receiver.smali");
+        let classes = [
+            ("Account.smali".to_owned(), smali.to_owned()),
+            ("Receiver.smali".to_owned(), receiver.to_owned()),
+        ];
         let Some((_scratch, dex)) = common::smali::assemble("packed-account", &classes) else {
             return;
         };
@@ -193,6 +198,10 @@ mod tests {
             refused > 0,
             "`String.format(\"x\", null)` must be refused:\n{kt}"
         );
+
+        assert!(kt.contains("class Receiver"), "{kt}");
+        assert!(kt.contains("this.count = "), "{kt}");
+        assert!(!kt.contains("dex-rs: verify"), "{kt}");
     }
 
     #[test]

@@ -459,7 +459,7 @@ fn legalise_method(
     fuel: &mut Fuel,
 ) -> bool {
     let mut changed = false;
-    if m.kind == MethodKind::Constructor && reorder_pure_ctor_prologue(class_ty, m, facts.program) {
+    if m.kind == MethodKind::Constructor && reorder_pure_ctor_prologue(class_ty, m, facts) {
         changed = true;
     }
     let ret = m.ret.clone();
@@ -521,14 +521,16 @@ fn legalise_method(
 }
 
 /// Moves pure `this.f = param_or_lit` field stores that sit before a pure `super(..)` call
-/// (`java.lang.Object.<init>()V` or `kotlin.jvm.internal.Lambda.<init>(I)V`) to right after the
-/// `super(..)` call so un-inlined anonymous/lambda class constructors satisfy Kotlin's
+/// (`java.lang.Object.<init>()V` or `kotlin.jvm.internal.Lambda.<init>(I)V`), or before a
+/// framework constructor that keeps `this` to itself ([`dexrs_idioms::ThisKeepingCtors`], when no
+/// class the object can be an instance of has a finalizer), to right after the `super(..)` call so un-inlined anonymous/lambda class constructors satisfy Kotlin's
 /// `CtorCall`-first requirement (`docs/KOTLIN.md` §3.2) with exact semantics.
 fn reorder_pure_ctor_prologue(
     class_ty: dexrs_model::TypeId,
     m: &mut MethodAst,
-    program: &dexrs_model::Program<'_>,
+    facts: &UnitFacts<'_>,
 ) -> bool {
+    let program = facts.program;
     let stmts = &mut m.body.stmts;
     let first_code = stmts.iter().position(|s| !matches!(s, Stmt::Comment(_)));
     let Some(start) = first_code else {
@@ -559,6 +561,7 @@ fn reorder_pure_ctor_prologue(
     let sup_desc = s.method_descriptor(*sup_ctor);
     if sup_desc != "Ljava/lang/Object;-><init>()V"
         && sup_desc != "Lkotlin/jvm/internal/Lambda;-><init>(I)V"
+        && !(is_listed_framework_ctor(facts, *sup_ctor) && has_no_finalizer(program, class_ty))
     {
         return false;
     }
@@ -595,6 +598,48 @@ fn reorder_pure_ctor_prologue(
     }
     let call = stmts.remove(ctor_pos);
     stmts.insert(start, call);
+    true
+}
+
+/// Whether `ctor` is a constructor of a framework class the plan's table lists as keeping `this` to
+/// itself: nothing can see the object before it returns.
+fn is_listed_framework_ctor(facts: &UnitFacts<'_>, ctor: MethodId) -> bool {
+    let s = facts.program.symbols();
+    s.get_method(ctor).is_some_and(|m| {
+        s.get_string(m.name) == Some("<init>")
+            && facts.program.is_framework(m.class)
+            && facts
+                .plan
+                .this_keeping_ctors()
+                .contains(s.type_desc(m.class), &s.proto_descriptor(m.proto))
+    })
+}
+
+/// Whether neither program class `ty` nor a program subclass declares `finalize()`, which could run
+/// on an object whose constructor threw. A listed framework superclass has none.
+fn has_no_finalizer(program: &dexrs_model::Program<'_>, ty: dexrs_model::TypeId) -> bool {
+    const BOUND: usize = 256;
+    let s = program.symbols();
+    let mut seen = BTreeSet::from([ty]);
+    let mut todo = vec![ty];
+    while let Some(t) = todo.pop() {
+        let finalizes = program.class(t).is_some_and(|d| {
+            d.methods.iter().any(|m| {
+                s.get_method(m.id).is_some_and(|x| {
+                    s.get_string(x.name) == Some("finalize") && s.proto_descriptor(x.proto) == "()V"
+                })
+            })
+        });
+        if finalizes || seen.len() > BOUND {
+            return false;
+        }
+        for &c in program.subclasses(t) {
+            let sub = program.class_by_id(c).ty;
+            if seen.insert(sub) {
+                todo.push(sub);
+            }
+        }
+    }
     true
 }
 

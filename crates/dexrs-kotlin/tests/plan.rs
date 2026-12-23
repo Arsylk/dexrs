@@ -2497,7 +2497,8 @@ fn check_kotlin_form_and_multifile_forwarder_regressions() {
         });
     }
 
-    // Case 5: a k=4 facade that only forwards, its synthetic k=5 part in its own unit.
+    // Case 5: a k=4 facade that only forwards, its synthetic k=5 part in its own unit (the test's
+    // `build_units` goes by the `$` in the name).
     {
         let st = d2_string_table(3);
         let int_ty = Pb::default().int(PbType::CLASS_NAME, 2);
@@ -2511,7 +2512,7 @@ fn check_kotlin_form_and_multifile_forwarder_regressions() {
             .msg(100, &jvm_sig);
         let pkg = Pb::default().msg(PbPackage::FUNCTION, &km_fn);
         dex.classes.push(MiniClass {
-            desc: "Lt/InFac__P;".to_owned(),
+            desc: "Lt/InFac$P;".to_owned(),
             super_desc: Some("Ljava/lang/Object;".to_owned()),
             access: 0x1010,
             source_file: None,
@@ -2546,11 +2547,11 @@ fn check_kotlin_form_and_multifile_forwarder_regressions() {
                 registers: 1,
                 ins: 0,
                 outs: 0,
-                insns: vec![0x0071, 0x0000, 0x0000, 0x000a, 0x000f], // return InFac__P.g()
+                insns: vec![0x0071, 0x0000, 0x0000, 0x000a, 0x000f], // return InFac$P.g()
                 patches: vec![(
                     1,
                     DexPatch::Method(
-                        "Lt/InFac__P;".to_owned(),
+                        "Lt/InFac$P;".to_owned(),
                         "g".to_owned(),
                         "I".to_owned(),
                         Vec::new(),
@@ -2559,7 +2560,7 @@ fn check_kotlin_form_and_multifile_forwarder_regressions() {
             }],
             meta: Some(MiniMeta {
                 kind: 4,
-                d1: vec!["t/InFac__P".encode_utf16().collect()],
+                d1: vec!["t/InFac$P".encode_utf16().collect()],
                 d2: Vec::new(),
                 xs: None,
             }),

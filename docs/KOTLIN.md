@@ -613,7 +613,8 @@ needs:
   JVM array type (`IntArray`, `Array<out T>`), not its element type.
 - **Pure constructor prologues & value-class facades.** In Kotlin legalise, a constructor of
   an un-inlined anonymous or lambda class whose body starts with pure `this.f = param_or_lit`
-  stores before `super()` (`Object.<init>()V` or `Lambda.<init>(I)V`) reorders `super(..)`
+  stores before `super()` (`Object.<init>()V`, `Lambda.<init>(I)V`, or a framework constructor
+  that keeps `this` to itself, `docs/DECOMPILE.md` §8, in a class without a finalizer) reorders `super(..)`
   before those stores. In `plan/languages.rs`, a value class whose value-class row would
   refuse (or a non-value-class facade where at least half of non-synthetic methods have
   value-class-mangled names `name-<hash>`) falls back to Java where its bytecode prints at
