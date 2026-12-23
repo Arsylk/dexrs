@@ -1634,6 +1634,8 @@ holds, each a report reason `kotlin: java fallback: <reason>`:
   `compose: <refusal>`), or declares or calls any composable under `--compose-plain` (reason
   `compose`);
 - a facade belongs to a multi-file class whose parts lie in more than one package (§1.3);
+- a facade's unit holds one of its parts (a synthetic class only the facade names): hiding the
+  facade (§1.3) would hide the part's declarations as well;
 - the plan's budget ran out before the unit's checks finished (reason `budget`, §2.1).
 
 The decision is the plan's (§1.2). `dexrs_kotlin::languages` evaluates every condition above

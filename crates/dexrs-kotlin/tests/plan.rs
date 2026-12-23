@@ -2497,6 +2497,75 @@ fn check_kotlin_form_and_multifile_forwarder_regressions() {
         });
     }
 
+    // Case 5: a k=4 facade that only forwards, its synthetic k=5 part in its own unit.
+    {
+        let st = d2_string_table(3);
+        let int_ty = Pb::default().int(PbType::CLASS_NAME, 2);
+        let jvm_sig = Pb::default()
+            .int(PbJvmMethodSignature::NAME_FIELD, 0)
+            .int(PbJvmMethodSignature::DESC, 1);
+        let km_fn = Pb::default()
+            .int(PbFunction::FLAGS, 6)
+            .int(PbFunction::NAME_FIELD, 0)
+            .msg(PbFunction::RETURN_TYPE, &int_ty)
+            .msg(100, &jvm_sig);
+        let pkg = Pb::default().msg(PbPackage::FUNCTION, &km_fn);
+        dex.classes.push(MiniClass {
+            desc: "Lt/InFac__P;".to_owned(),
+            super_desc: Some("Ljava/lang/Object;".to_owned()),
+            access: 0x1010,
+            source_file: None,
+            fields: Vec::new(),
+            methods: vec![MiniMethod {
+                name: "g".to_owned(),
+                proto: ("I".to_owned(), Vec::new()),
+                access: 0x0009,
+                registers: 1,
+                ins: 0,
+                outs: 0,
+                insns: vec![0x1012, 0x000f], // const/4 v0, 1; return v0
+                patches: Vec::new(),
+            }],
+            meta: Some(MiniMeta {
+                kind: 5,
+                d1: vec![st.jvm_d1(&pkg)],
+                d2: vec!["g".to_owned(), "()I".to_owned(), "kotlin/Int".to_owned()],
+                xs: Some("t/InFac".to_owned()),
+            }),
+        });
+        dex.classes.push(MiniClass {
+            desc: "Lt/InFac;".to_owned(),
+            super_desc: Some("Ljava/lang/Object;".to_owned()),
+            access: 0x0011,
+            source_file: None,
+            fields: Vec::new(),
+            methods: vec![MiniMethod {
+                name: "g".to_owned(),
+                proto: ("I".to_owned(), Vec::new()),
+                access: 0x0009,
+                registers: 1,
+                ins: 0,
+                outs: 0,
+                insns: vec![0x0071, 0x0000, 0x0000, 0x000a, 0x000f], // return InFac__P.g()
+                patches: vec![(
+                    1,
+                    DexPatch::Method(
+                        "Lt/InFac__P;".to_owned(),
+                        "g".to_owned(),
+                        "I".to_owned(),
+                        Vec::new(),
+                    ),
+                )],
+            }],
+            meta: Some(MiniMeta {
+                kind: 4,
+                d1: vec!["t/InFac__P".encode_utf16().collect()],
+                d2: Vec::new(),
+                xs: None,
+            }),
+        });
+    }
+
     let bytes = dex.build();
     run_mini_dex(&bytes, |program| {
         let unit_plan = plan_util::build_units(program);
@@ -2546,6 +2615,11 @@ fn check_kotlin_form_and_multifile_forwarder_regressions() {
                 .any(|r| r == "multi-file facade: non-forwarder method"),
             "BadFac ignoring part return value must be refused as non-forwarder, got {:?}",
             reasons_of("Lt/BadFac;")
+        );
+        assert_eq!(
+            reasons_of("Lt/InFac;"),
+            vec!["multi-file facade: part in the facade's unit"],
+            "hiding InFac would hide its part as well"
         );
 
         // With 0 fuel during languages(), BadFac must record ONLY `budget`, not a spurious

@@ -2501,7 +2501,10 @@ impl JniBridgeHost for RunidbgHost {
         let req = JsonValue::object([
             ("op", JsonValue::str("load")),
             ("lib", JsonValue::str(&lib_name)),
-            ("path", JsonValue::str(if is_path { name_or_path } else { "" })),
+            (
+                "path",
+                JsonValue::str(if is_path { name_or_path } else { "" }),
+            ),
         ]);
         let resp = self.round_trip(&req, "load_result", vm);
         self.0.borrow_mut().finish_load(&lib_name, resp)

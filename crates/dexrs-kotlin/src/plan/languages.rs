@@ -2197,6 +2197,17 @@ fn check_multifile_facades(
             }
             continue;
         }
+        // A synthetic part only the facade names joins the facade's unit, whose top class would
+        // be hidden with the part inside it: the declarations would print nowhere.
+        if parts
+            .iter()
+            .any(|&p| p != cid && class_to_unit.get(p) == Some(u))
+        {
+            push_reason(
+                refusals.entry(u).or_default(),
+                KotlinRefusal::new("multi-file facade: part in the facade's unit"),
+            );
+        }
         let part_types: BTreeSet<TypeId> = parts
             .iter()
             .copied()
