@@ -156,6 +156,14 @@ pub(crate) fn object_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValu
     // does not override them, or through `super`): identity-based (§3.2, §3.3).
     let scratch = matches!(&recv, EvalValue::Ref(id) if matches!(host.heap().get(*id), Some(Obj::Scratch(_))));
     match m.name {
+        "toString" if scratch && host.is_sandbox() => {
+            let EvalValue::Ref(id) = recv else {
+                return refuse(Reason::Unmodelled, "scratch object");
+            };
+            let class = host.heap().get(id).map(Obj::class).unwrap_or_default();
+            let text = crate::android_sandbox::sandbox_identity_string(&class, id);
+            new_string(host, text.encode_utf16().collect::<Vec<u16>>())
+        }
         "toString" | "hashCode" if scratch => {
             refuse(Reason::Identity, "Object.toString or hashCode")
         }

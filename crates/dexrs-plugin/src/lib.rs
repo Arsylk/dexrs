@@ -73,7 +73,7 @@ pub use eval::{
     DEFAULT_EVAL_TRACE_LIMIT, EvalApkContext, EvalArtifact, EvalArtifactKind, EvalCallerOverride,
     EvalCapturedEvent, EvalDexSource, EvalEventKind, EvalHttpMock, EvalMethodOverride,
     EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay, EvalPresetBundle, EvalReport, EvalRequest,
-    EvalResponse, EvalService, EvalSessionCallRequest, EvalSessionCloseResult,
+    EvalResourceEntry, EvalResponse, EvalService, EvalSessionCallRequest, EvalSessionCloseResult,
     EvalSessionOpenResult, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire,
     JdkSession, KNOWN_EVAL_PRESETS, SessionCall, SessionReply, SessionValue, VfsSeedList,
     expand_eval_presets,

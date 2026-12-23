@@ -135,7 +135,7 @@ pub struct SandboxRequest<'h> {
     pub hook_host: Option<&'h mut dyn SandboxHookHost>,
     /// Optional external native-code bridge (for example `runidbg`) for `System.loadLibrary`
     /// and `ACC_NATIVE` invocations in `EvalMode::Sandbox`.
-    pub jni_bridge: Option<&'h mut dyn JniBridgeHost>,
+    pub jni_bridge: Option<&'h dyn JniBridgeHost>,
 }
 
 impl<'h> SandboxRequest<'h> {
@@ -215,7 +215,7 @@ impl<'h> SandboxRequest<'h> {
 
     /// Attaches an external [`JniBridgeHost`] for `System.loadLibrary` and `ACC_NATIVE` calls.
     #[must_use]
-    pub fn with_jni_bridge(mut self, bridge: &'h mut dyn JniBridgeHost) -> Self {
+    pub fn with_jni_bridge(mut self, bridge: &'h dyn JniBridgeHost) -> Self {
         self.jni_bridge = Some(bridge);
         self
     }
@@ -373,6 +373,7 @@ impl<'a> SandboxState<'a> {
         mocks: Vec<EvalMock>,
         trace_calls: bool,
         package_override: Option<&str>,
+        sdk_int: i32,
     ) -> Self {
         let pkg = package_override
             .or_else(|| apk_ctx.and_then(|ctx| ctx.package_name()))
@@ -387,7 +388,7 @@ impl<'a> SandboxState<'a> {
             trace: Vec::new(),
             refusal_detail: None,
             android: AndroidSandboxState::default(),
-            vfs: SandboxVfs::new(pkg),
+            vfs: SandboxVfs::with_sdk(pkg, sdk_int),
             clock_ms: INITIAL_VIRTUAL_CLOCK_MS,
             uptime_ms: INITIAL_VIRTUAL_UPTIME_MS,
             events: Vec::new(),
@@ -570,13 +571,13 @@ pub fn eval_sandbox_report(
         eval: eval_req,
         policy: sandbox_policy,
         mut hook_host,
-        mut jni_bridge,
+        jni_bridge,
     } = req;
     let mut sess = SandboxSession::new(program, lift, session, apk_ctx, sandbox_policy);
     if let Some(host) = hook_host.as_mut() {
         sess = sess.with_hook_host(host);
     }
-    if let Some(bridge) = jni_bridge.as_mut() {
+    if let Some(bridge) = jni_bridge {
         sess = sess.with_jni_bridge(bridge);
     }
     sess.call(&eval_req)
@@ -1572,7 +1573,7 @@ impl Evaluator<'_, '_> {
                     _ => return refuse(Reason::Unmodelled, "openRawResource argument"),
                 };
                 match self.read_raw_resource_bounded(res_id)? {
-                    Some(bytes) => self.wrap_sandbox_input_stream(bytes).map(Some),
+                    Some(bytes) => self.new_byte_stream(&bytes).map(Some),
                     None => self.throw_runtime(
                         "Landroid/content/res/Resources$NotFoundException;",
                         Some(&format!("Raw resource ID #0x{res_id:08x}")),
@@ -1630,7 +1631,7 @@ impl Evaluator<'_, '_> {
                         )));
                 }
                 self.charge(bytes.len() as u64)?;
-                self.wrap_sandbox_input_stream(bytes).map(Some)
+                self.new_byte_stream(&bytes).map(Some)
             })());
         }
 
@@ -1710,19 +1711,11 @@ impl Evaluator<'_, '_> {
         Ok(bytes)
     }
 
-    /// Allocates a live sandbox `android.content.Context` object (`AndroidObj::Context`).
+    /// The app's base `Context`: the process's `ContextImpl`, what `attachBaseContext` gets.
     pub(crate) fn alloc_sandbox_context(&mut self) -> EvalResult<EvalValue> {
         self.charge(1)?;
-        let id = self.heap.alloc(Obj::Scratch(ScratchObj {
-            class: Rc::from("Landroid/content/Context;"),
-            fields: BTreeMap::new(),
-        }))?;
-        if let Some(sb) = &mut self.sandbox {
-            sb.android
-                .objects
-                .insert(id, crate::android_sandbox::AndroidObj::Context);
-        }
-        Ok(EvalValue::Ref(id))
+        let g = self.ensure_runtime_graph()?;
+        Ok(EvalValue::Ref(g.app_base_context))
     }
 
     /// Instantiates a 0-arg program class `class_desc` (`new-instance` + `<init>()V`) inside the
@@ -1756,22 +1749,11 @@ impl Evaluator<'_, '_> {
         }))?;
         let recv = EvalValue::Ref(id);
         self.invoke_inner(InvokeKind::Direct, ctor_id, std::slice::from_ref(&recv))?;
+        if self.framework_superclass_of(class_desc).as_deref() == Some("Landroid/app/Application;")
+        {
+            self.bind_application(id)?;
+        }
         Ok(recv)
-    }
-
-    /// Wraps `bytes` in a sandbox `InputStream` (`Obj::ByteArrayStream`).
-    ///
-    /// Local `Obj::ByteArrayStream` mutates caller `byte[]` buffers directly in place and charges
-    /// only the actual bytes read (even for multi-MiB scratch buffers). Whenever this stream is
-    /// later passed into a remote `JdkSession` wrapper (such as `GZIPInputStream` or
-    /// `DataInputStream`), `object_to_session_value` transparently uploads its remaining slice to
-    /// a remote `ByteArrayInputStream`.
-    pub(crate) fn wrap_sandbox_input_stream(&mut self, bytes: Vec<u8>) -> EvalResult<EvalValue> {
-        let id = self.heap.alloc(Obj::ByteArrayStream {
-            bytes: Rc::from(bytes),
-            pos: 0,
-        })?;
-        Ok(EvalValue::Ref(id))
     }
 
     fn upload_bytes_to_session_stream(&mut self, bytes: Vec<u8>) -> EvalResult<SessionValue> {
@@ -1857,16 +1839,6 @@ impl Evaluator<'_, '_> {
             _ => Rc::from(class),
         };
 
-        if !ctor {
-            if let Some(r) = receiver {
-                if let Some(out) =
-                    self.try_session_input_stream_read(r, &member_class, name, desc, rest)
-                {
-                    return out;
-                }
-            }
-        }
-
         let session_receiver = match receiver {
             Some(r) if !ctor => Some(self.eval_to_session_value(r, &member_class)?),
             _ => None,
@@ -1928,196 +1900,6 @@ impl Evaluator<'_, '_> {
                 }
                 self.import_session_value(sv).map(Some)
             }
-        }
-    }
-
-    /// Bridges buffer-mutating `InputStream.read([B)` / `read([BII)` / `readNBytes([BII)` /
-    /// `DataInputStream.readFully` calls on remote `JdkSession` streams by calling `readNBytes(I)[B`
-    /// and copying the returned bytes back into the caller's local `byte[]` array.
-    fn try_session_input_stream_read(
-        &mut self,
-        receiver: &EvalValue,
-        member_class: &str,
-        name: &str,
-        desc: &str,
-        rest: &[EvalValue],
-    ) -> Option<EvalResult<Option<EvalValue>>> {
-        if !matches!(
-            member_class,
-            "Ljava/io/InputStream;"
-                | "Ljava/io/ByteArrayInputStream;"
-                | "Ljava/io/BufferedInputStream;"
-                | "Ljava/io/DataInputStream;"
-                | "Ljava/io/FilterInputStream;"
-                | "Ljava/io/PushbackInputStream;"
-                | "Ljava/io/SequenceInputStream;"
-                | "Ljava/util/zip/GZIPInputStream;"
-                | "Ljava/util/zip/InflaterInputStream;"
-                | "Ljava/util/zip/ZipInputStream;"
-                | "Ljava/util/zip/CheckedInputStream;"
-                | "Ljava/security/DigestInputStream;"
-                | "Ljavax/crypto/CipherInputStream;"
-        ) {
-            return None;
-        }
-        let (is_fully, has_off_len, is_read_n_bytes) = match (name, desc) {
-            ("read", "([B)I") => (false, false, false),
-            ("read", "([BII)I") => (false, true, false),
-            ("readNBytes", "([BII)I") => (false, true, true),
-            ("readFully", "([B)V") => (true, false, false),
-            ("readFully", "([BII)V") => (true, true, false),
-            _ => return None,
-        };
-        let EvalValue::Ref(recv_id) = receiver else {
-            return None;
-        };
-        if !matches!(self.heap.get(*recv_id), Some(Obj::Remote { .. })) {
-            return None;
-        }
-        Some(self.exec_session_input_stream_read(
-            receiver,
-            member_class,
-            name,
-            desc,
-            rest,
-            is_fully,
-            has_off_len,
-            is_read_n_bytes,
-        ))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn exec_session_input_stream_read(
-        &mut self,
-        receiver: &EvalValue,
-        member_class: &str,
-        orig_name: &str,
-        orig_desc: &str,
-        rest: &[EvalValue],
-        is_fully: bool,
-        has_off_len: bool,
-        is_read_n_bytes: bool,
-    ) -> EvalResult<Option<EvalValue>> {
-        const CHUNK_CAP: usize = 256 * 1024;
-        let Some(buf_arg) = rest.first().cloned() else {
-            return refuse(Reason::Unmodelled, "InputStream.read buffer argument");
-        };
-        if buf_arg.is_null() {
-            return self.throw_runtime(
-                "Ljava/lang/NullPointerException;",
-                Some("null byte[] buffer"),
-                "null buffer",
-            );
-        }
-        let buf_len = {
-            let arr = self.heap.array_mut(&buf_arg)?;
-            let ArrData::B(bytes) = &arr.data else {
-                return refuse(Reason::Unmodelled, "InputStream.read non-byte array");
-            };
-            bytes.len()
-        };
-        let (off, len) = if has_off_len {
-            let Some(EvalValue::I32(o)) = rest.get(1) else {
-                return refuse(Reason::Unmodelled, "InputStream.read offset");
-            };
-            let Some(EvalValue::I32(l)) = rest.get(2) else {
-                return refuse(Reason::Unmodelled, "InputStream.read length");
-            };
-            let (o, l) = (*o, *l);
-            if o < 0 || l < 0 || (o as usize) > buf_len || (l as usize) > buf_len - (o as usize) {
-                return self.throw_runtime(
-                    "Ljava/lang/IndexOutOfBoundsException;",
-                    Some("offset/length out of bounds"),
-                    "InputStream.read bounds",
-                );
-            }
-            (o as usize, l as usize)
-        } else {
-            (0, buf_len)
-        };
-        if len == 0 {
-            return Ok(if is_fully {
-                None
-            } else {
-                Some(EvalValue::I32(0))
-            });
-        }
-
-        let session_receiver = self.eval_to_session_value(receiver, member_class)?;
-        let mut total = 0usize;
-        let loop_until_full = is_fully || is_read_n_bytes;
-
-        while total < len {
-            let want = (len - total).min(CHUNK_CAP);
-            let req = SessionCall {
-                member: MemberRef::new(member_class, "readNBytes", "(I)[B"),
-                receiver: Some(session_receiver.clone()),
-                args: vec![SessionValue::Wire(WireValue::Int(want as i32))],
-            };
-            self.charge(1)?;
-            let reply = self.dispatch_session_call(&req)?;
-            match reply {
-                SessionReply::Value(SessionValue::Wire(WireValue::Array(WireArray::Byte(
-                    chunk,
-                )))) => {
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    let n = chunk.len().min(len - total);
-                    self.charge(n as u64)?;
-                    let arr = self.heap.array_mut(&buf_arg)?;
-                    if let ArrData::B(dst) = &mut arr.data {
-                        if let (Some(slice), Some(src)) =
-                            (dst.get_mut(off + total..off + total + n), chunk.get(..n))
-                        {
-                            slice.copy_from_slice(src);
-                        }
-                    }
-                    total += n;
-                    if !loop_until_full {
-                        break;
-                    }
-                }
-                SessionReply::Threw {
-                    class: exc_class,
-                    message,
-                } => {
-                    return self.throw_runtime(&exc_class, message.as_deref(), "session threw");
-                }
-                SessionReply::Refused(reason) => {
-                    self.record_missing_env(
-                        MissingEnvKind::Method,
-                        member_class,
-                        orig_name,
-                        orig_desc,
-                        reason.as_ref(),
-                    );
-                    if let Some(sb) = &mut self.sandbox {
-                        sb.refusal_detail = Some(reason);
-                    }
-                    return refuse(Reason::HelperRefused, "session refused");
-                }
-                _ => {
-                    return refuse(Reason::Unmodelled, "unexpected readNBytes reply");
-                }
-            }
-        }
-
-        if is_fully {
-            if total < len {
-                return self.throw_runtime(
-                    "Ljava/io/EOFException;",
-                    Some("unexpected EOF in readFully"),
-                    "EOFException",
-                );
-            }
-            Ok(None)
-        } else if is_read_n_bytes {
-            Ok(Some(EvalValue::I32(total as i32)))
-        } else if total == 0 {
-            Ok(Some(EvalValue::I32(-1)))
-        } else {
-            Ok(Some(EvalValue::I32(total as i32)))
         }
     }
 
@@ -2213,7 +1995,7 @@ impl Evaluator<'_, '_> {
     }
 
     fn object_to_session_value(&mut self, id: ObjId) -> EvalResult<SessionValue> {
-        let obj_kind = match self.heap.get(id) {
+        match self.heap.get(id) {
             Some(Obj::Remote { handle, class }) => {
                 return Ok(SessionValue::Handle {
                     id: *handle,
@@ -2257,85 +2039,23 @@ impl Evaluator<'_, '_> {
                     }],
                 }));
             }
-            Some(
-                Obj::ByteArrayStream { bytes, pos }
-                | Obj::DataInputStream {
-                    bytes,
-                    pos,
-                    closed: false,
-                }
-                | Obj::BufferedInputStream {
-                    bytes,
-                    pos,
-                    closed: false,
-                },
-            ) => {
-                let rem = bytes.get(*pos..).unwrap_or(&[]).to_vec();
-                Some(rem)
-            }
-            Some(
-                Obj::DataInputStream { closed: true, .. }
-                | Obj::BufferedInputStream { closed: true, .. },
-            ) => {
-                return self.throw_runtime(
-                    "Ljava/io/IOException;",
-                    Some("Stream closed"),
-                    "InputStream closed",
-                );
-            }
-            Some(Obj::Scratch(_)) => None,
+            Some(Obj::ByteArrayStream { .. } | Obj::Scratch(_)) => {}
             _ => return refuse(Reason::Unrepresentable, "object for session"),
-        };
-
-        if let Some(rem) = obj_kind {
-            self.charge(1u64.saturating_add(rem.len() as u64))?;
-            return self.upload_bytes_to_session_stream(rem);
         }
 
-        if let Some(aobj) = self.android_obj(&EvalValue::Ref(id)).cloned() {
+        let v = EvalValue::Ref(id);
+        if self.is_local_input_stream(&v) {
+            // The session reads the rest of the stream, so it is consumed here as well.
+            let rest = self.in_drain(&v)?;
+            return self.upload_bytes_to_session_stream(rest);
+        }
+
+        if let Some(aobj) = self.android_obj(&v).cloned() {
             match aobj {
-                AndroidObj::FileInputStream { data, pos, closed } => {
-                    if closed {
-                        return self.throw_runtime(
-                            "Ljava/io/IOException;",
-                            Some("Stream closed"),
-                            "FileInputStream closed",
-                        );
+                AndroidObj::Native(h) => {
+                    if let Some(w) = h.borrow().session_recipe() {
+                        return Ok(SessionValue::Wire(w));
                     }
-                    let rem = data.get(pos..).unwrap_or(&[]).to_vec();
-                    self.charge(1u64.saturating_add(rem.len() as u64))?;
-                    return self.upload_bytes_to_session_stream(rem);
-                }
-                AndroidObj::ZipEntry { name, .. } => {
-                    let units: Vec<u16> = name.encode_utf16().collect();
-                    self.charge(1u64.saturating_add(units.len() as u64))?;
-                    let call = SessionCall {
-                        member: MemberRef::new(
-                            "Ljava/util/zip/ZipEntry;",
-                            "<init>",
-                            "(Ljava/lang/String;)V",
-                        ),
-                        receiver: None,
-                        args: vec![SessionValue::Wire(WireValue::String(
-                            units.into_boxed_slice(),
-                        ))],
-                    };
-                    let reply = self.dispatch_session_call(&call)?;
-                    return match reply {
-                        SessionReply::Value(sv) => Ok(sv),
-                        SessionReply::Void => {
-                            refuse(Reason::Unmodelled, "ZipEntry.<init> returned void")
-                        }
-                        SessionReply::Threw { class, message } => {
-                            self.throw_runtime(&class, message.as_deref(), "session threw")
-                        }
-                        SessionReply::Refused(reason) => {
-                            if let Some(sb) = &mut self.sandbox {
-                                sb.refusal_detail = Some(reason);
-                            }
-                            refuse(Reason::HelperRefused, "session refused")
-                        }
-                    };
                 }
                 // `java.security.SecureRandom` and `java.util.UUID` are intentionally NOT on
                 // `tools/jdkhelper/src/jdkhelper/Whitelist.java` (`SecureRandom` is explicitly

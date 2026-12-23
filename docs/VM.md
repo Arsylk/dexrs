@@ -14,7 +14,7 @@ dexrs (bin)          CLI (`dexrs eval`), `jdkhelper` process host (Protocol v1 +
   ├── dexrs-deobf    optional features `string-decrypt` / `cfg-deobf`:
   │                  `string-decrypt` & `cfg-deobf` IrStages over `dexrs-vm` (`PureFold`)
   └── dexrs-vm       pure-Rust fuel-bounded SSA DEX execution kernel
-                     Deps: `dexrs-model`, `dexrs-ir`, `dexrs-plugin`, `sha2` ONLY
+                     Deps: `dexrs-model`, `dexrs-ir`, `dexrs-plugin`, `sha2`, `miniz_oxide` ONLY
 ```
 
 Hard invariants:
@@ -47,7 +47,7 @@ All existing `JdkOracle` (Protocol v1) types remain unchanged. `dexrs-plugin` ad
    - `JdkSession`: `open_session()`, `call(session, &SessionCall)`, `close_session(session)`.
 2. **Server-neutral evaluation bridge (`EvalService`)**:
    - `EvalRequest { method, args, mocks, max_fuel, max_depth, use_jdk_helper, trace_calls, caller }` (`max_depth` bounded by `MAX_EVAL_DEPTH = 64` / `dexrs_vm::MAX_SANDBOX_DEPTH = 64`).
-   - `EvalApkContext` trait methods: `package_name(&self) -> Option<&str>`, `version_code(&self) -> Option<i64>`, `string_resource(&self, res_id: u32) -> Option<String>`, `read_asset(&self, path: &str) -> Option<Vec<u8>>`.
+   - `EvalApkContext` trait methods: `package_name(&self) -> Option<&str>`, `version_code(&self) -> Option<i64>`, `string_resource(&self, res_id: u32) -> Option<String>`, `resource_entry(&self, res_id: u32) -> Option<EvalResourceEntry>` (package, type, name and value of any resource, for `Resources.getResourceName`, `getBoolean`, `getInteger`), `read_asset(&self, path: &str) -> Option<Vec<u8>>`.
    - `EvalResponse { status, value, threw_class, threw_message, stack_trace, refusal, trace, mutated_statics, fuel_used }`.
    - `EvalService::eval_method(program, lift, apk_ctx, &EvalRequest) -> EvalResponse`.
    - `dexrs-server::HookFactory::eval_service(&self) -> Option<&dyn EvalService>` (defaulting to `None`).
@@ -67,7 +67,8 @@ Hard security boundary enforced inside `Whitelist.java`:
   - `ZIP`: `Inflater`, `Deflater`, `GZIPInputStream`, `GZIPOutputStream`, `InflaterInputStream`, `DeflaterOutputStream`, `ZipInputStream`, `CRC32`, `Adler32`
   - `CRYPTO_EXT`: stateful `Cipher` (`init`/`update`/`doFinal`), `Mac`, `MessageDigest`, `SecretKeyFactory`, `KeyFactory`, `PBEKeySpec`, `GCMParameterSpec`, `X509EncodedKeySpec`, `PKCS8EncodedKeySpec`
   - `COLLECTIONS`: `ArrayList`, `LinkedList`, `HashMap`, `LinkedHashMap`, `TreeMap`, `HashSet`, `LinkedHashSet`, `BitSet`, `ArrayDeque`
-- **Hard helper caps**: `MAX_SESSIONS = 4`, `MAX_HANDLES_PER_SESSION = 256`, `MAX_SESSION_BYTES = 16 MiB`, per-call deadline `5 s`, fixed `-Xmx` heap.
+- **What still runs there.** In `EvalMode::Sandbox` the registry (§8) answers for every stream, `java.util.zip`, `Cipher`/`Mac`/`SecretKeyFactory`, collection, NIO buffer and concurrency class in Rust, so a call crosses to the helper only for what Rust does not have: `BigInteger`/`BigDecimal` arithmetic, RSA and other public-key algorithms, `java.util.regex`, date and number formatting, and `float`/`double` to decimal. `--no-jdk-helper` therefore covers most packers.
+- **Hard helper caps**: `MAX_SESSIONS = 4`, `MAX_HANDLES_PER_SESSION = 256`, `MAX_SESSION_BYTES = 128 MiB`, `2^24` elements per value, per-call deadline `5 s`, fixed `-Xmx` heap.
 
 ## 5. `cfg-deobf` IR Stage (`dexrs-deobf::cfg`)
 
@@ -84,15 +85,51 @@ Opt-in plugin `cfg-deobf` (Cargo feature `cfg-deobf` in `default`, sharing `dexr
 Strictly isolated from `EvalMode::PureFold` (zero impact on automatic decompilation):
 
 - **Non-mutating overlays & method wiring:** `--overlay <file.dex|file.java>` / `overlays` + `--wire <target>=<replacement>` / `wires` + built-in `Ldexrs/Vm;` bridge intrinsics (`callStatic`, `callVirtual`, `callDirect`, `newInstance`, `getStatic`/`setStatic`, `getField`/`setField`), with isolated `javac --release 11` + `d8` compilation in exclusive mode-`0700` temp dirs.
-- **In-memory VFS, pure-Rust `ZipFile`, & dynamic stage-2 DEX capture:** `SandboxVfs` (`128` files / `32 MiB` cap, `/data/data/<pkg>` ↔ `/data/user/0/<pkg>`), pure-Rust `ZipFile`/`ZipEntry` (`miniz_oxide`), `InMemoryDexClassLoader`/`DexClassLoader`/`PathClassLoader`/`DexFile` artifact capture (`--dump-artifacts`, `captured_artifacts`), and one-command `dexrs unpack <apk> -o <dir>`.
+- **In-memory VFS, pure-Rust `ZipFile`, & dynamic stage-2 DEX capture:** `SandboxVfs` (`1024` files / `256 MiB` cap, `/data/data/<pkg>` ↔ `/data/user/0/<pkg>`), pure-Rust `ZipFile`/`ZipEntry` (`miniz_oxide`), `InMemoryDexClassLoader`/`DexClassLoader`/`PathClassLoader`/`DexFile` artifact capture (`--dump-artifacts`, `captured_artifacts`), and one-command `dexrs unpack <apk> -o <dir>`.
 - **Empirical Android Packer SDK (`android_packer_sdk.rs` & `android_sandbox.rs`):** live ART `ClassLoader` → `DexPathList` → `DexFile` graph, `ActivityThread`/`LoadedApk`/`ContextImpl`/`PackageManager`/`SigningInfo` (real v1/v2/v3 APK certs), `Resources.getIdentifier` (`O(log n)` `ResourceTable::lookup_identifier`), `AssetManager`, `DeviceProfile` (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`), pure-Rust collections (`HashMap`/`LinkedHashMap`/`HashSet`/`LinkedList`/`ArrayMap`/`SparseArray`), and offline C2/DNS/Socket/`Runtime.exec`/`ProcessBuilder` sinks (`captured_events`, `--mock-http`, `--capture-call`).
 - **Bidirectional DEX ↔ ARM64 `.so` co-emulation (`--runidbg` / `RunidbgBridge`):** zero-`unsafe` FIFO bridge (`0600` FIFOs in `0700` workspace) to `runidbg-cli` supporting `RegisterNatives`/`Java_*`, re-entrant ARM64 → DEX JNI callbacks (including `ContextImpl`/`LoadedApk`/`DexFile` field parity), `base.apk` VFS mounting, and post-call SIMD guest-heap DEX (`dex\n035`–`041`) extraction.
 - **Persistent multi-turn sessions (`EvalSessionPool`):** MCP `eval_session_{open,call,close}` and LSP `dexrs/evalSession{Open,Call,Close}` backed by bounded worker threads (max 8 sessions, 10-min idle reap, disabled on remote HTTP).
 
 ## 7. `ClassRegistry`, Unified `tmpfs` VFS, & Scripted Sessions (`v0.9.0`)
 
-- **Single-source-of-truth `ClassRegistry` (`crates/dexrs-vm/src/registry/`):** every newly modelled framework class is defined once as a `ClassDef` in `builtins.rs`, automatically driving `new-instance` constructibility, transitive `instance-of`/`check-cast`/`Class.getSuperclass()`, constructors, static/instance methods, static/instance fields, and `dexrs vm classes [--filter <pat>] [--all] [--json]` introspection (`--all` also surfaces the full `jdk::table` pure-Rust/helper/reflection catalog).
+- **Single-source-of-truth `ClassRegistry` (`crates/dexrs-vm/src/registry/`):** every framework class is defined once as a `ClassDef` with the `class!` macro (§8), automatically driving `new-instance` constructibility, transitive `instance-of`/`check-cast`/`Class.getSuperclass()`, constructors, static/instance methods, static/instance fields, and `dexrs vm classes [--filter <pat>] [--all] [--json]` introspection (`--all` also surfaces the full `jdk::table` pure-Rust/helper/reflection catalog).
 - **Guarded scalar arithmetic fast path (`crates/dexrs-vm/src/eval/fast_arith.rs`):** catch-free (`ir.meta.tries.is_empty()`) pure scalar/array loops compile to compact register-level bytecode with identical fuel and overflow/div-by-zero semantics.
-- **Unified two-process `tmpfs` VFS (`SandboxPolicy::vfs_rw_root` ↔ `runidbg` `mountRoot`):** when `--runidbg` or `--script` is active, `dexrs` creates an exclusive `0700` `/dev/shm` `tmpfs` `rootfs/` mounted by both `SandboxVfs` and the separate `runidbg-cli` process with matching `/data/data/<pkg>` → `/data/user/0/<pkg>` canonicalization, synchronized whiteouts (`hide`), and open-FD snapshot tracking (`Os.dup`/`Os.remove`/`/proc/self/fd/N`).
+- **Unified two-process `tmpfs` VFS (`SandboxPolicy::vfs_rw_root` ↔ `runidbg` `mountRoot`):** when `--runidbg` or `--script` is active, `dexrs` creates an exclusive `0700` `/dev/shm` `tmpfs` `rootfs/` mounted by both `SandboxVfs` and the separate `runidbg-cli` process with matching `/data/data/<pkg>` → `/data/user/0/<pkg>` canonicalization, synchronized whiteouts (`hide`, dropped on both sides when either creates the path again), `rename(2)` semantics for `File.renameTo`, and open-FD snapshot tracking (`Os.dup`/`Os.remove`/`/proc/self/fd/N`).
 - **Composable presets & declarative scenarios (`dexrs-plugin::expand_eval_presets`):** shared single source of truth for `clean-device`, `root-clean`, `telemetry-noop`, `net-offline`, `all-permissions`, and `dexguard` across CLI (`--preset`), TOML (`--config`), JS (`vfs.preset`), MCP, and LSP, alongside wildcard mocks (`io.sentry.**=noop`), `--vfs`, `--pkg`, and inline `--java` probes.
 - **Unified single-file JS sessions (`--script <solve.js>`, `docs/dexrs-session.d.ts`):** supported on both `dexrs eval` and `dexrs unpack`, exposing `vfs`, `dex` (`mock`, `wire`, live `SandboxHookHost` `hook`, `call`/`tryCall`, `unpack`, `artifacts`, `reloadStage2`), and `native` (`onLoad`, `onAfterLoad`, `load`, `importReplace`, `importHook`, `scanDex`). `dex.reloadStage2()` rebuilds `Program`/`SandboxSession` over unpacked/VFS/guest-memory DEX payloads while keeping `runidbg`, `tmpfs` VFS, mocks, wires, presets, and hooks live.
+
+## 8. Framework Classes in the Registry (`v0.10.0`)
+
+A framework class is one `class!` block in the module of its family, and nothing else: the block gives its superclass and interfaces, constructors, static and instance fields, and methods, and `ClassRegistry` derives the rest (§7). `registry/types.rs` holds one hierarchy row for each class that has no members there yet.
+
+| Module | Classes |
+|---|---|
+| `io_in`, `io_out`, `io_text` | `InputStream`, `OutputStream`, `Reader` and `Writer` families, with `Data*`, `Buffered*`, `Pushback*`, `Sequence*`, `Checked*`, `Digest*`, `Cipher*`, `Print*` |
+| `zip` | `Inflater`, `Deflater`, `GZIP*`, `Zip*Stream`, `ZipEntry` over the resumable inflater in `jdk/inflate.rs` |
+| `crypto` | `Cipher` (AES, DES, DESede, RC4; ECB, CBC, CTR, CFB, OFB, GCM), `Mac`, `SecretKeyFactory`, `KeyGenerator`, key and parameter specs, over `jdk/cipher.rs` |
+| `nio` | the seven typed buffers, their views, `CharBuffer` as a `CharSequence`, `FileChannel.MapMode` |
+| `collections`, `maps` | lists, deques, sets, `PriorityQueue`, maps, `Collections`, `Arrays`, with the JDK's iteration order, load factors and fail-fast iterators |
+| `concurrent`, `thread` | executors, futures, latches, locks, atomics, `Thread`, `HandlerThread`, `Looper`, `Handler` |
+| `throwable`, `lang`, `builtins`, `android` | exceptions, `Locale`, `Enum`, `ThreadLocal`, `Character`, small classes, `File` and `DexPathList` factories |
+
+Rules every model follows:
+
+- **State lives where Java keeps it.** A filter stream reads through the stream it wraps, a buffer view and `ByteBuffer.wrap(array)` share the array, and a map view reads the map. Copying state into a wrapper diverges from Java as soon as both are used.
+- **Calls are virtual.** `Evaluator::java_call` runs the program's override first, then the model. A program subclass of `InputStream` or `HashMap` behaves inside `BufferedInputStream` or `putAll` as it does on a device, and calls the same members the JDK calls.
+- **Exceptions carry libcore's class and message**, and are thrown in the order the original checks its arguments.
+- **No model touches `EvalMode::PureFold`.** The registry is consulted in the sandbox only; the strict `jdk/` table stays the only source of folds.
+- **Refuse rather than guess.** An unknown algorithm, charset or flag goes to the JVM helper or refuses.
+
+One thread runs at a time: `Thread.start()`, `Handler.post()` and `Executor.execute()` run their target to its end before they return. The sandbox is single-process, so file locks are granted at once.
+
+An app's `Application` is bound as `LoadedApk.makeApplication` does: `attachBaseContext` gets a `ContextImpl`, which is no `ContextWrapper`, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance.
+
+## 9. The Native Bridge
+
+`RunidbgHost` (`crates/dexrs/src/commands/runidbg.rs`) is the one `JniBridgeHost` over a `runidbg-cli` child, shared by `eval`, `unpack`, sessions and `--script`. It borrows the bridge only to send, receive or translate a frame, so Java that a JNI callback runs may call native methods and load libraries itself, to `MAX_JNI_REENTRY_DEPTH` (16) levels.
+
+- **Arrays cross by value.** Changes go back both ways: what native code writes into an argument array reaches the Java array when the call returns, and what Java writes into an array native code passed (`InputStream.read(byte[])`) reaches the `jarray` when the callback returns (`JniVmView::take_mutated_args`). An array that one side keeps after the call is a copy.
+- **Objects cross by identity.** A Java object keeps one bridge id, so `IsSameObject` holds and a repeated crossing returns another local reference to the same handle.
+- **Assets.** When a library imports `AAssetManager_open`, the APK's assets (128 MiB at most) are staged under `/assets` for the guest.
+- **Limits.** A native call may run 2,000,000,000 instructions and 20 seconds. `DEXRS_RUNIDBG_MAX_INSNS` and `DEXRS_RUNIDBG_TIMEOUT_MS` change them for one run, and `DEXRS_RUNIDBG_LOG=<file>` records the frames.
+- **`dex.hook` callbacks** run while the VM waits for them, so they cannot call `dex.*`; a JNI call native code makes inside one is not serviced.

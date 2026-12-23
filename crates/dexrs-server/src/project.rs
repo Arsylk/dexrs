@@ -13281,6 +13281,12 @@ impl EvalApkContext for ServerApkContext {
         entry.value.as_deref().map(ToOwned::to_owned)
     }
 
+    fn resource_entry(&self, res_id: u32) -> Option<dexrs_plugin::EvalResourceEntry> {
+        self.resource_table()?
+            .get(res_id)
+            .map(ResourceEntry::to_eval)
+    }
+
     fn resource_id(&self, name: &str, def_type: &str, def_pkg: &str) -> Option<u32> {
         self.resource_table()?
             .lookup_identifier(name, def_type, def_pkg)

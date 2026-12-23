@@ -1,4 +1,8 @@
 function rpcToDex(reqObj) {
+  // The host waits for the hook's own reply here, so a request would desynchronize the FIFO pair.
+  if (dexHookDepth > 0) {
+    throw new Error(reqObj.op + ": the Java VM cannot be driven from inside a dex.hook callback");
+  }
   sendResp(reqObj);
   while (true) {
     const msg = recvReq();
@@ -35,8 +39,8 @@ const vfs = {
     if (Array.isArray(r.whiteouts) && typeof emu.vfs.hide === "function") {
       for (let i = 0; i < r.whiteouts.length; i++) emu.vfs.hide(String(r.whiteouts[i]));
     }
-    if (r.device) {
-      try { emu.vfs.setDevice(String(r.device)); } catch (_) {}
+    if (r.device_profile || r.device) {
+      try { emu.vfs.setDevice(r.device_profile || String(r.device)); } catch (_) {}
     }
   },
   write(path, data) {
@@ -77,8 +81,21 @@ const vfs = {
   },
   setProperty(k, v) { emu.vfs.setProperty(String(k), String(v)); },
   setDevice(d) {
-    emu.vfs.setDevice(d);
-    if (typeof d === "string") rpcToDex({ op: "dex_set_device", device: d });
+    if (typeof d === "string") {
+      const r = rpcToDex({ op: "dex_set_device", device: d });
+      emu.vfs.setDevice(r && r.ok && r.device_profile ? r.device_profile : d);
+    } else if (d && typeof d === "object") {
+      if (typeof d.preset === "string") {
+        const r = rpcToDex({ op: "dex_set_device", device: d.preset });
+        if (r && r.ok && r.device_profile) {
+          emu.vfs.setDevice(Object.assign({}, r.device_profile, d));
+          return;
+        }
+      }
+      emu.vfs.setDevice(d);
+    } else {
+      emu.vfs.setDevice(d);
+    }
   },
   setAuxv(t, v) { emu.vfs.setAuxv(t, v); },
   setPopenOutput(cmd, output) { emu.vfs.setPopenOutput(String(cmd), output); },
@@ -87,6 +104,7 @@ const vfs = {
 const dex = {
   context() { return { __dexrs_context: true }; },
   newInstance(cls) { return { __dexrs_new: String(cls) }; },
+  classOf(cls) { return { __dexrs_class: true, ty: String(cls) }; },
   mock(spec, value) {
     let raw;
     if (value === undefined) {
@@ -128,7 +146,7 @@ const dex = {
       throw new TypeError("dex.hook expects a function or { onEnter, onLeave }");
     }
     const hookId = dexHookRegistry.length;
-    dexHookRegistry.push({ onEnter, onLeave });
+    dexHookRegistry.push({ target: String(target), onEnter, onLeave });
     const r = rpcToDex({
       op: "dex_register_hook",
       hook_id: hookId,
@@ -198,12 +216,15 @@ const dex = {
       try { guestDexes = scanGuestDexes(); } catch (_) {}
     }
     const paths = Array.isArray(o.paths) ? o.paths.map(String) : [];
+    const hostPaths = Array.isArray(o.hostPaths) ? o.hostPaths.map(String) : [];
     const r = rpcToDex({
       op: "dex_reload_stage2",
       guest_dexes: guestDexes,
       paths,
+      host_paths: hostPaths,
     });
     if (!r.ok) throw new Error(r.error || "dex.reloadStage2() failed");
+    resetBridgeHandles();
     return {
       added: Number(r.added || 0),
       stage2Count: Number(r.stage2_count || 0),
@@ -223,24 +244,57 @@ const native = {
   onAfterLoad(libOrRegex, fn) {
     nativeAfterLoadHooks.push({ pat: libOrRegex, fn });
   },
-  load(libName) {
+  load(libName, opts) {
+    const o = opts || {};
     const s = String(libName);
-    const base = s.startsWith("/") ? s.split("/").pop() : (s.startsWith("lib") && s.endsWith(".so") ? s : ("lib" + s + ".so"));
-    if (loadedModules.has(base)) return loadedModules.get(base);
+    const hasPathSep = s.indexOf("/") !== -1;
+    const rawBase = hasPathSep ? s.split("/").pop() : (s.endsWith(".so") ? s : ("lib" + s + ".so"));
+    const base = o.name ? String(o.name) : rawBase;
+    if (!o.forceReload && loadedModules.has(base)) return loadedModules.get(base);
     let fullPath = CONFIG.libsDir + "/" + base;
-    if (!fs.exists(fullPath) && s.startsWith("/")) {
-      const bytes = emu.vfs.readFile(s);
-      if (bytes) {
-        fs.writeBytes(fullPath, bytes);
+    if (hasPathSep) {
+      if (fs.exists(s)) {
+        fullPath = s;
+      } else if (s.startsWith("/")) {
+        const bytes = emu.vfs.readFile(s);
+        if (bytes) {
+          fs.writeBytes(fullPath, bytes);
+        }
       }
+    } else if (!fs.exists(fullPath) && fs.exists(s)) {
+      fullPath = s;
     }
-    try { emu.vfs.writeFile("/data/local/tmp/" + base, fs.readBytes(fullPath)); } catch (_) {}
-    const mod = emu.load(fullPath);
+    if (base && base.indexOf("/") === -1 && base.indexOf("..") === -1) {
+      try { emu.vfs.writeFile("/data/local/tmp/" + base, fs.readBytes(fullPath)); } catch (_) {}
+    }
+    const runInit = o.runInit !== false;
+    const runJniOnLoad = o.runJniOnLoad !== false;
+    const mod = emu.load(fullPath, { runInit });
     loadedModules.set(base, mod);
     runNativeHooks(nativeOnLoadHooks, base, mod);
-    emu.jniOnLoad(mod);
-    runNativeHooks(nativeAfterLoadHooks, base, mod);
+    if (runJniOnLoad) {
+      emu.jniOnLoad(mod);
+      runNativeHooks(nativeAfterLoadHooks, base, mod);
+    }
+    native.syncNatives(base);
     return mod;
+  },
+  jniOnLoad(mod) {
+    const ver = emu.jniOnLoad(mod);
+    native.syncNatives();
+    return ver;
+  },
+  registeredNatives() {
+    return collectRegisteredNativesPayload(0);
+  },
+  syncNatives(loadedLib) {
+    const regs = collectRegisteredNativesPayload();
+    rpcToDex({
+      op: "dex_sync_natives",
+      loaded_lib: loadedLib ? String(loadedLib) : null,
+      registeredNatives: regs,
+    });
+    return regs;
   },
   importReplace(sym, fn) { return emu.hook.importReplace(String(sym), fn); },
   importHook(sym, cbs) { return emu.hook.import(String(sym), cbs); },

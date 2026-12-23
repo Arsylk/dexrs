@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use dexrs_plugin::{EvalArtifact, EvalArtifactKind};
 
+use crate::app_install::AppInstallPaths;
 use crate::refusal::{Reason, Refusal};
 
 /// Maximum number of distinct files stored in [`SandboxVfs`].
@@ -37,6 +38,21 @@ pub const MAX_ZIP_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum number of directories allowed in [`SandboxVfs`].
 const MAX_VFS_DIRS: usize = MAX_VFS_FILES * 8;
+
+/// Whether `path` is on a partition no app can write: what is there is the sandbox's or
+/// `runidbg`'s own system library, not something the app dropped.
+#[must_use]
+pub fn is_system_partition(path: &str) -> bool {
+    [
+        "/system/",
+        "/system_ext/",
+        "/apex/",
+        "/vendor/",
+        "/product/",
+    ]
+    .iter()
+    .any(|partition| path.starts_with(partition))
+}
 
 /// Normalizes an Android package name into a safe single path segment for VFS paths.
 #[must_use]
@@ -68,9 +84,23 @@ pub struct SandboxVfs {
     artifacts: Vec<EvalArtifact>,
     artifact_bytes: usize,
     package_name: String,
+    /// Emulated `Build.VERSION.SDK_INT` gating the `/data/app` install layout.
+    sdk_int: i32,
+    /// Install paths of `package_name` on `sdk_int` (see [`AppInstallPaths`]).
+    app_install: AppInstallPaths,
     default_dir: String,
     generation: u64,
+    /// Permission bits (`rwx`) and modification times the app set, by path.
+    modes: BTreeMap<String, u8>,
+    times: BTreeMap<String, i64>,
 }
+
+/// The `x` permission bit of [`SandboxVfs::mode`].
+pub const MODE_EXEC: u8 = 1;
+/// The `w` permission bit of [`SandboxVfs::mode`].
+pub const MODE_WRITE: u8 = 2;
+/// The `r` permission bit of [`SandboxVfs::mode`].
+pub const MODE_READ: u8 = 4;
 
 impl Default for SandboxVfs {
     fn default() -> Self {
@@ -80,10 +110,19 @@ impl Default for SandboxVfs {
 
 impl SandboxVfs {
     /// Creates a new in-memory virtual filesystem pre-populated with standard Android app
-    /// directories for `package_name`.
+    /// directories for `package_name` on the default device profile's API level.
     #[must_use]
     pub fn new(package_name: &str) -> Self {
+        Self::with_sdk(package_name, crate::DeviceProfile::default().sdk_int())
+    }
+
+    /// Creates a new in-memory virtual filesystem pre-populated with standard Android app
+    /// directories for `package_name`, laying out `/data/app` as a device on `sdk_int` does
+    /// (see [`AppInstallPaths`]).
+    #[must_use]
+    pub fn with_sdk(package_name: &str, sdk_int: i32) -> Self {
         let pkg = sanitize_package_name(package_name);
+        let app_install = AppInstallPaths::new(&pkg, sdk_int);
         let mut dirs = BTreeSet::new();
         for base in [
             "/",
@@ -102,8 +141,10 @@ impl SandboxVfs {
             format!("/data/user/0/{pkg}/files"),
             format!("/data/user/0/{pkg}/cache"),
             format!("/data/user/0/{pkg}/code_cache"),
-            format!("/data/app/{pkg}"),
-        ] {
+        ]
+        .into_iter()
+        .chain(app_install.install_dirs())
+        {
             dirs.insert(pkg_dir);
         }
         let default_dir = format!("/data/user/0/{pkg}/files");
@@ -117,8 +158,12 @@ impl SandboxVfs {
             artifacts: Vec::new(),
             artifact_bytes: 0,
             package_name: pkg,
+            sdk_int,
+            app_install,
             default_dir,
             generation: 0,
+            modes: BTreeMap::new(),
+            times: BTreeMap::new(),
         }
     }
 
@@ -156,18 +201,48 @@ impl SandboxVfs {
     }
 
     /// Updates the emulated package name and ensures `/data/user/0/<pkg>/{files,cache,code_cache}`
-    /// and `/data/app/<pkg>` exist in both the in-memory and shared `rw_root` views.
+    /// and the package code directory ([`AppInstallPaths::code_dir`]) exist in both the
+    /// in-memory and shared `rw_root` views.
     pub fn set_package_name(&mut self, package_name: &str) {
         let pkg = sanitize_package_name(package_name);
         self.package_name.clone_from(&pkg);
+        self.ensure_package_dirs();
+    }
+
+    /// Updates the emulated API level gating the `/data/app` install layout and ensures the
+    /// resulting package code directory exists.
+    pub fn set_sdk_int(&mut self, sdk_int: i32) {
+        if sdk_int != self.sdk_int {
+            self.sdk_int = sdk_int;
+            self.ensure_package_dirs();
+        }
+    }
+
+    /// Emulated API level gating the `/data/app` install layout.
+    #[must_use]
+    pub const fn sdk_int(&self) -> i32 {
+        self.sdk_int
+    }
+
+    /// Install paths (`base.apk`, code and native library directories) of the emulated package.
+    #[must_use]
+    pub const fn app_install(&self) -> &AppInstallPaths {
+        &self.app_install
+    }
+
+    fn ensure_package_dirs(&mut self) {
+        let pkg = self.package_name.clone();
+        self.app_install = AppInstallPaths::new(&pkg, self.sdk_int);
         self.default_dir = format!("/data/user/0/{pkg}/files");
         for pkg_dir in [
             format!("/data/user/0/{pkg}"),
             format!("/data/user/0/{pkg}/files"),
             format!("/data/user/0/{pkg}/cache"),
             format!("/data/user/0/{pkg}/code_cache"),
-            format!("/data/app/{pkg}"),
-        ] {
+        ]
+        .into_iter()
+        .chain(self.app_install.install_dirs())
+        {
             self.dirs.insert(pkg_dir.clone());
             if let Some(hp) = self.resolve_host(&pkg_dir) {
                 let _ = fs::create_dir_all(hp);
@@ -210,7 +285,11 @@ impl SandboxVfs {
             return false;
         }
         if self.whiteouts.contains(norm) {
-            return true;
+            // Hiding a file deletes it, so one in the shared rootfs was created since, by native
+            // code.
+            return !self
+                .resolve_host(norm)
+                .is_some_and(|hp| fs::symlink_metadata(hp).is_ok_and(|m| m.is_file()));
         }
         let mut cur = parent_of(norm);
         while !cur.is_empty() && cur != "/" {
@@ -431,12 +510,11 @@ impl SandboxVfs {
         if self.is_hidden_norm(norm) {
             return false;
         }
-        if let Some(hp) = self.resolve_host(norm) {
-            if fs::symlink_metadata(&hp).is_ok_and(|m| m.is_dir()) {
-                return true;
-            }
+        // The shared rootfs is authoritative: native code may have removed the directory.
+        match self.resolve_host(norm) {
+            Some(hp) => fs::symlink_metadata(hp).is_ok_and(|m| m.is_dir()),
+            None => self.dirs.contains(norm),
         }
-        self.dirs.contains(norm)
     }
 
     /// Reads a zero-copy shared reference to the stored bytes of `path`, if it exists as a VFS
@@ -503,6 +581,46 @@ impl SandboxVfs {
         self.files.get(&norm).map_or(0, |b| b.len() as u64)
     }
 
+    /// The owner's permission bits of `path`, `None` when it does not exist. A new file is
+    /// `rw-`, as the platform's umask leaves it.
+    #[must_use]
+    pub fn mode(&self, path: &str) -> Option<u8> {
+        let norm = self.resolve_path(path);
+        let default = if self.is_directory_norm(&norm) {
+            MODE_READ | MODE_WRITE | MODE_EXEC
+        } else if self.is_file_norm(&norm) {
+            MODE_READ | MODE_WRITE
+        } else {
+            return None;
+        };
+        Some(self.modes.get(&norm).copied().unwrap_or(default))
+    }
+
+    /// Sets or clears permission `bits` of `path`; `false` when it does not exist.
+    pub fn set_mode(&mut self, path: &str, bits: u8, on: bool) -> bool {
+        let Some(mode) = self.mode(path) else {
+            return false;
+        };
+        let mode = if on { mode | bits } else { mode & !bits };
+        self.modes.insert(self.resolve_path(path), mode);
+        true
+    }
+
+    /// The modification time the app gave `path`.
+    #[must_use]
+    pub fn modified(&self, path: &str) -> Option<i64> {
+        self.times.get(&self.resolve_path(path)).copied()
+    }
+
+    /// Sets the modification time of `path`; `false` when it does not exist.
+    pub fn set_modified(&mut self, path: &str, ms: i64) -> bool {
+        let exists = self.exists(path);
+        if exists {
+            self.times.insert(self.resolve_path(path), ms);
+        }
+        exists
+    }
+
     /// Creates a single directory `path` if its parent directory already exists and `path` does
     /// not yet exist.
     pub fn mkdir(&mut self, path: &str) -> bool {
@@ -563,9 +681,70 @@ impl SandboxVfs {
         true
     }
 
+    /// Renames a file or a directory (with its contents) as `rename(2)` does: the target's parent
+    /// must exist, and an existing target is replaced only by its own kind, a directory only
+    /// when it is empty.
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        let (from, to) = (self.resolve_path(from), self.resolve_path(to));
+        let from_dir = self.is_directory_norm(&from);
+        if from == "/" || !(from_dir || self.is_file_norm(&from)) {
+            return false;
+        }
+        if from == to {
+            return true;
+        }
+        let (from_prefix, to_prefix) = (format!("{from}/"), format!("{to}/"));
+        if to.starts_with(&from_prefix) || !self.is_directory_norm(parent_of(&to)) {
+            return false;
+        }
+        if self.is_directory_norm(&to) {
+            let empty = self.list_dir(&to).is_some_and(|names| names.is_empty());
+            if !from_dir || !empty {
+                return false;
+            }
+        } else if from_dir && self.is_file_norm(&to) {
+            return false;
+        }
+        if let (Some(host_from), Some(host_to)) = (self.resolve_host(&from), self.resolve_host(&to))
+        {
+            if fs::rename(host_from, host_to).is_err() {
+                return false;
+            }
+        }
+        let moved = |path: &str| -> Option<String> {
+            if path == from {
+                return Some(to.clone());
+            }
+            path.strip_prefix(&from_prefix)
+                .map(|rest| format!("{to_prefix}{rest}"))
+        };
+        if let Some(old) = self.files.remove(&to) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+        }
+        self.files = std::mem::take(&mut self.files)
+            .into_iter()
+            .map(|(path, data)| (moved(&path).unwrap_or(path), data))
+            .collect();
+        for set in [&mut self.dirs, &mut self.mounted_paths] {
+            *set = std::mem::take(set)
+                .into_iter()
+                .map(|path| moved(&path).unwrap_or(path))
+                .collect();
+        }
+        if let Some(mode) = self.modes.remove(&from) {
+            self.modes.insert(to.clone(), mode);
+        }
+        self.times.remove(&from);
+        self.whiteouts.remove(&to);
+        self.generation = self.generation.saturating_add(1);
+        true
+    }
+
     /// Deletes a file or an empty non-root directory from the VFS.
     pub fn delete(&mut self, path: &str) -> bool {
         let norm = self.resolve_path(path);
+        self.modes.remove(&norm);
+        self.times.remove(&norm);
         if let Some(hp) = self.resolve_host(&norm) {
             if let Ok(meta) = fs::symlink_metadata(&hp) {
                 let ok = if meta.is_dir() {
@@ -714,7 +893,10 @@ impl SandboxVfs {
                 if out.len() >= MAX_CAPTURED_ARTIFACTS {
                     break;
                 }
-                if self.is_hidden_norm(&guest_path) || self.mounted_paths.contains(&guest_path) {
+                if self.is_hidden_norm(&guest_path)
+                    || self.mounted_paths.contains(&guest_path)
+                    || is_system_partition(&guest_path)
+                {
                     continue;
                 }
                 let key = (
@@ -1337,6 +1519,25 @@ fn inflate_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_moves_a_directory_and_refuses_what_rename2_refuses() {
+        let mut vfs = SandboxVfs::new("com.a");
+        assert!(vfs.mkdirs("/data/stage/lib"));
+        vfs.write_bytes("/data/stage/lib/a.so", b"elf", false)
+            .unwrap();
+        vfs.write_bytes("/data/full/x", b"x", false).unwrap();
+
+        assert!(!vfs.rename("/data/stage", "/data/full"), "not empty");
+        assert!(
+            !vfs.rename("/data/stage", "/data/stage/lib/in"),
+            "into itself"
+        );
+        assert!(!vfs.rename("/data/full/x", "/data/none/x"), "no parent");
+        assert!(vfs.rename("/data/stage", "/data/done"));
+        assert_eq!(vfs.read_bytes("/data/done/lib/a.so"), Some(&b"elf"[..]));
+        assert!(!vfs.exists("/data/stage/lib"));
+    }
 
     fn build_test_zip(entries: &[(&str, &[u8], u16)]) -> Vec<u8> {
         let mut out = Vec::new();

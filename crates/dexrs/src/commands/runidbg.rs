@@ -7,13 +7,17 @@
 //! re-entrant JNI callbacks (`Call*Method`, `Get*Field`, `Set*Field`,
 //! `NewObject`, `FindClass`) directly against the live DEX VM heap and statics.
 
+use std::cell::RefCell;
 #[cfg(unix)]
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(unix)]
 use std::fmt::Write as _;
 #[cfg(unix)]
+use std::hash::{Hash as _, Hasher as _};
+#[cfg(unix)]
 use std::path::Component;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,9 +26,11 @@ use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{EvalApkContext, WireValue};
 #[cfg(unix)]
 use dexrs_plugin::{EvalArtifact, EvalArtifactKind, WireArray};
-use dexrs_vm::{DeviceProfile, JniBridgeHost, JniVmView, NativeCall, Reason, Refusal};
+use dexrs_vm::{
+    DeviceProfile, JniBridgeHost, JniVmView, NativeCall, Reason, Refusal, SandboxSession,
+};
 #[cfg(unix)]
-use dexrs_vm::{MissingEnv, MissingEnvKind};
+use dexrs_vm::{MissingEnv, MissingEnvKind, NativeCallResult};
 
 #[cfg(unix)]
 use std::io::{Read as _, Write as _};
@@ -46,6 +52,15 @@ const MAX_STDERR_BYTES: usize = 32 * 1024;
 #[cfg(unix)]
 const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
+/// Instructions one native call may run: about as many as fit in its 20 s, which stop a runaway
+/// one, since unpacking a payload of several megabytes takes hundreds of millions.
+#[cfg(unix)]
+const MAX_NATIVE_INSTRUCTIONS: u64 = 2_000_000_000;
+
+/// Most bytes of APK assets extracted for native code (128 MiB).
+#[cfg(unix)]
+const MAX_STAGED_ASSET_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Maximum per-round wall-clock timeout waiting for a FIFO RPC message from `runidbg-cli`.
 #[cfg(unix)]
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,7 +71,7 @@ const QUIT_TIMEOUT: Duration = Duration::from_millis(400);
 
 /// Safety bound on nested JNI callbacks serviced during a single `load_library` or `call_native`.
 #[cfg(unix)]
-const MAX_JNI_CALLBACKS_PER_CALL: usize = 256;
+const MAX_JNI_CALLBACKS_PER_CALL: usize = 1 << 18;
 
 /// Cumulative byte cap across all `lib/arm64-v8a/*.so` libraries staged to `/tmp` for one bridge
 /// session (256 MiB), preventing a multi-library APK from exhausting temporary disk space.
@@ -65,11 +80,11 @@ const MAX_TOTAL_STAGED_NATIVE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum number of Java-dropped VFS files mirrored into `runidbg`'s virtual filesystem.
 #[cfg(unix)]
-const MAX_VFS_SYNC_FILES: usize = 128;
+const MAX_VFS_SYNC_FILES: usize = 512;
 
-/// Maximum cumulative byte length of Java-dropped VFS files mirrored into `runidbg` (32 MiB).
+/// Maximum cumulative byte length of Java-dropped VFS files mirrored into `runidbg` (256 MiB).
 #[cfg(unix)]
-const MAX_VFS_SYNC_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_VFS_SYNC_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum raw byte length of a single Java-dropped VFS file transmitted inline via Base64 over
 /// the JSON FIFO (`4 MiB`, keeping the JSON frame well under [`MAX_RPC_FRAME_BYTES`] = `8 MiB`).
@@ -85,13 +100,13 @@ const MAX_MOUNTED_APK_BYTES: usize = 256 * 1024 * 1024;
 #[cfg(unix)]
 const MAX_GUEST_DEX_ARTIFACTS: usize = 16;
 
-/// Maximum byte length of a single guest-memory DEX payload (16 MiB).
+/// Maximum byte length of a single guest-memory DEX payload (64 MiB).
 #[cfg(any(unix, test))]
-const MAX_GUEST_DEX_SINGLE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_GUEST_DEX_SINGLE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Cumulative byte cap across all guest-memory DEX artifacts retained by one bridge session (32 MiB).
+/// Cumulative byte cap across all guest-memory DEX artifacts retained by one bridge session (256 MiB).
 #[cfg(unix)]
-const MAX_GUEST_DEX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_GUEST_DEX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// Standard DEX header length (`0x70` bytes).
 #[cfg(any(unix, test))]
@@ -424,15 +439,18 @@ pub struct RunidbgBridge {
     synced_vfs: BTreeMap<String, Vec<u8>>,
     synced_vfs_gen: u64,
     synced_whiteouts: BTreeSet<String>,
-    synced_fd_lens: BTreeMap<i32, usize>,
+    /// Content hash of each unlinked FD snapshot written under `/proc/self/fd`.
+    synced_fds: BTreeMap<i32, u64>,
     alive: bool,
     next_bridge_id: u32,
-    obj_handles: BTreeMap<u32, WireValue>,
+    obj_handles: Rc<RefCell<BTreeMap<u32, WireValue>>>,
+    obj_ids: HashMap<WireValue, u32>,
     bridge_diagnostics: Vec<MissingEnv>,
     captured_artifacts: Vec<EvalArtifact>,
     captured_artifact_bytes: usize,
     captured_events: Vec<dexrs_plugin::EvalCapturedEvent>,
     seen_registered_natives: BTreeSet<String>,
+    staged_wire_files: Vec<PathBuf>,
 }
 
 /// Stub on non-Unix platforms (POSIX FIFOs are unavailable).
@@ -500,6 +518,140 @@ impl RunidbgBridge {
     #[must_use]
     pub fn mounted_paths(&self) -> &[String] {
         &[]
+    }
+}
+
+/// Decoded `jni_callback` frame ready to execute against a [`JniVmView`] without holding a
+/// borrow on [`RunidbgBridge`].
+#[cfg(unix)]
+struct ParsedJniCallback {
+    kind: String,
+    class_desc: String,
+    name: String,
+    sig: String,
+    is_static: bool,
+    had_bridge_id: bool,
+    this_wire: Option<WireValue>,
+    decoded_args: Vec<WireValue>,
+}
+
+#[cfg(unix)]
+impl ParsedJniCallback {
+    fn on_static_member(&self) -> bool {
+        self.is_static || self.kind.starts_with("CallStatic")
+    }
+
+    /// Whether this is `<init>` on a handle no Java object is bound to yet.
+    fn constructs(&self) -> bool {
+        !self.on_static_member() && self.name == "<init>" && !self.had_bridge_id
+    }
+
+    /// Whether the receiver goes first in the arguments [`JniVmView::call_method`] gets.
+    fn passes_receiver(&self) -> bool {
+        self.kind != "NewObject" && !self.on_static_member() && !self.constructs()
+    }
+}
+
+/// Outcome of executing a [`ParsedJniCallback`] against a [`JniVmView`].
+#[cfg(unix)]
+enum JniCallbackOutcome {
+    Value(WireValue),
+    Void,
+    /// `<init>` on an unbound `runidbg` object constructed a live `dexrs-vm` instance; bind
+    /// `thisObj <-> bridge_id` so subsequent field/method calls hit this exact instance.
+    VoidBind(WireValue),
+    /// The Java callback threw: propagate as a pending JNI exception in native code.
+    Throw {
+        class_desc: String,
+        message: String,
+    },
+    Error(String),
+}
+
+#[cfg(unix)]
+fn callback_err(vm: &mut dyn JniVmView, r: &Refusal) -> JniCallbackOutcome {
+    if r.reason == Reason::Throws {
+        if let Some((class_desc, message)) = vm.take_last_exception() {
+            return JniCallbackOutcome::Throw {
+                class_desc,
+                message,
+            };
+        }
+    }
+    JniCallbackOutcome::Error(r.to_string())
+}
+
+/// Executes a decoded `jni_callback` against `vm`.
+#[cfg(unix)]
+fn execute_parsed_jni_callback(
+    cb: ParsedJniCallback,
+    vm: &mut dyn JniVmView,
+) -> JniCallbackOutcome {
+    if cb.kind == "FindClass" {
+        let exists = vm.has_class(&cb.class_desc);
+        return JniCallbackOutcome::Value(WireValue::Boolean(exists));
+    }
+
+    if cb.kind == "NewObject" {
+        return match vm.new_object(&cb.class_desc, &cb.sig, &cb.decoded_args) {
+            Ok(val) => JniCallbackOutcome::Value(val),
+            Err(r) => callback_err(vm, &r),
+        };
+    }
+
+    if cb.kind.starts_with("Get") && cb.kind.ends_with("Field") {
+        let static_flag = cb.is_static || cb.kind.starts_with("GetStatic");
+        let recv = (!static_flag).then_some(cb.this_wire.as_ref()).flatten();
+        return match vm.get_field(&cb.class_desc, &cb.name, &cb.sig, static_flag, recv) {
+            Ok(val) => JniCallbackOutcome::Value(val),
+            Err(r) => callback_err(vm, &r),
+        };
+    }
+
+    if cb.kind.starts_with("Set") && cb.kind.ends_with("Field") {
+        let static_flag = cb.is_static || cb.kind.starts_with("SetStatic");
+        let recv = (!static_flag).then_some(cb.this_wire.as_ref()).flatten();
+        let field_val = cb
+            .decoded_args
+            .first()
+            .cloned()
+            .unwrap_or_else(|| WireValue::Null("Ljava/lang/Object;".into()));
+        return match vm.set_field(
+            &cb.class_desc,
+            &cb.name,
+            &cb.sig,
+            static_flag,
+            recv,
+            &field_val,
+        ) {
+            Ok(()) => JniCallbackOutcome::Void,
+            Err(r) => callback_err(vm, &r),
+        };
+    }
+
+    // `runidbg` implements `JNIEnv->NewObject` by allocating a local handle first and then
+    // invoking `<init>` via `CallVoidMethod` (with no `thisBridgeId` yet). Route that into
+    // `vm.new_object` and return `VoidBind` so the bridge binds `thisObj <-> bridge_id`.
+    let static_flag = cb.on_static_member();
+    if cb.constructs() {
+        return match vm.new_object(&cb.class_desc, &cb.sig, &cb.decoded_args) {
+            Ok(val) => JniCallbackOutcome::VoidBind(val),
+            Err(r) => callback_err(vm, &r),
+        };
+    }
+
+    let mut full_args = Vec::with_capacity(cb.decoded_args.len() + usize::from(!static_flag));
+    if !static_flag {
+        full_args.push(cb.this_wire.unwrap_or_else(|| WireValue::Unknown {
+            ty: cb.class_desc.clone().into_boxed_str(),
+            receiver: true,
+        }));
+    }
+    full_args.extend(cb.decoded_args);
+    match vm.call_method(&cb.class_desc, &cb.name, &cb.sig, static_flag, &full_args) {
+        Ok(Some(val)) => JniCallbackOutcome::Value(val),
+        Ok(None) => JniCallbackOutcome::Void,
+        Err(r) => callback_err(vm, &r),
     }
 }
 
@@ -578,32 +730,6 @@ fn summarize_runidbg_error(err: &str) -> String {
         parts.push(format!("unimplemented/missing: {}", unimpl.join(", ")));
     }
     parts.join("; ")
-}
-
-#[cfg(not(unix))]
-impl JniBridgeHost for RunidbgBridge {
-    fn load_library(
-        &mut self,
-        _name_or_path: &str,
-        _is_path: bool,
-        _vm: &mut dyn JniVmView,
-    ) -> Result<(), Refusal> {
-        Err(Refusal::new(
-            Reason::Unmodelled,
-            "runidbg bridge requires Unix",
-        ))
-    }
-
-    fn call_native(
-        &mut self,
-        _call: &NativeCall,
-        _vm: &mut dyn JniVmView,
-    ) -> Result<Option<WireValue>, Refusal> {
-        Err(Refusal::new(
-            Reason::Unmodelled,
-            "runidbg bridge requires Unix",
-        ))
-    }
 }
 
 #[cfg(unix)]
@@ -707,8 +833,16 @@ impl RunidbgBridge {
         std::fs::create_dir(&libs_dir)
             .map_err(|e| format!("cannot create runidbg libs dir: {e}"))?;
 
+        let assets_dir = temp_dir.path().join("assets");
+        let mut assets_staged = false;
         let staged_libs = if let Some(ctx) = apk_ctx {
-            stage_native_libs(&libs_dir, ctx, MAX_TOTAL_STAGED_NATIVE_BYTES)?
+            let (libs, reads_assets) =
+                stage_native_libs(&libs_dir, ctx, MAX_TOTAL_STAGED_NATIVE_BYTES)?;
+            if reads_assets {
+                stage_assets(&assets_dir, ctx)?;
+                assets_staged = true;
+            }
+            libs
         } else {
             BTreeSet::new()
         };
@@ -724,7 +858,10 @@ impl RunidbgBridge {
         let (apk_host_path, apk_mount_paths) = match apk_ctx.and_then(EvalApkContext::apk_bytes) {
             Some(bytes) if bytes.len() <= MAX_MOUNTED_APK_BYTES => {
                 let staged = stage_mounted_apk(temp_dir.path(), bytes)?;
-                (Some(staged), build_apk_mount_paths(pkg_name))
+                (
+                    Some(staged),
+                    build_apk_mount_paths(pkg_name, device.sdk_int()),
+                )
             }
             _ => (None, Vec::new()),
         };
@@ -734,6 +871,7 @@ impl RunidbgBridge {
         }
         let script_src = build_bridge_js(
             &libs_dir,
+            assets_staged.then_some(assets_dir.as_path()),
             temp_dir.dex_dump_dir(),
             Some(temp_dir.rootfs_dir()),
             pkg_name,
@@ -827,15 +965,17 @@ impl RunidbgBridge {
             synced_vfs: BTreeMap::new(),
             synced_vfs_gen: 0,
             synced_whiteouts: initial_whiteouts.iter().cloned().collect(),
-            synced_fd_lens: BTreeMap::new(),
+            synced_fds: BTreeMap::new(),
             alive: true,
             next_bridge_id: 1,
-            obj_handles: BTreeMap::new(),
+            obj_handles: Rc::new(RefCell::new(BTreeMap::new())),
+            obj_ids: HashMap::new(),
             bridge_diagnostics: Vec::new(),
             captured_artifacts: Vec::new(),
             captured_artifact_bytes: 0,
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
+            staged_wire_files: Vec::new(),
         })
     }
 
@@ -879,17 +1019,25 @@ impl RunidbgBridge {
         );
     }
 
-    pub(crate) fn read_script_msg(&mut self) -> std::result::Result<JsonValue, String> {
-        let raw = self.read_fifo_timeout(Duration::from_secs(120))?;
+    fn read_frame(&mut self, timeout: Duration) -> std::result::Result<JsonValue, String> {
+        let raw = self.read_fifo_timeout(timeout)?;
         rpc_debug_log("<<", &raw);
         JsonValue::parse_compact(raw.trim())
-            .map_err(|e| format!("malformed JSON from unified script: {e}"))
+            .map_err(|e| format!("malformed JSON from runidbg bridge: {e}"))
     }
 
-    pub(crate) fn send_script_reply(&mut self, msg: &JsonValue) -> std::result::Result<(), String> {
+    fn send_frame(&mut self, msg: &JsonValue) -> std::result::Result<(), String> {
         let json = msg.to_json();
         rpc_debug_log(">>", &json);
         self.write_fifo_timeout(json, RPC_TIMEOUT)
+    }
+
+    pub(crate) fn read_script_msg(&mut self) -> std::result::Result<JsonValue, String> {
+        self.read_frame(Duration::from_secs(120))
+    }
+
+    pub(crate) fn send_script_reply(&mut self, msg: &JsonValue) -> std::result::Result<(), String> {
+        self.send_frame(msg)
     }
 
     pub(crate) fn encode_wire_json(&mut self, v: &WireValue) -> JsonValue {
@@ -902,6 +1050,86 @@ impl RunidbgBridge {
         expected_ty: Option<&str>,
     ) -> Option<WireValue> {
         self.decode_wire_value(val, expected_ty)
+    }
+
+    /// Marks a library loaded directly by a unified `--script` (`native.load(...)`) so
+    /// subsequent Java `System.load` / `System.loadLibrary` calls recognize it as staged and
+    /// `sweep_rootfs_artifacts` skips it.
+    pub(crate) fn mark_script_loaded_lib(&mut self, lib_name: &str) {
+        let base = lib_name.rsplit('/').next().unwrap_or(lib_name).trim();
+        if !base.is_empty() {
+            self.staged_libs.insert(base.to_owned());
+        }
+    }
+
+    /// Records `RegisterNatives` entries reported from `runidbg` (e.g. after a script-driven
+    /// `native.load` / `native.jniOnLoad` / `native.syncNatives`) into bridge events.
+    pub(crate) fn ingest_registered_natives(&mut self, regs: &JsonValue) {
+        collect_registered_natives(
+            regs,
+            &mut self.seen_registered_natives,
+            &mut self.captured_events,
+        );
+    }
+
+    /// Clears cached `bridge_id -> WireValue` handles (called when `dex.reloadStage2()`
+    /// rebuilds `SandboxSession` with a fresh heap).
+    pub(crate) fn clear_obj_handles(&mut self) {
+        self.obj_handles.borrow_mut().clear();
+        self.obj_ids.clear();
+        for p in self.staged_wire_files.drain(..) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Spills a large `byte[]` (> 256 KiB, <= 64 MiB) to a private mode-0600 file inside
+    /// `dex_dumps/` so JSON-RPC frames stay well below [`MAX_RPC_FRAME_BYTES`] in both directions.
+    fn stage_wire_bytes_file(&mut self, bytes: &[u8]) -> Option<String> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        if bytes.len() > 64 * 1024 * 1024 {
+            return None;
+        }
+        // Keep at most 16 recent spill files on disk during a long session.
+        if self.staged_wire_files.len() >= 16 {
+            for old in self.staged_wire_files.drain(..8) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        let dump_dir = self.temp_dir.dex_dump_dir();
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let seq = RUNIDBG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let cand = dump_dir.join(format!("host_bytes_{pid}_{seq}.bin"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true).mode(0o600);
+            if let Ok(mut f) = opts.open(&cand) {
+                if f.write_all(bytes).and_then(|()| f.flush()).is_ok() {
+                    let s = cand.to_string_lossy().into_owned();
+                    self.staged_wire_files.push(cand);
+                    return Some(s);
+                }
+                let _ = std::fs::remove_file(&cand);
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Returns a shared handle to the `bridge_id -> WireValue` map so `ScriptHookHost` can
+    /// resolve live heap objects returned by JS `dex.hook` callbacks without borrowing the bridge.
+    pub(crate) fn obj_handles_ref(&self) -> Rc<RefCell<BTreeMap<u32, WireValue>>> {
+        Rc::clone(&self.obj_handles)
+    }
+
+    /// The guest paths Java hid, and the hidden ones it created again, since the last sync, given
+    /// the whiteouts active `now`.
+    fn whiteout_changes(&mut self, now: Vec<String>) -> (Vec<String>, Vec<String>) {
+        let now: BTreeSet<String> = now.into_iter().collect();
+        let hidden = now.difference(&self.synced_whiteouts).cloned().collect();
+        let recreated = self.synced_whiteouts.difference(&now).cloned().collect();
+        self.synced_whiteouts = now;
+        (hidden, recreated)
     }
 
     pub(crate) fn finish_and_take_stdout(&mut self) -> String {
@@ -1072,7 +1300,12 @@ impl RunidbgBridge {
         timeout: Duration,
     ) -> std::result::Result<(), String> {
         if !self.alive {
-            return Err("runidbg-cli subprocess is no longer running".to_owned());
+            let detail = self.captured_stderr();
+            return Err(if detail.is_empty() {
+                "runidbg-cli subprocess is no longer running".to_owned()
+            } else {
+                format!("runidbg-cli subprocess is no longer running: {detail}")
+            });
         }
         let path = self.req_fifo.clone();
         let (tx, rx) = mpsc::sync_channel::<std::io::Result<()>>(1);
@@ -1133,7 +1366,12 @@ impl RunidbgBridge {
 
     fn read_fifo_timeout(&mut self, timeout: Duration) -> std::result::Result<String, String> {
         if !self.alive {
-            return Err("runidbg-cli subprocess is no longer running".to_owned());
+            let detail = self.captured_stderr();
+            return Err(if detail.is_empty() {
+                "runidbg-cli subprocess is no longer running".to_owned()
+            } else {
+                format!("runidbg-cli subprocess is no longer running: {detail}")
+            });
         }
         let path = self.resp_fifo.clone();
         let (tx, rx) = mpsc::sync_channel::<std::result::Result<String, String>>(1);
@@ -1196,10 +1434,18 @@ impl RunidbgBridge {
         }
     }
 
-    fn alloc_bridge_id(&mut self, value: WireValue) -> u32 {
+    /// The bridge id of `value`. A live Java object keeps the id of its first crossing, so
+    /// `IsSameObject` holds in native code and the handle table does not grow per call.
+    fn bridge_id_of(&mut self, value: WireValue) -> u32 {
+        if let Some(&id) = self.obj_ids.get(&value) {
+            return id;
+        }
         let id = self.next_bridge_id;
         self.next_bridge_id = self.next_bridge_id.saturating_add(1).max(1);
-        self.obj_handles.insert(id, value);
+        if matches!(value, WireValue::Object { .. }) {
+            self.obj_ids.insert(value.clone(), id);
+        }
+        self.obj_handles.borrow_mut().insert(id, value);
         id
     }
 
@@ -1250,6 +1496,15 @@ impl RunidbgBridge {
             ]),
             WireValue::Array(arr) => match arr {
                 WireArray::Byte(xs) => {
+                    if xs.len() > 262_144 {
+                        let raw: Vec<u8> = xs.iter().map(|&b| b as u8).collect();
+                        if let Some(host_path) = self.stage_wire_bytes_file(&raw) {
+                            return JsonValue::object([
+                                ("t", JsonValue::str("bytes_host")),
+                                ("host_path", JsonValue::str(&host_path)),
+                            ]);
+                        }
+                    }
                     let mut hex = String::with_capacity(xs.len().saturating_mul(2));
                     for &b in xs {
                         let _ = write!(hex, "{:02x}", b as u8);
@@ -1286,6 +1541,33 @@ impl RunidbgBridge {
                         ),
                     ),
                 ]),
+                WireArray::Short(xs) => JsonValue::object([
+                    ("t", JsonValue::str("shorts")),
+                    (
+                        "v",
+                        JsonValue::Array(
+                            xs.iter().map(|&n| JsonValue::int(i64::from(n))).collect(),
+                        ),
+                    ),
+                ]),
+                WireArray::Float(xs) => JsonValue::object([
+                    ("t", JsonValue::str("floats")),
+                    (
+                        "v",
+                        JsonValue::Array(
+                            xs.iter().map(|&n| JsonValue::int(i64::from(n))).collect(),
+                        ),
+                    ),
+                ]),
+                WireArray::Double(xs) => JsonValue::object([
+                    ("t", JsonValue::str("doubles")),
+                    (
+                        "v",
+                        JsonValue::Array(
+                            xs.iter().map(|n| JsonValue::str(&n.to_string())).collect(),
+                        ),
+                    ),
+                ]),
                 WireArray::Boolean(xs) => JsonValue::object([
                     ("t", JsonValue::str("booleans")),
                     (
@@ -1310,8 +1592,17 @@ impl RunidbgBridge {
                         ("v", JsonValue::Array(vals)),
                     ])
                 }
-                _ => {
-                    let id = self.alloc_bridge_id(v.clone());
+                WireArray::Ref { ty, items } if items.len() <= 4_096 => {
+                    let vals: Vec<JsonValue> =
+                        items.iter().map(|it| self.encode_wire_value(it)).collect();
+                    JsonValue::object([
+                        ("t", JsonValue::str("object_array")),
+                        ("ty", JsonValue::str(ty.as_ref())),
+                        ("v", JsonValue::Array(vals)),
+                    ])
+                }
+                WireArray::Ref { .. } => {
+                    let id = self.bridge_id_of(v.clone());
                     let ty = v.type_descriptor();
                     JsonValue::object([
                         ("t", JsonValue::str("object")),
@@ -1321,7 +1612,7 @@ impl RunidbgBridge {
                 }
             },
             WireValue::Object { ty, .. } | WireValue::Unknown { ty, .. } => {
-                let id = self.alloc_bridge_id(v.clone());
+                let id = self.bridge_id_of(v.clone());
                 JsonValue::object([
                     ("t", JsonValue::str("object")),
                     ("ty", JsonValue::str(ty.as_ref())),
@@ -1400,6 +1691,83 @@ impl RunidbgBridge {
                 Some(WireValue::Array(WireArray::Byte(
                     bytes.into_iter().map(|b| b as i8).collect(),
                 )))
+            }
+            "bytes_host" => {
+                let host_path = val.get("host_path").and_then(JsonValue::as_string)?;
+                let dump_dir = self.temp_dir.path().join("dex_dumps");
+                let Ok(canon_dir) = std::fs::canonicalize(&dump_dir) else {
+                    return None;
+                };
+                let path = PathBuf::from(&host_path);
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    return None;
+                };
+                if !meta.file_type().is_file() || meta.len() > 64 * 1024 * 1024 {
+                    return None;
+                }
+                let Ok(canon_file) = std::fs::canonicalize(&path) else {
+                    return None;
+                };
+                if !canon_file.starts_with(&canon_dir) {
+                    return None;
+                }
+                let bytes = std::fs::read(&canon_file).ok()?;
+                let _ = std::fs::remove_file(&canon_file);
+                Some(WireValue::Array(WireArray::Byte(
+                    bytes.into_iter().map(|b| b as i8).collect(),
+                )))
+            }
+            "shorts" => Some(WireValue::Array(WireArray::Short(
+                val.get("v")
+                    .map(|a| {
+                        a.items()
+                            .iter()
+                            .map(|el| el.as_i64().unwrap_or(0) as i16)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ))),
+            "floats" => Some(WireValue::Array(WireArray::Float(
+                val.get("v")
+                    .map(|a| {
+                        a.items()
+                            .iter()
+                            .map(|el| el.as_u64().unwrap_or(0) as u32)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ))),
+            "doubles" => Some(WireValue::Array(WireArray::Double(
+                val.get("v")
+                    .map(|a| {
+                        a.items()
+                            .iter()
+                            .map(|el| {
+                                el.as_string()
+                                    .and_then(|s| s.parse::<u64>().ok())
+                                    .or_else(|| el.as_u64())
+                                    .unwrap_or(0)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ))),
+            "direct_buffer" => {
+                let data = val
+                    .get("data")
+                    .and_then(|d| self.decode_wire_value(d, Some("[B")))
+                    .unwrap_or_else(|| WireValue::Array(WireArray::Byte(Vec::new())));
+                Some(WireValue::Object {
+                    ty: "Ljava/nio/ByteBuffer;".into(),
+                    build: vec![dexrs_plugin::BuildStep {
+                        member: dexrs_plugin::MemberRef::new(
+                            "Ldexrs/JniRef;",
+                            "directBuffer",
+                            "([B)Ljava/nio/ByteBuffer;",
+                        ),
+                        args: vec![data],
+                    }],
+                })
             }
             "booleans" => {
                 let items = val
@@ -1493,14 +1861,24 @@ impl RunidbgBridge {
                     items,
                 }))
             }
+            "class" => {
+                let ty = val
+                    .get("ty")
+                    .and_then(JsonValue::as_string)
+                    .or_else(|| expected_ty.map(str::to_owned))
+                    .unwrap_or_else(|| "Ljava/lang/Object;".to_owned());
+                Some(WireValue::Class(
+                    normalize_dex_class_desc(&ty).into_boxed_str(),
+                ))
+            }
             "object" => {
                 if let Some(bid) = val
                     .get("bridge_id")
                     .and_then(JsonValue::as_u64)
                     .and_then(|n| u32::try_from(n).ok())
                 {
-                    if let Some(existing) = self.obj_handles.get(&bid) {
-                        return Some(existing.clone());
+                    if let Some(existing) = self.obj_handles.borrow().get(&bid).cloned() {
+                        return Some(existing);
                     }
                 }
                 let ty = val
@@ -1544,7 +1922,10 @@ impl RunidbgBridge {
         }
     }
 
-    fn dispatch_jni_callback(&mut self, msg: &JsonValue, vm: &mut dyn JniVmView) -> JsonValue {
+    /// Parses a `jni_callback` message without borrowing `JniVmView`, so callers holding a
+    /// `RefCell<RunidbgBridge>` (such as `script_session`) can release the borrow before
+    /// executing Java code in `SandboxSession`.
+    fn parse_jni_callback(&self, msg: &JsonValue) -> ParsedJniCallback {
         let kind = msg
             .get("kind")
             .and_then(JsonValue::as_string)
@@ -1553,7 +1934,7 @@ impl RunidbgBridge {
             .get("className")
             .and_then(JsonValue::as_string)
             .unwrap_or_default();
-        let class_desc = normalize_dex_class_desc(&class_raw);
+        let mut class_desc = normalize_dex_class_desc(&class_raw);
         let name = msg
             .get("name")
             .and_then(JsonValue::as_string)
@@ -1567,11 +1948,21 @@ impl RunidbgBridge {
             .and_then(JsonValue::as_bool)
             .unwrap_or(false);
 
+        let had_bridge_id = msg
+            .get("thisBridgeId")
+            .and_then(JsonValue::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .is_some_and(|bid| self.obj_handles.borrow().contains_key(&bid));
+
         let this_wire = msg
             .get("thisBridgeId")
             .and_then(JsonValue::as_u64)
             .and_then(|n| u32::try_from(n).ok())
-            .and_then(|bid| self.obj_handles.get(&bid).cloned())
+            .and_then(|bid| self.obj_handles.borrow().get(&bid).cloned())
+            .or_else(|| {
+                msg.get("thisWire")
+                    .and_then(|tw| self.decode_wire_value(tw, Some(&class_desc)))
+            })
             .or_else(|| {
                 let raw_ref = msg.get("thisObj").and_then(JsonValue::as_u64).unwrap_or(0);
                 (raw_ref != 0).then(|| WireValue::Unknown {
@@ -1580,106 +1971,48 @@ impl RunidbgBridge {
                 })
             });
 
+        // `runidbg` may report the represented class name (e.g. `com/foo/Bar`) as `className`
+        // when native code invokes an instance method on a `jclass` handle (such as
+        // `Class.getInterfaces()` or `Class.getName()`). Normalize the dispatch target to
+        // `Ljava/lang/Class;` whenever an instance call targets a `WireValue::Class` receiver.
+        if !is_static
+            && kind.starts_with("Call")
+            && !kind.starts_with("CallStatic")
+            && matches!(this_wire, Some(WireValue::Class(_)))
+            && class_desc != "Ljava/lang/Class;"
+            && class_desc != "Ljava/lang/Object;"
+        {
+            "Ljava/lang/Class;".clone_into(&mut class_desc);
+        }
+
         let raw_args = msg.get("args").map(JsonValue::items).unwrap_or_default();
-
-        if kind == "FindClass" {
-            let exists = vm.has_class(&class_desc);
-            return JsonValue::object([
-                ("op", JsonValue::str("jni_result")),
-                ("ok", JsonValue::Bool(true)),
-                (
-                    "value",
-                    JsonValue::object([
-                        ("t", JsonValue::str("bool")),
-                        ("v", JsonValue::Bool(exists)),
-                    ]),
-                ),
-            ]);
-        }
-
-        if kind == "NewObject" {
-            let mut decoded = Vec::with_capacity(raw_args.len());
-            for a in raw_args {
-                decoded.push(
-                    self.decode_wire_value(a, None)
-                        .unwrap_or_else(|| WireValue::Null("Ljava/lang/Object;".into())),
-                );
-            }
-            return match vm.new_object(&class_desc, &sig, &decoded) {
-                Ok(val) => {
-                    let encoded = self.encode_wire_value(&val);
-                    JsonValue::object([
-                        ("op", JsonValue::str("jni_result")),
-                        ("ok", JsonValue::Bool(true)),
-                        ("value", encoded),
-                    ])
-                }
-                Err(r) => JsonValue::object([
-                    ("op", JsonValue::str("jni_result")),
-                    ("ok", JsonValue::Bool(false)),
-                    ("error", JsonValue::str(&r.to_string())),
-                ]),
-            };
-        }
-
-        if kind.starts_with("Get") && kind.ends_with("Field") {
-            let static_flag = is_static || kind.starts_with("GetStatic");
-            let recv = (!static_flag).then_some(this_wire.as_ref()).flatten();
-            return match vm.get_field(&class_desc, &name, &sig, static_flag, recv) {
-                Ok(val) => {
-                    let encoded = self.encode_wire_value(&val);
-                    JsonValue::object([
-                        ("op", JsonValue::str("jni_result")),
-                        ("ok", JsonValue::Bool(true)),
-                        ("value", encoded),
-                    ])
-                }
-                Err(r) => JsonValue::object([
-                    ("op", JsonValue::str("jni_result")),
-                    ("ok", JsonValue::Bool(false)),
-                    ("error", JsonValue::str(&r.to_string())),
-                ]),
-            };
-        }
-
-        if kind.starts_with("Set") && kind.ends_with("Field") {
-            let static_flag = is_static || kind.starts_with("SetStatic");
-            let recv = (!static_flag).then_some(this_wire.as_ref()).flatten();
-            let field_val = raw_args
-                .first()
-                .and_then(|v| self.decode_wire_value(v, Some(&sig)))
-                .unwrap_or_else(|| WireValue::Null("Ljava/lang/Object;".into()));
-            return match vm.set_field(&class_desc, &name, &sig, static_flag, recv, &field_val) {
-                Ok(()) => JsonValue::object([
-                    ("op", JsonValue::str("jni_result")),
-                    ("ok", JsonValue::Bool(true)),
-                    ("value", JsonValue::object([("t", JsonValue::str("void"))])),
-                ]),
-                Err(r) => JsonValue::object([
-                    ("op", JsonValue::str("jni_result")),
-                    ("ok", JsonValue::Bool(false)),
-                    ("error", JsonValue::str(&r.to_string())),
-                ]),
-            };
-        }
-
-        // Default: Call*Method / CallStatic*Method / CallNonvirtual*Method
-        let static_flag = is_static || kind.starts_with("CallStatic");
-        let mut decoded = Vec::with_capacity(raw_args.len() + usize::from(!static_flag));
-        if !static_flag {
-            decoded.push(this_wire.unwrap_or_else(|| WireValue::Unknown {
-                ty: class_desc.clone().into_boxed_str(),
-                receiver: true,
-            }));
-        }
+        let mut decoded_args = Vec::with_capacity(raw_args.len());
+        let field_sig =
+            (kind.starts_with("Set") && kind.ends_with("Field")).then_some(sig.as_str());
         for a in raw_args {
-            decoded.push(
-                self.decode_wire_value(a, None)
+            decoded_args.push(
+                self.decode_wire_value(a, field_sig)
                     .unwrap_or_else(|| WireValue::Null("Ljava/lang/Object;".into())),
             );
         }
-        match vm.call_method(&class_desc, &name, &sig, static_flag, &decoded) {
-            Ok(Some(val)) => {
+
+        ParsedJniCallback {
+            kind,
+            class_desc,
+            name,
+            sig,
+            is_static,
+            had_bridge_id,
+            this_wire,
+            decoded_args,
+        }
+    }
+
+    /// Encodes the outcome of [`execute_parsed_jni_callback`] into a `jni_result` JSON frame,
+    /// allocating any `bridge_id` handles (including `bind_bridge_id` for `<init>`).
+    fn encode_jni_callback_reply(&mut self, outcome: JniCallbackOutcome) -> JsonValue {
+        match outcome {
+            JniCallbackOutcome::Value(val) => {
                 let encoded = self.encode_wire_value(&val);
                 JsonValue::object([
                     ("op", JsonValue::str("jni_result")),
@@ -1687,15 +2020,40 @@ impl RunidbgBridge {
                     ("value", encoded),
                 ])
             }
-            Ok(None) => JsonValue::object([
+            JniCallbackOutcome::Void => JsonValue::object([
                 ("op", JsonValue::str("jni_result")),
                 ("ok", JsonValue::Bool(true)),
                 ("value", JsonValue::object([("t", JsonValue::str("void"))])),
             ]),
-            Err(r) => JsonValue::object([
+            JniCallbackOutcome::VoidBind(new_obj) => {
+                let id = self.bridge_id_of(new_obj);
+                JsonValue::object([
+                    ("op", JsonValue::str("jni_result")),
+                    ("ok", JsonValue::Bool(true)),
+                    ("value", JsonValue::object([("t", JsonValue::str("void"))])),
+                    ("bind_bridge_id", JsonValue::int(i64::from(id))),
+                ])
+            }
+            JniCallbackOutcome::Throw {
+                class_desc,
+                message,
+            } => JsonValue::object([
                 ("op", JsonValue::str("jni_result")),
                 ("ok", JsonValue::Bool(false)),
-                ("error", JsonValue::str(&r.to_string())),
+                (
+                    "threw_class",
+                    JsonValue::str(&dex_class_to_slash(&class_desc)),
+                ),
+                ("threw_message", JsonValue::str(&message)),
+                (
+                    "error",
+                    JsonValue::str(&format!("Java exception {class_desc}: {message}")),
+                ),
+            ]),
+            JniCallbackOutcome::Error(err) => JsonValue::object([
+                ("op", JsonValue::str("jni_result")),
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::str(&err)),
             ]),
         }
     }
@@ -1822,23 +2180,27 @@ impl RunidbgBridge {
         // time on `rootfs/` with zero IPC and zero caps. Only sync whiteouts and unlinked FD
         // snapshots (`/proc/self/fd/<N>`).
         if let Some(rw_root) = vm.vfs_rw_root() {
-            for w in vm.vfs_whiteouts() {
-                if self.synced_whiteouts.insert(w.clone()) {
+            let (hidden, recreated) = self.whiteout_changes(vm.vfs_whiteouts());
+            for (op, paths) in [("vfs_hide", hidden), ("vfs_unhide", recreated)] {
+                for path in paths {
                     let req = JsonValue::object([
-                        ("op", JsonValue::str("vfs_hide")),
-                        ("path", JsonValue::str(&w)),
+                        ("op", JsonValue::str(op)),
+                        ("path", JsonValue::str(&path)),
                     ]);
-                    self.send_vfs_op(&req, &w, "vfs_hide")?;
+                    self.send_vfs_op(&req, &path, op)?;
                 }
             }
             for (fd, _orig, bytes) in vm.vfs_open_fds() {
-                if self.synced_fd_lens.get(&fd) == Some(&bytes.len()) {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                bytes.hash(&mut hasher);
+                let hash = hasher.finish();
+                if self.synced_fds.get(&fd) == Some(&hash) {
                     continue;
                 }
                 let fd_dir = rw_root.join("proc/self/fd");
                 if std::fs::create_dir_all(&fd_dir).is_ok() {
                     let _ = std::fs::write(fd_dir.join(fd.to_string()), &bytes);
-                    self.synced_fd_lens.insert(fd, bytes.len());
+                    self.synced_fds.insert(fd, hash);
                 }
             }
             return Ok(());
@@ -1973,61 +2335,6 @@ impl RunidbgBridge {
         Ok(())
     }
 
-    /// Sends `request_json` to `req.fifo` and pumps `resp.fifo`, servicing any re-entrant
-    /// `jni_callback` messages via `vm` until `expected_op` arrives.
-    fn round_trip_with_callbacks(
-        &mut self,
-        request_json: String,
-        expected_op: &str,
-        vm: &mut dyn JniVmView,
-    ) -> std::result::Result<JsonValue, String> {
-        rpc_debug_log(">>", &request_json);
-        self.write_fifo_timeout(request_json, RPC_TIMEOUT)?;
-        for _ in 0..=MAX_JNI_CALLBACKS_PER_CALL {
-            let raw = self.read_fifo_timeout(RPC_TIMEOUT)?;
-            rpc_debug_log("<<", &raw);
-            let parsed = JsonValue::parse_compact(raw.trim())
-                .map_err(|e| format!("malformed JSON from runidbg bridge: {e}"))?;
-            let op = parsed
-                .get("op")
-                .and_then(JsonValue::as_string)
-                .unwrap_or_default();
-            if op == "jni_callback" {
-                if vm.vfs_rw_root().is_none() {
-                    self.import_guest_vfs_exports(&parsed, vm);
-                }
-                let mut reply = self.dispatch_jni_callback(&parsed, vm);
-                // Bundle any newly added whiteouts onto the callback reply so native code sees
-                // them immediately on resume (re-entrancy-safe via `with_uc` in runidbg).
-                let new_whiteouts: Vec<JsonValue> = vm
-                    .vfs_whiteouts()
-                    .into_iter()
-                    .filter(|w| self.synced_whiteouts.insert(w.clone()))
-                    .map(|w| JsonValue::str(&w))
-                    .collect();
-                if !new_whiteouts.is_empty() {
-                    if let JsonValue::Object(ref mut fields) = reply {
-                        fields.push(("whiteouts".to_owned(), JsonValue::Array(new_whiteouts)));
-                    }
-                }
-                self.write_fifo_timeout(reply.to_json(), RPC_TIMEOUT)?;
-                continue;
-            }
-            if op == expected_op {
-                if vm.vfs_rw_root().is_none() {
-                    self.import_guest_vfs_exports(&parsed, vm);
-                }
-                return Ok(parsed);
-            }
-            return Err(format!(
-                "unexpected RPC op `{op}` from runidbg bridge (expected `{expected_op}`)"
-            ));
-        }
-        Err(format!(
-            "exceeded maximum {MAX_JNI_CALLBACKS_PER_CALL} JNI callbacks in a single native call"
-        ))
-    }
-
     /// Scans guest ARM64 memory for valid `dex\n035`–`041` payloads, verifies each dumped file
     /// stays strictly inside `dex_dumps/`, validates header magic + Adler-32 in Rust as
     /// defense-in-depth, unlinks each temporary dump immediately, and appends bounded
@@ -2116,25 +2423,227 @@ impl RunidbgBridge {
     }
 }
 
-#[cfg(unix)]
-impl JniBridgeHost for RunidbgBridge {
+/// [`JniBridgeHost`] over one live [`RunidbgBridge`], shared by the sandbox session and the
+/// command driving it.
+///
+/// The bridge is borrowed only while a frame is sent, received or translated, never while Java
+/// code runs: a JNI callback may therefore call native methods and load libraries itself
+/// (`Java → native → Java → native`), each round trip nesting inside the outer one on the same
+/// FIFO pair.
+#[derive(Clone)]
+pub struct RunidbgHost(Rc<RefCell<RunidbgBridge>>);
+
+impl RunidbgHost {
+    /// Takes ownership of `bridge`.
+    #[must_use]
+    pub fn new(bridge: RunidbgBridge) -> Self {
+        Self(Rc::new(RefCell::new(bridge)))
+    }
+
+    /// Attaches the bridge to `session`, marking the guest paths it mounted.
+    #[must_use]
+    pub fn attach<'a, 'p>(&'a self, mut session: SandboxSession<'a, 'p>) -> SandboxSession<'a, 'p> {
+        for path in self.0.borrow().mounted_paths() {
+            session.mark_vfs_mounted(path);
+        }
+        session.with_jni_bridge(self)
+    }
+
+    /// Shared rootfs directory of the bridge.
+    #[must_use]
+    pub fn rootfs_dir(&self) -> Option<PathBuf> {
+        self.0.borrow().rootfs_dir().map(Path::to_path_buf)
+    }
+}
+
+#[cfg(not(unix))]
+impl JniBridgeHost for RunidbgHost {
     fn load_library(
-        &mut self,
+        &self,
+        _name_or_path: &str,
+        _is_path: bool,
+        _vm: &mut dyn JniVmView,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::new(
+            Reason::Unmodelled,
+            "runidbg bridge requires Unix",
+        ))
+    }
+
+    fn call_native(
+        &self,
+        _call: &NativeCall,
+        _vm: &mut dyn JniVmView,
+    ) -> Result<Option<WireValue>, Refusal> {
+        Err(Refusal::new(
+            Reason::Unmodelled,
+            "runidbg bridge requires Unix",
+        ))
+    }
+}
+
+#[cfg(unix)]
+impl JniBridgeHost for RunidbgHost {
+    fn load_library(
+        &self,
         name_or_path: &str,
         is_path: bool,
         vm: &mut dyn JniVmView,
     ) -> Result<(), Refusal> {
-        // When `System.load(path)` / `Runtime.load(path)` targets an ELF written by Java into
-        // the sandbox VFS (including unlinked `/proc/.../fd/<N>` descriptors), stage those
-        // decrypted bytes into `libs/` and load them instead of any encrypted APK stub.
+        let lib_name = {
+            let mut bridge = self.0.borrow_mut();
+            let lib_name = bridge.resolve_library(name_or_path, is_path, vm)?;
+            bridge.sync_vfs(vm)?;
+            lib_name
+        };
+        let req = JsonValue::object([
+            ("op", JsonValue::str("load")),
+            ("lib", JsonValue::str(&lib_name)),
+        ]);
+        let resp = self.round_trip(&req, "load_result", vm);
+        self.0.borrow_mut().finish_load(&lib_name, resp)
+    }
+
+    fn call_native(
+        &self,
+        call: &NativeCall,
+        vm: &mut dyn JniVmView,
+    ) -> Result<Option<WireValue>, Refusal> {
+        self.call_native_ex(call, vm).map(|r| r.value)
+    }
+
+    fn call_native_ex(
+        &self,
+        call: &NativeCall,
+        vm: &mut dyn JniVmView,
+    ) -> Result<NativeCallResult, Refusal> {
+        let req = {
+            let mut bridge = self.0.borrow_mut();
+            bridge.sync_vfs(vm)?;
+            bridge.encode_native_call(call)
+        };
+        let resp = self.round_trip(&req, "call_result", vm);
+        self.0.borrow_mut().finish_native_call(call, resp)
+    }
+
+    fn take_diagnostics(&self) -> Vec<MissingEnv> {
+        self.0.borrow_mut().take_diagnostics()
+    }
+
+    fn take_artifacts(&self) -> Vec<EvalArtifact> {
+        self.0.borrow_mut().take_artifacts()
+    }
+
+    fn take_events(&self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
+        self.0.borrow_mut().take_events()
+    }
+}
+
+#[cfg(unix)]
+impl RunidbgHost {
+    /// The bridge itself, for a command that drives the FIFO protocol directly.
+    pub(crate) fn bridge(&self) -> std::cell::RefMut<'_, RunidbgBridge> {
+        self.0.borrow_mut()
+    }
+
+    /// Sends `request` and services the `jni_callback` frames native code raises, until the
+    /// `expected_op` reply arrives.
+    fn round_trip(
+        &self,
+        request: &JsonValue,
+        expected_op: &str,
+        vm: &mut dyn JniVmView,
+    ) -> std::result::Result<JsonValue, String> {
+        self.bridge().send_frame(request)?;
+        for _ in 0..=MAX_JNI_CALLBACKS_PER_CALL {
+            let frame = self.bridge().read_frame(RPC_TIMEOUT)?;
+            let op = frame
+                .get("op")
+                .and_then(JsonValue::as_string)
+                .unwrap_or_default();
+            if vm.vfs_rw_root().is_none() {
+                self.bridge().import_guest_vfs_exports(&frame, vm);
+            }
+            if op == expected_op {
+                return Ok(frame);
+            }
+            if op != "jni_callback" {
+                return Err(format!(
+                    "unexpected RPC op `{op}` from runidbg bridge (expected `{expected_op}`)"
+                ));
+            }
+            let reply = self.service_jni_callback(&frame, vm);
+            self.bridge().send_frame(&reply)?;
+        }
+        // The child is still blocked mid-call on the FIFO; tear it down so later RPCs cannot
+        // desynchronize or hang for `RPC_TIMEOUT`.
+        self.bridge().kill_child();
+        Err(format!(
+            "exceeded maximum {MAX_JNI_CALLBACKS_PER_CALL} JNI callbacks in a single native call"
+        ))
+    }
+
+    /// Runs the Java side of one `jni_callback` frame and builds its `jni_result` reply: the
+    /// outcome, the array arguments Java changed, and the paths it hid or created again.
+    pub(crate) fn service_jni_callback(
+        &self,
+        frame: &JsonValue,
+        vm: &mut dyn JniVmView,
+    ) -> JsonValue {
+        let callback = self.bridge().parse_jni_callback(frame);
+        let receiver_args = usize::from(callback.passes_receiver());
+        let outcome = execute_parsed_jni_callback(callback, vm);
+        let mutated = vm.take_mutated_args();
+        let whiteouts = vm.vfs_whiteouts();
+
+        let mut bridge = self.bridge();
+        let mut reply = bridge.encode_jni_callback_reply(outcome);
+        let mutated: Vec<JsonValue> = mutated
+            .into_iter()
+            .filter_map(|(idx, value)| {
+                let idx = i64::try_from(idx.checked_sub(receiver_args)?).ok()?;
+                Some(JsonValue::object([
+                    ("index", JsonValue::int(idx)),
+                    ("value", bridge.encode_wire_value(&value)),
+                ]))
+            })
+            .collect();
+        let (hidden, recreated) = bridge.whiteout_changes(whiteouts);
+        if let JsonValue::Object(fields) = &mut reply {
+            let strings = |v: Vec<String>| v.iter().map(|s| JsonValue::str(s)).collect();
+            for (key, items) in [
+                ("mutatedArgs", mutated),
+                ("whiteouts", strings(hidden)),
+                ("recreated", strings(recreated)),
+            ] {
+                if !items.is_empty() {
+                    fields.push((key.to_owned(), JsonValue::Array(items)));
+                }
+            }
+        }
+        reply
+    }
+}
+
+#[cfg(unix)]
+impl RunidbgBridge {
+    /// Stages the library `System.loadLibrary` / `System.load` names and returns its file name
+    /// under `libs/`.
+    fn resolve_library(
+        &mut self,
+        name_or_path: &str,
+        is_path: bool,
+        vm: &dyn JniVmView,
+    ) -> Result<String, Refusal> {
+        // `System.load(path)` of an ELF the app wrote (including an unlinked `/proc/.../fd/<N>`)
+        // loads those bytes, not an encrypted APK stub of the same name.
         let mut vfs_staged_name: Option<String> = None;
         if is_path {
-            let vfs_match = vm
-                .vfs_files()
-                .into_iter()
-                .find(|(p, bytes)| p == name_or_path && bytes.starts_with(b"\x7fELF"));
-            if let Some((_, bytes)) = vfs_match {
-                let staged_name =
+            let elf = vm
+                .vfs_read(name_or_path)
+                .filter(|bytes| bytes.starts_with(b"\x7fELF"));
+            if let Some(bytes) = elf {
+                let file_name =
                     normalize_library_filename(name_or_path, true).unwrap_or_else(|| {
                         let tail = name_or_path.rsplit('/').next().unwrap_or("vfs");
                         let clean: String = tail
@@ -2146,13 +2655,9 @@ impl JniBridgeHost for RunidbgBridge {
                             if clean.is_empty() { "mem" } else { &clean }
                         )
                     });
-                let dst = self.temp_dir.path().join("libs").join(&staged_name);
-                if std::fs::write(&dst, &bytes).is_err() {
-                    return Err(Refusal::new(
-                        Reason::Unmodelled,
-                        "failed to stage VFS native library",
-                    ));
-                }
+                let staged_name = self.stage_vfs_library(&file_name, &bytes).map_err(|_| {
+                    Refusal::new(Reason::Unmodelled, "failed to stage VFS native library")
+                })?;
                 self.staged_libs.insert(staged_name.clone());
                 vfs_staged_name = Some(staged_name);
             }
@@ -2193,13 +2698,38 @@ impl JniBridgeHost for RunidbgBridge {
             );
         }
 
-        self.sync_vfs(vm)?;
+        Ok(lib_name)
+    }
 
-        let req = JsonValue::object([
-            ("op", JsonValue::str("load")),
-            ("lib", JsonValue::str(&lib_name)),
-        ]);
-        let resp = match self.round_trip_with_callbacks(req.to_json(), "load_result", vm) {
+    /// Writes a library the app dropped under `libs/` and returns its name there. One whose file
+    /// name another library already took goes into a numbered subdirectory, so both can load.
+    fn stage_vfs_library(&self, file_name: &str, bytes: &[u8]) -> std::io::Result<String> {
+        let libs = self.temp_dir.path().join("libs");
+        let mut name = file_name.to_owned();
+        let mut copy = 1u32;
+        loop {
+            let dst = libs.join(&name);
+            match std::fs::read(&dst) {
+                Ok(existing) if existing == bytes => return Ok(name),
+                Ok(_) => {
+                    copy += 1;
+                    std::fs::create_dir_all(libs.join(copy.to_string()))?;
+                    name = format!("{copy}/{file_name}");
+                }
+                Err(_) => {
+                    std::fs::write(&dst, bytes)?;
+                    return Ok(name);
+                }
+            }
+        }
+    }
+
+    fn finish_load(
+        &mut self,
+        lib_name: &str,
+        resp: std::result::Result<JsonValue, String>,
+    ) -> Result<(), Refusal> {
+        let resp = match resp {
             Ok(v) => v,
             Err(err) => {
                 self.bridge_diagnostics.push(MissingEnv {
@@ -2218,6 +2748,14 @@ impl JniBridgeHost for RunidbgBridge {
                 .with_message(self.last_diag_summary()));
             }
         };
+
+        if let Some(regs) = resp.get("registeredNatives") {
+            collect_registered_natives(
+                regs,
+                &mut self.seen_registered_natives,
+                &mut self.captured_events,
+            );
+        }
 
         if resp.get("ok").and_then(JsonValue::as_bool) == Some(true) {
             Ok(())
@@ -2242,29 +2780,29 @@ impl JniBridgeHost for RunidbgBridge {
         }
     }
 
-    fn call_native(
-        &mut self,
-        call: &NativeCall,
-        vm: &mut dyn JniVmView,
-    ) -> Result<Option<WireValue>, Refusal> {
-        self.sync_vfs(vm)?;
-
+    fn encode_native_call(&mut self, call: &NativeCall) -> JsonValue {
         let jni_class = dex_class_to_slash(&call.class);
         let encoded_args: Vec<JsonValue> = call
             .args
             .iter()
             .map(|a| self.encode_wire_value(a))
             .collect();
-        let req = JsonValue::object([
+        JsonValue::object([
             ("op", JsonValue::str("call_native")),
             ("class", JsonValue::str(&jni_class)),
             ("name", JsonValue::str(&call.name)),
             ("sig", JsonValue::str(&call.descriptor)),
             ("is_static", JsonValue::Bool(call.is_static)),
             ("args", JsonValue::Array(encoded_args)),
-        ]);
+        ])
+    }
 
-        let resp = match self.round_trip_with_callbacks(req.to_json(), "call_result", vm) {
+    fn finish_native_call(
+        &mut self,
+        call: &NativeCall,
+        resp: std::result::Result<JsonValue, String>,
+    ) -> Result<NativeCallResult, Refusal> {
+        let resp = match resp {
             Ok(v) => v,
             Err(err) => {
                 self.bridge_diagnostics.push(MissingEnv {
@@ -2286,6 +2824,14 @@ impl JniBridgeHost for RunidbgBridge {
                 .with_message(self.last_diag_summary()));
             }
         };
+
+        if let Some(regs) = resp.get("registeredNatives") {
+            collect_registered_natives(
+                regs,
+                &mut self.seen_registered_natives,
+                &mut self.captured_events,
+            );
+        }
 
         if resp.get("ok").and_then(JsonValue::as_bool) != Some(true) {
             let err = resp
@@ -2310,17 +2856,46 @@ impl JniBridgeHost for RunidbgBridge {
             );
         }
 
-        let ret_ty = call.descriptor.rsplit_once(')').map_or("V", |(_, r)| r);
-        if ret_ty == "V" {
-            return Ok(None);
+        let mut mutated_args = Vec::new();
+        if let Some(muts) = resp.get("mutatedArgs") {
+            for m in muts.items() {
+                let Some(idx) = m
+                    .get("index")
+                    .and_then(JsonValue::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                else {
+                    continue;
+                };
+                if let Some(w) = m.get("value").and_then(|v| self.decode_wire_value(v, None)) {
+                    mutated_args.push((idx, w));
+                }
+            }
         }
-        let Some(val_json) = resp.get("value") else {
-            return Ok(None);
+        let thrown_exception = resp.get("exception").and_then(|e| {
+            let cls = e.get("className").and_then(JsonValue::as_string)?;
+            let msg = e
+                .get("message")
+                .and_then(JsonValue::as_string)
+                .unwrap_or_default();
+            Some((normalize_dex_class_desc(&cls), msg))
+        });
+
+        let ret_ty = call.descriptor.rsplit_once(')').map_or("V", |(_, r)| r);
+        let value = if ret_ty == "V" || thrown_exception.is_some() {
+            None
+        } else {
+            resp.get("value")
+                .and_then(|v| self.decode_wire_value(v, Some(ret_ty)))
         };
-        Ok(self.decode_wire_value(val_json, Some(ret_ty)))
+        Ok(NativeCallResult {
+            value,
+            mutated_args,
+            thrown_exception,
+        })
     }
 
-    fn take_diagnostics(&mut self) -> Vec<MissingEnv> {
+    /// Drains bridge + `runidbg` diagnostics.
+    pub(crate) fn take_diagnostics(&mut self) -> Vec<MissingEnv> {
         let mut out = std::mem::take(&mut self.bridge_diagnostics);
         if !self.alive {
             return out;
@@ -2351,13 +2926,15 @@ impl JniBridgeHost for RunidbgBridge {
         out
     }
 
-    fn take_artifacts(&mut self) -> Vec<EvalArtifact> {
+    /// Drains captured artifacts (guest DEX scan + rootfs sweep).
+    pub(crate) fn take_artifacts(&mut self) -> Vec<EvalArtifact> {
         self.scan_guest_dexes();
         self.sweep_rootfs_artifacts();
         std::mem::take(&mut self.captured_artifacts)
     }
 
-    fn take_events(&mut self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
+    /// Drains captured runtime events.
+    pub(crate) fn take_events(&mut self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
         std::mem::take(&mut self.captured_events)
     }
 }
@@ -2438,8 +3015,11 @@ fn sweep_rootfs_dir_into(
             if !meta.file_type().is_file() {
                 continue;
             }
-            // Skip pre-mounted base.apk and staged native libraries copied into /data/local/tmp.
-            if mounted_paths.iter().any(|m| m == &guest_path) {
+            // Skip pre-mounted base.apk, staged native libraries copied into /data/local/tmp, and
+            // the partitions no app can write, where runidbg puts its own system libraries.
+            if mounted_paths.iter().any(|m| m == &guest_path)
+                || dexrs_vm::is_system_partition(&guest_path)
+            {
                 continue;
             }
             if let Some(lib_name) = guest_path.strip_prefix("/data/local/tmp/") {
@@ -2499,8 +3079,10 @@ fn stage_native_libs(
     libs_dir: &Path,
     ctx: &dyn EvalApkContext,
     max_total_bytes: usize,
-) -> std::result::Result<BTreeSet<String>, String> {
+) -> std::result::Result<(BTreeSet<String>, bool), String> {
+    const OPEN: &[u8] = b"AAssetManager_open";
     let mut staged_libs = BTreeSet::new();
+    let mut reads_assets = false;
     let mut total_staged_bytes: usize = 0;
     for name in ctx.list_native_libs() {
         if !is_valid_native_lib_filename(&name) {
@@ -2517,10 +3099,46 @@ fn stage_native_libs(
             std::fs::write(&dst, &bytes)
                 .map_err(|e| format!("failed to extract native library `{name}`: {e}"))?;
             total_staged_bytes = next_total;
+            reads_assets |= bytes.windows(OPEN.len()).any(|w| w == OPEN);
             staged_libs.insert(name);
         }
     }
-    Ok(staged_libs)
+    Ok((staged_libs, reads_assets))
+}
+
+/// Extracts the APK's assets under `dir`, which the guest sees as `/assets`, where `runidbg`
+/// looks for what `AAssetManager_open` names. Assets past [`MAX_STAGED_ASSET_BYTES`] in all are
+/// left out, and native code finds them missing.
+#[cfg(unix)]
+fn stage_assets(dir: &Path, ctx: &dyn EvalApkContext) -> std::result::Result<(), String> {
+    let fail = |e: std::io::Error| format!("failed to stage APK assets for runidbg: {e}");
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let mut left = MAX_STAGED_ASSET_BYTES;
+    for entry in ctx.list_apk_entries() {
+        let Some(rel) = entry.strip_prefix("assets/") else {
+            continue;
+        };
+        let path = Path::new(rel);
+        if rel.is_empty()
+            || !path.components().all(|c| matches!(c, Component::Normal(_)))
+            || ctx.apk_entry_size(&entry).is_some_and(|size| size > left)
+        {
+            continue;
+        }
+        let Some(bytes) = ctx.read_apk_entry(&entry) else {
+            continue;
+        };
+        let Some(rest) = left.checked_sub(bytes.len() as u64) else {
+            continue;
+        };
+        left = rest;
+        let host = dir.join(path);
+        if let Some(parent) = host.parent() {
+            std::fs::create_dir_all(parent).map_err(fail)?;
+        }
+        std::fs::write(&host, &bytes).map_err(fail)?;
+    }
+    Ok(())
 }
 
 /// Converts `"Lpkg/Demo;"` to `"pkg/Demo"`.
@@ -2780,19 +3398,17 @@ fn stage_mounted_apk(root: &Path, bytes: &[u8]) -> std::result::Result<PathBuf, 
     Ok(dst)
 }
 
+/// Guest paths the staged `base.apk` is mounted at in the shared `runidbg` rootfs: the
+/// package's `ApplicationInfo.sourceDir` (same [`dexrs_vm::AppInstallPaths`] and package-name
+/// sanitizing as the `dexrs-vm` sandbox VFS, so both sides agree) plus the legacy
+/// `/data/app/base.apk` alias.
 #[cfg(unix)]
-fn build_apk_mount_paths(pkg_name: &str) -> Vec<String> {
-    let mut paths = Vec::with_capacity(2);
-    if !pkg_name.is_empty()
-        && !pkg_name.contains('/')
-        && !pkg_name.contains('\\')
-        && !pkg_name.contains('\0')
-        && !pkg_name.contains("..")
-    {
-        paths.push(format!("/data/app/{pkg_name}/base.apk"));
-    }
-    paths.push("/data/app/base.apk".to_owned());
-    paths
+fn build_apk_mount_paths(pkg_name: &str, sdk_int: i32) -> Vec<String> {
+    let pkg = dexrs_vm::vfs::sanitize_package_name(pkg_name);
+    vec![
+        dexrs_vm::AppInstallPaths::new(&pkg, sdk_int).base_apk(),
+        "/data/app/base.apk".to_owned(),
+    ]
 }
 
 /// Validates a recovered DEX buffer's magic (`dex\n035\0`–`dex\n041\0`), `file_size`,
@@ -2918,10 +3534,40 @@ fn read_and_unlink_dex_dump(
     (buf.len() <= MAX_GUEST_DEX_SINGLE_BYTES).then_some(buf)
 }
 
+/// Serializes a `dexrs-vm` [`DeviceProfile`] into a `runidbg` `DeviceProfileConfig` JSON object
+/// so native (`__system_property_get`, `/proc/*`, `uname`, `sysconf`, JNI `Build.*`) and Java
+/// (`android.os.Build`, `SystemProperties`, `Settings.Secure.ANDROID_ID`) stay 100% consistent
+/// across every device preset (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`).
+#[cfg(unix)]
+pub(crate) fn device_profile_to_json(device: DeviceProfile) -> JsonValue {
+    let abis = device.supported_abis();
+    let abi_primary = abis.first().copied().unwrap_or("arm64-v8a");
+    let abi_list = abis.join(",");
+    JsonValue::object([
+        ("preset", JsonValue::str(device.as_str())),
+        ("brand", JsonValue::str(device.brand())),
+        ("manufacturer", JsonValue::str(device.manufacturer())),
+        ("model", JsonValue::str(device.model())),
+        ("device", JsonValue::str(device.device())),
+        ("product", JsonValue::str(device.product())),
+        ("board", JsonValue::str(device.board())),
+        ("hardware", JsonValue::str(device.hardware())),
+        ("fingerprint", JsonValue::str(device.fingerprint())),
+        ("buildId", JsonValue::str(device.build_id())),
+        ("buildDisplay", JsonValue::str(device.display())),
+        ("androidRelease", JsonValue::str(device.android_release())),
+        ("sdkInt", JsonValue::int(i64::from(device.sdk_int()))),
+        ("abi", JsonValue::str(abi_primary)),
+        ("abiList", JsonValue::str(&abi_list)),
+        ("androidId", JsonValue::str(device.android_id())),
+    ])
+}
+
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn build_bridge_js(
     libs_dir: &Path,
+    assets_dir: Option<&Path>,
     dex_dump_dir: &Path,
     rootfs_dir: Option<&Path>,
     package_name: &str,
@@ -2966,6 +3612,10 @@ fn build_bridge_js(
     let config_json = JsonValue::object([
         ("libsDir", JsonValue::str(&libs_dir.to_string_lossy())),
         (
+            "assetsDir",
+            assets_dir.map_or(JsonValue::Null, |p| JsonValue::str(&p.to_string_lossy())),
+        ),
+        (
             "dexDumpDir",
             JsonValue::str(&dex_dump_dir.to_string_lossy()),
         ),
@@ -2973,6 +3623,7 @@ fn build_bridge_js(
         ("scriptDir", script_dir_json),
         ("packageName", JsonValue::str(package_name)),
         ("device", JsonValue::str(device.as_str())),
+        ("deviceProfile", device_profile_to_json(device)),
         ("sdkInt", JsonValue::int(i64::from(device.sdk_int()))),
         ("apkHostPath", apk_host_json),
         ("apkMountPaths", apk_mount_json),
@@ -2994,7 +3645,7 @@ fn build_bridge_js(
                 &std::env::var("DEXRS_RUNIDBG_MAX_INSNS")
                     .ok()
                     .and_then(|v| v.trim().parse::<u64>().ok())
-                    .unwrap_or(5_000_000)
+                    .unwrap_or(MAX_NATIVE_INSTRUCTIONS)
                     .to_string(),
             ),
         ),
@@ -3141,7 +3792,7 @@ mod tests {
         // Cap = 192 succeeds and stages all 3 libraries.
         let libs_dir2 = tmp.path().join("libs2");
         std::fs::create_dir(&libs_dir2).unwrap();
-        let staged = stage_native_libs(&libs_dir2, &ctx, 192).unwrap();
+        let (staged, _) = stage_native_libs(&libs_dir2, &ctx, 192).unwrap();
         assert_eq!(staged.len(), 3);
         assert!(staged.contains("liba.so"));
         assert!(staged.contains("libc.so"));
@@ -3174,9 +3825,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bridge_js_preserves_bigint_longs_rejects_fp_and_exact_overload_dispatch() {
-        let mount_paths = build_apk_mount_paths("com.example.app");
+        let mount_paths = build_apk_mount_paths("com.example.app", 34);
         let js = build_bridge_js(
             Path::new("/tmp/libs"),
+            None,
             Path::new("/tmp/dex_dumps"),
             None,
             "com.example.app",
@@ -3197,12 +3849,10 @@ mod tests {
             !js.contains("Number(BigInt.asUintN(64"),
             "must not truncate 64-bit long via Number()"
         );
-        // MAJOR 5: Floating-point args/returns fail closed explicitly
+        // Floating-point args/returns go through AAPCS64 `emu.callAapcs` (S/D registers).
         assert!(
-            js.contains(
-                "floating-point native JNI arguments/returns are not supported by runidbg bridge"
-            ),
-            "FP calls must fail closed"
+            js.contains("emu.callAapcs(targetAddr, intArgs, fpArgs, stackArgs)"),
+            "FP calls must use AAPCS64 call path"
         );
         // MAJOR 6: No signature-ignoring `nameHit` fallback
         assert!(
@@ -3322,15 +3972,17 @@ mod tests {
             synced_vfs: BTreeMap::new(),
             synced_vfs_gen: 0,
             synced_whiteouts: BTreeSet::new(),
-            synced_fd_lens: BTreeMap::new(),
+            synced_fds: BTreeMap::new(),
             alive: false,
             next_bridge_id: 1,
-            obj_handles: BTreeMap::new(),
+            obj_handles: Rc::new(RefCell::new(BTreeMap::new())),
+            obj_ids: HashMap::new(),
             bridge_diagnostics: Vec::new(),
             captured_artifacts: Vec::new(),
             captured_artifact_bytes: 0,
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
+            staged_wire_files: Vec::new(),
         };
 
         // MINOR 1: boolean[] encodes as "booleans" (NOT "bytes") and round-trips cleanly.
@@ -3388,7 +4040,8 @@ mod tests {
             ("sig", JsonValue::str("()I")),
             ("isStatic", JsonValue::Bool(true)),
         ]);
-        let _ = bridge.dispatch_jni_callback(&msg_method, &mut vm);
+        let host = RunidbgHost::new(bridge);
+        let _ = host.service_jni_callback(&msg_method, &mut vm);
         assert_eq!(
             vm.field_calls, 0,
             "GetStaticMethodID must not call get_field"
@@ -3402,7 +4055,7 @@ mod tests {
             ("sig", JsonValue::str("I")),
             ("isStatic", JsonValue::Bool(true)),
         ]);
-        let _ = bridge.dispatch_jni_callback(&msg_field, &mut vm);
+        let _ = host.service_jni_callback(&msg_field, &mut vm);
         assert_eq!(vm.field_calls, 1, "GetStaticIntField must call get_field");
     }
 
@@ -3558,15 +4211,17 @@ mod tests {
             synced_vfs: BTreeMap::new(),
             synced_vfs_gen: 0,
             synced_whiteouts: BTreeSet::new(),
-            synced_fd_lens: BTreeMap::new(),
+            synced_fds: BTreeMap::new(),
             alive: true,
             next_bridge_id: 1,
-            obj_handles: BTreeMap::new(),
+            obj_handles: Rc::new(RefCell::new(BTreeMap::new())),
+            obj_ids: HashMap::new(),
             bridge_diagnostics: Vec::new(),
             captured_artifacts: Vec::new(),
             captured_artifact_bytes: 0,
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
+            staged_wire_files: Vec::new(),
         };
 
         // 1. Sync a small file (`<= 4 MiB`) -> inline `vfs_write`.
@@ -3677,16 +4332,31 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bridge_js_contains_apk_mount_and_dex_scanner_contract() {
-        let mount_paths = build_apk_mount_paths("com.example.unpacker");
+        // Pre-API-30 devices keep the flat `/data/app/<pkg>` layout.
         assert_eq!(
-            mount_paths,
+            build_apk_mount_paths("com.example.unpacker", 29),
             vec![
                 "/data/app/com.example.unpacker/base.apk".to_owned(),
                 "/data/app/base.apk".to_owned()
             ]
         );
+        // API 30+: the same randomized `sourceDir` the dexrs-vm sandbox exposes.
+        let install = dexrs_vm::AppInstallPaths::new("com.example.unpacker", 34);
+        assert!(install.code_dir().starts_with("/data/app/~~"));
+        let mount_paths = build_apk_mount_paths("com.example.unpacker", 34);
+        assert_eq!(
+            mount_paths,
+            vec![install.base_apk(), "/data/app/base.apk".to_owned()]
+        );
+        assert_eq!(
+            dexrs_vm::SandboxVfs::with_sdk("com.example.unpacker", 34)
+                .app_install()
+                .base_apk(),
+            mount_paths[0]
+        );
         let js = build_bridge_js(
             Path::new("/tmp/libs"),
+            None,
             Path::new("/tmp/dex_dumps"),
             None,
             "com.example.unpacker",
@@ -3699,9 +4369,10 @@ mod tests {
             None,
         );
         assert!(js.contains("\"apkHostPath\":\"/tmp/base.apk\""));
-        assert!(js.contains(
-            "\"apkMountPaths\":[\"/data/app/com.example.unpacker/base.apk\",\"/data/app/base.apk\"]"
-        ));
+        assert!(js.contains(&format!(
+            "\"apkMountPaths\":[\"{}\",\"/data/app/base.apk\"]",
+            install.base_apk()
+        )));
         assert!(js.contains("\"dexDumpDir\":\"/tmp/dex_dumps\""));
         assert!(js.contains("fs.readBytes(CONFIG.apkHostPath)"));
         assert!(js.contains("msg.op === \"scan_dex\""));
@@ -3908,5 +4579,424 @@ mod tests {
                 && &*a.path == "/data/user/0/com.app/files/stage2.dex"
                 && a.bytes == dex_bytes
         }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn all_device_presets_and_aliases_emit_consistent_runidbg_bridge_profiles() {
+        let presets = [
+            (
+                DeviceProfile::Pixel8Pro,
+                &["default", "pixel8pro", "pixel-8-pro", "husky"][..],
+            ),
+            (DeviceProfile::Pixel5, &["pixel5", "pixel-5", "redfin"][..]),
+            (
+                DeviceProfile::S24Ultra,
+                &[
+                    "s24ultra",
+                    "s24-ultra",
+                    "galaxy-s24-ultra",
+                    "samsung_s24_ultra",
+                    "e3q",
+                ][..],
+            ),
+            (
+                DeviceProfile::Xiaomi14,
+                &["xiaomi14", "xiaomi-14", "houji"][..],
+            ),
+        ];
+        for (expected, aliases) in presets {
+            for &alias in aliases {
+                assert_eq!(DeviceProfile::from_name(alias), Some(expected));
+                assert_eq!(
+                    crate::commands::eval::parse_device_preset(alias).unwrap(),
+                    expected.as_str()
+                );
+            }
+            let obj = device_profile_to_json(expected);
+            assert_eq!(
+                obj.get("preset").and_then(JsonValue::as_string),
+                Some(expected.as_str().to_owned())
+            );
+            assert_eq!(
+                obj.get("model").and_then(JsonValue::as_string),
+                Some(expected.model().to_owned())
+            );
+            assert_eq!(
+                obj.get("fingerprint").and_then(JsonValue::as_string),
+                Some(expected.fingerprint().to_owned())
+            );
+            assert_eq!(
+                obj.get("androidRelease").and_then(JsonValue::as_string),
+                Some(expected.android_release().to_owned())
+            );
+            assert_eq!(
+                obj.get("sdkInt").and_then(JsonValue::as_i64),
+                Some(i64::from(expected.sdk_int()))
+            );
+            assert_eq!(
+                obj.get("androidId").and_then(JsonValue::as_string),
+                Some(expected.android_id().to_owned())
+            );
+            let js = build_bridge_js(
+                Path::new("/tmp/libs"),
+                None,
+                Path::new("/tmp/dex"),
+                None,
+                "com.example.app",
+                expected,
+                None,
+                &[],
+                &[],
+                None,
+                None,
+                None,
+            );
+            assert!(
+                js.contains("\"deviceProfile\":"),
+                "bridge JS missing deviceProfile for {expected:?}"
+            );
+            assert!(
+                js.contains(expected.fingerprint()),
+                "bridge JS missing fingerprint for {expected:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_parsed_jni_callback_routes_unbound_init_to_void_bind_and_class_receiver() {
+        struct RecordingVm {
+            new_obj_calls: Vec<(String, String)>,
+            method_calls: Vec<(String, String, String, bool, Vec<WireValue>)>,
+        }
+        impl JniVmView for RecordingVm {
+            fn call_method(
+                &mut self,
+                class: &str,
+                name: &str,
+                descriptor: &str,
+                is_static: bool,
+                args: &[WireValue],
+            ) -> Result<Option<WireValue>, Refusal> {
+                self.method_calls.push((
+                    class.to_owned(),
+                    name.to_owned(),
+                    descriptor.to_owned(),
+                    is_static,
+                    args.to_vec(),
+                ));
+                Ok(Some(WireValue::Int(42)))
+            }
+            fn new_object(
+                &mut self,
+                class: &str,
+                ctor_descriptor: &str,
+                _args: &[WireValue],
+            ) -> Result<WireValue, Refusal> {
+                self.new_obj_calls
+                    .push((class.to_owned(), ctor_descriptor.to_owned()));
+                Ok(WireValue::Object {
+                    ty: class.into(),
+                    build: Vec::new(),
+                })
+            }
+            fn get_field(
+                &mut self,
+                _class: &str,
+                _name: &str,
+                _descriptor: &str,
+                _is_static: bool,
+                _receiver: Option<&WireValue>,
+            ) -> Result<WireValue, Refusal> {
+                Ok(WireValue::Null("Ljava/lang/Object;".into()))
+            }
+            fn set_field(
+                &mut self,
+                _class: &str,
+                _name: &str,
+                _descriptor: &str,
+                _is_static: bool,
+                _receiver: Option<&WireValue>,
+                _value: &WireValue,
+            ) -> Result<(), Refusal> {
+                Ok(())
+            }
+            fn has_class(&self, class: &str) -> bool {
+                class == "Lcom/example/Target;"
+            }
+            fn vfs_files(&self) -> Vec<(String, Vec<u8>)> {
+                Vec::new()
+            }
+            fn vfs_import(&mut self, _path: &str, _bytes: &[u8]) -> bool {
+                false
+            }
+            fn vfs_whiteouts(&self) -> Vec<String> {
+                Vec::new()
+            }
+            fn vfs_rw_root(&self) -> Option<&Path> {
+                None
+            }
+        }
+
+        let mut vm = RecordingVm {
+            new_obj_calls: Vec::new(),
+            method_calls: Vec::new(),
+        };
+
+        // 1. FindClass
+        let fc = execute_parsed_jni_callback(
+            ParsedJniCallback {
+                kind: "FindClass".to_owned(),
+                class_desc: "Lcom/example/Target;".to_owned(),
+                name: String::new(),
+                sig: String::new(),
+                is_static: true,
+                had_bridge_id: false,
+                this_wire: None,
+                decoded_args: Vec::new(),
+            },
+            &mut vm,
+        );
+        assert!(matches!(
+            fc,
+            JniCallbackOutcome::Value(WireValue::Boolean(true))
+        ));
+
+        // 2. Unbound CallVoidMethod("<init>") -> new_object + VoidBind
+        let init_unbound = execute_parsed_jni_callback(
+            ParsedJniCallback {
+                kind: "CallVoidMethod".to_owned(),
+                class_desc: "Ldalvik/system/InMemoryDexClassLoader;".to_owned(),
+                name: "<init>".to_owned(),
+                sig: "([Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V".to_owned(),
+                is_static: false,
+                had_bridge_id: false,
+                this_wire: None,
+                decoded_args: Vec::new(),
+            },
+            &mut vm,
+        );
+        assert!(matches!(
+            init_unbound,
+            JniCallbackOutcome::VoidBind(WireValue::Object { .. })
+        ));
+        assert_eq!(vm.new_obj_calls.len(), 1);
+        assert!(vm.method_calls.is_empty());
+
+        // 3. Bound CallVoidMethod("<init>") -> regular call_method
+        let init_bound = execute_parsed_jni_callback(
+            ParsedJniCallback {
+                kind: "CallVoidMethod".to_owned(),
+                class_desc: "Ljava/lang/StringBuilder;".to_owned(),
+                name: "<init>".to_owned(),
+                sig: "()V".to_owned(),
+                is_static: false,
+                had_bridge_id: true,
+                this_wire: Some(WireValue::Object {
+                    ty: "Ljava/lang/StringBuilder;".into(),
+                    build: Vec::new(),
+                }),
+                decoded_args: Vec::new(),
+            },
+            &mut vm,
+        );
+        assert!(matches!(
+            init_bound,
+            JniCallbackOutcome::Value(WireValue::Int(42))
+        ));
+        assert_eq!(vm.method_calls.len(), 1);
+        assert_eq!(vm.method_calls[0].0, "Ljava/lang/StringBuilder;");
+        assert_eq!(vm.method_calls[0].1, "<init>");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_js_and_script_tail_expose_stage2_and_jni_bridge_contracts() {
+        let js = build_bridge_js(
+            Path::new("/tmp/libs"),
+            None,
+            Path::new("/tmp/dex"),
+            None,
+            "com.example.app",
+            DeviceProfile::Pixel8Pro,
+            None,
+            &[],
+            &[],
+            Some("console.log('hi');"),
+            None,
+            None,
+        );
+        for needle in [
+            "function resetBridgeHandles()",
+            "bytes_host",
+            "object_array",
+            "bind_bridge_id",
+            "thisWire",
+            "info.name === \"intern\"",
+            "function encodeBytesToWire(",
+            "function slashToDex(",
+            "dex_sync_natives",
+            "jniOnLoad(mod)",
+            "registeredNatives()",
+            "syncNatives(loadedLib)",
+            "host_paths",
+            "classOf(cls)",
+        ] {
+            assert!(
+                js.contains(needle),
+                "generated script bridge missing `{needle}`"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_jni_callback_and_wire_decode_bytes_host_object_array_and_class_receiver() {
+        use std::os::unix::fs::symlink;
+
+        let temp_dir = RunidbgTempDir::create().unwrap();
+        let req_fifo = temp_dir.path().join("req.fifo");
+        let resp_fifo = temp_dir.path().join("resp.fifo");
+        let child = Command::new("true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut bridge = RunidbgBridge {
+            temp_dir,
+            req_fifo,
+            resp_fifo,
+            child,
+            stderr_buf: Arc::new(Mutex::new(Vec::new())),
+            stderr_thread: None,
+            stdout_buf: Arc::new(Mutex::new(Vec::new())),
+            stdout_thread: None,
+            staged_libs: BTreeSet::new(),
+            mounted_paths: Vec::new(),
+            synced_vfs: BTreeMap::new(),
+            synced_vfs_gen: 0,
+            synced_whiteouts: BTreeSet::new(),
+            synced_fds: BTreeMap::new(),
+            alive: false,
+            next_bridge_id: 1,
+            obj_handles: Rc::new(RefCell::new(BTreeMap::new())),
+            obj_ids: HashMap::new(),
+            bridge_diagnostics: Vec::new(),
+            captured_artifacts: Vec::new(),
+            captured_artifact_bytes: 0,
+            captured_events: Vec::new(),
+            seen_registered_natives: BTreeSet::new(),
+            staged_wire_files: Vec::new(),
+        };
+
+        // 1. Valid `bytes_host` inside `dex_dumps/` is read and unlinked immediately.
+        let dump_dir = bridge.temp_dir.dex_dump_dir().to_path_buf();
+        let spill = dump_dir.join("jni_bytes_0.bin");
+        std::fs::write(&spill, [0xde, 0xad, 0xbe, 0xef]).unwrap();
+        let decoded = bridge
+            .decode_wire_value(
+                &JsonValue::object([
+                    ("t", JsonValue::str("bytes_host")),
+                    ("host_path", JsonValue::str(spill.to_str().unwrap())),
+                ]),
+                Some("[B"),
+            )
+            .expect("valid bytes_host should decode");
+        assert_eq!(
+            decoded,
+            WireValue::Array(WireArray::Byte(vec![-34, -83, -66, -17]))
+        );
+        assert!(!spill.exists(), "bytes_host spill file must be unlinked");
+
+        // 2. Traversal and symlink `bytes_host` paths must be rejected without touching targets.
+        let outside = bridge.temp_dir.path().join("secret.bin");
+        std::fs::write(&outside, b"top-secret").unwrap();
+        let link = dump_dir.join("jni_bytes_link.bin");
+        symlink(&outside, &link).unwrap();
+        assert!(
+            bridge
+                .decode_wire_value(
+                    &JsonValue::object([
+                        ("t", JsonValue::str("bytes_host")),
+                        ("host_path", JsonValue::str(link.to_str().unwrap())),
+                    ]),
+                    Some("[B"),
+                )
+                .is_none()
+        );
+        assert!(outside.exists(), "symlink target must remain intact");
+        let trav = format!("{}/../secret.bin", dump_dir.display());
+        assert!(
+            bridge
+                .decode_wire_value(
+                    &JsonValue::object([
+                        ("t", JsonValue::str("bytes_host")),
+                        ("host_path", JsonValue::str(&trav)),
+                    ]),
+                    Some("[B"),
+                )
+                .is_none()
+        );
+
+        // 3. `object_array`, `class`, and large `bytes_host` encode/decode round-trip.
+        let arr_wire = WireValue::Array(WireArray::Ref {
+            ty: "[Ljava/lang/Object;".into(),
+            items: vec![
+                WireValue::Class("Lcom/example/Target;".into()),
+                WireValue::Null("Ljava/lang/Object;".into()),
+            ],
+        });
+        let arr_json = bridge.encode_wire_value(&arr_wire);
+        assert_eq!(
+            arr_json.get("t").and_then(JsonValue::as_string).as_deref(),
+            Some("object_array")
+        );
+        let arr_roundtrip = bridge
+            .decode_wire_value(&arr_json, Some("[Ljava/lang/Object;"))
+            .unwrap();
+        assert_eq!(arr_roundtrip, arr_wire);
+
+        let large_bytes = WireValue::Array(WireArray::Byte(vec![0x5a_i8; 300_000]));
+        let large_json = bridge.encode_wire_value(&large_bytes);
+        assert_eq!(
+            large_json
+                .get("t")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
+            Some("bytes_host")
+        );
+        let large_roundtrip = bridge
+            .decode_wire_value(&large_json, Some("[B"))
+            .expect("symmetric bytes_host encode->decode should round-trip");
+        assert_eq!(large_roundtrip, large_bytes);
+
+        // 4. `parse_jni_callback` decodes `thisWire` and normalizes `jclass` instance calls to
+        //    `Ljava/lang/Class;`, while preserving explicit `Ljava/lang/Object;` calls.
+        let cb_msg = JsonValue::object([
+            ("op", JsonValue::str("jni_callback")),
+            ("kind", JsonValue::str("CallObjectMethod")),
+            ("className", JsonValue::str("com/example/Target")),
+            ("thisObj", JsonValue::int(268_435_579)),
+            ("thisBridgeId", JsonValue::Null),
+            (
+                "thisWire",
+                JsonValue::object([
+                    ("t", JsonValue::str("class")),
+                    ("ty", JsonValue::str("Lcom/example/Target;")),
+                ]),
+            ),
+            ("name", JsonValue::str("getInterfaces")),
+            ("sig", JsonValue::str("()[Ljava/lang/Class;")),
+            ("isStatic", JsonValue::Bool(false)),
+            ("args", JsonValue::Array(Vec::new())),
+        ]);
+        let parsed = bridge.parse_jni_callback(&cb_msg);
+        assert_eq!(parsed.class_desc, "Ljava/lang/Class;");
+        assert_eq!(
+            parsed.this_wire,
+            Some(WireValue::Class("Lcom/example/Target;".into()))
+        );
     }
 }

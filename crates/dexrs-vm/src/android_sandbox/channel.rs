@@ -6,6 +6,8 @@ use super::{
     AndroidObj, ArrData, EvalResult, EvalValue, Evaluator, ObjId, Reason, Refusal, refuse,
 };
 
+use crate::registry::support::{IAE, arg, long};
+
 const RAF: &str = "Ljava/io/RandomAccessFile;";
 const CHANNEL: &str = "Ljava/nio/channels/FileChannel;";
 const LOCK: &str = "Ljava/nio/channels/FileLock;";
@@ -524,6 +526,13 @@ impl Evaluator<'_, '_> {
                     Ok(Some(recv))
                 })()
             }
+            ("read" | "write", "(Ljava/nio/ByteBuffer;)I" | "(Ljava/nio/ByteBuffer;J)I") => {
+                self.channel_transfer(recv_id, name, args)
+            }
+            ("map", _) => self.channel_map(recv_id, args),
+            ("transferTo", "(JJLjava/nio/channels/WritableByteChannel;)J") => {
+                self.channel_transfer_to(recv_id, args)
+            }
             (
                 "lock" | "tryLock",
                 "()Ljava/nio/channels/FileLock;" | "(JJZ)Ljava/nio/channels/FileLock;",
@@ -565,6 +574,145 @@ impl Evaluator<'_, '_> {
             })(),
             _ => return None,
         })
+    }
+
+    /// `n` bytes at `at` of the stream a channel belongs to, fewer at its end.
+    fn channel_bytes(&self, owner: ObjId, at: usize, n: usize) -> EvalResult<Vec<u8>> {
+        let slice = |data: &[u8]| {
+            let from = at.min(data.len());
+            let to = from.saturating_add(n).min(data.len());
+            data.get(from..to).unwrap_or(&[]).to_vec()
+        };
+        match self.android_obj_by_id(owner) {
+            Some(AndroidObj::RandomAccessFile { path, .. }) => Ok(slice(&self.raf_bytes(path))),
+            Some(AndroidObj::FileInputStream { data, .. }) => Ok(slice(data)),
+            _ => refuse(Reason::Unmodelled, "read of a write-only FileChannel"),
+        }
+    }
+
+    /// Moves the position of the stream a channel belongs to.
+    fn set_channel_pos(&mut self, owner: ObjId, to: usize) {
+        if let Some(
+            AndroidObj::RandomAccessFile { pos, .. } | AndroidObj::FileInputStream { pos, .. },
+        ) = self.android_obj_by_id_mut(owner)
+        {
+            *pos = to;
+        }
+    }
+
+    /// `FileChannel.read` and `write` of a `ByteBuffer`, at the channel's position or at an
+    /// explicit one, which leaves the channel's alone.
+    fn channel_transfer(
+        &mut self,
+        recv_id: ObjId,
+        name: &str,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let (owner, closed) = self.channel_state(recv_id)?;
+        self.channel_open_check(closed)?;
+        let buf = arg(args, 1);
+        let (size, pos) = self.channel_size_pos(owner)?;
+        let at = match args.get(2) {
+            None => pos,
+            Some(_) => match usize::try_from(long(args, 2)?) {
+                Ok(at) => at,
+                Err(_) => return self.throw_java(IAE, Some("Negative position")),
+            },
+        };
+        let absolute = args.len() > 2;
+        if name == "read" {
+            let room = self.buffer_room(&buf)?;
+            if room == 0 {
+                return Ok(Some(EvalValue::I32(0)));
+            }
+            if at >= size {
+                return Ok(Some(EvalValue::I32(-1)));
+            }
+            let bytes = self.channel_bytes(owner, at, room)?;
+            self.buffer_fill(&buf, &bytes)?;
+            if !absolute {
+                self.set_channel_pos(owner, at + bytes.len());
+            }
+            return Ok(Some(EvalValue::I32(bytes.len() as i32)));
+        }
+        let bytes = self.buffer_drain(&buf)?;
+        self.channel_write(owner, at, &bytes)?;
+        if absolute {
+            self.set_channel_pos(owner, pos);
+        }
+        Ok(Some(EvalValue::I32(bytes.len() as i32)))
+    }
+
+    fn channel_write(&mut self, owner: ObjId, at: usize, bytes: &[u8]) -> EvalResult<()> {
+        match self.android_obj_by_id(owner) {
+            Some(AndroidObj::RandomAccessFile { .. }) => {
+                self.raf_set_pos(owner, at);
+                self.raf_write_bytes(owner, bytes).map(|_| ())
+            }
+            Some(AndroidObj::FileOutputStream { path, .. }) => {
+                let path = path.clone();
+                if at != self.raf_bytes(&path).len() {
+                    return refuse(Reason::Unmodelled, "FileChannel.write before the end");
+                }
+                self.charge(bytes.len() as u64)?;
+                match &mut self.sandbox {
+                    Some(sb) => sb.vfs.write_bytes(&path, bytes, true),
+                    None => refuse(Reason::Unmodelled, "FileChannel without a sandbox"),
+                }
+            }
+            _ => self.throw_java("Ljava/nio/channels/NonWritableChannelException;", None),
+        }
+    }
+
+    /// `FileChannel.map`: the bytes of the region as they are now, for reading.
+    fn channel_map(&mut self, recv_id: ObjId, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let (owner, closed) = self.channel_state(recv_id)?;
+        self.channel_open_check(closed)?;
+        let mode = self.display(&arg(args, 1))?;
+        if String::from_utf16_lossy(&mode) != "READ_ONLY" {
+            return refuse(Reason::Unmodelled, "FileChannel.map for writing");
+        }
+        let region = (
+            usize::try_from(long(args, 2)?),
+            usize::try_from(long(args, 3)?),
+        );
+        let (Ok(at), Ok(n)) = region else {
+            return self.throw_java(IAE, Some("Negative position or size"));
+        };
+        let bytes = self.channel_bytes(owner, at, n)?;
+        if bytes.len() < n {
+            return self.throw_java(
+                "Ljava/io/IOException;",
+                Some("Channel not open for writing - cannot extend file to required size"),
+            );
+        }
+        let buf = self.new_byte_buffer(&bytes, true)?;
+        self.java_call(&buf, "asReadOnlyBuffer", "()Ljava/nio/ByteBuffer;", &[])
+    }
+
+    /// `FileChannel.transferTo(position, count, target)`.
+    fn channel_transfer_to(
+        &mut self,
+        recv_id: ObjId,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let (owner, closed) = self.channel_state(recv_id)?;
+        self.channel_open_check(closed)?;
+        let region = (
+            usize::try_from(long(args, 1)?),
+            usize::try_from(long(args, 2)?),
+        );
+        let (Ok(at), Ok(n)) = region else {
+            return self.throw_java(IAE, None);
+        };
+        let bytes = self.channel_bytes(owner, at, n)?;
+        let count = bytes.len() as i64;
+        let buf = self.new_byte_buffer(&bytes, false)?;
+        self.java_call(&arg(args, 3), "write", "(Ljava/nio/ByteBuffer;)I", &[buf])?;
+        Ok(Some(EvalValue::I64(count)))
     }
 
     pub(super) fn try_file_lock_call(

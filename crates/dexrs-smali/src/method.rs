@@ -1797,10 +1797,26 @@ impl<'a> Printer<'_, 'a> {
                     (a.width, a.count)
                 };
                 if count > 0 && !matches!(width, 1 | 2 | 4 | 8) {
-                    return Err(Error::Malformed {
-                        at: self.scratch.code_off,
-                        what: "array-data element width other than 1, 2, 4 or 8",
-                    });
+                    // No array takes such elements and `smali` cannot write them, so the bytes
+                    // go in a comment: packers append such payloads, which no instruction
+                    // refers to, to make tools reject the class.
+                    out.begin_comment();
+                    write!(out, ".array-data {width}")?;
+                    if self.options.offsets {
+                        write!(out, "    # @0x{pos:x}")?;
+                    }
+                    out.write_char('\n')?;
+                    out.indent(4);
+                    for element in a.raw_elements() {
+                        for byte in element {
+                            write!(out, "{byte:02x}")?;
+                        }
+                        out.write_char('\n')?;
+                    }
+                    out.deindent(4);
+                    out.write_str(".end array-data")?;
+                    out.end_comment();
+                    return Ok(());
                 }
                 write!(out, ".array-data {width}")?;
                 if self.options.offsets {

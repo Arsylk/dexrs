@@ -29,6 +29,7 @@
 
 pub(crate) mod android_packer_sdk;
 pub mod android_sandbox;
+pub mod app_install;
 pub(crate) mod env;
 pub mod eval;
 pub mod facts;
@@ -53,6 +54,7 @@ pub mod vfs;
 pub const STAGE2_DEX_LABEL_PREFIX: &str = "stage2:";
 
 pub use android_sandbox::{MAX_ANDROID_JSON_NODES, PrefValue};
+pub use app_install::AppInstallPaths;
 pub use dexrs_plugin::{
     EvalArtifact, EvalArtifactKind, EvalCapturedEvent, EvalEventKind, EvalHttpMock, StageFacts,
     WireArray, WireValue,
@@ -69,7 +71,8 @@ pub use facts::{
 pub use options::DeobfOptions;
 pub use policy::{
     DEFAULT_TRACE_LIMIT, DeviceProfile, EvalMode, HookAction, HookCall, JniBridgeHost, JniVmView,
-    MemberKey, MethodWire, NativeCall, SandboxHookHost, SandboxPolicy, TraceConfig, VmPolicy,
+    MAX_JNI_REENTRY_DEPTH, MemberKey, MethodWire, NativeCall, NativeCallResult, SandboxHookHost,
+    SandboxPolicy, TraceConfig, VmPolicy,
 };
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use refusal::{EvalResult, Reason, Refusal, RefusalNote, refuse};
@@ -90,5 +93,5 @@ pub use value::{
 };
 pub use vfs::{
     MAX_CAPTURED_ARTIFACTS, MAX_VFS_FILES, MAX_VFS_TOTAL_BYTES, MAX_ZIP_ENTRIES,
-    MAX_ZIP_ENTRY_BYTES, SandboxVfs, ZipEntryInfo, ZipReadError,
+    MAX_ZIP_ENTRY_BYTES, SandboxVfs, ZipEntryInfo, ZipReadError, is_system_partition,
 };

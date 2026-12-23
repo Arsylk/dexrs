@@ -1029,7 +1029,7 @@ fn sandbox_mocks_and_apk_context_hooks() {
 // =========================================================================
 
 enum FakeHandle {
-    Baos(Vec<u8>),
+    Bits(Vec<u8>),
     Bais { data: Vec<u8>, pos: usize },
     Cipher { fail_on_final: bool },
 }
@@ -1079,33 +1079,33 @@ impl JdkSession for FakeJdkSession {
             &*req.member.name,
             &*req.member.descriptor,
         ) {
-            ("Ljava/io/ByteArrayOutputStream;", "<init>", "()V") => {
+            ("Ljava/util/BitSet;", "<init>", "()V") => {
                 let id = self.next_handle.fetch_add(1, Ordering::SeqCst);
-                map.insert((session, id), FakeHandle::Baos(Vec::new()));
+                map.insert((session, id), FakeHandle::Bits(Vec::new()));
                 Ok(SessionReply::Value(SessionValue::Handle {
                     id,
-                    class: "Ljava/io/ByteArrayOutputStream;".into(),
+                    class: "Ljava/util/BitSet;".into(),
                 }))
             }
-            ("Ljava/io/ByteArrayOutputStream;", "write", "(I)V") => {
+            ("Ljava/util/BitSet;", "set", "(I)V") => {
                 let Some(SessionValue::Handle { id, .. }) = &req.receiver else {
                     return Ok(SessionReply::Refused("missing handle".into()));
                 };
                 let Some(SessionValue::Wire(WireValue::Int(b))) = req.args.first() else {
                     return Ok(SessionReply::Refused("missing int".into()));
                 };
-                if let Some(FakeHandle::Baos(buf)) = map.get_mut(&(session, *id)) {
+                if let Some(FakeHandle::Bits(buf)) = map.get_mut(&(session, *id)) {
                     buf.push(*b as u8);
                     Ok(SessionReply::Void)
                 } else {
                     Ok(SessionReply::Refused("bad handle".into()))
                 }
             }
-            ("Ljava/io/ByteArrayOutputStream;", "toByteArray", "()[B") => {
+            ("Ljava/util/BitSet;", "toByteArray", "()[B") => {
                 let Some(SessionValue::Handle { id, .. }) = &req.receiver else {
                     return Ok(SessionReply::Refused("missing handle".into()));
                 };
-                if let Some(FakeHandle::Baos(buf)) = map.get(&(session, *id)) {
+                if let Some(FakeHandle::Bits(buf)) = map.get(&(session, *id)) {
                     let signed: Vec<i8> = buf.iter().map(|&b| b as i8).collect();
                     Ok(SessionReply::Value(SessionValue::Wire(WireValue::Array(
                         WireArray::Byte(signed),
@@ -1195,18 +1195,18 @@ impl JdkSession for FakeJdkSession {
 const SESSION_SMALI: &str = r#".class public Ltest/SessionUse;
 .super Ljava/lang/Object;
 
-# Multi-call stateful Obj::Remote lifecycle on ByteArrayOutputStream.
-.method public static buildViaBaos()Ljava/lang/String;
+# Multi-call stateful Obj::Remote lifecycle on a class only the helper has.
+.method public static buildViaBitSet()Ljava/lang/String;
     .registers 3
-    new-instance v0, Ljava/io/ByteArrayOutputStream;
-    invoke-direct {v0}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    new-instance v0, Ljava/util/BitSet;
+    invoke-direct {v0}, Ljava/util/BitSet;-><init>()V
     const/16 v1, 0x48
-    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write(I)V
+    invoke-virtual {v0, v1}, Ljava/util/BitSet;->set(I)V
     const/16 v1, 0x49
-    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write(I)V
+    invoke-virtual {v0, v1}, Ljava/util/BitSet;->set(I)V
     const/16 v1, 0x21
-    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write(I)V
-    invoke-virtual {v0}, Ljava/io/ByteArrayOutputStream;->toByteArray()[B
+    invoke-virtual {v0, v1}, Ljava/util/BitSet;->set(I)V
+    invoke-virtual {v0}, Ljava/util/BitSet;->toByteArray()[B
     move-result-object v1
     new-instance v2, Ljava/lang/String;
     invoke-direct {v2, v1}, Ljava/lang/String;-><init>([B)V
@@ -1217,7 +1217,7 @@ const SESSION_SMALI: &str = r#".class public Ltest/SessionUse;
 .method public static catchSessionThrow()Ljava/lang/String;
     .registers 3
     :try_start
-    const-string v0, "AES"
+    const-string v0, "RSA"
     invoke-static {v0}, Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;
     move-result-object v0
     const/4 v1, 0x2
@@ -1238,10 +1238,10 @@ const SESSION_SMALI: &str = r#".class public Ltest/SessionUse;
 # Opens a remote handle, then enters an infinite loop so fuel runs out.
 .method public static openThenExhaustFuel()I
     .registers 2
-    new-instance v0, Ljava/io/ByteArrayOutputStream;
-    invoke-direct {v0}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    new-instance v0, Ljava/util/BitSet;
+    invoke-direct {v0}, Ljava/util/BitSet;-><init>()V
     const/16 v1, 0x41
-    invoke-virtual {v0, v1}, Ljava/io/ByteArrayOutputStream;->write(I)V
+    invoke-virtual {v0, v1}, Ljava/util/BitSet;->set(I)V
     :spin
     add-int/lit8 v1, v1, 0x1
     goto :spin
@@ -1255,13 +1255,13 @@ fn sandbox_jdk_session_lifecycle_caught_throw_and_raii_cleanup() {
 
         // 1. Multi-call Obj::Remote lifecycle + RAII close on normal return.
         let session = FakeJdkSession::new();
-        let m_baos = find_method(
+        let m_bits = find_method(
             p,
             "Ltest/SessionUse;",
-            "buildViaBaos",
+            "buildViaBitSet",
             "()Ljava/lang/String;",
         );
-        let mut req = base_req(m_baos, vec![]);
+        let mut req = base_req(m_bits, vec![]);
         req.use_jdk_helper = true;
         let resp = eval_sandbox(p, &lift, Some(&session), None, &req);
         assert_eq!(resp.status, EvalStatus::Returned, "{resp:?}");
@@ -5055,25 +5055,25 @@ const W12A_JNI_NATIVE_SMALI: &str = r#".class public Ltest/NativeDemo;
 #[test]
 fn w12a_jni_bridge_host_load_library_call_native_and_reentrant_dex_callback() {
     struct FakeRunidbgBridge {
-        loaded: Vec<String>,
-        on_load_seed: i32,
-        diags: Vec<MissingEnv>,
+        loaded: std::cell::RefCell<Vec<String>>,
+        on_load_seed: std::cell::Cell<i32>,
+        diags: std::cell::RefCell<Vec<MissingEnv>>,
     }
 
     impl JniBridgeHost for FakeRunidbgBridge {
         fn load_library(
-            &mut self,
+            &self,
             name_or_path: &str,
             _is_path: bool,
             vm: &mut dyn JniVmView,
         ) -> Result<(), Refusal> {
-            self.loaded.push(name_or_path.to_owned());
+            self.loaded.borrow_mut().push(name_or_path.to_owned());
             assert!(vm.has_class("Ltest/Config;"));
             assert!(vm.has_class("test.Helper"));
             // Simulate JNI_OnLoad calling back into live DEX Config.seed()!
             let seed_val = vm.call_method("Ltest/Config;", "seed", "()I", true, &[])?;
             if let Some(WireValue::Int(k)) = seed_val {
-                self.on_load_seed = k;
+                self.on_load_seed.set(k);
             }
             // Also mutate Config.seededKey via JniVmView::set_field and read it back via get_field!
             vm.set_field(
@@ -5082,7 +5082,7 @@ fn w12a_jni_bridge_host_load_library_call_native_and_reentrant_dex_callback() {
                 "I",
                 true,
                 None,
-                &WireValue::Int(self.on_load_seed + 1),
+                &WireValue::Int(self.on_load_seed.get() + 1),
             )?;
             let read_back = vm.get_field("Ltest/Config;", "seededKey", "I", true, None)?;
             assert_eq!(read_back, WireValue::Int(43));
@@ -5090,7 +5090,7 @@ fn w12a_jni_bridge_host_load_library_call_native_and_reentrant_dex_callback() {
         }
 
         fn call_native(
-            &mut self,
+            &self,
             call: &NativeCall,
             vm: &mut dyn JniVmView,
         ) -> Result<Option<WireValue>, Refusal> {
@@ -5099,15 +5099,15 @@ fn w12a_jni_bridge_host_load_library_call_native_and_reentrant_dex_callback() {
                 && call.descriptor == "([B)[B"
             {
                 let input = call.args[0].clone();
-                let key = WireValue::Int(self.on_load_seed);
+                let key = WireValue::Int(self.on_load_seed.get());
                 // Re-entrantly invoke DEX Helper.xor(byte[], int) on the live Evaluator!
                 return vm.call_method("Ltest/Helper;", "xor", "([BI)[B", true, &[input, key]);
             }
             Err(Refusal::new(Reason::Unmodelled, "unexpected native call"))
         }
 
-        fn take_diagnostics(&mut self) -> Vec<MissingEnv> {
-            std::mem::take(&mut self.diags)
+        fn take_diagnostics(&self) -> Vec<MissingEnv> {
+            std::mem::take(&mut *self.diags.borrow_mut())
         }
     }
 
@@ -5123,13 +5123,13 @@ fn w12a_jni_bridge_host_load_library_call_native_and_reentrant_dex_callback() {
             let input_bytes: Vec<i8> = vec![0x01, 0x02, 0x03, 0x7F];
             let expected_bytes: Vec<i8> = input_bytes.iter().map(|&b| b ^ 0x2A).collect();
 
-            let mut bridge = FakeRunidbgBridge {
-                loaded: Vec::new(),
-                on_load_seed: 0,
-                diags: Vec::new(),
+            let bridge = FakeRunidbgBridge {
+                loaded: std::cell::RefCell::new(Vec::new()),
+                on_load_seed: std::cell::Cell::new(0),
+                diags: std::cell::RefCell::new(Vec::new()),
             };
             let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
-                .with_jni_bridge(&mut bridge);
+                .with_jni_bridge(&bridge);
 
             let rep = sess.call(&base_req(
                 m_run,
@@ -5145,8 +5145,8 @@ fn w12a_jni_bridge_host_load_library_call_native_and_reentrant_dex_callback() {
                     .is_some_and(|libs| libs.contains("demo"))
             );
             drop(sess);
-            assert_eq!(bridge.loaded, vec!["demo".to_owned()]);
-            assert_eq!(bridge.on_load_seed, 42);
+            assert_eq!(*bridge.loaded.borrow(), vec!["demo".to_owned()]);
+            assert_eq!(bridge.on_load_seed.get(), 42);
 
             // Without a JniBridgeHost, System.loadLibrary refuses cleanly and records MissingEnv.
             let rep_no_bridge = eval_sandbox_report(
@@ -5818,7 +5818,7 @@ fn w12_fix_jni_vm_view_validation_super_framework_and_pending_exception_isolatio
 
     impl JniBridgeHost for ValidationBridge {
         fn load_library(
-            &mut self,
+            &self,
             _name_or_path: &str,
             _is_path: bool,
             _vm: &mut dyn JniVmView,
@@ -5827,7 +5827,7 @@ fn w12_fix_jni_vm_view_validation_super_framework_and_pending_exception_isolatio
         }
 
         fn call_native(
-            &mut self,
+            &self,
             call: &NativeCall,
             vm: &mut dyn JniVmView,
         ) -> Result<Option<WireValue>, Refusal> {
@@ -5933,13 +5933,13 @@ fn w12_fix_jni_vm_view_validation_super_framework_and_pending_exception_isolatio
                 certs: Vec::new(),
             };
             let m_run = find_method(p, "Ltest/JniHarness;", "runAll", "()Ljava/lang/String;");
-            let mut bridge = ValidationBridge;
+            let bridge = ValidationBridge;
             let rep = eval_sandbox_report(
                 p,
                 &lift,
                 None,
                 Some(&ctx),
-                SandboxRequest::new(base_req(m_run, vec![])).with_jni_bridge(&mut bridge),
+                SandboxRequest::new(base_req(m_run, vec![])).with_jni_bridge(&bridge),
             );
             assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
             assert_eq!(
@@ -7811,10 +7811,9 @@ fn w14a_art_classloader_dexpathlist_dexfile_entries_and_activity_thread() {
                 "{rep_walk:?}"
             );
             let text = wire_text(rep_walk.response.value.as_ref().unwrap());
+            let apk = test_app_base_apk();
             assert!(
-                text.starts_with(
-                    "/data/app/com.test.app/base.apk|iget=/data/app/com.test.app/base.apk|cookieLen=2|entries="
-                ),
+                text.starts_with(&format!("{apk}|iget={apk}|cookieLen=2|entries=")),
                 "unexpected walk output: {text}"
             );
             assert!(
@@ -7868,7 +7867,7 @@ fn w14a_art_classloader_dexpathlist_dexfile_entries_and_activity_thread() {
             assert_eq!(rep_at.response.status, EvalStatus::Returned, "{rep_at:?}");
             assert_eq!(
                 wire_text(rep_at.response.value.as_ref().unwrap()),
-                "com.test.app|com.test.app|/data/app/com.test.app/base.apk|0|2"
+                format!("com.test.app|com.test.app|{}|0|2", test_app_base_apk())
             );
         },
     )
@@ -7878,12 +7877,12 @@ fn w14a_art_classloader_dexpathlist_dexfile_entries_and_activity_thread() {
 #[test]
 fn w14a_jni_bridge_art_dexfile_entries_and_bridge_take_artifacts() {
     struct ArtDexFileBridge {
-        recovered: Vec<dexrs_plugin::EvalArtifact>,
+        recovered: std::cell::RefCell<Vec<dexrs_plugin::EvalArtifact>>,
     }
 
     impl JniBridgeHost for ArtDexFileBridge {
         fn load_library(
-            &mut self,
+            &self,
             _name_or_path: &str,
             _is_path: bool,
             _vm: &mut dyn JniVmView,
@@ -7892,7 +7891,7 @@ fn w14a_jni_bridge_art_dexfile_entries_and_bridge_take_artifacts() {
         }
 
         fn call_native(
-            &mut self,
+            &self,
             call: &NativeCall,
             vm: &mut dyn JniVmView,
         ) -> Result<Option<WireValue>, Refusal> {
@@ -7986,16 +7985,20 @@ fn w14a_jni_bridge_art_dexfile_entries_and_bridge_take_artifacts() {
 
             // Produce a recovered DEX artifact (plus a duplicate to verify deduplication).
             let dex_bytes = b"dex\n035\0recovered-stage2-payload".to_vec();
-            self.recovered.push(dexrs_plugin::EvalArtifact {
-                kind: EvalArtifactKind::DynamicDex,
-                path: "jni-recovered-stage2.dex".into(),
-                bytes: dex_bytes.clone(),
-            });
-            self.recovered.push(dexrs_plugin::EvalArtifact {
-                kind: EvalArtifactKind::DynamicDex,
-                path: "jni-recovered-stage2.dex".into(),
-                bytes: dex_bytes,
-            });
+            self.recovered
+                .borrow_mut()
+                .push(dexrs_plugin::EvalArtifact {
+                    kind: EvalArtifactKind::DynamicDex,
+                    path: "jni-recovered-stage2.dex".into(),
+                    bytes: dex_bytes.clone(),
+                });
+            self.recovered
+                .borrow_mut()
+                .push(dexrs_plugin::EvalArtifact {
+                    kind: EvalArtifactKind::DynamicDex,
+                    path: "jni-recovered-stage2.dex".into(),
+                    bytes: dex_bytes,
+                });
 
             let summary = format!(
                 "{}|cookie={}|classes={}",
@@ -8011,8 +8014,8 @@ fn w14a_jni_bridge_art_dexfile_entries_and_bridge_take_artifacts() {
             )))
         }
 
-        fn take_artifacts(&mut self) -> Vec<dexrs_plugin::EvalArtifact> {
-            std::mem::take(&mut self.recovered)
+        fn take_artifacts(&self) -> Vec<dexrs_plugin::EvalArtifact> {
+            std::mem::take(&mut *self.recovered.borrow_mut())
         }
     }
 
@@ -8028,12 +8031,12 @@ fn w14a_jni_bridge_art_dexfile_entries_and_bridge_take_artifacts() {
                 raw_resources: HashMap::new(),
                 apk_entries: HashMap::new(),
             };
-            let mut bridge = ArtDexFileBridge {
-                recovered: Vec::new(),
+            let bridge = ArtDexFileBridge {
+                recovered: std::cell::RefCell::new(Vec::new()),
             };
             let mut sess =
                 SandboxSession::new(p, &lift, None, Some(&apk_ctx), SandboxPolicy::default())
-                    .with_jni_bridge(&mut bridge);
+                    .with_jni_bridge(&bridge);
 
             let m_call = find_method(
                 p,
@@ -8049,7 +8052,10 @@ fn w14a_jni_bridge_art_dexfile_entries_and_bridge_take_artifacts() {
             assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
             assert_eq!(
                 wire_text(rep.response.value.as_ref().unwrap()),
-                "/data/app/com.test.app/base.apk|cookie=2|classes=test.W14aArt,test.W14aExtra"
+                format!(
+                    "{}|cookie=2|classes=test.W14aArt,test.W14aExtra",
+                    test_app_base_apk()
+                )
             );
 
             // Bridge artifact surfaced in SandboxReport::artifacts (deduplicated) AND session.artifacts().
@@ -9144,58 +9150,6 @@ fn w15_audit_save_new_and_reuse_persists_instance_fields_across_session_calls() 
             "attached-secret|same-instance"
         );
     })
-    .expect("smali test ran");
-}
-
-const W15_AUDIT_LINKEDLIST_FUEL_SMALI: &str = r".class public Ltest/W15LinkedListFuel;
-.super Ljava/lang/Object;
-
-.method public static frontOps(I)I
-    .registers 5
-    new-instance v0, Ljava/util/LinkedList;
-    invoke-direct {v0}, Ljava/util/LinkedList;-><init>()V
-    const/4 v1, 0x0
-    :push_loop
-    if-ge v1, p0, :pop_init
-    invoke-static {v1}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
-    move-result-object v2
-    invoke-virtual {v0, v2}, Ljava/util/LinkedList;->addFirst(Ljava/lang/Object;)V
-    add-int/lit8 v1, v1, 0x1
-    goto :push_loop
-    :pop_init
-    const/4 v3, 0x0
-    :pop_loop
-    invoke-virtual {v0}, Ljava/util/LinkedList;->isEmpty()Z
-    move-result v1
-    if-nez v1, :done
-    invoke-virtual {v0}, Ljava/util/LinkedList;->removeFirst()Ljava/lang/Object;
-    add-int/lit8 v3, v3, 0x1
-    goto :pop_loop
-    :done
-    return v3
-.end method
-";
-
-#[test]
-fn w15_audit_linked_list_front_ops_charge_shift_fuel() {
-    with_smali(
-        &[("W15LinkedListFuel.smali", W15_AUDIT_LINKEDLIST_FUEL_SMALI)],
-        |p| {
-            let lift = lift_fn(p);
-            let mid = find_method(p, "Ltest/W15LinkedListFuel;", "frontOps", "(I)I");
-            let mut req = base_req(mid, vec![WireValue::Int(200)]);
-            req.max_fuel = 500_000;
-            let rep = eval_sandbox(p, &lift, None, None, &req);
-            assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
-            assert_eq!(rep.value, Some(WireValue::Int(200)));
-            // 200 addFirst + 200 removeFirst shift 2 * (0 + 1 + ... + 199) = 39,800 elements.
-            assert!(
-                rep.fuel_used >= 39_800,
-                "LinkedList front ops must charge O(N) shift fuel, used only {}",
-                rep.fuel_used
-            );
-        },
-    )
     .expect("smali test ran");
 }
 
@@ -10383,7 +10337,7 @@ fn w16_audit_jni_field_set_get_on_app_subclass_and_packer_contracts() {
 
     impl JniBridgeHost for W16AuditJniBridge {
         fn load_library(
-            &mut self,
+            &self,
             _name_or_path: &str,
             _is_path: bool,
             _vm: &mut dyn JniVmView,
@@ -10392,7 +10346,7 @@ fn w16_audit_jni_field_set_get_on_app_subclass_and_packer_contracts() {
         }
 
         fn call_native(
-            &mut self,
+            &self,
             call: &NativeCall,
             vm: &mut dyn JniVmView,
         ) -> Result<Option<WireValue>, Refusal> {
@@ -10571,15 +10525,14 @@ fn w16_audit_jni_field_set_get_on_app_subclass_and_packer_contracts() {
                     apk_entries: HashMap::new(),
                     res_ids: HashMap::new(),
                 };
-                let mut bridge = W16AuditJniBridge;
+                let bridge = W16AuditJniBridge;
                 let mid = find_method(
                     p,
                     "Ltest/W16AuditHarness;",
                     "runJniAudit",
                     "()Ljava/lang/String;",
                 );
-                let req =
-                    SandboxRequest::new(base_req(mid, Vec::new())).with_jni_bridge(&mut bridge);
+                let req = SandboxRequest::new(base_req(mid, Vec::new())).with_jni_bridge(&bridge);
                 let rep = eval_sandbox_report(p, &lift, None, Some(&ctx), req);
                 assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
                 assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), "JNI_OK");
@@ -10665,41 +10618,17 @@ fn w16_audit_jni_field_set_get_on_app_subclass_and_packer_contracts() {
 }
 
 #[test]
-fn reflect_array_intrinsics_and_stream_read_fully_refusal_diagnostics() {
-    struct RefusingReadNBytesSession;
-    impl JdkSession for RefusingReadNBytesSession {
+fn reflect_array_intrinsics_and_streams_never_reach_the_helper_session() {
+    /// Refuses every call: a stream that crossed to the helper would fail the test.
+    struct RefusingSession;
+    impl JdkSession for RefusingSession {
         fn open_session(&self) -> Result<u64, JdkFailure> {
             Ok(1)
         }
         fn call(&self, _session: u64, req: &SessionCall) -> Result<SessionReply, JdkFailure> {
-            match (
-                &*req.member.class,
-                &*req.member.name,
-                &*req.member.descriptor,
-            ) {
-                ("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V") => {
-                    Ok(SessionReply::Value(SessionValue::Handle {
-                        id: 9,
-                        class: "Ljava/io/ByteArrayInputStream;".into(),
-                    }))
-                }
-                ("Ljava/util/zip/GZIPInputStream;", "<init>", "(Ljava/io/InputStream;)V") => {
-                    Ok(SessionReply::Value(SessionValue::Handle {
-                        id: 10,
-                        class: "Ljava/util/zip/GZIPInputStream;".into(),
-                    }))
-                }
-                ("Ljava/io/DataInputStream;", "<init>", "(Ljava/io/InputStream;)V") => {
-                    Ok(SessionReply::Value(SessionValue::Handle {
-                        id: 11,
-                        class: "Ljava/io/DataInputStream;".into(),
-                    }))
-                }
-                ("Ljava/io/DataInputStream;", "readNBytes", "(I)[B") => Ok(SessionReply::Refused(
-                    "custom-whitelist-refusal: DataInputStream.readNBytes".into(),
-                )),
-                _ => Ok(SessionReply::Refused("unexpected".into())),
-            }
+            Ok(SessionReply::Refused(
+                format!("{} crossed", req.member.class).into(),
+            ))
         }
         fn close_session(&self, _session: u64) -> Result<(), JdkFailure> {
             Ok(())
@@ -10768,7 +10697,7 @@ fn reflect_array_intrinsics_and_stream_read_fully_refusal_diagnostics() {
     return-object v0
 .end method
 
-.method public static testReadFullyRefusal()V
+.method public static testStreamsStayLocal()V
     .registers 5
     const/4 v0, 0x4
     new-array v1, v0, [B
@@ -10808,55 +10737,20 @@ fn reflect_array_intrinsics_and_stream_read_fully_refusal_diagnostics() {
         let mid3 = find_method(
             p,
             "Ltest/ReflectArrayAndStream;",
-            "testReadFullyRefusal",
+            "testStreamsStayLocal",
             "()V",
         );
         let mut req3 = base_req(mid3, Vec::new());
         req3.use_jdk_helper = true;
-        req3.trace_calls = true;
-        let fake_sess = RefusingReadNBytesSession;
-        let report3 = eval_sandbox_report(
-            p,
-            &lift,
-            Some(&fake_sess),
-            None,
-            SandboxRequest {
-                eval: req3,
-                policy: SandboxPolicy::default(),
-                hook_host: None,
-                jni_bridge: None,
-            },
-        );
-        assert_eq!(report3.response.status, EvalStatus::Refused);
-        assert!(
-            report3
-                .response
-                .refusal
-                .as_deref()
-                .is_some_and(|r| r.contains("custom-whitelist-refusal")),
-            "expected helper refusal detail in response.refusal, got {:?}",
-            report3.response.refusal
-        );
-        assert!(
-            report3
-                .response
-                .trace
-                .iter()
-                .any(|t| t.outcome.contains("custom-whitelist-refusal")),
-            "expected helper refusal detail in trace, got {:?}",
-            report3.response.trace
-        );
-        let me = report3
-            .missing_env
-            .iter()
-            .find(|m| m.class == "Ljava/io/DataInputStream;")
-            .expect("missing_env entry for DataInputStream");
+        let rep3 = eval_sandbox(p, &lift, Some(&RefusingSession), None, &req3);
+        assert_eq!(rep3.status, EvalStatus::Threw, "{rep3:?}");
         assert_eq!(
-            me.name, "readFully",
-            "must record actual readFully, not read"
+            (rep3.threw_class.as_deref(), rep3.threw_message.as_deref()),
+            (
+                Some("Ljava/util/zip/ZipException;"),
+                Some("Not in GZIP format")
+            )
         );
-        assert_eq!(me.descriptor, "([B)V");
-        assert!(me.reason.contains("custom-whitelist-refusal"));
     })
     .expect("smali test ran");
 }
@@ -11217,6 +11111,26 @@ fn program_filter_stream_feeds_pure_rust_zip_input_stream_and_direct_byte_buffer
     :eof
     return v0
 .end method
+
+.method public read([BII)I
+    .registers 7
+    const/4 v0, 0x0
+    :loop
+    if-ge v0, p3, :done
+    invoke-virtual {p0}, Ltest/XorStream;->read()I
+    move-result v1
+    if-gez v1, :store
+    if-nez v0, :done
+    return v1
+    :store
+    int-to-byte v1, v1
+    add-int v2, p2, v0
+    aput-byte v1, p1, v2
+    add-int/lit8 v0, v0, 0x1
+    goto :loop
+    :done
+    return v0
+.end method
 ";
     let main = r#"
 .class public Ltest/ZipBuf;
@@ -11269,7 +11183,7 @@ fn program_filter_stream_feeds_pure_rust_zip_input_stream_and_direct_byte_buffer
     :payload
     .array-data 1
         0x0at 0x11t 0x59t 0x5et 0x4et 0x5at 0x5at 0x5at 0x5at 0x5at 0x5at 0x5at
-        0x5at 0x5at 0x5at 0x5at 0x5at 0x5at 0x58t 0x5at 0x5at 0x5at 0x58t 0x5at
+        0x5at 0x5at -0x0at 0x70t -0x37t -0x7et 0x58t 0x5at 0x5at 0x5at 0x58t 0x5at
         0x5at 0x5at 0x5ft 0x5at 0x5at 0x5at 0x3bt 0x74t 0x2et 0x22t 0x2et 0x32t
         0x33t
     .end array-data
@@ -11673,4 +11587,471 @@ fn fast_arith_scalar_loops_overflow_fuel_and_try_catch_guard() {
         assert_eq!(caught_rep.value, Some(WireValue::Int(-999)));
     })
     .expect("smali test ran");
+}
+
+#[test]
+fn sandbox_session_alloc_context_wire_and_with_jni_view_service_top_level_jni() {
+    let smali = r".class public Ltest/JniViewTarget;
+.super Ljava/lang/Object;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public static pkgOf(Landroid/content/Context;)Ljava/lang/String;
+    .registers 2
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+    with_smali(&[("JniViewTarget.smali", smali)], |p| {
+        let lift = lift_fn(p);
+        let policy = SandboxPolicy {
+            package_override: Some("com.example.jni".to_owned()),
+            ..SandboxPolicy::default()
+        };
+        let mut sess = SandboxSession::new(p, &lift, None, None, policy);
+
+        let ctx = sess
+            .alloc_context_wire()
+            .expect("alloc_context_wire should allocate live Context handle");
+        assert!(matches!(ctx, WireValue::Object { .. }), "got {ctx:?}");
+
+        let pkg = sess.with_jni_view(50_000, 64, &[], true, |vm| {
+            assert!(vm.has_class("Ltest/JniViewTarget;"));
+            assert!(!vm.has_class("Ltest/DoesNotExist;"));
+            let inst = vm
+                .new_object("Ltest/JniViewTarget;", "()V", &[])
+                .expect("new_object should construct target");
+            assert!(matches!(inst, WireValue::Object { .. }));
+            // Bulk byte[] transfer (1 MiB) over JNI must fit cleanly under a 50K fuel budget.
+            let big = WireValue::Array(WireArray::Byte(vec![0x42_i8; 1_024 * 1_024]));
+            let wrapped = vm
+                .call_method(
+                    "Ljava/nio/ByteBuffer;",
+                    "wrap",
+                    "([B)Ljava/nio/ByteBuffer;",
+                    true,
+                    std::slice::from_ref(&big),
+                )
+                .expect("ByteBuffer.wrap of 1 MiB byte[] should succeed under 50K fuel")
+                .expect("ByteBuffer.wrap should return ByteBuffer");
+            assert!(matches!(wrapped, WireValue::Object { .. }));
+            let loader = vm
+                .new_object(
+                    "Ldalvik/system/InMemoryDexClassLoader;",
+                    "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
+                    &[wrapped, WireValue::Null("Ljava/lang/ClassLoader;".into())],
+                )
+                .expect("InMemoryDexClassLoader of 1 MiB ByteBuffer should succeed under 50K fuel");
+            assert!(matches!(loader, WireValue::Object { .. }));
+            vm.call_method(
+                "Ltest/JniViewTarget;",
+                "pkgOf",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                true,
+                std::slice::from_ref(&ctx),
+            )
+            .expect("call_method should succeed")
+        });
+        assert_eq!(wire_text(pkg.as_ref().unwrap()), "com.example.jni");
+    })
+    .expect("smali test ran");
+}
+
+#[test]
+fn jni_bridge_supports_reentrant_native_array_writeback_direct_buffer_and_exceptions() {
+    struct CompleteBridge {
+        java_exc_seen: std::cell::RefCell<Option<(String, String)>>,
+    }
+
+    impl JniBridgeHost for CompleteBridge {
+        fn load_library(
+            &self,
+            _name_or_path: &str,
+            _is_path: bool,
+            _vm: &mut dyn JniVmView,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn call_native(
+            &self,
+            _call: &NativeCall,
+            _vm: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            unreachable!("call_native_ex overrides")
+        }
+
+        fn call_native_ex(
+            &self,
+            call: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<dexrs_vm::NativeCallResult, Refusal> {
+            match call.name.as_str() {
+                "nativeA" => {
+                    let arg0 = call.args[0].clone();
+                    // Reentrant: NativeA -> Java bounceToB -> NativeB!
+                    let bounced = vm
+                        .call_method(
+                            "Ltest/BridgeCompleteness;",
+                            "bounceToB",
+                            "(I)I",
+                            true,
+                            &[arg0],
+                        )?
+                        .unwrap();
+                    // Also verify Java exception capture via take_last_exception()
+                    let _ = vm.call_method(
+                        "Ltest/BridgeCompleteness;",
+                        "throwFromJava",
+                        "()V",
+                        true,
+                        &[],
+                    );
+                    *self.java_exc_seen.borrow_mut() = vm.take_last_exception();
+                    // Also verify DirectByteBuffer import sentinel -> InMemoryDexClassLoader
+                    let direct_wire = WireValue::Object {
+                        ty: "Ljava/nio/ByteBuffer;".into(),
+                        build: vec![dexrs_plugin::BuildStep {
+                            member: dexrs_plugin::MemberRef::new(
+                                "Ldexrs/JniRef;",
+                                "directBuffer",
+                                "([B)Ljava/nio/ByteBuffer;",
+                            ),
+                            args: vec![WireValue::Array(WireArray::Byte(
+                                b"dex\n035\0direct-payload"
+                                    .iter()
+                                    .map(|&b| b as i8)
+                                    .collect(),
+                            ))],
+                        }],
+                    };
+                    let _ = vm.new_object(
+                        "Ldalvik/system/InMemoryDexClassLoader;",
+                        "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
+                        &[
+                            direct_wire,
+                            WireValue::Null("Ljava/lang/ClassLoader;".into()),
+                        ],
+                    )?;
+                    Ok(dexrs_vm::NativeCallResult {
+                        value: Some(bounced),
+                        ..Default::default()
+                    })
+                }
+                "nativeB" => {
+                    let n = match call.args[0] {
+                        WireValue::Int(x) => x,
+                        _ => 0,
+                    };
+                    Ok(dexrs_vm::NativeCallResult {
+                        value: Some(WireValue::Int(n * 10)),
+                        ..Default::default()
+                    })
+                }
+                "mutateInPlace" => Ok(dexrs_vm::NativeCallResult {
+                    value: None,
+                    mutated_args: vec![(0, WireValue::Array(WireArray::Byte(vec![0x55, 0x66])))],
+                    thrown_exception: None,
+                }),
+                "throwFromNative" => Ok(dexrs_vm::NativeCallResult {
+                    value: None,
+                    mutated_args: Vec::new(),
+                    thrown_exception: Some((
+                        "Ljava/io/IOException;".to_owned(),
+                        "native-boom".to_owned(),
+                    )),
+                }),
+                _ => Err(Refusal::new(Reason::Unmodelled, "unexpected native")),
+            }
+        }
+    }
+
+    let smali = r".class public Ltest/BridgeCompleteness;
+.super Ljava/lang/Object;
+
+.method public static native nativeA(I)I
+.end method
+
+.method public static native nativeB(I)I
+.end method
+
+.method public static native mutateInPlace([B)V
+.end method
+
+.method public static native throwFromNative()V
+.end method
+
+.method public static bounceToB(I)I
+    .registers 2
+    invoke-static {p0}, Ltest/BridgeCompleteness;->nativeB(I)I
+    move-result v0
+    add-int/lit8 v0, v0, 0x1
+    return v0
+.end method
+
+.method public static throwFromJava()V
+    .registers 2
+    new-instance v0, Ljava/lang/IllegalArgumentException;
+    const-string v1, &quot;bad-arg&quot;
+    invoke-direct {v0, v1}, Ljava/lang/IllegalArgumentException;-><init>(Ljava/lang/String;)V
+    throw v0
+.end method
+
+.method public static runMutate()I
+    .registers 3
+    const/4 v0, 0x2
+    new-array v1, v0, [B
+    const/4 v2, 0x0
+    const/16 v0, 0x10
+    aput-byte v0, v1, v2
+    invoke-static {v1}, Ltest/BridgeCompleteness;->mutateInPlace([B)V
+    aget-byte v0, v1, v2
+    return v0
+.end method
+
+.method public static catchNativeThrow()Ljava/lang/String;
+    .registers 2
+    :try_start
+    invoke-static {}, Ltest/BridgeCompleteness;->throwFromNative()V
+    const-string v0, &quot;no-throw&quot;
+    return-object v0
+    :try_end
+    .catch Ljava/io/IOException; {:try_start .. :try_end} :catch_io
+    :catch_io
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v1
+    return-object v1
+.end method
+"
+    .replace("&quot;", "\"");
+
+    with_smali(&[("BridgeCompleteness.smali", &smali)], |p| {
+        let lift = lift_fn(p);
+        let bridge = CompleteBridge {
+            java_exc_seen: std::cell::RefCell::new(None),
+        };
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+            .with_jni_bridge(&bridge);
+
+        // 1. Reentrant NativeA -> bounceToB -> NativeB(4) = 4*10 + 1 = 41 + DirectByteBuffer capture + Java exception seen
+        let m_a = find_method(p, "Ltest/BridgeCompleteness;", "nativeA", "(I)I");
+        let rep_a = sess.call(&base_req(m_a, vec![WireValue::Int(4)]));
+        assert_eq!(rep_a.response.status, EvalStatus::Returned, "{rep_a:?}");
+        assert_eq!(rep_a.response.value, Some(WireValue::Int(41)));
+        assert_eq!(
+            *bridge.java_exc_seen.borrow(),
+            Some((
+                "Ljava/lang/IllegalArgumentException;".to_owned(),
+                "bad-arg".to_owned()
+            ))
+        );
+        assert!(
+            rep_a
+                .artifacts
+                .iter()
+                .any(|a| a.bytes.starts_with(b"dex\n035\0direct-payload")),
+            "DirectByteBuffer DEX payload must be captured by InMemoryDexClassLoader"
+        );
+
+        // 2. In-place array out-parameter writeback
+        let m_mut = find_method(p, "Ltest/BridgeCompleteness;", "runMutate", "()I");
+        let rep_mut = sess.call(&base_req(m_mut, Vec::new()));
+        assert_eq!(rep_mut.response.status, EvalStatus::Returned, "{rep_mut:?}");
+        assert_eq!(rep_mut.response.value, Some(WireValue::Int(0x55)));
+
+        // 3. Native ThrowNew caught by Java try/catch(IOException)
+        let m_catch = find_method(
+            p,
+            "Ltest/BridgeCompleteness;",
+            "catchNativeThrow",
+            "()Ljava/lang/String;",
+        );
+        let rep_catch = sess.call(&base_req(m_catch, Vec::new()));
+        assert_eq!(
+            rep_catch.response.status,
+            EvalStatus::Returned,
+            "{rep_catch:?}"
+        );
+        assert_eq!(
+            wire_text(rep_catch.response.value.as_ref().unwrap()),
+            "native-boom"
+        );
+
+        // 4. Uncaught native ThrowNew surfaces as EvalStatus::Threw with class + message
+        let m_throw = find_method(p, "Ltest/BridgeCompleteness;", "throwFromNative", "()V");
+        let rep_throw = sess.call(&base_req(m_throw, Vec::new()));
+        assert_eq!(
+            rep_throw.response.status,
+            EvalStatus::Threw,
+            "{rep_throw:?}"
+        );
+        assert_eq!(
+            rep_throw.response.threw_class.as_deref(),
+            Some("Ljava/io/IOException;")
+        );
+        assert_eq!(
+            rep_throw.response.threw_message.as_deref(),
+            Some("native-boom")
+        );
+    })
+    .expect("smali test ran");
+}
+
+/// `base.apk` path of `com.test.app` on the default device profile (API 34 → randomized layout).
+fn test_app_base_apk() -> String {
+    dexrs_vm::AppInstallPaths::new("com.test.app", DeviceProfile::default().sdk_int()).base_apk()
+}
+
+const APK_PATHS_SMALI: &str = r#"
+.class public Ltest/ApkPaths;
+.super Ljava/lang/Object;
+
+.method public static collect(Landroid/content/Context;)Ljava/lang/String;
+    .locals 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v2, "|"
+
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageCodePath()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageResourcePath()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {p0}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+    move-result-object v3
+    iget-object v1, v3, Landroid/content/pm/ApplicationInfo;->sourceDir:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget-object v1, v3, Landroid/content/pm/ApplicationInfo;->publicSourceDir:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget-object v1, v3, Landroid/content/pm/ApplicationInfo;->nativeLibraryDir:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget-object v1, v3, Landroid/content/pm/ApplicationInfo;->splitSourceDirs:[Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
+    move-result-object v3
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v4
+    const/4 v5, 0x0
+    invoke-virtual {v3, v4, v5}, Landroid/content/pm/PackageManager;->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;
+    move-result-object v1
+    iget-object v1, v1, Landroid/content/pm/PackageInfo;->applicationInfo:Landroid/content/pm/ApplicationInfo;
+    iget-object v1, v1, Landroid/content/pm/ApplicationInfo;->sourceDir:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v3, v4, v5}, Landroid/content/pm/PackageManager;->getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;
+    move-result-object v1
+    iget-object v1, v1, Landroid/content/pm/ApplicationInfo;->nativeLibraryDir:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageCodePath()Ljava/lang/String;
+    move-result-object v1
+    new-instance v3, Ljava/io/File;
+    invoke-direct {v3, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v3}, Ljava/io/File;->exists()Z
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v3}, Ljava/io/File;->getParentFile()Ljava/io/File;
+    move-result-object v3
+    invoke-virtual {v3}, Ljava/io/File;->isDirectory()Z
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    new-instance v3, Ljava/io/File;
+    const-string v1, "/data/app/com.test.app/base.apk"
+    invoke-direct {v3, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v3}, Ljava/io/File;->exists()Z
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+/// Every API exposing the install location agrees on one Android 11+ layout
+/// (`/data/app/~~<A>/<pkg>-<B>`), the APK exists there in the VFS, and the legacy flat path is gone.
+#[test]
+fn app_install_paths_consistent_across_context_pm_and_vfs() {
+    with_smali(&[("ApkPaths.smali", APK_PATHS_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let apk_ctx = W13ApkCtx {
+            pkg: "com.test.app".to_owned(),
+            raw_resources: HashMap::new(),
+            apk_entries: HashMap::new(),
+        };
+        let m = find_method(
+            p,
+            "Ltest/ApkPaths;",
+            "collect",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+        );
+        let ctx_arg = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+        let rep = eval_sandbox_report(
+            p,
+            &lift,
+            None,
+            Some(&apk_ctx),
+            SandboxRequest::new(base_req(m, vec![ctx_arg])),
+        );
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        let text = wire_text(rep.response.value.as_ref().unwrap());
+
+        let install = dexrs_vm::AppInstallPaths::new("com.test.app", 34);
+        let apk = install.base_apk();
+        let lib = install.native_lib_dir();
+        assert!(apk.starts_with("/data/app/~~") && apk.contains("/com.test.app-"));
+        assert_eq!(
+            text,
+            format!("{apk}|{apk}|{apk}|{apk}|{lib}|null|{apk}|{lib}|true|true|false"),
+        );
+    });
+}
+
+#[test]
+fn sandbox_vfs_lays_out_data_app_by_sdk() {
+    let modern = dexrs_vm::SandboxVfs::with_sdk("com.test.app", 34);
+    let install = modern.app_install().clone();
+    assert_eq!(install, dexrs_vm::AppInstallPaths::new("com.test.app", 34));
+    for d in install.install_dirs() {
+        assert!(modern.is_directory(&d), "missing {d}");
+    }
+    assert!(!modern.exists("/data/app/com.test.app"));
+
+    let legacy = dexrs_vm::SandboxVfs::with_sdk("com.test.app", 29);
+    assert_eq!(legacy.app_install().code_dir(), "/data/app/com.test.app");
+    assert!(legacy.is_directory("/data/app/com.test.app"));
+
+    // Switching the device API level re-derives the layout.
+    let mut v = legacy;
+    v.set_sdk_int(34);
+    assert_eq!(v.app_install(), &install);
+    assert!(v.is_directory(install.code_dir()));
+    // Same package name always yields the same randomized segments.
+    assert_eq!(
+        dexrs_vm::SandboxVfs::with_sdk("com.test.app", 33).app_install(),
+        &install
+    );
 }

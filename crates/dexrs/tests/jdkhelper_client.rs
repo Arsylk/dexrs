@@ -562,7 +562,7 @@ fn requests_past_the_helpers_caps_never_reach_it() {
                         + 1
                 ]))],
             },
-            "2^22",
+            "2^24",
         ),
         (
             JdkRequest {

@@ -849,7 +849,7 @@ tests. The pieces:
   `hashCode` of `BigInteger`), the regex subset and read budget, the size
   caps, the Unicode stability lists per method and the round trip of lone
   surrogates: 956 checks with the `self-test` command (the handshake runs a
-  quick form without the checks that build 2^22-element values). The Unicode
+  quick form without the checks that build 2^24-element values). The Unicode
   checks run twice, as the running JDK answers them and as a JDK the lists do
   not know answers them (every table method refused), so that a newer JDK
   still passes the handshake. `crates/dexrs/tests/jdkhelper.rs` runs the

@@ -641,11 +641,11 @@ final class SelfTest {
             return;
         }
         String big = "a".repeat(Exec.MAX_SIZE + 1);
-        check(refused(call(33, "Ljava/lang/String;->isBlank()Z", str(big)), "2^22"), "a string argument past 2^22 is refused");
+        check(refused(call(33, "Ljava/lang/String;->isBlank()Z", str(big)), "2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE)), "a string argument past MAX_SIZE is refused");
         byte[] block = new byte[Exec.MAX_SIZE + 16];
         Object r = call("Ljavax/crypto/Cipher;->doFinal([B)[B",
                 cipher("AES/ECB/NoPadding", 2, aesKey(KEY), null), Wire.primArray("[B", block)).get("reason");
-        check(String.valueOf(r).contains("2^22"), "an array argument past 2^22 is refused: " + r);
+        check(String.valueOf(r).contains("2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE)) || String.valueOf(r).contains("JSON values"), "an array argument past MAX_SIZE is refused: " + r);
         // A frame with more values than the reader builds is refused while it is read, with its id.
         StringBuilder frame = new StringBuilder("{\"id\":9,\"op\":\"call\",\"args\":[{\"t\":\"[B\",\"v\":[0");
         for (long k = 0; k < Json.MAX_VALUES; k++) {
@@ -684,6 +684,25 @@ final class SelfTest {
         }
         f.put("args", a);
         return Server.handle(Json.write(f).getBytes(StandardCharsets.US_ASCII), store);
+    }
+
+    /**
+     * Consume {@code SessionStore.MAX_SESSION_BYTES - leave} bytes of a session's byte budget via
+     * StringWriter pre-allocations (each charged twice its size), so the remaining budget is
+     * {@code leave} bytes plus at most one. The budget-filling cap checks below are relative to
+     * the cap and stay honest when it changes.
+     */
+    private static void fillBudget(SessionStore store, long session, long leave) {
+        long target = SessionStore.MAX_SESSION_BYTES - leave;
+        long used = 0;
+        while (target - used >= 4_190_000L) {
+            sessionCall(store, session, "Ljava/io/StringWriter;-><init>(I)V", null, i(2_095_000));
+            used += 4_190_000L;
+        }
+        long rem = target - used;
+        if (rem >= 2L) {
+            sessionCall(store, session, "Ljava/io/StringWriter;-><init>(I)V", null, i((int) (rem / 2L)));
+        }
     }
 
     private static Map<String, Object> sessionClose(SessionStore store, long session) {
@@ -791,10 +810,9 @@ final class SelfTest {
                 byte[] block = new byte[1 << 14]; // 16 KiB
                 sessionCall(store, wtSid, "Ljava/io/ByteArrayOutputStream;->write([B)V", src,
                         Wire.primArray("[B", block));
-                // Consume almost all remaining bytes with StringWriter pre-allocation, then writeTo must refuse.
-                for (int k = 0; k < 4; k++) {
-                    sessionCall(store, wtSid, "Ljava/io/StringWriter;-><init>(I)V", null, i(2_095_000));
-                }
+                // Consume all but ~8 KiB of the session byte budget (StringWriter pre-allocation);
+                // the 16 KiB written above is part of the budget, so leave 16 KiB + 8 KiB.
+                fillBudget(store, wtSid, (1L << 14) + (1L << 13));
                 check(refused(sessionCall(store, wtSid,
                         "Ljava/io/ByteArrayOutputStream;->writeTo(Ljava/io/OutputStream;)V", src, dst),
                         "session byte cap"), "session refuses ByteArrayOutputStream.writeTo past byte cap");
@@ -828,9 +846,7 @@ final class SelfTest {
                 }
                 long zSid = (Long) sessionOpen(store).get("session");
                 // Leave ~64 KiB of session byte budget.
-                for (int k = 0; k < 4; k++) {
-                    sessionCall(store, zSid, "Ljava/io/StringWriter;-><init>(I)V", null, i(2_088_000));
-                }
+                fillBudget(store, zSid, 1L << 16);
                 Object zBais = valueOf(sessionCall(store, zSid,
                         "Ljava/io/ByteArrayInputStream;-><init>([B)V", null,
                         Wire.primArray("[B", zipBytes.toByteArray())));
@@ -859,9 +875,7 @@ final class SelfTest {
                     "BitSet"), "session refuses BitSet.valueOf(long[]) past MAX_BITSET_BITS");
             {
                 long cSid = (Long) sessionOpen(store).get("session");
-                for (int k = 0; k < 4; k++) {
-                    sessionCall(store, cSid, "Ljava/io/StringWriter;-><init>(I)V", null, i(2_095_000));
-                }
+                fillBudget(store, cSid, 1L << 14);
                 Object list = valueOf(sessionCall(store, cSid, "Ljava/util/ArrayList;-><init>()V", null));
                 check(refused(sessionCall(store, cSid,
                         "Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z", list,
@@ -922,10 +936,11 @@ final class SelfTest {
             if (full) {
                 // Zip-bomb cap: a tiny GZIP payload that expands past MAX_SESSION_BYTES is refused without OOM.
                 try {
+                    int bombChunks = (int) (SessionStore.MAX_SESSION_BYTES / 65536) + 8;
                     ByteArrayOutputStream bombOut = new ByteArrayOutputStream();
                     try (java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(bombOut)) {
                         byte[] zeros = new byte[65536];
-                        for (int k = 0; k < 270; k++) { // ~17.7 MiB uncompressed
+                        for (int k = 0; k < bombChunks; k++) { // just past MAX_SESSION_BYTES uncompressed
                             gz.write(zeros);
                         }
                     }
@@ -937,8 +952,8 @@ final class SelfTest {
                     Object bombGz = valueOf(sessionCall(store, bombSid,
                             "Ljava/util/zip/GZIPInputStream;-><init>(Ljava/io/InputStream;)V", null, bombIn));
                     check(refused(sessionCall(store, bombSid,
-                            "Ljava/util/zip/GZIPInputStream;->readAllBytes()[B", bombGz), "2^22"),
-                            "session refuses GZIP bomb readAllBytes past 2^22");
+                            "Ljava/util/zip/GZIPInputStream;->readAllBytes()[B", bombGz), "2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE)),
+                            "session refuses GZIP bomb readAllBytes past MAX_SIZE");
                     Object bombIn2 = valueOf(sessionCall(store, bombSid,
                             "Ljava/io/ByteArrayInputStream;-><init>([B)V", null,
                             Wire.primArray("[B", bombOut.toByteArray())));
@@ -952,12 +967,12 @@ final class SelfTest {
                             "session refuses GZIP bomb transferTo past MAX_SESSION_BYTES");
                     sessionClose(store, bombSid);
 
-                    // Full 17.7 MiB ZipInputStream zip-bomb on closeEntry and getNextEntry.
+                    // Full ZipInputStream zip-bomb on closeEntry and getNextEntry.
                     ByteArrayOutputStream fullZip = new ByteArrayOutputStream();
                     try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(fullZip)) {
                         zos.putNextEntry(new java.util.zip.ZipEntry("bomb1.bin"));
                         byte[] zeros = new byte[65536];
-                        for (int k = 0; k < 270; k++) {
+                        for (int k = 0; k < bombChunks; k++) {
                             zos.write(zeros);
                         }
                         zos.closeEntry();

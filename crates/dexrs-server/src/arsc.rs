@@ -221,6 +221,17 @@ impl ResourceEntry {
         format!("@{}/{}", self.type_name, self.name)
     }
 
+    /// This entry as the sandbox VM reads it.
+    #[must_use]
+    pub fn to_eval(&self) -> dexrs_plugin::EvalResourceEntry {
+        dexrs_plugin::EvalResourceEntry {
+            package: self.package.to_string(),
+            type_name: self.type_name.to_string(),
+            name: self.name.to_string(),
+            value: self.value.as_deref().map(str::to_owned),
+        }
+    }
+
     /// Serializes this resource entry to a [`JsonValue`].
     pub fn to_json(&self) -> JsonValue {
         JsonValue::object([

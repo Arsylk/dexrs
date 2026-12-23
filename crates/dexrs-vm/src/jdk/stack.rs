@@ -23,7 +23,30 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/util/zip/DataFormatException;"
         | "Ljava/text/ParseException;"
         | "Ljava/lang/CloneNotSupportedException;"
-        | "Ljava/lang/InterruptedException;" => "Ljava/lang/Exception;",
+        | "Ljava/lang/InterruptedException;"
+        | "Ljava/util/concurrent/ExecutionException;"
+        | "Ljava/util/concurrent/TimeoutException;"
+        | "Ljava/net/URISyntaxException;"
+        | "Lorg/json/JSONException;"
+        | "Lorg/xmlpull/v1/XmlPullParserException;"
+        | "Landroid/util/AndroidException;" => "Ljava/lang/Exception;",
+        "Landroid/content/pm/PackageManager$NameNotFoundException;"
+        | "Landroid/os/RemoteException;"
+        | "Landroid/provider/Settings$SettingNotFoundException;" => {
+            "Landroid/util/AndroidException;"
+        }
+        "Landroid/os/DeadObjectException;" => "Landroid/os/RemoteException;",
+        "Ljava/util/concurrent/CancellationException;"
+        | "Ljava/nio/InvalidMarkException;"
+        | "Ljava/nio/channels/NonReadableChannelException;"
+        | "Ljava/nio/channels/NonWritableChannelException;" => "Ljava/lang/IllegalStateException;",
+        "Ljava/nio/ReadOnlyBufferException;" => "Ljava/lang/UnsupportedOperationException;",
+        "Ljava/util/InputMismatchException;" => "Ljava/util/NoSuchElementException;",
+        "Ljava/nio/file/NoSuchFileException;" | "Ljava/nio/file/FileAlreadyExistsException;" => {
+            "Ljava/nio/file/FileSystemException;"
+        }
+        "Ljava/net/ConnectException;" => "Ljava/net/SocketException;",
+        "Ljava/net/SocketTimeoutException;" => "Ljava/io/InterruptedIOException;",
         "Ljava/lang/NullPointerException;"
         | "Ljava/lang/ArithmeticException;"
         | "Ljava/lang/ClassCastException;"
@@ -38,10 +61,22 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/nio/BufferOverflowException;"
         | "Ljava/util/NoSuchElementException;"
         | "Ljava/util/EmptyStackException;"
+        | "Ljava/util/ConcurrentModificationException;"
+        | "Ljava/lang/IllegalMonitorStateException;"
+        | "Ljava/lang/TypeNotPresentException;"
+        | "Ljava/lang/reflect/UndeclaredThrowableException;"
+        | "Ljava/util/MissingResourceException;"
+        | "Ljava/util/concurrent/RejectedExecutionException;"
+        | "Landroid/os/BadParcelableException;"
+        | "Landroid/view/WindowManager$BadTokenException;"
+        | "Landroid/database/SQLException;"
+        | "Landroid/content/ActivityNotFoundException;"
         | "Landroid/content/res/Resources$NotFoundException;" => "Ljava/lang/RuntimeException;",
         "Ljava/lang/ArrayIndexOutOfBoundsException;"
         | "Ljava/lang/StringIndexOutOfBoundsException;" => "Ljava/lang/IndexOutOfBoundsException;",
-        "Ljava/lang/NumberFormatException;"
+        "Ljava/lang/IllegalThreadStateException;"
+        | "Ljava/security/InvalidParameterException;"
+        | "Ljava/lang/NumberFormatException;"
         | "Ljava/nio/charset/IllegalCharsetNameException;"
         | "Ljava/nio/charset/UnsupportedCharsetException;" => {
             "Ljava/lang/IllegalArgumentException;"
@@ -59,6 +94,9 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/net/UnknownHostException;"
         | "Ljava/net/MalformedURLException;"
         | "Ljava/util/zip/ZipException;"
+        | "Ljava/nio/file/FileSystemException;"
+        | "Ljava/nio/channels/ClosedChannelException;"
+        | "Ljavax/net/ssl/SSLException;"
         | "Ljava/nio/charset/CharacterCodingException;" => "Ljava/io/IOException;",
         "Ljava/util/jar/JarException;" => "Ljava/util/zip/ZipException;",
         "Ljava/nio/charset/MalformedInputException;"
@@ -73,7 +111,8 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/lang/reflect/InvocationTargetException;" => {
             "Ljava/lang/ReflectiveOperationException;"
         }
-        "Ljava/security/NoSuchAlgorithmException;"
+        "Ljava/security/KeyStoreException;"
+        | "Ljava/security/NoSuchAlgorithmException;"
         | "Ljava/security/NoSuchProviderException;"
         | "Ljavax/crypto/NoSuchPaddingException;"
         | "Ljava/security/KeyException;"

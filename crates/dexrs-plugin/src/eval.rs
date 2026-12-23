@@ -718,6 +718,20 @@ pub struct EvalHttpMock {
     pub body: Vec<u8>,
 }
 
+/// One resource of the APK's `resources.arsc`, for [`EvalApkContext::resource_entry`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalResourceEntry {
+    /// Resource package name.
+    pub package: String,
+    /// Resource type name (`"string"`, `"bool"`, ...).
+    pub type_name: String,
+    /// Resource entry name.
+    pub name: String,
+    /// Display form of the default value: a string, `true`/`false`, a decimal or `0x` hex number,
+    /// or `@0x........` for a reference; `None` for a bag.
+    pub value: Option<String>,
+}
+
 /// Read-only APK metadata and resources exposed to interactive sandbox evaluation
 /// (`docs/VM.md` §2–§3).
 pub trait EvalApkContext: Send + Sync {
@@ -729,6 +743,11 @@ pub trait EvalApkContext: Send + Sync {
 
     /// Resolves an Android string resource by its 32-bit resource ID.
     fn string_resource(&self, res_id: u32) -> Option<String>;
+
+    /// Resolves an Android resource by its 32-bit resource ID, if `resources.arsc` is available.
+    fn resource_entry(&self, _res_id: u32) -> Option<EvalResourceEntry> {
+        None
+    }
 
     /// Resolves a 32-bit Android resource ID by `(name, def_type, def_package)` (for
     /// `Resources.getIdentifier(String, String, String)`), if `resources.arsc` is available.

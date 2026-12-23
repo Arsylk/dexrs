@@ -509,7 +509,8 @@ Every JDK call, Rust or helper, is bounded by work, never by time:
 
 - Size-driving arguments (`repeat`, `setLength`, `new byte[n]`, `pow`, `nCopies`, array copies)
   and results longer than 2^22 elements are refused (`MAX_SIZE_ARG` and `MAX_RESULT_LEN` of
-  `ReflectiveJdkHandler.java:55`), and no array or string the evaluator builds exceeds
+  `ReflectiveJdkHandler.java:55`); the helper itself, which sandbox sessions share, stops at
+  2^24. No array or string the evaluator builds exceeds
   `string-decrypt.max-table-size` elements.
 - Regex calls fold only under §3.4's subset rule, and run under its read budget.
 - An `Object` argument to a stringifying or hashing method (`append(Object)`,

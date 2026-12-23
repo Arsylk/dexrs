@@ -6,21 +6,23 @@
 //! (`RES_XML_RESOURCE_MAP_TYPE`) when obfuscators strip attribute names, and
 //! bounded parsing against hostile or malformed inputs.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
-use dexrs_container::{Artifact, ZipArchive};
+use dexrs_container::{Artifact, ZipEntry, ZipLimits};
 use dexrs_json::JsonValue;
 
-/// Maximum input size accepted by [`parse_axml`] (32 MiB).
-pub const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum input size accepted by [`parse_axml`] (128 MiB). Droppers pad the manifest with
+/// 55 to 65 MB chunks of an unknown type, which the platform (and this parser) skips.
+pub const MAX_INPUT_BYTES: usize = 128 * 1024 * 1024;
 
 /// Maximum cumulative decoded bytes allowed across a string pool (32 MiB).
-const MAX_DECODED_POOL_BYTES: usize = MAX_INPUT_BYTES;
+const MAX_DECODED_POOL_BYTES: usize = 32 * 1024 * 1024;
 
 /// Maximum cumulative output string bytes retained in a parsed [`AndroidManifest`] (32 MiB).
-const MAX_OUTPUT_STR_BYTES: usize = MAX_INPUT_BYTES;
+const MAX_OUTPUT_STR_BYTES: usize = 32 * 1024 * 1024;
 
 /// Maximum number of strings accepted in a single `RES_STRING_POOL_TYPE` chunk.
 pub const MAX_STRINGS: usize = 1_000_000;
@@ -525,27 +527,74 @@ impl AndroidManifest {
 pub fn parse_manifest_from_artifact(
     artifact: &Artifact,
 ) -> Option<Result<AndroidManifest, AxmlError>> {
-    let zip = artifact.zip()?;
-    extract_manifest_from_zip(&zip)
+    Some(read_manifest(artifact)?.and_then(|data| parse_axml(&data)))
 }
 
-/// Extracts and parses a top-level `AndroidManifest.xml` entry from a [`ZipArchive`].
+/// Reads the bytes of the top-level `AndroidManifest.xml` entry, at most [`MAX_INPUT_BYTES`]
+/// of them, the way Android does on the archives packers tamper with: whatever the entry
+/// expands by, and stored when it declares a bogus compression method or size.
 ///
-/// Returns `None` if the archive has no `AndroidManifest.xml` entry.
-pub fn extract_manifest_from_zip(
-    archive: &ZipArchive<'_>,
-) -> Option<Result<AndroidManifest, AxmlError>> {
-    let entry = match archive.find(b"AndroidManifest.xml") {
-        Ok(Some(entry)) => entry,
-        Ok(None) => return None,
-        Err(err) => return Some(Err(AxmlError::Container(err.to_string().into_boxed_str()))),
+/// Returns `None` if `artifact` is not a ZIP archive or has no such entry.
+pub fn read_manifest(artifact: &Artifact) -> Option<Result<Cow<'_, [u8]>, AxmlError>> {
+    let fail = |err: dexrs_container::Error| {
+        Some(Err(AxmlError::Container(err.to_string().into_boxed_str())))
     };
-    let mut budget = MAX_INPUT_BYTES as u64;
-    let data = match entry.read_within(&mut budget) {
-        Ok(data) => data,
-        Err(err) => return Some(Err(AxmlError::Container(err.to_string().into_boxed_str()))),
+    let zip = artifact.zip()?;
+    let entry = match zip.find(b"AndroidManifest.xml") {
+        Ok(entry) => entry?,
+        Err(err) => return fail(err),
     };
-    Some(parse_axml(&data))
+    // The size cap bounds the read, so a padded manifest may expand by any ratio.
+    let limits = ZipLimits::DEFAULT
+        .with_max_entry_size(MAX_INPUT_BYTES as u64)
+        .with_max_ratio(u64::MAX, u64::MAX);
+    match entry.with_limits(limits).read() {
+        Ok(data) => Some(Ok(data)),
+        Err(err) => {
+            match fallback_stored_axml(artifact.bytes(), zip.central_directory().start, &entry) {
+                Some(data) => Some(Ok(Cow::Borrowed(data))),
+                None => fail(err),
+            }
+        }
+    }
+}
+
+/// Bounded fallback for tampered APKs (such as NP-Manager samples) whose `AndroidManifest.xml`
+/// entry declares a bogus compression method or compressed size while storing raw uncompressed
+/// binary AXML (`RES_XML_TYPE` = `0x03 0x00 0x08 0x00`) immediately after its Local File Header.
+fn fallback_stored_axml<'a>(
+    bytes: &'a [u8],
+    cd_offset: u64,
+    entry: &ZipEntry<'a>,
+) -> Option<&'a [u8]> {
+    const LOCAL_HEADER_SIG: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
+    const LOCAL_HEADER_LEN: usize = 30;
+    const AXML_HEADER_PREFIX: [u8; 4] = [0x03, 0x00, 0x08, 0x00];
+
+    let uncompressed = entry.uncompressed_size();
+    if !(8..=MAX_INPUT_BYTES as u64).contains(&uncompressed) {
+        return None;
+    }
+    let uncompressed_len = usize::try_from(uncompressed).ok()?;
+    let lfh_off = usize::try_from(entry.local_header_offset()).ok()?;
+    let lfh_end = lfh_off.checked_add(LOCAL_HEADER_LEN)?;
+    let lfh = bytes.get(lfh_off..lfh_end)?;
+    if !lfh.starts_with(&LOCAL_HEADER_SIG) {
+        return None;
+    }
+    let name_len = usize::from(u16::from_le_bytes([*lfh.get(26)?, *lfh.get(27)?]));
+    let extra_len = usize::from(u16::from_le_bytes([*lfh.get(28)?, *lfh.get(29)?]));
+    let data_off = lfh_end.checked_add(name_len)?.checked_add(extra_len)?;
+    let data_end = data_off.checked_add(uncompressed_len)?;
+    if u64::try_from(data_end).ok()? > cd_offset {
+        return None;
+    }
+    let raw = bytes.get(data_off..data_end)?;
+    if raw.len() >= 8 && raw.starts_with(&AXML_HEADER_PREFIX) {
+        Some(raw)
+    } else {
+        None
+    }
 }
 
 /// Parses a binary Android XML (`AndroidManifest.xml`) byte slice into an [`AndroidManifest`].
@@ -607,6 +656,15 @@ pub fn parse_axml(bytes: &[u8]) -> Result<AndroidManifest, AxmlError> {
         let hdr = read_chunk_header(bytes, pos)?;
         let header_size = usize::from(hdr.header_size);
         let chunk_size = hdr.chunk_size as usize;
+        // The platform reads up to the end of the root element: what follows it need not be
+        // well-formed.
+        let malformed = header_size < 8 || chunk_size < header_size || chunk_size > remaining;
+        if malformed && state.stack.is_empty() && state.element_count > 0 {
+            state.push_anomaly(format!(
+                "ignored {remaining} malformed bytes after the root element at offset 0x{pos:x}"
+            ));
+            break;
+        }
         if header_size < 8 || chunk_size < header_size {
             return Err(AxmlError::InvalidChunkHeader {
                 offset: pos,

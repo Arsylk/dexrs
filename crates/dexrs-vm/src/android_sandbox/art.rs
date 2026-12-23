@@ -3,13 +3,25 @@
 
 use super::{
     AndroidObj, ArrData, BTreeSet, BoxKind, EvalArtifactKind, EvalResult, EvalValue, Evaluator,
-    InvokeKind, MAX_DEX_FILE_ENTRIES, MissingEnvKind, Obj, ObjId, Rc, Reason, Refusal,
+    MAX_DEX_FILE_ENTRIES, MissingEnvKind, Obj, ObjId, Rc, Reason, Refusal,
     classify_dynamic_payload, descriptor_to_binary_name, is_constructible_android_class,
     is_context_class, is_known_sandbox_class, is_reference, jdk, jdk_member_is_static,
     parse_dex_class_binary_names, refuse, sandbox_builtin_method_sig, vfs,
 };
 
 impl Evaluator<'_, '_> {
+    /// The next value of the sandbox's entropy source: deterministic, so that a run repeats.
+    pub(crate) fn sandbox_random_long(&mut self) -> i64 {
+        let seq = if let Some(sb) = &mut self.sandbox {
+            let n = sb.android.next_random_seed;
+            sb.android.next_random_seed = n.wrapping_add(1);
+            n
+        } else {
+            0
+        };
+        (0x5A17_0000_0000_0001u64 ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)) as i64
+    }
+
     pub(super) fn handle_unseeded_random_init(
         &mut self,
         args: &[EvalValue],
@@ -18,15 +30,7 @@ impl Evaluator<'_, '_> {
         let Some(EvalValue::Ref(id)) = args.first() else {
             return refuse(Reason::Unmodelled, "Random.<init>()V receiver");
         };
-        let seq = if let Some(sb) = &mut self.sandbox {
-            let n = sb.android.next_random_seed;
-            sb.android.next_random_seed = n.wrapping_add(1);
-            n
-        } else {
-            0
-        };
-        let seed = 0x5A17_0000_0000_0001u64 ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let state = crate::jdk::random::scramble(seed as i64);
+        let state = crate::jdk::random::scramble(self.sandbox_random_long());
         match self.heap.get_mut(*id) {
             Some(slot @ Obj::Uninit(_)) => {
                 *slot = Obj::Random(state);
@@ -51,30 +55,9 @@ impl Evaluator<'_, '_> {
         if v.is_null() {
             return Ok(None);
         }
-        let EvalValue::Ref(id) = v else {
-            return refuse(Reason::Unmodelled, "expected ByteBuffer");
-        };
-        if let Some(out) = self.nio_byte_buffer_remaining_bytes(*id) {
-            self.charge(out.len() as u64)?;
-            return Ok(Some(out));
-        }
-        match self.heap.get(*id).cloned() {
-            Some(Obj::ByteBuffer { array }) => match self.heap.get(array) {
-                Some(Obj::Array(arr)) => match &arr.data {
-                    ArrData::B(bytes) => {
-                        let out: Vec<u8> = bytes.iter().map(|&b| b as u8).collect();
-                        self.charge(out.len() as u64)?;
-                        Ok(Some(out))
-                    }
-                    _ => refuse(Reason::Unmodelled, "ByteBuffer backing array not byte[]"),
-                },
-                _ => refuse(Reason::Unmodelled, "dangling ByteBuffer backing array"),
-            },
-            Some(Obj::Remote { .. }) => refuse(
-                Reason::Unmodelled,
-                "remote ByteBuffer extraction is not supported by JdkSession whitelist",
-            ),
-            _ => refuse(Reason::Unmodelled, "expected ByteBuffer"),
+        match self.buffer_bytes(v)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => refuse(Reason::Unmodelled, "expected ByteBuffer"),
         }
     }
 
@@ -176,7 +159,7 @@ impl Evaluator<'_, '_> {
         label
     }
 
-    pub(super) fn capture_vfs_dex_path(
+    pub(crate) fn capture_vfs_dex_path(
         &mut self,
         dex_path: &str,
     ) -> EvalResult<(bool, Vec<String>)> {
@@ -334,6 +317,33 @@ impl Evaluator<'_, '_> {
         Ok(Rc::from(Vec::<String>::new()))
     }
 
+    /// A `DexPathList$Element` over a new `DexFile` of `path`.
+    pub(crate) fn new_dex_element(&mut self, path: String) -> EvalResult<ObjId> {
+        self.charge(1)?;
+        let classes = self.dex_classes_for_path(&path)?;
+        let cookie = self.next_dex_cookie();
+        let dex_file = self.alloc_android_obj(
+            "Ldalvik/system/DexFile;",
+            AndroidObj::DexFile {
+                path: path.clone(),
+                closed: false,
+                classes,
+                cookie,
+            },
+        )?;
+        let EvalValue::Ref(dex_file) = dex_file else {
+            return refuse(Reason::Unmodelled, "DexFile allocation");
+        };
+        let element = self.alloc_android_obj(
+            "Ldalvik/system/DexPathList$Element;",
+            AndroidObj::DexPathElement { dex_file, path },
+        )?;
+        match element {
+            EvalValue::Ref(id) => Ok(id),
+            _ => refuse(Reason::Unmodelled, "DexPathList$Element allocation"),
+        }
+    }
+
     /// Lazily materializes and caches a live ART `DexPathList` -> `DexPathList$Element[]` ->
     /// `DexFile` object graph for `ClassLoader` `cl_id`.
     pub(super) fn get_or_materialize_dex_path_list(
@@ -356,32 +366,7 @@ impl Evaluator<'_, '_> {
             .unwrap_or_else(|| vec![self.virtual_apk_path()]);
         let mut elements = Vec::with_capacity(paths.len());
         for dex_path in paths {
-            self.charge(1)?;
-            let classes = self.dex_classes_for_path(&dex_path)?;
-            let cookie = self.next_dex_cookie();
-            let df_val = self.alloc_android_obj(
-                "Ldalvik/system/DexFile;",
-                AndroidObj::DexFile {
-                    path: dex_path.clone(),
-                    closed: false,
-                    classes,
-                    cookie,
-                },
-            )?;
-            let EvalValue::Ref(df_id) = df_val else {
-                return refuse(Reason::Unmodelled, "DexFile allocation");
-            };
-            let elem_val = self.alloc_android_obj(
-                "Ldalvik/system/DexPathList$Element;",
-                AndroidObj::DexPathElement {
-                    dex_file: df_id,
-                    path: dex_path,
-                },
-            )?;
-            let EvalValue::Ref(elem_id) = elem_val else {
-                return refuse(Reason::Unmodelled, "DexPathList$Element allocation");
-            };
-            elements.push(elem_id);
+            elements.push(self.new_dex_element(dex_path)?);
         }
         let pl_val = self.alloc_android_obj(
             "Ldalvik/system/DexPathList;",
@@ -422,7 +407,7 @@ impl Evaluator<'_, '_> {
         for d in dirs {
             items.push(self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(d))?);
         }
-        let list = self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(items))?;
+        let list = self.new_list(items)?;
         self.put_packer_obj_field(pl_id, key, list.clone())?;
         Ok(list)
     }
@@ -464,8 +449,7 @@ impl Evaluator<'_, '_> {
         if system {
             vec!["/system/lib64".to_owned(), "/system_ext/lib64".to_owned()]
         } else {
-            let pkg = self.effective_package_name();
-            vec![format!("/data/app/{pkg}/lib/arm64")]
+            vec![self.app_install().native_lib_dir()]
         }
     }
 
@@ -813,9 +797,8 @@ impl Evaluator<'_, '_> {
                     if !ships {
                         return Ok(Some(EvalValue::Null));
                     }
-                    let pkg = self.effective_package_name();
-                    self.alloc_str(&format!("/data/app/{pkg}/lib/arm64/{file}"))
-                        .map(Some)
+                    let lib_dir = self.app_install().native_lib_dir();
+                    self.alloc_str(&format!("{lib_dir}/{file}")).map(Some)
                 })())
             }
             // `ClassLoader.getResource`: a `jar:file:<apk>!/<name>` URL for an APK entry the app
@@ -1052,7 +1035,7 @@ impl Evaluator<'_, '_> {
 
         for cand in &candidates {
             if let Some(bytes) = self.read_apk_entry_bounded(cand)? {
-                return self.wrap_sandbox_input_stream(bytes).map(Some);
+                return self.new_byte_stream(&bytes).map(Some);
             }
         }
         for cand in &candidates {
@@ -1063,7 +1046,7 @@ impl Evaluator<'_, '_> {
                 .and_then(|sb| sb.vfs.read_rc(&vfs_path));
             if let Some(rc_bytes) = maybe_rc {
                 self.charge(rc_bytes.len() as u64)?;
-                return self.wrap_sandbox_input_stream(rc_bytes.to_vec()).map(Some);
+                return self.new_byte_stream(&rc_bytes).map(Some);
             }
         }
         Ok(Some(EvalValue::Null))
@@ -1072,283 +1055,6 @@ impl Evaluator<'_, '_> {
     // =========================================================================
     // Deterministic Inline Thread / Handler / Looper Execution
     // =========================================================================
-
-    pub(super) fn next_thread_name(&mut self) -> String {
-        let Some(sb) = &mut self.sandbox else {
-            return "Thread-0".to_owned();
-        };
-        let idx = sb.android.next_thread_idx;
-        sb.android.next_thread_idx = idx.saturating_add(1);
-        format!("Thread-{idx}")
-    }
-
-    pub(super) fn handle_thread_init(
-        &mut self,
-        desc: &str,
-        args: &[EvalValue],
-    ) -> EvalResult<Option<EvalValue>> {
-        self.charge(1)?;
-        let recv = args
-            .first()
-            .cloned()
-            .ok_or(Refusal::new(Reason::Unmodelled, "Thread.<init> receiver"))?;
-        let (runnable, name) = match desc {
-            "()V" => (None, self.next_thread_name()),
-            "(Ljava/lang/Runnable;)V" => {
-                let r = args.get(1).cloned().filter(|v| !v.is_null());
-                (r, self.next_thread_name())
-            }
-            "(Ljava/lang/String;)V" => {
-                let n = args
-                    .get(1)
-                    .cloned()
-                    .ok_or(Refusal::new(Reason::Unmodelled, "Thread.<init> name"))?;
-                let s = self.read_str_req(&n, "Thread(null)")?;
-                (None, s)
-            }
-            "(Ljava/lang/Runnable;Ljava/lang/String;)V" => {
-                let r = args.get(1).cloned().filter(|v| !v.is_null());
-                let n = args
-                    .get(2)
-                    .cloned()
-                    .ok_or(Refusal::new(Reason::Unmodelled, "Thread.<init> name"))?;
-                let s = self.read_str_req(&n, "Thread(runnable, null)")?;
-                (r, s)
-            }
-            _ => return refuse(Reason::Unmodelled, "Thread constructor"),
-        };
-        self.init_android_obj_preserving_subclass(
-            &recv,
-            "Ljava/lang/Thread;",
-            AndroidObj::Thread {
-                runnable,
-                name,
-                started: false,
-            },
-        )?;
-        Ok(None)
-    }
-
-    pub(super) fn try_thread_call(
-        &mut self,
-        recv_id: ObjId,
-        name: &str,
-        desc: &str,
-        args: &[EvalValue],
-    ) -> Option<EvalResult<Option<EvalValue>>> {
-        match (name, desc) {
-            ("getContextClassLoader", "()Ljava/lang/ClassLoader;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.current_app_class_loader().map(Some)),
-            ),
-            ("setContextClassLoader", "(Ljava/lang/ClassLoader;)V") => {
-                Some(self.charge(1).map(|()| None))
-            }
-            ("start", "()V") => Some((|| {
-                self.charge(1)?;
-                let already_started = matches!(
-                    self.android_obj_by_id(recv_id),
-                    Some(AndroidObj::Thread { started: true, .. })
-                );
-                if already_started {
-                    return self.throw_runtime(
-                        "Ljava/lang/IllegalThreadStateException;",
-                        Some("Thread already started"),
-                        "IllegalThreadStateException",
-                    );
-                }
-                if let Some(AndroidObj::Thread { started, .. }) = self
-                    .sandbox
-                    .as_mut()
-                    .and_then(|sb| sb.android.objects.get_mut(&recv_id))
-                {
-                    *started = true;
-                }
-                // Java Thread.start() always invokes this.run(); invoke_runnable_inline runs
-                // any program override of run() first and falls back to the wrapped Runnable
-                // only when run() is not overridden.
-                self.invoke_runnable_inline(&EvalValue::Ref(recv_id))?;
-                Ok(None)
-            })()),
-            ("run", "()V") => Some((|| {
-                self.charge(1)?;
-                let runnable = match self.android_obj_by_id(recv_id) {
-                    Some(AndroidObj::Thread { runnable, .. }) => runnable.clone(),
-                    _ => None,
-                };
-                if let Some(target) = runnable {
-                    self.invoke_runnable_inline(&target)?;
-                }
-                Ok(None)
-            })()),
-            ("join", "()V" | "(J)V" | "(JI)V") => Some(self.charge(1).map(|()| None)),
-            ("getName", "()Ljava/lang/String;") => Some((|| {
-                self.charge(1)?;
-                let tname = match self.android_obj_by_id(recv_id) {
-                    Some(AndroidObj::Thread { name, .. }) => name.clone(),
-                    _ => "Thread-0".to_owned(),
-                };
-                self.alloc_str(&tname).map(Some)
-            })()),
-            ("setName", "(Ljava/lang/String;)V") => {
-                let name_arg = args.get(1)?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let new_name = self.read_str_req(&name_arg, "Thread.setName(null)")?;
-                    if let Some(AndroidObj::Thread { name, .. }) = self
-                        .sandbox
-                        .as_mut()
-                        .and_then(|sb| sb.android.objects.get_mut(&recv_id))
-                    {
-                        *name = new_name;
-                    }
-                    Ok(None)
-                })())
-            }
-            ("isAlive", "()Z") => Some(self.charge(1).map(|()| Some(EvalValue::boolean(false)))),
-            ("getId", "()J") => Some(self.charge(1).map(|()| Some(EvalValue::I64(1)))),
-            _ => None,
-        }
-    }
-
-    pub(super) fn handle_handler_init(
-        &mut self,
-        desc: &str,
-        args: &[EvalValue],
-    ) -> EvalResult<Option<EvalValue>> {
-        self.charge(1)?;
-        let recv = args
-            .first()
-            .cloned()
-            .ok_or(Refusal::new(Reason::Unmodelled, "Handler.<init> receiver"))?;
-        if !matches!(desc, "()V" | "(Landroid/os/Looper;)V") {
-            return refuse(Reason::Unmodelled, "Handler constructor");
-        }
-        self.init_android_obj_preserving_subclass(
-            &recv,
-            "Landroid/os/Handler;",
-            AndroidObj::Handler,
-        )?;
-        Ok(None)
-    }
-
-    pub(super) fn try_handler_call(
-        &mut self,
-        _recv_id: ObjId,
-        name: &str,
-        desc: &str,
-        args: &[EvalValue],
-    ) -> Option<EvalResult<Option<EvalValue>>> {
-        match (name, desc) {
-            ("post" | "postAtFrontOfQueue", "(Ljava/lang/Runnable;)Z") => {
-                let runnable = args.get(1)?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    if runnable.is_null() {
-                        return self.throw_runtime(
-                            "Ljava/lang/NullPointerException;",
-                            None,
-                            "Handler.post(null)",
-                        );
-                    }
-                    self.invoke_runnable_inline(&runnable)?;
-                    Ok(Some(EvalValue::boolean(true)))
-                })())
-            }
-            ("postDelayed" | "postAtTime", "(Ljava/lang/Runnable;J)Z") => {
-                let runnable = args.get(1)?.clone();
-                let delay_ms = args.get(2)?.as_i64().unwrap_or(0);
-                Some((|| {
-                    self.charge(1)?;
-                    if runnable.is_null() {
-                        return self.throw_runtime(
-                            "Ljava/lang/NullPointerException;",
-                            None,
-                            "Handler.postDelayed(null)",
-                        );
-                    }
-                    if name == "postDelayed" && delay_ms > 0 {
-                        if let Some(sb) = &mut self.sandbox {
-                            sb.advance_clock_ms(delay_ms);
-                        }
-                    }
-                    self.invoke_runnable_inline(&runnable)?;
-                    Ok(Some(EvalValue::boolean(true)))
-                })())
-            }
-            ("getLooper", "()Landroid/os/Looper;") => Some(self.charge(1).and_then(|()| {
-                self.alloc_android_obj("Landroid/os/Looper;", AndroidObj::Looper)
-                    .map(Some)
-            })),
-            _ => None,
-        }
-    }
-
-    pub(super) fn try_looper_call(
-        &mut self,
-        name: &str,
-        desc: &str,
-    ) -> Option<EvalResult<Option<EvalValue>>> {
-        match (name, desc) {
-            ("getThread", "()Ljava/lang/Thread;") => Some(self.charge(1).and_then(|()| {
-                let id = self.heap.alloc(Obj::Thread)?;
-                Ok(Some(EvalValue::Ref(id)))
-            })),
-            _ => None,
-        }
-    }
-
-    /// Synchronously executes `target.run()V` inside the sandbox call stack, enforcing
-    /// `call_depth` and `fuel` bounds with zero OS threads.
-    pub(super) fn invoke_runnable_inline(&mut self, target: &EvalValue) -> EvalResult<()> {
-        if target.is_null() {
-            return Ok(());
-        }
-        if self.depth() > self.policy.max_depth {
-            return refuse(Reason::Depth, "inline runnable call depth");
-        }
-        let EvalValue::Ref(id) = target else {
-            return refuse(Reason::Unmodelled, "non-object Runnable");
-        };
-        let class_desc = match self.heap.get(*id) {
-            Some(Obj::Scratch(s)) => s.class.to_string(),
-            _ => return Ok(()),
-        };
-        let is_prog = self
-            .cx
-            .program
-            .symbols()
-            .lookup_type(&class_desc)
-            .is_some_and(|t| self.is_program_class(t));
-        if is_prog {
-            if let Ok((mid, _, is_interface)) =
-                self.resolve_vm_program_method(&class_desc, "run", "()V", false, None, true)
-            {
-                let kind = if is_interface {
-                    InvokeKind::Interface
-                } else {
-                    InvokeKind::Virtual
-                };
-                self.reflect_depth += 1;
-                let res = self.invoke_inner(kind, mid, std::slice::from_ref(target));
-                self.reflect_depth -= 1;
-                res?;
-                return Ok(());
-            }
-        }
-        // If target is a Thread with a wrapped Runnable, execute that Runnable.
-        let wrapped = match self.android_obj_by_id(*id) {
-            Some(AndroidObj::Thread { runnable, .. }) => runnable.clone(),
-            _ => None,
-        };
-        if let Some(inner) = wrapped {
-            self.reflect_depth += 1;
-            let res = self.invoke_runnable_inline(&inner);
-            self.reflect_depth -= 1;
-            res?;
-        }
-        Ok(())
-    }
 
     // =========================================================================
     // Sandbox Reflective Framework Handles (Method / Constructor / Field)

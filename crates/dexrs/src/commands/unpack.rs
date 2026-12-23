@@ -4,7 +4,7 @@
 //! from `AndroidManifest.xml`, instantiates the discovered `Application` subclass directly in
 //! `dexrs-vm`'s stateful [`dexrs_vm::SandboxSession`] using
 //! [`dexrs_vm::SandboxSession::call_with_constructed_args`] (`save_new:app:<AppClass>`,
-//! `same_arg:0`, and `reuse:app` — requiring zero `javac`/`d8` overlays), executes
+//! `Landroid/content/Context;`, and `reuse:app` — requiring zero `javac`/`d8` overlays), executes
 //! `attachBaseContext(Landroid/content/Context;)V` (and optionally `onCreate()V` on the exact same
 //! `Application` instance when `--run-on-create` is passed), atomically dumps all
 //! recovered stage-2 DEX/JAR/VFS artifacts into `-o <dir>`, parses each recovered `.dex` with
@@ -18,6 +18,8 @@ use dexrs_plugin::{
     EvalArtifact, EvalArtifactKind, EvalCapturedEvent, EvalHttpMock, EvalMissingEnv, EvalMock,
     EvalOverlay, EvalStatus, EvalWire,
 };
+#[cfg(feature = "vm")]
+use dexrs_vm::JniBridgeHost as _;
 
 use crate::commands::eval::DEFAULT_DEPTH;
 use crate::jdkhelper::JdkChoice;
@@ -365,8 +367,8 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
             .filter(|(_, content)| content.is_none())
             .map(|(p, _)| p.clone())
             .collect();
-        let mut runidbg_bridge = if args.use_runidbg || args.runidbg_path.is_some() {
-            Some(
+        let runidbg_host = if args.use_runidbg || args.runidbg_path.is_some() {
+            Some(crate::commands::runidbg::RunidbgHost::new(
                 crate::commands::runidbg::RunidbgBridge::spawn_with_pkg_and_whiteouts(
                     args.runidbg_path.as_deref(),
                     Some(&apk_ctx),
@@ -375,15 +377,15 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     &initial_whiteouts,
                 )
                 .map_err(Error::Usage)?,
-            )
+            ))
         } else {
             None
         };
 
         let mut policy = policy;
-        if let Some(root) = runidbg_bridge
+        if let Some(root) = runidbg_host
             .as_ref()
-            .and_then(|b| b.rootfs_dir().map(std::path::Path::to_path_buf))
+            .and_then(crate::commands::runidbg::RunidbgHost::rootfs_dir)
         {
             policy.vfs_rw_root = Some(root);
         }
@@ -393,11 +395,8 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
         };
         let mut sb_session =
             dexrs_vm::SandboxSession::new(&program, &lift, session, Some(&apk_ctx), policy);
-        if let Some(bridge) = runidbg_bridge.as_mut() {
-            for p in bridge.mounted_paths() {
-                sb_session.mark_vfs_mounted(p);
-            }
-            sb_session = sb_session.with_jni_bridge(bridge);
+        if let Some(host) = &runidbg_host {
+            sb_session = host.attach(sb_session);
         }
 
         let fuel_budget = args.fuel;
@@ -459,7 +458,7 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     ],
                     &[
                         (0, format!("save_new:app:{app_class_desc}")),
-                        (1, "same_arg:0".to_owned()),
+                        (1, "Landroid/content/Context;".to_owned()),
                     ],
                 );
                 if args.run_on_create {
@@ -491,19 +490,10 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
         }
 
         drop(sb_session);
-        if let Some(bridge) = runidbg_bridge.as_mut() {
-            merge_missing_env(
-                &mut acc_missing_env,
-                dexrs_vm::JniBridgeHost::take_diagnostics(bridge),
-            );
-            merge_artifacts(
-                &mut acc_artifacts,
-                dexrs_vm::JniBridgeHost::take_artifacts(bridge),
-            );
-            merge_events(
-                &mut acc_events,
-                dexrs_vm::JniBridgeHost::take_events(bridge),
-            );
+        if let Some(bridge) = &runidbg_host {
+            merge_missing_env(&mut acc_missing_env, bridge.take_diagnostics());
+            merge_artifacts(&mut acc_artifacts, bridge.take_artifacts());
+            merge_events(&mut acc_events, bridge.take_events());
         }
 
         (
@@ -624,20 +614,10 @@ fn extract_manifest_app_info(artifact: &dexrs_container::Artifact) -> ManifestAp
             info.application_name = manifest.application_name.as_deref().map(str::to_owned);
             info.min_sdk = manifest.min_sdk;
         }
-        if let Some(zip) = artifact.zip() {
-            if let Ok(Some(entry)) = zip.find(b"AndroidManifest.xml") {
-                const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
-                if !entry.is_dir() && entry.uncompressed_size() <= MAX_MANIFEST_BYTES {
-                    let mut budget = MAX_MANIFEST_BYTES;
-                    if let Ok(raw) = entry.read_within(&mut budget) {
-                        if let Ok(xml) = dexrs_server::decode_axml_to_xml(&raw) {
-                            info.app_component_factory = extract_app_component_factory_from_xml(
-                                &xml,
-                                info.package_name.as_deref(),
-                            );
-                        }
-                    }
-                }
+        if let Some(Ok(raw)) = dexrs_server::read_manifest(artifact) {
+            if let Ok(xml) = dexrs_server::decode_axml_to_xml(&raw) {
+                info.app_component_factory =
+                    extract_app_component_factory_from_xml(&xml, info.package_name.as_deref());
             }
         }
         info

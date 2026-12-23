@@ -386,6 +386,11 @@ impl<'a> ArrayData<'a> {
         Some(Self { data, width, count })
     }
 
+    /// The bytes of each element.
+    pub(crate) fn raw_elements(&self) -> impl Iterator<Item = &'a [u8]> {
+        self.data.chunks(usize::from(self.width).max(1))
+    }
+
     /// Element `i`, sign-extended from its width of 1, 2, 4 or 8 bytes.
     pub(crate) fn element(&self, index: u32) -> Option<i64> {
         let width = usize::from(self.width);

@@ -520,16 +520,8 @@ impl Evaluator<'_, '_> {
                 for k in keys {
                     items.push(self.alloc_str(&k)?);
                 }
-                let list_val =
-                    self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(items))?;
-                let EvalValue::Ref(list_id) = list_val else {
-                    return refuse(Reason::Unmodelled, "JSONObject.keys list");
-                };
-                self.alloc_android_obj(
-                    "Ljava/util/Iterator;",
-                    AndroidObj::ListIter { list_id, idx: 0 },
-                )
-                .map(Some)
+                let list = self.new_list(items)?;
+                self.java_call(&list, "iterator", "()Ljava/util/Iterator;", &[])
             })()),
             ("remove", "(Ljava/lang/String;)Ljava/lang/Object;") => {
                 let key_arg = args.get(1)?.clone();
@@ -1751,64 +1743,64 @@ impl Evaluator<'_, '_> {
             .first()
             .cloned()
             .ok_or(Refusal::new(Reason::Unmodelled, "Intent.<init> receiver"))?;
-        let intent = match desc {
-            "()V" => AndroidObj::Intent {
-                action: None,
-                data: None,
-                extras: BTreeMap::new(),
-                flags: 0,
-                package: None,
-            },
-            "(Ljava/lang/String;)V" => {
-                let action = args
-                    .get(1)
-                    .cloned()
-                    .map(|v| self.read_str_opt(&v))
-                    .transpose()?
-                    .flatten();
-                AndroidObj::Intent {
-                    action,
-                    data: None,
-                    extras: BTreeMap::new(),
-                    flags: 0,
-                    package: None,
-                }
+        let text = |ev: &mut Self, i: usize| match args.get(i) {
+            Some(v) => ev.read_str_opt(v),
+            None => Ok(None),
+        };
+        let uri = |ev: &Self, i: usize| match args.get(i).and_then(|v| ev.android_obj(v)) {
+            Some(AndroidObj::Uri(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let (action, data, component) = match desc {
+            "()V" => (None, None, None),
+            "(Ljava/lang/String;)V" => (text(self, 1)?, None, None),
+            "(Ljava/lang/String;Landroid/net/Uri;)V" => (text(self, 1)?, uri(self, 2), None),
+            "(Landroid/content/Context;Ljava/lang/Class;)V" => {
+                (None, None, Some(self.intent_target(args.get(2))?))
             }
-            "(Ljava/lang/String;Landroid/net/Uri;)V" => {
-                let action = args
-                    .get(1)
-                    .cloned()
-                    .map(|v| self.read_str_opt(&v))
-                    .transpose()?
-                    .flatten();
-                let data = args.get(2).and_then(|v| match self.android_obj(v) {
-                    Some(AndroidObj::Uri(s)) => Some(s.clone()),
-                    _ => None,
-                });
-                AndroidObj::Intent {
-                    action,
-                    data,
-                    extras: BTreeMap::new(),
-                    flags: 0,
-                    package: None,
-                }
-            }
+            "(Ljava/lang/String;Landroid/net/Uri;Landroid/content/Context;Ljava/lang/Class;)V" => (
+                text(self, 1)?,
+                uri(self, 2),
+                Some(self.intent_target(args.get(4))?),
+            ),
             "(Landroid/content/Intent;)V" => {
-                match args.get(1).and_then(|v| self.android_obj(v)).cloned() {
-                    Some(intent @ AndroidObj::Intent { .. }) => intent,
-                    _ => AndroidObj::Intent {
-                        action: None,
-                        data: None,
-                        extras: BTreeMap::new(),
-                        flags: 0,
-                        package: None,
-                    },
-                }
+                let Some(copy @ AndroidObj::Intent { .. }) =
+                    args.get(1).and_then(|v| self.android_obj(v)).cloned()
+                else {
+                    return refuse(Reason::Unmodelled, "Intent copy of an unknown Intent");
+                };
+                self.init_android_obj(&recv, "Landroid/content/Intent;", copy)?;
+                return Ok(None);
             }
             _ => return refuse(Reason::Unmodelled, "Intent constructor"),
         };
+        let intent = AndroidObj::Intent {
+            action,
+            data,
+            extras: BTreeMap::new(),
+            flags: 0,
+            package: None,
+            component,
+        };
         self.init_android_obj(&recv, "Landroid/content/Intent;", intent)?;
         Ok(None)
+    }
+
+    /// The component a `Class` of this app names, as `new ComponentName(context, cls)` does.
+    pub(crate) fn intent_target(
+        &mut self,
+        class: Option<&EvalValue>,
+    ) -> EvalResult<(String, String)> {
+        match class {
+            Some(EvalValue::Class(desc)) => Ok((
+                self.effective_package_name(),
+                super::descriptor_to_binary_name(desc).unwrap_or_else(|| desc.to_string()),
+            )),
+            Some(EvalValue::Null) => {
+                self.throw_runtime("Ljava/lang/NullPointerException;", None, "null component")
+            }
+            _ => refuse(Reason::Unmodelled, "component of an unknown Class"),
+        }
     }
 
     pub(super) fn try_intent_call(

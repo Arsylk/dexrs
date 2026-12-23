@@ -41,8 +41,7 @@ pub use arsc::{
 };
 pub use axml::{
     AndroidManifest, AxmlError, IntentData, IntentFilter, ManifestComponent, ManifestComponentKind,
-    decode_axml_to_xml, extract_manifest_from_zip, is_axml_bytes, parse_axml,
-    parse_manifest_from_artifact,
+    decode_axml_to_xml, is_axml_bytes, parse_axml, parse_manifest_from_artifact, read_manifest,
 };
 pub use cache::{
     ACTIVE_LEASE_TTL, CACHE_FORMAT_VERSION, CACHE_LAYOUT_VERSION, CacheError, CachedClassReport,

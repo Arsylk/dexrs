@@ -41,7 +41,7 @@ final class Exec {
     private Exec() {}
 
     /** {@code MAX_SIZE_ARG} and {@code MAX_RESULT_LEN} of the plugin: 2^22. */
-    static final int MAX_SIZE = 1 << 22;
+    static final int MAX_SIZE = 1 << 24;
     /** The largest {@code BigInteger} operand or result, in bits. */
     static final int MAX_BITS = 1 << 16;
     /** The largest modulus and exponent of {@code modPow}, in bits. */
@@ -186,7 +186,7 @@ final class Exec {
     /** Value {@code v} as a Java object where type {@code p} is declared. */
     private static Object java(Wire.Val v, String p, Api api, Budget b) throws Wire.Refusal, Threw {
         if (v.size() > MAX_SIZE) {
-            throw new Wire.Refusal("an argument longer than 2^22 elements");
+            throw new Wire.Refusal("an argument longer than 2^" + Integer.numberOfTrailingZeros(MAX_SIZE) + " elements");
         }
         switch (v.kind) {
             case PRIM:
@@ -660,7 +660,7 @@ final class Exec {
     private static Object checkSize(Object r) throws Wire.Refusal {
         if (r instanceof String && ((String) r).length() > MAX_SIZE
                 || r instanceof byte[] && ((byte[]) r).length > MAX_SIZE) {
-            throw new Wire.Refusal("a result longer than 2^22 elements");
+            throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(MAX_SIZE) + " elements");
         }
         return r;
     }
@@ -718,20 +718,20 @@ final class Exec {
         }
         if (desc.equals("Ljava/lang/String;")) {
             if (((String) v).length() > MAX_SIZE) {
-                throw new Wire.Refusal("a result longer than 2^22 elements");
+                throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(MAX_SIZE) + " elements");
             }
             return Wire.string((String) v);
         }
         if (desc.length() == 2 && desc.startsWith("[")) {
             if (java.lang.reflect.Array.getLength(v) > MAX_SIZE) {
-                throw new Wire.Refusal("a result longer than 2^22 elements");
+                throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(MAX_SIZE) + " elements");
             }
             return Wire.primArray(desc, v);
         }
         if (desc.startsWith("[")) {
             Object[] a = (Object[]) v;
             if (a.length > MAX_SIZE) {
-                throw new Wire.Refusal("a result longer than 2^22 elements");
+                throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(MAX_SIZE) + " elements");
             }
             List<Object> items = new ArrayList<>(a.length);
             for (Object e : a) {

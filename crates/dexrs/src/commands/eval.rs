@@ -27,6 +27,8 @@ use dexrs_plugin::{
     EvalMock, EvalOverlay, EvalReport, EvalResponse, EvalSetupCall, EvalStatus, EvalWire,
     MemberRef, WireArray, WireValue, is_reference_descriptor, is_type_descriptor,
 };
+#[cfg(feature = "vm")]
+use dexrs_vm::JniBridgeHost as _;
 
 #[cfg(feature = "vm")]
 use crate::commands::render::Safe;
@@ -842,7 +844,8 @@ impl<'a> DirApkContext<'a> {
     fn new(dir: &Path, artifacts: &'a [dexrs_container::Artifact]) -> Self {
         #[cfg(feature = "server")]
         {
-            let manifest = read_dir_bounded_file(dir, "AndroidManifest.xml", 4 * 1024 * 1024)
+            let limit = dexrs_server::axml::MAX_INPUT_BYTES as u64;
+            let manifest = read_dir_bounded_file(dir, "AndroidManifest.xml", limit)
                 .and_then(|b| dexrs_server::parse_axml(&b).ok())
                 .or_else(|| {
                     artifacts
@@ -1029,6 +1032,21 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
         }
     }
 
+    fn resource_entry(&self, res_id: u32) -> Option<dexrs_plugin::EvalResourceEntry> {
+        #[cfg(feature = "server")]
+        {
+            self.resources
+                .as_ref()?
+                .get(res_id)
+                .map(dexrs_server::ResourceEntry::to_eval)
+        }
+        #[cfg(not(feature = "server"))]
+        {
+            let _ = res_id;
+            None
+        }
+    }
+
     fn resource_id(&self, name: &str, def_type: &str, def_pkg: &str) -> Option<u32> {
         #[cfg(feature = "server")]
         {
@@ -1184,6 +1202,12 @@ impl dexrs_plugin::EvalApkContext for CliApkContext<'_> {
         match self {
             Self::File(c) => c.string_resource(res_id),
             Self::Dir(c) => c.string_resource(res_id),
+        }
+    }
+    fn resource_entry(&self, res_id: u32) -> Option<dexrs_plugin::EvalResourceEntry> {
+        match self {
+            Self::File(c) => c.resource_entry(res_id),
+            Self::Dir(c) => c.resource_entry(res_id),
         }
     }
     fn resource_id(&self, name: &str, def_type: &str, def_pkg: &str) -> Option<u32> {
@@ -1436,6 +1460,21 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
                 .get(res_id)
                 .and_then(|entry| entry.value.as_deref())
                 .map(str::to_owned)
+        }
+        #[cfg(not(feature = "server"))]
+        {
+            let _ = res_id;
+            None
+        }
+    }
+
+    fn resource_entry(&self, res_id: u32) -> Option<dexrs_plugin::EvalResourceEntry> {
+        #[cfg(feature = "server")]
+        {
+            self.resources
+                .as_ref()?
+                .get(res_id)
+                .map(dexrs_server::ResourceEntry::to_eval)
         }
         #[cfg(not(feature = "server"))]
         {
@@ -2576,10 +2615,12 @@ pub fn parse_device_preset(raw: &str) -> Result<String> {
         .map(|c| c.to_ascii_lowercase())
         .collect();
     let canonical = match normalized.as_str() {
-        "pixel8pro" => "pixel8pro",
-        "pixel5" => "pixel5",
-        "s24ultra" | "galaxys24ultra" => "s24ultra",
-        "xiaomi14" => "xiaomi14",
+        "default" | "pixel8pro" | "husky" => "pixel8pro",
+        "pixel5" | "redfin" => "pixel5",
+        "s24ultra" | "galaxys24ultra" | "samsungs24ultra" | "samsunggalaxys24ultra" | "e3q" => {
+            "s24ultra"
+        }
+        "xiaomi14" | "houji" => "xiaomi14",
         _ => {
             return Err(Error::Usage(format!(
                 "unknown --device preset `{raw}`: expected one of pixel8pro, pixel5, s24ultra, xiaomi14"
@@ -3124,25 +3165,19 @@ fn execute_in_sandbox_session(
     session: Option<&dyn dexrs_plugin::JdkSession>,
     apk_ctx: Option<&dyn dexrs_plugin::EvalApkContext>,
     policy: dexrs_vm::SandboxPolicy,
-    mut runidbg_bridge: Option<crate::commands::runidbg::RunidbgBridge>,
+    runidbg_host: Option<&crate::commands::runidbg::RunidbgHost>,
     main_req: &dexrs_plugin::EvalRequest,
     setup_calls: &[EvalSetupCall],
     construct_args: &[(usize, String)],
 ) -> std::result::Result<dexrs_vm::SandboxReport, String> {
     let mut policy = policy;
-    if let Some(root) = runidbg_bridge
-        .as_ref()
-        .and_then(|b| b.rootfs_dir().map(Path::to_path_buf))
-    {
+    if let Some(root) = runidbg_host.and_then(crate::commands::runidbg::RunidbgHost::rootfs_dir) {
         policy.vfs_rw_root = Some(root);
     }
     let trace_limit = policy.trace.limit;
     let mut sb_session = dexrs_vm::SandboxSession::new(program, lift, session, apk_ctx, policy);
-    if let Some(bridge) = runidbg_bridge.as_mut() {
-        for p in bridge.mounted_paths() {
-            sb_session.mark_vfs_mounted(p);
-        }
-        sb_session = sb_session.with_jni_bridge(bridge);
+    if let Some(host) = runidbg_host {
+        sb_session = host.attach(sb_session);
     }
 
     let mut acc_missing_env: Vec<dexrs_vm::MissingEnv> = Vec::new();
@@ -3212,11 +3247,8 @@ fn execute_in_sandbox_session(
     merge_artifacts(&mut acc_artifacts, main_report.artifacts);
     merge_events(&mut acc_events, main_report.events);
     drop(sb_session);
-    if let Some(bridge) = runidbg_bridge.as_mut() {
-        merge_artifacts(
-            &mut acc_artifacts,
-            dexrs_vm::JniBridgeHost::take_artifacts(bridge),
-        );
+    if let Some(bridge) = &runidbg_host {
+        merge_artifacts(&mut acc_artifacts, bridge.take_artifacts());
     }
     main_report.artifacts = acc_artifacts;
     main_report.events = acc_events;
@@ -3272,8 +3304,8 @@ pub(crate) fn run_sandbox_with_options_and_constructed(
         .filter(|(_, content)| content.is_none())
         .map(|(p, _)| p.clone())
         .collect();
-    let runidbg_bridge = if opts.use_runidbg || opts.runidbg_path.is_some() {
-        Some(
+    let runidbg_host = if opts.use_runidbg || opts.runidbg_path.is_some() {
+        Some(crate::commands::runidbg::RunidbgHost::new(
             crate::commands::runidbg::RunidbgBridge::spawn_with_pkg_and_whiteouts(
                 opts.runidbg_path.as_deref(),
                 apk_ctx,
@@ -3281,7 +3313,7 @@ pub(crate) fn run_sandbox_with_options_and_constructed(
                 opts.package_override.as_deref(),
                 &initial_whiteouts,
             )?,
-        )
+        ))
     } else {
         None
     };
@@ -3297,7 +3329,7 @@ pub(crate) fn run_sandbox_with_options_and_constructed(
             session,
             apk_ctx,
             policy,
-            runidbg_bridge,
+            runidbg_host.as_ref(),
             &run_req,
             &opts.setup_calls,
             construct_args,
@@ -3368,7 +3400,7 @@ pub(crate) fn run_sandbox_with_options_and_constructed(
             session,
             apk_ctx,
             policy,
-            runidbg_bridge,
+            runidbg_host.as_ref(),
             &combined_req,
             &opts.setup_calls,
             construct_args,
@@ -3856,7 +3888,7 @@ fn run_eval_session_worker(
         .filter(|(_, content)| content.is_none())
         .map(|(p, _)| p.clone())
         .collect();
-    let mut runidbg_bridge = if opts.use_runidbg || opts.runidbg_path.is_some() {
+    let runidbg_host = if opts.use_runidbg || opts.runidbg_path.is_some() {
         match crate::commands::runidbg::RunidbgBridge::spawn_with_pkg_and_whiteouts(
             opts.runidbg_path.as_deref(),
             apk_ref,
@@ -3864,7 +3896,7 @@ fn run_eval_session_worker(
             opts.package_override.as_deref(),
             &initial_whiteouts,
         ) {
-            Ok(bridge) => Some(bridge),
+            Ok(bridge) => Some(crate::commands::runidbg::RunidbgHost::new(bridge)),
             Err(err) => {
                 let _ = init_tx.send(Err(err));
                 return;
@@ -3875,9 +3907,9 @@ fn run_eval_session_worker(
     };
 
     let mut policy = policy;
-    if let Some(root) = runidbg_bridge
+    if let Some(root) = runidbg_host
         .as_ref()
-        .and_then(|b| b.rootfs_dir().map(Path::to_path_buf))
+        .and_then(crate::commands::runidbg::RunidbgHost::rootfs_dir)
     {
         policy.vfs_rw_root = Some(root);
     }
@@ -3890,11 +3922,8 @@ fn run_eval_session_worker(
         dexrs_lift::lift_method(&program, m, fuel).ok()
     };
     let mut sb_session = dexrs_vm::SandboxSession::new(&program, &lift, jdk_ref, apk_ref, policy);
-    if let Some(bridge) = runidbg_bridge.as_mut() {
-        for p in bridge.mounted_paths() {
-            sb_session.mark_vfs_mounted(p);
-        }
-        sb_session = sb_session.with_jni_bridge(bridge);
+    if let Some(host) = &runidbg_host {
+        sb_session = host.attach(sb_session);
     }
 
     let mut total_calls: u64 = 0;
@@ -4037,11 +4066,8 @@ fn run_eval_session_worker(
         let mut artifacts = sb_session.artifacts();
         let events = sb_session.events().to_vec();
         drop(sb_session);
-        if let Some(bridge) = runidbg_bridge.as_mut() {
-            merge_artifacts(
-                &mut artifacts,
-                dexrs_vm::JniBridgeHost::take_artifacts(bridge),
-            );
+        if let Some(bridge) = &runidbg_host {
+            merge_artifacts(&mut artifacts, bridge.take_artifacts());
         }
         let _ = reply.send(dexrs_plugin::EvalSessionCloseResult {
             closed: true,
@@ -4737,11 +4763,11 @@ const MAX_ARTIFACT_BASENAME_LEN: usize = 80;
 
 /// Defense-in-depth maximum number of artifacts written to disk by `--dump-artifacts`.
 #[cfg(any(feature = "vm", test))]
-const MAX_DUMP_ARTIFACTS: usize = 128;
+const MAX_DUMP_ARTIFACTS: usize = 512;
 
-/// Defense-in-depth maximum cumulative bytes written to disk by `--dump-artifacts` (32 MiB).
+/// Defense-in-depth maximum cumulative bytes written to disk by `--dump-artifacts` (512 MiB).
 #[cfg(any(feature = "vm", test))]
-const MAX_DUMP_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DUMP_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 
 #[cfg(any(feature = "vm", test))]
 static DUMP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -6644,7 +6670,7 @@ mod tests {
             "failed dump must clean up temp file"
         );
 
-        // Defense-in-depth caps: > MAX_DUMP_ARTIFACTS (128) and > MAX_DUMP_TOTAL_BYTES (32 MiB).
+        // Defense-in-depth caps: > MAX_DUMP_ARTIFACTS and > MAX_DUMP_TOTAL_BYTES.
         let cap_dir = base.join("cap_check");
         let too_many: Vec<EvalArtifact> = (0..=MAX_DUMP_ARTIFACTS)
             .map(|i| EvalArtifact {
@@ -6660,12 +6686,12 @@ mod tests {
             EvalArtifact {
                 kind: EvalArtifactKind::VfsFile,
                 path: "/data/big1.bin".into(),
-                bytes: vec![0u8; 20 * 1024 * 1024],
+                bytes: vec![0u8; MAX_DUMP_TOTAL_BYTES / 2],
             },
             EvalArtifact {
                 kind: EvalArtifactKind::VfsFile,
                 path: "/data/big2.bin".into(),
-                bytes: vec![0u8; 13 * 1024 * 1024],
+                bytes: vec![0u8; MAX_DUMP_TOTAL_BYTES / 2 + 1],
             },
         ];
         assert!(dump_artifacts_to_dir(&cap_dir, &too_big).is_err());

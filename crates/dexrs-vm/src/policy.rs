@@ -117,10 +117,12 @@ impl DeviceProfile {
             .map(|c| c.to_ascii_lowercase())
             .collect();
         match normalized.as_str() {
-            "pixel8pro" => Some(Self::Pixel8Pro),
-            "pixel5" => Some(Self::Pixel5),
-            "s24ultra" | "galaxys24ultra" => Some(Self::S24Ultra),
-            "xiaomi14" => Some(Self::Xiaomi14),
+            "default" | "pixel8pro" | "husky" => Some(Self::Pixel8Pro),
+            "pixel5" | "redfin" => Some(Self::Pixel5),
+            "s24ultra" | "galaxys24ultra" | "samsungs24ultra" | "samsunggalaxys24ultra" | "e3q" => {
+                Some(Self::S24Ultra)
+            }
+            "xiaomi14" | "houji" => Some(Self::Xiaomi14),
             _ => None,
         }
     }
@@ -724,6 +726,11 @@ pub trait JniVmView {
         Vec::new()
     }
 
+    /// Reads one file of the sandbox VFS.
+    fn vfs_read(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Monotonic counter incremented whenever the sandbox VFS changes (writes or deletes),
     /// allowing native bridges to skip `vfs_files()` cloning in O(1) when clean.
     fn vfs_generation(&self) -> u64 {
@@ -751,14 +758,47 @@ pub trait JniVmView {
     fn vfs_open_fds(&self) -> Vec<(i32, String, Vec<u8>)> {
         Vec::new()
     }
+
+    /// Takes the `(class_descriptor, message)` of the Java exception thrown by the most recent
+    /// failing `call_method` / `new_object` / `get_field` / `set_field` JNI callback, if any.
+    fn take_last_exception(&mut self) -> Option<(String, String)> {
+        None
+    }
+
+    /// Takes the arrays Java changed during the most recent `call_method` / `new_object`, as
+    /// `(index in its args, new contents)`. An array crosses the bridge by value, so the native
+    /// side must copy these back into its own array object.
+    fn take_mutated_args(&mut self) -> Vec<(usize, WireValue)> {
+        Vec::new()
+    }
+}
+
+/// Maximum nested Java ↔ Native re-entry depth permitted across [`JniBridgeHost`].
+pub const MAX_JNI_REENTRY_DEPTH: usize = 16;
+
+/// Rich return payload from [`JniBridgeHost::call_native_ex`], supporting return values,
+/// in-place primitive-array out-parameter writeback, and native `JNIEnv->ThrowNew` propagation.
+#[derive(Clone, Debug, Default)]
+pub struct NativeCallResult {
+    /// Return value of the native method (`None` for `void`).
+    pub value: Option<WireValue>,
+    /// Mutated array arguments to write back into the caller's live heap arrays:
+    /// `(arg_index_in_native_call_args, updated_array_wire_value)`.
+    pub mutated_args: Vec<(usize, WireValue)>,
+    /// Pending Java exception thrown by native code (`(class_descriptor, message)`).
+    pub thrown_exception: Option<(String, String)>,
 }
 
 /// External native-code bridge (e.g. `runidbg` ARM64 emulator) attached to `EvalMode::Sandbox`.
+///
+/// Methods take `&self` (using interior mutability where needed) so nested
+/// `Java → Native A → JNI → Java → Native B` and nested `System.loadLibrary` re-entry work
+/// cleanly up to [`MAX_JNI_REENTRY_DEPTH`].
 pub trait JniBridgeHost {
     /// Handles `System.loadLibrary(name)` (`is_path = false`) or `System.load(path)`
     /// (`is_path = true`), allowing `JNI_OnLoad` to call back into `vm`.
     fn load_library(
-        &mut self,
+        &self,
         name_or_path: &str,
         is_path: bool,
         vm: &mut dyn JniVmView,
@@ -766,32 +806,45 @@ pub trait JniBridgeHost {
 
     /// Dispatches an `ACC_NATIVE` method call with bidirectional callbacks into `vm`.
     fn call_native(
-        &mut self,
+        &self,
         call: &NativeCall,
         vm: &mut dyn JniVmView,
     ) -> Result<Option<WireValue>, Refusal>;
 
+    /// Extended native call returning out-parameter array mutations and pending JNI exceptions.
+    fn call_native_ex(
+        &self,
+        call: &NativeCall,
+        vm: &mut dyn JniVmView,
+    ) -> Result<NativeCallResult, Refusal> {
+        Ok(NativeCallResult {
+            value: self.call_native(call, vm)?,
+            mutated_args: Vec::new(),
+            thrown_exception: None,
+        })
+    }
+
     /// Optional diagnostics (missing `.so`, syscalls, files, properties) collected by the bridge.
-    fn take_diagnostics(&mut self) -> Vec<crate::MissingEnv> {
+    fn take_diagnostics(&self) -> Vec<crate::MissingEnv> {
         Vec::new()
     }
 
     /// Optional binary artifacts (for example valid `dex\n035`–`041` payloads recovered by
     /// scanning guest memory after native execution) collected by the bridge.
-    fn take_artifacts(&mut self) -> Vec<dexrs_plugin::EvalArtifact> {
+    fn take_artifacts(&self) -> Vec<dexrs_plugin::EvalArtifact> {
         Vec::new()
     }
 
     /// Optional runtime events (for example `JNIEnv->RegisterNatives` registrations) collected
     /// by the bridge.
-    fn take_events(&mut self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
+    fn take_events(&self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
         Vec::new()
     }
 }
 
-impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
+impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &T {
     fn load_library(
-        &mut self,
+        &self,
         name_or_path: &str,
         is_path: bool,
         vm: &mut dyn JniVmView,
@@ -800,22 +853,69 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
     }
 
     fn call_native(
-        &mut self,
+        &self,
         call: &NativeCall,
         vm: &mut dyn JniVmView,
     ) -> Result<Option<WireValue>, Refusal> {
         (**self).call_native(call, vm)
     }
 
-    fn take_diagnostics(&mut self) -> Vec<crate::MissingEnv> {
+    fn call_native_ex(
+        &self,
+        call: &NativeCall,
+        vm: &mut dyn JniVmView,
+    ) -> Result<NativeCallResult, Refusal> {
+        (**self).call_native_ex(call, vm)
+    }
+
+    fn take_diagnostics(&self) -> Vec<crate::MissingEnv> {
         (**self).take_diagnostics()
     }
 
-    fn take_artifacts(&mut self) -> Vec<dexrs_plugin::EvalArtifact> {
+    fn take_artifacts(&self) -> Vec<dexrs_plugin::EvalArtifact> {
         (**self).take_artifacts()
     }
 
-    fn take_events(&mut self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
+    fn take_events(&self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
+        (**self).take_events()
+    }
+}
+
+impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
+    fn load_library(
+        &self,
+        name_or_path: &str,
+        is_path: bool,
+        vm: &mut dyn JniVmView,
+    ) -> Result<(), Refusal> {
+        (**self).load_library(name_or_path, is_path, vm)
+    }
+
+    fn call_native(
+        &self,
+        call: &NativeCall,
+        vm: &mut dyn JniVmView,
+    ) -> Result<Option<WireValue>, Refusal> {
+        (**self).call_native(call, vm)
+    }
+
+    fn call_native_ex(
+        &self,
+        call: &NativeCall,
+        vm: &mut dyn JniVmView,
+    ) -> Result<NativeCallResult, Refusal> {
+        (**self).call_native_ex(call, vm)
+    }
+
+    fn take_diagnostics(&self) -> Vec<crate::MissingEnv> {
+        (**self).take_diagnostics()
+    }
+
+    fn take_artifacts(&self) -> Vec<dexrs_plugin::EvalArtifact> {
+        (**self).take_artifacts()
+    }
+
+    fn take_events(&self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
         (**self).take_events()
     }
 }

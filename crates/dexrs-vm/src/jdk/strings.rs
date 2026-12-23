@@ -252,7 +252,7 @@ pub(crate) fn last_index_of(s: &[u16], t: &[u16], from: i32) -> i32 {
 }
 
 /// `String.compareTo`.
-fn compare(a: &[u16], b: &[u16]) -> i32 {
+pub(crate) fn compare(a: &[u16], b: &[u16]) -> i32 {
     for (x, y) in a.iter().zip(b) {
         if x != y {
             return i32::from(*x) - i32::from(*y);
@@ -902,11 +902,37 @@ pub(crate) fn split_on(s: &[u16], ch: u16, limit: i32) -> Vec<(usize, usize)> {
     list
 }
 
+/// Case conversion in the sandbox, whose default locale is `en_US`: the full Unicode mapping,
+/// `None` for a locale with rules of its own (or an unpaired surrogate).
+fn sandbox_case(host: &dyn Host, args: &[EvalValue], s: &[u16], upper: bool) -> Option<Rc<[u16]>> {
+    if let Some(EvalValue::Ref(id)) = args.get(1) {
+        match host.heap().get(*id) {
+            Some(Obj::Locale(l))
+                if crate::platform::ascii_case_locale(super::locale_language(l)) => {}
+            _ => return None,
+        }
+    } else if args.len() > 1 {
+        return None;
+    }
+    let text = String::from_utf16(s).ok()?;
+    let out = if upper {
+        text.to_uppercase()
+    } else {
+        text.to_lowercase()
+    };
+    Some(out.encode_utf16().collect())
+}
+
 /// `toUpperCase` and `toLowerCase` under §3.5: without a locale only for ASCII strings with
 /// no `I` or `i`; with a modelled constant locale for any ASCII string.
 fn case_convert(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
     let s = this(host, args)?;
     let upper = m.name == "toUpperCase";
+    if host.is_sandbox() {
+        if let Some(out) = sandbox_case(host, args, &s, upper) {
+            return new_string(host, out);
+        }
+    }
     if !s.iter().all(|&c| c < 0x80) {
         return refuse(Reason::HelperAbsent, "case conversion of non-ASCII");
     }
@@ -1340,6 +1366,9 @@ fn string_format(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
     let fmt = string(host, args, fmt_idx)?;
     let locale = if has_locale {
         classify_format_locale(host, arg(args, 0)?)?
+    } else if host.is_sandbox() {
+        // The sandbox's default locale is `en_US`.
+        FmtLocale::KnownAscii
     } else {
         FmtLocale::Default
     };

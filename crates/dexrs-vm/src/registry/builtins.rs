@@ -4,6 +4,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::support::{downcast_mut, downcast_ref};
 use super::{
     ClassDef, CtorDef, InstanceFieldDef, InstanceMethodDef, NativeHandle, NativeObject,
     StaticFieldDef, StaticMethodDef,
@@ -20,26 +21,14 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &ATOMIC_LONG,
     &STRING_TOKENIZER,
     &BYTE_ORDER,
-    &LOCALE,
     &KEY_STORE,
     &STRUCT_STAT,
     &STRUCT_TIMESPEC,
-    &CHM_KEY_SET_VIEW,
-    &UNMODIFIABLE_RA_LIST,
     &MESSAGE_DIGEST_DELEGATE,
     &RANDOM_ACCESS_FILE_TYPE,
     &FILE_CHANNEL_TYPE,
     &FILE_LOCK_TYPE,
-    &GZIP_INPUT_STREAM_TYPE,
 ];
-
-fn downcast_ref<T: NativeObject>(h: &NativeHandle) -> Option<std::cell::Ref<'_, T>> {
-    std::cell::Ref::filter_map(h.borrow(), |o| o.as_any().downcast_ref::<T>()).ok()
-}
-
-fn downcast_mut<T: NativeObject>(h: &NativeHandle) -> Option<std::cell::RefMut<'_, T>> {
-    std::cell::RefMut::filter_map(h.borrow_mut(), |o| o.as_any_mut().downcast_mut::<T>()).ok()
-}
 
 pub fn make_native<T: NativeObject>(obj: T) -> NativeHandle {
     Rc::new(RefCell::new(obj))
@@ -1396,187 +1385,6 @@ pub static BYTE_ORDER: ClassDef = ClassDef {
 };
 
 // ============================================================================
-// java.util.Locale
-// ============================================================================
-
-#[derive(Debug)]
-pub struct LocaleObj {
-    pub language: String,
-    pub country: String,
-}
-
-impl NativeObject for LocaleObj {
-    fn class_desc(&self) -> &'static str {
-        "Ljava/util/Locale;"
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-    fn to_java_string(&self) -> Option<String> {
-        Some(if self.country.is_empty() {
-            self.language.clone()
-        } else {
-            format!("{}_{}", self.language, self.country)
-        })
-    }
-    fn java_equals(&self, other: &dyn NativeObject) -> Option<bool> {
-        other
-            .as_any()
-            .downcast_ref::<LocaleObj>()
-            .map(|o| self.language == o.language && self.country == o.country)
-    }
-}
-
-fn locale_sget(ev: &mut Evaluator<'_, '_>, _: &str, name: &str, _: &str) -> EvalResult<EvalValue> {
-    ev.charge(1)?;
-    let (language, country) = match name {
-        "US" => ("en", "US"),
-        "ENGLISH" => ("en", ""),
-        _ => ("", ""),
-    };
-    ev.alloc_native(make_native(LocaleObj {
-        language: language.to_owned(),
-        country: country.to_owned(),
-    }))
-}
-
-fn locale_get_default(
-    ev: &mut Evaluator<'_, '_>,
-    _: &str,
-    _: &str,
-    _: &str,
-    _: &[EvalValue],
-) -> EvalResult<Option<EvalValue>> {
-    ev.charge(1)?;
-    ev.alloc_native(make_native(LocaleObj {
-        language: "en".to_owned(),
-        country: "US".to_owned(),
-    }))
-    .map(Some)
-}
-
-fn locale_init(
-    ev: &mut Evaluator<'_, '_>,
-    recv: &EvalValue,
-    desc: &str,
-    args: &[EvalValue],
-) -> EvalResult<()> {
-    ev.charge(1)?;
-    let lang = ev.read_str_req(args.get(1).unwrap_or(&EvalValue::Null), "Locale(null)")?;
-    let country = if desc == "(Ljava/lang/String;)V" {
-        String::new()
-    } else {
-        ev.read_str_req(args.get(2).unwrap_or(&EvalValue::Null), "Locale(null)")?
-    };
-    ev.init_native_obj(
-        recv,
-        make_native(LocaleObj {
-            language: lang.to_ascii_lowercase(),
-            country: country.to_ascii_uppercase(),
-        }),
-    )
-}
-
-fn locale_member(
-    ev: &mut Evaluator<'_, '_>,
-    _: ObjId,
-    h: &NativeHandle,
-    name: &str,
-    _: &str,
-    _: &[EvalValue],
-) -> EvalResult<Option<EvalValue>> {
-    ev.charge(1)?;
-    let s = {
-        let obj = downcast_ref::<LocaleObj>(h)
-            .ok_or_else(|| crate::refusal::Refusal::new(Reason::Unmodelled, "not Locale"))?;
-        match name {
-            "getLanguage" => obj.language.clone(),
-            "getCountry" => obj.country.clone(),
-            "toLanguageTag" => {
-                if obj.language.is_empty() {
-                    "und".to_owned()
-                } else if obj.country.is_empty() {
-                    obj.language.clone()
-                } else {
-                    format!("{}-{}", obj.language, obj.country)
-                }
-            }
-            _ => obj.to_java_string().unwrap_or_default(),
-        }
-    };
-    ev.alloc_str(&s).map(Some)
-}
-
-pub static LOCALE: ClassDef = ClassDef {
-    desc: "Ljava/util/Locale;",
-    superclass: Some("Ljava/lang/Object;"),
-    interfaces: &["Ljava/lang/Cloneable;", "Ljava/io/Serializable;"],
-    constructible: true,
-    static_fields: &[
-        StaticFieldDef {
-            name: "US",
-            ty: "Ljava/util/Locale;",
-            handler: locale_sget,
-        },
-        StaticFieldDef {
-            name: "ENGLISH",
-            ty: "Ljava/util/Locale;",
-            handler: locale_sget,
-        },
-        StaticFieldDef {
-            name: "ROOT",
-            ty: "Ljava/util/Locale;",
-            handler: locale_sget,
-        },
-    ],
-    instance_fields: &[],
-    ctors: &[
-        CtorDef {
-            desc: "(Ljava/lang/String;)V",
-            handler: locale_init,
-        },
-        CtorDef {
-            desc: "(Ljava/lang/String;Ljava/lang/String;)V",
-            handler: locale_init,
-        },
-        CtorDef {
-            desc: "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
-            handler: locale_init,
-        },
-    ],
-    static_methods: &[StaticMethodDef {
-        name: "getDefault",
-        desc: "()Ljava/util/Locale;",
-        handler: locale_get_default,
-    }],
-    instance_methods: &[
-        InstanceMethodDef {
-            name: "getLanguage",
-            desc: "()Ljava/lang/String;",
-            handler: locale_member,
-        },
-        InstanceMethodDef {
-            name: "getCountry",
-            desc: "()Ljava/lang/String;",
-            handler: locale_member,
-        },
-        InstanceMethodDef {
-            name: "toString",
-            desc: "()Ljava/lang/String;",
-            handler: locale_member,
-        },
-        InstanceMethodDef {
-            name: "toLanguageTag",
-            desc: "()Ljava/lang/String;",
-            handler: locale_member,
-        },
-    ],
-};
-
-// ============================================================================
 // java.security.KeyStore
 // ============================================================================
 
@@ -1988,43 +1796,6 @@ pub static STRUCT_TIMESPEC: ClassDef = ClassDef {
 // Pure type-hierarchy registrations (zero boilerplate)
 // ============================================================================
 
-pub static CHM_KEY_SET_VIEW: ClassDef = ClassDef {
-    desc: "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
-    superclass: Some("Ljava/util/AbstractSet;"),
-    interfaces: &[
-        "Ljava/util/AbstractCollection;",
-        "Ljava/util/Set;",
-        "Ljava/util/Collection;",
-        "Ljava/lang/Iterable;",
-        "Ljava/io/Serializable;",
-    ],
-    constructible: false,
-    static_fields: &[],
-    instance_fields: &[],
-    ctors: &[],
-    static_methods: &[],
-    instance_methods: &[],
-};
-
-pub static UNMODIFIABLE_RA_LIST: ClassDef = ClassDef {
-    desc: "Ljava/util/Collections$UnmodifiableRandomAccessList;",
-    superclass: Some("Ljava/util/AbstractList;"),
-    interfaces: &[
-        "Ljava/util/AbstractCollection;",
-        "Ljava/util/List;",
-        "Ljava/util/Collection;",
-        "Ljava/lang/Iterable;",
-        "Ljava/util/RandomAccess;",
-        "Ljava/io/Serializable;",
-    ],
-    constructible: false,
-    static_fields: &[],
-    instance_fields: &[],
-    ctors: &[],
-    static_methods: &[],
-    instance_methods: &[],
-};
-
 pub static MESSAGE_DIGEST_DELEGATE: ClassDef = ClassDef {
     desc: "Ljava/security/MessageDigest$Delegate;",
     superclass: Some("Ljava/security/MessageDigest;"),
@@ -2082,23 +1853,6 @@ pub static FILE_LOCK_TYPE: ClassDef = ClassDef {
     superclass: Some("Ljava/lang/Object;"),
     interfaces: &["Ljava/lang/AutoCloseable;"],
     constructible: false,
-    static_fields: &[],
-    instance_fields: &[],
-    ctors: &[],
-    static_methods: &[],
-    instance_methods: &[],
-};
-
-pub static GZIP_INPUT_STREAM_TYPE: ClassDef = ClassDef {
-    desc: "Ljava/util/zip/GZIPInputStream;",
-    superclass: Some("Ljava/util/zip/InflaterInputStream;"),
-    interfaces: &[
-        "Ljava/io/FilterInputStream;",
-        "Ljava/io/InputStream;",
-        "Ljava/io/Closeable;",
-        "Ljava/lang/AutoCloseable;",
-    ],
-    constructible: true,
     static_fields: &[],
     instance_fields: &[],
     ctors: &[],

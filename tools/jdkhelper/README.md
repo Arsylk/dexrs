@@ -51,7 +51,7 @@ infrastructure failure for the client, never a reply). The heap is fixed by the 
 (the out-of-memory notice among them) go to standard error, never into the frame stream.
 
 The client applies the helper's caps before it sends a request: more than 4096 recipe steps, a
-value of more than 2^22 elements, more than 2^23 elements or 2^18 values in all are refused
+value of more than 2^24 elements, more than 2^23 elements or 2^18 values in all are refused
 without the helper (`MAX_RECIPE_STEPS`, `MAX_VALUE_ELEMENTS`, `MAX_REQUEST_ELEMENTS`,
 `MAX_REQUEST_VALUES` in `crates/dexrs/src/jdkhelper`), since the helper reads a frame whole
 before its own caps apply; a request within them makes a frame inside the reader's budget.
@@ -82,7 +82,7 @@ of the `Cipher` row above; the `dexrs` binary probes `Cipher.getInstance(<cipher
 start of a run with the mode on and reports a refusal on standard error. The self-test decrypts
 one such blob.
 
-Caps (`docs/DEOBF.md` §3.3): strings, arrays and results of at most 2^22 elements; `BigInteger`
+Caps (`docs/DEOBF.md` §3.3): strings, arrays and results of at most 2^24 elements; `BigInteger`
 operands of at most 2^16 bits (results 2^17), `modPow` over at most 8192 bits, `BigDecimal`
 scales of at most 20,000; at most 4096 recipe steps per request; regex patterns of 8192
 characters, 1024 engine nodes and 16 nested groups, inputs of 65,536 characters, 2,000,000

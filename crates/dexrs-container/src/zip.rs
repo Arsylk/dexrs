@@ -1553,6 +1553,13 @@ impl<'a> ZipEntry<'a> {
         slice_of(self.bytes, data_at, self.compressed).ok_or_else(|| self.out_of_range())
     }
 
+    /// This entry, read under other limits than its archive's: a caller that
+    /// knows what the entry holds may know better how far it expands.
+    #[must_use]
+    pub const fn with_limits(self, limits: ZipLimits) -> Self {
+        Self { limits, ..self }
+    }
+
     /// The uncompressed data: a borrowed slice of the archive for a stored
     /// entry, inflated memory for a deflated one.
     ///

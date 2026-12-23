@@ -157,6 +157,7 @@ declare const dex: {
   /**
    * Hook a Java/DEX method with live JS `onEnter`/`onLeave` callbacks (backed by `SandboxHookHost`).
    * Target accepts `Lcom/pkg/Foo;->bar(I)Z`, `com.pkg.Foo.bar(I)Z`, or overload-wildcard `com.pkg.Foo.bar`.
+   * The VM waits for the callback, so `dex.*` calls throw inside it.
    */
   hook(target: string, handlerOrCallbacks: ((call: DexHookCall) => unknown) | DexHookCallbacks): number;
   /** Invoke a DEX method and return its unwrapped JS value (throws on Java exception/refusal). */

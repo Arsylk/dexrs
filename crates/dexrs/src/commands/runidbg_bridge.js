@@ -3,12 +3,15 @@ const respPath = args[1];
 
 const emu = Emu.create({
   packageName: CONFIG.packageName,
-  device: CONFIG.device,
+  device: CONFIG.deviceProfile || CONFIG.device,
   searchPaths: [CONFIG.libsDir],
   realClock: false,
 });
 if (CONFIG.rootfsDir && typeof emu.vfs.mountRoot === "function") {
   emu.vfs.mountRoot(CONFIG.rootfsDir);
+}
+if (CONFIG.assetsDir) {
+  emu.vfs.mountOverlay("/assets", CONFIG.assetsDir);
 }
 if (Array.isArray(CONFIG.initialWhiteouts) && typeof emu.vfs.hide === "function") {
   for (let i = 0; i < CONFIG.initialWhiteouts.length; i++) {
@@ -18,11 +21,15 @@ if (Array.isArray(CONFIG.initialWhiteouts) && typeof emu.vfs.hide === "function"
 emu.diag.enable();
 emu.setLimits({ timeoutMs: Number(CONFIG.timeoutMs), maxInstructions: Number(CONFIG.maxInstructions) });
 
-// Packer-compat: some APKs read `ro.arch` / sdk props and mprotect() their sections
-// (runidbg HLE lacks mprotect). Provide the properties and stub mprotect before any load.
+// Packer-compat: some APKs read `ro.arch` / sdk props and mprotect() their sections.
+// Only stub mprotect on legacy runidbg-cli builds that lack native HLE mprotect / emu.mem.protect.
 try { emu.vfs.setProperty("ro.arch", "arm64"); } catch (_) {}
-try { emu.vfs.setProperty("ro.build.version.sdk", String(CONFIG.sdkInt || 34)); } catch (_) {}
-try { emu.hook.importReplace("mprotect", () => 0); } catch (_) {}
+if (!CONFIG.deviceProfile) {
+  try { emu.vfs.setProperty("ro.build.version.sdk", String(CONFIG.sdkInt || 34)); } catch (_) {}
+}
+if (typeof emu.mem.protect !== "function") {
+  try { emu.hook.importReplace("mprotect", () => 0); } catch (_) {}
+}
 
 if (CONFIG.apkHostPath && Array.isArray(CONFIG.apkMountPaths) && CONFIG.apkMountPaths.length > 0) {
   const apkBytes = fs.readBytes(CONFIG.apkHostPath);
@@ -37,6 +44,12 @@ const jniRefToBridgeId = new Map();
 const handledJniSigs = new Set();
 const seenDexSigs = new Set();
 let nextDexDumpIdx = 0;
+let nextJniBytesIdx = 0;
+
+function resetBridgeHandles() {
+  bridgeIdToJniRef.clear();
+  jniRefToBridgeId.clear();
+}
 
 function readLe32(bytes, off) {
   return (
@@ -302,6 +315,97 @@ function dexToSlash(ty) {
   return ty.replace(/\./g, "/");
 }
 
+function slashToDex(s) {
+  if (!s) return "Ljava/lang/Object;";
+  if (s.startsWith("[") || (s.startsWith("L") && s.endsWith(";"))) return s;
+  return "L" + s.replace(/\./g, "/") + ";";
+}
+
+// `JNINativeInterface` slots the script API has no wrapper for.
+const JNI_NEW_LOCAL_REF = 25;
+const JNI_SET_OBJECT_ARRAY_ELEMENT = 174;
+const JNI_SET_ARRAY_REGION = { Z: 207, B: 208, C: 209, S: 210, I: 211, J: 212, F: 213, D: 214 };
+
+function jniEnvCall(slot, ...rest) {
+  const env = emu.jni.envPtr;
+  const readPtr = (addr) => {
+    const b = emu.mem.readBytes(addr, 8);
+    return Number(new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true));
+  };
+  return emu.call(readPtr(readPtr(env) + slot * 8), env, ...rest);
+}
+
+// Little-endian memory image of a primitive array's wire value, or null for any other value.
+function wireArrayImage(w) {
+  switch (w.t) {
+    case "bytes": return { elem: "B", count: w.hex.length / 2, bytes: fromHex(w.hex) };
+    case "bytes_host": {
+      const bytes = fs.readBytes(w.host_path);
+      return { elem: "B", count: bytes.length, bytes };
+    }
+    case "booleans": return { elem: "Z", count: w.v.length, bytes: Uint8Array.from(w.v, (b) => (b ? 1 : 0)) };
+    case "chars": return { elem: "C", count: w.v.length, bytes: new Uint8Array(Uint16Array.from(w.v).buffer) };
+    case "shorts": return { elem: "S", count: w.v.length, bytes: new Uint8Array(Int16Array.from(w.v).buffer) };
+    case "ints": return { elem: "I", count: w.v.length, bytes: new Uint8Array(Int32Array.from(w.v).buffer) };
+    case "longs": return { elem: "J", count: w.v.length, bytes: new Uint8Array(BigInt64Array.from(w.v, BigInt).buffer) };
+    case "floats": return { elem: "F", count: w.v.length, bytes: new Uint8Array(Uint32Array.from(w.v).buffer) };
+    case "doubles": return { elem: "D", count: w.v.length, bytes: new Uint8Array(BigUint64Array.from(w.v, BigInt).buffer) };
+    default: return null;
+  }
+}
+
+// Copies the contents Java left in an array native code passed it back into that `jarray`.
+function writeBackArray(ref, before, after) {
+  const image = wireArrayImage(after);
+  if (image) {
+    if (image.count === 0) return;
+    // Not `mem.alloc`: that moves the guest heap, and freeing it can free the block before it.
+    const buf = emu.mem.allocScratch(image.bytes.length);
+    emu.mem.writeBytes(buf, image.bytes);
+    jniEnvCall(JNI_SET_ARRAY_REGION[image.elem], ref, 0, image.count, buf);
+    emu.mem.free(buf);
+    return;
+  }
+  const items = Array.isArray(after.v) ? after.v : [];
+  for (let i = 0; i < items.length; i++) {
+    const item = typeof items[i] === "string" ? { t: "string", v: items[i] } : items[i];
+    const old = before && Array.isArray(before.v) ? before.v[i] : undefined;
+    const oldText = old && typeof old === "object" ? (old.t === "string" ? old.v : null) : old;
+    if (oldText === (item && item.t === "string" ? item.v : null)) continue;
+    jniEnvCall(JNI_SET_OBJECT_ARRAY_ELEMENT, ref, i, decodeWireToJniValue(item, true));
+  }
+}
+
+function applyPathChanges(hidden, recreated) {
+  for (const p of hidden || []) {
+    try { emu.vfs.hide(String(p)); } catch (_) {}
+  }
+  for (const p of recreated || []) {
+    try { unhidePath(String(p)); } catch (_) {}
+  }
+}
+
+// Java created a hidden path again: creating it here too drops this side's whiteout.
+function unhidePath(p) {
+  const hostPath = CONFIG.rootfsDir + p;
+  if (!CONFIG.rootfsDir || !fs.exists(hostPath)) return;
+  let bytes = null;
+  try { bytes = fs.readBytes(hostPath); } catch (_) {}
+  if (bytes) emu.vfs.writeFile(p, bytes);
+  else emu.vfs.mkdir(p);
+}
+
+function encodeBytesToWire(b) {
+  if (b && b.length > 262144 && CONFIG.dexDumpDir) {
+    const hostPath = CONFIG.dexDumpDir + "/jni_bytes_" + (nextJniBytesIdx++) + ".bin";
+    try {
+      fs.writeBytes(hostPath, b);
+      return { t: "bytes_host", host_path: hostPath };
+    } catch (_) {}
+  }
+  return { t: "bytes", hex: hex(b) };
+}
+
 function encodeJniArgToWire(val, paramSig) {
   if (paramSig === "Z") return { t: "bool", v: Boolean(val) };
   if (paramSig === "B") return { t: "byte", v: (Number(val) << 24) >> 24 };
@@ -328,6 +432,16 @@ function encodeJniArgToWire(val, paramSig) {
       return { t: "object", ty: paramSig || "Ljava/lang/Object;", bridge_id: jniRefToBridgeId.get(ref) };
     }
     const desc = emu.jni.describeObject(ref);
+    if (desc && desc.kind === "class") {
+      return { t: "class", ty: slashToDex(desc.className) };
+    }
+    if (desc && desc.kind === "directBuffer" && typeof emu.jni.getDirectBuffer === "function") {
+      const db = emu.jni.getDirectBuffer(ref);
+      if (db && db.addr && db.capacity >= 0 && db.capacity <= 64 * 1024 * 1024) {
+        const raw = db.capacity > 0 ? emu.mem.readBytes(db.addr, db.capacity) : new Uint8Array(0);
+        return { t: "direct_buffer", capacity: db.capacity, data: encodeBytesToWire(raw) };
+      }
+    }
     if ((desc && desc.kind === "string") || paramSig === "Ljava/lang/String;") {
       const s = emu.jni.getString(ref);
       if (s !== null) return { t: "string", v: s };
@@ -338,7 +452,13 @@ function encodeJniArgToWire(val, paramSig) {
     }
     if ((desc && desc.kind === "byte[]") || paramSig === "[B") {
       const b = emu.jni.getBytes(ref);
-      if (b !== null) return { t: "bytes", hex: hex(b) };
+      if (b !== null) return encodeBytesToWire(b);
+    }
+    if ((desc && desc.kind === "short[]") || paramSig === "[S") {
+      if (typeof emu.jni.getShorts === "function") {
+        const shorts = emu.jni.getShorts(ref);
+        if (shorts !== null) return { t: "shorts", v: Array.from(shorts) };
+      }
     }
     if ((desc && desc.kind === "int[]") || paramSig === "[I") {
       const ints = emu.jni.getInts(ref);
@@ -352,9 +472,34 @@ function encodeJniArgToWire(val, paramSig) {
       const longs = emu.jni.getLongs(ref);
       if (longs !== null) return { t: "longs", v: Array.from(longs, (x) => x.toString()) };
     }
+    if ((desc && desc.kind === "float[]") || paramSig === "[F") {
+      if (typeof emu.jni.getFloats === "function") {
+        const floats = emu.jni.getFloats(ref);
+        if (floats !== null) return { t: "floats", v: Array.from(floats, f32ToBits) };
+      }
+    }
+    if ((desc && desc.kind === "double[]") || paramSig === "[D") {
+      if (typeof emu.jni.getDoubles === "function") {
+        const doubles = emu.jni.getDoubles(ref);
+        if (doubles !== null) return { t: "doubles", v: Array.from(doubles, f64ToBitsStr) };
+      }
+    }
     if (paramSig === "[Ljava/lang/String;") {
       const arr = emu.jni.getStringArray(ref);
       if (arr !== null) return { t: "strings", ty: "[Ljava/lang/String;", v: arr };
+    }
+    if ((desc && desc.kind === "object[]") || (paramSig && (paramSig.startsWith("[L") || paramSig.startsWith("[[")))) {
+      let elems = null;
+      try { elems = emu.jni.getObjectArray(ref); } catch (_) {}
+      if (Array.isArray(elems)) {
+        const ty = paramSig || "[Ljava/lang/Object;";
+        const elemSig = ty.startsWith("[") ? ty.slice(1) : "Ljava/lang/Object;";
+        return {
+          t: "object_array",
+          ty,
+          v: elems.map((el) => encodeJniArgToWire(el, elemSig)),
+        };
+      }
     }
     const ty = desc && desc.className ? ("L" + desc.className + ";") : (paramSig || "Ljava/lang/Object;");
     return { t: "object", ty };
@@ -387,21 +532,47 @@ function decodeWireToJniValue(w, forNativeArg) {
       return emu.jni.newString(w.v);
     case "bytes":
       return emu.jni.newByteArray(fromHex(w.hex));
+    case "bytes_host":
+      return emu.jni.newByteArray(fs.readBytes(w.host_path));
     case "booleans":
       return emu.jni.newByteArray(Uint8Array.from(w.v, (b) => (b ? 1 : 0)));
+    case "shorts":
+      return emu.jni.newShortArray(w.v);
     case "ints":
       return emu.jni.newIntArray(w.v);
     case "chars":
       return emu.jni.newCharArray(w.v);
     case "longs":
       return emu.jni.newLongArray(w.v.map((s) => BigInt(s)));
+    case "floats":
+      return emu.jni.newFloatArray(w.v.map(f32FromBits));
+    case "doubles":
+      return emu.jni.newDoubleArray(w.v.map(f64FromBitsStr));
+    case "direct_buffer": {
+      const raw = w.data && w.data.t === "bytes_host"
+        ? fs.readBytes(w.data.host_path)
+        : fromHex((w.data && w.data.hex) || "");
+      const ptr = emu.mem.alloc(Math.max(1, raw.length));
+      if (raw.length > 0) emu.mem.writeBytes(ptr, raw);
+      return emu.jni.newDirectByteBuffer(ptr, raw.length);
+    }
     case "strings":
       return emu.jni.newStringArray(w.v.map((s) => (s === null ? "" : String(s))));
+    case "object_array": {
+      const refs = Array.isArray(w.v) ? w.v.map((el) => decodeWireToJniValue(el, true)) : [];
+      return emu.jni.newObjectArray(refs);
+    }
     case "class":
       return emu.jni.findClass(dexToSlash(w.ty));
     case "object": {
+      // The same Java object keeps its handle, returned as one more local reference to it;
+      // native code may have deleted the last one since.
       if (w.bridge_id !== undefined && bridgeIdToJniRef.has(w.bridge_id)) {
-        return bridgeIdToJniRef.get(w.bridge_id);
+        const known = bridgeIdToJniRef.get(w.bridge_id);
+        if (emu.jni.describeObject(known)) {
+          return jniEnvCall(JNI_NEW_LOCAL_REF, known);
+        }
+        jniRefToBridgeId.delete(known);
       }
       const ref = emu.jni.newObject(dexToSlash(w.ty));
       const refKey = typeof ref === "bigint" ? Number(ref) : ref;
@@ -416,7 +587,7 @@ function decodeWireToJniValue(w, forNativeArg) {
   }
 }
 
-function decodeNativeReturn(retVal, retSig) {
+function decodeNativeReturn(retVal, retSig, d0BitsStr) {
   if (!retSig || retSig === "V") return { t: "void" };
   if (retSig === "Z") return { t: "bool", v: (Number(retVal) & 1) !== 0 };
   if (retSig === "B") return { t: "byte", v: (Number(retVal) << 24) >> 24 };
@@ -424,11 +595,16 @@ function decodeNativeReturn(retVal, retSig) {
   if (retSig === "C") return { t: "char", v: Number(retVal) & 0xffff };
   if (retSig === "I") return { t: "int", v: Number(retVal) | 0 };
   if (retSig === "J") {
-    const x0 = BigInt.asIntN(64, emu.regs.get64("x0"));
+    const x0 = typeof retVal === "bigint" ? BigInt.asIntN(64, retVal) : BigInt.asIntN(64, emu.regs.get64("x0"));
     return { t: "long", v: x0.toString() };
   }
-  if (retSig === "F" || retSig === "D") {
-    throw new Error("floating-point native JNI arguments/returns are not supported by runidbg bridge");
+  if (retSig === "F") {
+    const bits = d0BitsStr !== undefined ? Number(BigInt(d0BitsStr) & 0xffffffffn) : (Number(retVal) >>> 0);
+    return { t: "float", bits };
+  }
+  if (retSig === "D") {
+    const bits = d0BitsStr !== undefined ? BigInt.asUintN(64, BigInt(d0BitsStr)).toString() : BigInt.asUintN(64, BigInt(retVal || 0)).toString();
+    return { t: "double", bits };
   }
   if (!retVal || retVal === 0 || retVal === 0n) {
     return { t: "null", ty: retSig };
@@ -438,6 +614,16 @@ function decodeNativeReturn(retVal, retSig) {
     return { t: "object", ty: retSig, bridge_id: jniRefToBridgeId.get(key) };
   }
   const desc = emu.jni.describeObject(key);
+  if (desc && desc.kind === "class") {
+    return { t: "class", ty: slashToDex(desc.className) };
+  }
+  if (desc && desc.kind === "directBuffer" && typeof emu.jni.getDirectBuffer === "function") {
+    const db = emu.jni.getDirectBuffer(key);
+    if (db && db.addr && db.capacity >= 0 && db.capacity <= 64 * 1024 * 1024) {
+      const raw = db.capacity > 0 ? emu.mem.readBytes(db.addr, db.capacity) : new Uint8Array(0);
+      return { t: "direct_buffer", capacity: db.capacity, data: encodeBytesToWire(raw) };
+    }
+  }
   if (retSig === "Ljava/lang/String;" || (desc && desc.kind === "string")) {
     const s = emu.jni.getString(key);
     return s === null ? { t: "null", ty: retSig } : { t: "string", v: s };
@@ -448,7 +634,13 @@ function decodeNativeReturn(retVal, retSig) {
   }
   if (retSig === "[B" || (desc && desc.kind === "byte[]")) {
     const b = emu.jni.getBytes(key);
-    return b === null ? { t: "null", ty: retSig } : { t: "bytes", hex: hex(b) };
+    return b === null ? { t: "null", ty: retSig } : encodeBytesToWire(b);
+  }
+  if (retSig === "[S" || (desc && desc.kind === "short[]")) {
+    if (typeof emu.jni.getShorts === "function") {
+      const shorts = emu.jni.getShorts(key);
+      return shorts === null ? { t: "null", ty: retSig } : { t: "shorts", v: Array.from(shorts) };
+    }
   }
   if (retSig === "[I" || (desc && desc.kind === "int[]")) {
     const ints = emu.jni.getInts(key);
@@ -461,6 +653,18 @@ function decodeNativeReturn(retVal, retSig) {
   if (retSig === "[J" || (desc && desc.kind === "long[]")) {
     const longs = emu.jni.getLongs(key);
     return longs === null ? { t: "null", ty: retSig } : { t: "longs", v: Array.from(longs, (x) => x.toString()) };
+  }
+  if (retSig === "[F" || (desc && desc.kind === "float[]")) {
+    if (typeof emu.jni.getFloats === "function") {
+      const floats = emu.jni.getFloats(key);
+      return floats === null ? { t: "null", ty: retSig } : { t: "floats", v: Array.from(floats, f32ToBits) };
+    }
+  }
+  if (retSig === "[D" || (desc && desc.kind === "double[]")) {
+    if (typeof emu.jni.getDoubles === "function") {
+      const doubles = emu.jni.getDoubles(key);
+      return doubles === null ? { t: "null", ty: retSig } : { t: "doubles", v: Array.from(doubles, f64ToBitsStr) };
+    }
   }
   if (retSig === "[Ljava/lang/String;") {
     const arr = emu.jni.getStringArray(key);
@@ -531,7 +735,44 @@ function flushVfsExports() {
   return out;
 }
 
+const nativeOnLoadHooks = [];
+const nativeAfterLoadHooks = [];
+const dexHookRegistry = [];
+let dexHookDepth = 0;
+
+function hasDexHookFor(methodName) {
+  for (let i = 0; i < dexHookRegistry.length; i++) {
+    const t = dexHookRegistry[i] && dexHookRegistry[i].target;
+    if (!t || t.indexOf("*") !== -1 || t.indexOf(methodName) !== -1) return true;
+  }
+  return false;
+}
+
 emu.jni.onUnhandled((info) => {
+  if (dexHookDepth > 0) {
+    // The host is waiting for the hook's reply and cannot run Java for this call.
+    console.warn(`JNI ${info.className}.${info.name} is not serviced inside a dex.hook callback`);
+    return undefined;
+  }
+  const thisObj = info.thisObj ? (typeof info.thisObj === "bigint" ? Number(info.thisObj) : info.thisObj) : 0;
+  // Fast-path java.lang.String.intern() locally when no JS dex.hook targets `intern` and
+  // `thisObj` is a native `jstring` handle: in Java/JNI semantics intern() returns an equal
+  // String, and packers/VMPs often intern hundreds/thousands of table strings on first init.
+  if (
+    info.kind === "CallObjectMethod" &&
+    !info.isStatic &&
+    info.className === "java/lang/String" &&
+    info.name === "intern" &&
+    info.sig === "()Ljava/lang/String;" &&
+    thisObj &&
+    !hasDexHookFor("intern")
+  ) {
+    const sdesc = emu.jni.describeObject(thisObj);
+    if (sdesc && sdesc.kind === "string") {
+      return thisObj;
+    }
+  }
+
   const parsedSig = parseMethodSig(info.sig || "");
   const rawArgs = Array.isArray(info.args) ? info.args : [];
   const wireArgs = [];
@@ -539,8 +780,28 @@ emu.jni.onUnhandled((info) => {
     const pSig = parsedSig.params[i] || (info.sig && !info.sig.startsWith("(") ? info.sig : "Ljava/lang/Object;");
     wireArgs.push(encodeJniArgToWire(rawArgs[i], pSig));
   }
-  const thisObj = info.thisObj ? (typeof info.thisObj === "bigint" ? Number(info.thisObj) : info.thisObj) : 0;
   const thisBridgeId = jniRefToBridgeId.has(thisObj) ? jniRefToBridgeId.get(thisObj) : null;
+  let thisWire = null;
+  if (!info.isStatic && thisObj && thisBridgeId === null) {
+    const tdesc = emu.jni.describeObject(thisObj);
+    if (
+      tdesc &&
+      (tdesc.kind === "string" ||
+        tdesc.kind === "class" ||
+        tdesc.kind === "byte[]" ||
+        tdesc.kind === "boolean[]" ||
+        tdesc.kind === "short[]" ||
+        tdesc.kind === "int[]" ||
+        tdesc.kind === "char[]" ||
+        tdesc.kind === "long[]" ||
+        tdesc.kind === "float[]" ||
+        tdesc.kind === "double[]" ||
+        tdesc.kind === "object[]" ||
+        tdesc.kind === "directBuffer")
+    ) {
+      thisWire = encodeJniArgToWire(thisObj, null);
+    }
+  }
 
   // Remember guest paths named by string args (e.g. DexClassLoader dexPath). The runidbg VFS
   // is not reachable re-entrantly here, so files are exported after the native call returns.
@@ -560,6 +821,7 @@ emu.jni.onUnhandled((info) => {
     className: info.className,
     thisObj: thisObj,
     thisBridgeId: thisBridgeId,
+    thisWire: thisWire,
     name: info.name,
     sig: info.sig,
     isStatic: Boolean(info.isStatic),
@@ -569,28 +831,36 @@ emu.jni.onUnhandled((info) => {
   let reply;
   while (true) {
     const incoming = recvReq();
-    if (incoming && incoming.op === "dex_hook") {
+    if (!incoming || incoming.op === "quit" || incoming.op === "jni_result") {
+      reply = incoming;
+      break;
+    }
+    if (incoming.op === "dex_hook") {
       sendResp(handleDexHook(incoming));
       continue;
     }
-    reply = incoming;
-    break;
+    // Java called back into native code, or loads a library, before answering.
+    handleHostOp(incoming);
   }
-  if (reply && Array.isArray(reply.whiteouts) && typeof emu.vfs.hide === "function") {
-    for (let i = 0; i < reply.whiteouts.length; i++) {
-      try { emu.vfs.hide(String(reply.whiteouts[i])); } catch (_) {}
+  if (reply) {
+    applyPathChanges(reply.whiteouts, reply.recreated);
+    for (const m of reply.mutatedArgs || []) {
+      writeBackArray(rawArgs[m.index], wireArgs[m.index], m.value);
     }
   }
   if (!reply || !reply.ok) {
+    if (reply && reply.threw_class && typeof emu.jni.throwNew === "function") {
+      try { emu.jni.throwNew(String(reply.threw_class), String(reply.threw_message || "")); } catch (_) {}
+    }
     return undefined;
+  }
+  if (reply.bind_bridge_id !== undefined && reply.bind_bridge_id !== null && thisObj !== 0) {
+    bridgeIdToJniRef.set(reply.bind_bridge_id, thisObj);
+    jniRefToBridgeId.set(thisObj, reply.bind_bridge_id);
   }
   handledJniSigs.add(info.className + "." + info.name + info.sig);
   return decodeWireToJniValue(reply.value, false);
 });
-
-const nativeOnLoadHooks = [];
-const nativeAfterLoadHooks = [];
-const dexHookRegistry = [];
 
 function matchLibPattern(pat, libName) {
   if (pat === "*" || pat === null || pat === undefined) return true;
@@ -621,12 +891,17 @@ function wireToJs(w) {
     case "double": return f64FromBitsStr(w.bits);
     case "string": return String(w.v);
     case "bytes": return fromHex(w.hex || "");
+    case "bytes_host": return fs.readBytes(w.host_path);
     case "ints":
     case "shorts":
     case "chars":
     case "booleans":
     case "strings": return Array.isArray(w.v) ? w.v.slice() : [];
     case "longs": return Array.isArray(w.v) ? w.v.map((x) => BigInt(x)) : [];
+    case "floats": return Array.isArray(w.v) ? w.v.map(f32FromBits) : [];
+    case "doubles": return Array.isArray(w.v) ? w.v.map(f64FromBitsStr) : [];
+    case "object_array": return Array.isArray(w.v) ? w.v.map(wireToJs) : [];
+    case "class": return { __dexrs_class: true, ty: w.ty };
     case "object": return { __dexrs_object: true, ty: w.ty, bridgeId: w.bridge_id ?? null };
     default: return null;
   }
@@ -641,6 +916,14 @@ function jsToWire(val, expectedTy) {
   if (val && typeof val === "object" && val.__dexrs_new) {
     return { t: "new", cls: String(val.__dexrs_new) };
   }
+  if (val && typeof val === "object" && val.__dexrs_class) {
+    return { t: "class", ty: String(val.ty) };
+  }
+  if (val && typeof val === "object" && val.__dexrs_object) {
+    const obj = { t: "object", ty: String(val.ty || "Ljava/lang/Object;") };
+    if (val.bridgeId !== null && val.bridgeId !== undefined) obj.bridge_id = val.bridgeId;
+    return obj;
+  }
   if (typeof val === "boolean") return { t: "bool", v: val };
   if (typeof val === "bigint") return { t: "long", v: val.toString() };
   if (typeof val === "number") {
@@ -653,7 +936,7 @@ function jsToWire(val, expectedTy) {
     return Number.isInteger(val) ? { t: "int", v: val | 0 } : { t: "double", bits: f64ToBitsStr(val) };
   }
   if (typeof val === "string") return { t: "string", v: val };
-  if (val instanceof Uint8Array) return { t: "bytes", hex: hex(val) };
+  if (val instanceof Uint8Array) return encodeBytesToWire(val);
   if (Array.isArray(val)) {
     if (expectedTy === "[Ljava/lang/String;" || (val.length > 0 && typeof val[0] === "string")) {
       return { t: "strings", ty: "[Ljava/lang/String;", v: val.map(String) };
@@ -667,7 +950,20 @@ function jsToWire(val, expectedTy) {
     if (expectedTy === "[B") {
       const u = new Uint8Array(val.length);
       for (let i = 0; i < val.length; i++) u[i] = val[i] & 0xff;
-      return { t: "bytes", hex: hex(u) };
+      return encodeBytesToWire(u);
+    }
+    if (expectedTy === "[S") {
+      return { t: "shorts", v: val.map((x) => ((Number(x) << 16) >> 16)) };
+    }
+    if (expectedTy === "[F") {
+      return { t: "floats", v: val.map(f32ToBits) };
+    }
+    if (expectedTy === "[D") {
+      return { t: "doubles", v: val.map(f64ToBitsStr) };
+    }
+    if (expectedTy && (expectedTy.startsWith("[L") || expectedTy.startsWith("[["))) {
+      const elemTy = expectedTy.slice(1);
+      return { t: "object_array", ty: expectedTy, v: val.map((x) => jsToWire(x, elemTy)) };
     }
     return { t: "ints", v: val.map((x) => Number(x) | 0) };
   }
@@ -692,6 +988,7 @@ function handleDexHook(msg) {
     throw(cls, message) { return { __dexrs_action: "throw", class: String(cls), message: message !== undefined ? String(message) : null }; },
   };
   const retSig = parseMethodSig(msg.sig || "()V").ret;
+  dexHookDepth++;
   try {
     if (msg.phase === "leave") {
       if (!entry.onLeave) return { op: "dex_hook_reply", action: "proceed" };
@@ -729,7 +1026,49 @@ function handleDexHook(msg) {
     return { op: "dex_hook_reply", action: "return", value: jsToWire(out, retSig) };
   } catch (e) {
     return { op: "dex_hook_reply", action: "throw", class: "Ljava/lang/RuntimeException;", message: String(e) };
+  } finally {
+    dexHookDepth--;
   }
+}
+
+function normalizeJniClassName(raw) {
+  const s = String(raw || "").trim();
+  if (!s.startsWith("[") && s.length >= 3 && s.startsWith("L") && s.endsWith(";")) {
+    return s.slice(1, -1).replace(/\./g, "/");
+  }
+  return s.replace(/\./g, "/");
+}
+
+function collectRegisteredNativesPayload(limit = 4096) {
+  const registeredNatives = [];
+  try {
+    for (const r of emu.jni.registeredNatives()) {
+      if (limit > 0 && registeredNatives.length >= limit) break;
+      const fnNum = typeof r.fnPtr === "bigint" ? r.fnPtr : BigInt(r.fnPtr || 0);
+      let modName = "";
+      let modOff = null;
+      for (const [libName, mod] of loadedModules.entries()) {
+        if (mod && mod.base !== undefined && mod.size !== undefined) {
+          const base = BigInt(mod.base);
+          const size = BigInt(mod.size);
+          if (fnNum >= base && fnNum < base + size) {
+            modName = libName;
+            modOff = "0x" + (fnNum - base).toString(16);
+            break;
+          }
+        }
+      }
+      registeredNatives.push({
+        className: normalizeJniClassName(r.className || ""),
+        name: String(r.name || ""),
+        sig: String(r.sig !== undefined ? r.sig : (r.signature || "")),
+        fnPtr: "0x" + fnNum.toString(16),
+        module: modName,
+        offset: modOff,
+      });
+    }
+  } catch (_) {}
+  return registeredNatives;
 }
 
 function handleHostOp(msg) {
@@ -793,10 +1132,25 @@ function handleHostOp(msg) {
     return true;
   }
 
+  if (msg.op === "vfs_unhide") {
+    try {
+      unhidePath(String(msg.path));
+      sendResp({ op: "vfs_result", ok: true });
+    } catch (e) {
+      sendResp({ op: "vfs_result", ok: false, error: String(e) });
+    }
+    return true;
+  }
+
   if (msg.op === "load") {
     try {
       if (loadedModules.has(msg.lib)) {
-        sendResp({ op: "load_result", ok: true, already_loaded: true });
+        sendResp({
+          op: "load_result",
+          ok: true,
+          already_loaded: true,
+          registeredNatives: collectRegisteredNativesPayload(),
+        });
       } else {
         const fullPath = CONFIG.libsDir + "/" + msg.lib;
         // Expose the staged .so to the guest VFS at /data/local/tmp/<lib> so a self-ELF
@@ -807,10 +1161,20 @@ function handleHostOp(msg) {
         runNativeHooks(nativeOnLoadHooks, msg.lib, mod);
         const ver = emu.jniOnLoad(mod);
         runNativeHooks(nativeAfterLoadHooks, msg.lib, mod);
-        sendResp({ op: "load_result", ok: true, jni_version: ver });
+        sendResp({
+          op: "load_result",
+          ok: true,
+          jni_version: ver,
+          registeredNatives: collectRegisteredNativesPayload(),
+        });
       }
     } catch (e) {
-      sendResp({ op: "load_result", ok: false, error: String(e) });
+      sendResp({
+        op: "load_result",
+        ok: false,
+        error: String(e),
+        registeredNatives: collectRegisteredNativesPayload(),
+      });
     }
     return true;
   }
@@ -819,80 +1183,171 @@ function handleHostOp(msg) {
     try {
       const parsedSig = parseMethodSig(msg.sig || "()V");
       const allArgs = Array.isArray(msg.args) ? msg.args : [];
+      const argOffset = !msg.is_static && allArgs.length > 0 ? 1 : 0;
       let thisRef = 0;
       let paramWireArgs = allArgs;
-      if (!msg.is_static && allArgs.length > 0) {
+      if (argOffset === 1) {
         thisRef = decodeWireToJniValue(allArgs[0], true);
         paramWireArgs = allArgs.slice(1);
       }
-      const hasFloatArg =
-        parsedSig.params.some((p) => p === "F" || p === "D") ||
-        paramWireArgs.some((a) => a && (a.t === "float" || a.t === "double"));
-      const hasFloatRet = parsedSig.ret === "F" || parsedSig.ret === "D";
-      if (hasFloatArg || hasFloatRet) {
-        sendResp({
-          op: "call_result",
-          ok: false,
-          error: "floating-point native JNI arguments/returns are not supported by runidbg bridge",
-        });
-        return true;
-      }
-      const jniArgs = paramWireArgs.map((a) => decodeWireToJniValue(a, true));
 
+      const wantClass = normalizeJniClassName(msg.class);
       const regs = emu.jni.registeredNatives();
-      const exactHit = regs.find(
-        (r) =>
-          r.className === msg.class &&
-          r.name === msg.name &&
-          (r.sig !== undefined ? r.sig : r.signature) === msg.sig
-      );
+      let exactHit = null;
+      for (let i = regs.length - 1; i >= 0; i--) {
+        const r = regs[i];
+        const rSig = r.sig !== undefined ? r.sig : r.signature;
+        if (normalizeJniClassName(r.className) === wantClass && r.name === msg.name && rSig === msg.sig) {
+          exactHit = r;
+          break;
+        }
+      }
 
       let targetAddr = null;
       if (exactHit) {
         targetAddr = exactHit.fnPtr;
       } else {
-        targetAddr = findStaticJniSymbol(msg.class, msg.name, msg.sig || "()V");
+        targetAddr = findStaticJniSymbol(wantClass, msg.name, msg.sig || "()V");
         if (!targetAddr) {
-          throw new Error("native method not registered or exported: " + msg.class + "." + msg.name + msg.sig);
+          throw new Error("native method not registered or exported: " + wantClass + "." + msg.name + msg.sig);
         }
       }
 
       const secondArg = !msg.is_static && thisRef !== 0 ? thisRef : emu.jni.findClass(msg.class);
-      // runidbg's `emu.call` marshals JS arguments through f64 (`toAddr`), which truncates
-      // negative or > 2^53 64-bit `long` values. Patch `x2..x7` via a one-shot entry hook
-      // using exact 64-bit BigInt `ctx.setReg` so every bit of every `long` arrives intact.
-      const bigIntFixups = [];
-      for (let i = 0; i < jniArgs.length && i < 6; i++) {
-        const a = jniArgs[i];
-        if (typeof a === "bigint" && a > 9007199254740991n) {
-          bigIntFixups.push(["x" + (i + 2), BigInt.asIntN(64, a)]);
+      const intArgs = [emu.jni.envPtr, secondArg];
+      const fpArgs = [];
+      const stackArgs = [];
+      const trackedArrays = [];
+
+      const snapshotArray = (ref, sig) => {
+        if (sig === "[B" || sig === "[Z") {
+          const b = emu.jni.getBytes(ref);
+          return b ? new Uint8Array(b) : null;
         }
-      }
-      let ret;
-      let entryHook = null;
-      if (bigIntFixups.length > 0 && emu.backend === "unicorn") {
-        entryHook = emu.hook.code(
-          targetAddr,
-          (ctx) => {
-            for (let i = 0; i < bigIntFixups.length; i++) {
-              ctx.setReg(bigIntFixups[i][0], bigIntFixups[i][1]);
-            }
-          },
-          { once: true }
-        );
-      }
-      try {
-        ret = emu.call(targetAddr, emu.jni.envPtr, secondArg, ...jniArgs);
-      } finally {
-        if (entryHook) {
-          entryHook.detach();
+        if (sig === "[S" && typeof emu.jni.getShorts === "function") {
+          const s = emu.jni.getShorts(ref);
+          return s ? new Int16Array(s) : null;
+        }
+        if (sig === "[C") {
+          const c = emu.jni.getChars(ref);
+          return c ? new Uint16Array(c) : null;
+        }
+        if (sig === "[I") {
+          const x = emu.jni.getInts(ref);
+          return x ? new Int32Array(x) : null;
+        }
+        if (sig === "[J") {
+          const x = emu.jni.getLongs(ref);
+          return x ? new BigInt64Array(x) : null;
+        }
+        if (sig === "[F" && typeof emu.jni.getFloats === "function") {
+          const x = emu.jni.getFloats(ref);
+          return x ? new Float32Array(x) : null;
+        }
+        if (sig === "[D" && typeof emu.jni.getDoubles === "function") {
+          const x = emu.jni.getDoubles(ref);
+          return x ? new Float64Array(x) : null;
+        }
+        return null;
+      };
+      const typedArrayChanged = (a, b) => {
+        if (!a || !b || a.length !== b.length) return Boolean(a || b);
+        for (let i = 0; i < a.length; i++) {
+          if (a[i] !== b[i]) return true;
+        }
+        return false;
+      };
+
+      for (let i = 0; i < paramWireArgs.length; i++) {
+        const w = paramWireArgs[i];
+        const pSig = parsedSig.params[i] || "";
+        if (pSig === "F" || (w && w.t === "float")) {
+          const bits = w && w.t === "float" ? (w.bits >>> 0) : f32ToBits(w ? w.v : 0);
+          if (fpArgs.length < 8) fpArgs.push(BigInt(bits));
+          else stackArgs.push(BigInt(bits));
+        } else if (pSig === "D" || (w && w.t === "double")) {
+          const bits = w && w.t === "double" ? BigInt.asUintN(64, BigInt(w.bits)) : BigInt(f64ToBitsStr(w ? w.v : 0));
+          if (fpArgs.length < 8) fpArgs.push(bits);
+          else stackArgs.push(bits);
+        } else {
+          const val = decodeWireToJniValue(w, true);
+          if (
+            val &&
+            (pSig === "[Z" || pSig === "[B" || pSig === "[S" || pSig === "[C" ||
+              pSig === "[I" || pSig === "[J" || pSig === "[F" || pSig === "[D")
+          ) {
+            const snap = snapshotArray(val, pSig);
+            if (snap) trackedArrays.push({ argIndex: i + argOffset, ref: val, sig: pSig, before: snap });
+          }
+          const u64Val = typeof val === "bigint" ? BigInt.asUintN(64, val) : BigInt.asUintN(64, BigInt(Math.trunc(Number(val) || 0)));
+          if (intArgs.length < 8) intArgs.push(u64Val);
+          else stackArgs.push(u64Val);
         }
       }
 
-      const decoded = decodeNativeReturn(ret, parsedSig.ret);
-      sendResp({ op: "call_result", ok: true, value: decoded, vfsExports: flushVfsExports() });
+      const outerExc = typeof emu.jni.getException === "function" ? emu.jni.getException() : null;
+      if (outerExc && typeof emu.jni.clearException === "function") {
+        emu.jni.clearException();
+      }
+
+      let retX0;
+      let retD0Str;
+      let nativeExc = null;
+      try {
+        if (typeof emu.callAapcs === "function") {
+          const callRes = emu.callAapcs(targetAddr, intArgs, fpArgs, stackArgs);
+          retX0 = BigInt(callRes.x0);
+          retD0Str = callRes.d0;
+        } else {
+          if (fpArgs.length > 0 || parsedSig.ret === "F" || parsedSig.ret === "D") {
+            throw new Error("floating-point native JNI arguments/returns require runidbg-cli with emu.callAapcs");
+          }
+          const rawRet = emu.call(targetAddr, ...intArgs.map(Number));
+          retX0 = typeof rawRet === "bigint" ? rawRet : BigInt(Math.trunc(Number(rawRet) || 0));
+          retD0Str = undefined;
+        }
+        if (typeof emu.jni.getException === "function") {
+          nativeExc = emu.jni.getException();
+          if (nativeExc && typeof emu.jni.clearException === "function") {
+            emu.jni.clearException();
+          }
+        }
+      } finally {
+        if (outerExc && typeof emu.jni.throwNew === "function") {
+          try { emu.jni.throwNew(outerExc.className, outerExc.message || ""); } catch (_) {}
+        }
+      }
+
+      const mutatedArgs = [];
+      for (let i = 0; i < trackedArrays.length; i++) {
+        const tr = trackedArrays[i];
+        const after = snapshotArray(tr.ref, tr.sig);
+        if (after && typedArrayChanged(tr.before, after)) {
+          mutatedArgs.push({
+            index: tr.argIndex,
+            value: encodeJniArgToWire(tr.ref, tr.sig),
+          });
+        }
+      }
+
+      const decoded = nativeExc ? { t: "void" } : decodeNativeReturn(retX0, parsedSig.ret, retD0Str);
+      sendResp({
+        op: "call_result",
+        ok: true,
+        value: decoded,
+        mutatedArgs,
+        exception: nativeExc,
+        vfsExports: flushVfsExports(),
+        registeredNatives: collectRegisteredNativesPayload(),
+      });
     } catch (e) {
-      sendResp({ op: "call_result", ok: false, error: String(e), vfsExports: flushVfsExports() });
+      sendResp({
+        op: "call_result",
+        ok: false,
+        error: String(e),
+        vfsExports: flushVfsExports(),
+        registeredNatives: collectRegisteredNativesPayload(),
+      });
     }
     return true;
   }
@@ -915,34 +1370,7 @@ function handleHostOp(msg) {
           delete report.missingJni[sig];
         }
       }
-      const registeredNatives = [];
-      try {
-        for (const r of emu.jni.registeredNatives()) {
-          if (registeredNatives.length >= 256) break;
-          const fnNum = typeof r.fnPtr === "bigint" ? r.fnPtr : BigInt(r.fnPtr || 0);
-          let modName = "";
-          let modOff = null;
-          for (const [libName, mod] of loadedModules.entries()) {
-            if (mod && mod.base !== undefined && mod.size !== undefined) {
-              const base = BigInt(mod.base);
-              const size = BigInt(mod.size);
-              if (fnNum >= base && fnNum < base + size) {
-                modName = libName;
-                modOff = "0x" + (fnNum - base).toString(16);
-                break;
-              }
-            }
-          }
-          registeredNatives.push({
-            className: String(r.className || ""),
-            name: String(r.name || ""),
-            sig: String(r.sig !== undefined ? r.sig : (r.signature || "")),
-            fnPtr: "0x" + fnNum.toString(16),
-            module: modName,
-            offset: modOff,
-          });
-        }
-      } catch (_) {}
+      const registeredNatives = collectRegisteredNativesPayload();
       emu.diag.clear();
       sendResp({ op: "diag_result", ok: true, report, registeredNatives });
     } catch (e) {

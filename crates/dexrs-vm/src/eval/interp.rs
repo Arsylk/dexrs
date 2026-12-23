@@ -170,11 +170,6 @@ impl<'a> Evaluator<'a, '_> {
         if jdk::is_jdk_exception_subtype(exc_class, catch_desc) {
             return Ok(true);
         }
-        if self.is_sandbox()
-            && crate::android_sandbox::is_android_exception_subtype(exc_class, catch_desc)
-        {
-            return Ok(true);
-        }
         let p = self.cx.program;
         let s = p.symbols();
         if let Some(exc_ty) = s.lookup_type(exc_class) {
@@ -1508,6 +1503,10 @@ impl<'a> Evaluator<'a, '_> {
                 let id = self.heap.alloc(Obj::Uninit(class))?;
                 Ok(EvalValue::Ref(id))
             }
+            d if self.is_sandbox() && crate::android_sandbox::is_constructible_android_class(d) => {
+                let class = self.class_name(ty);
+                self.heap.alloc(Obj::Uninit(class)).map(EvalValue::Ref)
+            }
             d if super::HELPER_CONSTRUCTED.contains(&d) => {
                 // A JDK object of the helper (§3.4) or sandbox Protocol v2 session.
                 if self.helper.jdk.is_none() && !self.has_sandbox_session() {
@@ -1686,18 +1685,22 @@ impl<'a> Evaluator<'a, '_> {
         if self.env_is_subtype(sub, sup) {
             return Ok(true);
         }
+        // Between two classes the registry models, its hierarchy is complete.
+        let registry = crate::registry::registry();
+        let modelled =
+            self.is_sandbox() && registry.get(sub).is_some() && registry.get(sup).is_some();
         let s = self.cx.program.symbols();
-        let (Some(a), Some(b)) = (s.lookup_type(sub), s.lookup_type(sup)) else {
+        let known = match (s.lookup_type(sub), s.lookup_type(sup)) {
+            (Some(a), Some(b)) => self.cx.program.is_subtype(a, b),
             // A type the program never names cannot be a supertype it declares.
-            return if s.lookup_type(sub).is_some() && !sup.starts_with('L') {
-                Ok(false)
-            } else {
-                refuse(Reason::Unmodelled, "subtype query")
-            };
+            (Some(_), None) if !sup.starts_with('L') => dexrs_model::Subtype::No,
+            _ if !modelled => return refuse(Reason::Unmodelled, "subtype query"),
+            _ => dexrs_model::Subtype::Unknown,
         };
-        match self.cx.program.is_subtype(a, b) {
+        match known {
             dexrs_model::Subtype::Yes => Ok(true),
             dexrs_model::Subtype::No => Ok(false),
+            dexrs_model::Subtype::Unknown if modelled => Ok(false),
             dexrs_model::Subtype::Unknown => refuse(Reason::Unmodelled, "subtype unknown"),
         }
     }

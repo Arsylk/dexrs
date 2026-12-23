@@ -463,10 +463,13 @@ pub struct Evaluator<'a, 'p> {
     /// Optional external native-code bridge (e.g. `runidbg`) in
     /// [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) (always `None` in
     /// [`EvalMode::PureFold`](crate::EvalMode::PureFold)).
-    pub(crate) jni_bridge: Option<&'a mut dyn JniBridgeHost>,
-    /// Re-entry guard set while executing inside `jni_bridge.load_library` or
-    /// `jni_bridge.call_native`.
-    pub(crate) in_jni_bridge: bool,
+    pub(crate) jni_bridge: Option<&'a dyn JniBridgeHost>,
+    /// Current Java ↔ Native bridge nesting depth (bounded by `MAX_JNI_REENTRY_DEPTH`).
+    pub(crate) jni_bridge_depth: usize,
+    /// `(class_descriptor, message)` captured when a `JniVmView` callback exits via `Reason::Throws`.
+    pub(crate) last_jni_exception: Option<(String, String)>,
+    /// Array arguments Java changed during the last `JniVmView` call (`(index, contents)`).
+    pub(crate) last_jni_mutations: Vec<(usize, WireValue)>,
     /// Re-entry guard stack of actively redirected [`MethodWire`](crate::MethodWire) targets
     /// (bounded by `policy.max_depth`), allowing replacements to call back into the original.
     pub(crate) wired_active: Vec<MemberKey>,
@@ -545,7 +548,9 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             sandbox_opts: None,
             hook_host: None,
             jni_bridge: None,
-            in_jni_bridge: false,
+            jni_bridge_depth: 0,
+            last_jni_exception: None,
+            last_jni_mutations: Vec::new(),
             wired_active: Vec::new(),
             missing_env: Vec::new(),
         }
@@ -563,7 +568,7 @@ impl<'a, 'p> Evaluator<'a, 'p> {
     /// Attaches an external [`JniBridgeHost`] for `System.loadLibrary`, `System.load`, and
     /// `ACC_NATIVE` invocations in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox).
     #[must_use]
-    pub fn with_jni_bridge(mut self, bridge: &'a mut dyn JniBridgeHost) -> Self {
+    pub fn with_jni_bridge(mut self, bridge: &'a dyn JniBridgeHost) -> Self {
         self.jni_bridge = Some(bridge);
         self.clear_memo();
         self

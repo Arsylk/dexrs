@@ -225,6 +225,27 @@ impl Evaluator<'_, '_> {
                                 )
                                 .map(Some);
                         }
+                        // The method is not in our model of this (non-program) framework class.
+                        // A device would resolve the real method; refusing hard would abort
+                        // anti-tamper probes that wrap the lookup in `try { ... } catch
+                        // (Throwable)` (e.g. `ActivityThread.getProcessName`). Raise the
+                        // catchable `NoSuchMethodException` that `getDeclaredMethod` throws for
+                        // a method a class lacks, so such probes take their guarded fallback,
+                        // and record the gap so the assumption stays visible.
+                        if e == ReflectRefusal::UnknownClass {
+                            self.record_missing_env(
+                                crate::sandbox::MissingEnvKind::Method,
+                                &class,
+                                &name_str,
+                                &format!("({})", params.concat()),
+                                "reflective lookup on unmodelled framework class: threw NoSuchMethodException",
+                            );
+                            return self.throw_runtime(
+                                "Ljava/lang/NoSuchMethodException;",
+                                Some(&format!("{class}.{name_str}")),
+                                "reflect method on unmodelled framework class",
+                            );
+                        }
                         Err(refusal(e))
                     }
                     Err(e) => Err(refusal(e)),
@@ -427,6 +448,7 @@ impl Evaluator<'_, '_> {
                             | "getGenericSuperclass"
                             | "getPackage"
                             | "getProtectionDomain"
+                            | "getSimpleName"
                     ) =>
             {
                 if let Some(res) = self.try_sandbox_class_reflection(row.name, row.descriptor, args)
@@ -639,7 +661,25 @@ impl Evaluator<'_, '_> {
                         "ClassNotFoundException (boot class not in the class set)",
                     );
                 }
-                Err(refusal(ReflectRefusal::UnknownClass))
+                // Any other unresolved class: `Class.forName` of a class that cannot be found
+                // throws `ClassNotFoundException` on a device, so raise that catchable
+                // exception rather than a hard refusal. Packers probe optional runtime classes
+                // (e.g. `com.jg.bh.ReportsTime`) inside `try { ... } catch` and rely on it.
+                // Recorded so a class we merely failed to model stays visible.
+                self.record_missing_env(
+                    crate::sandbox::MissingEnvKind::Method,
+                    &desc,
+                    "forName",
+                    "(Ljava/lang/String;)Ljava/lang/Class;",
+                    format!(
+                        "class `{raw}` is not defined, listed, or modelled: answered ClassNotFoundException"
+                    ),
+                );
+                self.throw_runtime(
+                    "Ljava/lang/ClassNotFoundException;",
+                    Some(&raw),
+                    "ClassNotFoundException (class not in the program or class set)",
+                )
             }
             Err(e) => Err(refusal(e)),
         }
@@ -1723,6 +1763,47 @@ impl Evaluator<'_, '_> {
             })();
             return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
         }
+        if name == "getSimpleName" && desc == "()Ljava/lang/String;" {
+            return Some((|| {
+                self.charge(1)?;
+                let class = Self::class_arg(args, 0)?;
+                let element = class.trim_start_matches('[');
+                let mut simple = match element {
+                    "I" => "int".to_owned(),
+                    "J" => "long".to_owned(),
+                    "B" => "byte".to_owned(),
+                    "C" => "char".to_owned(),
+                    "S" => "short".to_owned(),
+                    "Z" => "boolean".to_owned(),
+                    "F" => "float".to_owned(),
+                    "D" => "double".to_owned(),
+                    "V" => "void".to_owned(),
+                    _ => {
+                        let p = self.cx.program;
+                        let decl = p
+                            .symbols()
+                            .lookup_type(element)
+                            .and_then(|t| p.class_decl(t));
+                        match decl {
+                            // The name of a member or local class; an anonymous one has none.
+                            Some(d) if d.nested => {
+                                d.simple_name.map_or(String::new(), String::from)
+                            }
+                            // Without an `InnerClass` annotation ART strips the package only.
+                            _ => {
+                                let name = jdk::stack::binary_class_name(element);
+                                let start = name.rfind('.').map_or(0, |i| i + 1);
+                                name.get(start..).unwrap_or("").to_owned()
+                            }
+                        }
+                    }
+                };
+                for _ in element.len()..class.len() {
+                    simple.push_str("[]");
+                }
+                self.alloc_str(&simple).map(Some)
+            })());
+        }
         if name == "getResource" && desc == "(Ljava/lang/String;)Ljava/net/URL;" {
             let res = (|| {
                 self.charge(1)?;
@@ -2165,6 +2246,73 @@ impl Evaluator<'_, '_> {
         }
         jdk::new_array(self, "[Ljava/lang/reflect/Field;", ArrData::L(handles))
     }
+}
+
+impl Evaluator<'_, '_> {
+    /// `toString()` of a reflected member, without the `throws` clause of one that declares
+    /// exceptions.
+    pub(crate) fn member_text(&self, handle: &MemberHandle) -> String {
+        let bits = member_modifiers(handle);
+        let (mask, class, rest) = match handle {
+            MemberHandle::Field(f) => {
+                let name = format!("{} {{}}.{}", type_name(&f.ty), f.name);
+                (0x00df, f.declaring, name)
+            }
+            MemberHandle::Method(m) | MemberHandle::Constructor(m) => {
+                let (params, ret) =
+                    dexrs_ir::split_method_descriptor(&m.descriptor).unwrap_or_default();
+                let params: Vec<String> = params.iter().map(|p| type_name(p)).collect();
+                let params = params.join(",");
+                if &*m.name == "<init>" {
+                    (0x0007, m.declaring, format!("{{}}({params})"))
+                } else {
+                    let text = format!("{} {{}}.{}({params})", type_name(ret), m.name);
+                    (0x0d3f, m.declaring, text)
+                }
+            }
+        };
+        let mut out = String::new();
+        // The order `Modifier.toString` writes them in.
+        for (bit, word) in [
+            (0x0001, "public "),
+            (0x0004, "protected "),
+            (0x0002, "private "),
+            (0x0400, "abstract "),
+            (0x0008, "static "),
+            (0x0010, "final "),
+            (0x0080, "transient "),
+            (0x0040, "volatile "),
+            (0x0020, "synchronized "),
+            (0x0100, "native "),
+            (0x0800, "strictfp "),
+        ] {
+            if bits & mask & bit != 0 {
+                out.push_str(word);
+            }
+        }
+        out + &rest.replacen("{}", &type_name(self.desc(class)), 1)
+    }
+}
+
+/// `Class.getTypeName()` of a descriptor: `int[]`, `java.lang.String`.
+fn type_name(desc: &str) -> String {
+    let element = desc.trim_start_matches('[');
+    let name = match element {
+        "V" => "void",
+        "Z" => "boolean",
+        "B" => "byte",
+        "C" => "char",
+        "S" => "short",
+        "I" => "int",
+        "J" => "long",
+        "F" => "float",
+        "D" => "double",
+        class => class
+            .strip_prefix('L')
+            .and_then(|c| c.strip_suffix(';'))
+            .unwrap_or(class),
+    };
+    name.replace('/', ".") + &"[]".repeat(desc.len() - element.len())
 }
 
 /// Converts DEX `AccessFlags` of a reflective handle to `java.lang.reflect.Modifier` bits.

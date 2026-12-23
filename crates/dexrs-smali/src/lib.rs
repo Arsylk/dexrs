@@ -27,11 +27,16 @@
 //!   they are well formed; baksmali writes them bare, which `smali` cannot
 //!   read back.
 //!
+//! An `array-data` payload whose element width is not 1, 2, 4 or 8, on which
+//! baksmali fails, is written as a comment with the bytes of each element:
+//! packers append such payloads, which no instruction refers to, so that
+//! disassemblers reject the class.
+//!
 //! Where baksmali fails on a class (a truncated instruction, a malformed
 //! type descriptor where baksmali checks it, a try block or handler outside
 //! the code, a code item without instructions, MUTF-8 that is not well
-//! formed, an `array-data` element width other than 1, 2, 4 or 8, a call
-//! site whose linker is not an `invoke-static` handle, and the like),
+//! formed, a call site whose linker is not an `invoke-static` handle, and
+//! the like),
 //! [`Printer::write_class`] fails with an [`Error`] that names the item,
 //! and the sink holds a fragment of the class. baksmali checks every type
 //! descriptor but two: the exception type of `.catch` and the type of

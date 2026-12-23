@@ -478,6 +478,34 @@ fn switches_arrays_and_their_payloads() {
 }
 
 #[test]
+fn an_array_payload_of_an_odd_width_is_a_comment() {
+    let mut b = Builder::new();
+    let class = b.type_("Lfx/OddWidth;");
+    let object = b.type_("Ljava/lang/Object;");
+    let m = b.method("Lfx/OddWidth;", "m", "V", &[]);
+    // return-void, a spacer, then two elements of 5 bytes nothing refers to.
+    let insns = [
+        0x000e, 0x0000, 0x0300, 5, 2, 0, 0x0201, 0x0403, 0x0605, 0x0807, 0x0a09,
+    ];
+    b.class(Class {
+        class,
+        access: PUBLIC,
+        superclass: Some(object),
+        direct_methods: vec![Method {
+            method: m,
+            access: STATIC,
+            code: Some(code(1, 0, &insns)),
+            ..Method::default()
+        }],
+        ..Class::default()
+    });
+    let text = text_of(&b.build(), 0, Options::default());
+    let want =
+        "    # .array-data 5\n    #     0102030405\n    #     060708090a\n    # .end array-data\n";
+    assert!(text.contains(want), "{text}");
+}
+
+#[test]
 fn tries_and_handlers() {
     let mut b = Builder::new();
     let class = b.type_("Lfx/Tries;");

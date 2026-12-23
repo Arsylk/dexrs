@@ -3333,11 +3333,26 @@ fn eval_cli_runidbg_arm64_dex_bidirectional_jni_coemulation() {
 package pkg;
 
 public class Demo {
+    private static final Object TOKEN = new Object();
+
+    // Called from native code, and calls native code again before it returns.
     public static String dexPrefix() {
-        return "FROM_DEX:";
+        return "FROM_DEX" + nativeTwice(21) + ":";
+    }
+
+    public static Object token() {
+        return TOKEN;
+    }
+
+    // Java changes to an array native code passed must reach the native array.
+    public static int fill(byte[] buf, String[] names) throws java.io.IOException {
+        names[0] = "java";
+        return new java.io.ByteArrayInputStream(new byte[] {7, 8, 9}).read(buf);
     }
 
     public static native String nativeMix(String s);
+
+    public static native int nativeTwice(int n);
 
     public static String run(String s) {
         System.loadLibrary("demo");
@@ -3359,15 +3374,47 @@ public class Demo {
 #include <stdlib.h>
 #include <string.h>
 
-static jstring native_mix(JNIEnv *env, jclass cls, jstring input) {
+static jint native_twice(JNIEnv *env, jclass cls, jint n) {
+    (void)env;
     (void)cls;
+    return n * 2;
+}
+
+static int java_state_is_shared(JNIEnv *env, jclass cls) {
+    jmethodID token = (*env)->GetStaticMethodID(env, cls, "token", "()Ljava/lang/Object;");
+    jobject a = (*env)->CallStaticObjectMethod(env, cls, token);
+    jobject b = (*env)->CallStaticObjectMethod(env, cls, token);
+    if (!(*env)->IsSameObject(env, a, b)) {
+        return 0;
+    }
+    (*env)->DeleteLocalRef(env, a);
+    (*env)->DeleteLocalRef(env, b);
+    if (!(*env)->CallStaticObjectMethod(env, cls, token)) {
+        return 0;
+    }
+
+    jbyteArray buf = (*env)->NewByteArray(env, 4);
+    jobjectArray names =
+        (*env)->NewObjectArray(env, 2, (*env)->FindClass(env, "java/lang/String"), NULL);
+    jmethodID fill = (*env)->GetStaticMethodID(env, cls, "fill", "([B[Ljava/lang/String;)I");
+    if ((*env)->CallStaticIntMethod(env, cls, fill, buf, names) != 3) {
+        return 0;
+    }
+    jbyte got[4] = {0};
+    (*env)->GetByteArrayRegion(env, buf, 0, 4, got);
+    jstring name = (jstring)(*env)->GetObjectArrayElement(env, names, 0);
+    const char *text = name ? (*env)->GetStringUTFChars(env, name, NULL) : "";
+    return got[0] == 7 && got[2] == 9 && got[3] == 0 && strcmp(text, "java") == 0;
+}
+
+static jstring native_mix(JNIEnv *env, jclass cls, jstring input) {
     jclass demo_cls = (*env)->FindClass(env, "pkg/Demo");
     jmethodID mid = (*env)->GetStaticMethodID(env, demo_cls, "dexPrefix", "()Ljava/lang/String;");
     jstring prefix_j = (jstring)(*env)->CallStaticObjectMethod(env, demo_cls, mid);
 
     const char *prefix = prefix_j ? (*env)->GetStringUTFChars(env, prefix_j, NULL) : "";
     const char *in_str = input ? (*env)->GetStringUTFChars(env, input, NULL) : "";
-    const char *suffix = ":FROM_ARM64";
+    const char *suffix = java_state_is_shared(env, cls) ? ":FROM_ARM64" : ":NOT_SHARED";
 
     size_t len = strlen(prefix) + strlen(in_str) + strlen(suffix);
     char *buf = (char *)malloc(len + 1);
@@ -3401,8 +3448,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     }
     JNINativeMethod methods[] = {
         {"nativeMix", "(Ljava/lang/String;)Ljava/lang/String;", (void *)native_mix},
+        {"nativeTwice", "(I)I", (void *)native_twice},
     };
-    if ((*env)->RegisterNatives(env, cls, methods, 1) != JNI_OK) {
+    if ((*env)->RegisterNatives(env, cls, methods, 2) != JNI_OK) {
         return JNI_ERR;
     }
     return JNI_VERSION_1_6;
@@ -3467,7 +3515,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     let val = dexrs_plugin::WireValue::from_json(parsed.get("value").unwrap()).unwrap();
     assert_eq!(
         val,
-        dexrs_plugin::WireValue::string("FROM_DEX:hello:FROM_ARM64")
+        dexrs_plugin::WireValue::string("FROM_DEX42:hello:FROM_ARM64")
     );
 
     // Also verify `--runidbg` auto-discovery (without explicit `--runidbg-path`).
@@ -3500,7 +3548,120 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     let val_auto = dexrs_plugin::WireValue::from_json(parsed_auto.get("value").unwrap()).unwrap();
     assert_eq!(
         val_auto,
-        dexrs_plugin::WireValue::string("FROM_DEX:world:FROM_ARM64")
+        dexrs_plugin::WireValue::string("FROM_DEX42:world:FROM_ARM64")
+    );
+}
+
+/// The framework members packers call between decrypting a payload and starting it, against the
+/// base context the platform passes (`ContextImpl`, not a `ContextWrapper`).
+#[cfg(all(feature = "vm", unix))]
+#[test]
+fn eval_cli_installs_a_payload_the_way_packers_do() {
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-packer-install");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "install-dex",
+        "Install.java",
+        r#"
+package pkg;
+
+import android.app.ActivityManager;
+import android.app.Application;
+import android.app.Service;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+
+public class Install extends Application {
+    static StringBuilder out = new StringBuilder();
+
+    static void log(Object value) {
+        out.append(value).append(';');
+    }
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        log(base instanceof ContextWrapper);
+        log(getBaseContext() == base);
+        log(base.getApplicationContext() instanceof Application);
+    }
+
+    public static String run(Context base) throws Exception {
+        new Install().attachBaseContext(base);
+
+        File stage = new File(base.getFilesDir(), "stage");
+        File done = new File(base.getFilesDir(), "done");
+        log(stage.mkdirs());
+        File dex = File.createTempFile("abc", ".dex", stage);
+        try (FileOutputStream f = new FileOutputStream(dex)) {
+            f.write(1);
+        }
+        log(dex.setReadOnly() && !dex.canWrite() && dex.canRead());
+        log(stage.renameTo(done) && !stage.exists());
+        File[] moved = done.listFiles((dir, name) -> name.endsWith(".dex"));
+        log(moved.length + ":" + moved[0].length());
+        log(done.renameTo(new File(done, "inside")));
+        try {
+            File.createTempFile("ab", null);
+        } catch (IllegalArgumentException e) {
+            log(e.getMessage());
+        }
+
+        List<File> files = new ArrayList<>();
+        files.add(moved[0]);
+        files.add(stage);
+        List<IOException> suppressed = new ArrayList<>();
+        Method make = Class.forName("dalvik.system.DexPathList")
+                .getDeclaredMethod("makePathElements", List.class, File.class, List.class);
+        make.setAccessible(true);
+        Object[] elements = (Object[]) make.invoke(null, files, null, suppressed);
+        log(elements.length + "/" + suppressed.size());
+
+        log(base.startService(new Intent(base, Service.class)).getClassName());
+        try {
+            base.startService(new Intent("implicit"));
+        } catch (IllegalArgumentException e) {
+            log("explicit");
+        }
+        ActivityManager am = (ActivityManager) base.getSystemService(Context.ACTIVITY_SERVICE);
+        log(am.isLowRamDevice());
+        log(base.getPackageManager().getInstalledApplications(0).get(0).packageName);
+        return out.toString();
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let run = dexrs([
+        "eval",
+        dex_path.to_str().unwrap(),
+        "--method",
+        "Lpkg/Install;->run(Landroid/content/Context;)Ljava/lang/String;",
+        "--arg",
+        "context:",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+    let value = parsed
+        .get("value")
+        .and_then(|v| dexrs_plugin::WireValue::from_json(v).ok());
+    let want = "false;true;true;true;true;true;1:1;false;Prefix string too short;1/1;\
+                android.app.Service;explicit;false;com.example.app;";
+    assert_eq!(
+        value,
+        Some(dexrs_plugin::WireValue::string(want)),
+        "{}",
+        run.stdout
     );
 }
 
@@ -4167,7 +4328,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
 
 #[cfg(all(feature = "vm", unix))]
 #[test]
-fn eval_cli_runidbg_64bit_long_exact_overloaded_dispatch_and_fp_rejection() {
+fn eval_cli_runidbg_64bit_long_exact_overloaded_dispatch_and_fp_registers() {
     let Ok(runidbg_cli) = dexrs::commands::runidbg::locate_runidbg_cli(None) else {
         eprintln!("skipped: runidbg-cli not available");
         return;
@@ -4405,10 +4566,18 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         run_ov_miss.stdout
     );
 
-    // 3. Floating-point native JNI calls fail closed cleanly instead of corrupting registers.
-    for (method, arg1, arg2) in [
-        ("Lpkg/AbiDemo;->runAddFloat(FF)F", "f:1.5", "f:2.25"),
-        ("Lpkg/AbiDemo;->runAddDouble(DD)D", "d:1.5", "d:2.25"),
+    // 3. `float` and `double` arguments and results travel in the FP registers.
+    for (method, args, want) in [
+        (
+            "Lpkg/AbiDemo;->runAddFloat(FF)F",
+            ["f:1.5", "f:2.25"],
+            dexrs_plugin::WireValue::Float(3.75f32.to_bits()),
+        ),
+        (
+            "Lpkg/AbiDemo;->runAddDouble(DD)D",
+            ["d:1.5", "d:2.25"],
+            dexrs_plugin::WireValue::Double(3.75f64.to_bits()),
+        ),
     ] {
         let run_fp = dexrs([
             "eval",
@@ -4418,29 +4587,18 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
             "--method",
             method,
             "--arg",
-            arg1,
+            args[0],
             "--arg",
-            arg2,
+            args[1],
             "--json",
             "--no-jdk-helper",
         ]);
         assert_eq!(run_fp.code, 0, "stderr: {}", run_fp.stderr);
         let p_fp = dexrs_plugin::json::JsonValue::parse_compact(run_fp.stdout.trim()).unwrap();
-        assert_eq!(
-            p_fp.get("status")
-                .and_then(dexrs_plugin::json::JsonValue::as_string)
-                .as_deref(),
-            Some("refused"),
-            "FP call {method} must fail closed: {}",
-            run_fp.stdout
-        );
-        assert!(
-            run_fp
-                .stdout
-                .contains("floating-point native JNI arguments/returns are not supported"),
-            "expected clear FP error message in {}",
-            run_fp.stdout
-        );
+        let got = p_fp
+            .get("value")
+            .and_then(|v| dexrs_plugin::WireValue::from_json(v).ok());
+        assert_eq!(got, Some(want), "{method}: {}", run_fp.stdout);
     }
 }
 
@@ -5211,7 +5369,8 @@ static jstring native_interface5(JNIEnv *env, jclass cls, jobject dex_file) {{
     if (!apk_path) {{
         return (*env)->NewStringUTF(env, "ERR:get_chars");
     }}
-    int expected_pkg = (strcmp(apk_path, "/data/app/com.heapdex.test/base.apk") == 0);
+    // Android 11+ randomized install dir, derived deterministically from the package name.
+    int expected_pkg = (strcmp(apk_path, "/data/app/~~6zsjboyDh_4KGp1SjzRNaA==/com.heapdex.test-b4UV3X6s_RlHyVGFCX5jbw==/base.apk") == 0);
     int fd = open(apk_path, O_RDONLY);
     (*env)->ReleaseStringUTFChars(env, apk_path_j, apk_path);
     if (!expected_pkg) {{

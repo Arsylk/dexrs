@@ -114,8 +114,8 @@ mod tests {
         };
         let exec = source("Exec.java");
         assert!(exec.contains(&format!("static final int MAX_STEPS = {MAX_RECIPE_STEPS};")));
-        assert_eq!(MAX_VALUE_ELEMENTS, 1 << 22);
-        assert!(exec.contains("static final int MAX_SIZE = 1 << 22;"));
+        assert_eq!(MAX_VALUE_ELEMENTS, 1 << 24);
+        assert!(exec.contains("static final int MAX_SIZE = 1 << 24;"));
         // The reader's budgets the client keeps its frames under (a compile-time check in
         // client.rs).
         let json = source("Json.java");

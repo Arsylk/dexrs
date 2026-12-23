@@ -1,0 +1,367 @@
+//! The hierarchy of the framework classes whose members are not (or not yet) registry entries:
+//! the models in `android_sandbox` and `android_packer_sdk`, and the interfaces and abstract
+//! classes above every modelled class. One row gives a class its `new-instance` permission, its
+//! place in `instance-of`/`check-cast`, and what `Class.getSuperclass()` answers.
+
+use super::ClassDef;
+
+const OBJECT: &str = "Ljava/lang/Object;";
+const PARCELABLE: &str = "Landroid/os/Parcelable;";
+const CLONEABLE: &str = "Ljava/lang/Cloneable;";
+const COMPARABLE: &str = "Ljava/lang/Comparable;";
+const SERIALIZABLE: &str = "Ljava/io/Serializable;";
+const CLOSEABLE: &str = "Ljava/io/Closeable;";
+
+const fn row(
+    desc: &'static str,
+    superclass: Option<&'static str>,
+    interfaces: &'static [&'static str],
+    constructible: bool,
+) -> ClassDef {
+    ClassDef {
+        desc,
+        superclass,
+        interfaces,
+        constructible,
+        static_fields: &[],
+        instance_fields: &[],
+        ctors: &[],
+        static_methods: &[],
+        instance_methods: &[],
+    }
+}
+
+/// A class code may instantiate.
+const fn new(
+    desc: &'static str,
+    superclass: &'static str,
+    interfaces: &'static [&'static str],
+) -> ClassDef {
+    row(desc, Some(superclass), interfaces, true)
+}
+
+/// A class code only receives.
+const fn class(
+    desc: &'static str,
+    superclass: &'static str,
+    interfaces: &'static [&'static str],
+) -> ClassDef {
+    row(desc, Some(superclass), interfaces, false)
+}
+
+/// An interface and its superinterfaces.
+const fn iface(desc: &'static str, interfaces: &'static [&'static str]) -> ClassDef {
+    row(desc, None, interfaces, false)
+}
+
+pub static TYPES: &[ClassDef] = &[
+    // java.lang, java.io, java.nio
+    iface(CLOSEABLE, &["Ljava/lang/AutoCloseable;"]),
+    iface("Ljava/io/Flushable;", &[]),
+    iface("Ljava/lang/Runnable;", &[]),
+    iface("Ljava/lang/reflect/InvocationHandler;", &[]),
+    class("Ljava/lang/ClassLoader;", OBJECT, &[]),
+    class("Ljava/lang/Runtime;", OBJECT, &[]),
+    class("Ljava/lang/Process;", OBJECT, &[]),
+    new("Ljava/lang/ProcessBuilder;", OBJECT, &[]),
+    class(
+        "Ljava/lang/reflect/AccessibleObject;",
+        OBJECT,
+        &["Ljava/lang/reflect/AnnotatedElement;"],
+    ),
+    class(
+        "Ljava/lang/reflect/Executable;",
+        "Ljava/lang/reflect/AccessibleObject;",
+        &["Ljava/lang/reflect/Member;"],
+    ),
+    class(
+        "Ljava/lang/reflect/Method;",
+        "Ljava/lang/reflect/Executable;",
+        &[],
+    ),
+    class(
+        "Ljava/lang/reflect/Constructor;",
+        "Ljava/lang/reflect/Executable;",
+        &[],
+    ),
+    class(
+        "Ljava/lang/reflect/Field;",
+        "Ljava/lang/reflect/AccessibleObject;",
+        &["Ljava/lang/reflect/Member;"],
+    ),
+    class("Ljava/lang/ref/Reference;", OBJECT, &[]),
+    class("Ljava/lang/ref/ReferenceQueue;", OBJECT, &[]),
+    new(
+        "Ljava/lang/ref/WeakReference;",
+        "Ljava/lang/ref/Reference;",
+        &[],
+    ),
+    new(
+        "Ljava/lang/ref/SoftReference;",
+        "Ljava/lang/ref/Reference;",
+        &[],
+    ),
+    new("Ljava/io/FileDescriptor;", OBJECT, &[]),
+    new("Ljava/io/FileInputStream;", "Ljava/io/InputStream;", &[]),
+    new("Ljava/io/FileOutputStream;", "Ljava/io/OutputStream;", &[]),
+    iface(
+        "Ljava/nio/file/Path;",
+        &[
+            COMPARABLE,
+            "Ljava/lang/Iterable;",
+            "Ljava/nio/file/Watchable;",
+        ],
+    ),
+    class("Ljava/nio/charset/CharsetDecoder;", OBJECT, &[]),
+    new("Ljava/util/zip/ZipFile;", OBJECT, &[CLOSEABLE]),
+    // java.net
+    new("Ljava/net/URL;", OBJECT, &[SERIALIZABLE]),
+    new("Ljava/net/Socket;", OBJECT, &[CLOSEABLE]),
+    class("Ljava/net/SocketAddress;", OBJECT, &[SERIALIZABLE]),
+    new(
+        "Ljava/net/InetSocketAddress;",
+        "Ljava/net/SocketAddress;",
+        &[],
+    ),
+    class("Ljava/net/InetAddress;", OBJECT, &[SERIALIZABLE]),
+    class("Ljava/net/URLConnection;", OBJECT, &[]),
+    class(
+        "Ljava/net/HttpURLConnection;",
+        "Ljava/net/URLConnection;",
+        &[],
+    ),
+    class(
+        "Ljavax/net/ssl/HttpsURLConnection;",
+        "Ljava/net/HttpURLConnection;",
+        &[],
+    ),
+    // java.util
+    iface("Ljava/util/concurrent/Callable;", &[]),
+    iface("Ljava/util/concurrent/Future;", &[]),
+    iface("Ljava/util/concurrent/Executor;", &[]),
+    iface(
+        "Ljava/util/concurrent/ExecutorService;",
+        &["Ljava/util/concurrent/Executor;"],
+    ),
+    iface(
+        "Ljava/util/concurrent/ScheduledExecutorService;",
+        &["Ljava/util/concurrent/ExecutorService;"],
+    ),
+    iface(
+        "Ljava/util/concurrent/BlockingQueue;",
+        &["Ljava/util/Queue;"],
+    ),
+    iface("Ljava/util/Iterator;", &[]),
+    iface("Ljava/util/Enumeration;", &[]),
+    iface("Ljava/util/Collection;", &["Ljava/lang/Iterable;"]),
+    iface("Ljava/util/Set;", &["Ljava/util/Collection;"]),
+    iface("Ljava/util/SortedSet;", &["Ljava/util/Set;"]),
+    iface("Ljava/util/NavigableSet;", &["Ljava/util/SortedSet;"]),
+    iface("Ljava/util/Queue;", &["Ljava/util/Collection;"]),
+    iface("Ljava/util/Deque;", &["Ljava/util/Queue;"]),
+    iface("Ljava/util/Map$Entry;", &[]),
+    iface("Ljava/util/ListIterator;", &["Ljava/util/Iterator;"]),
+    class("Ljava/util/Dictionary;", OBJECT, &[]),
+    iface("Ljava/util/SortedMap;", &["Ljava/util/Map;"]),
+    iface("Ljava/util/NavigableMap;", &["Ljava/util/SortedMap;"]),
+    iface("Ljava/util/concurrent/ConcurrentMap;", &["Ljava/util/Map;"]),
+    class(
+        "Ljava/util/AbstractSequentialList;",
+        "Ljava/util/AbstractList;",
+        &[],
+    ),
+    class(
+        "Ljava/util/AbstractSet;",
+        "Ljava/util/AbstractCollection;",
+        &["Ljava/util/Set;"],
+    ),
+    new("Ljava/util/UUID;", OBJECT, &[SERIALIZABLE, COMPARABLE]),
+    new(
+        "Ljava/security/SecureRandom;",
+        "Ljava/util/Random;",
+        &[SERIALIZABLE],
+    ),
+    // org.json
+    new("Lorg/json/JSONObject;", OBJECT, &[]),
+    new("Lorg/json/JSONArray;", OBJECT, &[]),
+    // dalvik.system
+    class("Ldalvik/system/VMRuntime;", OBJECT, &[]),
+    new("Ldalvik/system/DexFile;", OBJECT, &[]),
+    new("Ldalvik/system/DexFile$OptimizationInfo;", OBJECT, &[]),
+    class("Ldalvik/system/DexPathList$Element;", OBJECT, &[]),
+    class(
+        "Ldalvik/system/DexPathList$NativeLibraryElement;",
+        OBJECT,
+        &[],
+    ),
+    new(
+        "Ldalvik/system/BaseDexClassLoader;",
+        "Ljava/lang/ClassLoader;",
+        &[],
+    ),
+    new(
+        "Ldalvik/system/PathClassLoader;",
+        "Ldalvik/system/BaseDexClassLoader;",
+        &[],
+    ),
+    new(
+        "Ldalvik/system/DexClassLoader;",
+        "Ldalvik/system/BaseDexClassLoader;",
+        &[],
+    ),
+    new(
+        "Ldalvik/system/InMemoryDexClassLoader;",
+        "Ldalvik/system/BaseDexClassLoader;",
+        &[],
+    ),
+    // android.app
+    class("Landroid/app/ActivityThread;", OBJECT, &[]),
+    class("Landroid/app/ActivityThread$AppBindData;", OBJECT, &[]),
+    class("Landroid/app/AppGlobals;", OBJECT, &[]),
+    class("Landroid/app/LoadedApk;", OBJECT, &[]),
+    class("Landroid/app/Instrumentation;", OBJECT, &[]),
+    class(
+        "Landroid/app/ContextImpl;",
+        "Landroid/content/Context;",
+        &[],
+    ),
+    class(
+        "Landroid/app/Application;",
+        "Landroid/content/ContextWrapper;",
+        &[],
+    ),
+    class(
+        "Landroid/app/Activity;",
+        "Landroid/content/ContextWrapper;",
+        &[],
+    ),
+    class(
+        "Landroid/app/Service;",
+        "Landroid/content/ContextWrapper;",
+        &[],
+    ),
+    class("Landroid/app/ActivityManager;", OBJECT, &[]),
+    new(
+        "Landroid/app/ActivityManager$MemoryInfo;",
+        OBJECT,
+        &[PARCELABLE],
+    ),
+    new(
+        "Landroid/app/ActivityManager$RunningAppProcessInfo;",
+        OBJECT,
+        &[PARCELABLE],
+    ),
+    class(
+        "Landroid/app/ApplicationPackageManager;",
+        "Landroid/content/pm/PackageManager;",
+        &[],
+    ),
+    // android.content
+    class("Landroid/content/Context;", OBJECT, &[]),
+    class(
+        "Landroid/content/ContextWrapper;",
+        "Landroid/content/Context;",
+        &[],
+    ),
+    class("Landroid/content/ContentResolver;", OBJECT, &[]),
+    new(
+        "Landroid/content/ComponentName;",
+        OBJECT,
+        &[PARCELABLE, CLONEABLE, COMPARABLE],
+    ),
+    new("Landroid/content/Intent;", OBJECT, &[PARCELABLE, CLONEABLE]),
+    iface("Landroid/content/SharedPreferences;", &[]),
+    iface("Landroid/content/SharedPreferences$Editor;", &[]),
+    class("Landroid/content/res/Resources;", OBJECT, &[]),
+    class(
+        "Landroid/content/res/AssetManager;",
+        OBJECT,
+        &["Ljava/lang/AutoCloseable;"],
+    ),
+    class("Landroid/content/pm/PackageManager;", OBJECT, &[]),
+    class(
+        "Landroid/content/pm/PackageManager$PackageInfoFlags;",
+        OBJECT,
+        &[],
+    ),
+    class(
+        "Landroid/content/pm/PackageManager$ApplicationInfoFlags;",
+        OBJECT,
+        &[],
+    ),
+    class("Landroid/content/pm/PackageInfo;", OBJECT, &[PARCELABLE]),
+    class("Landroid/content/pm/PackageItemInfo;", OBJECT, &[]),
+    class(
+        "Landroid/content/pm/ApplicationInfo;",
+        "Landroid/content/pm/PackageItemInfo;",
+        &[PARCELABLE],
+    ),
+    class("Landroid/content/pm/ServiceInfo;", OBJECT, &[PARCELABLE]),
+    class("Landroid/content/pm/SigningInfo;", OBJECT, &[PARCELABLE]),
+    new("Landroid/content/pm/Signature;", OBJECT, &[PARCELABLE]),
+    iface(
+        "Landroid/content/pm/IPackageManager;",
+        &["Landroid/os/IInterface;"],
+    ),
+    class(
+        "Landroid/content/pm/IPackageManager$Stub;",
+        "Landroid/os/Binder;",
+        &["Landroid/content/pm/IPackageManager;"],
+    ),
+    // android.os
+    class("Landroid/os/Build;", OBJECT, &[]),
+    class("Landroid/os/Build$VERSION;", OBJECT, &[]),
+    class("Landroid/os/Debug;", OBJECT, &[]),
+    class("Landroid/os/Process;", OBJECT, &[]),
+    class("Landroid/os/SystemProperties;", OBJECT, &[]),
+    class("Landroid/os/SystemClock;", OBJECT, &[]),
+    class("Landroid/os/Environment;", OBJECT, &[]),
+    class("Landroid/os/UserHandle;", OBJECT, &[]),
+    class("Landroid/os/BaseBundle;", OBJECT, &[]),
+    new(
+        "Landroid/os/Bundle;",
+        "Landroid/os/BaseBundle;",
+        &[PARCELABLE, CLONEABLE],
+    ),
+    iface("Landroid/os/IInterface;", &[]),
+    iface("Landroid/os/IBinder;", &[]),
+    class("Landroid/os/Binder;", OBJECT, &["Landroid/os/IBinder;"]),
+    class(
+        "Landroid/os/BinderProxy;",
+        OBJECT,
+        &["Landroid/os/IBinder;"],
+    ),
+    class("Landroid/os/ServiceManager;", OBJECT, &[]),
+    class("Landroid/os/ServiceManagerNative;", OBJECT, &[]),
+    iface("Landroid/os/IServiceManager;", &["Landroid/os/IInterface;"]),
+    class("Lcom/android/internal/os/BinderInternal;", OBJECT, &[]),
+    // android.util, android.net and the services
+    new("Landroid/util/SparseArray;", OBJECT, &[CLONEABLE]),
+    new("Landroid/util/SparseIntArray;", OBJECT, &[CLONEABLE]),
+    new("Landroid/util/SparseBooleanArray;", OBJECT, &[CLONEABLE]),
+    new("Landroid/util/DisplayMetrics;", OBJECT, &[]),
+    new("Landroid/util/Pair;", OBJECT, &[]),
+    class("Landroid/net/Uri;", OBJECT, &[PARCELABLE, COMPARABLE]),
+    class("Landroid/net/ConnectivityManager;", OBJECT, &[]),
+    class("Landroid/net/Network;", OBJECT, &[PARCELABLE]),
+    class("Landroid/net/NetworkInfo;", OBJECT, &[PARCELABLE]),
+    class("Landroid/net/NetworkCapabilities;", OBJECT, &[PARCELABLE]),
+    class("Landroid/net/ProxyInfo;", OBJECT, &[]),
+    class("Landroid/hardware/Sensor;", OBJECT, &[]),
+    class("Landroid/hardware/SensorManager;", OBJECT, &[]),
+    class(
+        "Landroid/hardware/SystemSensorManager;",
+        "Landroid/hardware/SensorManager;",
+        &[],
+    ),
+    class("Landroid/telephony/TelephonyManager;", OBJECT, &[]),
+    class("Landroid/provider/Settings;", OBJECT, &[]),
+    class("Landroid/provider/Settings$Global;", OBJECT, &[]),
+    class("Landroid/provider/Settings$Secure;", OBJECT, &[]),
+    class("Landroid/text/TextUtils;", OBJECT, &[]),
+    class(
+        "Landroid/view/accessibility/AccessibilityManager;",
+        OBJECT,
+        &[],
+    ),
+];

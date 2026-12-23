@@ -7,8 +7,68 @@ use super::{
     MAX_HTTP_TOTAL_HEADER_BYTES, ObjId, ParsedUri, Reason, refuse, resolve_relative_url,
     truncate_utf8_bytes,
 };
+use crate::registry::maps::JMap;
 
 impl Evaluator<'_, '_> {
+    // -----------------------------------------------------------------------
+    // Offline C2 & Process Capture Sinks (EvalMode::Sandbox ONLY — ZERO real
+    // network sockets or OS subprocesses!)
+    // -----------------------------------------------------------------------
+
+    pub(super) fn lookup_http_mock(&self, url: &str) -> (u16, Vec<u8>) {
+        for mock in &self.policy.sandbox.http_mocks {
+            if mock.url_prefix.is_empty() || url.contains(&*mock.url_prefix) {
+                return (mock.status, mock.body.clone());
+            }
+        }
+        (200, Vec::new())
+    }
+
+    pub(super) fn record_or_update_http_conn(&mut self, conn_id: ObjId) {
+        let Some(sb) = self.sandbox.as_mut() else {
+            return;
+        };
+        let (url, detail, event_idx) = match sb.android.objects.get(&conn_id) {
+            Some(AndroidObj::HttpConn {
+                url,
+                method,
+                headers,
+                event_idx,
+                ..
+            }) => {
+                let detail = if headers.is_empty() {
+                    method.clone()
+                } else {
+                    let hdrs = headers
+                        .iter()
+                        .map(|(k, v)| format!("{k}: {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{method} headers={{{hdrs}}}")
+                };
+                (url.clone(), detail, *event_idx)
+            }
+            _ => return,
+        };
+        if let Some(idx) = event_idx {
+            sb.update_event(idx, None, Some(&detail));
+        } else if sb.events.len() < MAX_CAPTURED_EVENTS {
+            let body_opt = match sb.android.objects.get(&conn_id) {
+                Some(AndroidObj::HttpConn { req_body, .. }) if !req_body.is_empty() => {
+                    Some(req_body.clone())
+                }
+                _ => None,
+            };
+            let idx = sb.record_event(EvalEventKind::HttpRequest, url, detail, body_opt);
+            if let Some(AndroidObj::HttpConn {
+                event_idx: slot, ..
+            }) = sb.android.objects.get_mut(&conn_id)
+            {
+                *slot = idx;
+            }
+        }
+    }
+
     pub(super) fn handle_url_init(
         &mut self,
         desc: &str,
@@ -256,7 +316,7 @@ impl Evaluator<'_, '_> {
                         None
                     };
                     match bytes {
-                        Some(b) => self.wrap_sandbox_input_stream(b).map(Some),
+                        Some(b) => self.new_byte_stream(&b).map(Some),
                         None => self.throw_runtime(
                             "Ljava/io/FileNotFoundException;",
                             Some(&raw_owned),
@@ -279,7 +339,7 @@ impl Evaluator<'_, '_> {
                     );
                 }
                 self.charge(body.len() as u64)?;
-                self.wrap_sandbox_input_stream(body).map(Some)
+                self.new_byte_stream(&body).map(Some)
             })()),
             _ => None,
         }
@@ -511,7 +571,7 @@ impl Evaluator<'_, '_> {
                     );
                 }
                 self.charge(body.len() as u64)?;
-                self.wrap_sandbox_input_stream(body).map(Some)
+                self.new_byte_stream(&body).map(Some)
             })()),
             ("getErrorStream", "()Ljava/io/InputStream;") => Some((|| {
                 self.charge(1)?;
@@ -525,7 +585,7 @@ impl Evaluator<'_, '_> {
                     return Ok(Some(EvalValue::Null));
                 }
                 self.charge(body.len() as u64)?;
-                self.wrap_sandbox_input_stream(body).map(Some)
+                self.new_byte_stream(&body).map(Some)
             })()),
             ("getContentLength", "()I") => Some((|| {
                 self.charge(1)?;
@@ -1022,7 +1082,7 @@ impl Evaluator<'_, '_> {
             })()),
             ("getInputStream", "()Ljava/io/InputStream;") => Some((|| {
                 self.charge(1)?;
-                self.wrap_sandbox_input_stream(Vec::new()).map(Some)
+                self.new_byte_stream(&Vec::new()).map(Some)
             })()),
             ("close", "()V") => Some((|| {
                 self.charge(1)?;
@@ -1307,7 +1367,7 @@ impl Evaluator<'_, '_> {
                         "ProcessBuilder(null)",
                     );
                 }
-                let raw_items = self.read_sandbox_collection_items(&list_arg)?;
+                let raw_items = self.coll_items(&list_arg)?;
                 self.charge(raw_items.len() as u64)?;
                 let mut out = Vec::with_capacity(raw_items.len());
                 for item in &raw_items {
@@ -1362,7 +1422,7 @@ impl Evaluator<'_, '_> {
                             "ProcessBuilder.command(null)",
                         );
                     }
-                    let raw_items = self.read_sandbox_collection_items(&list_arg)?;
+                    let raw_items = self.coll_items(&list_arg)?;
                     self.charge(raw_items.len() as u64)?;
                     let mut out = Vec::with_capacity(raw_items.len());
                     for item in &raw_items {
@@ -1388,8 +1448,7 @@ impl Evaluator<'_, '_> {
                 for part in &cmd {
                     items.push(self.alloc_str(part)?);
                 }
-                self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(items))
-                    .map(Some)
+                self.new_list(items).map(Some)
             })()),
             ("redirectErrorStream", "(Z)Ljava/lang/ProcessBuilder;") => {
                 let flag = args.get(1)?.as_i32()? != 0;
@@ -1417,15 +1476,10 @@ impl Evaluator<'_, '_> {
             ("directory", "(Ljava/io/File;)Ljava/lang/ProcessBuilder;") => {
                 Some(self.charge(1).map(|()| Some(EvalValue::Ref(recv_id))))
             }
-            ("environment", "()Ljava/util/Map;") => Some(self.charge(1).and_then(|()| {
-                self.alloc_android_obj(
-                    "Ljava/util/HashMap;",
-                    AndroidObj::HashMap {
-                        entries: Vec::new(),
-                    },
-                )
-                .map(Some)
-            })),
+            ("environment", "()Ljava/util/Map;") => Some(
+                self.charge(1)
+                    .and_then(|()| self.new_map(JMap::hash(), Vec::new()).map(Some)),
+            ),
             ("start", "()Ljava/lang/Process;") => Some((|| {
                 self.charge(1)?;
                 let cmd = match self.android_obj_by_id(recv_id) {
@@ -1448,7 +1502,7 @@ impl Evaluator<'_, '_> {
         match (name, desc) {
             ("getInputStream" | "getErrorStream", "()Ljava/io/InputStream;") => Some((|| {
                 self.charge(1)?;
-                self.wrap_sandbox_input_stream(Vec::new()).map(Some)
+                self.new_byte_stream(&Vec::new()).map(Some)
             })(
             )),
             ("getOutputStream", "()Ljava/io/OutputStream;") => Some((|| {

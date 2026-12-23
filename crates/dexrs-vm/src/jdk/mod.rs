@@ -31,9 +31,11 @@ pub mod appended;
 mod arrays;
 mod base64;
 mod boxes;
-mod charset;
-mod digest;
+pub(crate) mod charset;
+pub(crate) mod cipher;
+pub(crate) mod digest;
 mod floats;
+pub(crate) mod inflate;
 pub(crate) mod io;
 mod math;
 mod nio;
@@ -42,7 +44,7 @@ pub(crate) mod random;
 pub mod ranges;
 mod reflect_array;
 pub(crate) mod stack;
-mod strings;
+pub(crate) mod strings;
 mod table;
 pub(crate) mod zip;
 
@@ -217,6 +219,14 @@ pub trait Host {
     fn recipe_equals(&mut self, obj: ObjId, other: &EvalValue) -> EvalResult<bool> {
         let _ = (obj, other);
         refuse(Reason::HelperAbsent, "equals of a helper object")
+    }
+    /// `toString()` of `obj`, an array or a reflected member of the sandbox.
+    fn object_text(&self, _obj: ObjId) -> Option<String> {
+        None
+    }
+    /// The text of `obj`, a `CharBuffer` of the sandbox.
+    fn char_buffer(&self, _obj: ObjId) -> Option<Rc<[u16]>> {
+        None
     }
     /// Whether the host is running in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) (as
     /// opposed to strict [`EvalMode::PureFold`](crate::EvalMode::PureFold)).
@@ -484,6 +494,7 @@ pub fn call(
         .signature()
         .is_some_and(|(params, _)| args.len() == params.len() + 1);
     let skip_arg_elements = (m.class == "Ljava/lang/Object;" && m.name == "getClass")
+        || (m.class == "Ljava/nio/ByteBuffer;" && m.name == "wrap")
         || (matches!(
             m.class,
             "Ljava/io/InputStream;" | "Ljava/io/ByteArrayInputStream;"
@@ -595,15 +606,18 @@ pub(crate) fn string_or_null(
     host.heap().str_of(arg(args, i)?)
 }
 
-/// The contents of a `CharSequence` the evaluator models (a string, a builder or a
-/// `CharBuffer` view is not one: views refuse), `None` for `null`.
+/// The contents of a `CharSequence` the evaluator models (a string, a builder and, in the
+/// sandbox, a `CharBuffer`; the views of a pure fold refuse), `None` for `null`.
 pub(crate) fn char_seq(host: &dyn Host, v: &EvalValue) -> EvalResult<Option<Rc<[u16]>>> {
     match v {
         v if v.is_null() => Ok(None),
         EvalValue::Ref(id) => match host.heap().get(*id) {
             Some(Obj::Str(s)) => Ok(Some(Rc::clone(s))),
             Some(Obj::Builder { text, .. }) => Ok(Some(Rc::from(&text[..]))),
-            _ => refuse(Reason::Unmodelled, "not a CharSequence"),
+            _ => match host.char_buffer(*id) {
+                Some(text) => Ok(Some(text)),
+                None => refuse(Reason::Unmodelled, "not a CharSequence"),
+            },
         },
         EvalValue::Opaque(_) => refuse(Reason::Opaque, "opaque CharSequence"),
         _ => refuse(Reason::Unmodelled, "not a CharSequence"),
@@ -767,7 +781,12 @@ pub fn to_string(host: &mut dyn Host, v: &EvalValue) -> EvalResult<Rc<[u16]>> {
                     Ok(utf16(&s))
                 }
                 Some(Obj::StackTraceElement(f)) => Ok(utf16(&f.to_string())),
+                Some(Obj::Locale(tag)) if host.is_sandbox() => Ok(utf16(tag)),
                 Some(Obj::Locale(_)) => refuse(Reason::Unmodelled, "Locale.toString"),
+                _ if host.is_sandbox() => match host.object_text(id) {
+                    Some(text) => Ok(utf16(&text)),
+                    None => refuse(Reason::Identity, "toString"),
+                },
                 _ => refuse(Reason::Identity, "toString"),
             }
         }
@@ -793,6 +812,9 @@ pub fn hash_code(host: &mut dyn Host, v: &EvalValue) -> EvalResult<i32> {
                 Some(Obj::Charset(c)) => Ok(java_hash(&utf16(c.name()))),
                 Some(Obj::StackTraceElement(f)) => Ok(stack::stack_frame_hash(f)),
                 Some(Obj::Scratch(_)) => host.program_hash_code(id),
+                Some(Obj::Array(_)) if host.is_sandbox() => {
+                    Ok(crate::android_sandbox::sandbox_identity_hash(id))
+                }
                 _ => refuse(Reason::Identity, "hashCode"),
             }
         }

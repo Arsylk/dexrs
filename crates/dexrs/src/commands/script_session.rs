@@ -8,6 +8,7 @@
 #![cfg(all(feature = "vm", unix))]
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -21,8 +22,8 @@ use dexrs_plugin::{
     WireArray, WireValue,
 };
 use dexrs_vm::{
-    DeviceProfile, HookAction, HookCall, JniBridgeHost, JniVmView, MemberKey, MethodWire,
-    NativeCall, Reason, Refusal, SandboxHookHost, SandboxSession,
+    DeviceProfile, HookAction, HookCall, MemberKey, MethodWire, Reason, Refusal, SandboxHookHost,
+    SandboxSession,
 };
 
 use crate::commands::eval::{
@@ -30,7 +31,7 @@ use crate::commands::eval::{
     build_sandbox_program, convert_missing_env, merge_artifacts, merge_events, merge_missing_env,
     normalize_class_descriptor, parse_wire_spec,
 };
-use crate::commands::runidbg::RunidbgBridge;
+use crate::commands::runidbg::{RunidbgBridge, RunidbgHost};
 use crate::commands::unpack::{
     UnpackArgs, UnpackPhase, find_method_in_hierarchy, resolve_unpack_app_class,
 };
@@ -113,9 +114,29 @@ struct ScriptHookHost {
     req_fifo: PathBuf,
     resp_fifo: PathBuf,
     hooks: Rc<RefCell<Vec<RegisteredDexHook>>>,
+    obj_handles: Rc<RefCell<BTreeMap<u32, WireValue>>>,
+    cached_context: Rc<RefCell<Option<WireValue>>>,
 }
 
 impl ScriptHookHost {
+    fn decode_hook_return(&self, val: &JsonValue, ret_ty: &str) -> Option<WireValue> {
+        let tag = val.get("t").and_then(JsonValue::as_string)?;
+        if tag == "context" {
+            return self.cached_context.borrow().clone();
+        }
+        if tag == "object" {
+            if let Some(bid) = val
+                .get("bridge_id")
+                .and_then(JsonValue::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+            {
+                if let Some(existing) = self.obj_handles.borrow().get(&bid).cloned() {
+                    return Some(existing);
+                }
+            }
+        }
+        stateless_json_to_wire(val, Some(ret_ty))
+    }
     fn find_hook(&self, class: &str, name: &str, descriptor: &str, enter: bool) -> Option<usize> {
         let hooks = self.hooks.borrow();
         hooks
@@ -200,7 +221,7 @@ impl SandboxHookHost for ScriptHookHost {
                 }
                 let val = reply
                     .get("value")
-                    .and_then(|v| stateless_json_to_wire(v, Some(ret_ty)));
+                    .and_then(|v| self.decode_hook_return(v, ret_ty));
                 Ok(HookAction::Return(val))
             }
             _ => Ok(HookAction::Proceed),
@@ -227,47 +248,12 @@ impl SandboxHookHost for ScriptHookHost {
             }
             if let Some(val) = reply
                 .get("value")
-                .and_then(|v| stateless_json_to_wire(v, Some(ret_ty)))
+                .and_then(|v| self.decode_hook_return(v, ret_ty))
             {
                 return Ok(Some(val));
             }
         }
         Ok(result)
-    }
-}
-
-/// Thin `JniBridgeHost` wrapper over `Rc<RefCell<RunidbgBridge>>` so the top-level script loop
-/// and `SandboxSession` share one live `runidbg-cli` subprocess.
-struct SharedJniBridge(Rc<RefCell<RunidbgBridge>>);
-
-impl JniBridgeHost for SharedJniBridge {
-    fn load_library(
-        &mut self,
-        name_or_path: &str,
-        is_path: bool,
-        vm: &mut dyn JniVmView,
-    ) -> std::result::Result<(), Refusal> {
-        self.0.borrow_mut().load_library(name_or_path, is_path, vm)
-    }
-
-    fn call_native(
-        &mut self,
-        call: &NativeCall,
-        vm: &mut dyn JniVmView,
-    ) -> std::result::Result<Option<WireValue>, Refusal> {
-        self.0.borrow_mut().call_native(call, vm)
-    }
-
-    fn take_diagnostics(&mut self) -> Vec<dexrs_vm::MissingEnv> {
-        self.0.borrow_mut().take_diagnostics()
-    }
-
-    fn take_artifacts(&mut self) -> Vec<EvalArtifact> {
-        self.0.borrow_mut().take_artifacts()
-    }
-
-    fn take_events(&mut self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
-        self.0.borrow_mut().take_events()
     }
 }
 
@@ -605,17 +591,19 @@ fn run_script_core(
     if let Some(ref root) = rootfs_dir {
         policy.vfs_rw_root = Some(root.clone());
     }
-    let mounted_paths: Vec<String> = bridge.mounted_paths().to_vec();
     let req_fifo = bridge.req_fifo_path().to_path_buf();
     let resp_fifo = bridge.resp_fifo_path().to_path_buf();
 
-    let bridge_rc = Rc::new(RefCell::new(bridge));
-    let mut shared_jni = SharedJniBridge(Rc::clone(&bridge_rc));
+    let obj_handles_ref = bridge.obj_handles_ref();
+    let cached_context_rc: Rc<RefCell<Option<WireValue>>> = Rc::new(RefCell::new(None));
+    let host = RunidbgHost::new(bridge);
     let hooks_rc: Rc<RefCell<Vec<RegisteredDexHook>>> = Rc::new(RefCell::new(Vec::new()));
     let mut hook_host = ScriptHookHost {
         req_fifo,
         resp_fifo,
         hooks: Rc::clone(&hooks_rc),
+        obj_handles: obj_handles_ref,
+        cached_context: Rc::clone(&cached_context_rc),
     };
 
     let use_jdk = *cfg.jdk != JdkChoice::Off;
@@ -659,8 +647,7 @@ fn run_script_core(
                         ("ok", JsonValue::Bool(false)),
                         ("error", JsonValue::str(&err.to_string())),
                     ]);
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                     continue 'session;
@@ -696,12 +683,8 @@ fn run_script_core(
         };
         let mut sb_session =
             SandboxSession::new(&program, &lift, jdk_session, Some(apk_ctx), session_policy);
-        for p in &mounted_paths {
-            sb_session.mark_vfs_mounted(p);
-        }
-        sb_session = sb_session
-            .with_jni_bridge(&mut shared_jni)
-            .with_hook_host(&mut hook_host);
+        *cached_context_rc.borrow_mut() = sb_session.alloc_context_wire();
+        sb_session = host.attach(sb_session).with_hook_host(&mut hook_host);
 
         if let Some((added, _prev_len, new_classes, new_class_count)) = pending_reload.take() {
             let reply = JsonValue::object([
@@ -732,19 +715,15 @@ fn run_script_core(
                     JsonValue::Array(new_classes.iter().map(|c| JsonValue::str(c)).collect()),
                 ),
             ]);
-            bridge_rc
-                .borrow_mut()
+            host.bridge()
                 .send_script_reply(&reply)
                 .map_err(Error::Usage)?;
         }
 
-        let mut reload_request: Option<(Vec<String>, Option<JsonValue>)> = None;
+        let mut reload_request: Option<(Vec<String>, Vec<String>, Option<JsonValue>)> = None;
 
         loop {
-            let msg = bridge_rc
-                .borrow_mut()
-                .read_script_msg()
-                .map_err(Error::Usage)?;
+            let msg = host.bridge().read_script_msg().map_err(Error::Usage)?;
             let op = msg
                 .get("op")
                 .and_then(JsonValue::as_string)
@@ -753,14 +732,14 @@ fn run_script_core(
             match op.as_str() {
                 "script_done" => {
                     if let Some(dexes) = msg.get("guest_dexes") {
-                        bridge_rc.borrow_mut().ingest_scanned_dexes(dexes);
+                        host.bridge().ingest_scanned_dexes(dexes);
                     }
                     let ok = msg.get("ok").and_then(JsonValue::as_bool).unwrap_or(false);
                     script_ok = ok;
                     if ok {
                         let val = msg
                             .get("value")
-                            .and_then(|v| bridge_rc.borrow().decode_wire_json(v, None));
+                            .and_then(|v| host.bridge().decode_wire_json(v, None));
                         match val {
                             Some(w) => {
                                 final_status = EvalStatus::Returned;
@@ -798,8 +777,7 @@ fn run_script_core(
                         ("op", JsonValue::str("dex_reply")),
                         ("ok", JsonValue::Bool(true)),
                     ]);
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -814,6 +792,10 @@ fn run_script_core(
                         JsonValue::object([
                             ("op", JsonValue::str("dex_reply")),
                             ("ok", JsonValue::Bool(true)),
+                            (
+                                "device_profile",
+                                crate::commands::runidbg::device_profile_to_json(dev),
+                            ),
                         ])
                     } else {
                         JsonValue::object([
@@ -822,8 +804,7 @@ fn run_script_core(
                             ("error", JsonValue::str("unknown device preset")),
                         ])
                     };
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -836,8 +817,7 @@ fn run_script_core(
                         ("op", JsonValue::str("dex_reply")),
                         ("ok", JsonValue::Bool(true)),
                     ]);
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -867,21 +847,26 @@ fn run_script_core(
                                     whiteouts.push(JsonValue::str(&p));
                                 }
                             }
-                            let dev_json = match bundle.default_device {
+                            let (dev_json, dev_profile_json) = match bundle.default_device {
                                 Some(ref d) => {
-                                    if let Some(dp) = DeviceProfile::from_name(d) {
+                                    let profile_json = if let Some(dp) = DeviceProfile::from_name(d)
+                                    {
                                         policy.device = dp;
                                         sb_session.set_device(dp);
-                                    }
-                                    JsonValue::str(d)
+                                        crate::commands::runidbg::device_profile_to_json(dp)
+                                    } else {
+                                        JsonValue::Null
+                                    };
+                                    (JsonValue::str(d), profile_json)
                                 }
-                                None => JsonValue::Null,
+                                None => (JsonValue::Null, JsonValue::Null),
                             };
                             JsonValue::object([
                                 ("op", JsonValue::str("dex_reply")),
                                 ("ok", JsonValue::Bool(true)),
                                 ("whiteouts", JsonValue::Array(whiteouts)),
                                 ("device", dev_json),
+                                ("device_profile", dev_profile_json),
                             ])
                         }
                         Err(e) => JsonValue::object([
@@ -890,8 +875,7 @@ fn run_script_core(
                             ("error", JsonValue::str(&e.to_string())),
                         ]),
                     };
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -922,8 +906,7 @@ fn run_script_core(
                             ("error", JsonValue::str(&e.to_string())),
                         ]),
                     };
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -959,8 +942,7 @@ fn run_script_core(
                             ("error", JsonValue::str(&e.to_string())),
                         ]),
                     };
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -1000,8 +982,7 @@ fn run_script_core(
                             ("error", JsonValue::str(&err)),
                         ]),
                     };
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -1012,8 +993,10 @@ fn run_script_core(
                         .unwrap_or_default();
                     let reply = match resolve_script_method(&program, &method_str) {
                         Ok(mid) => {
-                            let (wire_args, construct_args) =
-                                decode_script_call_args(&msg, &program, mid);
+                            let (wire_args, construct_args) = {
+                                let bridge_ref = host.bridge();
+                                decode_script_call_args(&msg, &program, mid, &bridge_ref)
+                            };
                             let req = EvalRequest {
                                 method: mid,
                                 args: wire_args,
@@ -1038,7 +1021,7 @@ fn run_script_core(
                                 EvalStatus::Refused => "refused",
                             };
                             let val_json = match &resp.value {
-                                Some(v) => bridge_rc.borrow_mut().encode_wire_json(v),
+                                Some(v) => host.bridge().encode_wire_json(v),
                                 None => JsonValue::object([("t", JsonValue::str("void"))]),
                             };
                             JsonValue::object([
@@ -1074,8 +1057,7 @@ fn run_script_core(
                             ("error", JsonValue::str(&err)),
                         ]),
                     };
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -1106,8 +1088,7 @@ fn run_script_core(
                         &mut acc_artifacts,
                         &mut acc_events,
                     );
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -1129,8 +1110,7 @@ fn run_script_core(
                         ("ok", JsonValue::Bool(true)),
                         ("artifacts", JsonValue::Array(arts)),
                     ]);
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -1139,9 +1119,43 @@ fn run_script_core(
                         .get("paths")
                         .map(|a| a.items().iter().filter_map(JsonValue::as_string).collect())
                         .unwrap_or_default();
+                    let host_paths: Vec<String> = msg
+                        .get("host_paths")
+                        .map(|a| a.items().iter().filter_map(JsonValue::as_string).collect())
+                        .unwrap_or_default();
                     let guest_dexes = msg.get("guest_dexes").cloned();
-                    reload_request = Some((paths, guest_dexes));
+                    reload_request = Some((paths, host_paths, guest_dexes));
                     break;
+                }
+                "dex_sync_natives" => {
+                    {
+                        let mut b = host.bridge();
+                        if let Some(lib) = msg.get("loaded_lib").and_then(JsonValue::as_string) {
+                            b.mark_script_loaded_lib(&lib);
+                        }
+                        if let Some(regs) = msg.get("registeredNatives") {
+                            b.ingest_registered_natives(regs);
+                        }
+                    }
+                    let reply = JsonValue::object([
+                        ("op", JsonValue::str("dex_reply")),
+                        ("ok", JsonValue::Bool(true)),
+                    ]);
+                    host.bridge()
+                        .send_script_reply(&reply)
+                        .map_err(Error::Usage)?;
+                }
+                "jni_callback" => {
+                    let reply = sb_session.with_jni_view(
+                        cfg.fuel,
+                        cfg.depth.clamp(1, MAX_DEPTH),
+                        &active_mocks,
+                        use_jdk,
+                        |vm| host.service_jni_callback(&msg, vm),
+                    );
+                    host.bridge()
+                        .send_script_reply(&reply)
+                        .map_err(Error::Usage)?;
                 }
                 other => {
                     let reply = JsonValue::object([
@@ -1152,8 +1166,7 @@ fn run_script_core(
                             JsonValue::str(&format!("unknown script RPC op `{other}`")),
                         ),
                     ]);
-                    bridge_rc
-                        .borrow_mut()
+                    host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
                 }
@@ -1165,12 +1178,12 @@ fn run_script_core(
         drop(sb_session);
         drop(program);
 
-        if let Some((paths, guest_dexes)) = reload_request {
+        if let Some((paths, host_paths, guest_dexes)) = reload_request {
             if let Some(ref dexes) = guest_dexes {
-                bridge_rc.borrow_mut().ingest_scanned_dexes(dexes);
+                host.bridge().ingest_scanned_dexes(dexes);
             }
-            let (bridge_arts, bridge_events, bridge_diags) =
-                bridge_rc.borrow_mut().drain_captured();
+            host.bridge().clear_obj_handles();
+            let (bridge_arts, bridge_events, bridge_diags) = host.bridge().drain_captured();
             merge_artifacts(&mut acc_artifacts, bridge_arts);
             merge_events(&mut acc_events, bridge_events);
             merge_missing_env(&mut acc_missing_env, bridge_diags);
@@ -1180,6 +1193,16 @@ fn run_script_core(
                 for guest_path in &paths {
                     if let Some(raw) = safe_read_rootfs_file(root, guest_path) {
                         extract_dexes_from_bytes(guest_path, &raw, &mut candidates);
+                    }
+                }
+            }
+            for hp in &host_paths {
+                let p = Path::new(hp);
+                if let Ok(meta) = std::fs::metadata(p) {
+                    if meta.is_file() && meta.len() <= MAX_OVERLAY_DEX_BYTES as u64 {
+                        if let Ok(raw) = std::fs::read(p) {
+                            extract_dexes_from_bytes(hp, &raw, &mut candidates);
+                        }
                     }
                 }
             }
@@ -1223,11 +1246,11 @@ fn run_script_core(
         break 'session;
     }
 
-    let (bridge_arts, bridge_events, bridge_diags) = bridge_rc.borrow_mut().drain_captured();
+    let (bridge_arts, bridge_events, bridge_diags) = host.bridge().drain_captured();
     merge_artifacts(&mut acc_artifacts, bridge_arts);
     merge_events(&mut acc_events, bridge_events);
     merge_missing_env(&mut acc_missing_env, bridge_diags);
-    let script_stdout = bridge_rc.borrow_mut().finish_and_take_stdout();
+    let script_stdout = host.bridge().finish_and_take_stdout();
 
     Ok(ScriptCoreOutput {
         script_ok,
@@ -1403,7 +1426,7 @@ fn run_script_unpack(
             ],
             &[
                 (0, format!("save_new:app:{app_desc}")),
-                (1, "same_arg:0".to_owned()),
+                (1, "Landroid/content/Context;".to_owned()),
             ],
         );
         if run_on_create {
@@ -1547,6 +1570,7 @@ fn decode_script_call_args(
     msg: &JsonValue,
     program: &Program<'_>,
     mid: MethodId,
+    bridge: &RunidbgBridge,
 ) -> (Vec<WireValue>, Vec<(usize, String)>) {
     let syms = program.symbols();
     let m = syms.method(mid);
@@ -1584,6 +1608,16 @@ fn decode_script_call_args(
                     .unwrap_or_else(|_| "Ljava/lang/Object;".to_owned());
                 wire_args.push(WireValue::Null(desc.clone().into_boxed_str()));
                 construct_args.push((idx, desc));
+            } else if matches!(
+                tag.as_str(),
+                "object" | "class" | "object_array" | "bytes_host"
+            ) {
+                if let Some(w) = bridge.decode_wire_json(item, expected) {
+                    wire_args.push(w);
+                } else {
+                    let ty = expected.unwrap_or("Ljava/lang/Object;");
+                    wire_args.push(WireValue::Null(Box::from(ty)));
+                }
             } else if let Some(w) = stateless_json_to_wire(item, expected) {
                 wire_args.push(w);
             } else {
@@ -1830,6 +1864,19 @@ fn stateless_json_to_wire(val: &JsonValue, expected_ty: Option<&str>) -> Option<
                 })
                 .unwrap_or_default();
             Some(WireValue::Array(WireArray::Long(xs)))
+        }
+        "class" => {
+            let ty = val
+                .get("ty")
+                .and_then(JsonValue::as_string)
+                .or_else(|| expected_ty.map(str::to_owned))
+                .unwrap_or_else(|| "Ljava/lang/Object;".to_owned());
+            let desc = if ty.starts_with('[') || (ty.starts_with('L') && ty.ends_with(';')) {
+                ty
+            } else {
+                format!("L{};", ty.replace('.', "/"))
+            };
+            Some(WireValue::Class(desc.into_boxed_str()))
         }
         "strings" => {
             let items: Vec<WireValue> = val

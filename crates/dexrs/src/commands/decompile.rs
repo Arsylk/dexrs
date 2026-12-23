@@ -190,10 +190,6 @@ pub fn with_helper<'h>(mut hooks: Hooks<'h>, helper: Option<&'h JdkHelper>) -> H
     hooks
 }
 
-/// Maximum `AndroidManifest.xml` byte size read when probing `minSdkVersion` (4 MiB).
-#[cfg(all(feature = "string-decrypt", feature = "server"))]
-const MAX_MANIFEST_PROBE_BYTES: u64 = 4 * 1024 * 1024;
-
 /// When `string-decrypt` is enabled and the caller did not explicitly set
 /// `-P string-decrypt.min-sdk=...`, probes the artifact's binary `AndroidManifest.xml`
 /// for `<uses-sdk android:minSdkVersion>` (`1..=1000`) and updates `plugins` in place.
@@ -242,67 +238,11 @@ pub(crate) fn apply_resource_annotations(
 ) {
 }
 
-/// Extracts `<uses-sdk android:minSdkVersion>` (within `1..=1000`) from an archive
-/// artifact's top-level `AndroidManifest.xml` using a bounded read (`<= 4 MiB`).
-///
-/// Falls back to reading raw stored binary AXML directly from the entry's Local File Header
-/// when `ZipEntry::read_within` fails (e.g., NP-Manager / tampered APKs that stamp bogus
-/// compression methods and compressed sizes on uncompressed `AndroidManifest.xml`, which
-/// Android's `libziparchive` still reads as stored).
+/// The `<uses-sdk android:minSdkVersion>` of the artifact's manifest, when within `1..=1000`.
 #[cfg(all(feature = "string-decrypt", feature = "server"))]
 fn probe_manifest_min_sdk(artifact: &Artifact) -> Option<u32> {
-    let zip = artifact.zip()?;
-    let entry = zip.find(b"AndroidManifest.xml").ok()??;
-    let mut budget = MAX_MANIFEST_PROBE_BYTES;
-    let data = match entry.read_within(&mut budget) {
-        Ok(data) => data,
-        Err(_) => std::borrow::Cow::Borrowed(fallback_stored_axml(
-            artifact.bytes(),
-            zip.central_directory().start,
-            &entry,
-        )?),
-    };
-    let manifest = dexrs_server::axml::parse_axml(&data).ok()?;
+    let manifest = dexrs_server::parse_manifest_from_artifact(artifact)?.ok()?;
     manifest.min_sdk.filter(|sdk| (1..=1000).contains(sdk))
-}
-
-/// Bounded fallback for tampered APKs (such as NP-Manager samples) whose `AndroidManifest.xml`
-/// entry declares a bogus compression method or compressed size while storing raw uncompressed
-/// binary AXML (`RES_XML_TYPE` = `0x03 0x00 0x08 0x00`) immediately after its Local File Header.
-#[cfg(all(feature = "string-decrypt", feature = "server"))]
-fn fallback_stored_axml<'a>(
-    bytes: &'a [u8],
-    cd_offset: u64,
-    entry: &dexrs_container::ZipEntry<'a>,
-) -> Option<&'a [u8]> {
-    const LOCAL_HEADER_SIG: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
-    const LOCAL_HEADER_LEN: usize = 30;
-    const AXML_HEADER_PREFIX: [u8; 4] = [0x03, 0x00, 0x08, 0x00];
-
-    let uncompressed = entry.uncompressed_size();
-    if !(8..=MAX_MANIFEST_PROBE_BYTES).contains(&uncompressed) {
-        return None;
-    }
-    let uncompressed_len = usize::try_from(uncompressed).ok()?;
-    let lfh_off = usize::try_from(entry.local_header_offset()).ok()?;
-    let lfh_end = lfh_off.checked_add(LOCAL_HEADER_LEN)?;
-    let lfh = bytes.get(lfh_off..lfh_end)?;
-    if !lfh.starts_with(&LOCAL_HEADER_SIG) {
-        return None;
-    }
-    let name_len = usize::from(u16::from_le_bytes([*lfh.get(26)?, *lfh.get(27)?]));
-    let extra_len = usize::from(u16::from_le_bytes([*lfh.get(28)?, *lfh.get(29)?]));
-    let data_off = lfh_end.checked_add(name_len)?.checked_add(extra_len)?;
-    let data_end = data_off.checked_add(uncompressed_len)?;
-    if u64::try_from(data_end).ok()? > cd_offset {
-        return None;
-    }
-    let raw = bytes.get(data_off..data_end)?;
-    if raw.len() >= 8 && raw.starts_with(&AXML_HEADER_PREFIX) {
-        Some(raw)
-    } else {
-        None
-    }
 }
 
 /// Builds the program of the artifact at `path` joined to `framework`, with its

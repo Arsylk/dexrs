@@ -47,8 +47,8 @@ final class SessionStore {
     static final int MAX_SESSIONS = 4;
     /** Maximum live object handles in one session. */
     static final int MAX_HANDLES_PER_SESSION = 256;
-    /** Maximum cumulative bytes read/written/inflated per session (16 MiB). */
-    static final long MAX_SESSION_BYTES = 16L << 20;
+    /** Maximum cumulative bytes read/written/inflated per session (128 MiB). */
+    static final long MAX_SESSION_BYTES = 128L << 20;
     /** Maximum elements or initial capacity for in-memory collections. */
     static final int MAX_COLLECTION_SIZE = 1 << 16;
     /** Maximum bit index or initial bit count for {@link java.util.BitSet}. */
@@ -273,7 +273,7 @@ final class SessionStore {
     private static Object resolveArg(Wire.Val v, String paramDesc, Session session, Exec.Budget budget)
             throws Wire.Refusal, Exec.Threw {
         if (v.size() > Exec.MAX_SIZE) {
-            throw new Wire.Refusal("an argument longer than 2^22 elements");
+            throw new Wire.Refusal("an argument longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " elements");
         }
         switch (v.kind) {
             case HANDLE: {
@@ -1307,7 +1307,7 @@ final class SessionStore {
                     session.chargeBytes(n);
                     total += n;
                     if (total > Exec.MAX_SIZE) {
-                        throw new Wire.Refusal("a result longer than 2^22 elements");
+                        throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " elements");
                     }
                     out.write(buf, 0, n);
                 }
@@ -1405,7 +1405,7 @@ final class SessionStore {
                 }
                 session.chargeBytes(2);
                 if (sb.length() >= Exec.MAX_SIZE) {
-                    throw new Wire.Refusal("a line longer than 2^22 characters");
+                    throw new Wire.Refusal("a line longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " characters");
                 }
                 sb.append((char) ch);
             }
@@ -1416,10 +1416,10 @@ final class SessionStore {
 
     private static void checkSizeResult(Object r) throws Wire.Refusal {
         if (r instanceof String && ((String) r).length() > Exec.MAX_SIZE) {
-            throw new Wire.Refusal("a result longer than 2^22 elements");
+            throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " elements");
         }
         if (r != null && r.getClass().isArray() && Array.getLength(r) > Exec.MAX_SIZE) {
-            throw new Wire.Refusal("a result longer than 2^22 elements");
+            throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " elements");
         }
     }
 
@@ -1439,7 +1439,7 @@ final class SessionStore {
         if (v instanceof String) {
             String s = (String) v;
             if (s.length() > Exec.MAX_SIZE) {
-                throw new Wire.Refusal("a result longer than 2^22 elements");
+                throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " elements");
             }
             return Wire.string(s);
         }
@@ -1474,7 +1474,7 @@ final class SessionStore {
         if (cls.isArray()) {
             int len = Array.getLength(v);
             if (len > Exec.MAX_SIZE) {
-                throw new Wire.Refusal("a result longer than 2^22 elements");
+                throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " elements");
             }
             Class<?> comp = cls.getComponentType();
             if (comp.isPrimitive()) {
@@ -1508,7 +1508,7 @@ final class SessionStore {
         if (e instanceof String) {
             String s = (String) e;
             if (s.length() > Exec.MAX_SIZE) {
-                throw new Wire.Refusal("a result longer than 2^22 elements");
+                throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " elements");
             }
             return Wire.string(s);
         }
@@ -1522,7 +1522,7 @@ final class SessionStore {
         if (e instanceof Double) return Wire.prim("D", e);
         if (e.getClass().isArray() && e.getClass().getComponentType().isPrimitive()) {
             if (Array.getLength(e) > Exec.MAX_SIZE) {
-                throw new Wire.Refusal("a result longer than 2^22 elements");
+                throw new Wire.Refusal("a result longer than 2^" + Integer.numberOfTrailingZeros(Exec.MAX_SIZE) + " elements");
             }
             return Wire.primArray(Wire.classDescriptor(e.getClass()), e);
         }

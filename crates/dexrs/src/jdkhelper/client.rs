@@ -46,8 +46,8 @@ pub const RETRIES: u32 = 3;
 pub const MAX_RECIPE_STEPS: usize = JdkRequest::MAX_RECIPE_STEPS;
 
 /// The most elements (array elements and string code units) one value of a request may hold:
-/// the helper's `Exec.MAX_SIZE`, 2^22 (`docs/DEOBF.md` §3.3).
-pub const MAX_VALUE_ELEMENTS: usize = 1 << 22;
+/// the helper's `Exec.MAX_SIZE`, 2^24 (`docs/DEOBF.md` §3.3).
+pub const MAX_VALUE_ELEMENTS: usize = 1 << 24;
 
 /// The most elements all the values of one request may hold together.
 pub const MAX_REQUEST_ELEMENTS: usize = 1 << 23;
@@ -712,7 +712,10 @@ fn over_wire_caps<'a>(
             _ => 0,
         };
         if own > MAX_VALUE_ELEMENTS {
-            return Some("an argument longer than 2^22 elements".to_owned());
+            return Some(format!(
+                "an argument longer than 2^{} elements",
+                MAX_VALUE_ELEMENTS.trailing_zeros()
+            ));
         }
         elements = elements.saturating_add(own);
         if elements > MAX_REQUEST_ELEMENTS {
@@ -1090,17 +1093,17 @@ mod tests {
             args,
         };
         let longs = |n: usize| WireValue::Array(WireArray::Long(vec![0; n]));
-        assert_eq!(over_caps(&call(vec![longs(MAX_VALUE_ELEMENTS)])), None);
         assert_eq!(
             over_caps(&call(vec![longs(MAX_VALUE_ELEMENTS + 1)])).as_deref(),
-            Some("an argument longer than 2^22 elements")
+            Some("an argument longer than 2^24 elements")
         );
         let units = WireValue::String(vec![0x41; MAX_VALUE_ELEMENTS + 1].into());
         assert!(over_caps(&call(vec![units])).is_some());
-        // Values of the largest size, two in all and three past it.
-        assert_eq!(over_caps(&call(vec![longs(MAX_VALUE_ELEMENTS); 2])), None);
+        // The elements of all values count together.
+        let half = MAX_REQUEST_ELEMENTS / 2;
+        assert_eq!(over_caps(&call(vec![longs(half); 2])), None);
         assert_eq!(
-            over_caps(&call(vec![longs(MAX_VALUE_ELEMENTS); 3])).as_deref(),
+            over_caps(&call(vec![longs(half); 3])).as_deref(),
             Some("more than 8388608 elements in one request")
         );
         // Values nested in a reference array count one by one.

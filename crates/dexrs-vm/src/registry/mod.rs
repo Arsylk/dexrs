@@ -1,7 +1,16 @@
 #![allow(missing_docs)]
+#![allow(
+    clippy::unnecessary_wraps,
+    reason = "handlers share the function pointer types of `ClassDef`"
+)]
+#![allow(
+    clippy::many_single_char_names,
+    reason = "member handlers name their operands as the Java signatures do"
+)]
 //! Single-source-of-truth registry for emulated Java/Android framework classes.
 //!
-//! Adding a new class means defining one [`ClassDef`] and adding it to [`builtins::ALL_CLASSES`].
+//! Adding a new class means defining one [`ClassDef`] (with the `class!` macro) and adding it to
+//! its module's `ALL_CLASSES`.
 //! From that single definition, [`ClassRegistry`] automatically serves:
 //! - `new-instance` constructibility ([`ClassRegistry::is_constructible`])
 //! - transitive `instance-of` / `check-cast` subtyping ([`ClassRegistry::is_subtype`])
@@ -10,7 +19,93 @@
 //!   static fields, and instance fields
 //! - CLI/MCP introspection ([`ClassRegistry::all_classes`])
 
+/// Defines one [`ClassDef`]:
+///
+/// ```text
+/// class! {
+///     /// Docs.
+///     NAME = "Lpkg/Cls;" extends "Lpkg/Super;" implements ["Lpkg/Iface;"];
+///     new "(I)V" => ctor_handler;                    // omit every `new` for an abstract class
+///     sget "FIELD" "I" => static_field_handler;
+///     iget "field" "I" => instance_field_handler;
+///     static "name" "()V" => static_method_handler;
+///     fn "name" | "alias" "()V" => instance_method_handler;
+/// }
+/// ```
+///
+/// Handlers are paths or non-capturing closures of [`CtorFn`], [`StaticFieldFn`],
+/// [`InstanceFieldFn`], [`StaticMethodFn`] and [`InstanceMethodFn`]. The entries come in the
+/// order above.
+macro_rules! class {
+    (
+        $(#[$meta:meta])*
+        $name:ident = $desc:literal extends $sup:literal implements [$($iface:literal),* $(,)?];
+        $( new $cd:literal => $ch:expr; )*
+        $( sget $sfn:literal $sft:literal => $sfh:expr; )*
+        $( iget $ifn:literal $ift:literal => $ifh:expr; )*
+        $( static $( $sn:literal )|+ $sd:literal => $sh:expr; )*
+        $( fn $( $mn:literal )|+ $md:literal => $mh:expr; )*
+    ) => {
+        $(#[$meta])*
+        pub static $name: $crate::registry::ClassDef = $crate::registry::ClassDef {
+            desc: $desc,
+            // An interface has no superclass (`extends ""`).
+            superclass: if $sup.is_empty() { None } else { Some($sup) },
+            interfaces: &[$($iface),*],
+            constructible: { let ctors: &[&str] = &[$($cd),*]; !ctors.is_empty() },
+            static_fields: &[$($crate::registry::StaticFieldDef {
+                name: $sfn, ty: $sft, handler: $sfh,
+            }),*],
+            instance_fields: &[$($crate::registry::InstanceFieldDef {
+                name: $ifn, ty: $ift, handler: $ifh,
+            }),*],
+            ctors: &[$($crate::registry::CtorDef { desc: $cd, handler: $ch }),*],
+            static_methods: &[$($($crate::registry::StaticMethodDef {
+                name: $sn, desc: $sd, handler: $sh,
+            },)+)*],
+            instance_methods: &[$($($crate::registry::InstanceMethodDef {
+                name: $mn, desc: $md, handler: $mh,
+            },)+)*],
+        };
+    };
+}
+
+/// Implements [`NativeObject`] for a state type whose class descriptor is the given literal or
+/// (`self => expr`) computed from the value.
+macro_rules! native_object {
+    ($ty:ty, $this:ident => $desc:expr $(, $($extra:item)+)?) => {
+        impl $crate::registry::NativeObject for $ty {
+            fn class_desc(&self) -> &'static str {
+                let $this = self;
+                $desc
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+            $($($extra)+)?
+        }
+    };
+}
+
+pub mod android;
 pub mod builtins;
+pub mod collections;
+pub mod concurrent;
+pub mod crypto;
+pub mod io_in;
+pub mod io_out;
+pub mod io_text;
+pub mod lang;
+pub mod maps;
+pub mod nio;
+pub(crate) mod support;
+pub mod thread;
+pub(crate) mod throwable;
+pub mod types;
+pub mod zip;
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -46,6 +141,12 @@ pub trait NativeObject: Any + fmt::Debug {
 
     /// Optional custom `Object.hashCode()`.
     fn java_hash_code(&self) -> Option<i32> {
+        None
+    }
+
+    /// The object as a wire recipe the JDK helper session can rebuild, for a value class that
+    /// must cross to an algorithm only the helper has.
+    fn session_recipe(&self) -> Option<dexrs_plugin::WireValue> {
         None
     }
 }
@@ -106,7 +207,7 @@ pub struct InstanceFieldDef {
 /// Complete, self-contained descriptor for one emulated framework class.
 pub struct ClassDef {
     pub desc: &'static str,
-    /// Direct superclass (`None` implies `Ljava/lang/Object;`).
+    /// Direct superclass, `None` for an interface.
     pub superclass: Option<&'static str>,
     /// Direct interfaces / additional supertypes.
     pub interfaces: &'static [&'static str],
@@ -119,8 +220,26 @@ pub struct ClassDef {
     pub instance_methods: &'static [InstanceMethodDef],
 }
 
-/// Indexed, read-only registry built once from [`builtins::ALL_CLASSES`].
+/// Every registered class, by module.
+static MODULES: &[&[&ClassDef]] = &[
+    builtins::ALL_CLASSES,
+    android::ALL_CLASSES,
+    lang::ALL_CLASSES,
+    thread::ALL_CLASSES,
+    collections::ALL_CLASSES,
+    concurrent::ALL_CLASSES,
+    maps::ALL_CLASSES,
+    io_in::ALL_CLASSES,
+    io_out::ALL_CLASSES,
+    io_text::ALL_CLASSES,
+    zip::ALL_CLASSES,
+    crypto::ALL_CLASSES,
+    nio::ALL_CLASSES,
+];
+
+/// Indexed, read-only registry built once from the modules' `ALL_CLASSES`.
 pub struct ClassRegistry {
+    all: Vec<&'static ClassDef>,
     classes: HashMap<&'static str, &'static ClassDef>,
     supertypes: HashMap<&'static str, HashSet<&'static str>>,
     ctors: HashMap<(&'static str, &'static str), CtorFn>,
@@ -134,11 +253,16 @@ static REGISTRY: OnceLock<ClassRegistry> = OnceLock::new();
 
 /// Global singleton [`ClassRegistry`].
 pub fn registry() -> &'static ClassRegistry {
-    REGISTRY.get_or_init(|| ClassRegistry::build(builtins::ALL_CLASSES))
+    REGISTRY.get_or_init(|| {
+        let mut defs = MODULES.concat();
+        defs.extend(nio::typed_classes());
+        defs.extend(types::TYPES);
+        ClassRegistry::build(defs)
+    })
 }
 
 impl ClassRegistry {
-    fn build(defs: &'static [&'static ClassDef]) -> Self {
+    fn build(defs: Vec<&'static ClassDef>) -> Self {
         let mut classes = HashMap::with_capacity(defs.len());
         let mut ctors = HashMap::new();
         let mut static_methods = HashMap::new();
@@ -146,7 +270,7 @@ impl ClassRegistry {
         let mut static_fields = HashMap::new();
         let mut instance_fields = HashMap::new();
 
-        for &def in defs {
+        for &def in &defs {
             classes.insert(def.desc, def);
             for c in def.ctors {
                 ctors.insert((def.desc, c.desc), c.handler);
@@ -168,7 +292,7 @@ impl ClassRegistry {
         // Precompute transitive supertypes for O(1) subtype checks.
         let mut supertypes: HashMap<&'static str, HashSet<&'static str>> =
             HashMap::with_capacity(defs.len());
-        for &def in defs {
+        for &def in &defs {
             let mut set = HashSet::new();
             let mut stack: Vec<&'static str> = Vec::new();
             if let Some(sc) = def.superclass {
@@ -194,6 +318,7 @@ impl ClassRegistry {
         }
 
         Self {
+            all: defs,
             classes,
             supertypes,
             ctors,
@@ -206,8 +331,8 @@ impl ClassRegistry {
 
     /// All registered class definitions (for CLI introspection / coverage reports).
     #[must_use]
-    pub fn all_classes(&self) -> &'static [&'static ClassDef] {
-        builtins::ALL_CLASSES
+    pub fn all_classes(&self) -> &[&'static ClassDef] {
+        &self.all
     }
 
     #[must_use]
@@ -222,9 +347,7 @@ impl ClassRegistry {
 
     #[must_use]
     pub fn superclass(&self, desc: &str) -> Option<&'static str> {
-        self.classes
-            .get(desc)
-            .map(|d| d.superclass.unwrap_or("Ljava/lang/Object;"))
+        self.classes.get(desc)?.superclass
     }
 
     /// `Some(true/false)` when `sub` is a registered class; `None` if `sub` is not in the registry.
@@ -244,17 +367,40 @@ impl ClassRegistry {
         self.static_methods.get(&(class, name, desc)).copied()
     }
 
-    /// Resolves an instance method on `class`, walking registered superclasses on miss.
+    /// `class`, its registered superclasses, then its interfaces: where a member is looked up.
+    fn lineage<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        let supers = std::iter::successors(Some(class), |c| self.superclass(c));
+        let interfaces = self.supertypes.get(class).into_iter().flatten().copied();
+        supers.chain(interfaces)
+    }
+
+    /// Resolves an instance method on `class`, its superclasses and its interfaces.
     #[must_use]
     pub fn instance_method(&self, class: &str, name: &str, desc: &str) -> Option<InstanceMethodFn> {
-        let mut cur = Some(class);
-        while let Some(c) = cur {
-            if let Some(&h) = self.instance_methods.get(&(c, name, desc)) {
-                return Some(h);
-            }
-            cur = self.classes.get(c).and_then(|d| d.superclass);
-        }
-        None
+        self.lineage(class)
+            .find_map(|c| self.instance_methods.get(&(c, name, desc)).copied())
+    }
+
+    /// The full descriptor and staticness of method `name` with parameters `params`
+    /// (`"(I)"`), looked up on `class` and its registered superclasses: what a reflective
+    /// lookup, which names no return type, needs.
+    #[must_use]
+    pub fn method_sig(&self, class: &str, name: &str, params: &str) -> Option<(String, bool)> {
+        let fits = |n: &str, d: &str| {
+            n == name
+                && d.strip_prefix(params)
+                    .is_some_and(|ret| !ret.is_empty() && params.ends_with(')'))
+        };
+        self.lineage(class)
+            .filter_map(|c| self.get(c))
+            .find_map(|def| {
+                let instance = def.instance_methods.iter().map(|m| (m.name, m.desc, false));
+                let statics = def.static_methods.iter().map(|m| (m.name, m.desc, true));
+                instance
+                    .chain(statics)
+                    .find(|(n, d, _)| fits(n, d))
+                    .map(|(_, d, is_static)| (d.to_owned(), is_static))
+            })
     }
 
     #[must_use]

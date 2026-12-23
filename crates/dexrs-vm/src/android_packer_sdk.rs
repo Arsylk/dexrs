@@ -15,6 +15,7 @@ use crate::android_sandbox::{
 use crate::eval::Evaluator;
 use crate::jdk::java_hash;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
+use crate::registry::maps::JMap;
 use crate::value::{ArrData, BoxKind, EvalValue, Obj, ObjId, is_reference};
 
 /// Maximum entries allowed in a sandbox `SparseArray` / `SparseIntArray` / `SparseBooleanArray` / `ArrayMap`.
@@ -50,6 +51,8 @@ pub(crate) struct PackerSdkState {
     pub instrumentation: Option<ObjId>,
     /// Singleton `ContextImpl` system context heap object id.
     pub system_context: Option<ObjId>,
+    /// Singleton `ContextImpl` the app's `Application` wraps.
+    pub app_base_context: Option<ObjId>,
     /// Singleton `ArrayMap` (`pkg -> WeakReference<LoadedApk>`) heap object id.
     pub packages_map: Option<ObjId>,
     /// Singleton `ArrayList<Application>` heap object id.
@@ -79,6 +82,7 @@ pub(crate) struct RuntimeGraphIds {
     pub initial_application: ObjId,
     pub instrumentation: ObjId,
     pub system_context: ObjId,
+    pub app_base_context: ObjId,
     pub packages_map: ObjId,
     pub all_applications: ObjId,
     pub package_manager: ObjId,
@@ -145,157 +149,6 @@ pub(crate) enum PackerObj {
     SecureRandom {
         state: u64,
     },
-}
-
-/// Whether `desc` is a Wave 16 class whose `new-instance` is permitted in `EvalMode::Sandbox`.
-#[must_use]
-pub(crate) fn is_constructible_packer_class(desc: &str) -> bool {
-    matches!(
-        desc,
-        "Ljava/lang/ref/WeakReference;"
-            | "Ljava/lang/ref/SoftReference;"
-            | "Landroid/util/ArrayMap;"
-            | "Landroid/util/SparseArray;"
-            | "Landroid/util/SparseIntArray;"
-            | "Landroid/util/SparseBooleanArray;"
-            | "Ldalvik/system/DexFile$OptimizationInfo;"
-            | "Landroid/app/ActivityManager$MemoryInfo;"
-            | "Landroid/app/ActivityManager$RunningAppProcessInfo;"
-            | "Landroid/util/DisplayMetrics;"
-            | "Landroid/util/Pair;"
-            | "Landroid/content/ComponentName;"
-            | "Ljava/security/SecureRandom;"
-            | "Ljava/util/UUID;"
-            | "Landroid/provider/Settings$SettingNotFoundException;"
-    )
-}
-
-/// Whether `desc` is a known Wave 16 sandbox-modelled Android framework class.
-#[must_use]
-pub(crate) fn is_known_packer_class(desc: &str) -> bool {
-    is_constructible_packer_class(desc)
-        || matches!(
-            desc,
-            "Landroid/app/ContextImpl;"
-                | "Landroid/app/ApplicationPackageManager;"
-                | "Landroid/app/AppGlobals;"
-                | "Landroid/app/ActivityThread$AppBindData;"
-                | "Landroid/app/LoadedApk;"
-                | "Landroid/app/Instrumentation;"
-                | "Ljava/lang/ref/Reference;"
-                | "Ljava/lang/ref/ReferenceQueue;"
-                | "Landroid/util/SimpleArrayMap;"
-                | "Landroid/content/pm/SigningInfo;"
-                | "Landroid/content/pm/ServiceInfo;"
-                | "Landroid/content/pm/PackageManager$PackageInfoFlags;"
-                | "Landroid/content/pm/PackageManager$ApplicationInfoFlags;"
-                | "Ldalvik/system/VMRuntime;"
-                | "Lcom/android/internal/os/BinderInternal;"
-                | "Landroid/os/IBinder;"
-                | "Landroid/os/Binder;"
-                | "Landroid/os/BinderProxy;"
-                | "Landroid/os/ServiceManager;"
-                | "Landroid/os/ServiceManagerNative;"
-                | "Landroid/os/IServiceManager;"
-                | "Landroid/content/pm/IPackageManager$Stub;"
-                | "Landroid/hardware/SensorManager;"
-                | "Landroid/hardware/SystemSensorManager;"
-                | "Landroid/hardware/Sensor;"
-                | "Landroid/app/ActivityManager;"
-                | "Landroid/net/ConnectivityManager;"
-                | "Landroid/net/Network;"
-                | "Landroid/net/NetworkInfo;"
-                | "Landroid/net/NetworkCapabilities;"
-                | "Landroid/net/ProxyInfo;"
-                | "Landroid/telephony/TelephonyManager;"
-                | "Landroid/provider/Settings;"
-                | "Landroid/provider/Settings$Global;"
-                | "Landroid/os/Environment;"
-                | "Landroid/text/TextUtils;"
-                | "Landroid/view/accessibility/AccessibilityManager;"
-        )
-}
-
-/// Sandbox-only subtype relation for Wave 16 packer SDK classes.
-#[must_use]
-pub(crate) fn is_packer_sandbox_subtype(sub: &str, sup: &str) -> bool {
-    match sub {
-        "Landroid/app/ContextImpl;" => sup == "Landroid/content/Context;",
-        "Landroid/app/ApplicationPackageManager;" => sup == "Landroid/content/pm/PackageManager;",
-        "Ljava/lang/ref/WeakReference;" | "Ljava/lang/ref/SoftReference;" => {
-            sup == "Ljava/lang/ref/Reference;"
-        }
-        "Landroid/util/ArrayMap;" => {
-            matches!(sup, "Landroid/util/SimpleArrayMap;" | "Ljava/util/Map;")
-        }
-        "Landroid/util/SparseArray;"
-        | "Landroid/util/SparseIntArray;"
-        | "Landroid/util/SparseBooleanArray;" => sup == "Ljava/lang/Cloneable;",
-        "Landroid/content/pm/SigningInfo;"
-        | "Landroid/content/pm/ServiceInfo;"
-        | "Landroid/app/ActivityManager$RunningAppProcessInfo;"
-        | "Landroid/app/ActivityManager$MemoryInfo;"
-        | "Landroid/net/Network;"
-        | "Landroid/net/NetworkInfo;"
-        | "Landroid/net/NetworkCapabilities;" => sup == "Landroid/os/Parcelable;",
-        "Landroid/content/ComponentName;" => matches!(
-            sup,
-            "Landroid/os/Parcelable;" | "Ljava/lang/Cloneable;" | "Ljava/lang/Comparable;"
-        ),
-        "Landroid/os/Binder;" | "Landroid/os/BinderProxy;" => sup == "Landroid/os/IBinder;",
-        "Landroid/os/IServiceManager;" => sup == "Landroid/os/IInterface;",
-        "Landroid/content/pm/IPackageManager$Stub;" => matches!(
-            sup,
-            "Landroid/os/Binder;"
-                | "Landroid/os/IBinder;"
-                | "Landroid/content/pm/IPackageManager;"
-                | "Landroid/os/IInterface;"
-        ),
-        "Landroid/hardware/SystemSensorManager;" => sup == "Landroid/hardware/SensorManager;",
-        "Ljava/security/SecureRandom;" => {
-            matches!(sup, "Ljava/util/Random;" | "Ljava/io/Serializable;")
-        }
-        "Ljava/util/UUID;" => matches!(sup, "Ljava/io/Serializable;" | "Ljava/lang/Comparable;"),
-        "Landroid/provider/Settings$SettingNotFoundException;" => matches!(
-            sup,
-            "Landroid/util/AndroidException;"
-                | "Ljava/lang/Exception;"
-                | "Ljava/lang/Throwable;"
-                | "Ljava/io/Serializable;"
-        ),
-        _ => false,
-    }
-}
-
-/// Superclass lookup for Wave 16 classes used by `Class.getSuperclass()` in sandbox mode.
-#[must_use]
-pub(crate) fn packer_framework_superclass(cls: &str) -> Option<&'static str> {
-    match cls {
-        "Landroid/app/ContextImpl;" => Some("Landroid/content/Context;"),
-        "Landroid/app/ApplicationPackageManager;" => Some("Landroid/content/pm/PackageManager;"),
-        "Ljava/lang/ref/WeakReference;" | "Ljava/lang/ref/SoftReference;" => {
-            Some("Ljava/lang/ref/Reference;")
-        }
-        "Landroid/util/ArrayMap;" => Some("Landroid/util/SimpleArrayMap;"),
-        "Landroid/hardware/SystemSensorManager;" => Some("Landroid/hardware/SensorManager;"),
-        "Ljava/security/SecureRandom;" => Some("Ljava/util/Random;"),
-        "Landroid/provider/Settings$SettingNotFoundException;" => {
-            Some("Landroid/util/AndroidException;")
-        }
-        "Ljava/lang/ref/Reference;"
-        | "Landroid/util/SimpleArrayMap;"
-        | "Landroid/app/ActivityThread$AppBindData;"
-        | "Landroid/app/LoadedApk;"
-        | "Landroid/app/Instrumentation;"
-        | "Landroid/app/AppGlobals;"
-        | "Ldalvik/system/VMRuntime;"
-        | "Landroid/content/pm/SigningInfo;"
-        | "Landroid/util/DisplayMetrics;"
-        | "Landroid/util/Pair;"
-        | "Landroid/content/ComponentName;"
-        | "Ljava/util/UUID;" => Some("Ljava/lang/Object;"),
-        _ => None,
-    }
 }
 
 /// Built-in Wave 16 method signatures `(desc, is_static)` for sandbox reflection.
@@ -365,39 +218,6 @@ pub(crate) fn packer_builtin_method_sig(
             "clear",
             "()",
         ) => ("V", false),
-        // ArrayMap
-        (
-            "Landroid/util/ArrayMap;" | "Landroid/util/SimpleArrayMap;",
-            "keyAt" | "valueAt" | "removeAt",
-            "(I)",
-        ) => ("Ljava/lang/Object;", false),
-        (
-            "Landroid/util/ArrayMap;" | "Landroid/util/SimpleArrayMap;",
-            "setValueAt",
-            "(ILjava/lang/Object;)",
-        ) => ("Ljava/lang/Object;", false),
-        (
-            "Landroid/util/ArrayMap;" | "Landroid/util/SimpleArrayMap;",
-            "indexOfKey",
-            "(Ljava/lang/Object;)",
-        ) => ("I", false),
-        (
-            "Landroid/util/ArrayMap;" | "Landroid/util/SimpleArrayMap;",
-            "get" | "remove",
-            "(Ljava/lang/Object;)",
-        ) => ("Ljava/lang/Object;", false),
-        (
-            "Landroid/util/ArrayMap;" | "Landroid/util/SimpleArrayMap;",
-            "put",
-            "(Ljava/lang/Object;Ljava/lang/Object;)",
-        ) => ("Ljava/lang/Object;", false),
-        ("Landroid/util/ArrayMap;" | "Landroid/util/SimpleArrayMap;", "size", "()") => ("I", false),
-        ("Landroid/util/ArrayMap;" | "Landroid/util/SimpleArrayMap;", "isEmpty", "()") => {
-            ("Z", false)
-        }
-        ("Landroid/util/ArrayMap;" | "Landroid/util/SimpleArrayMap;", "clear", "()") => {
-            ("V", false)
-        }
         // SigningInfo / PackageInfoFlags / ApplicationInfoFlags
         (
             "Landroid/content/pm/SigningInfo;",
@@ -578,7 +398,15 @@ pub(crate) fn resolve_packer_framework_field_sig(
         // ApplicationInfo
         (
             "Landroid/content/pm/ApplicationInfo;",
-            "className" | "processName" | "publicSourceDir",
+            "className"
+            | "processName"
+            | "publicSourceDir"
+            | "sourceDir"
+            | "dataDir"
+            | "deviceProtectedDataDir"
+            | "credentialProtectedDataDir"
+            | "nativeLibraryDir"
+            | "packageName",
         ) => ("Ljava/lang/String;", false),
         ("Landroid/content/pm/ApplicationInfo;", "metaData") => ("Landroid/os/Bundle;", false),
         ("Landroid/content/pm/ApplicationInfo;", "splitSourceDirs") => {
@@ -633,6 +461,7 @@ impl Evaluator<'_, '_> {
                 Some(initial_application),
                 Some(instrumentation),
                 Some(system_context),
+                Some(app_base_context),
                 Some(packages_map),
                 Some(all_applications),
                 Some(package_manager),
@@ -645,6 +474,7 @@ impl Evaluator<'_, '_> {
                 p.initial_application,
                 p.instrumentation,
                 p.system_context,
+                p.app_base_context,
                 p.packages_map,
                 p.all_applications,
                 p.package_manager,
@@ -658,6 +488,7 @@ impl Evaluator<'_, '_> {
                     initial_application,
                     instrumentation,
                     system_context,
+                    app_base_context,
                     packages_map,
                     all_applications,
                     package_manager,
@@ -676,8 +507,10 @@ impl Evaluator<'_, '_> {
                 captured_dex: false,
             },
         )?;
-        let app_info =
-            self.alloc_ref_id("Landroid/content/pm/ApplicationInfo;", make_app_info(&pkg))?;
+        let app_info = self.alloc_ref_id(
+            "Landroid/content/pm/ApplicationInfo;",
+            make_app_info(&pkg, &self.app_install()),
+        )?;
         let initial_application =
             self.alloc_ref_id("Landroid/app/Application;", AndroidObj::Context)?;
         let loaded_apk = self.alloc_ref_id(
@@ -688,18 +521,15 @@ impl Evaluator<'_, '_> {
             "Ljava/lang/ref/WeakReference;",
             AndroidObj::Packer(PackerObj::WeakRef(EvalValue::Ref(loaded_apk))),
         )?;
-        let packages_map = self.alloc_ref_id(
-            "Landroid/util/ArrayMap;",
-            AndroidObj::HashMap {
-                entries: vec![(pkg_str.clone(), EvalValue::Ref(weak_loaded_apk))],
-            },
+        let packages_map = self.new_map(
+            JMap::array(),
+            vec![(pkg_str.clone(), EvalValue::Ref(weak_loaded_apk))],
         )?;
-        let all_applications = self.alloc_ref_id(
-            "Ljava/util/ArrayList;",
-            AndroidObj::ArrayList(vec![EvalValue::Ref(initial_application)]),
-        )?;
-        let providers_list =
-            self.alloc_ref_id("Ljava/util/ArrayList;", AndroidObj::ArrayList(Vec::new()))?;
+        let packages_map = self.object_id(&packages_map)?;
+        let all_applications = self.new_list(vec![EvalValue::Ref(initial_application)])?;
+        let all_applications = self.object_id(&all_applications)?;
+        let providers_list = self.new_list(Vec::new())?;
+        let providers_list = self.object_id(&providers_list)?;
         let app_bind_data = self.alloc_ref_id(
             "Landroid/app/ActivityThread$AppBindData;",
             AndroidObj::Packer(PackerObj::AppBindData),
@@ -718,9 +548,10 @@ impl Evaluator<'_, '_> {
         let app_base_context =
             self.alloc_ref_id("Landroid/app/ContextImpl;", AndroidObj::Context)?;
 
-        let app_dir = self.alloc_str(&format!("/data/app/{pkg}/base.apk"))?;
+        let install = self.app_install();
+        let app_dir = self.alloc_str(&install.base_apk())?;
         let data_dir = self.alloc_str(&format!("/data/user/0/{pkg}"))?;
-        let lib_dir = self.alloc_str(&format!("/data/app/{pkg}/lib/arm64"))?;
+        let lib_dir = self.alloc_str(&install.native_lib_dir())?;
 
         if let Some(sb) = &mut self.sandbox {
             let p = &mut sb.android.packer;
@@ -730,6 +561,7 @@ impl Evaluator<'_, '_> {
             p.initial_application = Some(initial_application);
             p.instrumentation = Some(instrumentation);
             p.system_context = Some(system_context);
+            p.app_base_context = Some(app_base_context);
             p.packages_map = Some(packages_map);
             p.all_applications = Some(all_applications);
             p.package_manager = Some(package_manager);
@@ -816,12 +648,35 @@ impl Evaluator<'_, '_> {
             initial_application,
             instrumentation,
             system_context,
+            app_base_context,
             packages_map,
             all_applications,
             package_manager,
             app_class_loader,
             app_info,
         })
+    }
+
+    /// Makes `app` the process's `Application`, as `LoadedApk.makeApplication` does: what
+    /// `ActivityThread`, `LoadedApk` and the base context answer.
+    pub(crate) fn bind_application(&mut self, app: ObjId) -> EvalResult<()> {
+        let g = self.ensure_runtime_graph()?;
+        let all = self.new_list(vec![EvalValue::Ref(app)])?;
+        let all_id = self.object_id(&all)?;
+        if let Some(sb) = &mut self.sandbox {
+            sb.android.packer.initial_application = Some(app);
+            sb.android.packer.all_applications = Some(all_id);
+        }
+        let app = EvalValue::Ref(app);
+        self.put_packer_obj_field(g.activity_thread, "mAllApplications", all)?;
+        self.put_packer_obj_field(g.activity_thread, "mInitialApplication", app.clone())?;
+        self.put_packer_obj_field(g.loaded_apk, "mApplication", app.clone())?;
+        self.put_packer_obj_field(g.app_base_context, "mOuterContext", app)
+    }
+
+    /// Whether `v` is a `ContextImpl`, the context the platform makes, not a wrapper of one.
+    pub(crate) fn is_context_impl(&self, v: &EvalValue) -> bool {
+        self.heap.runtime_desc(v).as_deref() == Some("Landroid/app/ContextImpl;")
     }
 
     /// Inserts or updates a sandbox packer instance field override, capping total keys at
@@ -1200,6 +1055,11 @@ impl Evaluator<'_, '_> {
                     let g = self.ensure_runtime_graph()?;
                     return Ok(Some(EvalValue::Ref(g.loaded_apk)));
                 }
+                "mBase" if !self.is_context_impl(obj) => {
+                    self.charge(1)?;
+                    let g = self.ensure_runtime_graph()?;
+                    return Ok(Some(EvalValue::Ref(g.app_base_context)));
+                }
                 "mOuterContext" | "mBase" => {
                     self.charge(1)?;
                     return Ok(Some(EvalValue::Ref(obj_id)));
@@ -1282,9 +1142,31 @@ impl Evaluator<'_, '_> {
                     self.charge(1)?;
                     Ok(Some(EvalValue::I32(10_123)))
                 }
-                ("processName", "Ljava/lang/String;" | "Ljava/lang/Object;") => {
+                ("processName" | "packageName", "Ljava/lang/String;" | "Ljava/lang/Object;") => {
                     self.charge(1)?;
                     self.alloc_str(&pkg).map(Some)
+                }
+                // `sourceDir` / `publicSourceDir` are the installed `base.apk` path
+                // (`AppInstallPaths::base_apk`), the single source of truth packers read to
+                // locate the APK for stage-2 DEX extraction. Without this they fell through to
+                // `Ok(None)` -> JNI NULL, crashing engines that dereference the APK path.
+                ("sourceDir" | "publicSourceDir", "Ljava/lang/String;" | "Ljava/lang/Object;") => {
+                    self.charge(1)?;
+                    let p = self.app_install().base_apk();
+                    self.alloc_str(&p).map(Some)
+                }
+                ("nativeLibraryDir", "Ljava/lang/String;" | "Ljava/lang/Object;") => {
+                    self.charge(1)?;
+                    let p = self.app_install().native_lib_dir();
+                    self.alloc_str(&p).map(Some)
+                }
+                (
+                    "dataDir" | "deviceProtectedDataDir" | "credentialProtectedDataDir",
+                    "Ljava/lang/String;" | "Ljava/lang/Object;",
+                ) => {
+                    self.charge(1)?;
+                    let pkg2 = self.effective_package_name();
+                    self.alloc_str(&format!("/data/user/0/{pkg2}")).map(Some)
                 }
                 _ => Ok(None),
             },
@@ -1299,12 +1181,7 @@ impl Evaluator<'_, '_> {
                             let pkg = self.effective_package_name();
                             self.alloc_str(&pkg).map(Some)
                         }
-                        "providers" => self
-                            .alloc_android_obj(
-                                "Ljava/util/ArrayList;",
-                                AndroidObj::ArrayList(Vec::new()),
-                            )
-                            .map(Some),
+                        "providers" => self.new_list(Vec::new()).map(Some),
                         _ => Ok(None),
                     }
                 }
@@ -1317,12 +1194,12 @@ impl Evaluator<'_, '_> {
                         "mClassLoader" => Ok(Some(EvalValue::Ref(g.app_class_loader))),
                         "mApplicationInfo" => Ok(Some(EvalValue::Ref(g.app_info))),
                         "mPackageName" => self.alloc_str(&pkg).map(Some),
-                        "mAppDir" | "mResDir" => self
-                            .alloc_str(&format!("/data/app/{pkg}/base.apk"))
-                            .map(Some),
+                        "mAppDir" | "mResDir" => {
+                            self.alloc_str(&self.app_install().base_apk()).map(Some)
+                        }
                         "mDataDir" => self.alloc_str(&format!("/data/user/0/{pkg}")).map(Some),
                         "mLibDir" => self
-                            .alloc_str(&format!("/data/app/{pkg}/lib/arm64"))
+                            .alloc_str(&self.app_install().native_lib_dir())
                             .map(Some),
                         _ => Ok(None),
                     }
@@ -1464,20 +1341,14 @@ impl Evaluator<'_, '_> {
             val
         };
 
-        // `java.io.FilterInputStream.in` on program subclasses.
-        if name == "in" && ty == "Ljava/io/InputStream;" {
-            let is_known = class == "Ljava/io/FilterInputStream;"
-                || self
-                    .sandbox
-                    .as_ref()
-                    .is_some_and(|sb| sb.android.filter_stream_in.contains_key(&obj_id));
-            if is_known {
-                self.charge(1)?;
-                if let Some(sb) = &mut self.sandbox {
-                    sb.android.filter_stream_in.insert(obj_id, stored);
-                }
-                return Ok(true);
-            }
+        // The protected stream a `FilterInputStream` or `FilterOutputStream` subclass wraps.
+        if matches!(
+            (name, ty),
+            ("in", "Ljava/io/InputStream;") | ("out", "Ljava/io/OutputStream;")
+        ) && self.set_wrapped_stream(obj, &stored)?
+        {
+            self.charge(1)?;
+            return Ok(true);
         }
 
         // ClassLoader.parent (legacy + Wave 16)
@@ -1811,7 +1682,6 @@ impl Evaluator<'_, '_> {
             "Ljava/lang/ref/WeakReference;" | "Ljava/lang/ref/SoftReference;" => {
                 Some(self.handle_weak_ref_init(class, desc, args))
             }
-            "Landroid/util/ArrayMap;" => Some(self.handle_array_map_init(desc, args)),
             "Landroid/util/SparseArray;"
             | "Landroid/util/SparseIntArray;"
             | "Landroid/util/SparseBooleanArray;" => {
@@ -1859,54 +1729,6 @@ impl Evaluator<'_, '_> {
             referent
         };
         self.init_android_obj(&recv, class, AndroidObj::Packer(PackerObj::WeakRef(stored)))?;
-        Ok(None)
-    }
-
-    fn handle_array_map_init(
-        &mut self,
-        desc: &str,
-        args: &[EvalValue],
-    ) -> EvalResult<Option<EvalValue>> {
-        self.charge(1)?;
-        let recv = args
-            .first()
-            .cloned()
-            .ok_or(Refusal::new(Reason::Unmodelled, "ArrayMap.<init> recv"))?;
-        let mut entries = Vec::new();
-        match desc {
-            "()V" => {}
-            "(I)V" => {
-                if let Some(EvalValue::I32(cap)) = args.get(1) {
-                    if *cap < 0 {
-                        return self.throw_runtime(
-                            "Ljava/lang/NegativeArraySizeException;",
-                            Some("ArrayMap negative capacity"),
-                            "ArrayMap negative capacity",
-                        );
-                    }
-                }
-            }
-            "(Landroid/util/SimpleArrayMap;)V" | "(Landroid/util/ArrayMap;)V" => {
-                if let Some(EvalValue::Ref(src_id)) = args.get(1) {
-                    if let Some(AndroidObj::HashMap {
-                        entries: src_entries,
-                    }) = self.android_obj_by_id(*src_id).cloned()
-                    {
-                        if src_entries.len() > MAX_PACKER_MAP_ENTRIES {
-                            return refuse(Reason::Budget, "ArrayMap entry limit exceeded");
-                        }
-                        self.charge(src_entries.len() as u64)?;
-                        entries = src_entries;
-                    }
-                }
-            }
-            _ => return refuse(Reason::Unmodelled, "ArrayMap constructor"),
-        }
-        self.init_android_obj(
-            &recv,
-            "Landroid/util/ArrayMap;",
-            AndroidObj::HashMap { entries },
-        )?;
         Ok(None)
     }
 
@@ -2076,6 +1898,22 @@ impl Evaluator<'_, '_> {
             AndroidObj::Packer(PackerObj::Pair { first, second }),
         )?;
         Ok(None)
+    }
+
+    /// A `ComponentName`, or `null` without a target.
+    fn component_name(&mut self, target: Option<(String, String)>) -> EvalResult<EvalValue> {
+        match target {
+            Some((pkg, cls)) => self.alloc_android_obj(
+                "Landroid/content/ComponentName;",
+                AndroidObj::Packer(PackerObj::ComponentName { pkg, cls }),
+            ),
+            None => Ok(EvalValue::Null),
+        }
+    }
+
+    /// The APK's resource `id`.
+    pub(crate) fn resource(&self, id: u32) -> Option<dexrs_plugin::EvalResourceEntry> {
+        self.sandbox.as_ref()?.apk_ctx?.resource_entry(id)
     }
 
     fn handle_component_name_init(
@@ -2647,6 +2485,7 @@ impl Evaluator<'_, '_> {
                     self.alloc_android_obj(
                         "Ljava/io/FileInputStream;",
                         AndroidObj::FileInputStream {
+                            path,
                             data,
                             pos: 0,
                             closed: false,
@@ -2704,6 +2543,34 @@ impl Evaluator<'_, '_> {
             ("getOpPackageName", "()Ljava/lang/String;") => {
                 let pkg = self.effective_package_name();
                 Some(self.charge(1).and_then(|()| self.alloc_str(&pkg).map(Some)))
+            }
+            // The service itself would start later, on the main looper; the caller gets its name.
+            (
+                "startService" | "startForegroundService",
+                "(Landroid/content/Intent;)Landroid/content/ComponentName;",
+            ) => {
+                let intent = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let target = match self.android_obj(&intent) {
+                        Some(AndroidObj::Intent {
+                            component, package, ..
+                        }) => {
+                            if component.is_none() && package.is_none() {
+                                return self.throw_runtime(
+                                    "Ljava/lang/IllegalArgumentException;",
+                                    Some("Service Intent must be explicit"),
+                                    "implicit service Intent",
+                                );
+                            }
+                            component.clone()
+                        }
+                        _ => {
+                            return refuse(Reason::Unmodelled, "startService of an unknown Intent");
+                        }
+                    };
+                    self.component_name(target).map(Some)
+                })())
             }
             ("startActivity", "(Landroid/content/Intent;)V")
             | (
@@ -2789,6 +2656,19 @@ impl Evaluator<'_, '_> {
                     self.build_sandbox_application_info(&req_pkg).map(Some)
                 })())
             }
+            ("setComponentEnabledSetting", "(Landroid/content/ComponentName;II)V") => {
+                Some(self.charge(1).map(|()| None))
+            }
+            (
+                "getInstalledApplications",
+                "(I)Ljava/util/List;"
+                | "(Landroid/content/pm/PackageManager$ApplicationInfoFlags;)Ljava/util/List;",
+            ) => Some((|| {
+                self.charge(1)?;
+                let pkg = self.effective_package_name();
+                let info = self.build_sandbox_application_info(&pkg)?;
+                self.new_list(vec![info]).map(Some)
+            })()),
             (
                 "getInstalledPackages",
                 "(I)Ljava/util/List;"
@@ -2797,8 +2677,7 @@ impl Evaluator<'_, '_> {
                 self.charge(1)?;
                 let pkg = self.effective_package_name();
                 let pi = self.build_sandbox_package_info(&pkg)?;
-                self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(vec![pi]))
-                    .map(Some)
+                self.new_list(vec![pi]).map(Some)
             })()),
             _ => None,
         }
@@ -2863,7 +2742,7 @@ impl Evaluator<'_, '_> {
                 );
             }
         }
-        let info = make_app_info(req_pkg);
+        let info = make_app_info(req_pkg, &self.app_install_for(req_pkg));
         self.alloc_android_obj("Landroid/content/pm/ApplicationInfo;", info)
     }
 
@@ -2979,136 +2858,6 @@ impl Evaluator<'_, '_> {
         Ok(Some(EvalValue::I32(id)))
     }
 
-    /// Wave 16 `ArrayMap`-specific methods on `AndroidObj::HashMap`.
-    pub(crate) fn try_array_map_extra_call(
-        &mut self,
-        recv_id: ObjId,
-        name: &str,
-        desc: &str,
-        args: &[EvalValue],
-    ) -> Option<EvalResult<Option<EvalValue>>> {
-        match (name, desc) {
-            ("keyAt", "(I)Ljava/lang/Object;") => {
-                let idx = args.get(1)?.as_i32()?;
-                Some((|| {
-                    self.charge(1)?;
-                    let val = if idx >= 0 {
-                        match self.android_obj_by_id(recv_id) {
-                            Some(AndroidObj::HashMap { entries }) => {
-                                entries.get(idx as usize).map(|(k, _)| k.clone())
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    match val {
-                        Some(k) => Ok(Some(k)),
-                        None => self.throw_runtime(
-                            "Ljava/lang/ArrayIndexOutOfBoundsException;",
-                            Some("ArrayMap.keyAt index out of bounds"),
-                            "ArrayMap.keyAt",
-                        ),
-                    }
-                })())
-            }
-            ("valueAt", "(I)Ljava/lang/Object;") => {
-                let idx = args.get(1)?.as_i32()?;
-                Some((|| {
-                    self.charge(1)?;
-                    let val = if idx >= 0 {
-                        match self.android_obj_by_id(recv_id) {
-                            Some(AndroidObj::HashMap { entries }) => {
-                                entries.get(idx as usize).map(|(_, v)| v.clone())
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    match val {
-                        Some(v) => Ok(Some(v)),
-                        None => self.throw_runtime(
-                            "Ljava/lang/ArrayIndexOutOfBoundsException;",
-                            Some("ArrayMap.valueAt index out of bounds"),
-                            "ArrayMap.valueAt",
-                        ),
-                    }
-                })())
-            }
-            ("setValueAt", "(ILjava/lang/Object;)Ljava/lang/Object;") => {
-                let idx = args.get(1)?.as_i32()?;
-                let new_val = args.get(2)?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let old = if idx >= 0 {
-                        match self.android_obj_by_id_mut(recv_id) {
-                            Some(AndroidObj::HashMap { entries }) => entries
-                                .get_mut(idx as usize)
-                                .map(|slot| std::mem::replace(&mut slot.1, new_val)),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    match old {
-                        Some(v) => Ok(Some(v)),
-                        None => self.throw_runtime(
-                            "Ljava/lang/ArrayIndexOutOfBoundsException;",
-                            Some("ArrayMap.setValueAt index out of bounds"),
-                            "ArrayMap.setValueAt",
-                        ),
-                    }
-                })())
-            }
-            ("indexOfKey", "(Ljava/lang/Object;)I") => {
-                let key = args.get(1)?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let len = match self.android_obj_by_id(recv_id) {
-                        Some(AndroidObj::HashMap { entries }) => entries.len(),
-                        _ => 0,
-                    };
-                    self.charge(len as u64)?;
-                    let entries = match self.android_obj_by_id(recv_id) {
-                        Some(AndroidObj::HashMap { entries }) => entries.clone(),
-                        _ => Vec::new(),
-                    };
-                    let pos = entries
-                        .iter()
-                        .position(|(k, _)| self.sandbox_value_eq(k, &key))
-                        .map_or(-1, |i| i as i32);
-                    Ok(Some(EvalValue::I32(pos)))
-                })())
-            }
-            ("removeAt", "(I)Ljava/lang/Object;") => {
-                let idx = args.get(1)?.as_i32()?;
-                Some((|| {
-                    self.charge(1)?;
-                    let len = match self.android_obj_by_id(recv_id) {
-                        Some(AndroidObj::HashMap { entries }) => entries.len(),
-                        _ => 0,
-                    };
-                    if idx < 0 || (idx as usize) >= len {
-                        return self.throw_runtime(
-                            "Ljava/lang/ArrayIndexOutOfBoundsException;",
-                            Some("ArrayMap.removeAt index out of bounds"),
-                            "ArrayMap.removeAt",
-                        );
-                    }
-                    self.charge(len.saturating_sub(idx as usize) as u64)?;
-                    let removed = match self.android_obj_by_id_mut(recv_id) {
-                        Some(AndroidObj::HashMap { entries }) => entries.remove(idx as usize).1,
-                        _ => EvalValue::Null,
-                    };
-                    Ok(Some(removed))
-                })())
-            }
-            ("ensureCapacity", "(I)V") => Some(self.charge(1).map(|()| None)),
-            _ => None,
-        }
-    }
-
     /// Wave 16 `Intent` methods (`setFlags`, `addFlags`, `getFlags`, `setPackage`, `getPackage`).
     pub(crate) fn try_packer_intent_call(
         &mut self,
@@ -3164,6 +2913,52 @@ impl Evaluator<'_, '_> {
                     Ok(Some(recv))
                 })())
             }
+            ("getComponent", "()Landroid/content/ComponentName;") => Some((|| {
+                self.charge(1)?;
+                let target = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::Intent { component, .. }) => component.clone(),
+                    _ => None,
+                };
+                self.component_name(target).map(Some)
+            })()),
+            ("setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;")
+            | (
+                "setClass",
+                "(Landroid/content/Context;Ljava/lang/Class;)Landroid/content/Intent;",
+            )
+            | (
+                "setClassName",
+                "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"
+                | "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;",
+            ) => Some((|| {
+                self.charge(1)?;
+                let target = if name == "setComponent" {
+                    match args.get(1).and_then(|v| self.android_obj(v)) {
+                        Some(AndroidObj::Packer(PackerObj::ComponentName { pkg, cls })) => {
+                            Some((pkg.clone(), cls.clone()))
+                        }
+                        _ => None,
+                    }
+                } else if name == "setClass" {
+                    Some(self.intent_target(args.get(2))?)
+                } else {
+                    let null = EvalValue::Null;
+                    let pkg = if desc.starts_with("(Ljava/lang/String;") {
+                        self.read_str_req(args.get(1).unwrap_or(&null), "setClassName(null, _)")?
+                    } else {
+                        self.effective_package_name()
+                    };
+                    let cls =
+                        self.read_str_req(args.get(2).unwrap_or(&null), "setClassName(_, null)")?;
+                    Some((pkg, cls))
+                };
+                if let Some(AndroidObj::Intent { component, .. }) =
+                    self.android_obj_by_id_mut(recv_id)
+                {
+                    *component = target;
+                }
+                Ok(Some(recv))
+            })()),
             ("getPackage", "()Ljava/lang/String;") => Some((|| {
                 self.charge(1)?;
                 let p = match self.android_obj_by_id(recv_id) {
@@ -3201,6 +2996,8 @@ impl Evaluator<'_, '_> {
             | "Landroid/app/ActivityManager;"
             | "Landroid/net/ConnectivityManager;"
             | "Landroid/telephony/TelephonyManager;"
+            | "Landroid/os/PowerManager;"
+            | "Landroid/app/NotificationManager;"
             | "Landroid/view/accessibility/AccessibilityManager;" => class,
             _ => runtime_cls.as_deref().unwrap_or(class),
         };
@@ -3213,6 +3010,33 @@ impl Evaluator<'_, '_> {
                 self.try_connectivity_manager_call(name, desc, args)
             }
             "Landroid/telephony/TelephonyManager;" => self.try_telephony_manager_call(name, desc),
+            "Landroid/app/NotificationManager;" => match (name, desc.ends_with(")V")) {
+                (
+                    "notify"
+                    | "cancel"
+                    | "cancelAll"
+                    | "createNotificationChannel"
+                    | "createNotificationChannels"
+                    | "createNotificationChannelGroup"
+                    | "deleteNotificationChannel"
+                    | "deleteNotificationChannelGroup",
+                    true,
+                ) => Some(self.charge(1).map(|()| None)),
+                ("areNotificationsEnabled", _) => {
+                    Some(self.charge(1).map(|()| Some(EvalValue::boolean(true))))
+                }
+                _ => None,
+            },
+            // An unlocked phone in use, whose battery optimization the user never turned off.
+            "Landroid/os/PowerManager;" => {
+                let on = match (name, desc) {
+                    ("isInteractive" | "isScreenOn", "()Z") => true,
+                    ("isIgnoringBatteryOptimizations", "(Ljava/lang/String;)Z")
+                    | ("isPowerSaveMode" | "isDeviceIdleMode", "()Z") => false,
+                    _ => return None,
+                };
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(on))))
+            }
             "Landroid/view/accessibility/AccessibilityManager;" => {
                 self.try_accessibility_manager_call(name, desc)
             }
@@ -3365,15 +3189,19 @@ impl Evaluator<'_, '_> {
     }
 
     /// `equals()` support for Wave 16 `PackerObj` instances.
-    pub(crate) fn packer_object_equals(&self, a: &PackerObj, b: &PackerObj) -> Option<bool> {
+    pub(crate) fn packer_object_equals(
+        &mut self,
+        a: &PackerObj,
+        b: &PackerObj,
+    ) -> Option<EvalResult<bool>> {
         match (a, b) {
             (PackerObj::Uuid { msb: m1, lsb: l1 }, PackerObj::Uuid { msb: m2, lsb: l2 }) => {
-                Some(m1 == m2 && l1 == l2)
+                Some(Ok(m1 == m2 && l1 == l2))
             }
             (
                 PackerObj::ComponentName { pkg: p1, cls: c1 },
                 PackerObj::ComponentName { pkg: p2, cls: c2 },
-            ) => Some(p1 == p2 && c1 == c2),
+            ) => Some(Ok(p1 == p2 && c1 == c2)),
             (
                 PackerObj::Pair {
                     first: f1,
@@ -3383,8 +3211,11 @@ impl Evaluator<'_, '_> {
                     first: f2,
                     second: s2,
                 },
-            ) => Some(self.sandbox_value_eq(f1, f2) && self.sandbox_value_eq(s1, s2)),
-            (PackerObj::PmFlags(x), PackerObj::PmFlags(y)) => Some(x == y),
+            ) => Some(
+                self.java_equals(f1, f2)
+                    .and_then(|eq| Ok(eq && self.java_equals(s1, s2)?)),
+            ),
+            (PackerObj::PmFlags(x), PackerObj::PmFlags(y)) => Some(Ok(x == y)),
             _ => None,
         }
     }
@@ -3485,15 +3316,9 @@ impl Evaluator<'_, '_> {
                         "mInitialApplication",
                         app.clone(),
                     )?;
-                    if let Some(sb) = &mut self.sandbox {
-                        if let Some(AndroidObj::ArrayList(list)) =
-                            sb.android.objects.get_mut(&g.all_applications)
-                        {
-                            if list.len() < MAX_PACKER_MAP_ENTRIES {
-                                list.push(app.clone());
-                            }
-                        }
-                    }
+                    let all = EvalValue::Ref(g.all_applications);
+                    let add = "(Ljava/lang/Object;)Z";
+                    self.java_call(&all, "add", add, std::slice::from_ref(&app))?;
                     if !instr_arg.is_null() {
                         self.invoke_application_on_create(&app)?;
                     }
@@ -4158,8 +3983,7 @@ impl Evaluator<'_, '_> {
                             )?);
                         }
                     }
-                    self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(list))
-                        .map(Some)
+                    self.new_list(list).map(Some)
                 })())
             }
             (
@@ -4209,16 +4033,14 @@ impl Evaluator<'_, '_> {
                         importance: 100,
                     }),
                 )?;
-                self.alloc_android_obj(
-                    "Ljava/util/ArrayList;",
-                    AndroidObj::ArrayList(vec![proc_info]),
-                )
-                .map(Some)
+                self.new_list(vec![proc_info]).map(Some)
             })()),
+            ("isLowRamDevice", "()Z") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(false))))
+            }
             ("getRunningServices", "(I)Ljava/util/List;") => Some((|| {
                 self.charge(1)?;
-                self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(Vec::new()))
-                    .map(Some)
+                self.new_list(Vec::new()).map(Some)
             })()),
             ("getMemoryInfo", "(Landroid/app/ActivityManager$MemoryInfo;)V") => {
                 let out_arg = args.get(1)?.clone();
@@ -4359,8 +4181,7 @@ impl Evaluator<'_, '_> {
             }
             ("getEnabledAccessibilityServiceList", "(I)Ljava/util/List;") => Some((|| {
                 self.charge(1)?;
-                self.alloc_android_obj("Ljava/util/ArrayList;", AndroidObj::ArrayList(Vec::new()))
-                    .map(Some)
+                self.new_list(Vec::new()).map(Some)
             })()),
             _ => None,
         }
@@ -4555,18 +4376,10 @@ impl Evaluator<'_, '_> {
                 "TextUtils.join(null)",
             );
         }
-        let EvalValue::Ref(cid) = iterable_arg else {
-            return refuse(Reason::Unmodelled, "unsupported Collection argument");
-        };
-        let len = match self.android_obj_by_id(*cid) {
-            Some(AndroidObj::ArrayList(items) | AndroidObj::HashSet { items }) => items.len(),
-            _ => return refuse(Reason::Unmodelled, "unsupported Collection argument"),
-        };
-        if len > MAX_PACKER_MAP_ENTRIES {
+        let items = self.coll_items(iterable_arg)?;
+        if items.len() > MAX_PACKER_MAP_ENTRIES {
             return refuse(Reason::Budget, "TextUtils.join item limit exceeded");
         }
-        self.charge(1u64.saturating_add(len as u64))?;
-        let items = self.read_sandbox_collection_items(iterable_arg)?;
         self.join_values_with_delim(delim_arg, &items)
     }
 

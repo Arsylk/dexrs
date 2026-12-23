@@ -95,6 +95,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             Vec::new(),
             false,
             ev.policy.sandbox.package_override.as_deref(),
+            ev.policy.sandbox.device.sdk_int(),
         );
         if let Some(root) = ev.policy.sandbox.vfs_rw_root.clone() {
             sb.vfs.attach_rw_root(root);
@@ -126,7 +127,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
     /// Attaches an external [`JniBridgeHost`] (for example `runidbg`) for `System.loadLibrary`,
     /// `System.load`, and `ACC_NATIVE` invocations across this session.
     #[must_use]
-    pub fn with_jni_bridge(mut self, bridge: &'a mut dyn JniBridgeHost) -> Self {
+    pub fn with_jni_bridge(mut self, bridge: &'a dyn JniBridgeHost) -> Self {
         self.ev = self.ev.with_jni_bridge(bridge);
         self
     }
@@ -192,6 +193,9 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
     /// Updates the emulated [`crate::DeviceProfile`] on this live session.
     pub fn set_device(&mut self, device: crate::DeviceProfile) {
         self.ev.policy.sandbox.device = device;
+        if let Some(sb) = self.ev.sandbox.as_mut() {
+            sb.vfs.set_sdk_int(device.sdk_int());
+        }
     }
 
     /// Adds a wildcard class/package noop mock pattern to this live session.
@@ -283,6 +287,61 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         self.call_with_constructed_args(req, &[])
     }
 
+    /// Allocates a live sandbox `android.content.Context` object (`AndroidObj::Context`) on this
+    /// session's heap and exports it as a JNI-referenced [`dexrs_plugin::WireValue`] usable across
+    /// `dex.hook`, `dex.call`, and `runidbg` JNI callbacks.
+    pub fn alloc_context_wire(&mut self) -> Option<dexrs_plugin::WireValue> {
+        // Enough to build the runtime graph the context belongs to.
+        const FUEL: u64 = 4096;
+        let saved_fuel = self.ev.fuel.remaining();
+        if saved_fuel < FUEL {
+            self.ev.fuel = Fuel::new(FUEL);
+        }
+        let val = self.ev.alloc_sandbox_context().ok()?;
+        let wire = self.ev.export_for_jni(&val, "Landroid/content/Context;");
+        if saved_fuel < FUEL {
+            self.ev.fuel = Fuel::new(saved_fuel);
+        }
+        Some(wire)
+    }
+
+    /// Runs a host-driven JNI callback closure against this live session's [`crate::JniVmView`]
+    /// (for example when a unified `--script` invokes `emu.jniOnLoad` / `emu.call` directly at
+    /// top level and native code calls back into Java). Preserves heap objects, initialized
+    /// classes, mutated statics, VFS files, artifacts, hooks, and loaded libraries.
+    pub fn with_jni_view<F, R>(
+        &mut self,
+        fuel_budget: u64,
+        max_depth: usize,
+        mocks: &[dexrs_plugin::EvalMock],
+        use_jdk_helper: bool,
+        f: F,
+    ) -> R
+    where
+        F: FnOnce(&mut dyn crate::JniVmView) -> R,
+    {
+        self.ev.fuel = Fuel::new(fuel_budget);
+        self.ev.policy.max_depth = max_depth.clamp(1, MAX_SANDBOX_DEPTH);
+        self.ev.stack.clear();
+        self.ev.call_stack.clear();
+        self.ev.guards.clear();
+        self.ev.pending_exception = None;
+        self.ev.reflect_depth = 0;
+        self.ev.wired_active.clear();
+        self.ev.jni_bridge_depth += 1;
+        if let Some(sb) = &mut self.ev.sandbox {
+            sb.mocks.clone_from(&mocks.to_vec());
+            sb.session = if use_jdk_helper {
+                self.jdk_session
+            } else {
+                None
+            };
+        }
+        let out = f(&mut self.ev);
+        self.ev.jni_bridge_depth = self.ev.jni_bridge_depth.saturating_sub(1);
+        out
+    }
+
     /// Like [`Self::call`], but constructs live 0-arg instances (or sandbox `Context` objects,
     /// `"same_arg:<idx>"` aliases, `"save_new:<key>:<Lpkg/Cls;>"` saved handles, or
     /// `"reuse:<key>"` persisted handles) for the specified argument indices before invoking
@@ -310,7 +369,9 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         self.ev.effects = Effects::default();
         self.ev.init_log.clear();
         self.ev.receiver_log.clear();
-        self.ev.in_jni_bridge = false;
+        self.ev.jni_bridge_depth = 0;
+        self.ev.last_jni_exception = None;
+        self.ev.last_jni_mutations.clear();
         self.ev.caller_frame = req.caller.as_ref().map(StackFrame::from_override);
 
         let call_event_start = self.ev.sandbox.as_ref().map_or(0, |sb| sb.events.len());
@@ -342,7 +403,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             .as_mut()
             .and_then(|s| s.refusal_detail.take());
         let mut missing_env = std::mem::take(&mut self.ev.missing_env);
-        let (bridge_artifacts, bridge_events) = if let Some(bridge) = self.ev.jni_bridge.as_mut() {
+        let (bridge_artifacts, bridge_events) = if let Some(bridge) = self.ev.jni_bridge {
             merge_missing_env(&mut missing_env, bridge.take_diagnostics());
             (bridge.take_artifacts(), bridge.take_events())
         } else {
