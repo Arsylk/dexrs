@@ -12,7 +12,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
   - One `class!` block now defines a class: hierarchy, constructors, fields and methods. It replaces the separate tables that had to agree with each other. A new class goes in one place.
   - Streams, readers and writers read through the object they wrap instead of copying it, and call a program subclass's overrides exactly where the JDK does. This covers `Data*`, `Buffered*`, `Pushback*`, `Sequence*`, `Checked*`, `Digest*`, `Cipher*`, `GZIP*`, `Zip*` and `Print*`.
   - `Inflater` and `Deflater` keep zlib's exact consumption, status and error messages over a resumable inflater.
-  - `Cipher` (AES, DES, DESede and RC4 in ECB, CBC, CTR, CFB, OFB and GCM), `Mac`, PBKDF2 and `KeyGenerator` run in Rust. RSA, `BigInteger` and regular expressions still use the JVM helper.
+  - `Cipher` (AES, DES, DESede and RC4 in ECB, CBC, CTR, CFB, OFB and GCM), `Mac`, PBKDF2 and `KeyGenerator` run in Rust. `BigInteger` still uses the JVM helper; RSA keys and `java.util.regex.Pattern` are not modelled.
   - `HashMap`, `TreeMap`, `ArrayDeque`, `PriorityQueue` and the other collections have the JDK's iteration order, resizing, views and fail-fast iterators.
   - The seven NIO buffer types share memory with their arrays and views. `FileChannel` reads, writes, maps and transfers.
   - `Thread`, `Handler`, `HandlerThread`, executors, latches, `Locale`, `Enum`, atomic field updaters, `File` permissions, filters and `createTempFile`, `DexPathList.makePathElements`, `Resources.getResourceName` and more are modelled.
@@ -26,6 +26,13 @@ Sandbox fidelity release: the framework classes packers move data through (strea
   - Manifests padded to tens of megabytes, compressed over 100 times, or followed by garbage are read. Every command now reads the manifest the same way.
   - `dexrs disasm` writes an `array-data` payload of an impossible element width as a comment instead of failing the class.
 
+- **Kotlin output (`--target kotlin`, `docs/KOTLIN.md`)**: on a packed, R8-obfuscated sample of 49,823 methods with code, the methods below the expression tier fell from 1,784 to 832, and none got worse.
+  - Static methods and fields R8 leaves in a Kotlin class (bodies of merged lambdas, constants) print in its companion object as `@JvmStatic` and `const val`. A class where that is impossible prints as Java.
+  - A method that still has no Kotlin form shows its Java form in the comment, instead of an IR listing or smali.
+  - Methods a packer moved into native code print as `external`, not `abstract`.
+  - A field of a renamed property prints under the property's name everywhere, and `getMethod(name, null)` prints without the `null`.
+  - The verifier accepts calls through accessors of classes with an initialiser, and more of the code kotlinc writes. It also compares the code after a loop at a method's entry, which it skipped before.
+
 ### Fixes
 
 - `DataOutputStream.writeFloat` and `writeDouble` wrote wrong bytes.
@@ -34,11 +41,13 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 - A path hidden with `--vfs <path>=missing` stayed hidden from the other process after one of them created it again.
 - `System.load` of a second library with a known file name loaded the first one (needs a runidbg build with content-based library matching).
 - `new Intent(context, Class)` put the class in `getPackage()`.
+- Enums compiled by Kotlin 1.9 or later (`entries`) printed through a fallback with `null` and `0` for their constants' arguments. They print with their real arguments. Constants that still lose theirs say so in a comment.
+- Multi-file Kotlin classes whose parts lie in the facade's unit, such as `kotlinx.coroutines.JobKt`, were missing from a Kotlin export.
 - Limits: `--dump-artifacts` takes 512 artifacts and 512 MiB, and the JVM helper 2^24 elements per value and 128 MiB per session. DEX payloads captured from native memory may number 64, with 128 MiB each and 512 MiB together; the memory scan stopped at 16 MiB each before.
 
 ### Verification
 
-- 3,517 dev, 281 release and 63 real-APK tests passed, 0 failed; plugin neutrality, clippy and rustdoc clean.
+- TBD
 
 ### API changes
 
