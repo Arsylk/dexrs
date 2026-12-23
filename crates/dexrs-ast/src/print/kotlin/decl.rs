@@ -4,6 +4,7 @@
 
 use dexrs_model::{AccessFlags, MethodId};
 
+use super::statics::{LateInit, StaticHome, has_return, is_leftover_static};
 use super::types::KtNull;
 use crate::expr::{Expr, LocalId};
 use crate::kotlin::{
@@ -39,9 +40,12 @@ pub(in crate::print) enum KtPlace {
 
 /// What kind of container a member prints in, for the JVM-faithful rules.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Container {
-    /// A class or interface: static members have no Kotlin form.
+pub(super) enum Container {
+    /// A class or interface: its static members print in its companion ([`super::statics`]),
+    /// and one that cannot has no Kotlin form.
     Class,
+    /// The companion object holding a class's leftover static members.
+    Statics,
     /// An `object` or `companion object`: static members are its own.
     Object,
     /// A file facade: static members are top-level declarations.
@@ -57,6 +61,7 @@ impl<'a> Printer<'a> {
         if top.hidden.is_some() {
             return;
         }
+        self.kt_collect_static_owners();
         if self.kt_unit_facts().is_some_and(|k| k.facade.is_some()) {
             self.kt_facade(top);
         } else {
@@ -133,7 +138,7 @@ impl<'a> Printer<'a> {
             self.kt_class_code(c, decl, Container::Facade, true, None, None);
         }
         let mut first = true;
-        self.kt_members(c, Container::Facade, &mut first);
+        self.kt_members(c, Container::Facade, None, &mut first);
         self.frames.pop();
         self.out.span(start, SpanId::Class(c.id));
         self.leave_class(saved);
@@ -214,12 +219,15 @@ impl<'a> Printer<'a> {
             } else {
                 Container::Class
             }
+        } else if self.kt_is_static_holder(c, place) {
+            self.kt_static_holder_header(c, place);
+            Container::Object
         } else {
             self.kt_jvm_class_header(c, place);
             Container::Class
         };
         self.out.w(" ");
-        self.kt_class_body(c, container, false, primary_comments, header_cp);
+        self.kt_class_body(c, container, Some(place), primary_comments, header_cp);
         self.frames.pop();
         self.out.span(start, SpanId::Class(c.id));
         self.out.nl();
@@ -298,6 +306,21 @@ impl<'a> Printer<'a> {
             }
         }
         self.kt_where(&c.type_params);
+    }
+
+    /// The header of a class that only holds statics: `object Name`
+    /// ([`kt_is_static_holder`](Self::kt_is_static_holder)).
+    fn kt_static_holder_header(&mut self, c: &'a ClassAst, place: KtPlace) {
+        let a = c.access;
+        if place == KtPlace::Member && (a.is_private() || a.is_protected()) {
+            self.access_kt(a);
+        } else if !a.is_public() && !a.is_synthetic() {
+            self.kt_no_form(Some(MemberKey::Class(c.id)), "package-private class");
+            self.out.w("internal ");
+        }
+        self.out.w("object ");
+        let simple = self.simple_name(c.ty);
+        self.kt_ident_nav(&simple, NavKind::DeclClass, NavTarget::Class(c.id));
     }
 
     /// Whether `m` is an element of annotation class `c` that its header printed as a `val`
@@ -635,15 +658,17 @@ impl<'a> Printer<'a> {
         }));
     }
 
-    /// Prints `{ members }` of a class, an object or an anonymous object's body.
+    /// Prints `{ members }` of a class or an object printed at `place`, or of an anonymous
+    /// object's body (no `place`).
     fn kt_class_body(
         &mut self,
         c: &'a ClassAst,
         container: Container,
-        anonymous: bool,
+        place: Option<KtPlace>,
         primary_comments: Option<PrimaryCtorComments<'a>>,
         header_cp: Option<(OutCheckpoint, usize)>,
     ) {
+        let anonymous = place.is_none();
         self.out.w("{");
         self.out.nl();
         self.out.indent += 1;
@@ -670,6 +695,12 @@ impl<'a> Printer<'a> {
             }
             first = n == 0;
         }
+        let statics = self.kt_statics_owner(c);
+        if let Some(outer) = statics {
+            self.frames.push(Frame::Class(outer));
+            self.kt_static_fields(outer, &mut first);
+            self.frames.pop();
+        }
         if let Some(decl) = c.kotlin.as_deref() {
             if !anonymous {
                 self.kt_class_code(c, decl, container, first, primary_comments, header_cp);
@@ -678,7 +709,15 @@ impl<'a> Printer<'a> {
                 self.frames.pop();
             }
         }
-        self.kt_members(c, container, &mut first);
+        let home = (container == Container::Class)
+            .then(|| self.kt_static_home(c, place))
+            .flatten();
+        self.kt_members(c, container, home, &mut first);
+        if let Some(outer) = statics {
+            self.frames.push(Frame::Class(outer));
+            self.kt_static_code(outer, &mut first);
+            self.frames.pop();
+        }
         self.out.indent -= 1;
         self.out.w("}");
     }
@@ -702,6 +741,7 @@ impl<'a> Printer<'a> {
         let saved_stmt_comments = primary_comments
             .as_mut()
             .map(|pc| self.stmt_comments.replace(std::mem::take(&mut pc.by_stmt)));
+        let statics_owner = self.kt_statics_owner(c).map(|o| o.ty);
         let mut fallback_cp = header_cp;
         let mut has_init_cp = false;
         let mut printed = vec![false; decl.properties.len()];
@@ -738,6 +778,10 @@ impl<'a> Printer<'a> {
                     }
                 }
                 KInit::Block(stmts) => {
+                    let outer_init = self.ktp.static_init;
+                    if let Some(outer) = statics_owner {
+                        let _ = self.kt_enter_static_init(outer);
+                    }
                     let leading: Vec<&'a str> = primary_comments
                         .as_mut()
                         .map(|pc| std::mem::take(&mut pc.unmatched))
@@ -760,6 +804,7 @@ impl<'a> Printer<'a> {
                     } else {
                         self.kt_body_block(stmts);
                     }
+                    self.ktp.static_init = outer_init;
                     self.out.nl();
                 }
             }
@@ -788,8 +833,16 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Prints the members of `c` that print, separated by blank lines.
-    fn kt_members(&mut self, c: &'a ClassAst, container: Container, first: &mut bool) {
+    /// Prints the members of `c` that print, separated by blank lines; its leftover static
+    /// members print in the companion `home` names.
+    fn kt_members(
+        &mut self,
+        c: &'a ClassAst,
+        container: Container,
+        home: Option<StaticHome>,
+        first: &mut bool,
+    ) {
+        let moved = matches!(home, Some(StaticHome::New | StaticHome::Companion(_)));
         let primary = c
             .kotlin
             .as_deref()
@@ -797,7 +850,7 @@ impl<'a> Printer<'a> {
             .map(|p| p.ctor);
         let companion = c.kotlin.as_deref().and_then(|d| d.companion);
         for m in &c.members {
-            if !self.member_visible_decl(m) {
+            if !self.member_visible_decl(m) || (moved && is_leftover_static(c, m)) {
                 continue;
             }
             if let MemberAst::Method(x) = m {
@@ -820,6 +873,9 @@ impl<'a> Printer<'a> {
                     }
                 }
             }
+        }
+        if home == Some(StaticHome::New) {
+            self.kt_static_companion(c, first);
         }
     }
 
@@ -1077,9 +1133,9 @@ impl<'a> Printer<'a> {
     }
 
     /// A field printed in its JVM-faithful form: `@JvmField val/var x: T? = ..` when public,
-    /// `private val/var x: T? = ..` when private; a static field outside an object or facade
+    /// `private val/var x: T? = ..` when private; a static field that can join no companion
     /// has no Kotlin form (`docs/KOTLIN.md` §5.2).
-    fn kt_field_decl(&mut self, c: &'a ClassAst, f: &'a FieldAst, container: Container) {
+    pub(super) fn kt_field_decl(&mut self, c: &'a ClassAst, f: &'a FieldAst, container: Container) {
         let outer_member = self.member.replace(MemberKey::Field(f.id));
         let start = self.out.start();
         self.emit_field_user_comment(f.id);
@@ -1102,30 +1158,38 @@ impl<'a> Printer<'a> {
             self.kt_decl_no_form("static field outside an object");
             self.out.nl();
         }
+        let late = if container == Container::Statics {
+            if let Some(why) = self.kt_static_field_refusal(c, f) {
+                self.kt_decl_no_form(why);
+                self.out.nl();
+            }
+            let late = self.kt_static_late_init(c, f.id);
+            if a.is_final() && f.init.is_none() && late == LateInit::Unclear {
+                self.kt_decl_no_form("static field not definitely assigned");
+                self.out.nl();
+            }
+            late
+        } else {
+            LateInit::Never
+        };
         if a.is_volatile() {
             self.out.w("@Volatile ");
         }
         if a.is_transient() {
             self.out.w("@Transient ");
         }
-        let constant = a.is_public()
-            && a.is_static()
-            && a.is_final()
-            && !a.is_transient()
-            && !a.is_volatile()
-            && container != Container::Class
-            && matches!(
-                &f.init,
-                Some(e) if matches!(
-                    e.kind,
-                    crate::expr::ExprKind::Lit(ref l)
-                        if !matches!(l, crate::literal::Literal::Null)
-                )
-            )
-            && (f.ty.is_primitive() || self.is_java_lang(Some(&f.ty), "String"));
+        let constant = match container {
+            Container::Class => false,
+            Container::Statics => self.kt_static_is_const(c, f),
+            Container::Object | Container::Facade => a.is_public() && self.kt_is_const_field(f),
+        };
         if a.is_private() {
-            self.out.w("private ");
-        } else if constant {
+            self.out.w(if constant {
+                "private const "
+            } else {
+                "private "
+            });
+        } else if constant && (a.is_public() || a.is_protected()) {
             self.access_kt(a);
             self.out.w("const ");
         } else if a.is_public() || a.is_protected() {
@@ -1179,6 +1243,7 @@ impl<'a> Printer<'a> {
                         }
                         false
                     }
+                    Container::Statics => late != LateInit::Never,
                     Container::Class => false,
                 }
             } else {
@@ -1282,7 +1347,7 @@ impl<'a> Printer<'a> {
         };
         let start = self.out.start();
         self.frames.push(Frame::Class(c));
-        self.kt_class_body(c, Container::Class, true, None, None);
+        self.kt_class_body(c, Container::Class, None, None, None);
         self.frames.pop();
         self.out.span(start, SpanId::Class(c.id));
         self.leave_class(saved);
@@ -1291,7 +1356,12 @@ impl<'a> Printer<'a> {
 
     /// Prints a method: from its Kotlin declaration when it has one, else in its
     /// JVM-faithful form.
-    fn kt_method_decl(&mut self, c: &'a ClassAst, m: &'a MethodAst, container: Container) {
+    pub(super) fn kt_method_decl(
+        &mut self,
+        c: &'a ClassAst,
+        m: &'a MethodAst,
+        container: Container,
+    ) {
         let outer_member = self.member.replace(MemberKey::Method(m.id));
         let start = self.out.start();
         self.emit_method_user_comment(m.id);
@@ -1320,7 +1390,9 @@ impl<'a> Printer<'a> {
         }
         match (&m.kotlin, m.kind) {
             (_, MethodKind::StaticInit) => {
-                if container == Container::Class {
+                if container == Container::Class
+                    || (container == Container::Statics && has_return(&m.body.stmts))
+                {
                     self.kt_decl_no_form("static initialiser outside an object");
                     self.out.nl();
                 }
@@ -1334,11 +1406,13 @@ impl<'a> Printer<'a> {
                     &[],
                 );
                 self.out.w("init ");
+                let outer_init = self.kt_enter_static_init(c.ty);
                 self.kt_method_body_block(m.id, &m.body.stmts);
+                self.ktp.static_init = outer_init;
                 self.frames.pop();
             }
             (_, MethodKind::Constructor) => self.kt_constructor(c, m),
-            (Some(k), _) => self.kt_fun_from_meta(c, m, k),
+            (Some(k), _) => self.kt_fun_from_meta(c, m, k, container),
             (None, _) => self.kt_fun_from_jvm(c, m, container),
         }
         self.out.span(start, SpanId::Method(m.id));
@@ -1510,8 +1584,13 @@ impl<'a> Printer<'a> {
     }
 
     /// A function printed from its Kotlin declaration.
-    fn kt_fun_from_meta(&mut self, c: &'a ClassAst, m: &'a MethodAst, k: &'a KotlinFunDecl) {
-        let _ = c;
+    fn kt_fun_from_meta(
+        &mut self,
+        c: &'a ClassAst,
+        m: &'a MethodAst,
+        k: &'a KotlinFunDecl,
+        container: Container,
+    ) {
         for a in &m.annotations {
             self.kt_annotation(a, None);
             self.out.nl();
@@ -1601,6 +1680,16 @@ impl<'a> Printer<'a> {
                     }
                 }
             }
+        }
+        if container == Container::Statics && !k.modifiers.jvm.contains(&JvmAnnotation::Static) {
+            let public = k.modifiers.visibility == KVisibility::Public;
+            self.kt_jvm_static(
+                c,
+                &k.name,
+                (&m.params, &m.body),
+                public,
+                m.access.is_native(),
+            );
         }
         self.kt_throws(&all_throws);
         self.kt_modifiers(
@@ -1727,6 +1816,10 @@ impl<'a> Printer<'a> {
         if a.is_static() {
             match container {
                 Container::Class => self.kt_decl_no_form("static method outside an object"),
+                Container::Statics => {
+                    let name = self.aliases.method_name(self.symbols, m.id);
+                    self.kt_jvm_static(c, name, (&m.params, &m.body), a.is_public(), a.is_native());
+                }
                 Container::Object => self.out.w("@JvmStatic "),
                 Container::Facade => {}
             }
@@ -1835,7 +1928,7 @@ impl<'a> Printer<'a> {
     }
 
     /// A method a pass synthesised, as a function (or a secondary constructor).
-    fn kt_synth_method_decl(
+    pub(super) fn kt_synth_method_decl(
         &mut self,
         c: &'a ClassAst,
         m: &'a SynthMethodAst,
@@ -1852,6 +1945,9 @@ impl<'a> Printer<'a> {
         if a.is_static() && !m.constructor {
             match container {
                 Container::Class => self.kt_decl_no_form("static method outside an object"),
+                Container::Statics => {
+                    self.kt_jvm_static(c, &m.name, (&m.params, &m.body), a.is_public(), false);
+                }
                 Container::Object => self.out.w("@JvmStatic "),
                 Container::Facade => {}
             }

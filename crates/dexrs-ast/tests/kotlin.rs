@@ -2013,7 +2013,7 @@ fn kotlin_no_form_markers_and_java_fold_neutrality() {
     let mut w = World::new();
     let cls = "Lp/NoForm;";
     let mut c = w.class(cls, AccessFlags::NONE); // package-private class -> no_form
-    // Static field outside an object -> no_form
+    // Static field: prints in a companion object, no marker
     let sf = FieldAst::new(
         w.f(cls, "S", "I"),
         AccessFlags::PUBLIC | AccessFlags::STATIC,
@@ -2117,11 +2117,10 @@ fn kotlin_no_form_markers_and_java_fold_neutrality() {
         out.no_form
     );
     assert!(
-        out.no_form
-            .iter()
-            .any(|(_, r)| r.contains("static field outside an object")),
-        "no_form: {:?}",
-        out.no_form
+        out.body
+            .contains("companion object {\n        @JvmField var S: Int = 0\n    }"),
+        "{}",
+        out.body
     );
     assert!(
         out.no_form
@@ -4162,4 +4161,187 @@ fn kotlin_local_named_from_a_type_kotlin_cannot_spell() {
         text.contains("var obj") || text.contains("val obj"),
         "{text}"
     );
+}
+
+/// Leftover statics (§5.2): a `private const`, a `val` the companion's `init` stores, a native
+/// method and forwarders join the companion (a renamed one, and a new one), references name
+/// the class (`Host.go` binds to the companion although an instance `go` accepts the same
+/// argument), a statics-only class is an `object`, and an inner class keeps the marker.
+#[test]
+fn leftover_statics_print_in_the_companion() {
+    let mut w = World::new();
+    let host = "Lp/Host;";
+    let priv_static = AccessFlags::PRIVATE | AccessFlags::STATIC;
+    let pub_static = PUB | AccessFlags::STATIC;
+    let str_t = w.j("Ljava/lang/String;");
+    let obj_t = w.j("Ljava/lang/Object;");
+    let host_t = w.j(host);
+    let call = |m, kind, recv: Option<Expr>, args: Vec<Expr>, ty: JType| {
+        Expr::synth(
+            ExprKind::Call {
+                recv: recv.map(Box::new),
+                target: InvokeTarget::Method(m),
+                kind,
+                type_args: vec![],
+                args,
+            },
+            ty,
+        )
+    };
+
+    let mut c = w.class(host, PUB | AccessFlags::FINAL);
+    let mut tag = FieldAst::new(
+        w.f(host, "tag", "Ljava/lang/String;"),
+        priv_static | AccessFlags::FINAL,
+        str_t.clone(),
+    );
+    tag.init = Some(Expr::lit(Literal::string("t"), str_t.clone()));
+    c.members.push(MemberAst::Field(tag));
+    let late = w.f(host, "late", "Ljava/lang/Object;");
+    c.members.push(MemberAst::Field(FieldAst::new(
+        late,
+        priv_static | AccessFlags::FINAL,
+        obj_t.clone(),
+    )));
+    let go_inst = w.m(host, "go", "(Ljava/lang/Object;)I");
+    let mut mb = Mb::new(go_inst, MethodKind::Instance, PUB, JType::INT);
+    let _ = mb.param(&mut w, obj_t.clone(), "o");
+    mb.push(ret(int(1)));
+    c.members.push(mb.done());
+    let go = w.m(host, "go", "(Lp/Host;)I");
+    let mut mb = Mb::new(go, MethodKind::Static, pub_static, JType::INT);
+    let _ = mb.param(&mut w, host_t.clone(), "h");
+    mb.push(ret(int(2)));
+    c.members.push(mb.done());
+    let nat = w.m(host, "nat", "(Lp/Host;)V");
+    let mut mb = Mb::new(
+        nat,
+        MethodKind::Static,
+        priv_static | AccessFlags::NATIVE,
+        JType::VOID,
+    );
+    let _ = mb.param(&mut w, host_t.clone(), "h");
+    c.members.push(mb.done());
+    let run = w.m(host, "run", "()I");
+    let mut mb = Mb::new(run, MethodKind::Instance, PUB, JType::INT);
+    let this = || Expr::synth(ExprKind::This, host_t.clone());
+    mb.push(expr(call(
+        nat,
+        InvokeKind::Static,
+        None,
+        vec![this()],
+        JType::VOID,
+    )));
+    mb.push(ret(call(
+        go,
+        InvokeKind::Static,
+        None,
+        vec![this()],
+        JType::INT,
+    )));
+    c.members.push(mb.done());
+
+    // The class's own companion, renamed to the name of a static method.
+    let mut comp = w.class(
+        "Lp/Host$go;",
+        PUB | AccessFlags::STATIC | AccessFlags::FINAL,
+    );
+    let mut kd = KotlinClassDecl::new(KClassKind::Companion(Some("go".into())));
+    kd.init_order.push(KInit::Block(vec![expr(Expr::synth(
+        ExprKind::Assign {
+            target: Box::new(Expr::synth(
+                ExprKind::Field {
+                    obj: None,
+                    field: late,
+                },
+                obj_t.clone(),
+            )),
+            op: None,
+            value: Box::new(Expr::lit(Literal::string("v"), str_t.clone())),
+        },
+        obj_t.clone(),
+    ))]));
+    comp.kotlin = Some(Box::new(kd));
+    let mut outer = KotlinClassDecl::new(KClassKind::Class);
+    outer.companion = Some(comp.id);
+    c.kotlin = Some(Box::new(outer));
+    c.members.push(MemberAst::Class(comp.id));
+
+    // Only statics, no constructor: an object. An inner class: the marker.
+    let table = "Lp/Host$Table;";
+    let mut t = w.class(table, PUB | AccessFlags::STATIC | AccessFlags::SYNTHETIC);
+    t.members.push(MemberAst::Field(FieldAst::new(
+        w.f(table, "map", "Ljava/lang/Object;"),
+        pub_static | AccessFlags::FINAL,
+        obj_t.clone(),
+    )));
+    c.members.push(MemberAst::Class(t.id));
+    let inner = "Lp/Host$In;";
+    let mut i = w.class(inner, PUB | AccessFlags::FINAL);
+    let in_c = w.m(inner, "<init>", "()V");
+    i.members
+        .push(Mb::new(in_c, MethodKind::Constructor, PUB, JType::VOID).done());
+    let in_m = w.m(inner, "st", "()V");
+    i.members
+        .push(Mb::new(in_m, MethodKind::Static, pub_static, JType::VOID).done());
+    c.members.push(MemberAst::Class(i.id));
+
+    let top = c.id;
+    let out = print_kt(&w, &kt_unit(top, vec![c, comp, t, i], None));
+    let body = &out.body;
+    for want in [
+        "private const val tag: String = \"t\"",
+        "private val late: Any?\n",
+        "this.late = \"v\"",
+        "@JvmStatic fun go(h: Host?): Int",
+        "@JvmStatic private external fun nat(h: Host?)",
+        "Host.nat(this)",
+        "return Host.go(this)",
+        "object `Host$Table` {",
+        "inner class `Host$In` {",
+    ] {
+        assert!(body.contains(want), "missing {want:?} in\n{body}");
+    }
+    let marked: Vec<_> = out.no_form.iter().map(|(_, r)| &**r).collect();
+    assert_eq!(
+        marked,
+        ["no Kotlin form: static method outside an object"],
+        "{body}"
+    );
+
+    let Some(kotlinc) = find_kotlinc() else {
+        eprintln!("skipping kotlinc check: kotlinc not found on PATH");
+        return;
+    };
+    // The inner class's marker is a comment only: the text still compiles.
+    let dir = make_work_dir("statics");
+    std::fs::write(dir.join("Host.kt"), out.file_text()).unwrap();
+    let res = Command::new(&kotlinc)
+        .args(["-nowarn", "-d"])
+        .arg(&dir)
+        .arg(dir.join("Host.kt"))
+        .output()
+        .expect("run kotlinc");
+    assert!(
+        res.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&res.stderr),
+        out.file_text()
+    );
+    let javap = Command::new("javap")
+        .args(["-p", "-c", "-cp"])
+        .arg(&dir)
+        .arg("p.Host")
+        .output()
+        .expect("run javap");
+    let code = String::from_utf8_lossy(&javap.stdout);
+    for want in [
+        "private static final java.lang.String tag;",
+        "private static final java.lang.Object late;",
+        "public static final int go(p.Host);",
+        "private static final native void nat(p.Host);",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in\n{code}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

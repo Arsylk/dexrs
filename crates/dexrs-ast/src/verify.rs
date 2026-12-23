@@ -57,7 +57,7 @@ use crate::unit::{ClassAst, JEnumConstantRef, MethodAst, MethodKind, UnitAst};
 use crate::{MAX_DEPTH, MAX_TYPE_DEPTH, can_complete_normally};
 
 #[path = "verify_kotlin.rs"]
-mod kotlin;
+pub(crate) mod kotlin;
 
 pub use kotlin::{KotlinBodyCx, verify_kotlin, verify_kotlin_class, verify_kotlin_method};
 
