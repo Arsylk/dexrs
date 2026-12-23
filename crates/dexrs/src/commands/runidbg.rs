@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(unix)]
+use crate::commands::native_log::{CallLogSink, NativeLog};
 use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{EvalApkContext, WireValue};
 #[cfg(unix)]
@@ -400,27 +401,17 @@ fn create_private_fifo(path: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Reads the child's standard error to its end: the call log to `log`, up to
+/// [`MAX_STDERR_BYTES`] of the rest to `sink`.
 #[cfg(unix)]
-fn read_bounded_stderr<R: std::io::Read>(mut reader: R, sink: &Arc<Mutex<Vec<u8>>>) {
-    let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let mut guard = sink
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if guard.len() < MAX_STDERR_BYTES {
-                    let take = n.min(MAX_STDERR_BYTES - guard.len());
-                    if let Some(chunk) = buf.get(..take) {
-                        guard.extend_from_slice(chunk);
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
+fn read_child_stderr(reader: impl std::io::Read, log: &mut CallLogSink, sink: &Mutex<Vec<u8>>) {
+    log.split(reader, |chunk| {
+        let mut guard = sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let room = MAX_STDERR_BYTES.saturating_sub(guard.len());
+        guard.extend(chunk.iter().take(room));
+    });
 }
 
 /// Live `runidbg-cli` ARM64 co-emulation subprocess implementing [`JniBridgeHost`].
@@ -504,6 +495,7 @@ impl RunidbgBridge {
         _device: DeviceProfile,
         _package_override: Option<&str>,
         _initial_whiteouts: &[String],
+        _log: &NativeLog,
     ) -> std::result::Result<Self, String> {
         Err("runidbg ARM64 native bridge requires a Unix platform (POSIX FIFOs)".to_owned())
     }
@@ -758,6 +750,7 @@ impl RunidbgBridge {
             device,
             package_override,
             &[],
+            &NativeLog::default(),
             None,
             None,
             None,
@@ -772,6 +765,7 @@ impl RunidbgBridge {
         device: DeviceProfile,
         package_override: Option<&str>,
         initial_whiteouts: &[String],
+        log: &NativeLog,
     ) -> std::result::Result<Self, String> {
         Self::spawn_internal(
             explicit_cli,
@@ -779,6 +773,7 @@ impl RunidbgBridge {
             device,
             package_override,
             initial_whiteouts,
+            log,
             None,
             None,
             None,
@@ -800,6 +795,7 @@ impl RunidbgBridge {
         device: DeviceProfile,
         package_override: Option<&str>,
         initial_whiteouts: &[String],
+        log: &NativeLog,
         user_script: &str,
         script_dir: Option<&Path>,
         auto_unpack: Option<(Option<&str>, bool)>,
@@ -810,6 +806,7 @@ impl RunidbgBridge {
             device,
             package_override,
             initial_whiteouts,
+            log,
             Some(user_script),
             script_dir,
             auto_unpack,
@@ -823,6 +820,7 @@ impl RunidbgBridge {
         device: DeviceProfile,
         package_override: Option<&str>,
         initial_whiteouts: &[String],
+        log: &NativeLog,
         user_script: Option<&str>,
         script_dir: Option<&Path>,
         auto_unpack: Option<(Option<&str>, bool)>,
@@ -879,6 +877,7 @@ impl RunidbgBridge {
             apk_host_path.as_deref(),
             &apk_mount_paths,
             initial_whiteouts,
+            log,
             user_script,
             script_dir,
             auto_unpack,
@@ -887,6 +886,9 @@ impl RunidbgBridge {
         std::fs::write(&script_path, script_src)
             .map_err(|e| format!("failed to write runidbg bridge.js: {e}"))?;
 
+        let mut call_log = log
+            .open()
+            .map_err(|e| format!("cannot write the native call log: {e}"))?;
         let capture_stdout = user_script.is_some();
         let mut cmd = Command::new(&cli_path);
         cmd.args(["--log-level", "error", "run"])
@@ -917,7 +919,7 @@ impl RunidbgBridge {
             .name("dexrs-runidbg-stderr".to_owned())
             .spawn(move || {
                 if let Some(pipe) = stderr_pipe {
-                    read_bounded_stderr(pipe, &stderr_sink);
+                    read_child_stderr(pipe, &mut call_log, &stderr_sink);
                 }
             })
             .ok();
@@ -3569,6 +3571,23 @@ pub(crate) fn device_profile_to_json(device: DeviceProfile) -> JsonValue {
     ])
 }
 
+/// Options of `emu.calls.start`, or `null`.
+#[cfg(unix)]
+fn call_log_json(log: &NativeLog) -> JsonValue {
+    if !log.is_on() {
+        return JsonValue::Null;
+    }
+    let names =
+        |list: &[String]| JsonValue::Array(list.iter().map(|n| JsonValue::str(n)).collect());
+    JsonValue::object([
+        ("libname", names(&log.include)),
+        (
+            "exclude",
+            JsonValue::object([("libname", names(&log.exclude))]),
+        ),
+    ])
+}
+
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn build_bridge_js(
@@ -3581,6 +3600,7 @@ fn build_bridge_js(
     apk_host_path: Option<&Path>,
     apk_mount_paths: &[String],
     initial_whiteouts: &[String],
+    log: &NativeLog,
     user_script: Option<&str>,
     script_dir: Option<&Path>,
     auto_unpack: Option<(Option<&str>, bool)>,
@@ -3635,6 +3655,8 @@ fn build_bridge_js(
         ("apkMountPaths", apk_mount_json),
         ("initialWhiteouts", whiteouts_json),
         ("autoUnpack", auto_unpack_json),
+        ("callLog", call_log_json(log)),
+        ("callLogColor", JsonValue::Bool(log.color())),
         (
             "timeoutMs",
             JsonValue::str(
@@ -3842,6 +3864,7 @@ mod tests {
             Some(Path::new("/tmp/base.apk")),
             &mount_paths,
             &[],
+            &NativeLog::default(),
             None,
             None,
             None,
@@ -4370,6 +4393,7 @@ mod tests {
             Some(Path::new("/tmp/base.apk")),
             &mount_paths,
             &[],
+            &NativeLog::default(),
             None,
             None,
             None,
@@ -4654,6 +4678,7 @@ mod tests {
                 None,
                 &[],
                 &[],
+                &NativeLog::default(),
                 None,
                 None,
                 None,
@@ -4829,6 +4854,7 @@ mod tests {
             None,
             &[],
             &[],
+            &NativeLog::default(),
             Some("console.log('hi');"),
             None,
             None,

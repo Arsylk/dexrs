@@ -468,6 +468,17 @@ pub struct EvalSetupCall {
 /// `max_fuel`).
 pub const DEFAULT_EVAL_TRACE_LIMIT: usize = 8_192;
 
+/// Where to write the log of the libc, JNI and system calls native code makes under `use_runidbg`.
+/// Off by default. [`EvalOptions::trace_include`] and `trace_exclude` entries that name a library
+/// (`libfoo.so`, `[anon]` for unpacked code) choose whose calls are logged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeCallLog {
+    /// Print each call to standard error as it happens. For terminal front ends only.
+    pub live: bool,
+    /// Also keep the log in this file, replacing it.
+    pub file: Option<PathBuf>,
+}
+
 /// Extended options for interactive sandbox evaluation beyond the base [`EvalRequest`]
 /// (minimum API level, silent logging, method wires, non-mutating overlays, device profile,
 /// setup calls, call-trace limits/filters, and optional `runidbg` ARM64 co-emulation).
@@ -505,6 +516,8 @@ pub struct EvalOptions {
     /// Exclude patterns (substring against DEX method descriptor or dotted class name; wins over
     /// `trace_include`) applied before consuming `trace_limit`.
     pub trace_exclude: Vec<String>,
+    /// Log of the calls native code makes.
+    pub native_log: NativeCallLog,
     /// Method descriptor/substring patterns whose arguments and return values are tapped into
     /// [`EvalReport::events`] as [`EvalEventKind::CallCapture`] records.
     pub capture_calls: Vec<String>,
@@ -538,6 +551,7 @@ impl Default for EvalOptions {
             trace_program_only: false,
             trace_include: Vec::new(),
             trace_exclude: Vec::new(),
+            native_log: NativeCallLog::default(),
             capture_calls: Vec::new(),
             http_mocks: Vec::new(),
             wildcard_mocks: Vec::new(),

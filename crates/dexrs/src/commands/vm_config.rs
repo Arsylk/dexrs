@@ -226,6 +226,10 @@ pub struct ScenarioConfig {
     pub trace_program_only: Option<bool>,
     /// Trace limit.
     pub trace_limit: Option<usize>,
+    /// Trace filters: parts of a method or class name, or library names (`libfoo.so`) for native calls.
+    pub trace_include: Vec<String>,
+    /// Like `trace_include`, and wins over it.
+    pub trace_exclude: Vec<String>,
     /// Ignore DEX checksum.
     pub ignore_checksum: Option<bool>,
     /// Disable stage-2 auto-reload.
@@ -446,6 +450,14 @@ fn parse_scenario_toml(raw: &str, base_dir: &Path, file: &Path) -> Result<Scenar
                 }
                 "trace_limit" => {
                     cfg.trace_limit = Some(parse_toml_u64(v_raw, file, line_no)? as usize);
+                }
+                "trace_include" => {
+                    cfg.trace_include
+                        .extend(parse_toml_str_array(v_raw, file, line_no)?);
+                }
+                "trace_exclude" => {
+                    cfg.trace_exclude
+                        .extend(parse_toml_str_array(v_raw, file, line_no)?);
                 }
                 "ignore_checksum" => {
                     cfg.ignore_checksum = Some(parse_toml_bool(v_raw, file, line_no)?);

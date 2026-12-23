@@ -31,6 +31,7 @@ use dexrs_plugin::{
 use dexrs_vm::JniBridgeHost as _;
 
 #[cfg(feature = "vm")]
+use crate::commands::native_log::{NativeLog, java_filters};
 use crate::commands::render::Safe;
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
@@ -566,6 +567,10 @@ fn eval_round(
         trace_program_only: args.trace_program_only,
         trace_include: args.trace_include.clone(),
         trace_exclude: args.trace_exclude.clone(),
+        native_log: dexrs_plugin::NativeCallLog {
+            live: args.trace,
+            file: None,
+        },
         capture_calls: args.capture_calls.clone(),
         http_mocks: args.http_mocks.clone(),
         wildcard_mocks: args.wildcard_mocks.clone(),
@@ -3128,8 +3133,8 @@ pub(crate) fn build_sandbox_policy(
         .with_trace(dexrs_vm::TraceConfig {
             limit: opts.trace_limit,
             program_only: opts.trace_program_only,
-            include: opts.trace_include.clone(),
-            exclude: opts.trace_exclude.clone(),
+            include: java_filters(&opts.trace_include),
+            exclude: java_filters(&opts.trace_exclude),
         })
         .with_capture_calls(opts.capture_calls.clone())
         .with_http_mocks(opts.http_mocks.clone())
@@ -3312,6 +3317,7 @@ pub(crate) fn run_sandbox_with_options_and_constructed(
                 device,
                 opts.package_override.as_deref(),
                 &initial_whiteouts,
+                &NativeLog::from_options(opts),
             )?,
         ))
     } else {
@@ -3895,6 +3901,7 @@ fn run_eval_session_worker(
             device,
             opts.package_override.as_deref(),
             &initial_whiteouts,
+            &NativeLog::from_options(opts),
         ) {
             Ok(bridge) => Some(crate::commands::runidbg::RunidbgHost::new(bridge)),
             Err(err) => {
@@ -4001,8 +4008,8 @@ fn run_eval_session_worker(
                     let trace_cfg = dexrs_vm::TraceConfig {
                         limit: req.options.trace_limit,
                         program_only: req.options.trace_program_only,
-                        include: req.options.trace_include.clone(),
-                        exclude: req.options.trace_exclude.clone(),
+                        include: java_filters(&req.options.trace_include),
+                        exclude: java_filters(&req.options.trace_exclude),
                     };
                     let effective_captures = if req.options.capture_calls.is_empty() {
                         base_capture_calls.clone()

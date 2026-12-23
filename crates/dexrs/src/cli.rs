@@ -354,14 +354,18 @@ options:
                            stubs (strict mode)
   --fuel <N>               fuel budget (default: 500000; no upper limit)
   --depth <N>              maximum call-stack depth (default: 16, max: 64)
-  --trace                  record and print the call trace (default limit: 8192)
+  --trace                  record and print the call trace (default limit: 8192); with
+                           `--runidbg` also prints each libc, JNI and system call of native
+                           code to standard error as it happens
   --trace-limit <N|0|none|unlimited>
                            max call-trace entries (`0`, `none`, or `unlimited` = unlimited,
                            bounded only by `--fuel`; implies `--trace`)
   --trace-program-only     record only program/overlay DEX calls, skipping JDK/framework
                            before consuming `--trace-limit` (implies `--trace`)
   --trace-include <pat>    substring include filter on DEX method descriptor or dotted
-                           class name applied before `--trace-limit` (repeatable; implies `--trace`)
+                           class name applied before `--trace-limit` (repeatable; implies `--trace`);
+                           `libfoo.so`, `lib*.so` or `[anon]` (unpacked code) selects the
+                           libraries whose native calls are printed
   --trace-exclude <pat>    substring exclude filter (wins over `--trace-include`;
                            repeatable; implies `--trace`)
   --json                   emit JSON matching `EvalResponse`
@@ -434,7 +438,10 @@ options:
                            sets `Build.VERSION.SDK_INT` and system properties; default: `pixel8pro`)
   --runidbg                co-emulate `System.loadLibrary` and `ACC_NATIVE` methods via
                            `runidbg-cli` with bidirectional JNI callbacks and a unified
-                           shared `tmpfs` VFS
+                           shared `tmpfs` VFS; every libc, JNI and system call of native
+                           code is kept in `<dir>/native-calls.log` and shown live on a
+                           terminal (scenario keys `trace`, `trace_include`, `trace_exclude`
+                           with library names such as `libfoo.so`)
   --runidbg-path <path>    explicit path to `runidbg-cli` binary (implies `--runidbg`)
   --mock <spec>            stub a method/static field (`Lcls;->m(I)I=42`, dotted
                            `pkg.Cls.m(I)I=42`) or wildcard noop (`io.sentry.**=noop`;
@@ -1619,6 +1626,11 @@ fn parse_eval(args: &[String]) -> Result<Command> {
         if !trace && cfg.trace == Some(true) {
             trace = true;
         }
+        if !cfg.trace_include.is_empty() || !cfg.trace_exclude.is_empty() {
+            prepend_vec(&mut trace_include, cfg.trace_include);
+            prepend_vec(&mut trace_exclude, cfg.trace_exclude);
+            trace = true;
+        }
         if !trace_program_only && cfg.trace_program_only == Some(true) {
             trace_program_only = true;
             trace = true;
@@ -1958,8 +1970,10 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
         }
     }
 
+    let (mut trace, mut trace_include, mut trace_exclude) = (None, Vec::new(), Vec::new());
     if let Some(cfg_file) = config_path.as_deref() {
         let cfg = load_scenario_config(cfg_file)?;
+        (trace, trace_include, trace_exclude) = (cfg.trace, cfg.trace_include, cfg.trace_exclude);
         if path.is_none() {
             path = cfg.apk;
         }
@@ -2054,6 +2068,9 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
         vfs_seeds,
         package_override,
         script: script_path,
+        trace,
+        trace_include,
+        trace_exclude,
     }))
 }
 

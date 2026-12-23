@@ -7,6 +7,18 @@ const emu = Emu.create({
   searchPaths: [CONFIG.libsDir],
   realClock: false,
 });
+// Marks a line of the call log on standard error for `native_log.rs`.
+const CALL_MARK = "\u001e";
+if (emu.calls) {
+  // Also when the user's script starts the log itself.
+  const start = emu.calls.start;
+  emu.calls.start = (opts) =>
+    start({ color: CONFIG.callLogColor, ...opts, prefix: opts && opts.output ? "" : CALL_MARK });
+  // Before any library loads, so that constructors are in it.
+  if (CONFIG.callLog) emu.calls.start(CONFIG.callLog);
+} else if (CONFIG.callLog) {
+  console.error(`${CALL_MARK}no native call log: this runidbg-cli is too old`);
+}
 if (CONFIG.rootfsDir && typeof emu.vfs.mountRoot === "function") {
   emu.vfs.mountRoot(CONFIG.rootfsDir);
 }

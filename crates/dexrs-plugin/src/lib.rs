@@ -75,8 +75,8 @@ pub use eval::{
     EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay, EvalPresetBundle, EvalReport, EvalRequest,
     EvalResourceEntry, EvalResponse, EvalService, EvalSessionCallRequest, EvalSessionCloseResult,
     EvalSessionOpenResult, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire,
-    JdkSession, KNOWN_EVAL_PRESETS, SessionCall, SessionReply, SessionValue, VfsSeedList,
-    expand_eval_presets,
+    JdkSession, KNOWN_EVAL_PRESETS, NativeCallLog, SessionCall, SessionReply, SessionValue,
+    VfsSeedList, expand_eval_presets,
 };
 pub use jdk::{JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest};
 pub use naming::{Accessor, LocalNameProvider, NameProvider, NameView};

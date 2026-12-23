@@ -21,6 +21,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
   - What Java writes into an array native code passed, such as `InputStream.read(byte[])`, now reaches the native array.
   - `IsSameObject` holds for a Java object that crosses the bridge twice.
   - Native code can open the APK's assets, and a native call may run 2 billion instructions (was 50 million) within its 20 seconds.
+- **Native call log (`docs/VM.md` §9)**: `dexrs unpack --runidbg` shows every libc, JNI and system call of native code as it happens, with arguments, result and caller, and keeps them in `<dir>/native-calls.log`. `eval --trace` prints them too. `trace_include` and `trace_exclude` entries such as `libfoo.so` choose the calling libraries, and both are now scenario keys as well.
 - **App start-up**: `attachBaseContext` gets a real `ContextImpl` instead of the `Application` itself, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance.
 - **Hostile inputs**
   - Manifests padded to tens of megabytes, compressed over 100 times, or followed by garbage are read. Every command now reads the manifest the same way.
@@ -47,10 +48,11 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 
 ### Verification
 
-- 3,527 dev, 283 release and 63 real-APK tests passed, 0 failed, in one gate run; plugin neutrality, clippy and rustdoc clean.
+- 3,528 dev, 283 release and 62 of 63 real-APK tests passed in one gate run; plugin neutrality, clippy and rustdoc clean. The other one, a time budget (`apk_server_latency_and_method_budget`), missed its 2,500 ms by 84 ms on a loaded machine and passed three times when run alone.
 
 ### API changes
 
+- `EvalOptions` gains `native_log`; `UnpackArgs` gains `trace`, `trace_include` and `trace_exclude`.
 - `JniBridgeHost` methods take `&self`. `JniVmView` gains `take_mutated_args` and `vfs_read`, and `EvalApkContext` gains `resource_entry`.
 - `dexrs_server::extract_manifest_from_zip` is replaced by `read_manifest`.
 

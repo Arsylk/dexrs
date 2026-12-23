@@ -15,6 +15,7 @@ pub mod info;
 pub mod lsp;
 #[cfg(feature = "server")]
 pub mod mcp;
+pub(crate) mod native_log;
 pub(crate) mod render;
 #[cfg(feature = "vm")]
 pub mod runidbg;

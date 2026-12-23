@@ -440,6 +440,12 @@ fn collect_scenario_config_option_names(path: &Path, opts: &mut HashSet<String>)
             "trace_limit" => {
                 opts.insert("--trace-limit".to_owned());
             }
+            "trace_include" => {
+                opts.insert("--trace-include".to_owned());
+            }
+            "trace_exclude" => {
+                opts.insert("--trace-exclude".to_owned());
+            }
             "ignore_checksum" => {
                 opts.insert("--ignore-checksum".to_owned());
             }

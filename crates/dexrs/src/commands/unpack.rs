@@ -80,9 +80,27 @@ pub struct UnpackArgs {
     pub package_override: Option<String>,
     /// Optional unified single-file JS session script (`--script <file.js>`).
     pub script: Option<PathBuf>,
+    /// Print native calls as they happen (`trace` in a scenario file). `None`: when standard error
+    /// is a terminal.
+    pub trace: Option<bool>,
+    /// Trace filters of a scenario file; the ones that name a library select native calls.
+    pub trace_include: Vec<String>,
+    /// Like `trace_include`, and wins over it.
+    pub trace_exclude: Vec<String>,
 }
 
 impl UnpackArgs {
+    /// The log of the calls native code makes: always kept beside the payloads.
+    pub(crate) fn native_log(&self) -> dexrs_plugin::NativeCallLog {
+        use std::io::IsTerminal as _;
+        dexrs_plugin::NativeCallLog {
+            live: self
+                .trace
+                .unwrap_or_else(|| std::io::stderr().is_terminal()),
+            file: Some(self.out_dir.join(crate::commands::native_log::FILE_NAME)),
+        }
+    }
+
     /// Creates default unpack options for `path` writing into `out_dir`.
     pub fn new(path: impl Into<PathBuf>, out_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -109,6 +127,9 @@ impl UnpackArgs {
             vfs_seeds: Vec::new(),
             package_override: None,
             script: None,
+            trace: None,
+            trace_include: Vec::new(),
+            trace_exclude: Vec::new(),
         }
     }
 }
@@ -230,6 +251,11 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
         .as_deref()
         .and_then(|name| normalize_class_descriptor(name, "appComponentFactory").ok());
 
+    if args.use_runidbg || args.runidbg_path.is_some() || args.script.is_some() {
+        // The native call log is written there while the app runs.
+        ensure_symlink_safe_dump_dir(&args.out_dir)?;
+    }
+
     let (
         app_class_desc,
         entry_methods,
@@ -341,8 +367,9 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
             setup_calls: Vec::new(),
             trace_limit: Some(crate::commands::eval::DEFAULT_TRACE_LIMIT),
             trace_program_only: false,
-            trace_include: Vec::new(),
-            trace_exclude: Vec::new(),
+            trace_include: args.trace_include.clone(),
+            trace_exclude: args.trace_exclude.clone(),
+            native_log: args.native_log(),
             capture_calls: args.capture_calls.clone(),
             http_mocks: args.http_mocks.clone(),
             wildcard_mocks: args.wildcard_mocks.clone(),
@@ -375,6 +402,7 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     device,
                     args.package_override.as_deref(),
                     &initial_whiteouts,
+                    &crate::commands::native_log::NativeLog::from_options(&eval_opts),
                 )
                 .map_err(Error::Usage)?,
             ))
@@ -1123,6 +1151,10 @@ fn write_unpack_human(
     }
 
     writeln!(out, "report: {}", Safe(summary.report_path.display()))?;
+    let log = args.out_dir.join(crate::commands::native_log::FILE_NAME);
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
+        writeln!(out, "native calls: {}", Safe(log.display()))?;
+    }
     writeln!(out, "fuel_used: {}", summary.fuel_used)?;
     Ok(())
 }
