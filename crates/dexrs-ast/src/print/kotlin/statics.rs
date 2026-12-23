@@ -15,7 +15,7 @@ use dexrs_model::{ClassId, FieldId, MethodId, TypeId};
 
 use super::decl::{Container, KtPlace};
 use crate::alias::ClassNesting;
-use crate::expr::ExprKind;
+use crate::expr::{Expr, ExprKind};
 use crate::kotlin::{JavaFold, JvmAnnotation, KClassKind, KFlags, KInit};
 use crate::literal::Literal;
 use crate::print::{Frame, Printer};
@@ -493,8 +493,9 @@ impl<'a> Printer<'a> {
             && (f.ty.is_primitive() || self.is_java_lang(Some(&f.ty), "String"))
     }
 
-    /// How the `init` blocks printed after leftover static field `f` of `c` initialise it.
-    pub(super) fn kt_static_late_init(&self, c: &ClassAst, f: FieldId) -> LateInit {
+    /// The code of the `init` blocks printed after the leftover static fields of `c`, block by
+    /// block.
+    fn kt_static_init_blocks<'b>(&'b self, c: &'b ClassAst) -> impl Iterator<Item = &'b [Stmt]> {
         let own = self
             .kt_printed_companion(c)
             .and_then(|k| k.kotlin.as_deref())
@@ -508,10 +509,45 @@ impl<'a> Printer<'a> {
             .methods()
             .filter(|m| m.kind == MethodKind::StaticInit && m.hidden.is_none())
             .map(|m| m.body.stmts.as_slice());
+        own.chain(clinit)
+    }
+
+    /// Whether `final` static field `f` of `c` only ever holds a fresh object or array (a
+    /// function-reference class's own instance, a `$WhenMappings` table): it prints with a
+    /// non-null type, which the checker's platform type for it fits.
+    pub(super) fn kt_static_is_fresh(&self, c: &ClassAst, f: &FieldAst) -> bool {
+        if !f.access.is_final() {
+            return false;
+        }
+        if let Some(init) = &f.init {
+            return is_fresh(init);
+        }
+        if self.kt_static_late_init(c, f.id) != LateInit::Definite {
+            return false;
+        }
+        self.kt_static_init_blocks(c).any(|block| {
+            let Some(value) = block.iter().find_map(|s| stored_static(s, f.id)) else {
+                return false;
+            };
+            let ExprKind::Local(l) = value.kind else {
+                return is_fresh(value);
+            };
+            // `val arr = IntArray(n); ..; f = arr`
+            block.iter().any(|s| {
+                matches!(s, Stmt::Declare { local, init: Some(e) } if *local == l && is_fresh(e))
+            }) && !stmts_have(block, &|e| {
+                matches!(&e.kind, ExprKind::Assign { target, .. }
+                    if matches!(target.kind, ExprKind::Local(x) if x == l))
+            })
+        })
+    }
+
+    /// How the `init` blocks printed after leftover static field `f` of `c` initialise it.
+    pub(super) fn kt_static_late_init(&self, c: &ClassAst, f: FieldId) -> LateInit {
         let mut definite = 0usize;
         let mut other = false;
-        for s in own.chain(clinit).flatten() {
-            if stores_static(s, f) {
+        for s in self.kt_static_init_blocks(c).flatten() {
+            if stored_static(s, f).is_some() {
                 definite += 1;
             } else if stmts_have(std::slice::from_ref(s), &|e| {
                 matches!(&e.kind, ExprKind::Assign { target, .. }
@@ -528,10 +564,32 @@ impl<'a> Printer<'a> {
     }
 }
 
-/// Whether statement `s` is `f = <value>` for static field `f`.
-fn stores_static(s: &Stmt, f: FieldId) -> bool {
-    matches!(s, Stmt::Expr(e) if matches!(&e.kind, ExprKind::Assign { target, op: None, .. }
-        if matches!(target.kind, ExprKind::Field { obj: None, field } if field == f)))
+/// The value statement `s` stores when it is `f = <value>` for static field `f`.
+fn stored_static(s: &Stmt, f: FieldId) -> Option<&Expr> {
+    let Stmt::Expr(e) = s else {
+        return None;
+    };
+    match &e.kind {
+        ExprKind::Assign {
+            target,
+            op: None,
+            value,
+        } if matches!(target.kind, ExprKind::Field { obj: None, field } if field == f) => {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `e` creates an object or array.
+fn is_fresh(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::New { .. }
+            | ExprKind::KNew(_)
+            | ExprKind::NewArray { .. }
+            | ExprKind::ArrayLit(_)
+    )
 }
 
 /// Whether `stmts` hold a `return`, which no `init` block may.

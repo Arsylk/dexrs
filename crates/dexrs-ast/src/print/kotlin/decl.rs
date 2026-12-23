@@ -1209,7 +1209,9 @@ impl<'a> Printer<'a> {
         let name = self.aliases.field_name(self.symbols, f.id);
         self.kt_ident_nav(name, NavKind::DeclField, NavTarget::Field(f.id));
         self.out.w(": ");
-        let nullable = if constant {
+        let leftover = container == Container::Statics
+            || (container == Container::Object && c.kotlin.is_none());
+        let nullable = if constant || (leftover && self.kt_static_is_fresh(c, f)) {
             KtNull::NotNull
         } else {
             KtNull::Nullable

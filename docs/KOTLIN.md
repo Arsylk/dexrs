@@ -1391,7 +1391,8 @@ class; only the text moves.
   companion's properties and `init` blocks. A `final` field that one `init` block stores
   exactly once, at its top level, prints without an initialiser and the store as
   `this.f = ..`, which is how Kotlin initialises it (`Outer.f = ..` would be a reassignment);
-  no order between initialisers changes.
+  no order between initialisers changes. A `final` field that only holds a fresh object or
+  array prints `T`, every other reference field `T?`.
 - References inside the unit name the class (`Outer.m(this)`, `Outer.f`): Kotlin prefers an
   instance member of the same name to a companion's for a bare name.
 - In an interface a private static prints as a private companion function without
