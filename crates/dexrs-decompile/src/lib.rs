@@ -51,6 +51,7 @@ mod error;
 mod export;
 mod finish;
 mod init_helper;
+mod java_forms;
 mod json;
 mod kotlin_passes;
 mod kotlin_plan;

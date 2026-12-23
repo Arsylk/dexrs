@@ -927,7 +927,9 @@ the next round.
   (also when an IR stage cleaned it, `docs/DEOBF.md` §1.2) and tier
   4 its smali (`Printer::write_method`; when that fails, the error and the
   code item's code units in hex) inside a comment, followed by a body that
-  keeps the class compilable. A method throws `new
+  keeps the class compilable. In a Kotlin unit the comment holds the method's
+  Java form instead when the Java pipeline prints one (`docs/KOTLIN.md`
+  §6.1). A method throws `new
   UnsupportedOperationException("dex-rs: <reason>")`. A constructor (not of
   an enum or record) first calls an accessible `super(..)`, or `this(..)` only to a
   constructor whose own chain reaches `super(..)`, with every argument cast

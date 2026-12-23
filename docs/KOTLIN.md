@@ -1447,8 +1447,9 @@ Nullability (§2.3) prints as follows.
   `\uXXXX` escapes. A string as `"..."` with the same escapes, `$` always written `\$` in a
   literal part; Kotlin reads no Unicode escapes outside literals, so text needs no other care.
 - Kotlin block comments nest, so all comment text the printer emits has every `/*` written
-  `/ *` as well as every `*/` written `* /`. A method's `notes` (`docs/DEOBF.md` §12.2) print
-  under the same rule.
+  `/ *` as well as every `*/` written `* /`. A backslash stays single (a Java comment doubles
+  it, against `\u` escapes Kotlin does not read there), and a comment of several lines keeps
+  them. A method's `notes` (`docs/DEOBF.md` §12.2) print under the same rule.
 
 ### 5.5 Statements and expressions that differ from Java
 
@@ -1537,6 +1538,24 @@ Tiers 2 to 4 carry their marker comment. The stub bodies of tiers 3 and 4 in Kot
   initialized or be abstract", checked with 2.4.21);
 - the body of a lambda or of a function a pass folded: the enclosing method falls back as a
   whole.
+
+**The comment of a stub** starts with `dex-rs: Java form of this method:` and shows the method
+as the Java pipeline prints it; when that fails too, it holds the IR listing (tier 3) or the
+smali (tier 4) of `docs/DECOMPILE.md` §11. The method still counts as failed: its tier, its
+reasons in `report.json` and its `throw` are the Kotlin ones.
+
+- The first method of a unit that falls back runs the Java pipeline over the whole unit, once,
+  under the ordinary budgets; a unit without one never runs it. The text is cut out of that
+  unit by its source map, so the comment adds no span to the Kotlin source map or `--nav` data.
+- A method printed at tier 2 says so in the first line (`(tier 2, statement)`).
+- A constructor that calls `super(..)` is preceded by the instance fields whose initialisers
+  the Java passes took from the constructors, and `<clinit>` by the enum constants and static
+  fields it initialises, so no code of the method is left out.
+- A method the Java pipeline prints nowhere (folded into its callers or into a lambda) has no
+  Java form and keeps the listing or smali.
+- Names are those of this export's alias table, which can differ from a `--target java`
+  export's where a plugin names members by target (§7).
+- The comment of a constructor stands in its body, after the header's `super(..)`.
 
 ### 6.2 Per unit: Java fallback
 

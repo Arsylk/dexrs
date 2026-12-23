@@ -944,11 +944,10 @@ fun main() {
         let imports_sentinel = text.lines().any(|l| l.trim() == SENTINEL_IMPORT)
             && text.contains("suspendCoroutineUninterceptedOrReturn");
         let mut out = Vec::new();
-        for (i, line) in text.lines().enumerate() {
-            if imports_sentinel && line.trim() == SENTINEL_IMPORT {
+        for (i, code) in common::kotlin_code(text) {
+            if imports_sentinel && code.trim() == SENTINEL_IMPORT {
                 continue;
             }
-            let code = line.split("/*").next().unwrap_or("");
             let named = NAMES.iter().any(|n| {
                 if *n == "COROUTINE_SUSPENDED" && imports_sentinel {
                     code.contains(".COROUTINE_SUSPENDED")
@@ -985,7 +984,7 @@ fun main() {
                     })
                 });
             if named || completion_param {
-                out.push(format!("{}: {}", i + 1, line.trim()));
+                out.push(format!("{}: {}", i + 1, code.trim()));
             }
         }
         out

@@ -383,8 +383,7 @@ mod tests {
                 problems.push(format!("fallback {reason}"));
             }
         }
-        for line in text.lines() {
-            let code = line.split("/*").next().unwrap_or("");
+        for (_, code) in common::kotlin_code(&text) {
             for raw in [
                 "CancellableContinuationImpl",
                 "probeCoroutineSuspended",
@@ -394,7 +393,7 @@ mod tests {
                 "`this`",
             ] {
                 if code.contains(raw) {
-                    problems.push(format!("raw {raw}: {}", line.trim()));
+                    problems.push(format!("raw {raw}: {}", code.trim()));
                 }
             }
         }
@@ -428,11 +427,10 @@ mod tests {
         let (_, kt) = export_kotlin(&dex, "delegation", &scratch);
         assert!(!kt.is_empty(), "{name}: no .kt output");
         for (path, text) in &kt {
-            for (i, line) in text.lines().enumerate() {
-                let code = line.split("/*").next().unwrap_or("");
+            for (i, code) in common::kotlin_code(text) {
                 assert!(
                     !code.contains("$$delegatedProperties") && !code.starts_with("init {"),
-                    "{name}: {}:{}: {line}",
+                    "{name}: {}:{}: {code}",
                     path.display(),
                     i + 1
                 );
@@ -503,9 +501,8 @@ mod tests {
                     continue;
                 }
                 let text = String::from_utf8_lossy(&bytes);
-                for (i, line) in text.lines().enumerate() {
-                    // A tier-3 listing comment quotes the original IR; only code counts.
-                    let code = line.split("/*").next().unwrap_or("");
+                // A fallback comment quotes the Java form or the original IR; only code counts.
+                for (i, code) in common::kotlin_code(&text) {
                     for raw in [
                         "invokeSuspend",
                         "getCOROUTINE_SUSPENDED",
@@ -1121,5 +1118,89 @@ mod tests {
         assert_eq!(kdecl.ret.nullability, dexrs_types::Nullability::NotNull);
         assert!(!kdecl.ret.flexible);
         assert!(out.text.contains("fun useAll"));
+    }
+
+    /// Every body of a Kotlin unit gets a statement Kotlin cannot print, so each method falls
+    /// back while the Java pipeline still prints it: the comment shows that Java text
+    /// (`docs/KOTLIN.md` §6.1), and the method still counts as failed.
+    #[test]
+    fn a_failed_kotlin_method_shows_its_java_form() {
+        struct Break;
+        impl Pass for Break {
+            fn name(&self) -> &'static str {
+                "test-break-kotlin"
+            }
+            fn run(&self, u: &mut UnitAst, _f: &UnitFacts<'_>, _fuel: &mut Fuel) -> bool {
+                let mut changed = false;
+                for m in u.classes.iter_mut().flat_map(|c| &mut c.members) {
+                    let MemberAst::Method(m) = m else { continue };
+                    let raw = |s: &Stmt| matches!(s, Stmt::Monitor { .. });
+                    if m.has_no_body() || m.tier >= Tier::Listing || m.body.stmts.iter().any(raw) {
+                        continue;
+                    }
+                    let at =
+                        usize::from(matches!(m.body.stmts.first(), Some(Stmt::CtorCall { .. })));
+                    let obj = Expr::lit(dexrs_ast::Literal::Null, JType::Null);
+                    let monitor = Stmt::Monitor { enter: true, obj };
+                    m.body.stmts.insert(at, monitor);
+                    changed = true;
+                }
+                changed
+            }
+            fn targets(&self) -> &'static [IdiomTarget] {
+                &[IdiomTarget::Kotlin]
+            }
+        }
+        static BREAK: Break = Break;
+        const LABEL: &str = " * dex-rs: Java form of this method";
+
+        let artifact = common::open(&dexrs_testkit::fixtures_dir().join("kotlin-classes.dex"));
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let mut hooks = Hooks::none();
+        hooks.passes.push((&BREAK, PassScope::Body));
+        let print = |target: OutputTarget| {
+            let opts = DecompileOptions {
+                target,
+                ..DecompileOptions::default()
+            };
+            let plan = dexrs_decompile::plan(&program, &opts, &hooks);
+            let unit = |id| dexrs_decompile::decompile_unit(&program, &plan, id, &opts, &hooks);
+            plan.unit_ids()
+                .map(|id| unit(id).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let java: BTreeSet<String> = print(OutputTarget::Java)
+            .iter()
+            .flat_map(|u| u.text.lines().map(|l| l.trim().to_owned()))
+            .collect();
+        let (mut methods, mut constructors) = (0, 0);
+        for u in print(OutputTarget::Kotlin) {
+            let failed = u.methods.iter().filter(|m| m.tier >= Tier::Listing);
+            assert!(failed.clone().all(|m| !m.reasons.is_empty()));
+            let mut lines = u.text.lines();
+            let mut shown = 0;
+            while let Some(l) = lines.next() {
+                if !l.trim_start().starts_with(LABEL.trim_start()) {
+                    continue;
+                }
+                shown += 1;
+                for l in lines.by_ref().take_while(|l| l.trim() != "*/") {
+                    let l = l.trim_start().trim_start_matches('*').trim();
+                    let l = l.replace("/ *", "/*").replace("* /", "*/");
+                    assert!(java.contains(&l), "not in the Java output: {l}");
+                }
+                let end = lines.next().unwrap_or_default().trim();
+                assert!(
+                    end.starts_with("throw UnsupportedOperationException(\"dex-rs: ")
+                        || end == "if (true) {",
+                    "{end}"
+                );
+            }
+            assert!(shown <= failed.count());
+            methods += shown;
+            constructors += u.text.matches(") : super(").count();
+        }
+        assert!(methods > 20 && constructors > 0, "{methods} {constructors}");
     }
 }

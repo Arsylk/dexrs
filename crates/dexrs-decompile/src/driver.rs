@@ -9,6 +9,7 @@
 //! `Bottom` type ends at the listing tier. In debug builds a panic in a method's stages is
 //! caught and reported with the method's name, and the method goes to the bytecode tier.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,7 @@ use crate::annotations::{self, ClassAnnotations, Val};
 use crate::enum_order::OnDemand;
 use crate::error::DecompileError;
 use crate::finish::{self, FinishRounds};
+use crate::java_forms::JavaForms;
 use crate::kotlin_plan;
 use crate::kotlin_report::KotlinUnitSummary;
 use crate::names::{binary_name, jtype_of, method_kind};
@@ -250,9 +252,27 @@ pub(crate) struct Cx<'p, 'a> {
     /// `false` during `export` where Kotlin units are assembled via `assemble_group` using
     /// `KotlinUnitOutput::{body_nav, import_targets}` directly.
     pub build_kotlin_file_nav: bool,
+    /// Whether a batch runs the unit, which gates its per-method parallelism.
+    pub in_batch: bool,
+    /// The Java forms of a Kotlin unit's methods, made when the first of them falls back
+    /// ([`java_form`](Self::java_form)).
+    pub java_forms: OnceCell<JavaForms>,
 }
 
 impl Cx<'_, '_> {
+    /// The comment text showing method `m` of a Kotlin unit, which fell back, as the Java
+    /// pipeline prints it (`docs/DECOMPILE.md` §11); `None` in a Java unit and for a method
+    /// that has no Java form either. The first call prints the unit as Java, once.
+    pub(crate) fn java_form(&self, m: MethodId) -> Option<&str> {
+        // A method without an IR (forced, or its lift failed) falls back in Java too.
+        if self.target != IdiomTarget::Kotlin || self.facts_ir(m).is_none() {
+            return None;
+        }
+        self.java_forms
+            .get_or_init(|| JavaForms::of(self, &java_unit(self)))
+            .get(m)
+    }
+
     /// The `kir_of` IR of `ir` (`ir_of(m)`) in a Kotlin unit, or `ir` unchanged in a Java
     /// unit (`docs/KOTLIN.md` §3.1, §7).
     pub(crate) fn kotlin_ir(&self, ir: MethodIr) -> MethodIr {
@@ -448,13 +468,70 @@ fn unit_output(
     build_kotlin_file_nav: bool,
     in_batch: bool,
 ) -> UnitOutput {
-    let Some(up) = plan.unit(unit) else {
-        return empty_output(unit);
-    };
     let target = if plan.kotlin().is_some_and(|k| k.is_kotlin_unit(unit)) {
         IdiomTarget::Kotlin
     } else {
         IdiomTarget::Java
+    };
+    unit_output_as(
+        program,
+        plan,
+        unit,
+        opts,
+        hooks,
+        irs,
+        build_kotlin_file_nav,
+        in_batch,
+        target,
+    )
+}
+
+/// The Kotlin unit of `cx` printed as Java, for the comments of its fallback methods: the
+/// Java pipeline from the lift on, under the same plan and budgets. It collects no
+/// navigation data and prints no analyst comments (the Kotlin text has its own), and a
+/// verifier that only reports does not run.
+pub(crate) fn java_unit(cx: &Cx<'_, '_>) -> UnitOutput {
+    let mut opts = cx.opts.clone();
+    opts.nav = false;
+    opts.local_nav = false;
+    opts.user_comments = None;
+    opts.print.nav = false;
+    opts.print.local_nav = false;
+    opts.print.user_comments = None;
+    if opts.verify == Some(VerifyMode::Report) {
+        opts.verify = Some(VerifyMode::Off);
+    }
+    unit_output_as(
+        cx.program,
+        cx.plan,
+        cx.unit,
+        &opts,
+        cx.hooks,
+        cx.irs,
+        false,
+        cx.in_batch,
+        IdiomTarget::Java,
+    )
+}
+
+/// [`unit_output`] in the language `target`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "what unit_output takes, and the language"
+)]
+fn unit_output_as(
+    program: &Program<'_>,
+    plan: &Plan,
+    unit: UnitId,
+    opts: &DecompileOptions,
+    hooks: &Hooks<'_>,
+    irs: &StageIrs<'_>,
+    build_kotlin_file_nav: bool,
+    in_batch: bool,
+    target: IdiomTarget,
+) -> UnitOutput {
+    let Some(up) = plan.unit(unit) else {
+        return empty_output(unit);
     };
     // The classes' information, record shapes included (their constructors and `toString`
     // are lifted and read): unit-wide work, shared out like the signatures'.
@@ -769,6 +846,8 @@ fn unit_output(
             .unwrap_or_else(|| VerifyMode::default_for(target)),
         inversions,
         build_kotlin_file_nav,
+        in_batch,
+        java_forms: OnceCell::new(),
     };
     let done = finish::run(&mut cx, &mut states, &mut budgets_hit);
     // The signatures and the classes' information were built for the whole unit: their
