@@ -20,6 +20,7 @@ use dexrs_types::Nullability;
 
 use crate::km::{KmModality, KmVisibility};
 use crate::pass::exprs::{stmt_for_each_child_list_mut, stmt_for_each_expr_mut, type_desc};
+use crate::pass::metadata::km_ast::jvm_body_modifiers;
 use crate::pass::{KotlinRow, RowScope};
 use crate::plan::{DefaultStub, DefaultStubKind, KotlinPlanned, RuntimeRole};
 
@@ -812,6 +813,13 @@ fn ensure_method_kotlin_decl(
             Vec::new(),
             Vec::new(),
         )
+    };
+
+    let (modality, flags) = jvm_body_modifiers(target.access, modifiers.modality, modifiers.flags);
+    let modifiers = KModifiers {
+        modality,
+        flags,
+        ..modifiers
     };
 
     let slot_to_ktype = |jty: &JType, slot_idx: usize| -> KType {

@@ -18,6 +18,7 @@ use dexrs_model::{ClassDef, ClassId, FieldId, MethodId, Program, TypeId};
 use crate::km::{KmClassKind, KmModality, KmProperty, KmVisibility};
 use crate::metadata::KotlinMetadata;
 use crate::pass::metadata::km_ast::{is_kotlin_class_in_kotlin_unit, planned_of, prop_id};
+use crate::pass::properties::has_native_accessor;
 use crate::plan::facts::PropertyGroup;
 use crate::plan::index::MemberDeclKind;
 use crate::plan::{KotlinPlanned, KotlinProgram, shape};
@@ -662,6 +663,9 @@ fn accessor_requires_plain_fn(
     km_prop: &KmProperty,
     group: &PropertyGroup,
 ) -> bool {
+    if has_native_accessor(program, km_prop, group) {
+        return true;
+    }
     let Some(def) = program.get_class_by_id(cid) else {
         return true;
     };

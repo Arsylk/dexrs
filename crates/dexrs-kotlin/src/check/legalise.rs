@@ -4552,8 +4552,9 @@ fn surely_non_null_helpers(unit: &UnitAst, fuel: &mut Fuel) -> BTreeSet<MethodId
 }
 
 /// Whether `e` calls a JVM-only helper of this unit whose every `return` yields a value that is
-/// never `null`: `!!` on its result never throws, so it is exact in any slot.
-fn call_surely_non_null(_scope: &Scope<'_>, e: &Expr) -> bool {
+/// never `null`, or `Arrays.copyOf` / `copyOfRange` (kotlinc's copy of a spread array), which
+/// return a new array or throw: `!!` on the result never throws, so it is exact in any slot.
+fn call_surely_non_null(scope: &Scope<'_>, e: &Expr) -> bool {
     let ExprKind::Call {
         target: InvokeTarget::Method(m),
         ..
@@ -4561,7 +4562,12 @@ fn call_surely_non_null(_scope: &Scope<'_>, e: &Expr) -> bool {
     else {
         return false;
     };
+    let s = scope.program().symbols();
     NON_NULL_HELPERS.with(|h| h.borrow().contains(m))
+        || s.get_method(*m).is_some_and(|sym| {
+            s.type_desc(sym.class) == "Ljava/util/Arrays;"
+                && matches!(s.get_string(sym.name), Some("copyOf" | "copyOfRange"))
+        })
 }
 
 fn surely_non_null_value(v: &Expr, depth: usize) -> bool {
@@ -5409,7 +5415,9 @@ fn maybe_not_null_in_slot(
         return false;
     }
     if let ExprKind::Cast { ty, e: inner } = &e.kind {
-        if !ty.is_primitive() && cx.ty(inner, env).null == Null::NotNull {
+        if !ty.is_primitive()
+            && (cx.ty(inner, env).null == Null::NotNull || call_surely_non_null(cx.scope, inner))
+        {
             if let ExprKind::Cast { ty, e: inner } =
                 std::mem::replace(&mut e.kind, ExprKind::Lit(Literal::Null))
             {
@@ -7941,10 +7949,52 @@ fn take_fresh_array_elems(e: Expr) -> Vec<Expr> {
     }
 }
 
+/// Whether the framework method `name` with descriptor `desc` of the class `class_desc` takes a
+/// `null` vararg array to mean no arguments, as its documentation says: the call without the
+/// vararg, which passes an empty array, does the same.
+#[must_use]
+pub fn null_vararg_is_empty(class_desc: &str, name: &str, desc: &str) -> bool {
+    matches!(
+        (class_desc, name, desc),
+        (
+            "Ljava/lang/Class;",
+            "getMethod" | "getDeclaredMethod",
+            "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;"
+        ) | (
+            "Ljava/lang/Class;",
+            "getConstructor" | "getDeclaredConstructor",
+            "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;"
+        ) | (
+            "Ljava/lang/reflect/Method;",
+            "invoke",
+            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;"
+        ) | (
+            "Ljava/lang/reflect/Constructor;",
+            "newInstance",
+            "([Ljava/lang/Object;)Ljava/lang/Object;"
+        )
+    )
+}
+
+/// Whether `arg`, passed to the vararg slot of `method`, is a literal `null` that means no
+/// arguments ([`null_vararg_is_empty`]).
+fn is_empty_null_vararg(symbols: &dexrs_model::Symbols, method: MethodId, arg: &Expr) -> bool {
+    matches!(
+        dexrs_idioms::walk::strip_casts(arg).kind,
+        ExprKind::Lit(Literal::Null)
+    ) && symbols.get_method(method).is_some_and(|m| {
+        null_vararg_is_empty(
+            symbols.type_desc(m.class),
+            symbols.get_string(m.name).unwrap_or(""),
+            &symbols.proto_descriptor(m.proto),
+        )
+    })
+}
+
 /// Splices a fresh array literal passed to the `vararg` slot of method `m` (Java or Kotlin,
-/// static or instance) into separate arguments when no other method of that name in `m`'s class
-/// could take the spliced argument list (Kotlin prefers a non-`vararg` overload, which the
-/// original did not call).
+/// static or instance), or a `null` there that means no arguments, into separate arguments when
+/// no other method of that name in `m`'s class could take the spliced argument list (Kotlin
+/// prefers a non-`vararg` overload, which the original did not call).
 fn splice_vararg_literal(cx: &Cx<'_, '_>, method: MethodId, args: &mut Vec<Expr>) -> bool {
     let program = cx.program();
     let symbols = program.symbols();
@@ -7963,7 +8013,13 @@ fn splice_vararg_literal(cx: &Cx<'_, '_>, method: MethodId, args: &mut Vec<Expr>
     if args.is_empty() || args.len() != proto.params.len() {
         return false;
     }
-    let Some(n) = args.last().and_then(|l| fresh_array_elems(symbols, l)) else {
+    let Some(n) = args.last().and_then(|l| {
+        if is_empty_null_vararg(symbols, method, l) {
+            Some(0)
+        } else {
+            fresh_array_elems(symbols, l)
+        }
+    }) else {
         return false;
     };
     let fixed = args.len() - 1;

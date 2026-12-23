@@ -147,7 +147,7 @@ impl Drop for CacheLease {
     }
 }
 
-pub use legalise::legalise;
+pub use legalise::{legalise, null_vararg_is_empty};
 pub use names::kotlin_member_name;
 pub use typing::cast_prints_non_null;
 

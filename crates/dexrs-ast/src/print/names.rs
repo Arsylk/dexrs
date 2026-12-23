@@ -79,6 +79,9 @@ pub(crate) struct NameInputs<'a> {
     pub kotlin: bool,
     /// Whether this code is a Kotlin property accessor body (`field` is reserved there).
     pub in_accessor: bool,
+    /// Kotlin: the properties that fields back; an access to such a field prints the
+    /// property's name.
+    pub field_props: Option<&'a HashMap<FieldId, super::kotlin::FieldProp<'a>>>,
 }
 
 /// Names the locals of a piece of code: `params` (in order), then everything `stmts` and
@@ -132,7 +135,15 @@ pub(crate) fn name_locals_with_blocks(
     let statics: HashSet<Box<str>> = pre
         .statics
         .iter()
-        .map(|f| inputs.aliases.field_name(inputs.symbols, *f).into())
+        .flat_map(|f| {
+            let prop = inputs.field_props.and_then(|p| p.get(f));
+            let own = prop
+                .is_none_or(|p| !p.write)
+                .then(|| inputs.aliases.field_name(inputs.symbols, *f));
+            [prop.map(|p| p.name), own]
+        })
+        .flatten()
+        .map(Into::into)
         .collect();
     let mut hoisted = HashSet::new();
     for (a, init_locals, end, inline) in &pre.fors {

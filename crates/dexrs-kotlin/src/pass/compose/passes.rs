@@ -30,6 +30,7 @@ use crate::pass::lambdas::fold::{
     find_instance_field, for_each_expr_child_mut, is_safe_capture, is_unbox_method, kotlin_plan,
     next_label, stmts_to_kblock, unwrap_box_expr, visit_stmt_children_mut, visit_stmt_exprs_mut,
 };
+use crate::pass::metadata::km_ast::jvm_body_modifiers;
 use crate::plan::KotlinPlanned;
 
 // --- Pass structs and static instances (in §4.4 table order) ---
@@ -310,6 +311,7 @@ fn build_fun_decl_from_jvm(
     if is_override {
         flags = flags.with(KFlags::OVERRIDE);
     }
+    let (modality, flags) = jvm_body_modifiers(m.access, modality, flags);
     let mut jvm = Vec::new();
     let is_companion = kp.program.facts().companions().contains_key(&class_id)
         || (kp.program.options().stripped != crate::plan::StrippedKotlinMode::Off
@@ -497,6 +499,7 @@ fn build_fun_decl_from_km(
     if is_overriding_method(facts.program, class_ty, m) {
         flags = flags.with(KFlags::OVERRIDE);
     }
+    let (modality, flags) = jvm_body_modifiers(m.access, modality, flags);
     let modifiers = KModifiers {
         visibility,
         modality,

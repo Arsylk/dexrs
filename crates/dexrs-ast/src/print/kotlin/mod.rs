@@ -27,9 +27,9 @@ mod statics;
 mod stmt;
 mod types;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use dexrs_model::{MethodId, Symbols, TypeId};
+use dexrs_model::{FieldId, MethodId, Symbols, TypeId};
 
 use super::{PrintContext, Printer};
 use crate::env::NameEnv;
@@ -474,14 +474,17 @@ pub fn mapped_builtin(symbols: &Symbols, env: &NameEnv, m: MethodId) -> Option<M
 pub fn print_kotlin(unit: &UnitAst, ctx: &PrintContext<'_>) -> KotlinOutput {
     let mut dry = Printer::new(unit, ctx, false);
     dry.kt = true;
+    dry.ktp.field_props = field_props(unit);
     dry.kt_unit();
     let referenced = std::mem::take(&mut dry.referenced);
     let mut heads = std::mem::take(&mut dry.heads);
     let top_targets = std::mem::take(&mut dry.top_targets);
+    let field_props = std::mem::take(&mut dry.ktp.field_props);
     drop(dry);
 
     let mut p = Printer::new(unit, ctx, true);
     p.kt = true;
+    p.ktp.field_props = field_props;
     p.top_targets = top_targets;
     p.kt_decide_imports(&referenced);
     heads.extend(p.unit_names.iter().cloned());
@@ -549,6 +552,39 @@ pub(super) struct KtPrint<'a> {
     pub static_owners: BTreeSet<TypeId>,
     /// The `init` block of a companion holding leftover statics, while it prints.
     pub(self) static_init: Option<statics::StaticInitScope>,
+    /// The properties the unit declares, by backing field.
+    pub field_props: HashMap<FieldId, FieldProp<'a>>,
+}
+
+/// The property a field backs, as its declaration prints it: an access to the field names it so.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::print) struct FieldProp<'a> {
+    /// The property's name.
+    pub name: &'a str,
+    /// Whether reading the property reads the field (it has no custom getter).
+    pub read: bool,
+    /// Whether writing the property writes the field and does nothing else (it has no custom
+    /// accessor).
+    pub write: bool,
+}
+
+/// The properties `unit` declares, by backing field. A delegated property's field holds the
+/// delegate, not the value, so an access to it is not the property's.
+fn field_props(unit: &UnitAst) -> HashMap<FieldId, FieldProp<'_>> {
+    unit.classes
+        .iter()
+        .filter_map(|c| c.kotlin.as_deref())
+        .flat_map(|k| &k.properties)
+        .filter(|p| p.delegate.is_none())
+        .filter_map(|p| {
+            let prop = FieldProp {
+                name: &p.name,
+                read: p.get_body.is_none(),
+                write: p.get_body.is_none() && p.set_body.is_none(),
+            };
+            Some((p.field?, prop))
+        })
+        .collect()
 }
 
 impl Printer<'_> {

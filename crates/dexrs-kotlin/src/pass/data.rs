@@ -16,10 +16,10 @@ use dexrs_ir::{
 use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, Program, TypeId};
 
 use super::metadata::km_ast::{
-    OverrideCache, class_tp_scope, ensure_class_kotlin, hidden_by, ir_has_handlers,
-    java_string_hash, km_modality, km_to_ktype, km_type_params, km_visibility, merge_locals,
-    planned_of, printed_fq_name, prop_id, remap_stmts_locals, rewrite_all_unit_exprs_fuel,
-    substitute_local_in_stmts,
+    OverrideCache, class_tp_scope, ensure_class_kotlin, fun_type_params, hidden_by,
+    ir_has_handlers, java_string_hash, jvm_body_modifiers, km_modality, km_to_ktype, km_visibility,
+    merge_locals, planned_of, printed_fq_name, prop_id, remap_stmts_locals,
+    rewrite_all_unit_exprs_fuel, substitute_local_in_stmts,
 };
 use super::{KotlinRow, RowScope};
 use crate::km::{KmClass, KmClassKind, KmFunction, KmMemberKind};
@@ -2633,7 +2633,7 @@ fn fold_value_class(
                 m.access = m.access.without(AccessFlags::STATIC);
 
                 let fn_scope = scope.with(&kf.type_parameters);
-                let type_params = km_type_params(s, &fn_scope, &kf.type_parameters);
+                let type_params = fun_type_params(s, &fn_scope, m.access, &kf);
                 let mut flags = KFlags::NONE;
                 if kf.flags.is_inline() {
                     flags = flags.with(KFlags::INLINE);
@@ -2660,11 +2660,13 @@ fn fold_value_class(
                     flags = flags.with(KFlags::OVERRIDE);
                 }
                 let ret = km_to_ktype(s, &fn_scope, &kf.return_type, m.ret.is_void(), Some(&m.ret));
+                let (modality, flags) =
+                    jvm_body_modifiers(m.access, km_modality(kf.flags.modality()), flags);
                 m.kotlin = Some(Box::new(KotlinFunDecl {
                     name: kf.name.as_str().into(),
                     modifiers: KModifiers {
                         visibility: km_visibility(kf.flags.visibility()),
-                        modality: km_modality(kf.flags.modality()),
+                        modality,
                         flags,
                         jvm: Vec::new(),
                     },

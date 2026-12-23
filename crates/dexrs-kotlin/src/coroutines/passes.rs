@@ -26,7 +26,7 @@ use super::invert::{
     unwrap_synthetic_suspend_forwarder_with,
 };
 use super::merged::{MergedMachineKind, merged_machine_info_in_unit};
-use crate::km::{KmFunction, KmModality, KmVisibility};
+use crate::km::{KmFunction, KmVisibility};
 use crate::metadata::KotlinMetadata;
 use crate::pass::lambdas::fold::{
     ChildMut, InlineSubst, MAX_DEPTH, apply_subst_stmts, const_i64, copy_locals_into, final_locals,
@@ -35,8 +35,8 @@ use crate::pass::lambdas::fold::{
     stmts_to_kblock, visit_stmt_children_mut, visit_stmt_exprs_mut,
 };
 use crate::pass::metadata::km_ast::{
-    OverrideCache, TpScope, class_tp_scope, collect_used_locals_in_stmts, km_to_ktype,
-    km_type_params,
+    OverrideCache, TpScope, class_tp_scope, collect_used_locals_in_stmts, fun_type_params,
+    jvm_body_modifiers, km_modality, km_to_ktype,
 };
 use crate::plan::{KotlinPlanned, KotlinProgram, MachineKind, RuntimeMap, RuntimeRole, shape};
 
@@ -3616,7 +3616,7 @@ fn build_suspend_fun_decl(
 
     let class_scope = class_tp_scope(program, kp, class_id);
     let fn_scope = class_scope.with(&kf.type_parameters);
-    let type_params = km_type_params(s, &fn_scope, &kf.type_parameters);
+    let type_params = fun_type_params(s, &fn_scope, m.access, &kf);
 
     let (receiver, receiver_local, val_offset) = if let Some(r_km) = &kf.receiver_parameter_type {
         let p0 = m.params.first()?;
@@ -3700,15 +3700,13 @@ fn build_suspend_fun_decl(
         Some(KmVisibility::Internal) => KVisibility::Internal,
         _ => KVisibility::Public,
     };
-    let mut modality = match kf.flags.modality() {
-        KmModality::Final => Modality::Final,
-        KmModality::Open => Modality::Open,
-        KmModality::Abstract => Modality::Abstract,
-        KmModality::Sealed => Modality::Sealed,
-    };
-    if m.has_no_body() && !kf.flags.is_external() {
-        modality = Modality::Abstract;
-    } else if is_iface && modality == Modality::Final && visibility != KVisibility::Private {
+    let (mut modality, flags) =
+        jvm_body_modifiers(m.access, km_modality(kf.flags.modality()), flags);
+    if !m.has_no_body()
+        && is_iface
+        && modality == Modality::Final
+        && visibility != KVisibility::Private
+    {
         modality = Modality::Open;
     }
 
@@ -3856,9 +3854,7 @@ fn build_suspend_fun_decl_jvm_fallback(
     let class_is_final = program
         .get_class_by_id(class_id)
         .is_some_and(|cd| cd.access.is_final());
-    let modality = if m.has_no_body() {
-        Modality::Abstract
-    } else if (is_iface && visibility != KVisibility::Private)
+    let modality = if (is_iface && visibility != KVisibility::Private)
         || (!m.access.is_final()
             && !m.access.is_static()
             && !m.access.is_private()
@@ -3868,6 +3864,7 @@ fn build_suspend_fun_decl_jvm_fallback(
     } else {
         Modality::Final
     };
+    let (modality, flags) = jvm_body_modifiers(m.access, modality, flags);
 
     let mut jvm = Vec::new();
     if m.access.is_declared_synchronized() || (m.access.is_synchronized() && m.access.is_native()) {

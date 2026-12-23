@@ -91,6 +91,7 @@ pub mod wire;
 pub use check::{
     KotlinTypeError, KotlinTypeErrorKind, cast_prints_non_null, check_kotlin, check_kotlin_expr,
     check_kotlin_with_fuel, kotlin_member_name, kotlin_type, kotlin_type_with_fuel, legalise,
+    null_vararg_is_empty,
 };
 pub use cx::{FALLBACK_PREFIX, KotlinRefusal, KotlinStage, OwnerSet, PlanCx};
 pub use dex::{MAX_HEADER_SIZE, METADATA_DESCRIPTOR, read_header, read_metadata};
@@ -114,6 +115,7 @@ pub use metadata::{
     SYNTHETIC_CLASS_KIND,
 };
 pub use names::{JvmNameResolver, PREDEFINED_STRINGS};
+pub use pass::properties::field_property;
 pub use pass::{KotlinRow, NoOpRow, RowPlace, RowScope, early, late, passes};
 pub use plan::{
     CandidateCounts, Census, CensusEntry, ClassMeta, Construct, DefaultStub, DefaultStubKind,

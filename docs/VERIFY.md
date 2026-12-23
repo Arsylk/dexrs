@@ -240,6 +240,12 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
     fix. A call of the `stringPlus` role on `(a, b)` is the concat chain of
     `a` and `b` (`stringPlus` is `self + other`, and kotlinc 2.4.21 compiles `a + b` to the
     chain).
+15. **Empty reflective varargs (Kotlin).** A new array of length 0 used only as the vararg of
+    `Class.getMethod`, `getDeclaredMethod`, `getConstructor` or `getDeclaredConstructor`,
+    `Method.invoke` or `Constructor.newInstance` is `null`: these exact methods document `null`
+    as no arguments (`dexrs_kotlin::null_vararg_is_empty`), and Kotlin output leaves such an
+    argument out (`docs/KOTLIN.md` §3.3). A null check (rule 10) of the result of
+    `Arrays.copyOf` or `copyOfRange` is dropped, since both return a new array or throw.
 
 ## 4. Isomorphic modulo names
 

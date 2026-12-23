@@ -80,6 +80,7 @@ struct KotlinEnv {
     properties: BTreeMap<PropertyId, Box<str>>,
     property_owners: BTreeMap<PropertyId, TypeId>,
     property_members: BTreeMap<PropertyId, PropertyMembers>,
+    field_properties: BTreeMap<FieldId, Box<str>>,
     external_nested: BTreeSet<TypeId>,
     param_flags: BTreeMap<(MethodId, usize), crate::kotlin::KFlags>,
     param_unsafe_variance: BTreeSet<(MethodId, usize)>,
@@ -106,6 +107,7 @@ impl NameEnv {
                 properties: BTreeMap::new(),
                 property_owners: BTreeMap::new(),
                 property_members: BTreeMap::new(),
+                field_properties: BTreeMap::new(),
                 external_nested: BTreeSet::new(),
                 param_flags: BTreeMap::new(),
                 param_unsafe_variance: BTreeSet::new(),
@@ -274,6 +276,20 @@ impl NameEnv {
         p: PropertyId,
     ) -> Option<(Option<FieldId>, Option<MethodId>, Option<MethodId>)> {
         self.kotlin.property_members.get(&p).copied()
+    }
+
+    /// Kotlin: records the printed name of the property whose backing field a reference to `f`
+    /// reaches, when the unit being printed does not say so itself: the property belongs to
+    /// another unit, or `f` names the field through a subclass. (A field of a property the unit
+    /// declares takes the declaration's name without this.)
+    pub fn add_kotlin_field_property(&mut self, f: FieldId, name: &str) {
+        self.kotlin.field_properties.insert(f, name.into());
+    }
+
+    /// The property name recorded for field `f` ([`NameEnv::add_kotlin_field_property`]).
+    #[must_use]
+    pub fn kotlin_field_property(&self, f: FieldId) -> Option<&str> {
+        self.kotlin.field_properties.get(&f).map(|s| &**s)
     }
 
     /// Records `ty` as an interface (an annotation type included).
