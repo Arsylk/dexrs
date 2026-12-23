@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use dexrs_ast::{
-    ClassAst, Expr, ExprKind, JType, KBlock, KFlags, KInit, KNull, KParam, LabelId, LocalId,
-    MemberAst, MethodAst, MethodKind, RangeKind, Stmt,
+    ClassAst, Expr, ExprKind, JType, KBlock, KFlags, KInit, KNull, KParam, KVisibility, LabelId,
+    LocalId, MemberAst, MethodAst, MethodKind, RangeKind, Stmt,
 };
 use dexrs_ir::{
     BinOp, Cond, ConstValue, ExternMethod, Fuel, InvokeKind, InvokeTarget, NumKind, TypeHint,
@@ -734,7 +734,13 @@ pub(crate) fn emit_kotlin_entry<'a>(
 
     // Emit parameter non-null checks for Kotlin parameters printed non-null (§2.2, §4.8).
     // (Skip private/synthetic methods where kotlinc does not emit checks; D6(a) handles R8!)
-    let emit_checks = !m.access.is_private() && !m.access.is_synthetic();
+    // The visibility is the printed one: an `@InlineOnly` function is `private` in the class
+    // file but is declared, prints and recompiles as a public `inline fun` with its checks.
+    let is_private = m.kotlin.as_deref().map_or_else(
+        || m.access.is_private(),
+        |kd| kd.modifiers.visibility == KVisibility::Private,
+    );
+    let emit_checks = !is_private && !m.access.is_synthetic();
     if emit_checks {
         if let Some(kd) = m.kotlin.as_deref() {
             // Extension receiver check.
@@ -877,7 +883,9 @@ fn emit_kparam_null_check(
         .local(p.local)
         .and_then(|d| d.kotlin.as_ref())
         .is_some_and(|kl| kl.ty.null() == KNull::NotNull && !matches!(kl.ty.ty, JType::Prim(_)));
-    let param_not_null = p.ty.null() == KNull::NotNull && !matches!(p.ty.ty, JType::Prim(_));
+    // The type of a `vararg` parameter is its element's; the array itself is never nullable.
+    let param_not_null =
+        p.vararg || (p.ty.null() == KNull::NotNull && !matches!(p.ty.ty, JType::Prim(_)));
     if !param_not_null && !loc_not_null {
         return Ok(());
     }

@@ -164,6 +164,95 @@ impl<'a, 'b> MethodLowerer<'a, 'b> {
 }
 
 impl<'a> MethodLowerer<'a, '_> {
+    /// The object a `synchronized` method locks: `this`, or the class of a static method.
+    fn method_lock(&mut self, fuel: &mut Fuel) -> Option<DraftVal> {
+        if self.this_val.is_some() {
+            return self.this_val;
+        }
+        let cls_ty = self.cx.symbols().lookup_type("Ljava/lang/Class;");
+        self.ssa
+            .emit_const(
+                ConstValue::Class(self.class.ty),
+                cls_ty.map_or(TypeHint::Ref, TypeHint::Exact),
+                cls_ty,
+                None,
+                fuel,
+            )
+            .ok()
+    }
+
+    /// Lowers the body of a `synchronized` method as d8 writes one: `monitor-enter lock`, the
+    /// `body` (which completes with `implicit_return` when it falls through) with the monitor
+    /// released on each way out, and a handler that releases it and rethrows.
+    fn lower_under_method_lock(
+        &mut self,
+        lock: DraftVal,
+        fuel: &mut Fuel,
+        body: impl FnOnce(&mut Self, &mut Fuel) -> Result<(), Unverified>,
+        implicit_return: impl FnOnce(&mut Self, &mut Fuel) -> Result<(), Unverified>,
+    ) -> Result<(), Unverified> {
+        let lock_ty = self.ssa.val_type(lock);
+        let lock_var = self
+            .ssa
+            .fresh_var(lock_ty.map_or(TypeHint::Ref, TypeHint::Exact), lock_ty);
+        self.ssa.write_var(lock_var, lock);
+        self.ssa
+            .emit(DraftOp::MonitorEnter { obj: lock }, None, fuel)
+            .map_err(ssa_to_unverified)?;
+        let outer_try_depth = self.ssa.try_depth();
+        let mon_handler = self.ssa.new_block(fuel).map_err(ssa_to_unverified)?;
+        self.ssa.push_try(vec![ActiveCatch {
+            ty: None,
+            handler: mon_handler,
+        }]);
+        self.cleanup_stack.push(CleanupFrame::Monitor {
+            lock_var,
+            prov: None,
+            try_depth: outer_try_depth,
+        });
+
+        body(self, fuel)?;
+
+        self.cleanup_stack.pop();
+        self.ssa.pop_try(fuel).map_err(ssa_to_unverified)?;
+        if self.ssa.current_block().is_some() {
+            let lv_end = self
+                .ssa
+                .read_var(lock_var, fuel)
+                .map_err(ssa_to_unverified)?;
+            self.ssa
+                .emit(DraftOp::MonitorExit { obj: lv_end }, None, fuel)
+                .map_err(ssa_to_unverified)?;
+            implicit_return(self, fuel)?;
+        }
+
+        self.ssa
+            .seal_block(mon_handler, fuel)
+            .map_err(ssa_to_unverified)?;
+        self.ssa.switch_to(mon_handler);
+        let throwable = self.cx.program.throwable_type();
+        let exc_v = self
+            .ssa
+            .emit_exception(
+                mon_handler,
+                TypeHint::Exact(throwable),
+                Some(throwable),
+                None,
+                fuel,
+            )
+            .map_err(ssa_to_unverified)?;
+        let lv_h = self
+            .ssa
+            .read_var(lock_var, fuel)
+            .map_err(ssa_to_unverified)?;
+        self.ssa
+            .emit(DraftOp::MonitorExit { obj: lv_h }, None, fuel)
+            .map_err(ssa_to_unverified)?;
+        self.ssa
+            .terminate_throw(exc_v, None, fuel)
+            .map_err(ssa_to_unverified)
+    }
+
     /// Guards recursive lowering calls with [`MAX_LOWER_DEPTH`], always decrementing on exit.
     pub(crate) fn with_depth<T>(
         &mut self,
@@ -507,7 +596,16 @@ impl<'a> MethodLowerer<'a, '_> {
                                 let is_kotlin_callee =
                                     self.cx.symbols().get_method(*mid).is_some_and(|ms| {
                                         let d = self.cx.symbols().type_desc(ms.class);
-                                        d.starts_with("Lkotlin/")
+                                        // `Reflection`, `Intrinsics` and their neighbours are
+                                        // Java sources of the stdlib: no `@Metadata`.
+                                        let is_java_runtime = d
+                                            .starts_with("Lkotlin/jvm/internal/")
+                                            && self
+                                                .cx
+                                                .program
+                                                .class(ms.class)
+                                                .is_some_and(|c| !kp.is_kotlin_class(c.id));
+                                        (d.starts_with("Lkotlin/") && !is_java_runtime)
                                             || d.starts_with("Lkotlinx/")
                                             || (d == "Ljava/util/Iterator;"
                                                 && self.cx.symbols().get_string(ms.name)
@@ -2885,91 +2983,17 @@ pub(crate) fn lower_method<'a>(
             entry_has_method_lock(&ref_ir, class.ty, this_val.is_some(), &m.body.stmts)
         });
         if has_explicit_mon {
-            let lock_val = if let Some(tv) = lowerer.this_val {
-                Some(tv)
-            } else {
-                let cls_ty = cx.symbols().lookup_type("Ljava/lang/Class;");
-                lowerer
-                    .ssa
-                    .emit_const(
-                        ConstValue::Class(class.ty),
-                        cls_ty.map_or(TypeHint::Ref, TypeHint::Exact),
-                        cls_ty,
-                        None,
-                        fuel,
-                    )
-                    .ok()
-            };
-            if let Some(lv) = lock_val {
-                let lock_ty = lowerer.ssa.val_type(lv);
-                let lock_var = lowerer
-                    .ssa
-                    .fresh_var(lock_ty.map_or(TypeHint::Ref, TypeHint::Exact), lock_ty);
-                lowerer.ssa.write_var(lock_var, lv);
-                lowerer
-                    .ssa
-                    .emit(DraftOp::MonitorEnter { obj: lv }, None, fuel)
-                    .map_err(ssa_to_unverified)?;
-                let outer_try_depth = lowerer.ssa.try_depth();
-                let mon_handler = lowerer.ssa.new_block(fuel).map_err(ssa_to_unverified)?;
-                lowerer.ssa.push_try(vec![ActiveCatch {
-                    ty: None,
-                    handler: mon_handler,
-                }]);
-                lowerer.cleanup_stack.push(CleanupFrame::Monitor {
-                    lock_var,
-                    prov: None,
-                    try_depth: outer_try_depth,
-                });
-
-                lowerer.lower_stmts(&m.body.stmts, fuel)?;
-
-                lowerer.cleanup_stack.pop();
-                lowerer.ssa.pop_try(fuel).map_err(ssa_to_unverified)?;
-                if lowerer.ssa.current_block().is_some() {
-                    let lv_end = lowerer
-                        .ssa
-                        .read_var(lock_var, fuel)
-                        .map_err(ssa_to_unverified)?;
-                    lowerer
-                        .ssa
-                        .emit(DraftOp::MonitorExit { obj: lv_end }, None, fuel)
-                        .map_err(ssa_to_unverified)?;
-                    lowerer
-                        .ssa
-                        .terminate_return(None, None)
-                        .map_err(ssa_to_unverified)?;
-                }
-
-                lowerer
-                    .ssa
-                    .seal_block(mon_handler, fuel)
-                    .map_err(ssa_to_unverified)?;
-                lowerer.ssa.switch_to(mon_handler);
-                let throwable = cx.program.throwable_type();
-                let exc_v = lowerer
-                    .ssa
-                    .emit_exception(
-                        mon_handler,
-                        TypeHint::Exact(throwable),
-                        Some(throwable),
-                        None,
-                        fuel,
-                    )
-                    .map_err(ssa_to_unverified)?;
-                let lv_h = lowerer
-                    .ssa
-                    .read_var(lock_var, fuel)
-                    .map_err(ssa_to_unverified)?;
-                lowerer
-                    .ssa
-                    .emit(DraftOp::MonitorExit { obj: lv_h }, None, fuel)
-                    .map_err(ssa_to_unverified)?;
-                lowerer
-                    .ssa
-                    .terminate_throw(exc_v, None, fuel)
-                    .map_err(ssa_to_unverified)?;
-
+            if let Some(lv) = lowerer.method_lock(fuel) {
+                lowerer.lower_under_method_lock(
+                    lv,
+                    fuel,
+                    |low, fuel| low.lower_stmts(&m.body.stmts, fuel),
+                    |low, _| {
+                        low.ssa
+                            .terminate_return(None, None)
+                            .map_err(ssa_to_unverified)
+                    },
+                )?;
                 return lowerer.ssa.finish(fuel).map_err(ssa_to_unverified);
             }
         }
@@ -3229,10 +3253,11 @@ pub(crate) fn lower_method_kotlin<'a>(
         non_null_locals: std::collections::BTreeSet::new(),
     };
 
-    crate::kotlin::stmt::emit_kotlin_entry(&mut lowerer, kp, class, m, &all_param_vals, fuel)?;
-    lowerer.lower_stmts(&m.body.stmts, fuel)?;
-
-    if lowerer.ssa.current_block().is_some() {
+    let body = |low: &mut MethodLowerer<'a, '_>, fuel: &mut Fuel| {
+        crate::kotlin::stmt::emit_kotlin_entry(low, kp, class, m, &all_param_vals, fuel)?;
+        low.lower_stmts(&m.body.stmts, fuel)
+    };
+    let implicit_return = |low: &mut MethodLowerer<'a, '_>, fuel: &mut Fuel| {
         let jvm_ret = symbols
             .get_method(m.id)
             .and_then(|ms| symbols.get_proto(ms.proto))
@@ -3243,24 +3268,40 @@ pub(crate) fn lower_method_kotlin<'a>(
             .first()
             .copied();
         let needs_unit = (jvm_ret.is_some() && jvm_ret == unit_ty)
-            || (lowerer.is_suspend
+            || (low.is_suspend
                 && m.kotlin
                     .as_deref()
                     .map_or_else(|| m.ret.is_void(), |kd| kd.ret.ty.is_void()));
-        if needs_unit {
-            if let Some(ut) = unit_ty {
-                crate::kotlin::stmt::emit_unit_return(&mut lowerer, kp, ut, fuel)?;
-            } else {
-                lowerer
-                    .ssa
-                    .terminate_return(None, None)
-                    .map_err(ssa_to_unverified)?;
-            }
-        } else {
-            lowerer
+        match unit_ty {
+            Some(ut) if needs_unit => crate::kotlin::stmt::emit_unit_return(low, kp, ut, fuel),
+            _ => low
                 .ssa
                 .terminate_return(None, None)
-                .map_err(ssa_to_unverified)?;
+                .map_err(ssa_to_unverified),
+        }
+    };
+
+    // d8 replaces the `ACC_SYNCHRONIZED` a printed `@Synchronized` compiles to by the monitor
+    // instructions, so the parameter checks run under the lock.
+    let prints_synchronized = m.kotlin.as_deref().map_or_else(
+        || m.access.is_declared_synchronized(),
+        |kd| {
+            kd.modifiers
+                .jvm
+                .contains(&dexrs_ast::JvmAnnotation::Synchronized)
+        },
+    );
+    let lock = if prints_synchronized {
+        lowerer.method_lock(fuel)
+    } else {
+        None
+    };
+    if let Some(lock) = lock {
+        lowerer.lower_under_method_lock(lock, fuel, body, implicit_return)?;
+    } else {
+        body(&mut lowerer, fuel)?;
+        if lowerer.ssa.current_block().is_some() {
+            implicit_return(&mut lowerer, fuel)?;
         }
     }
 

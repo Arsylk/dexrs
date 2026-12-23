@@ -32,8 +32,9 @@ use dexrs_types::signature::{
 use crate::Unverified;
 use crate::canon::{FxBuildHasher, PSEUDO_COMPOSABLE_LAMBDA, PSEUDO_REMEMBER_KEYS};
 use crate::java::expr::{
-    box_desc, box_prim, convert_value, erase_jtype_in_scope, lower_cond, lower_expr,
-    lower_expr_to_type, lower_expr_to_type_id, maybe_erasure_cast, unbox_prim,
+    box_desc, box_prim, cached_method_sig, convert_value, erase_jtype_in_scope, lower_cond,
+    lower_expr, lower_expr_no_erasure, lower_expr_to_type, lower_expr_to_type_id,
+    maybe_erasure_cast, unbox_prim,
 };
 use crate::java::lower::MethodLowerer;
 use crate::java::{
@@ -645,6 +646,112 @@ pub(crate) fn cast_and_unbox_from_obj(
     unbox_prim(low, casted, p, prov, fuel)
 }
 
+/// Lowers `a.compareTo(b)` on `Int` (`(I)I`) or `Long` (`(J)I`) operands as kotlinc does, to the
+/// `Compare` role's `Intrinsics.compare(a, b)`; `None` when the program has no such member.
+pub(crate) fn lower_prim_compare_to<'a>(
+    low: &mut MethodLowerer<'a, '_>,
+    kp: &KotlinProgram,
+    recv: &'a Expr,
+    arg: &'a Expr,
+    descriptor: &str,
+    prov: Option<Provenance>,
+    fuel: &mut Fuel,
+) -> Result<Option<DraftVal>, Unverified> {
+    let (desc, prim) = match descriptor {
+        "(I)I" => ("(II)I", Prim::Int),
+        "(J)I" => ("(JJ)I", Prim::Long),
+        _ => return Ok(None),
+    };
+    let symbols = low.cx.symbols();
+    let Some(target) = kp
+        .runtime()
+        .methods(RuntimeRole::Compare)
+        .into_iter()
+        .find(|&m| {
+            symbols
+                .get_method(m)
+                .is_some_and(|ms| symbols.proto_descriptor(ms.proto) == desc)
+        })
+    else {
+        return Ok(None);
+    };
+    let operand = JType::Prim(prim);
+    let l = lower_expr_to_type(low, recv, &operand, fuel)?;
+    let r = lower_expr_to_type(low, arg, &operand, fuel)?;
+    low.ssa
+        .emit_val(TypeHint::Prim(Prim::Int), None, prov, fuel, |dst| {
+            DraftOp::Invoke {
+                dst: Some(dst),
+                kind: InvokeKind::Static,
+                target: InvokeTarget::Method(target),
+                args: vec![l, r],
+            }
+        })
+        .map(Some)
+        .map_err(ssa_to_unverified)
+}
+
+/// Casts the result `val` of the generic call `expr` to `target_ty`, the type its use needs.
+///
+/// A function declared `fun <C : MutableCollection<in T>> toCollection(to: C): C` returns the
+/// erasure of `C`; kotlinc writes `check-cast` to the type the call is used at (the return,
+/// argument or variable type) when the erasure is not already one. Two conditions keep a dropped
+/// explicit `as` a mismatch: the callee's *declared* return type is a type variable, or an array
+/// of one, and the AST types the call itself (`expr.ty`, from its arguments) as a `target_ty`.
+pub(crate) fn cast_generic_result(
+    low: &mut MethodLowerer<'_, '_>,
+    expr: &Expr,
+    val: DraftVal,
+    target_ty: &JType,
+    fuel: &mut Fuel,
+) -> Result<DraftVal, Unverified> {
+    let (mid, kind) = match &expr.kind {
+        ExprKind::KCall(kc) if !kc.suspend && !kc.composable => (kc.target, kc.kind),
+        ExprKind::Call {
+            target: InvokeTarget::Method(m),
+            kind,
+            ..
+        } => (*m, *kind),
+        ExprKind::PropertyRead { prop, .. } => {
+            let getter = match prop {
+                PropRef::Kotlin(pid) => low
+                    .cx
+                    .kotlin
+                    .and_then(|kp| lookup_property_info(low, kp, *pid))
+                    .and_then(|info| info.getter),
+                PropRef::JavaGetter { get, .. } => Some(*get),
+            };
+            let Some(m) = getter else {
+                return Ok(val);
+            };
+            (m, invoke_kind_for(low.cx.program, low.cx.kotlin, m, false))
+        }
+        _ => return Ok(val),
+    };
+    let is_generic = cached_method_sig(low, mid, kind).is_some_and(|(_, sig)| match &sig.ret {
+        Some(SigType::TypeVar(_)) => true,
+        Some(SigType::Array { elem, .. }) => matches!(**elem, SigType::TypeVar(_)),
+        _ => false,
+    });
+    if !is_generic {
+        return Ok(val);
+    }
+    let raw = low.ssa.val_type(val);
+    let typed_as_target = match (
+        erase_jtype_in_scope(low, &expr.ty),
+        erase_jtype_in_scope(low, target_ty),
+    ) {
+        (Some(t), Some(target)) => {
+            t == target || low.cx.program.is_subtype(t, target) == Subtype::Yes
+        }
+        _ => false,
+    };
+    if !typed_as_target {
+        return Ok(val);
+    }
+    maybe_erasure_cast(low, val, raw, target_ty, expr.prov, fuel)
+}
+
 fn dummy_zero(
     low: &mut MethodLowerer<'_, '_>,
     ty: &JType,
@@ -757,7 +864,11 @@ fn lower_safe_call<'a>(
     let r_read = low.ssa.read_var(r_vk, fuel).map_err(ssa_to_unverified)?;
     let call_val = lower_with_safe_recv(low, call, r_read, need_value, fuel)?;
     if let Some(vk) = res_vk {
-        let converted = convert_value(low, call_val, &call.ty, res_ty, call.prov, fuel)?;
+        let converted = if call.ty.is_reference() && res_ty.is_reference() {
+            cast_generic_result(low, call, call_val, res_ty, fuel)?
+        } else {
+            convert_value(low, call_val, &call.ty, res_ty, call.prov, fuel)?
+        };
         low.ssa.write_var(vk, converted);
     }
     if low.ssa.current_block().is_some() {
@@ -1003,6 +1114,13 @@ fn lower_elvis<'a>(
     }
 
     let v = lower_expr(low, value, true, fuel)?;
+    // kotlinc keeps the left operand in a temporary of its type, so a generic result is cast
+    // before the null test.
+    let v = if value.ty.is_reference() {
+        cast_generic_result(low, value, v, &value.ty, fuel)?
+    } else {
+        v
+    };
     let v_vk = low.ssa.fresh_temp();
     low.ssa.write_var(v_vk, v);
 
@@ -1327,7 +1445,13 @@ fn lower_not_null_cast<'a>(
     fuel: &mut Fuel,
 ) -> Result<DraftVal, Unverified> {
     let known_non_null = expr_is_kotlin_non_null(low, kp, e);
-    let v = lower_expr(low, e, true, fuel)?;
+    // kotlinc evaluates the operand of a cast at its erased type: `f(x) as Number` is
+    // `f.invoke(x)` and `check-cast Number`, with no cast to `f`'s own result type between.
+    let v = if ty.is_reference() && e.ty.is_reference() {
+        lower_expr_no_erasure(low, e, fuel)?
+    } else {
+        lower_expr(low, e, true, fuel)?
+    };
     // An unchecked Kotlin type-variable cast `e as T` (erased to `Object`, where `T` may be
     // instantiated with a nullable type) emits neither `checkNotNull` nor `CheckCast` at runtime.
     if matches!(ty, JType::TypeVar { .. }) {

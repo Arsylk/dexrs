@@ -1121,6 +1121,14 @@ fn mutation_sensitivity_kotlin_d8_fixtures() {
         })
         .collect();
     files.sort();
+    // Accessors into a class whose initialiser has an effect, and a loop at a method's entry.
+    let accessors = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/accessors/accessors.dex"
+    );
+    if only_fx.as_deref().is_none_or(|o| accessors.contains(o)) {
+        files.push(accessors.to_owned());
+    }
 
     let mut counts: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
     let mut surviving: Vec<String> = Vec::new();

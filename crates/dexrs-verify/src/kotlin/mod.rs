@@ -24,9 +24,9 @@ use dexrs_kotlin::{Inversion, KotlinProgram};
 use dexrs_model::{ClassId, CodeUnit, FieldId, MethodId, Prim, Program, Subtype, TypeId};
 
 use crate::canon::{
-    self, CanonBlockId, CanonCatch, CanonConst, CanonCtx, CanonField, CanonInst, CanonInvokeKind,
-    CanonIr, CanonMethod, CanonOp, CanonOperand, CanonPred, CanonProv, CanonTerm, CanonValueId,
-    FxBuildHasher,
+    self, CanonBlock, CanonBlockId, CanonCatch, CanonConst, CanonCtx, CanonField, CanonInst,
+    CanonInvokeKind, CanonIr, CanonMethod, CanonOp, CanonOperand, CanonPred, CanonProv, CanonTerm,
+    CanonValueId, FxBuildHasher,
 };
 use crate::java::expr::{lower_expr_to_type, lower_expr_to_type_id};
 use crate::java::lower::{self, MethodLowerer};
@@ -564,8 +564,8 @@ fn verify_kotlin_method(
     // Dominator-based exact redundant `CheckCast` elimination on both sides: a `CheckCast(x, T)`
     // dominated by an `InstanceOf(x, S)` true-edge or a prior `CheckCast(x, S)` (with `S <= T`)
     // on the same SSA value `x` cannot throw and is an identity.
-    if eliminate_dominated_check_casts(&mut canon_l, input.program, &mut fuel).is_none()
-        || eliminate_dominated_check_casts(&mut canon_r, input.program, &mut fuel).is_none()
+    if eliminate_dominated_checks(&mut canon_l, input.program, false, &mut fuel).is_none()
+        || eliminate_dominated_checks(&mut canon_r, input.program, false, &mut fuel).is_none()
     {
         return (Verdict::Unverified(Unverified::Budget), 0);
     }
@@ -589,6 +589,16 @@ fn verify_kotlin_method(
         calling_class,
         Some(&synthetic_checked_params),
     );
+
+    // Null checks an earlier test or use of the same value makes redundant, then the blocks the
+    // steps above left empty, on both sides.
+    for (c, ctx) in [(&mut canon_l, &low_ctx), (&mut canon_r, &ref_ctx)] {
+        if eliminate_dominated_checks(c, input.program, true, &mut fuel).is_none()
+            || canon::settle_cfg(c, ctx, &mut fuel).is_none()
+        {
+            return (Verdict::Unverified(Unverified::Budget), 0);
+        }
+    }
 
     // For regenerated `$default` stubs on R8-obfuscated non-final methods, kotlinc's
     // `"Super calls with default arguments not supported in this target, function: <name>"`
@@ -805,7 +815,9 @@ fn lower_primary_ctor<'a>(
     // Entry parameter checks.
     if !m.access.is_private() && !m.access.is_synthetic() {
         for p in &primary.params {
-            if p.ty.null() == dexrs_ast::KNull::NotNull && !matches!(p.ty.ty, JType::Prim(_)) {
+            if p.vararg
+                || (p.ty.null() == dexrs_ast::KNull::NotNull && !matches!(p.ty.ty, JType::Prim(_)))
+            {
                 let vk = low.var_of(p.local);
                 let pv = low.ssa.read_var(vk, fuel).map_err(ssa_to_unverified)?;
                 stmt::emit_param_null_check(&mut low, kp, pv, &p.name, fuel)?;
@@ -2835,6 +2847,30 @@ fn normalise_default_ctors_in_expr(
     }
 }
 
+/// The value whose being non-zero sends control along the edge into slot `slot` of the
+/// predecessors of `blk` (block `bi`): the operand of an `If` against `0` when the slot is its
+/// taken edge. A block both of whose edges lead here has two slots, `then` first
+/// ([`CanonIr::rebuild_indices`]).
+fn true_edge_of(c: &CanonIr, blk: &CanonBlock, bi: usize, slot: usize) -> Option<CanonValueId> {
+    let edge = blk.preds.get(slot).filter(|p| !p.is_catch)?;
+    let CanonTerm::If {
+        pred: CanonPred::Int(cond @ (Cond::Eq | Cond::Ne)),
+        lhs: CanonOperand::Val(tv),
+        rhs: CanonOperand::Const(CanonConst::I32(0)),
+        then_,
+        else_,
+    } = &c.blocks.get(edge.block.index())?.term
+    else {
+        return None;
+    };
+    let earlier = blk.preds.iter().take(slot).any(|p| p == edge);
+    let is_then = then_.index() == bi && !earlier;
+    if !is_then && else_.index() != bi {
+        return None;
+    }
+    (is_then == (*cond == Cond::Ne)).then_some(*tv)
+}
+
 /// Sound dominator-based redundant `CheckCast` elimination on [`CanonIr`].
 ///
 /// If every path from entry to a `CheckCast { dst, obj: Val(x), ty: T2 }` has already either:
@@ -2844,24 +2880,40 @@ fn normalise_default_ctors_in_expr(
 ///
 /// then the dominated `CheckCast` cannot throw and is an identity (`dst -> witness`, where
 /// `witness` is `x` for `InstanceOf` and `v` for a prior `CheckCast`).
-fn eliminate_dominated_check_casts(
+///
+/// The same holds for a cast of a phi each of whose operands is `null` or a value the edge it
+/// comes along has tested (`y as? T` leaves `phi(null, y)` with `y` on the true edge of
+/// `y is T`): kotlinc writes the cast after the join, and d8 drops it.
+///
+/// With `null_checks`, a `NullCheck(x)` is removed the same way when `x` is known non-null
+/// where it stands: every path to it has taken the non-null edge of a test of `x` against
+/// `null` or the true edge of an `InstanceOf(x, ..)`, or has completed an instruction that
+/// dereferences or null-checks `x`. The parameter checks the lowering adds at the entry prove
+/// nothing here: a check the body makes itself must stay where the reference has it. The caller
+/// asks for this only once §3.10 D6(a) has compared the entry checks.
+fn eliminate_dominated_checks(
     c: &mut CanonIr,
     program: &Program<'_>,
+    null_checks: bool,
     fuel: &mut Fuel,
 ) -> Option<()> {
     enum WalkStep {
         Enter {
             block: usize,
             extra_facts: Vec<(CanonValueId, TypeId, CanonValueId)>,
+            extra_non_null: Vec<CanonValueId>,
         },
         Leave {
             restore_len: usize,
+            restore_non_null: usize,
         },
     }
     let has_cast = c.blocks.iter().any(|b| {
-        b.insts
-            .iter()
-            .any(|i| matches!(i.op, CanonOp::CheckCast { .. }))
+        b.insts.iter().any(|i| match i.op {
+            CanonOp::CheckCast { .. } => true,
+            CanonOp::NullCheck { .. } => null_checks,
+            _ => false,
+        })
     });
     if !has_cast {
         return Some(());
@@ -3028,6 +3080,92 @@ fn eliminate_dominated_check_casts(
         }
     }
 
+    // The value the only edge into a block tested to be non-null.
+    let mut edge_non_null: Vec<Option<CanonValueId>> = vec![None; n];
+    if null_checks {
+        for (bi, blk) in c.blocks.iter().enumerate() {
+            if let ([only], Some(slot)) = (blk.preds.as_slice(), edge_non_null.get_mut(bi)) {
+                if !only.is_catch && bi != c.entry.index() {
+                    *slot = true_edge_of(c, blk, bi, 0);
+                }
+            }
+        }
+    }
+
+    // The phis that merge only values known non-null on their own edges: `x ?: new C()` leaves
+    // `phi(x, new C())` with `x` on its non-null edge.
+    let mut non_null_phis: Vec<CanonValueId> = Vec::new();
+    if null_checks {
+        let mut fresh: BTreeSet<CanonValueId> = BTreeSet::new();
+        for inst in c.blocks.iter().flat_map(|b| &b.insts) {
+            fuel.consume(1).ok()?;
+            if let CanonOp::NewInstance { dst, .. } | CanonOp::NewArray { dst, .. } = inst.op {
+                fresh.insert(dst);
+            }
+        }
+        for (bi, blk) in c.blocks.iter().enumerate() {
+            for phi in &blk.phis {
+                fuel.consume(phi.args.len() as u64).ok()?;
+                let ok = !phi.args.is_empty()
+                    && phi.args.len() == blk.preds.len()
+                    && phi.args.iter().enumerate().all(|(slot, arg)| match arg {
+                        CanonOperand::Val(v) => {
+                            fresh.contains(v)
+                                || true_edge_of(c, blk, bi, slot) == Some(*v)
+                                || blk.preds.get(slot).is_some_and(|p| {
+                                    !p.is_catch
+                                        && edge_non_null.get(p.block.index()).copied().flatten()
+                                            == Some(*v)
+                                })
+                        }
+                        CanonOperand::Const(k) => {
+                            matches!(k, CanonConst::Str(_) | CanonConst::Class(_))
+                        }
+                    });
+                if ok {
+                    non_null_phis.push(phi.dst);
+                }
+            }
+        }
+    }
+
+    // The types the non-null operands of each phi were tested for on their edges, for the phis
+    // where every operand is `null` or tested.
+    let mut phi_types: HashMap<CanonValueId, Vec<TypeId>, FxBuildHasher> =
+        HashMap::with_hasher(FxBuildHasher);
+    for (bi, blk) in c.blocks.iter().enumerate() {
+        fuel.consume(blk.phis.len() as u64).ok()?;
+        for phi in &blk.phis {
+            let mut types = Vec::new();
+            let all_tested = phi.args.len() == blk.preds.len()
+                && phi.args.iter().enumerate().all(|(slot, arg)| match arg {
+                    CanonOperand::Const(CanonConst::I32(0)) => true,
+                    CanonOperand::Val(v) => {
+                        let tested = blk.preds.get(slot).and_then(|p| {
+                            let on_edge = true_edge_of(c, blk, bi, slot)
+                                .and_then(|tv| io_defs.get(&tv).copied());
+                            on_edge
+                                .filter(|(x, _)| x == v)
+                                .or_else(|| {
+                                    edge_fact
+                                        .get(p.block.index())
+                                        .copied()
+                                        .flatten()
+                                        .filter(|(x, _)| x == v)
+                                })
+                                .map(|(_, ty)| ty)
+                        });
+                        types.extend(tested);
+                        tested.is_some()
+                    }
+                    CanonOperand::Const(_) => false,
+                });
+            if all_tested && !types.is_empty() {
+                phi_types.insert(phi.dst, types);
+            }
+        }
+    }
+
     // 4. Preorder walk of the dominator tree eliminating redundant `CheckCast`s.
     let mut aliases: HashMap<CanonValueId, CanonValueId, FxBuildHasher> =
         HashMap::with_hasher(FxBuildHasher);
@@ -3057,32 +3195,49 @@ fn eliminate_dominated_check_casts(
     };
 
     let mut proven: Vec<(CanonValueId, TypeId, CanonValueId)> = Vec::new();
+    let mut non_null: Vec<CanonValueId> = non_null_phis;
     let mut stack: Vec<WalkStep> = vec![WalkStep::Enter {
         block: c.entry.index(),
         extra_facts: Vec::new(),
+        extra_non_null: Vec::new(),
     }];
 
     while let Some(step) = stack.pop() {
         fuel.consume(1).ok()?;
         match step {
-            WalkStep::Leave { restore_len } => {
+            WalkStep::Leave {
+                restore_len,
+                restore_non_null,
+            } => {
                 proven.truncate(restore_len);
+                non_null.truncate(restore_non_null);
             }
-            WalkStep::Enter { block, extra_facts } => {
+            WalkStep::Enter {
+                block,
+                extra_facts,
+                extra_non_null,
+            } => {
                 let restore_len = proven.len();
+                let restore_non_null = non_null.len();
                 proven.extend(extra_facts);
+                non_null.extend(extra_non_null);
                 if let Some((x, ty)) = edge_fact.get(block).copied().flatten() {
                     let rx = resolve_val(x, &aliases);
                     proven.push((rx, ty, rx));
+                    non_null.push(rx);
                 }
+                if let Some(x) = edge_non_null.get(block).copied().flatten() {
+                    non_null.push(resolve_val(x, &aliases));
+                }
+                let pre_block_non_null = non_null.len();
                 let pre_block_len = proven.len();
                 let mut block_facts: Vec<(CanonValueId, TypeId, CanonValueId)> = Vec::new();
                 let mut i = 0usize;
-                while let Some(op) = c
+                while let Some((op, prov)) = c
                     .blocks
                     .get(block)
                     .and_then(|b| b.insts.get(i))
-                    .map(|inst| inst.op.clone())
+                    .map(|inst| (inst.op.clone(), inst.prov))
                 {
                     fuel.consume(1).ok()?;
                     if let CanonOp::CheckCast {
@@ -3092,7 +3247,13 @@ fn eliminate_dominated_check_casts(
                     } = op
                     {
                         let rx = resolve_val(x, &aliases);
-                        if let Some(witness) = find_proven(&proven, rx, ty) {
+                        let phi_proven = phi_types.get(&rx).is_some_and(|ts| {
+                            ts.iter()
+                                .all(|&t| t == ty || program.is_subtype(t, ty) == Subtype::Yes)
+                        });
+                        if let Some(witness) =
+                            find_proven(&proven, rx, ty).or_else(|| phi_proven.then_some(rx))
+                        {
                             aliases.insert(dst, witness);
                             if let Some(blk_mut) = c.blocks.get_mut(block) {
                                 blk_mut.insts.remove(i);
@@ -3112,12 +3273,38 @@ fn eliminate_dominated_check_casts(
                         block_facts.push(fact1);
                         block_facts.push(fact2);
                     }
+                    if null_checks {
+                        if let CanonOp::NullCheck {
+                            obj: CanonOperand::Val(x),
+                        } = op
+                        {
+                            if non_null.contains(&resolve_val(x, &aliases)) {
+                                if let Some(blk_mut) = c.blocks.get_mut(block) {
+                                    blk_mut.insts.remove(i);
+                                }
+                                continue;
+                            }
+                        }
+                        let is_entry_check = matches!(op, CanonOp::NullCheck { .. })
+                            && is_synthetic_param_check_prov(prov);
+                        op.for_each_operand(|a| {
+                            if let CanonOperand::Val(x) = a {
+                                if !is_entry_check && op.dereferences(a) {
+                                    non_null.push(resolve_val(*x, &aliases));
+                                }
+                            }
+                        });
+                    }
                     i += 1;
                 }
+                let block_non_null = non_null.split_off(pre_block_non_null);
                 // Truncate block-local `CheckCast` facts before pushing children; only pass
                 // `block_facts` to children guaranteed to execute after `block`'s `CheckCast`s.
                 proven.truncate(pre_block_len);
-                stack.push(WalkStep::Leave { restore_len });
+                stack.push(WalkStep::Leave {
+                    restore_len,
+                    restore_non_null,
+                });
 
                 let block_has_catches = c.blocks.get(block).is_some_and(|b| !b.catches.is_empty());
                 if let Some(children) = dom_children.get(block) {
@@ -3133,6 +3320,11 @@ fn eliminate_dominated_check_casts(
                             block: ch,
                             extra_facts: if inherits_block_facts {
                                 block_facts.clone()
+                            } else {
+                                Vec::new()
+                            },
+                            extra_non_null: if inherits_block_facts {
+                                block_non_null.clone()
                             } else {
                                 Vec::new()
                             },
@@ -3364,8 +3556,9 @@ fn strip_added_param_checks_kotlin(
             }
         }
     }
+    let ref_leading = canon::leading_checked_params(canon_r, &entry_r.insts);
     let is_strippable_leading_check = |inst: &CanonInst, idx: usize| -> bool {
-        !ref_checked.contains(&idx) && is_synthetic_param_check_prov(inst.prov)
+        !ref_leading.contains(&idx) && is_synthetic_param_check_prov(inst.prov)
     };
     let is_strippable_post_super_check = |inst: &CanonInst, idx: usize| -> bool {
         !ref_checked.contains(&idx)
@@ -3392,7 +3585,7 @@ fn strip_added_param_checks_kotlin(
                 } = &inst.op
                 {
                     if let Some(idx) = canon_l.params.iter().position(|p| p == v) {
-                        if !ref_checked.contains(&idx) && !is_strippable_leading_check(inst, idx) {
+                        if !ref_leading.contains(&idx) && !is_strippable_leading_check(inst, idx) {
                             return false;
                         }
                     }
@@ -3427,7 +3620,7 @@ fn strip_added_param_checks_kotlin(
                             r += 1;
                             continue;
                         }
-                        if ref_checked.contains(&idx) {
+                        if ref_leading.contains(&idx) {
                             kept.push(inst);
                             continue;
                         }
@@ -3749,7 +3942,19 @@ fn eliminate_dead_unit_reads(
             }
             b
         };
-        c.entry = resolve_blk(c.entry);
+        // As in `simplify_cfg`, a block other blocks jump to does not become the entry.
+        let new_entry = resolve_blk(c.entry);
+        let entry_i = c.entry.index();
+        let is_shared = c.blocks.iter().enumerate().any(|(i, blk)| {
+            i != entry_i
+                && redirect.get(i).copied().flatten().is_none()
+                && (blk.term.targets().into_iter())
+                    .chain(blk.catches.iter().map(|ca| ca.handler))
+                    .any(|t| resolve_blk(t) == new_entry)
+        });
+        if !is_shared {
+            c.entry = new_entry;
+        }
         for blk in &mut c.blocks {
             blk.term.for_each_target_mut(|t| *t = resolve_blk(*t));
             for cat in &mut blk.catches {
@@ -3976,7 +4181,7 @@ mod tests {
             value_types: vec![Some(obj_ty), Some(obj_ty), None, Some(str_ty)],
         };
         let mut fuel = Fuel::new(100_000);
-        eliminate_dominated_check_casts(&mut c, &prog, &mut fuel).unwrap();
+        eliminate_dominated_checks(&mut c, &prog, false, &mut fuel).unwrap();
         assert!(
             c.blocks[2].insts.is_empty(),
             "dominated CheckCast in b2 should be eliminated"
@@ -4053,7 +4258,7 @@ mod tests {
             value_types: vec![Some(obj_ty), Some(obj_ty), None, Some(str_ty)],
         };
         let mut fuel = Fuel::new(100_000);
-        eliminate_dominated_check_casts(&mut c, &prog, &mut fuel).unwrap();
+        eliminate_dominated_checks(&mut c, &prog, false, &mut fuel).unwrap();
         assert_eq!(
             c.blocks[2].insts.len(),
             1,
@@ -4532,6 +4737,122 @@ mod tests {
     }
 
     #[test]
+    fn a_phi_is_what_its_edges_were_tested_for() {
+        let prog = test_program_with_framework();
+        let obj_ty = prog.object_type();
+        let str_ty = prog.symbols().lookup_type("Ljava/lang/String;").unwrap();
+        let val = |v: u32| CanonOperand::Val(CanonValueId(v));
+        let null = || CanonOperand::Const(CanonConst::I32(0));
+        let inst = |op: CanonOp| CanonInst {
+            op,
+            prov: CanonProv::Static("t"),
+        };
+        let block = |insts: Vec<CanonInst>, phis: Vec<CanonPhi>, term: CanonTerm| CanonBlock {
+            phis,
+            exception: None,
+            insts,
+            term,
+            term_prov: CanonProv::Static("t"),
+            catches: vec![],
+            preds: vec![],
+        };
+        // `p = (tested is String) ? v0 : null; [checked(p);] return (String) p`: `v0` is the
+        // value `tested` names, or the phi takes the untested `v1`.
+        let build = |tested: u32, last: CanonOp| {
+            let mut c = CanonIr {
+                entry: CanonBlockId(0),
+                params: vec![CanonValueId(0), CanonValueId(1)],
+                blocks: vec![
+                    block(
+                        vec![inst(CanonOp::InstanceOf {
+                            dst: CanonValueId(2),
+                            obj: val(tested),
+                            ty: str_ty,
+                        })],
+                        vec![],
+                        CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Eq),
+                            lhs: val(2),
+                            rhs: null(),
+                            then_: CanonBlockId(1),
+                            else_: CanonBlockId(1),
+                        },
+                    ),
+                    block(
+                        vec![inst(last)],
+                        vec![CanonPhi {
+                            dst: CanonValueId(3),
+                            args: vec![null(), val(0)],
+                        }],
+                        CanonTerm::Return(Some(val(3))),
+                    ),
+                ],
+                value_count: 5,
+                def_block: vec![],
+                def_is_entry: vec![],
+                value_types: vec![Some(obj_ty), Some(obj_ty), None, Some(obj_ty), None],
+            };
+            c.rebuild_indices();
+            eliminate_dominated_checks(&mut c, &prog, true, &mut Fuel::new(10_000)).unwrap();
+            c.blocks[1].insts.len()
+        };
+        let cast = || CanonOp::CheckCast {
+            dst: CanonValueId(4),
+            obj: val(3),
+            ty: str_ty,
+        };
+        assert_eq!(build(0, cast()), 0, "every operand is null or tested");
+        assert_eq!(build(1, cast()), 1, "the test was of another value");
+        let check = CanonOp::NullCheck { obj: val(3) };
+        assert_eq!(build(0, check), 1, "one operand is null");
+    }
+
+    #[test]
+    fn a_null_check_is_dropped_only_behind_a_check_the_code_makes() {
+        let prog = test_program_with_framework();
+        let obj_ty = prog.object_type();
+        let check = |prov: CanonProv| CanonInst {
+            op: CanonOp::NullCheck {
+                obj: CanonOperand::Val(CanonValueId(0)),
+            },
+            prov,
+        };
+        let body = CanonProv::Prov(Provenance {
+            method: MethodId(0),
+            at: CodeUnit(8),
+        });
+        // What the lowering adds for a parameter at the entry.
+        let entry = CanonProv::BlockAt(dexrs_ir::BlockId(0), CodeUnit(0));
+        let left = |first: CanonProv| {
+            let mut c = CanonIr {
+                entry: CanonBlockId(0),
+                params: vec![CanonValueId(0)],
+                blocks: vec![CanonBlock {
+                    phis: vec![],
+                    exception: None,
+                    insts: vec![check(first), check(body)],
+                    term: CanonTerm::Return(None),
+                    term_prov: CanonProv::Static("ret"),
+                    catches: vec![],
+                    preds: vec![],
+                }],
+                value_count: 1,
+                def_block: vec![],
+                def_is_entry: vec![],
+                value_types: vec![Some(obj_ty)],
+            };
+            eliminate_dominated_checks(&mut c, &prog, true, &mut Fuel::new(10_000)).unwrap();
+            c.blocks[0].insts.len()
+        };
+        assert_eq!(left(body), 1);
+        assert_eq!(
+            left(entry),
+            2,
+            "an added entry check must not hide a moved one"
+        );
+    }
+
+    #[test]
     fn dead_unit_read_trims_catch_handler_phis_and_pruned_predecessor_phis() {
         let prog = test_kotlin_basics_program();
         let unit_ty = prog.symbols().lookup_type("Lkotlin/Unit;").unwrap();
@@ -4870,8 +5191,8 @@ mod tests {
             value_types: vec![Some(obj_ty), Some(obj_ty), Some(str_ty)],
         };
         let mut fuel = Fuel::new(100_000);
-        eliminate_dominated_check_casts(&mut lhs, &prog, &mut fuel).unwrap();
-        eliminate_dominated_check_casts(&mut rhs, &prog, &mut fuel).unwrap();
+        eliminate_dominated_checks(&mut lhs, &prog, false, &mut fuel).unwrap();
+        eliminate_dominated_checks(&mut rhs, &prog, false, &mut fuel).unwrap();
         // The redundant 2nd CheckCast is eliminated and resolves to `v1`, keeping the 1st cast.
         assert_eq!(lhs.blocks[0].insts.len(), 1);
         assert_eq!(

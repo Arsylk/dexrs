@@ -292,6 +292,9 @@ pub(crate) fn apply_coroutine_orig(
     // Check 3: Deletable roles, dispatch switch / exit-test validation & prologue identification.
     // -----------------------------------------------------------------------
     let mut prologue_cont_vals: Vec<ValueId> = Vec::new();
+    // Constants of the prologue the method's own code uses: d8 loads one shared constant at the
+    // top, before the state machine. They stay constants.
+    let mut prologue_consts: Vec<InstId> = Vec::new();
     let mut sentinel_vals: BTreeSet<ValueId> = BTreeSet::new();
 
     for (&iid, &role) in &del_insts {
@@ -393,7 +396,11 @@ pub(crate) fn apply_coroutine_orig(
             (DeletedRole::Prologue, _) => {
                 if let Some(d) = inst.op.dst() {
                     if is_value_used_outside(ref_ir, d, &del_blocks, &del_insts) {
-                        prologue_cont_vals.push(d);
+                        if matches!(inst.op, Op::Const { .. }) {
+                            prologue_consts.push(iid);
+                        } else {
+                            prologue_cont_vals.push(d);
+                        }
                     }
                 }
                 true
@@ -873,6 +880,7 @@ pub(crate) fn apply_coroutine_orig(
         &del_blocks,
         &del_insts,
         &prologue_cont_vals,
+        &prologue_consts,
         completion_param,
         is_suspend_lambda,
         fuel,
@@ -935,6 +943,7 @@ fn rebuild_pruned_coroutine_ir(
     del_blocks: &BTreeSet<BlockId>,
     del_insts: &BTreeMap<InstId, DeletedRole>,
     prologue_cont_vals: &[ValueId],
+    prologue_consts: &[InstId],
     completion_param: Option<ValueId>,
     is_suspend_lambda: bool,
     fuel: &mut Fuel,
@@ -994,6 +1003,14 @@ fn rebuild_pruned_coroutine_ir(
             val_map.insert(old_cont, cont_v);
         }
     }
+    for d in prologue_consts
+        .iter()
+        .filter_map(|&iid| ref_ir.inst(iid)?.op.dst())
+    {
+        let hint = ref_ir.value(d).map_or(TypeHint::Unknown, |v| v.hint);
+        let nv = b.new_value(hint);
+        val_map.insert(d, nv);
+    }
 
     let mut single_pred_phi_alias: Vec<(ValueId, ValueId)> = Vec::new();
     let mut skipped_phis: BTreeSet<InstId> = BTreeSet::new();
@@ -1050,6 +1067,22 @@ fn rebuild_pruned_coroutine_ir(
         BTreeMap::new();
     let mut text_map: BTreeMap<dexrs_ir::TextId, dexrs_ir::TextId> = BTreeMap::new();
     let mut array_map: BTreeMap<dexrs_ir::ArrayDataId, dexrs_ir::ArrayDataId> = BTreeMap::new();
+
+    for inst in prologue_consts.iter().filter_map(|&iid| ref_ir.inst(iid)) {
+        let op = remap_op(
+            ref_ir,
+            &inst.op,
+            &val_map,
+            &[],
+            &mut b,
+            &mut extern_method_map,
+            &mut extern_field_map,
+            &mut text_map,
+            &mut array_map,
+        )
+        .map_err(|_| RebuildErr::Msg(format!("remap_op prologue@{:04x}", inst.at.0)))?;
+        b.push_inst(entry_b, op, inst.at);
+    }
 
     for (bi, blk) in ref_ir.blocks.iter().enumerate() {
         if fuel.consume(1).is_err() {
