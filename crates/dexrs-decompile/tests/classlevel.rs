@@ -493,6 +493,13 @@ mod tests {
                     out.text
                 );
                 assert!(out.text.contains("values())"), "{file}\n{}", out.text);
+                // The arguments printed are defaults, and the output says so.
+                assert!(
+                    out.text
+                        .contains("dex-rs: constructor arguments not recovered"),
+                    "{file}\n{}",
+                    out.text
+                );
             });
         }
     }

@@ -981,7 +981,8 @@ the next round.
   builds; the DEX field order, which is sorted by name, only when neither can
   be read, and the report says which: `order` is `ordinal`, `array` or
   `fields` per class in `class_fallbacks`), each passing cast default arguments to
-  an accessible constructor; `values()`, `valueOf(String)`, `$values()`,
+  an accessible constructor, under the comment `dex-rs: constructor arguments not
+  recovered` when the enum's constructors take any beyond the name and ordinal; `values()`, `valueOf(String)`, `$values()`,
   `$VALUES` and the constant-building part of `<clinit>` are always hidden; a
   constant whose field `<clinit>` assigns an instance of a subclass in the
   enum's unit prints as `NAME(defaults) { .. }` holding that subclass's
