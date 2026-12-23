@@ -110,9 +110,18 @@ construct `no lowering`. In outline, what the passes of `docs/KOTLIN.md` §4 rem
 back:
 
 - parameter checks at entry for each parameter the declaration prints non-null where kotlinc
-  checks (§4.8), `checkNotNullExpressionValue` after a platform-typed expression in a checked
+  checks (§4.8; by the *printed* visibility, since an `@InlineOnly` function is `private` in
+  the class file and prints and recompiles as a public `inline fun`, and for the array of a
+  `vararg` parameter whatever its element type), `checkNotNullExpressionValue` after a platform-typed expression in a checked
   position (the explicit `val x: T = e`, an argument, a return) with kotlinc's message,
   `checkNotNull` for `!!`;
+- a call whose declared return type is a type variable (or an array of one), where the AST types
+  the call as what its use needs, as the call and the `CheckCast` to that type (the return,
+  argument, variable, `?:` or `?.` type); the operand of an `as` as its erased value alone, so
+  `f(x) as Number` has no cast to `f`'s own result type before the one to `Number`;
+- `a.compareTo(b)` on two `Int`s or `Long`s as the `Compare` role's call;
+- the body of a function printed `@Synchronized`, its parameter checks included, under the
+  monitor of `this` (of the class, when static), as d8 writes `ACC_SYNCHRONIZED`;
 - `==` on references as the `areEqual` overload kotlinc chooses for the operands' Kotlin
   types (the IEEE `(Double, Double)` and `Float` forms included), on non-null primitives as
   the comparison, `===` as the reference comparison;
@@ -171,13 +180,19 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
 §2, and is fixed there.
 
 1. **Control flow.** A block with no instruction and a `Goto` is threaded into its
-   successor; `Fallthrough` and `Jump` edges are the same kind.
+   successor; `Fallthrough` and `Jump` edges are the same kind. The entry block stays when
+   another block jumps to its successor: a loop header that became the entry would seem
+   reached by its back edge alone, and the rules that read the only edge into a block would
+   fold the loop's exit test. Last, a block in a `try` is split before every instruction that
+   can throw, as the lifter splits the bytecode, so one `filled-new-array` and a store per
+   element have the same blocks.
 2. **Conditions.** Each `If`, with the `Compare` that feeds it when there is one, is reduced to
    the predicate it decides, NaN outcome included (`docs/STRUCTURE.md` §2 step 5's table):
    `rhs: None` is a comparison with `0` or `null`, operands are ordered with a constant on the
    right and the relation mirrored, and an `If` whose successors are swapped under the negated
    predicate is the same `If`. A float or double predicate is never negated into its
-   complementary relation (NaN).
+   complementary relation (NaN). A value the bytecode types `boolean` compared with `1`
+   (`x == true`) is compared with `0` under the negated predicate.
 3. **Switches.** A chain of `If`s comparing one value with distinct integer constants, each
    block of the chain holding nothing else, is a `Switch` on that value; a `Switch` case whose
    target is the default target is dropped; packed and sparse forms are one form.
@@ -196,15 +211,29 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
    target (`Program::is_subtype` answers `Yes` for the type each side's own typing gives:
    the `TypeTable` for the reference, `java_type` or `kotlin_type` for the lowering), is its
    operand: it cannot fail and changes no value. R8 removes such casts; legalise adds some.
+   In a Kotlin unit so is a `CheckCast` that every path reaches with the value already tested
+   (`InstanceOf`) or cast to a subtype of the target, and one of a phi each of whose operands
+   is `null` or tested on its own edge (`y as? T`, which kotlinc casts after the join).
 8. **Resolution.** A method or field reference compares by its resolved declaration
    (`resolve_method`, `resolve_field`): javac names the receiver's static type, R8 rebinds to
    the declaring class. `invoke-direct` and `invoke-virtual` of a private method of the
-   calling class are one kind.
+   calling class are one kind. An interface method, an external one included, is the
+   declaration of its highest super-interface (`Closeable.close` is `AutoCloseable.close`),
+   and a member called through a multi-file facade is the part class's.
 9. **Accessors and forwarders.** A call of a method whose body is one of the accessor shapes of
    `docs/DECOMPILE.md` §8 (the accessors row: one field read, one field write, or one call
    and return; javac's, d8's and kotlinc's accessors, `$r8$lambda$` forwarders), or a final
    accessor of the default shape of `docs/KOTLIN.md` §4.9, is replaced by that body with its
-   arguments substituted, to a depth of 4. So is a call of a member the runtime map resolved
+   arguments substituted, to a depth of 8. The call also initialises the accessor's class, so
+   it is replaced only when that cannot be missed: the class is init-free or the caller's own,
+   an argument proves that an instance of it exists, or the body's first effect triggers the
+   initialisation itself. In a Kotlin unit the last holds when that effect is an access of a
+   `private` instance member of the accessor's class: kotlinc emits no nest-mate access, so
+   `outer.f = v` in another class *is* `Owner.access$setF$p(outer, v)`, which evaluates the
+   operands, initialises `Owner`, and only then throws for a `null` receiver. The access
+   stands for all of that on both sides. A body with an effect before the access is not
+   replaced; one that reaches another member, swaps its arguments or does more is replaced by
+   exactly what it does, and so differs from the printed access. So is a call of a member the runtime map resolved
    to a role (`docs/KOTLIN.md` §2.2) whose resolved body, after §3, is straight-line with no
    handler, and whose class has no `<clinit>` or one the IR stage found init-pure
    (`docs/DEOBF.md` §4.2; without a stage, only a class with no `<clinit>` qualifies),
@@ -218,13 +247,20 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
    a method that row rewrote compares equal.
 10. **Null checks.** An unused `Objects.requireNonNull(x)`, an unused `x.getClass()` (R8's
     null check, prior art §16) and a call of a null-check role on `x` (`docs/KOTLIN.md` §2.2)
-    are one canonical `NullCheck(x)`; a `NullCheck(x)` directly followed, with nothing
-    between, by an instruction that dereferences `x` is removed (the dereference throws the
+    are one canonical `NullCheck(x)`; a `NullCheck` of the result of the `CheckCast` just
+    before it checks the operand, before the cast (which lets `null` through); a `NullCheck(x)`
+    directly followed, with nothing between, by an instruction that dereferences or checks `x`
+    is removed (the dereference throws the
     same `NullPointerException` there; the messages of `NullPointerException` are not part of
     the compared behaviour, as under the oracle's `-XX:-ShowCodeDetailsInExceptionMessages`,
     `docs/DECOMPILE.md` §13.3). *Original side, Kotlin target, D6 (a):* a
-    `NullCheck(p)` of a parameter at the lowered method's entry that the reference lacks is
-    removed from the lowering and counted as `param-check-added` (`docs/KOTLIN.md` §11).
+    `NullCheck(p)` of a parameter at the lowered method's entry that the reference's entry
+    lacks is removed from the lowering and counted as `param-check-added` (`docs/KOTLIN.md`
+    §11); a check of `p` further down in the reference is the body's own and is compared.
+    After that, in a Kotlin unit, a `NullCheck(x)` is removed where `x` is known non-null: past
+    a test of `x` against `null` or an instruction that dereferences or checks `x`, or for a
+    phi of values each non-null on its edge. An entry check the lowering added never proves
+    that, so a check the body makes stays where the reference has it.
 11. **String builders.** `new StringBuilder()` followed by `append(c)` of a `String` constant
     `c`, with nothing between, is `new StringBuilder(c)`, R8's fold.
 12. **Monitors.** A monitor handler (`docs/STRUCTURE.md` §2 step 1) is one canonical node
