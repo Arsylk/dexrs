@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use dexrs_plugin::{EvalHttpMock, MemberRef, WireValue};
 
+use crate::procfs::{Errno, FileStat};
 use crate::refusal::Refusal;
 
 /// The execution mode enforced by the VM (`docs/VM.md` §2).
@@ -759,6 +760,12 @@ pub trait JniVmView {
         Vec::new()
     }
 
+    /// Where the APK's library `file_name` lies on the device: extracted in the app's
+    /// `nativeLibraryDir`, or inside `base.apk`. `None` when the APK has no such library.
+    fn native_library_path(&self, _file_name: &str) -> Option<String> {
+        None
+    }
+
     /// Takes the `(class_descriptor, message)` of the Java exception thrown by the most recent
     /// failing `call_method` / `new_object` / `get_field` / `set_field` JNI callback, if any.
     fn take_last_exception(&mut self) -> Option<(String, String)> {
@@ -840,6 +847,23 @@ pub trait JniBridgeHost {
     fn take_events(&self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
         Vec::new()
     }
+
+    /// The content of `path` as the emulated process reads it, for the paths of
+    /// [`is_env_path`](crate::is_env_path). `None` when this bridge does not answer for the file
+    /// system; the sandbox then makes the common files itself.
+    fn env_read(&self, _path: &str) -> Option<Result<Vec<u8>, Errno>> {
+        None
+    }
+
+    /// The entries of directory `path`, like [`env_read`](Self::env_read).
+    fn env_list(&self, _path: &str) -> Option<Result<Vec<String>, Errno>> {
+        None
+    }
+
+    /// `stat(2)` of `path`, or `lstat(2)` without `follow`, like [`env_read`](Self::env_read).
+    fn env_stat(&self, _path: &str, _follow: bool) -> Option<Result<FileStat, Errno>> {
+        None
+    }
 }
 
 impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &T {
@@ -879,6 +903,18 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &T {
     fn take_events(&self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
         (**self).take_events()
     }
+
+    fn env_read(&self, path: &str) -> Option<Result<Vec<u8>, Errno>> {
+        (**self).env_read(path)
+    }
+
+    fn env_list(&self, path: &str) -> Option<Result<Vec<String>, Errno>> {
+        (**self).env_list(path)
+    }
+
+    fn env_stat(&self, path: &str, follow: bool) -> Option<Result<FileStat, Errno>> {
+        (**self).env_stat(path, follow)
+    }
 }
 
 impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
@@ -917,6 +953,18 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
 
     fn take_events(&self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
         (**self).take_events()
+    }
+
+    fn env_read(&self, path: &str) -> Option<Result<Vec<u8>, Errno>> {
+        (**self).env_read(path)
+    }
+
+    fn env_list(&self, path: &str) -> Option<Result<Vec<String>, Errno>> {
+        (**self).env_list(path)
+    }
+
+    fn env_stat(&self, path: &str, follow: bool) -> Option<Result<FileStat, Errno>> {
+        (**self).env_stat(path, follow)
     }
 }
 

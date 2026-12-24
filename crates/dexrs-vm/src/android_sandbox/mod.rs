@@ -27,6 +27,7 @@ mod art;
 mod channel;
 mod context;
 mod data;
+pub(crate) mod files;
 mod io;
 mod net;
 
@@ -160,6 +161,8 @@ pub(crate) enum AndroidObj {
     /// `java.io.RandomAccessFile` over a sandbox VFS path.
     RandomAccessFile {
         path: String,
+        /// The content of a file outside the app's storage, as it was when it was opened.
+        fixed: Option<Rc<[u8]>>,
         pos: usize,
         writable: bool,
         closed: bool,
@@ -307,6 +310,10 @@ pub(crate) struct AndroidSandboxState {
     /// Open synthetic file descriptors (`fd -> (vfs_path, optional_unlinked_bytes)`), used by
     /// `FileOutputStream.getFD()`, `android.system.Os.dup/close/readlink`, and `System.load("/proc/.../fd/N")`.
     pub open_fds: OpenFdTable,
+    /// Position of each descriptor `Os.open` returned.
+    pub fd_offsets: BTreeMap<i32, usize>,
+    /// The bytes of `base.apk` while a stream over them is open.
+    pub apk_file: Option<std::rc::Weak<[u8]>>,
     /// Monotonic counter for synthetic `Os.dup` file descriptors.
     pub next_dup_fd: i32,
     /// Framework objects programs compare by identity (the main thread, loopers, `ByteOrder` and
@@ -807,6 +814,10 @@ impl Evaluator<'_, '_> {
     ) -> EvalResult<Option<EvalValue>> {
         if !self.is_sandbox() {
             return Ok(None);
+        }
+        if (class, name, ty) == ("Landroid/system/ErrnoException;", "errno", "I") {
+            self.charge(1)?;
+            return Ok(self.errno_of(obj).map(|e| EvalValue::I32(e.0)));
         }
         if let Some(val) = self.try_packer_instance_get_by_name(obj, class, name, ty)? {
             return Ok(Some(val));
@@ -1435,7 +1446,9 @@ impl Evaluator<'_, '_> {
             }
         }
         let text = match aobj {
-            AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::Url(s) => s,
+            AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::Path(s) | AndroidObj::Url(s) => {
+                s
+            }
             AndroidObj::Native(h) => h.borrow().to_java_string()?,
             AndroidObj::InetAddr { host, ip } => format!("{host}/{ip}"),
             AndroidObj::InetSocketAddr { host, port } => format!("{host}:{port}"),

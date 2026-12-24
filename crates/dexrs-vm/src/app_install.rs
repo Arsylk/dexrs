@@ -91,6 +91,17 @@ impl AppInstallPaths {
         format!("{}/lib/{PRIMARY_INSTRUCTION_SET}", self.code_dir)
     }
 
+    /// What precedes a library's file name in its path: the native library directory, or the
+    /// library's directory inside `base.apk` when the installer did not copy it out.
+    #[must_use]
+    pub fn library_prefix(&self, extracted: bool) -> String {
+        if extracted {
+            format!("{}/", self.native_lib_dir())
+        } else {
+            format!("{}!/lib/arm64-v8a/", self.base_apk())
+        }
+    }
+
     /// Every directory from `/data/app` (exclusive) down to the code directory (inclusive),
     /// outermost first: `[/data/app/~~A, /data/app/~~A/pkg-B]` or `[/data/app/pkg]`.
     #[must_use]

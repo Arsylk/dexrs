@@ -168,47 +168,10 @@ impl Evaluator<'_, '_> {
                         let fd_num = *fd;
                         if let Some(sb) = self.sandbox.as_mut() {
                             sb.android.open_fds.remove(&fd_num);
+                            sb.android.fd_offsets.remove(&fd_num);
                         }
                     }
                     Ok(None)
-                })())
-            }
-            ("Landroid/system/Os;", "remove", "(Ljava/lang/String;)V") => {
-                let path_arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let p = self.read_str_req(&path_arg, "Os.remove(null)")?;
-                    if let Some(sb) = self.sandbox.as_mut() {
-                        let _ = sb.vfs.delete(&p);
-                    }
-                    Ok(None)
-                })())
-            }
-            ("Landroid/system/Os;", "chmod", "(Ljava/lang/String;I)V") => {
-                Some(self.charge(1).map(|()| None))
-            }
-            ("Landroid/system/Os;", "readlink", "(Ljava/lang/String;)Ljava/lang/String;") => {
-                let path_arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let p = self.read_str_req(&path_arg, "Os.readlink(null)")?;
-                    if let Some(fd_str) = p
-                        .rsplit_once("/fd/")
-                        .map(|(_, tail)| tail)
-                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                    {
-                        if let Ok(fd_num) = fd_str.parse::<i32>() {
-                            if let Some(orig) = self
-                                .sandbox
-                                .as_ref()
-                                .and_then(|sb| sb.android.open_fds.get(&fd_num))
-                                .map(|(orig_path, _)| orig_path.clone())
-                            {
-                                return self.alloc_str(&orig).map(Some);
-                            }
-                        }
-                    }
-                    self.alloc_str(&p).map(Some)
                 })())
             }
             (
@@ -338,85 +301,6 @@ impl Evaluator<'_, '_> {
                         "Ljava/net/InetAddress;",
                         AndroidObj::InetAddr { host, ip: ip_str },
                     )
-                    .map(Some)
-                })())
-            }
-            (
-                "Landroid/system/Os;",
-                "stat" | "lstat",
-                "(Ljava/lang/String;)Landroid/system/StructStat;",
-            ) => {
-                let path_arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let raw = self.read_str_req(&path_arg, "Os.stat(null)")?;
-                    let abs = self.resolve_vfs_path(&raw);
-                    let size = if let Some(b) =
-                        self.sandbox.as_ref().and_then(|sb| sb.vfs.read_rc(&abs))
-                    {
-                        b.len() as i64
-                    } else if let Some(b) = self.virtual_native_lib_file(&raw) {
-                        b.len() as i64
-                    } else {
-                        0i64
-                    };
-                    let mode = if self
-                        .sandbox
-                        .as_ref()
-                        .is_some_and(|sb| sb.vfs.is_directory(&abs))
-                    {
-                        0o04_0755
-                    } else {
-                        0o10_0644
-                    };
-                    self.alloc_native(crate::registry::builtins::make_native(
-                        crate::registry::builtins::StructStatObj {
-                            size,
-                            mode,
-                            mtime: 1_700_000_000,
-                            uid: 10_000,
-                            gid: 10_000,
-                            ino: 1,
-                            dev: 1,
-                        },
-                    ))
-                    .map(Some)
-                })())
-            }
-            (
-                "Landroid/system/Os;",
-                "fstat",
-                "(Ljava/io/FileDescriptor;)Landroid/system/StructStat;",
-            ) => {
-                let fd_arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let fd_num = match self.android_obj(&fd_arg) {
-                        Some(AndroidObj::FileDescriptor { fd }) => *fd,
-                        _ => -1,
-                    };
-                    let size = self
-                        .sandbox
-                        .as_ref()
-                        .and_then(|sb| {
-                            sb.android.open_fds.get(&fd_num).and_then(|(p, snap)| {
-                                snap.as_ref()
-                                    .map(|b| b.len() as i64)
-                                    .or_else(|| sb.vfs.read_rc(p).map(|b| b.len() as i64))
-                            })
-                        })
-                        .unwrap_or(0);
-                    self.alloc_native(crate::registry::builtins::make_native(
-                        crate::registry::builtins::StructStatObj {
-                            size,
-                            mode: 0o10_0644,
-                            mtime: 1_700_000_000,
-                            uid: 10_000,
-                            gid: 10_000,
-                            ino: i64::from(fd_num.max(1)),
-                            dev: 1,
-                        },
-                    ))
                     .map(Some)
                 })())
             }
@@ -876,30 +760,6 @@ impl Evaluator<'_, '_> {
                     )
                     .map(Some)
                 }))
-            }
-            ("Ljava/nio/file/Files;", "readAllBytes", "(Ljava/nio/file/Path;)[B") => {
-                let path_arg = args.first()?.clone();
-                Some(self.handle_files_read_all_bytes(&path_arg))
-            }
-            (
-                "Ljava/nio/file/Files;",
-                "exists",
-                "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z",
-            ) => {
-                let path_arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let Some(p) = self.read_nio_path_arg(&path_arg)? else {
-                        return self.throw_runtime(
-                            "Ljava/lang/NullPointerException;",
-                            Some("Files.exists(null)"),
-                            "Files.exists(null)",
-                        );
-                    };
-                    let ok = self.is_virtual_apk_path(&p)
-                        || self.sandbox.as_ref().is_some_and(|sb| sb.vfs.exists(&p));
-                    Ok(Some(EvalValue::boolean(ok)))
-                })())
             }
             (
                 "Ljava/nio/file/Paths;",

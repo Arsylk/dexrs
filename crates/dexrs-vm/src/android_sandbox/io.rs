@@ -3,9 +3,10 @@
 
 use super::{
     AndroidObj, ArrData, EvalResult, EvalValue, Evaluator, MemberRef, Obj, ObjId, Rc, Reason,
-    Refusal, SessionCall, SessionReply, SessionValue, ZipSource, file_name, file_parent,
+    Refusal, SessionCall, SessionReply, SessionValue, ZipSource, file_name, file_parent, files,
     join_file_path, normalize_file_path, refuse, vfs,
 };
+use crate::procfs::Errno;
 use crate::registry::builtins::make_native;
 use crate::registry::support::{self, IAE, arg, int, long};
 use crate::registry::zip::ZipEntry;
@@ -98,6 +99,9 @@ impl Evaluator<'_, '_> {
     /// `<nativeLibraryDir>/<file>` of an `.so` the APK ships under `lib/arm64-v8a/`.
     pub(super) fn virtual_native_lib_file(&self, raw_path: &str) -> Option<String> {
         let ctx = self.sandbox.as_ref()?.apk_ctx?;
+        if !self.extracts_native_libs() {
+            return None;
+        }
         let norm = self.resolve_vfs_path(raw_path);
         let dir = format!("{}/", self.app_install().native_lib_dir());
         let file = norm.strip_prefix(&dir)?;
@@ -181,10 +185,13 @@ impl Evaluator<'_, '_> {
                         Some(AndroidObj::File(p)) => p.clone(),
                         _ => return Ok(Some(EvalValue::boolean(false))),
                     };
-                    let renamed = self
-                        .sandbox
-                        .as_mut()
-                        .is_some_and(|sb| sb.vfs.rename(&src_path, &dst_path));
+                    let allowed = self.write_error(&src_path).is_none()
+                        && self.write_error(&dst_path).is_none();
+                    let renamed = allowed
+                        && self
+                            .sandbox
+                            .as_mut()
+                            .is_some_and(|sb| sb.vfs.rename(&src_path, &dst_path));
                     Ok(Some(EvalValue::boolean(renamed)))
                 })())
             }
@@ -193,7 +200,7 @@ impl Evaluator<'_, '_> {
                 Some(self.charge(1).and_then(|()| self.alloc_str(&p).map(Some)))
             }
             ("getAbsolutePath", "()Ljava/lang/String;") => {
-                let abs = self.resolve_vfs_path(path);
+                let abs = self.absolute_path(path);
                 Some(self.charge(1).and_then(|()| self.alloc_str(&abs).map(Some)))
             }
             ("isAbsolute", "()Z") => {
@@ -201,14 +208,18 @@ impl Evaluator<'_, '_> {
                 Some(self.charge(1).map(|()| Some(EvalValue::boolean(abs))))
             }
             ("getAbsoluteFile" | "getCanonicalFile", "()Ljava/io/File;") => {
-                let abs = self.resolve_vfs_path(path);
+                let abs = if name == "getAbsoluteFile" {
+                    self.absolute_path(path)
+                } else {
+                    self.canonical_path(path)
+                };
                 Some(self.charge(1).and_then(|()| {
                     self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(abs))
                         .map(Some)
                 }))
             }
             ("getCanonicalPath", "()Ljava/lang/String;") => {
-                let canon = self.resolve_vfs_path(path);
+                let canon = self.canonical_path(path);
                 Some(
                     self.charge(1)
                         .and_then(|()| self.alloc_str(&canon).map(Some)),
@@ -245,71 +256,29 @@ impl Evaluator<'_, '_> {
                 })())
             }
             ("exists", "()Z") => {
-                let path = path.to_owned();
-                Some((|| {
-                    self.charge(1)?;
-                    let ok = self.is_virtual_apk_path(&path)
-                        || self.virtual_native_lib_file(&path).is_some()
-                        || self.sandbox.as_ref().is_some_and(|sb| sb.vfs.exists(&path));
-                    Ok(Some(EvalValue::boolean(ok)))
-                })())
+                let ok = self.file_exists(path);
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(ok))))
             }
-            ("isFile", "()Z") => {
-                let path = path.to_owned();
-                Some((|| {
-                    self.charge(1)?;
-                    let ok = self.is_virtual_apk_path(&path)
-                        || self.virtual_native_lib_file(&path).is_some()
-                        || self
-                            .sandbox
-                            .as_ref()
-                            .is_some_and(|sb| sb.vfs.is_file(&path));
-                    Ok(Some(EvalValue::boolean(ok)))
-                })())
-            }
-            ("isDirectory", "()Z") => {
-                let path = path.to_owned();
-                Some((|| {
-                    self.charge(1)?;
-                    let ok = self
-                        .sandbox
-                        .as_ref()
-                        .is_some_and(|sb| sb.vfs.is_directory(&path));
-                    Ok(Some(EvalValue::boolean(ok)))
-                })())
+            ("isFile" | "isDirectory", "()Z") => {
+                let ok = self.file_stat(path, true).is_ok_and(|s| {
+                    if name == "isFile" {
+                        s.is_file()
+                    } else {
+                        s.is_dir()
+                    }
+                });
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(ok))))
             }
             ("length", "()J") => {
-                let path = path.to_owned();
-                Some((|| {
-                    self.charge(1)?;
-                    let len = if let Some(n) = self
-                        .sandbox
-                        .as_ref()
-                        .filter(|sb| sb.vfs.is_file(&path))
-                        .map(|sb| sb.vfs.length(&path) as i64)
-                    {
-                        n
-                    } else if let Some(bytes) = self.read_virtual_native_lib(&path)? {
-                        bytes.len() as i64
-                    } else if self.is_virtual_apk_path(&path) {
-                        let entries = self
-                            .sandbox
-                            .as_ref()
-                            .and_then(|sb| sb.apk_ctx)
-                            .map_or(0, |ctx| ctx.list_apk_entries().len());
-                        self.charge(entries as u64)?;
-                        (entries.max(1) as i64).saturating_mul(1024)
-                    } else {
-                        0
-                    };
-                    Ok(Some(EvalValue::I64(len)))
-                })())
+                let len = self.file_stat(path, true).map_or(0, |s| s.size as i64);
+                Some(self.charge(1).map(|()| Some(EvalValue::I64(len))))
             }
             ("mkdir", "()Z") => {
                 let path = path.to_owned();
                 Some((|| {
                     self.charge(1)?;
-                    let ok = self.sandbox.as_mut().is_some_and(|sb| sb.vfs.mkdir(&path));
+                    let ok = self.write_error(&path).is_none()
+                        && self.sandbox.as_mut().is_some_and(|sb| sb.vfs.mkdir(&path));
                     Ok(Some(EvalValue::boolean(ok)))
                 })())
             }
@@ -317,7 +286,8 @@ impl Evaluator<'_, '_> {
                 let path = path.to_owned();
                 Some((|| {
                     self.charge(1)?;
-                    let ok = self.sandbox.as_mut().is_some_and(|sb| sb.vfs.mkdirs(&path));
+                    let ok = self.write_error(&path).is_none()
+                        && self.sandbox.as_mut().is_some_and(|sb| sb.vfs.mkdirs(&path));
                     Ok(Some(EvalValue::boolean(ok)))
                 })())
             }
@@ -325,7 +295,7 @@ impl Evaluator<'_, '_> {
                 let path = path.to_owned();
                 Some((|| {
                     self.charge(1)?;
-                    if self.is_virtual_apk_path(&path) {
+                    if self.write_error(&path).is_some() {
                         return Ok(Some(EvalValue::boolean(false)));
                     }
                     let ok = self.sandbox.as_mut().is_some_and(|sb| sb.vfs.delete(&path));
@@ -336,10 +306,11 @@ impl Evaluator<'_, '_> {
                 let path = path.to_owned();
                 Some((|| {
                     self.charge(1)?;
-                    if self.is_virtual_apk_path(&path)
-                        || self.sandbox.as_ref().is_some_and(|sb| sb.vfs.exists(&path))
-                    {
+                    if self.file_exists(&path) {
                         return Ok(Some(EvalValue::boolean(false)));
+                    }
+                    if let Some(e) = self.write_error(&path) {
+                        return self.throw_java("Ljava/io/IOException;", Some(&e.text()));
                     }
                     if let Some(sb) = &mut self.sandbox {
                         if let Err(r) = sb.vfs.write_bytes(&path, &[], false) {
@@ -365,13 +336,11 @@ impl Evaluator<'_, '_> {
             ) => Some(self.list_files(path, name, desc, args)),
             ("canRead" | "canWrite" | "canExecute", "()Z") => Some(self.charge(1).map(|()| {
                 let bit = match name {
-                    "canRead" => vfs::MODE_READ,
-                    "canWrite" => vfs::MODE_WRITE,
-                    _ => vfs::MODE_EXEC,
+                    "canRead" => files::R_OK,
+                    "canWrite" => files::W_OK,
+                    _ => files::X_OK,
                 };
-                Some(EvalValue::boolean(
-                    self.file_mode(path).is_some_and(|mode| mode & bit != 0),
-                ))
+                Some(EvalValue::boolean(self.file_access(path, bit).is_ok()))
             })),
             ("setReadOnly", "()Z")
             | ("setReadable" | "setWritable" | "setExecutable", "(Z)Z" | "(ZZ)Z") => Some((|| {
@@ -383,21 +352,18 @@ impl Evaluator<'_, '_> {
                     _ => (vfs::MODE_EXEC, int(args, 1)? != 0),
                 };
                 Ok(Some(EvalValue::boolean(
-                    self.sandbox
-                        .as_mut()
-                        .is_some_and(|sb| sb.vfs.set_mode(path, bit, on)),
+                    self.write_error(path).is_none()
+                        && self
+                            .sandbox
+                            .as_mut()
+                            .is_some_and(|sb| sb.vfs.set_mode(path, bit, on)),
                 )))
             })(
             )),
             ("lastModified", "()J") => Some(self.charge(1).map(|()| {
                 let set = self.sandbox.as_ref().and_then(|sb| sb.vfs.modified(path));
-                let ms = match (set, self.file_mode(path)) {
-                    (_, None) => 0,
-                    (Some(ms), _) => ms,
-                    // File systems the app writes to keep whole seconds.
-                    _ => crate::sandbox::INITIAL_VIRTUAL_CLOCK_MS / 1000 * 1000,
-                };
-                Some(EvalValue::I64(ms))
+                let stat = self.file_stat(path, true).map_or(0, |s| s.mtime * 1000);
+                Some(EvalValue::I64(set.unwrap_or(stat)))
             })),
             ("setLastModified", "(J)Z") => Some((|| {
                 self.charge(1)?;
@@ -406,9 +372,11 @@ impl Evaluator<'_, '_> {
                     return self.throw_java(IAE, Some("Negative time"));
                 }
                 Ok(Some(EvalValue::boolean(
-                    self.sandbox
-                        .as_mut()
-                        .is_some_and(|sb| sb.vfs.set_modified(path, ms)),
+                    self.write_error(path).is_none()
+                        && self
+                            .sandbox
+                            .as_mut()
+                            .is_some_and(|sb| sb.vfs.set_modified(path, ms)),
                 )))
             })()),
             ("isHidden", "()Z") => Some(self.charge(1).map(|()| {
@@ -430,12 +398,13 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// The permission bits of a file the sandbox shows the app, `None` when there is none.
-    fn file_mode(&self, path: &str) -> Option<u8> {
-        if self.is_virtual_apk_path(path) || self.virtual_native_lib_file(path).is_some() {
-            return Some(vfs::MODE_READ);
+    /// `File.getAbsolutePath`: the path as it was given, below the working directory if relative.
+    fn absolute_path(&self, path: &str) -> String {
+        if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            self.resolve_vfs_path(path)
         }
-        self.sandbox.as_ref()?.vfs.mode(path)
     }
 
     /// `File.list` and `File.listFiles`, with or without a filter.
@@ -447,7 +416,7 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
         self.charge(1)?;
-        let Some(names) = self.vfs_list_dir_with_apk(path) else {
+        let Ok(names) = self.file_names(path) else {
             return Ok(Some(EvalValue::Null));
         };
         self.charge(names.len() as u64)?;
@@ -492,19 +461,6 @@ impl Evaluator<'_, '_> {
         self.heap.array(ty, ArrData::L(out)).map(Some)
     }
 
-    pub(super) fn vfs_list_dir_with_apk(&self, path: &str) -> Option<Vec<String>> {
-        let mut entries = self.sandbox.as_ref()?.vfs.list_dir(path)?;
-        let apk_dir = self.app_install().code_dir().to_owned();
-        if self.sandbox.as_ref().is_some_and(|sb| sb.apk_ctx.is_some())
-            && self.resolve_vfs_path(path) == apk_dir
-            && !entries.iter().any(|e| e == "base.apk")
-        {
-            entries.push("base.apk".to_owned());
-            entries.sort();
-        }
-        Some(entries)
-    }
-
     // =========================================================================
     // java.io.FileOutputStream
     // =========================================================================
@@ -540,28 +496,14 @@ impl Evaluator<'_, '_> {
         };
         let raw_path = self.read_path_arg(&path_arg, "FileOutputStream(null)")?;
         let norm = self.resolve_vfs_path(&raw_path);
-        if norm == "/"
-            || self.is_virtual_apk_path(&norm)
-            || self
-                .sandbox
-                .as_ref()
-                .is_some_and(|sb| sb.vfs.is_directory(&norm))
-        {
-            return self.throw_runtime(
-                "Ljava/io/FileNotFoundException;",
-                Some(&norm),
-                "FileOutputStream cannot open path",
-            );
+        if let Some(e) = self.output_error(&norm) {
+            return self.throw_open_error(&raw_path, e);
         }
-        if let Some(sb) = &mut self.sandbox {
+        if let Some(sb) = self.sandbox.as_mut().filter(|_| !files::is_device(&norm)) {
             if !append || !sb.vfs.is_file(&norm) {
                 if let Err(r) = sb.vfs.write_bytes(&norm, &[], false) {
                     if r.reason == Reason::Throws {
-                        return self.throw_runtime(
-                            "Ljava/io/FileNotFoundException;",
-                            Some(&norm),
-                            "FileOutputStream cannot open path",
-                        );
+                        return self.throw_open_error(&raw_path, Errno::ENOTDIR);
                     }
                     return Err(r);
                 }
@@ -576,6 +518,21 @@ impl Evaluator<'_, '_> {
             },
         )?;
         Ok(None)
+    }
+
+    /// Why `open(path, O_WRONLY | O_CREAT)` fails.
+    pub(crate) fn output_error(&self, path: &str) -> Option<Errno> {
+        if let Some(e) = self.write_error(path) {
+            return Some(e);
+        }
+        let stat = self.file_stat(path, true).ok()?;
+        if stat.is_dir() {
+            Some(Errno::EISDIR)
+        } else {
+            // The sandbox lets the app write where only its shell could.
+            (stat.uid == self.app_uid() && !stat.allows(self.app_uid(), files::W_OK))
+                .then_some(Errno::EACCES)
+        }
     }
 
     pub(super) fn try_file_output_stream_call(
@@ -654,7 +611,7 @@ impl Evaluator<'_, '_> {
                 "FileOutputStream closed",
             );
         }
-        if let Some(sb) = &mut self.sandbox {
+        if let Some(sb) = self.sandbox.as_mut().filter(|_| !files::is_device(&path)) {
             if let Err(r) = sb.vfs.write_bytes(&path, data, true) {
                 if r.reason == Reason::Throws {
                     return self.throw_runtime(
@@ -754,18 +711,9 @@ impl Evaluator<'_, '_> {
             _ => return refuse(Reason::Unmodelled, "FileInputStream constructor"),
         };
         let norm = self.resolve_vfs_path(&raw_path);
-        let data = match self.sandbox.as_ref().and_then(|sb| sb.vfs.read_rc(&norm)) {
-            Some(d) => d,
-            None => match self.read_virtual_native_lib(&norm)? {
-                Some(bytes) => Rc::from(bytes),
-                None => {
-                    return self.throw_runtime(
-                        "Ljava/io/FileNotFoundException;",
-                        Some(&norm),
-                        "FileInputStream not found",
-                    );
-                }
-            },
+        let data = match self.file_bytes(&norm)? {
+            Ok(data) => data,
+            Err(e) => return self.throw_open_error(&raw_path, e),
         };
         self.init_android_obj(
             &recv,
@@ -778,22 +726,6 @@ impl Evaluator<'_, '_> {
             },
         )?;
         Ok(None)
-    }
-
-    // -----------------------------------------------------------------------
-    // java.nio.file.Path / Files & java.util.ArrayList & Arrays.sort(Object[])
-    // -----------------------------------------------------------------------
-
-    pub(super) fn read_nio_path_arg(&self, val: &EvalValue) -> EvalResult<Option<String>> {
-        if val.is_null() {
-            return Ok(None);
-        }
-        if let EvalValue::Ref(id) = val {
-            if let Some(AndroidObj::Path(p)) = self.android_obj_by_id(*id) {
-                return Ok(Some(p.clone()));
-            }
-        }
-        refuse(Reason::Unmodelled, "expected java.nio.file.Path")
     }
 
     pub(super) fn try_file_input_stream_call(
@@ -920,6 +852,18 @@ impl Evaluator<'_, '_> {
                         .map(Some)
                 }))
             }
+            ("toRealPath", "([Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;") => {
+                let path = path.to_owned();
+                Some((|| {
+                    self.charge(1)?;
+                    if let Err(e) = self.file_stat(&path, true) {
+                        return self.throw_file_error(&path, e);
+                    }
+                    let real = self.canonical_path(&path);
+                    self.alloc_android_obj("Ljava/nio/file/Path;", AndroidObj::Path(real))
+                        .map(Some)
+                })())
+            }
             ("toAbsolutePath" | "normalize", "()Ljava/nio/file/Path;") => {
                 let abs = self.resolve_vfs_path(path);
                 Some(self.charge(1).and_then(|()| {
@@ -929,30 +873,6 @@ impl Evaluator<'_, '_> {
             }
             _ => None,
         }
-    }
-
-    pub(super) fn handle_files_read_all_bytes(
-        &mut self,
-        path_arg: &EvalValue,
-    ) -> EvalResult<Option<EvalValue>> {
-        self.charge(1)?;
-        let Some(p) = self.read_nio_path_arg(path_arg)? else {
-            return self.throw_runtime(
-                "Ljava/lang/NullPointerException;",
-                Some("Files.readAllBytes(null)"),
-                "Files.readAllBytes(null)",
-            );
-        };
-        let Some(data) = self.sandbox.as_ref().and_then(|sb| sb.vfs.read_rc(&p)) else {
-            return self.throw_runtime(
-                "Ljava/nio/file/NoSuchFileException;",
-                Some(&p),
-                "Files.readAllBytes not found",
-            );
-        };
-        self.charge(data.len() as u64)?;
-        let signed: Vec<i8> = data.iter().map(|&b| b as i8).collect();
-        self.heap.array("[B", ArrData::B(signed)).map(Some)
     }
 
     // =========================================================================

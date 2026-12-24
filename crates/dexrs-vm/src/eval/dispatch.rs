@@ -3579,6 +3579,10 @@ impl JniVmView for Evaluator<'_, '_> {
         Some(bytes.to_vec())
     }
 
+    fn native_library_path(&self, file_name: &str) -> Option<String> {
+        self.installed_library(file_name)
+    }
+
     fn vfs_generation(&self) -> u64 {
         self.sandbox.as_ref().map_or(0, |sb| sb.vfs.generation())
     }
@@ -3606,7 +3610,8 @@ impl JniVmView for Evaluator<'_, '_> {
         };
         let mut out = Vec::new();
         for (&fd, (orig_path, snap)) in &sb.android.open_fds {
-            if let Some(bytes) = snap.as_ref() {
+            // Files of the device itself, such as `/proc/self/maps`, are not the app's to share.
+            if let Some(bytes) = snap.as_ref().filter(|_| !crate::is_env_path(orig_path)) {
                 out.push((fd, orig_path.clone(), bytes.to_vec()));
             }
         }

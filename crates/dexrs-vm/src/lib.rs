@@ -38,6 +38,7 @@ pub mod options;
 pub mod platform;
 pub mod policy;
 pub mod prefix;
+pub mod procfs;
 pub mod reflect;
 pub mod refusal;
 pub mod registry;
@@ -75,6 +76,7 @@ pub use policy::{
     SandboxPolicy, TraceConfig, VmPolicy,
 };
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
+pub use procfs::{Errno, FileStat, ProcessIdentity, is_env_path};
 pub use refusal::{EvalResult, Reason, Refusal, RefusalNote, refuse};
 pub use sandbox::{
     MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MAX_EVENT_DETAIL_BYTES,

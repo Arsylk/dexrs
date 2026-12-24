@@ -12055,3 +12055,178 @@ fn sandbox_vfs_lays_out_data_app_by_sdk() {
         &install
     );
 }
+
+const DEVICE_FILES_SMALI: &str = r".class public Ltest/DeviceFiles;
+.super Ljava/lang/Object;
+
+.method public static line(Ljava/lang/String;)Ljava/lang/String;
+    .registers 4
+    :try_start
+    new-instance v0, Ljava/io/FileReader;
+    invoke-direct {v0, p0}, Ljava/io/FileReader;-><init>(Ljava/lang/String;)V
+    new-instance v1, Ljava/io/BufferedReader;
+    invoke-direct {v1, v0}, Ljava/io/BufferedReader;-><init>(Ljava/io/Reader;)V
+    invoke-virtual {v1}, Ljava/io/BufferedReader;->readLine()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :try_end
+    .catch Ljava/io/IOException; {:try_start .. :try_end} :catch_io
+    :catch_io
+    move-exception v0
+    invoke-virtual {v0}, Ljava/io/IOException;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static list(Ljava/lang/String;)Ljava/lang/String;
+    .registers 2
+    new-instance v0, Ljava/io/File;
+    invoke-direct {v0, p0}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0}, Ljava/io/File;->list()[Ljava/lang/String;
+    move-result-object v0
+    invoke-static {v0}, Ljava/util/Arrays;->toString([Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static real(Ljava/lang/String;)Ljava/lang/String;
+    .registers 2
+    new-instance v0, Ljava/io/File;
+    invoke-direct {v0, p0}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0}, Ljava/io/File;->getCanonicalPath()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+struct LibraryApk;
+
+impl EvalApkContext for LibraryApk {
+    fn package_name(&self) -> Option<&str> {
+        Some("com.acme.files")
+    }
+    fn version_code(&self) -> Option<i64> {
+        None
+    }
+    fn string_resource(&self, _res_id: u32) -> Option<String> {
+        None
+    }
+    fn read_asset(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn list_native_libs(&self) -> Vec<String> {
+        vec!["liba.so".to_owned()]
+    }
+    fn native_lib(&self, filename: &str) -> Option<Vec<u8>> {
+        (filename == "liba.so").then(|| b"\x7fELF, line\n".to_vec())
+    }
+    fn apk_bytes(&self) -> Option<&[u8]> {
+        Some(b"PK, line\n")
+    }
+}
+
+/// Answers for the device as `runidbg` does.
+struct DeviceBridge;
+
+impl JniBridgeHost for DeviceBridge {
+    fn load_library(&self, _: &str, _: bool, _: &mut dyn JniVmView) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn call_native(
+        &self,
+        _: &NativeCall,
+        _: &mut dyn JniVmView,
+    ) -> Result<Option<WireValue>, Refusal> {
+        Ok(None)
+    }
+    fn env_read(&self, path: &str) -> Option<Result<Vec<u8>, dexrs_vm::Errno>> {
+        Some(match path {
+            "/proc/self/comm" => Ok(b"from the bridge\n".to_vec()),
+            _ => Err(dexrs_vm::Errno::EACCES),
+        })
+    }
+    fn env_list(&self, _: &str) -> Option<Result<Vec<String>, dexrs_vm::Errno>> {
+        Some(Ok(vec!["bridged".to_owned()]))
+    }
+}
+
+/// Java sees the files of its process, its device and its own installation, with Android's error
+/// texts, and none of them counts as something the app dropped.
+#[test]
+fn java_sees_the_files_of_the_process_the_device_and_the_apk() {
+    with_smali(&[("DeviceFiles.smali", DEVICE_FILES_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let ask = |sess: &mut SandboxSession<'_, '_>, method: &str, path: &str| {
+            let m = find_method(
+                p,
+                "Ltest/DeviceFiles;",
+                method,
+                "(Ljava/lang/String;)Ljava/lang/String;",
+            );
+            let rep = sess.call(&base_req(m, vec![WireValue::string(path)]));
+            match rep.response.value {
+                Some(WireValue::String(units)) => String::from_utf16_lossy(&units),
+                other => panic!("{method}({path}): {other:?} {:?}", rep.response.status),
+            }
+        };
+        let apk = LibraryApk;
+        let mut sess = SandboxSession::new(p, &lift, None, Some(&apk), SandboxPolicy::default());
+        let install = dexrs_vm::AppInstallPaths::new("com.acme.files", 34);
+        let denied = |path: &str| format!("{path}: open failed: EACCES (Permission denied)");
+        for (method, path, expected) in [
+            ("line", "/proc/self/comm", "com.acme.files".to_owned()),
+            (
+                "line",
+                "/proc/self/status",
+                "Name:\tcom.acme.files".to_owned(),
+            ),
+            ("line", "/sys/devices/system/cpu/possible", "0-8".to_owned()),
+            ("line", "/proc/version", denied("/proc/version")),
+            ("line", "/data/app", denied("/data/app")),
+            (
+                "line",
+                "/proc/nope",
+                "/proc/nope: open failed: ENOENT (No such file or directory)".to_owned(),
+            ),
+            (
+                "line",
+                "/proc/self",
+                "/proc/self: open failed: EISDIR (Is a directory)".to_owned(),
+            ),
+            ("list", "/data/data", "null".to_owned()),
+            ("list", install.code_dir(), "[base.apk, lib]".to_owned()),
+            ("list", &install.native_lib_dir(), "[liba.so]".to_owned()),
+            ("line", &install.base_apk(), "PK, line".to_owned()),
+            (
+                "line",
+                &format!("{}/liba.so", install.native_lib_dir()),
+                "\u{7f}ELF, line".to_owned(),
+            ),
+            (
+                "real",
+                "/proc/self/exe",
+                "/system/bin/app_process64".to_owned(),
+            ),
+            (
+                "real",
+                "/data/data/com.acme.files/files",
+                "/data/user/0/com.acme.files/files".to_owned(),
+            ),
+        ] {
+            assert_eq!(ask(&mut sess, method, path), expected, "{method}({path})");
+        }
+        assert!(sess.artifacts().is_empty(), "{:?}", sess.artifacts());
+
+        // A bridge answers instead, and Java's own files stay with the sandbox.
+        let mut sess = SandboxSession::new(p, &lift, None, Some(&apk), SandboxPolicy::default())
+            .with_jni_bridge(&DeviceBridge);
+        for (method, path, expected) in [
+            ("line", "/proc/self/comm", "from the bridge".to_owned()),
+            ("line", "/proc/cpuinfo", denied("/proc/cpuinfo")),
+            ("list", "/system", "[bridged]".to_owned()),
+            ("line", &install.base_apk(), "PK, line".to_owned()),
+        ] {
+            assert_eq!(ask(&mut sess, method, path), expected, "{method}({path})");
+        }
+    });
+}

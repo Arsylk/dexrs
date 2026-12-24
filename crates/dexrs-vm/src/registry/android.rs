@@ -84,8 +84,7 @@ fn make_elements(
             _ => return refuse(Reason::Unmodelled, "DexPathList element of an unknown File"),
         };
         let (_, found) = ev.capture_vfs_dex_path(&path)?;
-        let exists = ev.is_virtual_apk_path(&path)
-            || ev.sandbox.as_ref().is_some_and(|sb| sb.vfs.exists(&path));
+        let exists = ev.file_exists(&path);
         if exists {
             for path in found {
                 elements.push(EvalValue::Ref(ev.new_dex_element(path)?));
