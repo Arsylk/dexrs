@@ -23,10 +23,10 @@ use dexrs_plugin::{
 };
 
 use crate::android_sandbox::{AndroidObj, AndroidSandboxState};
+use crate::device::{DeviceProfile, VmClock};
 use crate::eval::{Evaluator, MethodNames};
 use crate::policy::{
-    DEFAULT_TRACE_LIMIT, DeviceProfile, JniBridgeHost, MethodWire, SandboxHookHost, SandboxPolicy,
-    TraceConfig,
+    DEFAULT_TRACE_LIMIT, JniBridgeHost, MethodWire, SandboxHookHost, SandboxPolicy, TraceConfig,
 };
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::session::SandboxSession;
@@ -319,12 +319,6 @@ impl Drop for SessionGuard<'_> {
     }
 }
 
-/// Initial deterministic virtual wall-clock timestamp in milliseconds (`2025-01-01T00:00:00Z`).
-pub const INITIAL_VIRTUAL_CLOCK_MS: i64 = 1_735_689_600_000;
-
-/// Initial deterministic virtual monotonic uptime in milliseconds.
-pub const INITIAL_VIRTUAL_UPTIME_MS: i64 = 10_000;
-
 /// Per-session state attached to an [`Evaluator`] while executing in [`EvalMode::Sandbox`].
 /// Most exceptions kept in [`SandboxState::thrown_log`] (the most recent ones win).
 pub(crate) const MAX_THROWN_LOG: usize = 48;
@@ -350,10 +344,8 @@ pub(crate) struct SandboxState<'a> {
     pub android: AndroidSandboxState,
     /// In-memory virtual filesystem and dynamic DEX/JAR artifact store.
     pub vfs: SandboxVfs,
-    /// Deterministic monotonic virtual wall-clock timestamp in milliseconds.
-    pub clock_ms: i64,
-    /// Deterministic monotonic virtual uptime timestamp in milliseconds.
-    pub uptime_ms: i64,
+    /// The process clock, shared with an attached native bridge.
+    pub clock: VmClock,
     /// Session-wide captured runtime events (bounded by [`MAX_CAPTURED_EVENTS`]).
     pub events: Vec<EvalCapturedEvent>,
     /// Cumulative raw `body` bytes retained across `events` (bounded by [`MAX_TOTAL_EVENT_BODY_BYTES`]).
@@ -389,8 +381,7 @@ impl<'a> SandboxState<'a> {
             refusal_detail: None,
             android: AndroidSandboxState::default(),
             vfs: SandboxVfs::with_sdk(pkg, sdk_int),
-            clock_ms: INITIAL_VIRTUAL_CLOCK_MS,
-            uptime_ms: INITIAL_VIRTUAL_UPTIME_MS,
+            clock: VmClock::new(),
             events: Vec::new(),
             thrown_log: std::collections::VecDeque::new(),
             event_body_bytes: 0,
@@ -482,36 +473,23 @@ impl<'a> SandboxState<'a> {
         self.event_body_bytes = self.event_body_bytes.saturating_add(accepted.len());
     }
 
-    /// Reads the current virtual wall-clock milliseconds and advances both clocks by 1 ms.
+    /// Reads the wall clock in milliseconds. Every read takes 1 ms.
     pub(crate) fn next_wall_ms(&mut self) -> i64 {
-        let now = self.clock_ms;
-        self.clock_ms = self.clock_ms.saturating_add(1);
-        self.uptime_ms = self.uptime_ms.saturating_add(1);
+        let now = self.clock.wall_ms();
+        self.clock.advance_ms(1);
         now
     }
 
-    /// Reads the current virtual nanosecond timestamp and advances both clocks by 1 ms (`1_000_000` ns).
-    pub(crate) fn next_nano_time(&mut self) -> i64 {
-        let now = self.clock_ms.saturating_mul(1_000_000);
-        self.clock_ms = self.clock_ms.saturating_add(1);
-        self.uptime_ms = self.uptime_ms.saturating_add(1);
-        now
-    }
-
-    /// Reads the current virtual uptime milliseconds and advances both clocks by 1 ms.
+    /// Reads the time since boot in milliseconds. Every read takes 1 ms.
     pub(crate) fn next_uptime_ms(&mut self) -> i64 {
-        let now = self.uptime_ms;
-        self.clock_ms = self.clock_ms.saturating_add(1);
-        self.uptime_ms = self.uptime_ms.saturating_add(1);
+        let now = self.clock.uptime_ms();
+        self.clock.advance_ms(1);
         now
     }
 
-    /// Advances the virtual clocks by `delta_ms` (clamped to `>= 0`).
+    /// Lets `delta_ms` pass (nothing when it is negative).
     pub(crate) fn advance_clock_ms(&mut self, delta_ms: i64) {
-        if delta_ms > 0 {
-            self.clock_ms = self.clock_ms.saturating_add(delta_ms);
-            self.uptime_ms = self.uptime_ms.saturating_add(delta_ms);
-        }
+        self.clock.advance_ms(delta_ms);
     }
 
     /// Lazily opens the Protocol v2 session if not already open, returning `(host, session_id)`.
@@ -1474,29 +1452,8 @@ impl Evaluator<'_, '_> {
         }
 
         if is_context && name == "getPackageName" && desc == "()Ljava/lang/String;" {
-            let pkg = self
-                .policy
-                .sandbox
-                .package_override
-                .clone()
-                .or_else(|| ctx.package_name().map(str::to_owned));
-            return Some((|| {
-                self.charge(1)?;
-                if let Some(p) = pkg {
-                    let units: Vec<u16> = p.encode_utf16().collect();
-                    self.charge(units.len() as u64)?;
-                    self.heap.string(units).map(Some)
-                } else {
-                    self.record_missing_env(
-                        MissingEnvKind::Method,
-                        class,
-                        name,
-                        desc,
-                        "APK context has no package_name",
-                    );
-                    refuse(Reason::Unmodelled, "APK context has no package_name")
-                }
-            })());
+            let pkg = self.effective_package_name();
+            return Some(self.charge(1).and_then(|()| self.alloc_str(&pkg).map(Some)));
         }
 
         if is_context && name == "getApplicationContext" && desc == "()Landroid/content/Context;" {

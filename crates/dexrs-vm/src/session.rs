@@ -132,6 +132,17 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         self
     }
 
+    /// Runs this session on `clock`, moved forward to the session's own time if it is behind, so
+    /// that a native bridge and every session attached to it share one time.
+    #[must_use]
+    pub fn with_clock(mut self, clock: crate::VmClock) -> Self {
+        if let Some(sb) = self.ev.sandbox.as_mut() {
+            clock.catch_up(sb.clock.wall_ms(), sb.clock.uptime_ms());
+            sb.clock = clock;
+        }
+        self
+    }
+
     /// Returns the [`SandboxPolicy`] active on this session.
     #[must_use]
     pub fn policy(&self) -> &SandboxPolicy {
@@ -181,6 +192,12 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         self.ev.policy.sandbox.http_mocks = http_mocks;
     }
 
+    /// Package name of the emulated app: the override, the manifest's, or a default.
+    #[must_use]
+    pub fn package_name(&self) -> String {
+        self.ev.effective_package_name()
+    }
+
     /// Updates the emulated package name on this live session and its VFS.
     pub fn set_package_name(&mut self, pkg: impl Into<String>) {
         let pkg = pkg.into();
@@ -196,6 +213,11 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         if let Some(sb) = self.ev.sandbox.as_mut() {
             sb.vfs.set_sdk_int(device.sdk_int());
         }
+    }
+
+    /// Sets a system property of the emulated phone; an empty value hides it.
+    pub fn set_system_property(&mut self, key: String, value: String) {
+        self.ev.policy.sandbox.properties.insert(key, value);
     }
 
     /// Adds a wildcard class/package noop mock pattern to this live session.

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use dexrs_plugin::{EvalHttpMock, MemberRef, WireValue};
 
+use crate::device::DeviceProfile;
 use crate::refusal::Refusal;
 
 /// The execution mode enforced by the VM (`docs/VM.md` §2).
@@ -89,202 +90,6 @@ impl MethodWire {
         Self {
             target,
             replacement,
-        }
-    }
-}
-
-/// Emulated Android device profile preset matching `runidbg` presets.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum DeviceProfile {
-    /// Google Pixel 8 Pro (Android 14 / API 34, default).
-    #[default]
-    Pixel8Pro,
-    /// Google Pixel 5 (Android 13 / API 33).
-    Pixel5,
-    /// Samsung Galaxy S24 Ultra (Android 14 / API 34).
-    S24Ultra,
-    /// Xiaomi 14 (Android 14 / API 34).
-    Xiaomi14,
-}
-
-impl DeviceProfile {
-    /// Parses a preset name (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`, case-insensitive).
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        let normalized: String = name
-            .chars()
-            .filter(|c| !matches!(c, '_' | '-' | ' '))
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        match normalized.as_str() {
-            "default" | "pixel8pro" | "husky" => Some(Self::Pixel8Pro),
-            "pixel5" | "redfin" => Some(Self::Pixel5),
-            "s24ultra" | "galaxys24ultra" | "samsungs24ultra" | "samsunggalaxys24ultra" | "e3q" => {
-                Some(Self::S24Ultra)
-            }
-            "xiaomi14" | "houji" => Some(Self::Xiaomi14),
-            _ => None,
-        }
-    }
-
-    /// Canonical preset identifier string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "pixel8pro",
-            Self::Pixel5 => "pixel5",
-            Self::S24Ultra => "s24ultra",
-            Self::Xiaomi14 => "xiaomi14",
-        }
-    }
-
-    /// `android.os.Build.BRAND`.
-    #[must_use]
-    pub const fn brand(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro | Self::Pixel5 => "google",
-            Self::S24Ultra => "samsung",
-            Self::Xiaomi14 => "Xiaomi",
-        }
-    }
-
-    /// `android.os.Build.MANUFACTURER`.
-    #[must_use]
-    pub const fn manufacturer(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro | Self::Pixel5 => "Google",
-            Self::S24Ultra => "samsung",
-            Self::Xiaomi14 => "Xiaomi",
-        }
-    }
-
-    /// `android.os.Build.MODEL`.
-    #[must_use]
-    pub const fn model(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "Pixel 8 Pro",
-            Self::Pixel5 => "Pixel 5",
-            Self::S24Ultra => "SM-S928B",
-            Self::Xiaomi14 => "23127PN0CG",
-        }
-    }
-
-    /// `android.os.Build.DEVICE`.
-    #[must_use]
-    pub const fn device(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "husky",
-            Self::Pixel5 => "redfin",
-            Self::S24Ultra => "e3q",
-            Self::Xiaomi14 => "houji",
-        }
-    }
-
-    /// `android.os.Build.PRODUCT`.
-    #[must_use]
-    pub const fn product(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "husky",
-            Self::Pixel5 => "redfin",
-            Self::S24Ultra => "e3qxxx",
-            Self::Xiaomi14 => "houji_global",
-        }
-    }
-
-    /// `android.os.Build.BOARD`.
-    #[must_use]
-    pub const fn board(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "husky",
-            Self::Pixel5 => "redfin",
-            Self::S24Ultra | Self::Xiaomi14 => "pineapple",
-        }
-    }
-
-    /// `android.os.Build.HARDWARE`.
-    #[must_use]
-    pub const fn hardware(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "husky",
-            Self::Pixel5 => "redfin",
-            Self::S24Ultra | Self::Xiaomi14 => "qcom",
-        }
-    }
-
-    /// `android.os.Build.FINGERPRINT`.
-    #[must_use]
-    pub const fn fingerprint(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "google/husky/husky:14/AP2A.240805.005/12025142:user/release-keys",
-            Self::Pixel5 => "google/redfin/redfin:13/TQ3A.230901.001/10750268:user/release-keys",
-            Self::S24Ultra => {
-                "samsung/e3qxxx/e3q:14/UP1A.231005.007/S928BXXS3AXFE:user/release-keys"
-            }
-            Self::Xiaomi14 => {
-                "Xiaomi/houji_global/houji:14/UKQ1.231003.002/V816.0.9.0.UNCMIXM:user/release-keys"
-            }
-        }
-    }
-
-    /// `android.os.Build.ID`.
-    #[must_use]
-    pub const fn build_id(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "AP2A.240805.005",
-            Self::Pixel5 => "TQ3A.230901.001",
-            Self::S24Ultra => "UP1A.231005.007",
-            Self::Xiaomi14 => "UKQ1.231003.002",
-        }
-    }
-
-    /// `android.os.Build.DISPLAY`.
-    #[must_use]
-    pub const fn display(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "AP2A.240805.005",
-            Self::Pixel5 => "TQ3A.230901.001",
-            Self::S24Ultra => "UP1A.231005.007.S928BXXS3AXFE",
-            Self::Xiaomi14 => "UKQ1.231003.002",
-        }
-    }
-
-    /// `android.os.Build$VERSION.RELEASE`.
-    #[must_use]
-    pub const fn android_release(self) -> &'static str {
-        match self {
-            Self::Pixel5 => "13",
-            Self::Pixel8Pro | Self::S24Ultra | Self::Xiaomi14 => "14",
-        }
-    }
-
-    /// `android.os.Build$VERSION.SDK_INT`.
-    #[must_use]
-    pub const fn sdk_int(self) -> i32 {
-        match self {
-            Self::Pixel5 => 33,
-            Self::Pixel8Pro | Self::S24Ultra | Self::Xiaomi14 => 34,
-        }
-    }
-
-    /// Deterministic `Settings.Secure.ANDROID_ID` for this profile.
-    #[must_use]
-    pub const fn android_id(self) -> &'static str {
-        match self {
-            Self::Pixel8Pro => "a1b2c3d4e5f60708",
-            Self::Pixel5 => "b2c3d4e5f6070809",
-            Self::S24Ultra => "c3d4e5f60708090a",
-            Self::Xiaomi14 => "d4e5f60708090a0b",
-        }
-    }
-
-    /// `android.os.Build.SUPPORTED_ABIS`.
-    #[must_use]
-    pub const fn supported_abis(self) -> &'static [&'static str] {
-        match self {
-            Self::Pixel8Pro => &["arm64-v8a"],
-            Self::Pixel5 | Self::S24Ultra | Self::Xiaomi14 => {
-                &["arm64-v8a", "armeabi-v7a", "armeabi"]
-            }
         }
     }
 }
@@ -389,6 +194,8 @@ pub struct SandboxPolicy {
     ///
     /// Defaults to [`DeviceProfile::Pixel8Pro`].
     pub device: DeviceProfile,
+    /// System properties that replace or extend [`DeviceProfile::system_properties`].
+    pub properties: BTreeMap<String, String>,
     /// Call-trace recording limit and pre-buffer filters applied when `trace_calls` is enabled.
     pub trace: TraceConfig,
     /// Method descriptor/substring patterns whose arguments and return values are tapped into
@@ -428,6 +235,7 @@ impl SandboxPolicy {
             silent_logging: true,
             min_sdk: 37,
             device: DeviceProfile::Pixel8Pro,
+            properties: BTreeMap::new(),
             trace: TraceConfig::new(),
             capture_calls: Vec::new(),
             http_mocks: Vec::new(),
@@ -446,6 +254,7 @@ impl SandboxPolicy {
             silent_logging: false,
             min_sdk: 37,
             device: DeviceProfile::Pixel8Pro,
+            properties: BTreeMap::new(),
             trace: TraceConfig::new(),
             capture_calls: Vec::new(),
             http_mocks: Vec::new(),
@@ -1034,40 +843,6 @@ mod tests {
         assert_eq!(sp.method_wires.get(&target), Some(&replacement));
         assert_eq!(sp.capture_calls, vec!["Base64.decode".to_owned()]);
         assert_eq!(sp.http_mocks.len(), 1);
-    }
-
-    #[test]
-    fn device_profile_presets_parse_and_expose_metadata() {
-        assert_eq!(DeviceProfile::default(), DeviceProfile::Pixel8Pro);
-        for (input, expected) in [
-            ("pixel8pro", DeviceProfile::Pixel8Pro),
-            ("Pixel_8_Pro", DeviceProfile::Pixel8Pro),
-            ("pixel5", DeviceProfile::Pixel5),
-            ("s24ultra", DeviceProfile::S24Ultra),
-            ("galaxy-s24-ultra", DeviceProfile::S24Ultra),
-            ("xiaomi14", DeviceProfile::Xiaomi14),
-        ] {
-            assert_eq!(DeviceProfile::from_name(input), Some(expected));
-            assert_eq!(DeviceProfile::from_name(expected.as_str()), Some(expected));
-            assert!(!expected.brand().is_empty());
-            assert!(!expected.manufacturer().is_empty());
-            assert!(!expected.model().is_empty());
-            assert!(!expected.device().is_empty());
-            assert!(!expected.product().is_empty());
-            assert!(!expected.board().is_empty());
-            assert!(!expected.hardware().is_empty());
-            assert!(!expected.fingerprint().is_empty());
-            assert!(!expected.build_id().is_empty());
-            assert!(!expected.display().is_empty());
-            assert!(!expected.android_release().is_empty());
-            assert!(expected.sdk_int() >= 33);
-            assert_eq!(expected.android_id().len(), 16);
-            assert_eq!(
-                expected.supported_abis().first().copied(),
-                Some("arm64-v8a")
-            );
-        }
-        assert_eq!(DeviceProfile::from_name("unknown_phone"), None);
     }
 
     #[test]

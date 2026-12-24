@@ -78,6 +78,13 @@ impl Evaluator<'_, '_> {
         )?;
         Ok(EvalValue::Ref(id))
     }
+
+    /// The locale the device profile's system runs in.
+    fn default_locale(&mut self) -> Handled {
+        let tag = self.policy.sandbox.device.locale();
+        let (language, country) = tag.split_once('-').unwrap_or((tag, ""));
+        self.new_locale(language, country).map(Some)
+    }
 }
 
 /// The constants of `Locale`, each with its language and country.
@@ -195,9 +202,9 @@ class! {
     sget "US" "Ljava/util/Locale;" => locale_constant;
     sget "CANADA" "Ljava/util/Locale;" => locale_constant;
     sget "ROOT" "Ljava/util/Locale;" => locale_constant;
-    static "getDefault" "()Ljava/util/Locale;" => |ev, _, _, _, _| ev.new_locale("en", "US").map(Some);
+    static "getDefault" "()Ljava/util/Locale;" => |ev, _, _, _, _| ev.default_locale();
     static "getDefault" "(Ljava/util/Locale$Category;)Ljava/util/Locale;" => |ev, _, _, _, _| {
-        ev.new_locale("en", "US").map(Some)
+        ev.default_locale()
     };
     static "forLanguageTag" "(Ljava/lang/String;)Ljava/util/Locale;" => |ev, _, _, _, args| {
         let tag = ev.read_str_req(&arg(args, 0), "Locale.forLanguageTag(null)")?;

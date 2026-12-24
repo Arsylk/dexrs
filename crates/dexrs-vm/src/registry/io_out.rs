@@ -534,7 +534,7 @@ fn zip_put_next(
     let Some(eh) = ev.native_of::<ZipEntry>(&entry) else {
         return refuse(Reason::Unmodelled, "ZipOutputStream entry");
     };
-    let now = ev.sandbox.as_ref().map_or(0, |sb| sb.clock_ms);
+    let now = ev.sandbox.as_ref().map_or(0, |sb| sb.clock.wall_ms());
     let default = with_zip(h, |z| z.method)?;
     // The stream fills in the caller's own entry, which it keeps.
     let mut e = with::<ZipEntry, _>(&eh, |e| {

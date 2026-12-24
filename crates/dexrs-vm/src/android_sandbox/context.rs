@@ -7,27 +7,9 @@ use super::{
     parse_android_prop_bool, parse_android_prop_i32, parse_android_prop_i64, refuse,
     system_service_class, uri_percent_decode, uri_percent_encode,
 };
+use crate::device::{APP_UID, DeviceProfile, START_UPTIME_MS, START_WALL_MS, app_environment};
 use crate::registry::collections::Kind;
 use crate::registry::maps::JMap;
-
-/// The environment zygote starts an app with (Android 14).
-const ENVIRONMENT: &[(&str, &str)] = &[
-    (
-        "PATH",
-        "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin",
-    ),
-    ("ANDROID_BOOTLOGO", "1"),
-    ("ANDROID_ROOT", "/system"),
-    ("ANDROID_ASSETS", "/system/app"),
-    ("ANDROID_DATA", "/data"),
-    ("ANDROID_STORAGE", "/storage"),
-    ("ANDROID_ART_ROOT", "/apex/com.android.art"),
-    ("ANDROID_I18N_ROOT", "/apex/com.android.i18n"),
-    ("ANDROID_TZDATA_ROOT", "/apex/com.android.tzdata"),
-    ("EXTERNAL_STORAGE", "/sdcard"),
-    ("ASEC_MOUNTPOINT", "/mnt/asec"),
-    ("DOWNLOAD_CACHE", "/data/cache"),
-];
 
 impl Evaluator<'_, '_> {
     pub(super) fn handle_load_library(
@@ -117,12 +99,6 @@ impl Evaluator<'_, '_> {
             return Some(handler(self, class, name, desc, args));
         }
         match (class, name, desc) {
-            ("Landroid/system/Os;", "gettid" | "getpid", "()I") => {
-                Some(self.charge(1).map(|()| Some(EvalValue::I32(10_001))))
-            }
-            ("Landroid/system/Os;", "getuid" | "geteuid" | "getgid" | "getegid", "()I") => {
-                Some(self.charge(1).map(|()| Some(EvalValue::I32(10_000))))
-            }
             (
                 "Landroid/system/Os;",
                 "dup",
@@ -373,9 +349,9 @@ impl Evaluator<'_, '_> {
                         crate::registry::builtins::StructStatObj {
                             size,
                             mode,
-                            mtime: 1_700_000_000,
-                            uid: 10_000,
-                            gid: 10_000,
+                            mtime: START_WALL_MS / 1000,
+                            uid: APP_UID,
+                            gid: APP_UID,
                             ino: 1,
                             dev: 1,
                         },
@@ -410,9 +386,9 @@ impl Evaluator<'_, '_> {
                         crate::registry::builtins::StructStatObj {
                             size,
                             mode: 0o10_0644,
-                            mtime: 1_700_000_000,
-                            uid: 10_000,
-                            gid: 10_000,
+                            mtime: START_WALL_MS / 1000,
+                            uid: APP_UID,
+                            gid: APP_UID,
                             ino: i64::from(fd_num.max(1)),
                             dev: 1,
                         },
@@ -426,7 +402,10 @@ impl Evaluator<'_, '_> {
             ),
             ("Landroid/os/Build;", "getRadioVersion", "()Ljava/lang/String;") => Some(
                 self.charge(1)
-                    .and_then(|()| self.alloc_str("1.0").map(Some)),
+                    .and_then(|()| match self.policy.sandbox.device.radio() {
+                        "" => Ok(Some(EvalValue::Null)),
+                        radio => self.alloc_str(radio).map(Some),
+                    }),
             ),
             ("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;") => {
                 let arg = args.first()?.clone();
@@ -463,9 +442,6 @@ impl Evaluator<'_, '_> {
             // Thread.sleep, Looper, ClassLoader.getSystemClassLoader, DexFile.loadDex, Class.forName/3.
             ("Landroid/os/Debug;", "isDebuggerConnected" | "waitingForDebugger", "()Z") => {
                 Some(self.charge(1).map(|()| Some(EvalValue::boolean(false))))
-            }
-            ("Landroid/os/Process;", "myPid" | "myTid", "()I") => {
-                Some(self.charge(1).map(|()| Some(EvalValue::I32(10_001))))
             }
             (
                 "Landroid/os/Process;",
@@ -505,28 +481,6 @@ impl Evaluator<'_, '_> {
                         _ => -1,
                     };
                     Ok(Some(EvalValue::I32(id)))
-                })())
-            }
-            ("Landroid/os/Process;", "myUid", "()I") => {
-                Some(self.charge(1).map(|()| Some(EvalValue::I32(10_123))))
-            }
-            ("Landroid/os/UserHandle;", "myUserId", "()I") => {
-                Some(self.charge(1).map(|()| Some(EvalValue::I32(0))))
-            }
-            ("Landroid/os/UserHandle;", "getUserId", "(I)I") => {
-                let arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    match arg {
-                        EvalValue::I32(uid) => {
-                            let user_id = if uid >= 0 { uid / 100_000 } else { 0 };
-                            Ok(Some(EvalValue::I32(user_id)))
-                        }
-                        EvalValue::Opaque(_) => {
-                            refuse(Reason::Opaque, "UserHandle.getUserId opaque uid")
-                        }
-                        _ => refuse(Reason::Unmodelled, "UserHandle.getUserId argument"),
-                    }
                 })())
             }
             (
@@ -642,10 +596,10 @@ impl Evaluator<'_, '_> {
             }
             ("Ljava/lang/System;", "currentTimeMillis", "()J") => Some((|| {
                 self.charge(1)?;
-                let ms = self.sandbox.as_mut().map_or(
-                    crate::sandbox::INITIAL_VIRTUAL_CLOCK_MS,
-                    crate::sandbox::SandboxState::next_wall_ms,
-                );
+                let ms = self
+                    .sandbox
+                    .as_mut()
+                    .map_or(START_WALL_MS, crate::sandbox::SandboxState::next_wall_ms);
                 Ok(Some(EvalValue::I64(ms)))
             })()),
             ("Ljava/lang/System;", "getenv", "(Ljava/lang/String;)Ljava/lang/String;") => {
@@ -653,7 +607,8 @@ impl Evaluator<'_, '_> {
                 Some((|| {
                     self.charge(1)?;
                     let name = self.read_str_req(&name, "System.getenv(null)")?;
-                    match ENVIRONMENT.iter().find(|(key, _)| *key == name) {
+                    let env = app_environment(&self.effective_package_name());
+                    match env.iter().find(|(key, _)| *key == name) {
                         Some((_, value)) => self.alloc_str(value).map(Some),
                         None => Ok(Some(EvalValue::Null)),
                     }
@@ -661,9 +616,10 @@ impl Evaluator<'_, '_> {
             }
             ("Ljava/lang/System;", "getenv", "()Ljava/util/Map;") => Some((|| {
                 self.charge(1)?;
-                let mut entries = Vec::with_capacity(ENVIRONMENT.len());
-                for (key, value) in ENVIRONMENT {
-                    entries.push((self.alloc_str(key)?, self.alloc_str(value)?));
+                let env = app_environment(&self.effective_package_name());
+                let mut entries = Vec::with_capacity(env.len());
+                for (key, value) in env {
+                    entries.push((self.alloc_str(key)?, self.alloc_str(&value)?));
                 }
                 self.new_map(crate::registry::maps::JMap::hash(), entries)
                     .map(Some)
@@ -707,7 +663,7 @@ impl Evaluator<'_, '_> {
                         return self.alloc_str(&v).map(Some);
                     }
                     let pkg = self.effective_package_name();
-                    match android_system_property(&key, &pkg) {
+                    match android_system_property(&key, &pkg, self.policy.sandbox.device) {
                         Some(v) => self.alloc_str(&v).map(Some),
                         None => Ok(Some(def_arg.unwrap_or(EvalValue::Null))),
                     }
@@ -740,7 +696,9 @@ impl Evaluator<'_, '_> {
                         .sandbox
                         .as_ref()
                         .and_then(|sb| sb.android.system_properties.get(&key).cloned())
-                        .or_else(|| android_system_property(&key, &pkg));
+                        .or_else(|| {
+                            android_system_property(&key, &pkg, self.policy.sandbox.device)
+                        });
                     if let Some(sb) = self.sandbox.as_mut() {
                         sb.android.system_properties.insert(key, value);
                     } else {
@@ -801,25 +759,21 @@ impl Evaluator<'_, '_> {
                 Ok(Some(EvalValue::double(v)))
             })(
             )),
-            ("Ljava/lang/System;", "nanoTime", "()J") => Some((|| {
-                self.charge(1)?;
-                let ns = self.sandbox.as_mut().map_or(
-                    crate::sandbox::INITIAL_VIRTUAL_CLOCK_MS.saturating_mul(1_000_000),
-                    crate::sandbox::SandboxState::next_nano_time,
-                );
-                Ok(Some(EvalValue::I64(ns)))
-            })()),
-            (
+            // All of them count from boot; `nanoTime` is `CLOCK_MONOTONIC`.
+            ("Ljava/lang/System;", "nanoTime", "()J")
+            | (
                 "Landroid/os/SystemClock;",
-                "elapsedRealtime" | "uptimeMillis" | "currentThreadTimeMillis",
+                "elapsedRealtime" | "uptimeMillis" | "elapsedRealtimeNanos" | "uptimeNanos",
                 "()J",
             ) => Some((|| {
                 self.charge(1)?;
                 let ms = self.sandbox.as_mut().map_or(
-                    crate::sandbox::INITIAL_VIRTUAL_UPTIME_MS,
+                    START_UPTIME_MS,
                     crate::sandbox::SandboxState::next_uptime_ms,
                 );
-                Ok(Some(EvalValue::I64(ms)))
+                let nanos = matches!(name, "nanoTime" | "elapsedRealtimeNanos" | "uptimeNanos");
+                let scale = if nanos { 1_000_000 } else { 1 };
+                Ok(Some(EvalValue::I64(ms.saturating_mul(scale))))
             })()),
             ("Landroid/os/SystemClock;", "sleep", "(J)V") => {
                 let ms = args.first()?.as_i64().unwrap_or(0);
@@ -992,7 +946,6 @@ impl Evaluator<'_, '_> {
 
     pub(super) fn try_context_call(
         &mut self,
-        class: &str,
         name: &str,
         desc: &str,
         args: &[EvalValue],
@@ -1017,31 +970,8 @@ impl Evaluator<'_, '_> {
                 })())
             }
             ("getPackageName", "()Ljava/lang/String;") => {
-                let has_apk_ctx = self.sandbox.as_ref().is_some_and(|s| s.apk_ctx.is_some());
-                let pkg = self.policy.sandbox.package_override.clone().or_else(|| {
-                    self.sandbox
-                        .as_ref()
-                        .and_then(|s| s.apk_ctx)
-                        .and_then(|c| c.package_name())
-                        .map(str::to_owned)
-                });
-                Some((|| {
-                    self.charge(1)?;
-                    if let Some(p) = pkg {
-                        self.alloc_str(&p).map(Some)
-                    } else if has_apk_ctx {
-                        self.record_missing_env(
-                            MissingEnvKind::Method,
-                            class,
-                            name,
-                            desc,
-                            "APK context has no package_name",
-                        );
-                        refuse(Reason::Unmodelled, "APK context has no package_name")
-                    } else {
-                        self.alloc_str("com.example.app").map(Some)
-                    }
-                })())
+                let pkg = self.effective_package_name();
+                Some(self.charge(1).and_then(|()| self.alloc_str(&pkg).map(Some)))
             }
             ("getApplicationContext", "()Landroid/content/Context;") => {
                 Some(self.charge(1).and_then(|()| {
@@ -1395,7 +1325,7 @@ impl Evaluator<'_, '_> {
                 self.try_string_enumeration_call(recv_id, name, desc)
             }
             AndroidObj::ActivityThread => self.try_activity_thread_call(name, desc),
-            AndroidObj::Context => self.try_context_call(class, name, desc, args),
+            AndroidObj::Context => self.try_context_call(name, desc, args),
             AndroidObj::FrameworkMethod { .. }
             | AndroidObj::FrameworkCtor { .. }
             | AndroidObj::FrameworkField { .. } => {
@@ -1954,10 +1884,6 @@ impl Evaluator<'_, '_> {
         desc: &str,
     ) -> Option<EvalResult<Option<EvalValue>>> {
         let device = self.policy.sandbox.device;
-        let uptime_ms = self
-            .sandbox
-            .as_ref()
-            .map_or(1_234_567i64, |sb| sb.uptime_ms.max(1));
         let val: EvalValue = match (class, name, desc) {
             (
                 "Landroid/view/ViewConfiguration;",
@@ -1970,12 +1896,7 @@ impl Evaluator<'_, '_> {
                 let concrete: i64 = match (row.class, row.name) {
                     ("Landroid/os/Process;", "getElapsedCpuTime") => 120,
                     ("Landroid/os/Process;", "getThreadPriority") => 0,
-                    ("Landroid/os/Process;", "myPid" | "myTid") => 10_001,
                     ("Landroid/os/SystemClock;", "currentThreadTimeMillis") => 42,
-                    ("Landroid/os/SystemClock;", "elapsedRealtime" | "uptimeMillis") => uptime_ms,
-                    ("Landroid/os/SystemClock;", "elapsedRealtimeNanos") => {
-                        uptime_ms.saturating_mul(1_000_000)
-                    }
                     ("Landroid/view/KeyEvent;", "getMaxKeyCode") => {
                         if device.sdk_int() >= 34 {
                             316
@@ -2024,33 +1945,32 @@ impl Evaluator<'_, '_> {
     // =========================================================================
 
     pub(super) fn lookup_system_property(&self, key: &str) -> Option<String> {
-        let device = self.policy.sandbox.device;
-        let val: &str = match key {
-            "ro.product.model" | "ro.product.system.model" => device.model(),
-            "ro.product.brand" | "ro.product.system.brand" => device.brand(),
-            "ro.product.manufacturer" | "ro.product.system.manufacturer" => device.manufacturer(),
-            "ro.product.device" | "ro.product.system.device" => device.device(),
-            "ro.product.name" | "ro.product.system.name" => device.product(),
-            "ro.build.fingerprint" | "ro.system.build.fingerprint" => device.fingerprint(),
-            "ro.build.id" => device.build_id(),
-            "ro.build.display.id" => device.display(),
-            "ro.build.version.release" => device.android_release(),
-            "ro.build.version.sdk" => return Some(device.sdk_int().to_string()),
-            "ro.build.tags" => "release-keys",
-            "ro.build.type" => "user",
-            "ro.debuggable" | "ro.kernel.qemu" => "0",
-            "ro.secure" => "1",
-            "ro.hardware" => device.hardware(),
-            "ro.board.platform" | "ro.product.board" => device.board(),
-            "ro.product.cpu.abi" => device
-                .supported_abis()
-                .first()
-                .copied()
-                .unwrap_or("arm64-v8a"),
-            "ro.product.cpu.abilist" => return Some(device.supported_abis().join(",")),
-            _ => return None,
-        };
-        Some(val.to_owned())
+        let policy = &self.policy.sandbox;
+        match policy.properties.get(key) {
+            Some(set) => Some(set.clone()).filter(|v| !v.is_empty()),
+            None => policy.device.system_property(key),
+        }
+    }
+
+    /// What `getprop [key [default]]` prints; nothing for any other command.
+    pub(super) fn getprop_output(&self, cmd: &[String]) -> String {
+        let mut words = cmd.iter().map(String::as_str);
+        let program = words.next().unwrap_or_default();
+        if program.rsplit('/').next() != Some("getprop") {
+            return String::new();
+        }
+        if let Some(key) = words.next() {
+            let value = self.lookup_system_property(key);
+            let default = words.next().unwrap_or_default();
+            return format!("{}\n", value.as_deref().unwrap_or(default));
+        }
+        let device = self.policy.sandbox.device.system_properties();
+        let mut all: BTreeMap<String, String> =
+            device.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        all.extend(self.policy.sandbox.properties.clone());
+        all.retain(|_, value| !value.is_empty());
+        let line = |(key, value): (&String, &String)| format!("[{key}]: [{value}]\n");
+        all.iter().map(line).collect()
     }
 
     pub(crate) fn byte_order_singleton(&mut self, little_endian: bool) -> EvalResult<EvalValue> {
@@ -2069,7 +1989,7 @@ impl Evaluator<'_, '_> {
 
 /// The `System.getProperty` values ART's `System.initUnchangeableSystemProperties` and the
 /// zygote set for an arm64 app process of package `pkg` (`None` for an unset key).
-fn android_system_property(key: &str, pkg: &str) -> Option<String> {
+fn android_system_property(key: &str, pkg: &str, device: DeviceProfile) -> Option<String> {
     let v = match key {
         "java.io.tmpdir" => return Some(format!("/data/user/0/{pkg}/cache")),
         "user.home" | "user.name" | "java.specification.vendor" | "java.vm.vendor.url" => "",
@@ -2088,8 +2008,9 @@ fn android_system_property(key: &str, pkg: &str) -> Option<String> {
         "java.vendor.url" => "http://www.android.com/",
         "os.name" => "Linux",
         "os.arch" => "aarch64",
-        "os.version" => "6.1.75-android14-11",
-        "http.agent" => "Dalvik/2.1.0 (Linux; U; Android 14)",
+        "os.version" => device.kernel_release(),
+        "http.agent" => return Some(device.http_agent()),
+        "user.locale" => device.locale(),
         "android.icu.library.version" => "72.1",
         _ => return None,
     };

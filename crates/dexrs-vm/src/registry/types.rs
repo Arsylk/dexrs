@@ -312,11 +312,9 @@ pub static TYPES: &[ClassDef] = &[
     class("Landroid/os/Build;", OBJECT, &[]),
     class("Landroid/os/Build$VERSION;", OBJECT, &[]),
     class("Landroid/os/Debug;", OBJECT, &[]),
-    class("Landroid/os/Process;", OBJECT, &[]),
     class("Landroid/os/SystemProperties;", OBJECT, &[]),
     class("Landroid/os/SystemClock;", OBJECT, &[]),
     class("Landroid/os/Environment;", OBJECT, &[]),
-    class("Landroid/os/UserHandle;", OBJECT, &[]),
     class("Landroid/os/BaseBundle;", OBJECT, &[]),
     new(
         "Landroid/os/Bundle;",
@@ -325,7 +323,6 @@ pub static TYPES: &[ClassDef] = &[
     ),
     iface("Landroid/os/IInterface;", &[]),
     iface("Landroid/os/IBinder;", &[]),
-    class("Landroid/os/Binder;", OBJECT, &["Landroid/os/IBinder;"]),
     class(
         "Landroid/os/BinderProxy;",
         OBJECT,

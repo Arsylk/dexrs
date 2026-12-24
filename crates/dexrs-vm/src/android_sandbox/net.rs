@@ -1324,10 +1324,12 @@ impl Evaluator<'_, '_> {
                 })())
             }
             ("availableProcessors", "()I") => {
-                Some(self.charge(1).map(|()| Some(EvalValue::I32(8))))
+                let cores = self.policy.sandbox.device.cores();
+                Some(self.charge(1).map(|()| Some(EvalValue::I32(cores))))
             }
             ("maxMemory", "()J") => {
-                Some(self.charge(1).map(|()| Some(EvalValue::I64(536_870_912))))
+                let max = self.policy.sandbox.device.max_heap_bytes();
+                Some(self.charge(1).map(|()| Some(EvalValue::I64(max))))
             }
             ("totalMemory", "()J") => {
                 Some(self.charge(1).map(|()| Some(EvalValue::I64(67_108_864))))
@@ -1502,7 +1504,13 @@ impl Evaluator<'_, '_> {
         match (name, desc) {
             ("getInputStream" | "getErrorStream", "()Ljava/io/InputStream;") => Some((|| {
                 self.charge(1)?;
-                self.new_byte_stream(&Vec::new()).map(Some)
+                let output = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::Process { cmd }) if name == "getInputStream" => {
+                        self.getprop_output(cmd)
+                    }
+                    _ => String::new(),
+                };
+                self.new_byte_stream(output.as_bytes()).map(Some)
             })(
             )),
             ("getOutputStream", "()Ljava/io/OutputStream;") => Some((|| {

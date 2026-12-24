@@ -101,9 +101,11 @@ pub mod io_text;
 pub mod lang;
 pub mod maps;
 pub mod nio;
+pub mod os;
 pub(crate) mod support;
 pub mod thread;
 pub(crate) mod throwable;
+pub mod timezone;
 pub mod types;
 pub mod zip;
 
@@ -225,6 +227,8 @@ static MODULES: &[&[&ClassDef]] = &[
     builtins::ALL_CLASSES,
     android::ALL_CLASSES,
     lang::ALL_CLASSES,
+    os::ALL_CLASSES,
+    timezone::ALL_CLASSES,
     thread::ALL_CLASSES,
     collections::ALL_CLASSES,
     concurrent::ALL_CLASSES,

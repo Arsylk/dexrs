@@ -395,7 +395,7 @@ impl Evaluator<'_, '_> {
                     (_, None) => 0,
                     (Some(ms), _) => ms,
                     // File systems the app writes to keep whole seconds.
-                    _ => crate::sandbox::INITIAL_VIRTUAL_CLOCK_MS / 1000 * 1000,
+                    _ => crate::device::START_WALL_MS,
                 };
                 Some(EvalValue::I64(ms))
             })),

@@ -14,6 +14,7 @@ use dexrs_plugin::{
     EvalArtifactKind, EvalEventKind, MemberRef, SessionCall, SessionReply, SessionValue,
 };
 
+use crate::device::DeviceProfile;
 use crate::eval::{Evaluator, MethodNames};
 use crate::jdk::{self, java_hash};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
@@ -622,112 +623,31 @@ impl Evaluator<'_, '_> {
             return Some(f(self, class, name, ty));
         }
         let device = self.policy.sandbox.device;
+        if let Some(text) = build_string(device, class, name) {
+            return (ty == "Ljava/lang/String;")
+                .then(|| self.charge(1).and_then(|()| self.alloc_str(&text)));
+        }
         match (class, name, ty) {
-            ("Landroid/os/Build;", "BRAND", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str(device.brand())))
-            }
-            ("Landroid/os/Build;", "MANUFACTURER", "Ljava/lang/String;") => Some(
+            ("Landroid/os/Build;", "TIME", "J") => Some(
                 self.charge(1)
-                    .and_then(|()| self.alloc_str(device.manufacturer())),
+                    .map(|()| EvalValue::I64(device.build_time_ms())),
             ),
-            ("Landroid/os/Build;", "MODEL", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str(device.model())))
-            }
-            ("Landroid/os/Build;", "DEVICE", "Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str(device.device())),
-            ),
-            ("Landroid/os/Build;", "PRODUCT", "Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str(device.product())),
-            ),
-            ("Landroid/os/Build;", "BOARD", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str(device.board())))
-            }
-            ("Landroid/os/Build;", "HARDWARE", "Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str(device.hardware())),
-            ),
-            ("Landroid/os/Build;", "FINGERPRINT", "Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str(device.fingerprint())),
-            ),
-            ("Landroid/os/Build;", "ID", "Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str(device.build_id())),
-            ),
-            ("Landroid/os/Build;", "DISPLAY", "Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str(device.display())),
-            ),
-            ("Landroid/os/Build;", "TYPE", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("user")))
-            }
-            ("Landroid/os/Build;", "TAGS", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("release-keys")))
-            }
-            ("Landroid/os/Build;", "USER", "Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str("android-build")),
-            ),
-            ("Landroid/os/Build;", "HOST", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("build-host")))
-            }
-            ("Landroid/os/Build;", "BOOTLOADER", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("slider-1.0")))
-            }
-            ("Landroid/os/Build;", "SERIAL", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("unknown")))
-            }
-            ("Landroid/os/Build;", "CPU_ABI", "Ljava/lang/String;") => {
-                let abi = device
-                    .supported_abis()
-                    .first()
-                    .copied()
-                    .unwrap_or("arm64-v8a");
-                Some(self.charge(1).and_then(|()| self.alloc_str(abi)))
-            }
-            ("Landroid/os/Build;", "CPU_ABI2", "Ljava/lang/String;") => {
-                let abi = device.supported_abis().get(1).copied().unwrap_or("");
-                Some(self.charge(1).and_then(|()| self.alloc_str(abi)))
-            }
-            ("Landroid/os/Build;", "SUPPORTED_ABIS", "[Ljava/lang/String;") => {
-                Some(self.alloc_str_array(device.supported_abis()))
-            }
-            ("Landroid/os/Build;", "SUPPORTED_64_BIT_ABIS", "[Ljava/lang/String;") => {
-                Some(self.alloc_str_array(&["arm64-v8a"]))
-            }
-            ("Landroid/os/Build;", "SUPPORTED_32_BIT_ABIS", "[Ljava/lang/String;") => {
-                let abis: Vec<&str> = device
-                    .supported_abis()
-                    .iter()
-                    .copied()
-                    .filter(|a| *a != "arm64-v8a")
+            (
+                "Landroid/os/Build;",
+                "SUPPORTED_ABIS" | "SUPPORTED_64_BIT_ABIS" | "SUPPORTED_32_BIT_ABIS",
+                "[Ljava/lang/String;",
+            ) => {
+                let all = device.supported_abis().iter().copied();
+                let abis: Vec<&str> = all
+                    .filter(|abi| match name {
+                        "SUPPORTED_ABIS" => true,
+                        name => abi.contains("64") == (name == "SUPPORTED_64_BIT_ABIS"),
+                    })
                     .collect();
                 Some(self.alloc_str_array(&abis))
             }
-            ("Landroid/os/Build$VERSION;", "RELEASE", "Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str(device.android_release())),
-            ),
             ("Landroid/os/Build$VERSION;", "SDK_INT", "I") => {
                 Some(self.charge(1).map(|()| EvalValue::I32(device.sdk_int())))
-            }
-            ("Landroid/os/Build$VERSION;", "SDK", "Ljava/lang/String;") => {
-                let sdk = device.sdk_int().to_string();
-                Some(self.charge(1).and_then(|()| self.alloc_str(&sdk)))
-            }
-            ("Landroid/os/Build$VERSION;", "CODENAME", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("REL")))
-            }
-            ("Landroid/os/Build$VERSION;", "INCREMENTAL", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("12345678")))
-            }
-            ("Landroid/os/Build$VERSION;", "SECURITY_PATCH", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("2025-01-05")))
-            }
-            ("Landroid/os/Build$VERSION;", "BASE_OS", "Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("")))
             }
             ("Landroid/os/Build$VERSION;", "PREVIEW_SDK_INT", "I") => {
                 Some(self.charge(1).map(|()| EvalValue::I32(0)))
@@ -1245,7 +1165,7 @@ impl Evaluator<'_, '_> {
 
         // Context family (handles opaque Context args as well as AndroidObj::Context)
         if is_context_class(class) && !skip_for_program_subclass {
-            if let Some(res) = self.try_context_call(class, name, desc, args) {
+            if let Some(res) = self.try_context_call(name, desc, args) {
                 return Some(res);
             }
         }
@@ -1352,7 +1272,7 @@ impl Evaluator<'_, '_> {
             return None;
         }
         if is_context_class(fw_class) {
-            return self.try_context_call(fw_class, &names.name, &names.desc, args);
+            return self.try_context_call(&names.name, &names.desc, args);
         }
         if let Some(EvalValue::Ref(id)) = args.first() {
             if let Some(aobj) = self.android_obj_by_id(*id).map(AndroidObj::dispatch_view) {
@@ -1684,6 +1604,42 @@ fn parse_android_prop_bool(raw: &str) -> Option<bool> {
     }
 }
 
+/// The `String` constants of `android.os.Build` and `Build.VERSION`.
+fn build_string(device: DeviceProfile, class: &str, name: &str) -> Option<String> {
+    let abis = device.supported_abis();
+    let text = match (class, name) {
+        ("Landroid/os/Build;", "BRAND") => device.brand(),
+        ("Landroid/os/Build;", "MANUFACTURER") => device.manufacturer(),
+        ("Landroid/os/Build;", "MODEL") => device.model(),
+        ("Landroid/os/Build;", "DEVICE") => device.device(),
+        ("Landroid/os/Build;", "PRODUCT") => device.product(),
+        ("Landroid/os/Build;", "BOARD") => device.board(),
+        ("Landroid/os/Build;", "HARDWARE") => device.hardware(),
+        ("Landroid/os/Build;", "FINGERPRINT") => device.fingerprint(),
+        ("Landroid/os/Build;", "ID") => device.build_id(),
+        ("Landroid/os/Build;", "DISPLAY") => device.display(),
+        ("Landroid/os/Build;", "TYPE") => "user",
+        ("Landroid/os/Build;", "TAGS") => "release-keys",
+        ("Landroid/os/Build;", "USER") => device.build_user(),
+        ("Landroid/os/Build;", "HOST") => device.build_host(),
+        ("Landroid/os/Build;", "BOOTLOADER") => device.bootloader(),
+        // What an app gets since Android 8, whatever the phone's number is.
+        ("Landroid/os/Build;", "SERIAL") => "unknown",
+        ("Landroid/os/Build;", "CPU_ABI") => abis.first().copied().unwrap_or_default(),
+        ("Landroid/os/Build;", "CPU_ABI2") => "",
+        ("Landroid/os/Build$VERSION;", "RELEASE" | "RELEASE_OR_CODENAME") => {
+            device.android_release()
+        }
+        ("Landroid/os/Build$VERSION;", "SDK") => return Some(device.sdk_int().to_string()),
+        ("Landroid/os/Build$VERSION;", "CODENAME") => "REL",
+        ("Landroid/os/Build$VERSION;", "INCREMENTAL") => device.incremental(),
+        ("Landroid/os/Build$VERSION;", "SECURITY_PATCH") => device.security_patch(),
+        ("Landroid/os/Build$VERSION;", "BASE_OS") => device.base_os(),
+        _ => return None,
+    };
+    Some(text.to_owned())
+}
+
 fn sandbox_builtin_method_sig(
     class: &str,
     name: &str,
@@ -1707,10 +1663,9 @@ fn sandbox_builtin_method_sig(
         ("Ljava/lang/Math;" | "Ljava/lang/StrictMath;", "random", "()") => ("D", true),
         ("Ljava/lang/System;", "identityHashCode", "(Ljava/lang/Object;)")
         | ("Landroid/os/SystemProperties;", "getInt", "(Ljava/lang/String;I)")
-        | ("Landroid/os/Process;", "myPid" | "myUid" | "myTid", "()")
-        | ("Landroid/os/Process;", "getGidForName" | "getUidForName", "(Ljava/lang/String;)")
-        | ("Landroid/os/UserHandle;", "myUserId", "()")
-        | ("Landroid/os/UserHandle;", "getUserId", "(I)") => ("I", true),
+        | ("Landroid/os/Process;", "getGidForName" | "getUidForName", "(Ljava/lang/String;)") => {
+            ("I", true)
+        }
         ("Landroid/app/ActivityThread;", "currentActivityThread", "()") => {
             ("Landroid/app/ActivityThread;", true)
         }
@@ -1727,7 +1682,11 @@ fn sandbox_builtin_method_sig(
         | ("Ljava/lang/System;", "currentTimeMillis" | "nanoTime", "()")
         | (
             "Landroid/os/SystemClock;",
-            "elapsedRealtime" | "uptimeMillis" | "currentThreadTimeMillis",
+            "elapsedRealtime"
+            | "uptimeMillis"
+            | "currentThreadTimeMillis"
+            | "elapsedRealtimeNanos"
+            | "uptimeNanos",
             "()",
         ) => ("J", true),
         ("Landroid/os/SystemProperties;", "getBoolean", "(Ljava/lang/String;Z)")

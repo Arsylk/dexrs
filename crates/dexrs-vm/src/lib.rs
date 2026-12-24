@@ -30,6 +30,7 @@
 pub(crate) mod android_packer_sdk;
 pub mod android_sandbox;
 pub mod app_install;
+pub mod device;
 pub(crate) mod env;
 pub mod eval;
 pub mod facts;
@@ -55,6 +56,7 @@ pub const STAGE2_DEX_LABEL_PREFIX: &str = "stage2:";
 
 pub use android_sandbox::{MAX_ANDROID_JSON_NODES, PrefValue};
 pub use app_install::AppInstallPaths;
+pub use device::{DeviceProfile, VmClock};
 pub use dexrs_plugin::{
     EvalArtifact, EvalArtifactKind, EvalCapturedEvent, EvalEventKind, EvalHttpMock, StageFacts,
     WireArray, WireValue,
@@ -70,7 +72,7 @@ pub use facts::{
 };
 pub use options::DeobfOptions;
 pub use policy::{
-    DEFAULT_TRACE_LIMIT, DeviceProfile, EvalMode, HookAction, HookCall, JniBridgeHost, JniVmView,
+    DEFAULT_TRACE_LIMIT, EvalMode, HookAction, HookCall, JniBridgeHost, JniVmView,
     MAX_JNI_REENTRY_DEPTH, MemberKey, MethodWire, NativeCall, NativeCallResult, SandboxHookHost,
     SandboxPolicy, TraceConfig, VmPolicy,
 };

@@ -12,6 +12,7 @@ use dexrs_model::{FieldId, InvokeKind};
 use crate::android_sandbox::{
     AndroidObj, descriptor_to_binary_name, is_context_class, make_app_info,
 };
+use crate::device::{APP_PID, APP_UID};
 use crate::eval::Evaluator;
 use crate::jdk::java_hash;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
@@ -862,10 +863,6 @@ impl Evaluator<'_, '_> {
                 "GET_PROVIDERS",
                 "I",
             ) => Some(self.charge(1).map(|()| EvalValue::I32(8))),
-            // Build.TIME
-            ("Landroid/os/Build;", "TIME", "J") => {
-                Some(self.charge(1).map(|()| EvalValue::I64(1_735_689_600_000)))
-            }
             // Sensor constants
             ("Landroid/hardware/Sensor;", "TYPE_ALL", "I") => {
                 Some(self.charge(1).map(|()| EvalValue::I32(-1)))
@@ -1140,7 +1137,7 @@ impl Evaluator<'_, '_> {
                 }
                 ("uid", "I") => {
                     self.charge(1)?;
-                    Ok(Some(EvalValue::I32(10_123)))
+                    Ok(Some(EvalValue::I32(APP_UID)))
                 }
                 ("processName" | "packageName", "Ljava/lang/String;" | "Ljava/lang/Object;") => {
                     self.charge(1)?;
@@ -1207,23 +1204,31 @@ impl Evaluator<'_, '_> {
                 PackerObj::DisplayMetrics => match name {
                     "widthPixels" => {
                         self.charge(1)?;
-                        Ok(Some(EvalValue::I32(1080)))
+                        Ok(Some(EvalValue::I32(i32::from(
+                            self.policy.sandbox.device.screen().0,
+                        ))))
                     }
                     "heightPixels" => {
                         self.charge(1)?;
-                        Ok(Some(EvalValue::I32(2400)))
+                        Ok(Some(EvalValue::I32(i32::from(
+                            self.policy.sandbox.device.screen().1,
+                        ))))
                     }
                     "density" | "scaledDensity" => {
                         self.charge(1)?;
-                        Ok(Some(EvalValue::float(2.625)))
+                        let dpi = self.policy.sandbox.device.screen().2;
+                        Ok(Some(EvalValue::float(f32::from(dpi) / 160.0)))
                     }
                     "densityDpi" => {
                         self.charge(1)?;
-                        Ok(Some(EvalValue::I32(420)))
+                        Ok(Some(EvalValue::I32(i32::from(
+                            self.policy.sandbox.device.screen().2,
+                        ))))
                     }
                     "xdpi" | "ydpi" => {
                         self.charge(1)?;
-                        Ok(Some(EvalValue::float(420.0)))
+                        let dpi = self.policy.sandbox.device.screen().2;
+                        Ok(Some(EvalValue::float(f32::from(dpi))))
                     }
                     _ => Ok(None),
                 },
@@ -1848,8 +1853,8 @@ impl Evaluator<'_, '_> {
             "Landroid/app/ActivityManager$RunningAppProcessInfo;",
             AndroidObj::Packer(PackerObj::RunningAppProcessInfo {
                 process_name: pkg,
-                pid: 10_001,
-                uid: 10_123,
+                pid: APP_PID,
+                uid: APP_UID,
                 importance: 100,
             }),
         )?;
@@ -4028,8 +4033,8 @@ impl Evaluator<'_, '_> {
                     "Landroid/app/ActivityManager$RunningAppProcessInfo;",
                     AndroidObj::Packer(PackerObj::RunningAppProcessInfo {
                         process_name: pkg,
-                        pid: 10_001,
-                        uid: 10_123,
+                        pid: APP_PID,
+                        uid: APP_UID,
                         importance: 100,
                     }),
                 )?;
@@ -4054,8 +4059,9 @@ impl Evaluator<'_, '_> {
                         );
                     }
                     if let EvalValue::Ref(mid) = out_arg {
-                        let avail = 4_i64 * 1024 * 1024 * 1024;
-                        let total = 8_i64 * 1024 * 1024 * 1024;
+                        let device = self.policy.sandbox.device;
+                        let total = device.ram_kb() * 1024;
+                        let avail = device.available_ram_kb() * 1024;
                         let thresh = 256_i64 * 1024 * 1024;
                         if let Some(AndroidObj::Packer(PackerObj::MemoryInfo {
                             avail_mem,
@@ -4147,16 +4153,23 @@ impl Evaluator<'_, '_> {
         desc: &str,
     ) -> Option<EvalResult<Option<EvalValue>>> {
         match (name, desc) {
-            ("getNetworkOperatorName" | "getSimOperatorName", "()Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str("T-Mobile").map(Some)),
-            ),
-            ("getNetworkOperator" | "getSimOperator", "()Ljava/lang/String;") => Some(
-                self.charge(1)
-                    .and_then(|()| self.alloc_str("310260").map(Some)),
-            ),
+            ("getNetworkOperatorName" | "getSimOperatorName", "()Ljava/lang/String;") => {
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_str(self.policy.sandbox.device.carrier().0)
+                        .map(Some)
+                }))
+            }
+            ("getNetworkOperator" | "getSimOperator", "()Ljava/lang/String;") => {
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_str(self.policy.sandbox.device.carrier().1)
+                        .map(Some)
+                }))
+            }
             ("getSimCountryIso" | "getNetworkCountryIso", "()Ljava/lang/String;") => {
-                Some(self.charge(1).and_then(|()| self.alloc_str("us").map(Some)))
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_str(self.policy.sandbox.device.carrier().2)
+                        .map(Some)
+                }))
             }
             ("getPhoneType", "()I") => Some(self.charge(1).map(|()| Some(EvalValue::I32(1)))),
             ("getSimState", "()I" | "(I)I") => {
@@ -4712,16 +4725,20 @@ impl Evaluator<'_, '_> {
             PackerObj::ComponentName { pkg, cls } => {
                 Some(Ok(format!("ComponentInfo{{{pkg}/{cls}}}")))
             }
-            PackerObj::Sensor { name, vendor, .. } => {
-                Some(Ok(format!("{{Sensor name=\"{name}\", vendor=\"{vendor}\"}}")))
-            }
+            PackerObj::Sensor { name, vendor, .. } => Some(Ok(format!(
+                "{{Sensor name=\"{name}\", vendor=\"{vendor}\"}}"
+            ))),
             PackerObj::NetworkInfo => {
                 Some(Ok("[type: WIFI[], state: CONNECTED/CONNECTED]".to_owned()))
             }
-            PackerObj::DisplayMetrics => Some(Ok(
-                "DisplayMetrics{density=2.625, width=1080, height=2400, scaledDensity=2.625, xdpi=420.0, ydpi=420.0}"
-                    .to_owned(),
-            )),
+            PackerObj::DisplayMetrics => {
+                let (width, height, dpi) = self.policy.sandbox.device.screen();
+                let density = f64::from(dpi) / 160.0;
+                Some(Ok(format!(
+                    "DisplayMetrics{{density={density:?}, width={width}, height={height}, \
+                     scaledDensity={density:?}, xdpi={dpi}.0, ydpi={dpi}.0}}"
+                )))
+            }
             PackerObj::Binder { service } => Some(Ok(format!(
                 "android.os.BinderProxy({})",
                 service.as_deref().unwrap_or("unknown")

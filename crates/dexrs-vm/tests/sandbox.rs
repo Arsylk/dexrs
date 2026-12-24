@@ -6610,7 +6610,7 @@ const W13A_REFLECT_ENV_SMALI: &str = r#".class public Ltest/W13ReflectEnv;
     aput-object v7, v4, v6
     invoke-virtual {v2, v4}, Ljava/lang/reflect/Constructor;->newInstance([Ljava/lang/Object;)Ljava/lang/Object;
 
-    # 3. Reflective hidden framework invoke: SystemProperties.get("ro.debuggable")
+    # 3. Reflective hidden framework invoke: SystemProperties.get("ro.allow.mock.location")
     const-string v2, "android.os.SystemProperties"
     invoke-static {v2}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
     move-result-object v2
@@ -6621,7 +6621,7 @@ const W13A_REFLECT_ENV_SMALI: &str = r#".class public Ltest/W13ReflectEnv;
     invoke-virtual {v2, v8, v4}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
     move-result-object v2
     new-array v4, v6, [Ljava/lang/Object;
-    const-string v8, "ro.debuggable"
+    const-string v8, "ro.allow.mock.location"
     aput-object v8, v4, v5
     invoke-virtual {v2, v7, v4}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
     move-result-object v2
@@ -6670,7 +6670,7 @@ const W13A_REFLECT_ENV_SMALI: &str = r#".class public Ltest/W13ReflectEnv;
     move-result-object v2
     invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-    const-string v2, "ro.secure"
+    const-string v2, "ro.boot.flash.locked"
     invoke-static {v2, v5}, Landroid/os/SystemProperties;->getBoolean(Ljava/lang/String;Z)Z
     move-result v2
     invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
@@ -6764,7 +6764,7 @@ fn w13a_reflective_framework_invoke_field_set_and_malware_env() {
             // acc = 5 (Thread(Runnable)) + 100 (SubThread) + 7 (Handler.post) + 11 (Handler.postDelayed) = 123
             assert_eq!(
                 wire_text(rep.response.value.as_ref().unwrap()),
-                "hello|0|77|42|false|10001|SM-S928B|true|1735689600000+1|123"
+                "hello|0|77|42|false|10420|SM-S928B|true|1735689600000+1|123"
             );
 
             // Reflective InMemoryDexClassLoader constructor must have captured the DEX artifact!
@@ -9727,13 +9727,13 @@ const W16_GROUP_D_SMALI: &str = r#".class public Ltest/W16GroupD;
     invoke-virtual {v1}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
     move-result-object v1
     iget v2, v1, Landroid/util/DisplayMetrics;->widthPixels:I
-    const/16 v3, 0x438
+    const/16 v3, 0x540
     if-ne v2, v3, :fail_dm
     iget v2, v1, Landroid/util/DisplayMetrics;->heightPixels:I
-    const/16 v3, 0x960
+    const/16 v3, 0xbb0
     if-ne v2, v3, :fail_dm
     iget v2, v1, Landroid/util/DisplayMetrics;->densityDpi:I
-    const/16 v3, 0x1a4
+    const/16 v3, 0x1e0
     if-ne v2, v3, :fail_dm
 
     # SensorManager
@@ -9981,7 +9981,7 @@ fn w16_anti_emulator_display_metrics_sensors_activity_connectivity_settings_and_
         assert_eq!(s1, s2, "UUID and SecureRandom must be deterministic across runs");
         assert!(
             s1.starts_with(
-                "Bosch|WIFI|T-Mobile|358240051111110|/sdcard|a-b-c|com.w16.packer/com.w16.Main|slider-1.0|2025-01-05|"
+                "Bosch|WIFI|T-Mobile|358240051111110|/sdcard|a-b-c|com.w16.packer/com.w16.Main|ripcurrent-14.5-12023176|2024-08-05|"
             ),
             "unexpected result: {s1}"
         );
@@ -12054,4 +12054,113 @@ fn sandbox_vfs_lays_out_data_app_by_sdk() {
         dexrs_vm::SandboxVfs::with_sdk("com.test.app", 33).app_install(),
         &install
     );
+}
+
+/// Appends the value of `call` (its result in `v1`) and a `|` to the `StringBuilder` in `v0`.
+fn append_smali(call: &str, ty: &str) -> String {
+    let (result, wide) = match ty {
+        "J" => ("move-result-wide v1", "v1, v2"),
+        "Ljava/lang/String;" => ("move-result-object v1", "v1"),
+        _ => ("move-result v1", "v1"),
+    };
+    // `iget-object v1` leaves the value where it belongs.
+    let result = if call.contains("iget-object v1") {
+        ""
+    } else {
+        result
+    };
+    format!(
+        "    {call}\n    {result}\n    invoke-virtual {{v0, {wide}}}, \
+         Ljava/lang/StringBuilder;->append({ty})Ljava/lang/StringBuilder;\n    \
+         const-string v1, \"|\"\n    invoke-virtual {{v0, v1}}, \
+         Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n"
+    )
+}
+
+/// Java reaches one fact by several ways: they agree with each other and with the profile.
+#[test]
+fn process_and_device_identity_has_one_answer() {
+    const STR: &str = "Ljava/lang/String;";
+    let key = |k: &str, call: &str| format!("const-string v3, \"{k}\"\n    {call}");
+    let get = "invoke-static {v3}, Landroid/os/SystemProperties;->get(Ljava/lang/String;)Ljava/lang/String;";
+    let property =
+        "invoke-static {v3}, Ljava/lang/System;->getProperty(Ljava/lang/String;)Ljava/lang/String;";
+    let getenv =
+        "invoke-static {v3}, Ljava/lang/System;->getenv(Ljava/lang/String;)Ljava/lang/String;";
+    let body: String = [
+        ("invoke-static {}, Landroid/system/Os;->getpid()I", "I"),
+        ("invoke-static {}, Landroid/os/Process;->myTid()I", "I"),
+        ("invoke-static {}, Landroid/system/Os;->getppid()I", "I"),
+        ("invoke-static {}, Landroid/system/Os;->getegid()I", "I"),
+        ("invoke-static {}, Landroid/os/Process;->myUid()I", "I"),
+        (
+            "invoke-static {}, Landroid/system/Os;->uname()Landroid/system/StructUtsname;\n    \
+             move-result-object v3\n    \
+             iget-object v1, v3, Landroid/system/StructUtsname;->release:Ljava/lang/String;",
+            STR,
+        ),
+        (&key("os.version", property), STR),
+        (
+            "sget v3, Landroid/system/OsConstants;->_SC_NPROCESSORS_CONF:I\n    \
+             invoke-static {v3}, Landroid/system/Os;->sysconf(I)J",
+            "J",
+        ),
+        (
+            "invoke-static {}, Ljava/lang/Runtime;->getRuntime()Ljava/lang/Runtime;\n    \
+             move-result-object v3\n    \
+             invoke-virtual {v3}, Ljava/lang/Runtime;->availableProcessors()I",
+            "I",
+        ),
+        (
+            "invoke-static {}, Ljava/util/TimeZone;->getDefault()Ljava/util/TimeZone;\n    \
+             move-result-object v3\n    \
+             invoke-virtual {v3}, Ljava/util/TimeZone;->getID()Ljava/lang/String;",
+            STR,
+        ),
+        (&key("persist.sys.timezone", get), STR),
+        (&key("ro.serialno", get), STR),
+        (&key("TMPDIR", getenv), STR),
+        (
+            "invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;",
+            STR,
+        ),
+    ]
+    .iter()
+    .map(|(call, ty)| append_smali(call, ty))
+    .collect();
+    let smali = format!(
+        ".class public Ltest/Identity;\n.super Ljava/lang/Object;\n\
+         .method public static all(Landroid/content/Context;)Ljava/lang/String;\n    \
+         .registers 6\n    new-instance v0, Ljava/lang/StringBuilder;\n    \
+         invoke-direct {{v0}}, Ljava/lang/StringBuilder;-><init>()V\n{body}    \
+         invoke-virtual {{v0}}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;\n    \
+         move-result-object v0\n    return-object v0\n.end method\n"
+    );
+    with_smali(&[("Identity.smali", &smali)], |p| {
+        let lift = lift_fn(p);
+        let desc = "(Landroid/content/Context;)Ljava/lang/String;";
+        let context = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+        let req = base_req(
+            find_method(p, "Ltest/Identity;", "all", desc),
+            vec![context],
+        );
+        for device in [DeviceProfile::Pixel8Pro, DeviceProfile::S24Ultra] {
+            let request = SandboxRequest::new(req.clone()).with_device(device);
+            let rep = eval_sandbox_report(p, &lift, None, None, request);
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            let (kernel, cores, zone) =
+                (device.kernel_release(), device.cores(), device.timezone());
+            assert_eq!(
+                wire_text(rep.response.value.as_ref().unwrap()),
+                format!(
+                    "10420|10420|1000|10123|10123|{kernel}|{kernel}|{cores}|{cores}|{zone}|{zone}||\
+                     /data/user/0/com.example.app/cache|com.example.app|"
+                )
+            );
+        }
+    })
+    .expect("smali test ran");
 }

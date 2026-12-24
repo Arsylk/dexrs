@@ -28,6 +28,14 @@ pub struct Thread {
     looper: Option<EvalValue>,
 }
 
+impl Thread {
+    /// Kernel thread id: the process id for the main thread, one of its own for any other.
+    fn tid(&self) -> i32 {
+        let own = if self.id == 1 { 0 } else { self.id as i32 };
+        crate::device::APP_PID + own
+    }
+}
+
 native_object!(Thread, s => s.class,
     fn to_java_string(&self) -> Option<String> {
         Some(format!("Thread[{},{},main]", self.name, self.priority))
@@ -107,6 +115,15 @@ impl Evaluator<'_, '_> {
         match running {
             Some(t) => Ok(t),
             None => self.main_thread(),
+        }
+    }
+
+    /// Kernel id of the running thread (`gettid`).
+    pub(crate) fn current_tid(&mut self) -> EvalResult<i32> {
+        let thread = self.current_thread()?;
+        match self.native_of::<Thread>(&thread) {
+            Some(h) => with::<Thread, _>(&h, |t| t.tid()),
+            None => refuse(Reason::Unmodelled, "id of the current thread"),
         }
     }
 
@@ -409,7 +426,7 @@ class! {
     };
     fn "getThreadId" "()I" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
-        ret_int(with::<Thread, _>(h, |t| if t.started { 10_001 + t.id as i32 } else { -1 })?)
+        ret_int(with::<Thread, _>(h, |t| if t.started { t.tid() } else { -1 })?)
     };
     fn "quit" | "quitSafely" "()Z" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
