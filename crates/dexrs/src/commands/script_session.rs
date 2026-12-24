@@ -782,6 +782,10 @@ fn run_script_core(
                     let reply = JsonValue::object([
                         ("op", JsonValue::str("dex_reply")),
                         ("ok", JsonValue::Bool(true)),
+                        (
+                            "library_prefix",
+                            JsonValue::str(&sb_session.library_prefix()),
+                        ),
                     ]);
                     host.bridge()
                         .send_script_reply(&reply)

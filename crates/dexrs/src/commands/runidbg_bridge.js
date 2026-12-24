@@ -8,7 +8,7 @@ if (Emu.bridgeApi !== CONFIG.bridgeApi) throw new Error("bridge version mismatch
 
 const emu = Emu.create({
   packageName: CONFIG.packageName,
-  device: CONFIG.deviceProfile || CONFIG.device,
+  device: { ...CONFIG.deviceProfile, nativeLibDir: CONFIG.nativeLibDir, apkPath: CONFIG.apkPath },
   searchPaths: [CONFIG.libsDir],
   realClock: false,
 });
@@ -39,13 +39,10 @@ emu.setLimits({ timeoutMs: Number(CONFIG.timeoutMs), maxInstructions: Number(CON
 
 // Packer-compat: some APKs read `ro.arch` / sdk props.
 emu.vfs.setProperty("ro.arch", "arm64");
-if (!CONFIG.deviceProfile) emu.vfs.setProperty("ro.build.version.sdk", String(CONFIG.sdkInt || 34));
 
-if (CONFIG.apkHostPath && Array.isArray(CONFIG.apkMountPaths) && CONFIG.apkMountPaths.length > 0) {
-  const apkBytes = fs.readBytes(CONFIG.apkHostPath);
-  for (let i = 0; i < CONFIG.apkMountPaths.length; i++) {
-    emu.vfs.writeFile(String(CONFIG.apkMountPaths[i]), apkBytes);
-  }
+// Where the APK's library `file` lies on the device, "" for any other library.
+function installedLibraryPath(file) {
+  return CONFIG.apkLibs.includes(file) ? CONFIG.libraryPrefix + file : "";
 }
 
 const loadedModules = new Map();
@@ -1075,9 +1072,72 @@ function collectRegisteredNativesPayload(limit = 4096) {
   return registeredNatives;
 }
 
+const EACCES = 13;
+const ENOENT = 2;
+const ENOTDIR = 20;
+const EISDIR = 21;
+const S_IFMT = 0o170000;
+const S_IFDIR = 0o040000;
+const S_IFLNK = 0o120000;
+
+// `stat(2)`, or `lstat(2)` without `follow`: `emu.vfs.stat` says where a link leads.
+function envStat(path, follow) {
+  let at = path;
+  for (let links = 0; links < 40; links++) {
+    const st = emu.vfs.stat(at);
+    if (!st) return { errno: ENOENT };
+    if (st.errno) return { errno: Math.abs(st.errno) };
+    if (!st.link) return st;
+    if (!follow) {
+      return (st.mode & S_IFMT) === S_IFLNK ? st : { ...st, mode: S_IFLNK | 0o777, size: st.link.length };
+    }
+    if ((st.mode & S_IFMT) !== S_IFLNK) return st;
+    at = st.link.startsWith("/") ? st.link : at.slice(0, at.lastIndexOf("/") + 1) + st.link;
+  }
+  return { errno: 40 };
+}
+
+// What native code sees at a path of the device, for Java: the answer, or `{ errno }`.
+function envAnswer(msg) {
+  const path = String(msg.path);
+  const st = envStat(path, msg.op !== "env_stat" || msg.follow);
+  if (st.errno) return st;
+  const isDir = (st.mode & S_IFMT) === S_IFDIR;
+  if (msg.op === "env_stat") {
+    const num = (v) => Number(v || 0);
+    return {
+      stat: {
+        mode: num(st.mode), uid: num(st.uid), gid: num(st.gid), size: num(st.size),
+        ino: num(st.ino), dev: num(st.dev), mtime: Math.trunc(num(st.mtime)),
+        link: msg.follow || !st.link ? null : String(st.link),
+      },
+    };
+  }
+  if (msg.op === "env_list") {
+    const names = isDir ? emu.vfs.listDir(path) : null;
+    return names ? { names } : { errno: isDir ? EACCES : ENOTDIR };
+  }
+  if (isDir) return { errno: EISDIR };
+  const bytes = emu.vfs.readFile(path);
+  return bytes ? { data: encodeBytesToWire(bytes) } : { errno: EACCES };
+}
+
 function handleHostOp(msg) {
   if (!msg || msg.op === "quit") {
     return false;
+  }
+
+  if (msg.op === "env_read" || msg.op === "env_list" || msg.op === "env_stat") {
+    if (typeof emu.vfs.stat !== "function") {
+      sendResp({ op: "env_result", ok: false, unsupported: true });
+      return true;
+    }
+    try {
+      sendResp({ op: "env_result", ok: true, ...envAnswer(msg) });
+    } catch (e) {
+      sendResp({ op: "env_result", ok: false, error: String(e) });
+    }
+    return true;
   }
 
   if (msg.op === "vfs_write") {
@@ -1145,9 +1205,6 @@ function handleHostOp(msg) {
         });
       } else {
         const fullPath = CONFIG.libsDir + "/" + msg.lib;
-        // Expose the staged .so to the guest VFS at /data/local/tmp/<lib> so a self-ELF
-        // parser (dladdr + fopen /data/local/tmp/...) can read its section headers.
-        try { emu.vfs.writeFile("/data/local/tmp/" + msg.lib, fs.readBytes(fullPath)); } catch (_) {}
         const mod = emu.load(fullPath, msg.path ? { guestPath: msg.path } : {});
         loadedModules.set(msg.lib, mod);
         runNativeHooks(nativeOnLoadHooks, msg.lib, mod);

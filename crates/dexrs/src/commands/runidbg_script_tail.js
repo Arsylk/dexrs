@@ -29,7 +29,8 @@ const vfs = {
   set pkg(name) {
     currentPkg = String(name);
     emu.vfs.setPackageName(currentPkg);
-    rpcToDex({ op: "dex_set_pkg", pkg: currentPkg });
+    const r = rpcToDex({ op: "dex_set_pkg", pkg: currentPkg });
+    if (r.library_prefix) CONFIG.libraryPrefix = String(r.library_prefix);
   },
   preset(name) {
     const r = rpcToDex({ op: "dex_preset", name: String(name) });
@@ -262,12 +263,11 @@ const native = {
     } else if (!fs.exists(fullPath) && fs.exists(s)) {
       fullPath = s;
     }
-    if (base && base.indexOf("/") === -1 && base.indexOf("..") === -1) {
-      try { emu.vfs.writeFile("/data/local/tmp/" + base, fs.readBytes(fullPath)); } catch (_) {}
-    }
     const runInit = o.runInit !== false;
     const runJniOnLoad = o.runJniOnLoad !== false;
-    const mod = emu.load(fullPath, { runInit });
+    // A path that is no host file is where the library lies on the device.
+    const guestPath = s.startsWith("/") && fullPath !== s ? s : installedLibraryPath(base);
+    const mod = emu.load(fullPath, { runInit, guestPath });
     loadedModules.set(base, mod);
     runNativeHooks(nativeOnLoadHooks, base, mod);
     if (runJniOnLoad) {

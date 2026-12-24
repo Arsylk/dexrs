@@ -31,7 +31,7 @@ use dexrs_vm::{
     DeviceProfile, JniBridgeHost, JniVmView, NativeCall, Reason, Refusal, SandboxSession,
 };
 #[cfg(unix)]
-use dexrs_vm::{MissingEnv, MissingEnvKind, NativeCallResult};
+use dexrs_vm::{Errno, FileStat, MissingEnv, MissingEnvKind, NativeCallResult};
 
 #[cfg(unix)]
 use std::io::{Read as _, Write as _};
@@ -457,6 +457,8 @@ pub struct RunidbgBridge {
     captured_artifact_bytes: usize,
     captured_events: Vec<dexrs_plugin::EvalCapturedEvent>,
     seen_registered_natives: BTreeSet<String>,
+    /// Whether this runidbg has no `emu.vfs.stat`.
+    no_env: bool,
     staged_wire_files: Vec<PathBuf>,
 }
 
@@ -869,20 +871,16 @@ impl RunidbgBridge {
         let pkg_name = package_override
             .or_else(|| apk_ctx.and_then(EvalApkContext::package_name))
             .unwrap_or("com.example.app");
-        let (apk_host_path, apk_mount_paths) = match apk_ctx.and_then(EvalApkContext::apk_bytes) {
-            Some(bytes) if bytes.len() <= MAX_MOUNTED_APK_BYTES => {
-                let staged = stage_mounted_apk(temp_dir.path(), bytes)?;
-                (
-                    Some(staged),
-                    build_apk_mount_paths(pkg_name, device.sdk_int()),
-                )
-            }
-            _ => (None, Vec::new()),
-        };
-        let mut mounted_paths = apk_mount_paths.clone();
-        for lib in &staged_libs {
-            mounted_paths.push(format!("/data/local/tmp/{lib}"));
-        }
+        let install = InstalledApp::new(
+            pkg_name,
+            device,
+            &staged_libs,
+            apk_ctx.and_then(EvalApkContext::extract_native_libs) != Some(false),
+        );
+        let apk = apk_ctx
+            .and_then(EvalApkContext::apk_bytes)
+            .filter(|bytes| bytes.len() <= MAX_MOUNTED_APK_BYTES);
+        let mounted_paths = install.place(temp_dir.rootfs_dir(), &libs_dir, apk)?;
         let script_src = build_bridge_js(
             &libs_dir,
             assets_staged.then_some(assets_dir.as_path()),
@@ -890,8 +888,7 @@ impl RunidbgBridge {
             Some(temp_dir.rootfs_dir()),
             pkg_name,
             device,
-            apk_host_path.as_deref(),
-            &apk_mount_paths,
+            &install,
             initial_whiteouts,
             log,
             user_script,
@@ -993,6 +990,7 @@ impl RunidbgBridge {
             captured_artifact_bytes: 0,
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
+            no_env: false,
             staged_wire_files: Vec::new(),
         };
         bridge.handshake(&cli_path)?;
@@ -1054,7 +1052,6 @@ impl RunidbgBridge {
         sweep_rootfs_dir_into(
             &rootfs,
             &self.mounted_paths,
-            &self.staged_libs,
             &mut self.captured_artifacts,
             &mut self.captured_artifact_bytes,
         );
@@ -2543,15 +2540,17 @@ impl JniBridgeHost for RunidbgHost {
             bridge.sync_vfs(vm)?;
             lib_name
         };
-        // `path` is where the library lies on the device, which decides whether a guest `dlopen`
-        // finds it by file name.
+        // Where the library lies on the device: what native code finds in `/proc/self/maps` and
+        // `dladdr`, and whether a guest `dlopen` finds it by file name.
+        let path = if is_path {
+            name_or_path.to_owned()
+        } else {
+            vm.native_library_path(&lib_name).unwrap_or_default()
+        };
         let req = JsonValue::object([
             ("op", JsonValue::str("load")),
             ("lib", JsonValue::str(&lib_name)),
-            (
-                "path",
-                JsonValue::str(if is_path { name_or_path } else { "" }),
-            ),
+            ("path", JsonValue::str(&path)),
         ]);
         let resp = self.round_trip(&req, "load_result", vm);
         self.0.borrow_mut().finish_load(&lib_name, resp)
@@ -2590,6 +2589,50 @@ impl JniBridgeHost for RunidbgHost {
     fn take_events(&self) -> Vec<dexrs_plugin::EvalCapturedEvent> {
         self.0.borrow_mut().take_events()
     }
+
+    fn env_read(&self, path: &str) -> Option<Result<Vec<u8>, Errno>> {
+        self.env_answer("env_read", path, true, |bridge, reply| {
+            match bridge.decode_wire_value(reply.get("data")?, Some("[B"))? {
+                WireValue::Array(WireArray::Byte(bytes)) => {
+                    Some(bytes.into_iter().map(|b| b as u8).collect())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    fn env_list(&self, path: &str) -> Option<Result<Vec<String>, Errno>> {
+        self.env_answer("env_list", path, true, |_, reply| {
+            let names = reply.get("names")?.elements()?;
+            Some(
+                names
+                    .filter_map(|name| match name {
+                        dexrs_plugin::json::Element::Scalar(name) => {
+                            name.as_utf16().map(String::from_utf16_lossy)
+                        }
+                        dexrs_plugin::json::Element::Compound(_) => None,
+                    })
+                    .collect(),
+            )
+        })
+    }
+
+    fn env_stat(&self, path: &str, follow: bool) -> Option<Result<FileStat, Errno>> {
+        self.env_answer("env_stat", path, follow, |_, reply| {
+            let stat = reply.get("stat")?;
+            let num = |key: &str| stat.get(key).and_then(JsonValue::as_u64).unwrap_or(0);
+            Some(FileStat {
+                mode: num("mode") as u32,
+                uid: num("uid") as u32,
+                gid: num("gid") as u32,
+                size: num("size"),
+                ino: num("ino"),
+                dev: num("dev"),
+                mtime: num("mtime") as i64,
+                link: stat.get("link").and_then(JsonValue::as_string),
+            })
+        })
+    }
 }
 
 #[cfg(unix)]
@@ -2597,6 +2640,36 @@ impl RunidbgHost {
     /// The bridge itself, for a command that drives the FIFO protocol directly.
     pub(crate) fn bridge(&self) -> std::cell::RefMut<'_, RunidbgBridge> {
         self.0.borrow_mut()
+    }
+
+    /// Asks the emulated process about a file of the device. `None` when it cannot answer: it has
+    /// ended, or is an older runidbg.
+    fn env_answer<T>(
+        &self,
+        op: &str,
+        path: &str,
+        follow: bool,
+        decode: impl FnOnce(&RunidbgBridge, &JsonValue) -> Option<T>,
+    ) -> Option<Result<T, Errno>> {
+        let mut bridge = self.0.try_borrow_mut().ok()?;
+        if !bridge.alive || bridge.no_env {
+            return None;
+        }
+        let request = JsonValue::object([
+            ("op", JsonValue::str(op)),
+            ("path", JsonValue::str(path)),
+            ("follow", JsonValue::Bool(follow)),
+        ]);
+        bridge.send_frame(&request).ok()?;
+        let reply = bridge.read_frame(RPC_TIMEOUT).ok()?;
+        bridge.no_env = reply.get("unsupported").and_then(JsonValue::as_bool) == Some(true);
+        if reply.get("ok").and_then(JsonValue::as_bool) != Some(true) {
+            return None;
+        }
+        if let Some(errno) = reply.get("errno").and_then(JsonValue::as_i64) {
+            return Some(Err(Errno(i32::try_from(errno).ok()?)));
+        }
+        decode(&bridge, &reply).map(Ok)
     }
 
     /// Sends `request` and services the `jni_callback` frames native code raises, until the
@@ -3025,7 +3098,6 @@ impl Drop for RunidbgBridge {
 fn sweep_rootfs_dir_into(
     rootfs: &Path,
     mounted_paths: &[String],
-    staged_libs: &BTreeSet<String>,
     out: &mut Vec<EvalArtifact>,
     total_bytes: &mut usize,
 ) {
@@ -3068,17 +3140,12 @@ fn sweep_rootfs_dir_into(
             if !meta.file_type().is_file() {
                 continue;
             }
-            // Skip pre-mounted base.apk, staged native libraries copied into /data/local/tmp, and
-            // the partitions no app can write, where runidbg puts its own system libraries.
+            // Skip the installed APK and its libraries, and the partitions no app can write, where
+            // runidbg puts its own system libraries.
             if mounted_paths.iter().any(|m| m == &guest_path)
                 || dexrs_vm::is_system_partition(&guest_path)
             {
                 continue;
-            }
-            if let Some(lib_name) = guest_path.strip_prefix("/data/local/tmp/") {
-                if staged_libs.contains(lib_name) {
-                    continue;
-                }
             }
             let file_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
             if file_len == 0
@@ -3435,33 +3502,65 @@ fn split_runidbg_jni_sig(raw: &str) -> (String, String, String) {
     ("runidbg:jni".to_owned(), raw.to_owned(), "()V".to_owned())
 }
 
+/// The files the installer of a device makes of the APK.
 #[cfg(unix)]
-fn stage_mounted_apk(root: &Path, bytes: &[u8]) -> std::result::Result<PathBuf, String> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    let dst = root.join("base.apk");
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true).mode(0o600);
-    let mut file = opts
-        .open(&dst)
-        .map_err(|e| format!("failed creating staged base.apk `{}`: {e}", dst.display()))?;
-    file.write_all(bytes)
-        .and_then(|()| file.flush())
-        .map_err(|e| format!("failed writing staged base.apk `{}`: {e}", dst.display()))?;
-    Ok(dst)
+struct InstalledApp {
+    paths: dexrs_vm::AppInstallPaths,
+    /// The APK's arm64 libraries.
+    libraries: BTreeSet<String>,
+    /// Whether they are copied out of the APK.
+    extracts: bool,
 }
 
-/// Guest paths the staged `base.apk` is mounted at in the shared `runidbg` rootfs: the
-/// package's `ApplicationInfo.sourceDir` (same [`dexrs_vm::AppInstallPaths`] and package-name
-/// sanitizing as the `dexrs-vm` sandbox VFS, so both sides agree) plus the legacy
-/// `/data/app/base.apk` alias.
 #[cfg(unix)]
-fn build_apk_mount_paths(pkg_name: &str, sdk_int: i32) -> Vec<String> {
-    let pkg = dexrs_vm::vfs::sanitize_package_name(pkg_name);
-    vec![
-        dexrs_vm::AppInstallPaths::new(&pkg, sdk_int).base_apk(),
-        "/data/app/base.apk".to_owned(),
-    ]
+impl InstalledApp {
+    /// The same paths the sandbox shows Java.
+    fn new(
+        package: &str,
+        device: DeviceProfile,
+        libraries: &BTreeSet<String>,
+        extracts: bool,
+    ) -> Self {
+        let package = dexrs_vm::vfs::sanitize_package_name(package);
+        Self {
+            paths: dexrs_vm::AppInstallPaths::new(&package, device.sdk_int()),
+            libraries: libraries.clone(),
+            extracts,
+        }
+    }
+
+    /// Puts `base.apk` and the libraries staged in `libs_dir` where they lie on the device, below
+    /// `rootfs`, and returns their guest paths. A library is a hard link to the staged file.
+    fn place(
+        &self,
+        rootfs: &Path,
+        libs_dir: &Path,
+        apk: Option<&[u8]>,
+    ) -> std::result::Result<Vec<String>, String> {
+        let failed = |path: &str, e: std::io::Error| format!("cannot install `{path}`: {e}");
+        let host = |path: &str| rootfs.join(path.trim_start_matches('/'));
+        let mut placed = Vec::new();
+        let base = self.paths.base_apk();
+        if let Some(bytes) = apk {
+            std::fs::create_dir_all(host(self.paths.code_dir())).map_err(|e| failed(&base, e))?;
+            std::fs::write(host(&base), bytes).map_err(|e| failed(&base, e))?;
+            placed.push(base);
+        }
+        if self.libraries.is_empty() {
+            return Ok(placed);
+        }
+        let dir = self.paths.native_lib_dir();
+        std::fs::create_dir_all(host(&dir)).map_err(|e| failed(&dir, e))?;
+        for library in self.libraries.iter().filter(|_| self.extracts) {
+            let path = format!("{dir}/{library}");
+            let staged = libs_dir.join(library);
+            std::fs::hard_link(&staged, host(&path))
+                .or_else(|_| std::fs::copy(&staged, host(&path)).map(|_| ()))
+                .map_err(|e| failed(&path, e))?;
+            placed.push(path);
+        }
+        Ok(placed)
+    }
 }
 
 /// Validates a recovered DEX buffer's magic (`dex\n035\0`–`dex\n041\0`), `file_size`,
@@ -3642,18 +3741,13 @@ fn build_bridge_js(
     rootfs_dir: Option<&Path>,
     package_name: &str,
     device: DeviceProfile,
-    apk_host_path: Option<&Path>,
-    apk_mount_paths: &[String],
+    install: &InstalledApp,
     initial_whiteouts: &[String],
     log: &NativeLog,
     user_script: Option<&str>,
     script_dir: Option<&Path>,
     auto_unpack: Option<(Option<&str>, bool)>,
 ) -> String {
-    let apk_host_json = match apk_host_path {
-        Some(p) => JsonValue::str(&p.to_string_lossy()),
-        None => JsonValue::Null,
-    };
     let rootfs_json = match rootfs_dir {
         Some(p) => JsonValue::str(&p.to_string_lossy()),
         None => JsonValue::Null,
@@ -3662,8 +3756,13 @@ fn build_bridge_js(
         Some(p) => JsonValue::str(&p.to_string_lossy()),
         None => JsonValue::Null,
     };
-    let apk_mount_json =
-        JsonValue::Array(apk_mount_paths.iter().map(|p| JsonValue::str(p)).collect());
+    let apk_libs_json = JsonValue::Array(
+        install
+            .libraries
+            .iter()
+            .map(|l| JsonValue::str(l))
+            .collect(),
+    );
     let whiteouts_json = JsonValue::Array(
         initial_whiteouts
             .iter()
@@ -3696,8 +3795,16 @@ fn build_bridge_js(
         ("device", JsonValue::str(device.as_str())),
         ("deviceProfile", device_profile_to_json(device)),
         ("sdkInt", JsonValue::int(i64::from(device.sdk_int()))),
-        ("apkHostPath", apk_host_json),
-        ("apkMountPaths", apk_mount_json),
+        ("apkPath", JsonValue::str(&install.paths.base_apk())),
+        (
+            "nativeLibDir",
+            JsonValue::str(&install.paths.native_lib_dir()),
+        ),
+        ("apkLibs", apk_libs_json),
+        (
+            "libraryPrefix",
+            JsonValue::str(&install.paths.library_prefix(install.extracts)),
+        ),
         ("initialWhiteouts", whiteouts_json),
         ("autoUnpack", auto_unpack_json),
         ("callLog", call_log_json(log)),
@@ -3779,6 +3886,11 @@ fn rpc_debug_log(dir: &str, msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn no_libraries(device: DeviceProfile) -> InstalledApp {
+        InstalledApp::new("com.example.app", device, &BTreeSet::new(), true)
+    }
 
     #[test]
     fn native_lib_filename_validation_rejects_traversal() {
@@ -3899,7 +4011,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bridge_js_preserves_bigint_longs_rejects_fp_and_exact_overload_dispatch() {
-        let mount_paths = build_apk_mount_paths("com.example.app", 34);
+        let install = no_libraries(DeviceProfile::Pixel8Pro);
         let js = build_bridge_js(
             Path::new("/tmp/libs"),
             None,
@@ -3907,8 +4019,7 @@ mod tests {
             None,
             "com.example.app",
             DeviceProfile::Pixel8Pro,
-            Some(Path::new("/tmp/base.apk")),
-            &mount_paths,
+            &install,
             &[],
             &NativeLog::default(),
             None,
@@ -4057,6 +4168,7 @@ mod tests {
             captured_artifact_bytes: 0,
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
+            no_env: false,
             staged_wire_files: Vec::new(),
         };
 
@@ -4296,6 +4408,7 @@ mod tests {
             captured_artifact_bytes: 0,
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
+            no_env: false,
             staged_wire_files: Vec::new(),
         };
 
@@ -4407,27 +4520,26 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bridge_js_contains_apk_mount_and_dex_scanner_contract() {
-        // Pre-API-30 devices keep the flat `/data/app/<pkg>` layout.
-        assert_eq!(
-            build_apk_mount_paths("com.example.unpacker", 29),
-            vec![
-                "/data/app/com.example.unpacker/base.apk".to_owned(),
-                "/data/app/base.apk".to_owned()
-            ]
+        // The APK and its libraries lie where the sandbox shows them to Java.
+        let dir = RunidbgTempDir::create().unwrap();
+        let libs = dir.path().join("libs");
+        std::fs::create_dir(&libs).unwrap();
+        std::fs::write(libs.join("liba.so"), b"\x7fELF").unwrap();
+        let install = InstalledApp::new(
+            "com.example.unpacker",
+            DeviceProfile::Pixel8Pro,
+            &BTreeSet::from(["liba.so".to_owned()]),
+            true,
         );
-        // API 30+: the same randomized `sourceDir` the dexrs-vm sandbox exposes.
-        let install = dexrs_vm::AppInstallPaths::new("com.example.unpacker", 34);
-        assert!(install.code_dir().starts_with("/data/app/~~"));
-        let mount_paths = build_apk_mount_paths("com.example.unpacker", 34);
+        let vfs = dexrs_vm::SandboxVfs::with_sdk("com.example.unpacker", 34);
+        let library = format!("{}/liba.so", vfs.app_install().native_lib_dir());
         assert_eq!(
-            mount_paths,
-            vec![install.base_apk(), "/data/app/base.apk".to_owned()]
+            install.place(dir.rootfs_dir(), &libs, Some(b"PK")).unwrap(),
+            vec![vfs.app_install().base_apk(), library.clone()]
         );
         assert_eq!(
-            dexrs_vm::SandboxVfs::with_sdk("com.example.unpacker", 34)
-                .app_install()
-                .base_apk(),
-            mount_paths[0]
+            std::fs::read(dir.rootfs_dir().join(&library[1..])).unwrap(),
+            b"\x7fELF"
         );
         let js = build_bridge_js(
             Path::new("/tmp/libs"),
@@ -4436,21 +4548,15 @@ mod tests {
             None,
             "com.example.unpacker",
             DeviceProfile::Pixel8Pro,
-            Some(Path::new("/tmp/base.apk")),
-            &mount_paths,
+            &install,
             &[],
             &NativeLog::default(),
             None,
             None,
             None,
         );
-        assert!(js.contains("\"apkHostPath\":\"/tmp/base.apk\""));
-        assert!(js.contains(&format!(
-            "\"apkMountPaths\":[\"{}\",\"/data/app/base.apk\"]",
-            install.base_apk()
-        )));
+        assert!(js.contains(&format!("\"apkPath\":\"{}\"", install.paths.base_apk())));
         assert!(js.contains("\"dexDumpDir\":\"/tmp/dex_dumps\""));
-        assert!(js.contains("fs.readBytes(CONFIG.apkHostPath)"));
         assert!(js.contains("msg.op === \"scan_dex\""));
         assert!(js.contains("function adler32Dex(bytes)"));
         assert!(js.contains("const DEX_HEADER_SIZE = 0x70;"));
@@ -4538,11 +4644,6 @@ mod tests {
         let dump_meta = std::fs::metadata(dump_dir).unwrap();
         assert_eq!(dump_meta.permissions().mode() & 0o777, 0o700);
 
-        // `stage_mounted_apk` must create mode 0600 file.
-        let staged_apk = stage_mounted_apk(tmp.path(), b"PK\x03\x04dummy").unwrap();
-        let apk_meta = std::fs::metadata(&staged_apk).unwrap();
-        assert_eq!(apk_meta.permissions().mode() & 0o777, 0o600);
-
         // Symlink inside dex_dumps must be rejected and NOT follow target.
         let outside = tmp.path().join("outside.dex");
         std::fs::write(&outside, b"secret").unwrap();
@@ -4613,8 +4714,6 @@ mod tests {
         let dir = RunidbgTempDir::create().unwrap();
         let rootfs = dir.rootfs_dir();
         std::fs::create_dir_all(rootfs.join("data/user/0/com.app/files")).unwrap();
-        std::fs::create_dir_all(rootfs.join("data/local/tmp")).unwrap();
-        std::fs::create_dir_all(rootfs.join("data/app/com.app")).unwrap();
 
         // Native-written VFS file + valid synthetic DEX
         std::fs::write(
@@ -4628,21 +4727,26 @@ mod tests {
             &dex_bytes,
         )
         .unwrap();
-        // Mounted APK and staged native lib must be skipped
-        std::fs::write(rootfs.join("data/app/com.app/base.apk"), b"PK\x03\x04apk").unwrap();
-        std::fs::write(rootfs.join("data/local/tmp/libnative.so"), b"\x7fELF").unwrap();
+        // The installed APK, its libraries and the system's files must be skipped.
+        for installed in [
+            "data/app/com.app/base.apk",
+            "data/app/com.app/lib/arm64/libnative.so",
+            "system/lib64/libc.so",
+            "proc/self/status",
+        ] {
+            let path = rootfs.join(installed);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"installed").unwrap();
+        }
         // Symlink must be skipped
         let _ = std::os::unix::fs::symlink(
             "/etc/passwd",
             rootfs.join("data/user/0/com.app/files/link"),
         );
 
-        let mounted = vec!["/data/app/com.app/base.apk".to_owned()];
-        let mut staged = BTreeSet::new();
-        staged.insert("libnative.so".to_owned());
         let mut arts = Vec::new();
         let mut total = 0usize;
-        sweep_rootfs_dir_into(rootfs, &mounted, &staged, &mut arts, &mut total);
+        sweep_rootfs_dir_into(rootfs, &[], &mut arts, &mut total);
 
         assert_eq!(arts.len(), 2, "arts: {arts:?}");
         assert!(arts.iter().any(|a| {
@@ -4721,8 +4825,7 @@ mod tests {
                 None,
                 "com.example.app",
                 expected,
-                None,
-                &[],
+                &no_libraries(expected),
                 &[],
                 &NativeLog::default(),
                 None,
@@ -4897,8 +5000,7 @@ mod tests {
             None,
             "com.example.app",
             DeviceProfile::Pixel8Pro,
-            None,
-            &[],
+            &no_libraries(DeviceProfile::Pixel8Pro),
             &[],
             &NativeLog::default(),
             Some("console.log('hi');"),
@@ -4966,6 +5068,7 @@ mod tests {
             captured_artifact_bytes: 0,
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
+            no_env: false,
             staged_wire_files: Vec::new(),
         };
 

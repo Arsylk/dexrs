@@ -23,6 +23,10 @@ Sandbox fidelity release: the framework classes packers move data through (strea
   - Native code can open the APK's assets, and a native call may run 2 billion instructions (was 50 million) within its 20 seconds.
   - There is one Java heap. Native code read a `StringBuilder` or `StringBuffer` from Java as empty, a renamed thread as `main`, the wrong `android_id`, and a field Java had changed since as its old value, because runidbg answered from Java models of its own. `dexrs-vm` now answers first, and objects native code creates (`ArrayList`, `StringBuilder`, `Integer`) are real Java objects when it passes them back.
   - `dexrs` checks that `runidbg-cli` has the bridge version it needs (`Emu.bridgeApi`) and stops with an error otherwise. An older one used to run, miss most payloads and still exit with 0. The matching runidbg is [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v2`.
+- **Files of the device (`docs/VM.md` §8, §9)**
+  - Java reads, lists and stats `/proc`, `/sys`, `/system`, `/dev` and the like. With `--runidbg` native code's file system answers, so both see the same bytes; without it dexrs makes the common files itself. They were missing before.
+  - Errors have Android's text and class, such as `/proc/version: open failed: EACCES (Permission denied)`. `File`, streams, `RandomAccessFile`, `Files`, `Scanner` and `Os` (`open`, `read`, `write`, `stat`, `access`, `readlink` and more) give the same answers.
+  - `nativeLibraryDir` lists the APK's libraries, and `System.loadLibrary` tells native code their real path. Libraries no longer appear in `/data/local/tmp`, nor the APK at `/data/app/base.apk`.
 - **gdb on a run (`docs/VM.md` §9)**: `native.emu.gdb.listen("127.0.0.1:1234", { breakAt: "libfoo.so!0x4e30" })` in a `--script` stops native code there and waits for gdb, with the real arguments, a working `JNIEnv` and the libraries' symbols. Calls into Java work while gdb steps over them.
 - **Native call log (`docs/VM.md` §9)**: `dexrs unpack --runidbg` shows every libc, JNI and system call of native code as it happens, with arguments, result and caller, and keeps them in `<dir>/native-calls.log`. `eval --trace` prints them too. `trace_include` and `trace_exclude` entries such as `libfoo.so` choose the calling libraries, and both are now scenario keys as well.
 - **App start-up**: `attachBaseContext` gets a real `ContextImpl` instead of the `Application` itself, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance.
@@ -42,6 +46,8 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 - `DataOutputStream.writeFloat` and `writeDouble` wrote wrong bytes.
 - `TreeMap` iterated in hash order, and `ArrayDeque` and `LinkedList` cost O(n) at the front.
 - `File.renameTo` failed on directories, and created missing parents of its target.
+- `File.length()` of `sourceDir` was a guess without `--runidbg`, `File.getAbsolutePath` rewrote absolute paths, and `RandomAccessFile` read the whole file for each call.
+- The manifest's `extractNativeLibs` was never read from an APK built by `aapt`: dexrs looked for `roundIcon`'s attribute id.
 - A path hidden with `--vfs <path>=missing` stayed hidden from the other process after one of them created it again.
 - `System.load` of a second library with a known file name loaded the first one (fixed in runidbg).
 - `new Intent(context, Class)` put the class in `getPackage()`.
@@ -56,7 +62,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 ### API changes
 
 - `EvalOptions` gains `native_log`; `UnpackArgs` gains `trace`, `trace_include` and `trace_exclude`.
-- `JniBridgeHost` methods take `&self`. `JniVmView` gains `take_mutated_args` and `vfs_read`, and `EvalApkContext` gains `resource_entry`.
+- `JniBridgeHost` methods take `&self`. It gains `env_read`, `env_list` and `env_stat`. `JniVmView` gains `take_mutated_args`, `vfs_read` and `native_library_path`, and `EvalApkContext` gains `resource_entry` and `extract_native_libs`.
 - `dexrs_server::extract_manifest_from_zip` is replaced by `read_manifest`.
 
 ## [0.9.0] - 2026-12-17
