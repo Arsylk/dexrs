@@ -22,7 +22,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(unix)]
-use crate::commands::native_log::{CallLogSink, NativeLog};
+use crate::commands::native_log::CallLogSink;
+use crate::commands::native_log::NativeLog;
+#[cfg(unix)]
 use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{EvalApkContext, WireValue};
 #[cfg(unix)]
@@ -32,11 +34,9 @@ use dexrs_vm::device::{
     APP_PID, APP_PPID, APP_UID, START_UPTIME_MS, START_WALL_MS, app_environment,
 };
 #[cfg(unix)]
+use dexrs_vm::{AppInstallPaths, Errno, FileStat, MissingEnv, MissingEnvKind, NativeCallResult};
 use dexrs_vm::{
-    AppInstallPaths, Errno, FileStat, MissingEnv, MissingEnvKind, NativeCallResult, VmClock,
-};
-use dexrs_vm::{
-    DeviceProfile, JniBridgeHost, JniVmView, NativeCall, Reason, Refusal, SandboxSession,
+    DeviceProfile, JniBridgeHost, JniVmView, NativeCall, Reason, Refusal, SandboxSession, VmClock,
 };
 
 #[cfg(unix)]
@@ -534,6 +534,12 @@ impl RunidbgBridge {
     #[must_use]
     pub fn mounted_paths(&self) -> &[String] {
         &[]
+    }
+
+    /// A clock of its own: no native code runs on non-Unix platforms.
+    #[expect(clippy::unused_self, reason = "same signature as on Unix")]
+    pub(crate) fn clock(&self) -> VmClock {
+        VmClock::new()
     }
 }
 
