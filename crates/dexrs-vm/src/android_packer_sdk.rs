@@ -2236,8 +2236,11 @@ impl Evaluator<'_, '_> {
             // Environment
             ("Landroid/os/Environment;", "getExternalStorageDirectory", "()Ljava/io/File;") => {
                 Some(self.charge(1).and_then(|()| {
-                    self.alloc_android_obj("Ljava/io/File;", AndroidObj::File("/sdcard".to_owned()))
-                        .map(Some)
+                    self.alloc_android_obj(
+                        "Ljava/io/File;",
+                        AndroidObj::File("/storage/emulated/0".to_owned()),
+                    )
+                    .map(Some)
                 }))
             }
             ("Landroid/os/Environment;", "getDataDirectory", "()Ljava/io/File;") => {
@@ -2415,7 +2418,10 @@ impl Evaluator<'_, '_> {
                 })())
             }
             ("getObbDir", "()Ljava/io/File;") => {
-                let path = format!("/sdcard/Android/obb/{}", self.effective_package_name());
+                let path = format!(
+                    "/storage/emulated/0/Android/obb/{}",
+                    self.effective_package_name()
+                );
                 Some(self.charge(1).and_then(|()| {
                     self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(path))
                         .map(Some)
@@ -2428,9 +2434,9 @@ impl Evaluator<'_, '_> {
                     self.charge(1)?;
                     let path = match self.read_str_opt(&ty_arg)? {
                         Some(sub) if !sub.is_empty() => {
-                            format!("/sdcard/Android/data/{pkg}/files/{sub}")
+                            format!("/storage/emulated/0/Android/data/{pkg}/files/{sub}")
                         }
-                        _ => format!("/sdcard/Android/data/{pkg}/files"),
+                        _ => format!("/storage/emulated/0/Android/data/{pkg}/files"),
                     };
                     self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(path))
                         .map(Some)
@@ -2438,7 +2444,7 @@ impl Evaluator<'_, '_> {
             }
             ("getExternalCacheDir", "()Ljava/io/File;") => {
                 let path = format!(
-                    "/sdcard/Android/data/{}/cache",
+                    "/storage/emulated/0/Android/data/{}/cache",
                     self.effective_package_name()
                 );
                 Some(self.charge(1).and_then(|()| {

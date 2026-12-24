@@ -276,6 +276,11 @@ impl Evaluator<'_, '_> {
     /// `realpath(3)`, or the normalized path of a file that does not exist.
     pub(crate) fn canonical_path(&self, raw: &str) -> String {
         let path = self.resolve_vfs_path(raw);
+        if let Some(rest) = path.strip_prefix("/sdcard") {
+            if rest.is_empty() || rest.starts_with('/') {
+                return format!("{}{rest}", vfs::SHARED_STORAGE[0]);
+            }
+        }
         if !is_env_path(&path) {
             return path;
         }

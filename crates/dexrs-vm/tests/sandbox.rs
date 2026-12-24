@@ -9497,7 +9497,7 @@ fn w16_activity_thread_loaded_apk_context_impl_weak_ref_and_array_map() {
             assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
             assert_eq!(
                 wire_text(rep.value.as_ref().unwrap()),
-                "com.w16.packer|sensor|/sdcard/Android/obb/com.w16.packer|com.w16.packer|v0-new"
+                "com.w16.packer|sensor|/storage/emulated/0/Android/obb/com.w16.packer|com.w16.packer|v0-new"
             );
         },
     )
@@ -9981,7 +9981,7 @@ fn w16_anti_emulator_display_metrics_sensors_activity_connectivity_settings_and_
         assert_eq!(s1, s2, "UUID and SecureRandom must be deterministic across runs");
         assert!(
             s1.starts_with(
-                "Bosch|WIFI|T-Mobile|358240051111110|/sdcard|a-b-c|com.w16.packer/com.w16.Main|ripcurrent-14.5-12023176|2024-08-05|"
+                "Bosch|WIFI|T-Mobile|358240051111110|/storage/emulated/0|a-b-c|com.w16.packer/com.w16.Main|ripcurrent-14.5-12023176|2024-08-05|"
             ),
             "unexpected result: {s1}"
         );

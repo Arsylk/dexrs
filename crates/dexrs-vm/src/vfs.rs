@@ -21,6 +21,13 @@ use dexrs_plugin::{EvalArtifact, EvalArtifactKind};
 use crate::app_install::AppInstallPaths;
 use crate::refusal::{Reason, Refusal};
 
+/// Where the shared storage really lies, and the links that lead there besides `/sdcard`.
+pub(crate) const SHARED_STORAGE: [&str; 3] = [
+    "/storage/emulated/0",
+    "/storage/self/primary",
+    "/mnt/sdcard",
+];
+
 /// Maximum number of distinct files stored in [`SandboxVfs`].
 pub const MAX_VFS_FILES: usize = 1024;
 
@@ -370,7 +377,8 @@ impl SandboxVfs {
 
     /// Resolves `raw` against this VFS: absolute paths are normalized directly; relative paths
     /// resolve under `/data/user/0/<pkg>/files/`, and legacy `/data/data/<pkg>` paths are
-    /// canonicalized to `/data/user/0/<pkg>`.
+    /// canonicalized to `/data/user/0/<pkg>`. Every name of the shared storage is `/sdcard`, where
+    /// runidbg keeps it too.
     #[must_use]
     pub fn resolve_path(&self, raw: &str) -> String {
         let norm = if raw.starts_with('/') {
@@ -380,6 +388,13 @@ impl SandboxVfs {
         } else {
             Self::normalize_path(&format!("{}/{raw}", self.default_dir))
         };
+        for name in SHARED_STORAGE {
+            match norm.strip_prefix(name) {
+                Some("") => return "/sdcard".to_owned(),
+                Some(rest) if rest.starts_with('/') => return format!("/sdcard{rest}"),
+                _ => {}
+            }
+        }
         let legacy_prefix = format!("/data/data/{}", self.package_name);
         if norm == legacy_prefix {
             format!("/data/user/0/{}", self.package_name)

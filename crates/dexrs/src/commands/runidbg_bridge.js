@@ -161,15 +161,15 @@ function scanGuestDexes() {
 
   // Memory an app fills itself: the heap, its libraries, stacks and anonymous mappings, but no
   // image of the system. Mappings are contiguous across `mprotect`, so neighbours are one range.
+  // `scan` skips what is only reserved, such as most of ART's heap, so that costs nothing.
   const ranges = [];
   let budget = MAX_SCAN_BYTES;
-  for (const region of emu.mem.regions()) {
-    if (region.resident === 0 || /^\/(system|apex|vendor|dev)\//.test(region.name)) continue;
-    const len = Math.min(region.size, budget);
+  for (const { base, size, name, resident } of emu.mem.regions()) {
+    if (resident === 0 || budget <= 0 || /^\/(system|apex|vendor|dev)\//.test(name)) continue;
+    budget -= resident;
     const last = ranges[ranges.length - 1];
-    if (last && last[0] + last[1] === region.base) last[1] += len;
-    else if (len >= DEX_HEADER_SIZE) ranges.push([region.base, len]);
-    budget -= len;
+    if (last && last[0] + last[1] === base) last[1] += size;
+    else ranges.push([base, size]);
   }
 
   const dexes = [];
