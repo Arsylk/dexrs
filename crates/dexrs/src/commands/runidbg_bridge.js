@@ -8,7 +8,7 @@ if (Emu.bridgeApi !== CONFIG.bridgeApi) throw new Error("bridge version mismatch
 
 const emu = Emu.create({
   packageName: CONFIG.packageName,
-  device: CONFIG.deviceProfile || CONFIG.device,
+  device: CONFIG.deviceProfile,
   searchPaths: [CONFIG.libsDir],
   realClock: false,
 });
@@ -87,11 +87,9 @@ if (CONFIG.deviceProfile) {
   emu.vfs.setTimeMillis(timeMs);
 }
 
-if (CONFIG.apkHostPath && Array.isArray(CONFIG.apkMountPaths) && CONFIG.apkMountPaths.length > 0) {
-  const apkBytes = fs.readBytes(CONFIG.apkHostPath);
-  for (let i = 0; i < CONFIG.apkMountPaths.length; i++) {
-    emu.vfs.writeFile(String(CONFIG.apkMountPaths[i]), apkBytes);
-  }
+// Where the APK's library `file` lies on the device, "" for any other library.
+function installedLibraryPath(file) {
+  return CONFIG.apkLibs.includes(file) ? CONFIG.libraryPrefix + file : "";
 }
 
 const loadedModules = new Map();
@@ -161,42 +159,18 @@ function scanGuestDexes() {
   const DEX_HEADER_SIZE = 0x70;
   const DEX_ENDIAN_TAG = 0x12345678;
 
+  // Memory an app fills itself: the heap, its libraries, stacks and anonymous mappings, but no
+  // image of the system. Mappings are contiguous across `mprotect`, so neighbours are one range.
   const ranges = [];
-  let heapBase = 0x50000000;
-  let heapLen = 0x02000000;
-  try {
-    const layout = emu.mem.heapLayout(0);
-    if (layout && layout.heapBaseHex) {
-      const parsedBase = parseInt(layout.heapBaseHex, 16);
-      if (Number.isFinite(parsedBase) && parsedBase > 0) heapBase = parsedBase;
-    }
-    if (layout && typeof layout.heapHighWater === "number" && layout.heapHighWater >= 0) {
-      // The heap ends where the mmap pool begins (0x58000000).
-      heapLen = Math.min(Math.max(layout.heapHighWater + 0x100000, 0x400000), 0x08000000);
-    }
-  } catch (_) {}
-  ranges.push([heapBase, heapLen]);
-
-  let scannedBudget = MAX_SCAN_BYTES - Math.min(heapLen, MAX_SCAN_BYTES);
-  try {
-    const mods = emu.modules();
-    for (let i = 0; i < mods.length && scannedBudget > 0; i++) {
-      const m = mods[i];
-      if (m && m.base >= 0x40000000 && m.base < 0x50000000 && m.size > 0) {
-        const len = Math.min(m.size, MAX_DEX_SIZE, scannedBudget);
-        if (len >= DEX_HEADER_SIZE) {
-          ranges.push([m.base, len]);
-          scannedBudget -= len;
-        }
-      }
-    }
-  } catch (_) {}
-  if (scannedBudget >= 0x00800000) {
-    ranges.push([0x70000000, 0x00800000]);
-    scannedBudget -= 0x00800000;
+  let budget = MAX_SCAN_BYTES;
+  for (const region of emu.mem.regions()) {
+    if (region.resident === 0 || /^\/(system|apex|vendor|dev)\//.test(region.name)) continue;
+    const len = Math.min(region.size, budget);
+    const last = ranges[ranges.length - 1];
+    if (last && last[0] + last[1] === region.base) last[1] += len;
+    else if (len >= DEX_HEADER_SIZE) ranges.push([region.base, len]);
+    budget -= len;
   }
-  // Anonymous mmap pool (0x58000000..0x60000000): `emu.mem.scan` skips unmapped holes natively.
-  ranges.push([0x58000000, 0x08000000]);
 
   const dexes = [];
   const seenAddrs = new Set();
@@ -1124,9 +1098,68 @@ function collectRegisteredNativesPayload(limit = 4096) {
   return registeredNatives;
 }
 
+const EACCES = 13;
+const ENOENT = 2;
+const ENOTDIR = 20;
+const EISDIR = 21;
+const S_IFMT = 0o170000;
+const S_IFDIR = 0o040000;
+const S_IFLNK = 0o120000;
+
+// `stat(2)`, or `lstat(2)` without `follow`: `emu.vfs.stat` says where a link leads.
+function envStat(path, follow) {
+  let at = path;
+  for (let links = 0; links < 40; links++) {
+    const st = emu.vfs.stat(at);
+    if (!st) return { errno: ENOENT };
+    if (st.errno) return { errno: Math.abs(st.errno) };
+    if (!st.link) return st;
+    if (!follow) {
+      return (st.mode & S_IFMT) === S_IFLNK ? st : { ...st, mode: S_IFLNK | 0o777, size: st.link.length };
+    }
+    if ((st.mode & S_IFMT) !== S_IFLNK) return st;
+    at = st.link.startsWith("/") ? st.link : at.slice(0, at.lastIndexOf("/") + 1) + st.link;
+  }
+  return { errno: 40 };
+}
+
+// What native code sees at a path of the device, for Java: the answer, or `{ errno }`.
+function envAnswer(msg) {
+  const path = String(msg.path);
+  const st = envStat(path, msg.op !== "env_stat" || msg.follow);
+  if (st.errno) return st;
+  const isDir = (st.mode & S_IFMT) === S_IFDIR;
+  if (msg.op === "env_stat") {
+    const num = (v) => Number(v || 0);
+    return {
+      stat: {
+        mode: num(st.mode), uid: num(st.uid), gid: num(st.gid), size: num(st.size),
+        ino: num(st.ino), dev: num(st.dev), mtime: Math.trunc(num(st.mtime)),
+        link: msg.follow || !st.link ? null : String(st.link),
+      },
+    };
+  }
+  if (msg.op === "env_list") {
+    const names = isDir ? emu.vfs.listDir(path) : null;
+    return names ? { names } : { errno: isDir ? EACCES : ENOTDIR };
+  }
+  if (isDir) return { errno: EISDIR };
+  const bytes = emu.vfs.readFile(path);
+  return bytes ? { data: encodeBytesToWire(bytes) } : { errno: EACCES };
+}
+
 function handleHostOp(msg) {
   if (!msg || msg.op === "quit") {
     return false;
+  }
+
+  if (msg.op === "env_read" || msg.op === "env_list" || msg.op === "env_stat") {
+    try {
+      sendResp({ op: "env_result", ok: true, ...envAnswer(msg) });
+    } catch (e) {
+      sendResp({ op: "env_result", ok: false, error: String(e) });
+    }
+    return true;
   }
 
   if (msg.op === "vfs_write") {
@@ -1194,9 +1227,6 @@ function handleHostOp(msg) {
         });
       } else {
         const fullPath = CONFIG.libsDir + "/" + msg.lib;
-        // Expose the staged .so to the guest VFS at /data/local/tmp/<lib> so a self-ELF
-        // parser (dladdr + fopen /data/local/tmp/...) can read its section headers.
-        try { emu.vfs.writeFile("/data/local/tmp/" + msg.lib, fs.readBytes(fullPath)); } catch (_) {}
         const mod = emu.load(fullPath, msg.path ? { guestPath: msg.path } : {});
         loadedModules.set(msg.lib, mod);
         runNativeHooks(nativeOnLoadHooks, msg.lib, mod);

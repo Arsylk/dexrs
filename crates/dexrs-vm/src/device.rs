@@ -42,6 +42,82 @@ pub enum DeviceProfile {
     Xiaomi14,
 }
 
+/// The CPU of a phone, as `/proc/cpuinfo` and `cpufreq` show it. runidbg's `cpu_spec.rs` holds the
+/// same values for native code.
+#[derive(Debug)]
+pub struct Cpu {
+    /// `MIDR_EL1` and highest frequency in kHz of each core.
+    pub cores: &'static [(u32, u32)],
+    /// Twice the frequency of the generic timer in MHz.
+    pub bogomips: &'static str,
+    /// What the chip reports, without what the emulated CPU does not run.
+    pub features: &'static str,
+}
+
+const ARM_V8_2: &str = "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop \
+     asimddp";
+const ARM_V9_0: &str = "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma \
+     lrcpc dcpop sha3 sm3 sm4 asimddp sha512 asimdfhm ilrcpc flagm sb dcpodp flagm2 frint";
+
+/// Four Cortex-A510, four A715 and one X3.
+const TENSOR_G3: Cpu = Cpu {
+    cores: &[
+        (0x411f_d461, 1_704_000),
+        (0x411f_d461, 1_704_000),
+        (0x411f_d461, 1_704_000),
+        (0x411f_d461, 1_704_000),
+        (0x411f_d4d0, 2_367_000),
+        (0x411f_d4d0, 2_367_000),
+        (0x411f_d4d0, 2_367_000),
+        (0x411f_d4d0, 2_367_000),
+        (0x411f_d4e0, 2_914_000),
+    ],
+    bogomips: "49.15",
+    features: ARM_V9_0,
+};
+
+/// Six Kryo 475 Silver, one Gold and one Prime.
+const SNAPDRAGON_765G: Cpu = Cpu {
+    cores: &[
+        (0x51df_805e, 1_804_800),
+        (0x51df_805e, 1_804_800),
+        (0x51df_805e, 1_804_800),
+        (0x51df_805e, 1_804_800),
+        (0x51df_805e, 1_804_800),
+        (0x51df_805e, 1_804_800),
+        (0x51df_804e, 2_208_000),
+        (0x51df_804e, 2_400_000),
+    ],
+    bogomips: "38.40",
+    features: ARM_V8_2,
+};
+
+/// Two Cortex-A520, five A720 and one X4, which Samsung clocks higher.
+const fn snapdragon_8_gen_3(prime_khz: u32) -> [(u32, u32); 8] {
+    [
+        (0x410f_d801, 2_265_600),
+        (0x410f_d801, 2_265_600),
+        (0x410f_d811, 3_148_800),
+        (0x410f_d811, 3_148_800),
+        (0x410f_d811, 3_148_800),
+        (0x410f_d811, 2_956_800),
+        (0x410f_d811, 2_956_800),
+        (0x410f_d821, prime_khz),
+    ]
+}
+
+const SNAPDRAGON_8_GEN_3: Cpu = Cpu {
+    cores: &snapdragon_8_gen_3(3_302_400),
+    bogomips: "38.40",
+    features: ARM_V9_0,
+};
+
+const SNAPDRAGON_8_GEN_3_GALAXY: Cpu = Cpu {
+    cores: &snapdragon_8_gen_3(3_398_400),
+    bogomips: "38.40",
+    features: ARM_V9_0,
+};
+
 /// One public build of one phone.
 #[allow(clippy::struct_field_names, reason = "the names are those of `Build`")]
 struct Device {
@@ -74,7 +150,7 @@ struct Device {
     kernel_release: &'static str,
     kernel_version: &'static str,
     abis: &'static [&'static str],
-    cores: i32,
+    cpu: &'static Cpu,
     ram_kb: i64,
     screen: (u16, u16, u16),
     locale: &'static str,
@@ -125,7 +201,7 @@ const PIXEL_8_PRO: Device = Device {
     kernel_release: "5.15.137-android14-11-gb572b1fac135-ab11919372",
     kernel_version: "#1 SMP PREEMPT Mon Jun 3 16:35:10 UTC 2024",
     abis: &["arm64-v8a"],
-    cores: 9,
+    cpu: &TENSOR_G3,
     ram_kb: RAM_12_GB_KB,
     screen: (1344, 2992, 480),
     locale: "en-US",
@@ -165,7 +241,7 @@ const PIXEL_5: Device = Device {
     kernel_release: "4.19.269-g8728c337137c-ab10161573",
     kernel_version: "#1 SMP PREEMPT Thu May 18 11:19:41 UTC 2023",
     abis: &["arm64-v8a", "armeabi-v7a", "armeabi"],
-    cores: 8,
+    cpu: &SNAPDRAGON_765G,
     ram_kb: RAM_8_GB_KB,
     screen: (1080, 2340, 440),
     locale: "en-US",
@@ -205,7 +281,7 @@ const S24_ULTRA: Device = Device {
     kernel_release: "6.1.25-android14-11-28243294-abS928BXXS3AXFE",
     kernel_version: "#1 SMP PREEMPT Thu Jul 4 08:39:12 UTC 2024",
     abis: &["arm64-v8a"],
-    cores: 8,
+    cpu: &SNAPDRAGON_8_GEN_3_GALAXY,
     ram_kb: RAM_12_GB_KB,
     screen: (1080, 2340, 450),
     locale: "en-GB",
@@ -245,7 +321,7 @@ const XIAOMI_14: Device = Device {
     kernel_release: "6.1.25-android14-11-g9f6af9a6c2cc-ab11205628",
     kernel_version: "#1 SMP PREEMPT Fri Dec 8 09:41:27 UTC 2023",
     abis: &["arm64-v8a"],
-    cores: 8,
+    cpu: &SNAPDRAGON_8_GEN_3,
     ram_kb: RAM_12_GB_KB,
     screen: (1200, 2670, 480),
     locale: "en-GB",
@@ -358,8 +434,8 @@ impl DeviceProfile {
         kernel_release: &'static str;
         /// `uname -v`.
         kernel_version: &'static str;
-        /// CPU cores, all online.
-        cores: i32;
+        /// CPU cores and what they say about themselves.
+        cpu: &'static Cpu;
         /// `MemTotal` of `/proc/meminfo`, in KiB.
         ram_kb: i64;
         /// Language tag of the system locale.
@@ -372,6 +448,12 @@ impl DeviceProfile {
         android_id: &'static str;
         /// `/proc/sys/kernel/random/boot_id`.
         boot_id: &'static str;
+    }
+
+    /// CPU cores, all online.
+    #[must_use]
+    pub const fn cores(self) -> i32 {
+        self.cpu().cores.len() as i32
     }
 
     /// `android.os.Build.SUPPORTED_ABIS`.

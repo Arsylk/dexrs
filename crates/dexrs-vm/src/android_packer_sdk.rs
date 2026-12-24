@@ -2479,13 +2479,9 @@ impl Evaluator<'_, '_> {
                         );
                     }
                     let path = self.resolve_vfs_path(&format!("/data/user/0/{pkg}/files/{fname}"));
-                    let Some(data) = self.sandbox.as_ref().and_then(|sb| sb.vfs.read_rc(&path))
-                    else {
-                        return self.throw_runtime(
-                            "Ljava/io/FileNotFoundException;",
-                            Some(&path),
-                            "Context.openFileInput not found",
-                        );
+                    let data = match self.file_bytes(&path)? {
+                        Ok(data) => data,
+                        Err(e) => return self.throw_open_error(&path, e),
                     };
                     self.alloc_android_obj(
                         "Ljava/io/FileInputStream;",

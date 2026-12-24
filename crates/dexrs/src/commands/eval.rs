@@ -840,6 +840,7 @@ struct DirApkContext<'a> {
     version_code: Option<i64>,
     version_name: Option<String>,
     min_sdk: Option<u32>,
+    extract_native_libs: Option<bool>,
     #[cfg(feature = "server")]
     resources: Option<dexrs_server::ResourceTable>,
 }
@@ -866,6 +867,7 @@ impl<'a> DirApkContext<'a> {
                 .and_then(|m| m.version_name.as_deref())
                 .map(str::to_owned);
             let min_sdk = manifest.as_ref().and_then(|m| m.min_sdk);
+            let extract_native_libs = manifest.as_ref().and_then(|m| m.extract_native_libs);
             let resources =
                 read_dir_bounded_file(dir, "resources.arsc", dexrs_server::MAX_ARSC_BYTES as u64)
                     .and_then(|b| dexrs_server::parse_arsc(&b).ok())
@@ -881,6 +883,7 @@ impl<'a> DirApkContext<'a> {
                 version_code,
                 version_name,
                 min_sdk,
+                extract_native_libs,
                 resources,
             }
         }
@@ -893,6 +896,7 @@ impl<'a> DirApkContext<'a> {
                 version_code: None,
                 version_name: None,
                 min_sdk: None,
+                extract_native_libs: None,
             }
         }
     }
@@ -959,6 +963,10 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
 
     fn min_sdk(&self) -> Option<u32> {
         self.min_sdk
+    }
+
+    fn extract_native_libs(&self) -> Option<bool> {
+        self.extract_native_libs
     }
 
     fn native_lib(&self, filename: &str) -> Option<Vec<u8>> {
@@ -1179,6 +1187,12 @@ impl dexrs_plugin::EvalApkContext for CliApkContext<'_> {
             Self::Dir(c) => c.min_sdk(),
         }
     }
+    fn extract_native_libs(&self) -> Option<bool> {
+        match self {
+            Self::File(c) => c.extract_native_libs(),
+            Self::Dir(c) => c.extract_native_libs(),
+        }
+    }
     fn signing_certs(&self) -> Vec<Vec<u8>> {
         match self {
             Self::File(c) => c.signing_certs(),
@@ -1268,6 +1282,7 @@ pub struct ArtifactApkContext<'a> {
     version_code: Option<i64>,
     version_name: Option<String>,
     min_sdk: Option<u32>,
+    extract_native_libs: Option<bool>,
     signing_certs: std::sync::OnceLock<Vec<Vec<u8>>>,
     #[cfg(feature = "server")]
     resources: Option<dexrs_server::ResourceTable>,
@@ -1291,6 +1306,7 @@ impl<'a> ArtifactApkContext<'a> {
                 .and_then(|m| m.version_name.as_deref())
                 .map(str::to_owned);
             let min_sdk = manifest.as_ref().and_then(|m| m.min_sdk);
+            let extract_native_libs = manifest.as_ref().and_then(|m| m.extract_native_libs);
             let resources = dexrs_server::parse_resources_from_artifact(artifact)
                 .and_then(std::result::Result::ok);
             Self {
@@ -1299,6 +1315,7 @@ impl<'a> ArtifactApkContext<'a> {
                 version_code,
                 version_name,
                 min_sdk,
+                extract_native_libs,
                 signing_certs: std::sync::OnceLock::new(),
                 resources,
             }
@@ -1311,6 +1328,7 @@ impl<'a> ArtifactApkContext<'a> {
                 version_code: None,
                 version_name: None,
                 min_sdk: None,
+                extract_native_libs: None,
                 signing_certs: std::sync::OnceLock::new(),
             }
         }
@@ -1398,6 +1416,10 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
 
     fn min_sdk(&self) -> Option<u32> {
         self.min_sdk
+    }
+
+    fn extract_native_libs(&self) -> Option<bool> {
+        self.extract_native_libs
     }
 
     fn signing_certs(&self) -> Vec<Vec<u8>> {

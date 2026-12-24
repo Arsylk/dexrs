@@ -6,6 +6,8 @@ use super::{
     AndroidObj, ArrData, EvalResult, EvalValue, Evaluator, ObjId, Reason, Refusal, refuse,
 };
 
+use super::files::is_device;
+use crate::procfs::Errno;
 use crate::registry::support::{IAE, arg, long};
 
 const RAF: &str = "Ljava/io/RandomAccessFile;";
@@ -55,35 +57,26 @@ impl Evaluator<'_, '_> {
             }
         };
         let norm = self.resolve_vfs_path(&raw_path);
-        let (is_dir, exists) = self.sandbox.as_ref().map_or((false, false), |sb| {
-            (sb.vfs.is_directory(&norm), sb.vfs.is_file(&norm))
-        });
-        if is_dir || norm == "/" {
-            let msg = format!("{norm} (Is a directory)");
-            return self.throw_runtime(
-                "Ljava/io/FileNotFoundException;",
-                Some(&msg),
-                "RandomAccessFile on directory",
-            );
-        }
-        if !exists {
-            if !writable {
-                let msg = format!("{norm} (No such file or directory)");
-                return self.throw_runtime(
-                    "Ljava/io/FileNotFoundException;",
-                    Some(&msg),
-                    "RandomAccessFile not found",
-                );
+        let stored = self
+            .sandbox
+            .as_ref()
+            .is_some_and(|sb| !crate::is_env_path(&norm) && sb.vfs.is_file(&norm));
+        let mut fixed = None;
+        if writable {
+            if let Some(e) = self.output_error(&norm) {
+                return self.throw_open_error(&raw_path, e);
             }
+        } else if !stored {
+            match self.file_bytes(&norm)? {
+                Ok(bytes) => fixed = Some(bytes),
+                Err(e) => return self.throw_open_error(&raw_path, e),
+            }
+        }
+        if writable && !stored && !is_device(&norm) {
             if let Some(sb) = self.sandbox.as_mut() {
                 if let Err(r) = sb.vfs.write_bytes(&norm, &[], false) {
                     if r.reason == Reason::Throws {
-                        let msg = format!("{norm} ({})", r.detail);
-                        return self.throw_runtime(
-                            "Ljava/io/FileNotFoundException;",
-                            Some(&msg),
-                            "RandomAccessFile create failed",
-                        );
+                        return self.throw_open_error(&raw_path, Errno::ENOTDIR);
                     }
                     return Err(r);
                 }
@@ -94,6 +87,7 @@ impl Evaluator<'_, '_> {
             RAF,
             AndroidObj::RandomAccessFile {
                 path: norm,
+                fixed,
                 pos: 0,
                 writable,
                 closed: false,
@@ -109,6 +103,7 @@ impl Evaluator<'_, '_> {
                 pos,
                 writable,
                 closed,
+                ..
             }) => Ok((path.clone(), *pos, *writable, *closed)),
             _ => refuse(Reason::Unmodelled, "not a RandomAccessFile"),
         }
@@ -129,6 +124,39 @@ impl Evaluator<'_, '_> {
             .unwrap_or_default()
     }
 
+    /// The length of what the open file `owner` reads.
+    fn raf_len(&self, owner: ObjId) -> usize {
+        match self.android_obj_by_id(owner) {
+            Some(AndroidObj::RandomAccessFile {
+                fixed: Some(bytes), ..
+            }) => bytes.len(),
+            Some(AndroidObj::RandomAccessFile { path, .. }) => self
+                .sandbox
+                .as_ref()
+                .map_or(0, |sb| sb.vfs.length(path) as usize),
+            _ => 0,
+        }
+    }
+
+    /// At most `n` bytes at `at` of the open file `owner`.
+    fn raf_slice(&self, owner: ObjId, at: usize, n: usize) -> Vec<u8> {
+        match self.android_obj_by_id(owner) {
+            Some(AndroidObj::RandomAccessFile {
+                fixed: Some(bytes), ..
+            }) => {
+                let from = at.min(bytes.len());
+                let to = from.saturating_add(n).min(bytes.len());
+                bytes.get(from..to).unwrap_or_default().to_vec()
+            }
+            Some(AndroidObj::RandomAccessFile { path, .. }) => self
+                .sandbox
+                .as_ref()
+                .and_then(|sb| sb.vfs.read_at(path, at, n))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
     fn raf_open_check(&mut self, closed: bool) -> EvalResult<Option<EvalValue>> {
         if closed {
             return self.throw_runtime(
@@ -142,16 +170,16 @@ impl Evaluator<'_, '_> {
 
     /// Reads up to `want` bytes at the file pointer, advancing it; `None` at EOF.
     fn raf_read_bytes(&mut self, recv_id: ObjId, want: usize) -> EvalResult<Option<Vec<u8>>> {
-        let (path, pos, _, closed) = self.raf_state(recv_id)?;
+        let (_, pos, _, closed) = self.raf_state(recv_id)?;
         self.raf_open_check(closed)?;
-        let data = self.raf_bytes(&path);
-        if pos >= data.len() {
+        let len = self.raf_len(recv_id);
+        if pos >= len {
             return Ok(if want == 0 { Some(Vec::new()) } else { None });
         }
-        let n = want.min(data.len() - pos);
+        let n = want.min(len - pos);
         self.charge(n as u64)?;
-        let out = data.get(pos..pos + n).unwrap_or_default().to_vec();
-        self.raf_set_pos(recv_id, pos + n);
+        let out = self.raf_slice(recv_id, pos, n);
+        self.raf_set_pos(recv_id, pos + out.len());
         Ok(Some(out))
     }
 
@@ -167,6 +195,9 @@ impl Evaluator<'_, '_> {
             );
         }
         self.charge(1u64.saturating_add(bytes.len() as u64))?;
+        if is_device(&path) {
+            return Ok(None);
+        }
         let mut data = self.raf_bytes(&path);
         let end = pos.saturating_add(bytes.len());
         if data.len() < end {
@@ -225,12 +256,12 @@ impl Evaluator<'_, '_> {
                 (off as usize, len as usize)
             }
         };
-        let (path, pos, _, closed) = self.raf_state(recv_id)?;
+        let (_, pos, _, closed) = self.raf_state(recv_id)?;
         self.raf_open_check(closed)?;
         if want == 0 {
             return Ok(if fully { None } else { Some(EvalValue::I32(0)) });
         }
-        let avail = self.raf_bytes(&path).len().saturating_sub(pos);
+        let avail = self.raf_len(recv_id).saturating_sub(pos);
         if fully && avail < want {
             // libcore reads what is there, then throws.
             self.raf_set_pos(recv_id, pos + avail);
@@ -277,9 +308,9 @@ impl Evaluator<'_, '_> {
             ("getChannel", "()Ljava/nio/channels/FileChannel;") => self.alloc_file_channel(recv_id),
             ("length", "()J") => (|| {
                 self.charge(1)?;
-                let (path, _, _, closed) = self.raf_state(recv_id)?;
+                let (_, _, _, closed) = self.raf_state(recv_id)?;
                 self.raf_open_check(closed)?;
-                Ok(Some(EvalValue::I64(self.raf_bytes(&path).len() as i64)))
+                Ok(Some(EvalValue::I64(self.raf_len(recv_id) as i64)))
             })(),
             ("getFilePointer", "()J") => (|| {
                 self.charge(1)?;
@@ -450,9 +481,7 @@ impl Evaluator<'_, '_> {
     /// `(size, position)` of the stream backing a channel.
     fn channel_size_pos(&self, owner: ObjId) -> EvalResult<(usize, usize)> {
         match self.android_obj_by_id(owner) {
-            Some(AndroidObj::RandomAccessFile { path, pos, .. }) => {
-                Ok((self.raf_bytes(path).len(), *pos))
-            }
+            Some(AndroidObj::RandomAccessFile { pos, .. }) => Ok((self.raf_len(owner), *pos)),
             Some(AndroidObj::FileInputStream { data, pos, .. }) => Ok((data.len(), *pos)),
             Some(AndroidObj::FileOutputStream { path, .. }) => {
                 let len = self.raf_bytes(path).len();
@@ -584,7 +613,7 @@ impl Evaluator<'_, '_> {
             data.get(from..to).unwrap_or(&[]).to_vec()
         };
         match self.android_obj_by_id(owner) {
-            Some(AndroidObj::RandomAccessFile { path, .. }) => Ok(slice(&self.raf_bytes(path))),
+            Some(AndroidObj::RandomAccessFile { .. }) => Ok(self.raf_slice(owner, at, n)),
             Some(AndroidObj::FileInputStream { data, .. }) => Ok(slice(data)),
             _ => refuse(Reason::Unmodelled, "read of a write-only FileChannel"),
         }

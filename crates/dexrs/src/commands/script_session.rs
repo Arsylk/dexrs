@@ -790,6 +790,10 @@ fn run_script_core(
                             "device_profile",
                             device_profile_to_json(policy.device, &sb_session.package_name()),
                         ),
+                        (
+                            "library_prefix",
+                            JsonValue::str(&sb_session.library_prefix()),
+                        ),
                     ]);
                     host.bridge()
                         .send_script_reply(&reply)

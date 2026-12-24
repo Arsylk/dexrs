@@ -29,6 +29,7 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/net/URISyntaxException;"
         | "Lorg/json/JSONException;"
         | "Lorg/xmlpull/v1/XmlPullParserException;"
+        | "Landroid/system/ErrnoException;"
         | "Landroid/util/AndroidException;" => "Ljava/lang/Exception;",
         "Landroid/content/pm/PackageManager$NameNotFoundException;"
         | "Landroid/os/RemoteException;"
@@ -42,9 +43,10 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/nio/channels/NonWritableChannelException;" => "Ljava/lang/IllegalStateException;",
         "Ljava/nio/ReadOnlyBufferException;" => "Ljava/lang/UnsupportedOperationException;",
         "Ljava/util/InputMismatchException;" => "Ljava/util/NoSuchElementException;",
-        "Ljava/nio/file/NoSuchFileException;" | "Ljava/nio/file/FileAlreadyExistsException;" => {
-            "Ljava/nio/file/FileSystemException;"
-        }
+        "Ljava/nio/file/NoSuchFileException;"
+        | "Ljava/nio/file/AccessDeniedException;"
+        | "Ljava/nio/file/NotLinkException;"
+        | "Ljava/nio/file/FileAlreadyExistsException;" => "Ljava/nio/file/FileSystemException;",
         "Ljava/net/ConnectException;" => "Ljava/net/SocketException;",
         "Ljava/net/SocketTimeoutException;" => "Ljava/io/InterruptedIOException;",
         "Ljava/lang/NullPointerException;"

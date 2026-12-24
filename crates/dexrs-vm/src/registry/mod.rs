@@ -95,6 +95,7 @@ pub mod builtins;
 pub mod collections;
 pub mod concurrent;
 pub mod crypto;
+pub mod files;
 pub mod io_in;
 pub mod io_out;
 pub mod io_text;
@@ -102,6 +103,7 @@ pub mod lang;
 pub mod maps;
 pub mod nio;
 pub mod os;
+pub mod scanner;
 pub(crate) mod support;
 pub mod thread;
 pub(crate) mod throwable;
@@ -226,6 +228,8 @@ pub struct ClassDef {
 static MODULES: &[&[&ClassDef]] = &[
     builtins::ALL_CLASSES,
     android::ALL_CLASSES,
+    files::ALL_CLASSES,
+    scanner::ALL_CLASSES,
     lang::ALL_CLASSES,
     os::ALL_CLASSES,
     timezone::ALL_CLASSES,

@@ -207,6 +207,12 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         }
     }
 
+    /// What precedes the file name in the device path of the APK's native libraries.
+    #[must_use]
+    pub fn library_prefix(&self) -> String {
+        self.ev.library_prefix()
+    }
+
     /// Updates the emulated [`crate::DeviceProfile`] on this live session.
     pub fn set_device(&mut self, device: crate::DeviceProfile) {
         self.ev.policy.sandbox.device = device;

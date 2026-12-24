@@ -3312,6 +3312,80 @@ fn find_ndk_aarch64_clang() -> Option<PathBuf> {
     None
 }
 
+/// What Java reads, lists and stats of the device is what `emu.vfs` says, whose answers the
+/// script replaces here.
+#[cfg(all(feature = "vm", unix))]
+#[test]
+fn java_sees_the_file_system_of_runidbg() {
+    let default = Path::new("/opt/github/runidbg/target/release/runidbg-cli");
+    if std::env::var_os("RUNIDBG_CLI").is_none() && !default.is_file() {
+        eprintln!("skipped: no runidbg-cli");
+        return;
+    }
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-env-files");
+    let Some(dex) = compile_java_to_dex(
+        &scratch,
+        "java",
+        "Look.java",
+        r#"
+import java.io.*;
+import java.util.Arrays;
+public class Look {
+    public static String run() throws IOException {
+        String denied;
+        try {
+            new FileInputStream("/proc/version").close();
+            denied = "readable";
+        } catch (FileNotFoundException e) {
+            denied = e.getMessage();
+        }
+        return new BufferedReader(new FileReader("/proc/self/comm")).readLine()
+            + "|" + Arrays.toString(new File("/proc/self/task").list())
+            + "|" + new File("/proc/self/exe").getCanonicalPath()
+            + "|" + denied;
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+    let script = scratch.join("look.js");
+    std::fs::write(
+        &script,
+        r#"
+const answers = {
+  "/proc/self": { mode: 0o040555 },
+  "/proc/self/comm": { mode: 0o100444 },
+  "/proc/self/task": { mode: 0o040555 },
+  "/proc/self/exe": { mode: 0o100755, link: "/system/bin/from_runidbg" },
+  "/proc/version": { errno: 13 },
+};
+native.emu.vfs.stat = (path) => answers[path] || { errno: 2 };
+native.emu.vfs.readFile = () => Uint8Array.from("runidbg\n", (c) => c.charCodeAt(0));
+native.emu.vfs.listDir = () => ["7", "8"];
+console.log(dex.call("LLook;->run()Ljava/lang/String;", []));
+"#,
+    )
+    .unwrap();
+    let run = dexrs([
+        "eval",
+        dex.to_str().unwrap(),
+        "--no-jdk-helper",
+        "--script",
+        script.to_str().unwrap(),
+    ]);
+    assert!(
+        run.stdout.contains(
+            "runidbg|[7, 8]|/system/bin/from_runidbg|\
+             /proc/version: open failed: EACCES (Permission denied)"
+        ),
+        "{}\n{}",
+        run.stdout,
+        run.stderr
+    );
+}
+
 #[cfg(all(feature = "vm", unix))]
 /// A runidbg of another bridge version stops the run; it used to go on and find nothing.
 #[test]
@@ -5452,16 +5526,14 @@ static jstring native_interface5(JNIEnv *env, jclass cls, jobject dex_file) {{
         return (*env)->NewStringUTF(env, "ERR:bad_zip_magic");
     }}
 
-    // Also verify the fallback mount path `/data/app/base.apk`.
-    int fd2 = open("/data/app/base.apk", O_RDONLY);
-    if (fd2 < 0) {{
-        return (*env)->NewStringUTF(env, "ERR:open_fallback_apk");
+    // The library lies in the app's nativeLibraryDir and nowhere else.
+    int lib = open("/data/app/~~6zsjboyDh_4KGp1SjzRNaA==/com.heapdex.test-b4UV3X6s_RlHyVGFCX5jbw==/lib/arm64/libheapdex.so", O_RDONLY);
+    if (lib < 0 || read(lib, magic, sizeof(magic)) != 4 || magic[1] != 'E') {{
+        return (*env)->NewStringUTF(env, "ERR:own_library");
     }}
-    uint8_t magic2[4] = {{0, 0, 0, 0}};
-    ssize_t n2 = read(fd2, magic2, sizeof(magic2));
-    close(fd2);
-    if (n2 != 4 || magic2[0] != 'P' || magic2[1] != 'K' || magic2[2] != 0x03 || magic2[3] != 0x04) {{
-        return (*env)->NewStringUTF(env, "ERR:bad_fallback_magic");
+    close(lib);
+    if (open("/data/local/tmp/libheapdex.so", O_RDONLY) >= 0) {{
+        return (*env)->NewStringUTF(env, "ERR:library_copy");
     }}
 
     // Enumerate classes via DexFile.entries() -> Enumeration hasMoreElements / nextElement!

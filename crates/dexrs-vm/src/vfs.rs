@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -39,19 +39,15 @@ pub const MAX_ZIP_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum number of directories allowed in [`SandboxVfs`].
 const MAX_VFS_DIRS: usize = MAX_VFS_FILES * 8;
 
-/// Whether `path` is on a partition no app can write: what is there is the sandbox's or
-/// `runidbg`'s own system library, not something the app dropped.
+/// Whether no app can have put `path` where it is: what is there is the sandbox's, `runidbg`'s own
+/// system library, the installed APK or a library of it. An open file under `/proc/self/fd`
+/// holds what the app wrote.
 #[must_use]
 pub fn is_system_partition(path: &str) -> bool {
-    [
-        "/system/",
-        "/system_ext/",
-        "/apex/",
-        "/vendor/",
-        "/product/",
-    ]
-    .iter()
-    .any(|partition| path.starts_with(partition))
+    if let Some(installed) = path.strip_prefix("/data/app/") {
+        return installed.ends_with("/base.apk") || installed.contains("/lib/arm64/");
+    }
+    crate::is_env_path(path) && !path.starts_with("/proc/self/fd/")
 }
 
 /// Normalizes an Android package name into a safe single path segment for VFS paths.
@@ -232,7 +228,28 @@ impl SandboxVfs {
 
     fn ensure_package_dirs(&mut self) {
         let pkg = self.package_name.clone();
-        self.app_install = AppInstallPaths::new(&pkg, self.sdk_int);
+        let install = AppInstallPaths::new(&pkg, self.sdk_int);
+        let old = std::mem::replace(&mut self.app_install, install);
+        // The installed files move along with the name.
+        if let (Some(from), Some(to)) = (
+            self.resolve_host(old.code_dir()),
+            self.resolve_host(self.app_install.code_dir()),
+        ) {
+            if from != to && from.is_dir() && !to.exists() {
+                if let Some(parent) = to.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::rename(&from, &to);
+                if let Some(parent) = from.parent() {
+                    let _ = fs::remove_dir(parent);
+                }
+            }
+        }
+        if old != self.app_install {
+            for dir in old.install_dirs() {
+                self.dirs.remove(&dir);
+            }
+        }
         self.default_dir = format!("/data/user/0/{pkg}/files");
         for pkg_dir in [
             format!("/data/user/0/{pkg}"),
@@ -532,6 +549,26 @@ impl SandboxVfs {
             return None;
         }
         self.files.get(&norm).cloned()
+    }
+
+    /// Reads at most `n` bytes at `at` of `path`, without the rest of the file.
+    #[must_use]
+    pub fn read_at(&self, path: &str, at: usize, n: usize) -> Option<Vec<u8>> {
+        let norm = self.resolve_path(path);
+        if self.is_hidden_norm(&norm) {
+            return None;
+        }
+        if let Some(hp) = self.resolve_host(&norm) {
+            let mut file = fs::File::open(&hp).ok()?;
+            file.seek(SeekFrom::Start(at as u64)).ok()?;
+            let mut out = Vec::new();
+            file.take(n as u64).read_to_end(&mut out).ok()?;
+            return Some(out);
+        }
+        let bytes = self.files.get(&norm)?;
+        let from = at.min(bytes.len());
+        let to = from.saturating_add(n).min(bytes.len());
+        bytes.get(from..to).map(<[u8]>::to_vec)
     }
 
     /// Reads the stored bytes of `path`, if it exists as an in-memory VFS file.
@@ -927,7 +964,10 @@ impl SandboxVfs {
                 if out.len() >= MAX_CAPTURED_ARTIFACTS {
                     break;
                 }
-                if self.is_hidden_norm(path) || self.mounted_paths.contains(path) {
+                if self.is_hidden_norm(path)
+                    || self.mounted_paths.contains(path)
+                    || is_system_partition(path)
+                {
                     continue;
                 }
                 let key = (artifact_kind_ord(EvalArtifactKind::VfsFile), path.clone());

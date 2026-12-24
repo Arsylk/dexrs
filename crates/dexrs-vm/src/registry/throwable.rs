@@ -124,6 +124,15 @@ impl Evaluator<'_, '_> {
                     self.throwable_row("(Ljava/lang/String;)V", &[recv, s])
                 })());
             }
+            ("Landroid/system/ErrnoException;", "(Ljava/lang/String;I)V") => {
+                return Some((|| {
+                    let function = self.read_str_opt(&arg(args, 1))?;
+                    let e = crate::Errno(int(args, 2)?);
+                    let text = e.message(function.as_deref().unwrap_or("null"));
+                    let message = self.alloc_str(&text)?;
+                    self.throwable_row("(Ljava/lang/String;)V", &[arg(args, 0), message])
+                })());
+            }
             (
                 "Ljava/lang/reflect/InvocationTargetException;"
                 | "Ljava/lang/reflect/UndeclaredThrowableException;",
