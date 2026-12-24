@@ -63,7 +63,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 
 ### Verification
 
-- 3,529 dev, 283 release and all 63 real-APK tests passed in one gate run; plugin neutrality, clippy and rustdoc clean.
+- 3,536 dev and 286 release tests passed in one gate run; plugin neutrality, clippy and rustdoc clean. All 63 real-APK tests passed in the run before the device and file system work.
 
 ### API changes
 
