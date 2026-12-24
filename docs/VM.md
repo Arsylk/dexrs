@@ -124,6 +124,18 @@ One thread runs at a time: `Thread.start()`, `Handler.post()` and `Executor.exec
 
 An app's `Application` is bound as `LoadedApk.makeApplication` does: `attachBaseContext` gets a `ContextImpl`, which is no `ContextWrapper`, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance.
 
+### One phone, one process
+
+`crates/dexrs-vm/src/device.rs` holds everything the sandbox says about the phone and the app process. Java models read it, and `device_profile_to_json` sends all of it to runidbg, so a value has one source on both sides.
+
+- **Device.** `DeviceProfile` has one table for each preset: `Build`, kernel, CPU cores, memory, screen, locale, time zone, operator. The values are those of a real public build, taken from its firmware (`build.prop`, the names in the factory image, the version string inside the published kernel). The comment above the tables names what is not published. `Build.SERIAL` is `unknown`, as for any app since Android 8.
+- **Process.** pid 10420 (also the main thread's tid), ppid 1000, uid 10123 and the same gid, for `Os`, `Process`, `UserHandle`, `Binder` and `ApplicationInfo`. A second Java thread has a tid of its own.
+- **System properties.** `DeviceProfile::system_properties` derives them from the table for `SystemProperties` and `getprop`. A property the phone has not, or that SELinux denies an untrusted app, reads as empty: `ro.serialno`, `ro.arch`, and on these Android versions `ro.debuggable` and `ro.secure`. (On Android 13 an app that targets API 30 or lower may still read the last two; the sandbox does not model that.) `vfs.setProperty` in a script sets a property for both sides.
+- **Environment.** What init exports plus the `TMPDIR` of `ActivityThread`. The class path variables (`BOOTCLASSPATH` and its relatives) are missing.
+- **Clock.** `VmClock` starts at 2025-01-01 00:00 UTC with one hour of uptime, and moves when it is read (1 ms) or slept on. `currentTimeMillis` is its wall time; `nanoTime`, `elapsedRealtime` and `uptimeMillis` are its uptime.
+- **Heap.** `Runtime.maxMemory()` is `dalvik.vm.heapgrowthlimit`, 256 MiB. `android:largeHeap` is not read.
+- **Time zones.** `TimeZone` knows the zones of the presets and some common ones with the daylight-saving rules since 2007, and refuses others.
+
 ## 9. The Native Bridge
 
 `RunidbgHost` (`crates/dexrs/src/commands/runidbg.rs`) is the one `JniBridgeHost` over a `runidbg-cli` child, shared by `eval`, `unpack`, sessions and `--script`. It borrows the bridge only to send, receive or translate a frame, so Java that a JNI callback runs may call native methods and load libraries itself, to `MAX_JNI_REENTRY_DEPTH` (16) levels.
@@ -132,6 +144,7 @@ An app's `Application` is bound as `LoadedApk.makeApplication` does: `attachBase
 - **One Java heap.** `dexrs-vm` answers for every object that came from Java, and it is asked first for constructors, static methods and static object fields, so `new ArrayList()` in native code is a real Java object. runidbg's own Java models answer only where `dexrs-vm` has no answer, and for pure functions (`String`, `Arrays`, `Base64`, `System.arraycopy`), clocks and `Build`, which is the same device profile on both sides. A Java exception counts as an answer.
 - **Arrays cross by value.** Changes go back both ways: what native code writes into an argument array reaches the Java array when the call returns, and what Java writes into an array native code passed (`InputStream.read(byte[])`) reaches the `jarray` when the callback returns (`JniVmView::take_mutated_args`). An array that one side keeps after the call is a copy.
 - **Objects cross by identity.** A Java object keeps one bridge id, so `IsSameObject` holds and a repeated crossing returns another local reference to the same handle.
+- **One clock.** Every frame, in both directions, carries `clock: {wallMs, upMs}`, the time on the sending side. The receiver moves its own clock forward to it and never back. A sleep in native code therefore shows in Java and the other way round, also in nested callbacks, in `dex.hook` handlers and after `dex.reloadStage2()`.
 - **Assets.** When a library imports `AAssetManager_open`, the APK's assets (128 MiB at most) are staged under `/assets` for the guest.
 - **Limits.** A native call may run 2,000,000,000 instructions and 20 seconds. `DEXRS_RUNIDBG_MAX_INSNS` and `DEXRS_RUNIDBG_TIMEOUT_MS` change them for one run, and `DEXRS_RUNIDBG_LOG=<file>` records the frames.
 - **Call log.** Every libc function, JNI function and raw system call of native code is one line: arguments, result, `errno`, and the calling `library!0xoffset`. `unpack` keeps it in `<dir>/native-calls.log` and shows it live on a terminal; `eval --trace` prints it to standard error. A `trace_include` / `trace_exclude` entry that names a library (`libfoo.so`, `lib*.so`, or `[anon]` for unpacked code outside every library) filters by caller, and does not affect the Java trace: `--trace-include` / `--trace-exclude` for `eval`, scenario keys for both, with `trace = true` or `false` to force or stop the live output of `unpack`. Runtime libraries and functions such as `malloc` are left out, and a call site is only counted after 200 lines. A `--script` session can set functions, categories and more with `native.emu.calls.start({...})`.

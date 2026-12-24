@@ -54,7 +54,7 @@ declare const vfs: {
   hide(guestPath: string): void;
   /** Create a directory (and parents) in the shared rootfs. */
   mkdir(guestPath: string): boolean;
-  /** Set an Android system property (`ro.*`, `persist.*`, etc.) on runidbg. */
+  /** Set an Android system property (`ro.*`, `persist.*`, etc.) for Java and native code; an empty value hides it. */
   setProperty(key: string, value: string): void;
   /** Switch emulated device profile across both VMs. */
   setDevice(preset: DeviceName): void;

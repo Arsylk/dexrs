@@ -23,6 +23,12 @@ Sandbox fidelity release: the framework classes packers move data through (strea
   - Native code can open the APK's assets, and a native call may run 2 billion instructions (was 50 million) within its 20 seconds.
   - There is one Java heap. Native code read a `StringBuilder` or `StringBuffer` from Java as empty, a renamed thread as `main`, the wrong `android_id`, and a field Java had changed since as its old value, because runidbg answered from Java models of its own. `dexrs-vm` now answers first, and objects native code creates (`ArrayList`, `StringBuilder`, `Integer`) are real Java objects when it passes them back.
   - `dexrs` checks that `runidbg-cli` has the bridge version it needs (`Emu.bridgeApi`) and stops with an error otherwise. An older one used to run, miss most payloads and still exit with 0. The matching runidbg is [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v2`.
+- **One phone, one process (`docs/VM.md` §8, §9)**: Java and native code described different devices, and an app that compared them saw it.
+  - The four device presets hold the values of real public builds, now with kernel, cores, memory, bootloader, radio, build time and host, security patch, locale and time zone. All of them go to runidbg. Corrected: the Pixel 8 Pro's kernel is 5.15 (was 6.1), the Galaxy S24 Ultra and the Xiaomi 14 run 64-bit code only, and the Xiaomi 14 is build `V816.0.11.0.UNCMIXM`.
+  - pid, tid, ppid, uid and gid are the same number wherever an app reads them. `Os.getppid`, `uname`, `sysconf`, `getenv` and `environ`, `TimeZone` and more of `UserHandle` and `Binder` are modelled.
+  - `SystemProperties` and `getprop` read one table derived from the device. Properties an app may not read, such as `ro.serialno` and `ro.debuggable`, are empty. `vfs.setProperty` in a script now reaches Java too.
+  - Java and native code share one clock, which never runs backwards. `System.nanoTime()` counts from boot, not from 1970.
+  - `getPackageName()` without a manifest answers `com.example.app`, as the rest of the sandbox does, instead of refusing.
 - **gdb on a run (`docs/VM.md` §9)**: `native.emu.gdb.listen("127.0.0.1:1234", { breakAt: "libfoo.so!0x4e30" })` in a `--script` stops native code there and waits for gdb, with the real arguments, a working `JNIEnv` and the libraries' symbols. Calls into Java work while gdb steps over them.
 - **Native call log (`docs/VM.md` §9)**: `dexrs unpack --runidbg` shows every libc, JNI and system call of native code as it happens, with arguments, result and caller, and keeps them in `<dir>/native-calls.log`. `eval --trace` prints them too. `trace_include` and `trace_exclude` entries such as `libfoo.so` choose the calling libraries, and both are now scenario keys as well.
 - **App start-up**: `attachBaseContext` gets a real `ContextImpl` instead of the `Application` itself, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance.
@@ -55,6 +61,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 
 ### API changes
 
+- `DeviceProfile` moves to `dexrs_vm::device` (still re-exported) and gains the new values; `VmClock` is new, `SandboxPolicy` gains `properties`, and `SandboxSession` gains `with_clock`, `package_name` and `set_system_property`.
 - `EvalOptions` gains `native_log`; `UnpackArgs` gains `trace`, `trace_include` and `trace_exclude`.
 - `JniBridgeHost` methods take `&self`. `JniVmView` gains `take_mutated_args` and `vfs_read`, and `EvalApkContext` gains `resource_entry`.
 - `dexrs_server::extract_manifest_from_zip` is replaced by `read_manifest`.
