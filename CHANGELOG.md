@@ -2,7 +2,7 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
-## [0.10.0] - 2026-12-22
+## [0.10.0] - 2026-12-24
 
 Sandbox fidelity release: the framework classes packers move data through (streams, `java.util.zip`, crypto, collections, NIO buffers, threads, exceptions) are rewritten as faithful pure-Rust models behind one declaration each, and Java and native code can call into each other to any depth. On a batch of 50 recent malware APKs, `dexrs unpack --runidbg --no-jdk-helper` runs 45 to completion, up from 16. This release changes nothing in `EvalMode::PureFold` or in decompiled output.
 
@@ -63,7 +63,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 
 ### Verification
 
-- 3,536 dev and 286 release tests passed in one gate run; plugin neutrality, clippy and rustdoc clean. All 63 real-APK tests passed in the run before the device and file system work.
+- Full `./scripts/check.sh --apk` green: 3,536 dev, 286 release and 63 real-APK tests passed, 0 failed; plugin neutrality, clippy and rustdoc clean.
 
 ### API changes
 
