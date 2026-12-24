@@ -12946,6 +12946,10 @@ impl EvalApkContext for ServerApkContext {
         self.manifest.as_ref().and_then(|m| m.min_sdk)
     }
 
+    fn extract_native_libs(&self) -> Option<bool> {
+        self.manifest.as_ref().and_then(|m| m.extract_native_libs)
+    }
+
     fn version_name(&self) -> Option<&str> {
         self.manifest
             .as_ref()

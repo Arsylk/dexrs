@@ -799,6 +799,12 @@ pub trait EvalApkContext: Send + Sync {
         Vec::new()
     }
 
+    /// The manifest's `<application android:extractNativeLibs>`. Android takes a missing one as
+    /// `true`: the installer copies the libraries out of the APK.
+    fn extract_native_libs(&self) -> Option<bool> {
+        None
+    }
+
     /// Reads a raw resource (e.g. `res/raw/*`) by its 32-bit Android resource ID, bounded to a
     /// safe maximum size.
     fn raw_resource(&self, _res_id: u32) -> Option<Vec<u8>> {
