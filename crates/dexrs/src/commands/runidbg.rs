@@ -48,11 +48,11 @@ const DEFAULT_RUNIDBG_PATH: &str = "/opt/github/runidbg/target/release/runidbg-c
 /// `Emu.bridgeApi` of the runidbg that `runidbg_bridge.js` is written for. runidbg raises it when
 /// something the bridge uses is added, removed or behaves differently; raise both together.
 #[cfg(unix)]
-const BRIDGE_API: u32 = 1;
+const BRIDGE_API: u32 = 2;
 
 /// Where the matching runidbg comes from.
 #[cfg(unix)]
-const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (tag bridge-v1)";
+const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (tag bridge-v2)";
 
 /// Maximum captured stderr bytes from the `runidbg-cli` subprocess (32 KiB).
 #[cfg(unix)]
@@ -387,6 +387,13 @@ impl Drop for StagedVfsFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+/// Whether the script of the child behind `req_fifo` started gdb (`emu.gdb.listen` leaves a file
+/// next to the FIFO). A person at a breakpoint takes as long as they like, so nothing times out.
+#[cfg(unix)]
+fn waits_for_gdb(req_fifo: &Path) -> bool {
+    req_fifo.with_file_name("gdb").exists()
 }
 
 #[cfg(unix)]
@@ -1237,7 +1244,13 @@ impl RunidbgBridge {
                 let _ = rtx.send(res);
             })
             .map_err(|e| format!("failed to spawn hook FIFO reader: {e}"))?;
-        let raw = match rrx.recv_timeout(timeout) {
+        let received = loop {
+            match rrx.recv_timeout(timeout) {
+                Err(mpsc::RecvTimeoutError::Timeout) if waits_for_gdb(req_fifo) => {}
+                other => break other,
+            }
+        };
+        let raw = match received {
             Ok(Ok(s)) => {
                 let _ = rh.join();
                 s
@@ -1385,7 +1398,7 @@ impl RunidbgBridge {
                             format!("runidbg-cli exited early with {status}: {detail}")
                         });
                     }
-                    if Instant::now() >= deadline {
+                    if Instant::now() >= deadline && !waits_for_gdb(&self.req_fifo) {
                         self.kill_child();
                         Self::unblock_and_join_fifo_worker(&self.req_fifo, true, &rx, handle);
                         return Err(format!(
@@ -1455,7 +1468,7 @@ impl RunidbgBridge {
                             format!("runidbg-cli exited unexpectedly with {status}: {detail}")
                         });
                     }
-                    if Instant::now() >= deadline {
+                    if Instant::now() >= deadline && !waits_for_gdb(&self.req_fifo) {
                         self.kill_child();
                         Self::unblock_and_join_fifo_worker(&self.resp_fifo, false, &rx, handle);
                         return Err(format!(

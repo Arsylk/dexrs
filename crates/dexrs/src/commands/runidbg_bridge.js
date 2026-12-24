@@ -20,6 +20,15 @@ emu.calls.start = (opts) =>
   startCallLog({ color: CONFIG.callLogColor, ...opts, prefix: opts && opts.output ? "" : CALL_MARK });
 // Before any library loads, so that constructors are in it.
 if (CONFIG.callLog) emu.calls.start(CONFIG.callLog);
+// `native.emu.gdb.listen`: dexrs must not time out while gdb holds a call (`waits_for_gdb`), and
+// shows the line that says how to connect.
+const NOTICE_MARK = "\u001d";
+const listenForGdb = emu.gdb.listen;
+emu.gdb.listen = (addr, opts) => {
+  const bound = listenForGdb(addr, { ...opts, prefix: NOTICE_MARK + "gdb: " });
+  fs.writeText(respPath.replace(/[^/]*$/, "gdb"), "");
+  return bound;
+};
 if (CONFIG.rootfsDir) emu.vfs.mountRoot(CONFIG.rootfsDir);
 if (CONFIG.assetsDir) {
   emu.vfs.mountOverlay("/assets", CONFIG.assetsDir);

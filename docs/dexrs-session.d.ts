@@ -181,6 +181,10 @@ declare const dex: {
 declare const native: {
   /** Direct handle to the live `runidbg` `Emu` instance (`emu.hook`, `emu.mem`, `emu.jni`, `emu.regs`, `emu.vfs`). */
   readonly emu: any;
+  /*
+   * Debug the run with gdb: `native.emu.gdb.listen("127.0.0.1:1234", { breakAt: "libfoo.so!0x4e30" })`
+   * at the top of the script. `dexrs` prints the gdb command once native code gets there.
+   */
   /** Run `fn(emu, mod, libName)` right after `emu.load(...)` and BEFORE `JNI_OnLoad`. */
   onLoad(libOrRegex: string | RegExp | "*", fn: (emu: any, mod: any, libName: string) => void): void;
   /** Run `fn(emu, mod, libName)` right after `JNI_OnLoad` finishes. */

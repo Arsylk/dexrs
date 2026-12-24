@@ -4,9 +4,11 @@
 #   scripts/check.sh --apk               also the env-gated real-application tests
 #   scripts/check.sh --preflight [--apk] only the prerequisites (seconds, before any build)
 #   scripts/check.sh --neutrality        only the plugin neutrality build
-#   scripts/check.sh --no-cache          run every test; reuse no recorded pass
 #   scripts/check.sh --skip-if-unchanged skip when a passing receipt matches the current tree
 #   scripts/check.sh --receipt <path>    receipt path (default: $CARGO_TARGET_DIR/check-receipt.json)
+#   scripts/check.sh --help              this text
+# Tests whose binary and inputs did not change since they passed are not run again. No option turns
+# that off, and nobody deletes the cache to get around it unless the operator asks for exactly that.
 # Needs cargo-nextest (the version .config/nextest.toml requires) and python3; the preflight
 # says what else is missing. Builds go to $CARGO_TARGET_DIR (default target/), the test-result
 # cache to $CARGO_TARGET_DIR/test-cache/. Every test step ends with one line
@@ -21,7 +23,6 @@ export DEXRS_NO_DEFAULTS=1
 APK=0
 PREFLIGHT_ONLY=0
 NEUTRALITY_ONLY=0
-NO_CACHE=0
 SKIP_IF_UNCHANGED=0
 TARGET="${CARGO_TARGET_DIR:-target}"
 RECEIPT_PATH="$TARGET/check-receipt.json"
@@ -30,7 +31,10 @@ while [ "$#" -gt 0 ]; do
         --apk) APK=1 ;;
         --preflight) PREFLIGHT_ONLY=1 ;;
         --neutrality) NEUTRALITY_ONLY=1 ;;
-        --no-cache) NO_CACHE=1 ;;
+        -h | --help)
+            sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' scripts/check.sh
+            exit 0
+            ;;
         --skip-if-unchanged) SKIP_IF_UNCHANGED=1 ;;
         --receipt)
             if [ "$#" -lt 2 ]; then
@@ -274,10 +278,6 @@ NEXTEST_TOOL_CONFIG="$LOGS/nextest-store.toml"
 printf "[store]\ndir = '%s'\n" "$NEXTEST_STORE" >"$NEXTEST_TOOL_CONFIG"
 
 RESULTS=()
-NO_CACHE_FLAG=()
-if [ "$NO_CACHE" = 1 ]; then
-    NO_CACHE_FLAG=(--no-cache)
-fi
 
 # run_tests [options] -- <cargo args...>: one nextest step.
 #   --step <name>            the name in its result line
@@ -354,7 +354,7 @@ run_tests() {
     local action
     action="$("${HELPER[@]}" plan --step "$step" --list "$list" --cache-dir "$CACHE_DIR" \
         --filter "$filter" --setting "cargo_profile=$profile" --setting "nextest_profile=$nprofile" \
-        --setting "RAYON_NUM_THREADS=$step_rayon" "${require[@]}" "${NO_CACHE_FLAG[@]}" \
+        --setting "RAYON_NUM_THREADS=$step_rayon" "${require[@]}" \
         --out-plan "$plan" --out-filter "$expr_file")" || rc=$?
     if [ "$rc" != 0 ]; then
         line="== result ($step): no tests run (check.sh could not plan the step, above); $runner, exit $rc"

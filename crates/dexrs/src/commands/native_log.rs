@@ -12,6 +12,9 @@ use dexrs_plugin::EvalOptions;
 /// Starts a call log line on the child's standard error.
 pub(crate) const MARK: char = '\u{1e}';
 
+/// Starts a line for the user, which is always shown and is not part of the log.
+const NOTICE: char = '\u{1d}';
+
 /// Largest log file; the live output goes on.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -137,6 +140,10 @@ impl CallLogSink {
                 Err(_) => break,
             }
             let text = String::from_utf8_lossy(&raw);
+            if let Some(line) = text.strip_prefix(NOTICE) {
+                let _ = write!(std::io::stderr().lock(), "{line}");
+                continue;
+            }
             match text.strip_prefix(MARK) {
                 Some(line) => self.line(line.trim_end_matches('\n')),
                 None => diagnostics(&raw),
@@ -166,8 +173,7 @@ mod tests {
         assert_eq!(log.include, ["libfoo.so", "[anon]"]);
         assert_eq!(java_filters(&opts.trace_include), ["Lpkg/Foo;"]);
 
-        let child =
-            "\u{1e}\u{1b}[2m[getpid]\u{1b}[0m () → 1\nError: boom\n\u{1e}[close] (fd=3) → 0\n";
+        let child = "\u{1e}\u{1b}[2m[getpid]\u{1b}[0m () → 1\nError: boom\n\u{1d}gdb: here\n\u{1e}[close] (fd=3) → 0\n";
         let mut errors = Vec::new();
         log.open()
             .unwrap()

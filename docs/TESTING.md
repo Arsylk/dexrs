@@ -150,7 +150,6 @@ full in `fixtures/README.md`:
 scripts/check.sh                     # preflight, fmt --check, clippy -D warnings, doc, neutrality, tests
 scripts/check.sh --apk               # also the env-gated real-application tests
 scripts/check.sh --preflight [--apk] # only the prerequisites, in about a second, no build
-scripts/check.sh --no-cache          # run every test; reuse no recorded pass
 scripts/check.sh --skip-if-unchanged # reuse a passing receipt when the git tree is unchanged
 scripts/build-fixtures.sh            # regenerate fixtures and references
 ```
@@ -219,8 +218,11 @@ the others run (never recorded or failed, binary changed, inputs changed, test
 selection changed, not cacheable), and names the inputs that changed. A
 binary's SHA-256 covers every crate it links and every file compiled into it
 (`include_str!`, `#[path]` modules), so a change to one test file reruns that
-binary, and a change to a core crate reruns most of them. `--no-cache` runs
-everything and records the results again. File digests are remembered by
+binary, and a change to a core crate reruns most of them. There is no
+option to run everything regardless: a pass that is reused has the same binary
+and inputs, so running it again costs most of an hour and shows nothing. Only
+when the operator asks for exactly that, delete `test-cache/` first; nobody
+else does, for a release or otherwise. File digests are remembered by
 size, modification time and inode in `test-cache/filehash.json`, so a rerun
 hashes only what changed (the first run hashes the 25 GB of test binaries in
 about 7 s).
@@ -412,8 +414,7 @@ the doctests; `<F>` the failed, exec-failed and timed-out tests (nextest's
 JUnit report) and failed doctests; `<S>` the tests of the listed binaries
 outside the step's selection (ignored tests and, in the apk step, every test
 outside the filter), as nextest's own `skipped` counts them, plus ignored
-doctests. The receipt keeps these lines. With `--no-cache` the tail reads
-`cache not used (--no-cache)`. When the build fails, the line reads `no test
+doctests. The receipt keeps these lines. When the build fails, the line reads `no test
 counts reported (the build or the runner failed)`. A failing step stops
 `check.sh` after its result line with the runner's exit status: **100 from
 nextest**, 101 for a build failure, 3 for a dev test over its time budget. The

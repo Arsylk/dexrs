@@ -747,8 +747,6 @@ def cmd_plan(args: argparse.Namespace) -> int:
         rec = records.get(b)
         if b in NOT_CACHED:
             why["not cacheable"] += 1
-        elif args.no_cache:
-            pass
         elif not rec or not rec.get("passed"):
             why["never recorded or failed"] += 1
         elif rec.get("sha256") != key["sha256"]:
@@ -780,25 +778,21 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "reused_tests": reused_tests,
         "selected_tests": total_selected,
         "cache_path": str(cache_path),
-        "no_cache": args.no_cache,
         "manifest": man,
     }
     write_json(Path(args.out_plan), plan)
 
     took = time.monotonic() - started
-    if args.no_cache:
-        eprint(f"== cache ({args.step}): not used (--no-cache); {len(run_bins)} binaries, {total_selected} tests run ({took:.1f}s)")
-    else:
-        reasons = ", ".join(f"{n} {k}" for k, n in why.items() if n)
-        eprint(
-            f"== cache ({args.step}): reusing {len(reused)} of {len(run_bins)} binaries ({reused_tests} of "
-            f"{total_selected} tests); running {len(run_bins) - len(reused)}{f' ({reasons})' if reasons else ''} ({took:.1f}s)"
-        )
-        if why["inputs changed"] and cache.get("manifest"):
-            old = cache["manifest"]
-            changed = sorted(k for k in set(old) | set(man) if old.get(k) != man.get(k))
-            shown = ", ".join(changed[:6]) + (f", ... {len(changed) - 6} more" if len(changed) > 6 else "")
-            eprint(f"   inputs changed since the last record: {shown}")
+    reasons = ", ".join(f"{n} {k}" for k, n in why.items() if n)
+    eprint(
+        f"== cache ({args.step}): reusing {len(reused)} of {len(run_bins)} binaries ({reused_tests} of "
+        f"{total_selected} tests); running {len(run_bins) - len(reused)}{f' ({reasons})' if reasons else ''} ({took:.1f}s)"
+    )
+    if why["inputs changed"] and cache.get("manifest"):
+        old = cache["manifest"]
+        changed = sorted(k for k in set(old) | set(man) if old.get(k) != man.get(k))
+        shown = ", ".join(changed[:6]) + (f", ... {len(changed) - 6} more" if len(changed) > 6 else "")
+        eprint(f"   inputs changed since the last record: {shown}")
     print("run" if len(reused) < len(run_bins) else "skip")
     return 0
 
@@ -907,11 +901,7 @@ def cmd_record(args: argparse.Namespace) -> int:
     else:
         failed_note = ""
     total_bins = len(plan["binaries"])
-    reuse = (
-        "cache not used (--no-cache)"
-        if plan["no_cache"]
-        else f"reused {plan['reused_binaries']} of {total_bins} binaries ({plan['reused_tests']} tests) from the cache"
-    )
+    reuse = f"reused {plan['reused_binaries']} of {total_bins} binaries ({plan['reused_tests']} tests) from the cache"
     print(
         f"== result ({args.step}): {passed} passed, {failed} failed{failed_note}, {skipped} skipped; "
         f"{args.runner}, exit {args.rc}; {reuse}"
@@ -983,7 +973,6 @@ def main() -> int:
     p.add_argument("--filter", default="")
     p.add_argument("--setting", action="append", default=[])
     p.add_argument("--require-binary", action="append", default=[])
-    p.add_argument("--no-cache", action="store_true")
     p.add_argument("--out-plan", required=True)
     p.add_argument("--out-filter", required=True)
     p.set_defaults(func=cmd_plan)
