@@ -29,7 +29,7 @@ const vfs = {
   set pkg(name) {
     currentPkg = String(name);
     emu.vfs.setPackageName(currentPkg);
-    rpcToDex({ op: "dex_set_pkg", pkg: currentPkg });
+    setDevice(rpcToDex({ op: "dex_set_pkg", pkg: currentPkg }).device_profile);
   },
   preset(name) {
     const r = rpcToDex({ op: "dex_preset", name: String(name) });
@@ -38,7 +38,7 @@ const vfs = {
       for (let i = 0; i < r.whiteouts.length; i++) emu.vfs.hide(String(r.whiteouts[i]));
     }
     if (r.device_profile || r.device) {
-      try { emu.vfs.setDevice(r.device_profile || String(r.device)); } catch (_) {}
+      try { setDevice(r.device_profile || String(r.device)); } catch (_) {}
     }
   },
   write(path, data) {
@@ -77,22 +77,25 @@ const vfs = {
   mkdir(path) {
     return emu.vfs.mkdir(String(path));
   },
-  setProperty(k, v) { emu.vfs.setProperty(String(k), String(v)); },
+  setProperty(k, v) {
+    rpcToDex({ op: "dex_set_property", key: String(k), value: String(v) });
+    emu.vfs.setProperty(String(k), String(v));
+  },
   setDevice(d) {
     if (typeof d === "string") {
       const r = rpcToDex({ op: "dex_set_device", device: d });
-      emu.vfs.setDevice(r && r.ok && r.device_profile ? r.device_profile : d);
+      setDevice(r && r.ok && r.device_profile ? r.device_profile : d);
     } else if (d && typeof d === "object") {
       if (typeof d.preset === "string") {
         const r = rpcToDex({ op: "dex_set_device", device: d.preset });
         if (r && r.ok && r.device_profile) {
-          emu.vfs.setDevice(Object.assign({}, r.device_profile, d));
+          setDevice(Object.assign({}, r.device_profile, d));
           return;
         }
       }
-      emu.vfs.setDevice(d);
+      setDevice(d);
     } else {
-      emu.vfs.setDevice(d);
+      setDevice(d);
     }
   },
   setAuxv(t, v) { emu.vfs.setAuxv(t, v); },

@@ -23,7 +23,7 @@ use dexrs_plugin::{
 };
 use dexrs_vm::{
     DeviceProfile, HookAction, HookCall, MemberKey, MethodWire, Reason, Refusal, SandboxHookHost,
-    SandboxSession,
+    SandboxSession, VmClock,
 };
 
 use crate::commands::eval::{
@@ -31,7 +31,7 @@ use crate::commands::eval::{
     build_sandbox_program, convert_missing_env, merge_artifacts, merge_events, merge_missing_env,
     normalize_class_descriptor, parse_wire_spec,
 };
-use crate::commands::runidbg::{RunidbgBridge, RunidbgHost};
+use crate::commands::runidbg::{RunidbgBridge, RunidbgHost, device_profile_to_json};
 use crate::commands::unpack::{
     UnpackArgs, UnpackPhase, find_method_in_hierarchy, resolve_unpack_app_class,
 };
@@ -116,6 +116,7 @@ struct ScriptHookHost {
     hooks: Rc<RefCell<Vec<RegisteredDexHook>>>,
     obj_handles: Rc<RefCell<BTreeMap<u32, WireValue>>>,
     cached_context: Rc<RefCell<Option<WireValue>>>,
+    clock: VmClock,
 }
 
 impl ScriptHookHost {
@@ -175,7 +176,8 @@ impl ScriptHookHost {
         RunidbgBridge::raw_fifo_roundtrip(
             &self.req_fifo,
             &self.resp_fifo,
-            req.to_json(),
+            &req,
+            &self.clock,
             HOOK_RPC_TIMEOUT,
         )
         .map_err(|e| Refusal::new(Reason::Unmodelled, "dex.hook RPC failed").with_message(e))
@@ -601,6 +603,7 @@ fn run_script_core(
     let resp_fifo = bridge.resp_fifo_path().to_path_buf();
 
     let obj_handles_ref = bridge.obj_handles_ref();
+    let clock = bridge.clock();
     let cached_context_rc: Rc<RefCell<Option<WireValue>>> = Rc::new(RefCell::new(None));
     let host = RunidbgHost::new(bridge);
     let hooks_rc: Rc<RefCell<Vec<RegisteredDexHook>>> = Rc::new(RefCell::new(Vec::new()));
@@ -610,6 +613,7 @@ fn run_script_core(
         hooks: Rc::clone(&hooks_rc),
         obj_handles: obj_handles_ref,
         cached_context: Rc::clone(&cached_context_rc),
+        clock,
     };
 
     let use_jdk = *cfg.jdk != JdkChoice::Off;
@@ -782,6 +786,10 @@ fn run_script_core(
                     let reply = JsonValue::object([
                         ("op", JsonValue::str("dex_reply")),
                         ("ok", JsonValue::Bool(true)),
+                        (
+                            "device_profile",
+                            device_profile_to_json(policy.device, &sb_session.package_name()),
+                        ),
                     ]);
                     host.bridge()
                         .send_script_reply(&reply)
@@ -800,7 +808,7 @@ fn run_script_core(
                             ("ok", JsonValue::Bool(true)),
                             (
                                 "device_profile",
-                                crate::commands::runidbg::device_profile_to_json(dev),
+                                device_profile_to_json(dev, &sb_session.package_name()),
                             ),
                         ])
                     } else {
@@ -810,6 +818,20 @@ fn run_script_core(
                             ("error", JsonValue::str("unknown device preset")),
                         ])
                     };
+                    host.bridge()
+                        .send_script_reply(&reply)
+                        .map_err(Error::Usage)?;
+                }
+                "dex_set_property" => {
+                    let text = |key: &str| msg.get(key).and_then(JsonValue::as_string);
+                    if let (Some(key), Some(value)) = (text("key"), text("value")) {
+                        policy.properties.insert(key.clone(), value.clone());
+                        sb_session.set_system_property(key, value);
+                    }
+                    let reply = JsonValue::object([
+                        ("op", JsonValue::str("dex_reply")),
+                        ("ok", JsonValue::Bool(true)),
+                    ]);
                     host.bridge()
                         .send_script_reply(&reply)
                         .map_err(Error::Usage)?;
@@ -859,7 +881,7 @@ fn run_script_core(
                                     {
                                         policy.device = dp;
                                         sb_session.set_device(dp);
-                                        crate::commands::runidbg::device_profile_to_json(dp)
+                                        device_profile_to_json(dp, &sb_session.package_name())
                                     } else {
                                         JsonValue::Null
                                     };

@@ -37,9 +37,55 @@ for (const path of CONFIG.initialWhiteouts || []) emu.vfs.hide(String(path));
 emu.diag.enable();
 emu.setLimits({ timeoutMs: Number(CONFIG.timeoutMs), maxInstructions: Number(CONFIG.maxInstructions) });
 
-// Packer-compat: some APKs read `ro.arch` / sdk props.
-emu.vfs.setProperty("ro.arch", "arm64");
-if (!CONFIG.deviceProfile) emu.vfs.setProperty("ro.build.version.sdk", String(CONFIG.sdkInt || 34));
+// Java and native code share one clock. Every frame carries the sender's time, and the receiver
+// moves its own clock forward to it, never back. Inside a native hook the clock is out of reach,
+// so a time that arrives there waits for the next frame.
+let clockBehind = null;
+const NS_PER_MS = 1000000n;
+
+function readClock() {
+  try {
+    const t = emu.vfs.timeInfo();
+    // Rounded up: a time already seen here must not lie ahead of what the other side is told.
+    const ms = (ns) => Number((ns + NS_PER_MS - 1n) / NS_PER_MS);
+    return { wallMs: ms(t.realtimeNs), upMs: ms(t.uptimeNs) };
+  } catch (_) {
+    return clockBehind || undefined;
+  }
+}
+
+function catchUpClock(clock) {
+  if (!clock) return;
+  if (clockBehind) {
+    clock = {
+      wallMs: Math.max(clock.wallMs, clockBehind.wallMs),
+      upMs: Math.max(clock.upMs, clockBehind.upMs),
+    };
+  }
+  try {
+    const t = emu.vfs.timeInfo();
+    const wall = BigInt(clock.wallMs) * NS_PER_MS - t.realtimeNs;
+    const up = BigInt(clock.upMs) * NS_PER_MS - t.uptimeNs;
+    const behind = wall > up ? wall : up;
+    if (behind > 0n) emu.vfs.advanceTimeNanos(behind);
+    clockBehind = null;
+  } catch (_) {
+    clockBehind = clock;
+  }
+}
+
+// A new device starts at its own time; the process has already lived past it.
+function setDevice(device) {
+  const now = readClock();
+  emu.vfs.setDevice(device);
+  catchUpClock(now);
+}
+
+if (CONFIG.deviceProfile) {
+  const { timeMs, uptimeMs } = CONFIG.deviceProfile;
+  emu.vfs.setBootTimeNanos(BigInt(timeMs - uptimeMs) * NS_PER_MS);
+  emu.vfs.setTimeMillis(timeMs);
+}
 
 if (CONFIG.apkHostPath && Array.isArray(CONFIG.apkMountPaths) && CONFIG.apkMountPaths.length > 0) {
   const apkBytes = fs.readBytes(CONFIG.apkHostPath);
@@ -215,11 +261,14 @@ function scanGuestDexes() {
 }
 
 function sendResp(obj) {
+  obj.clock = readClock();
   fs.writeText(respPath, JSON.stringify(obj));
 }
 
 function recvReq() {
-  return JSON.parse(fs.readText(reqPath));
+  const msg = JSON.parse(fs.readText(reqPath));
+  if (msg) catchUpClock(msg.clock);
+  return msg;
 }
 
 function fromHex(h) {

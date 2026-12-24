@@ -27,11 +27,15 @@ use dexrs_plugin::json::JsonValue;
 use dexrs_plugin::{EvalApkContext, WireValue};
 #[cfg(unix)]
 use dexrs_plugin::{EvalArtifact, EvalArtifactKind, WireArray};
+#[cfg(unix)]
+use dexrs_vm::device::{
+    APP_PID, APP_PPID, APP_UID, START_UPTIME_MS, START_WALL_MS, app_environment,
+};
+#[cfg(unix)]
+use dexrs_vm::{AppInstallPaths, MissingEnv, MissingEnvKind, NativeCallResult, VmClock};
 use dexrs_vm::{
     DeviceProfile, JniBridgeHost, JniVmView, NativeCall, Reason, Refusal, SandboxSession,
 };
-#[cfg(unix)]
-use dexrs_vm::{MissingEnv, MissingEnvKind, NativeCallResult};
 
 #[cfg(unix)]
 use std::io::{Read as _, Write as _};
@@ -449,6 +453,8 @@ pub struct RunidbgBridge {
     /// Content hash of each unlinked FD snapshot written under `/proc/self/fd`.
     synced_fds: BTreeMap<i32, u64>,
     alive: bool,
+    /// The clock of the process, shared with the attached session. Every frame carries it.
+    clock: VmClock,
     next_bridge_id: u32,
     obj_handles: Rc<RefCell<BTreeMap<u32, WireValue>>>,
     obj_ids: HashMap<WireValue, u32>,
@@ -985,6 +991,7 @@ impl RunidbgBridge {
             synced_whiteouts: initial_whiteouts.iter().cloned().collect(),
             synced_fds: BTreeMap::new(),
             alive: true,
+            clock: VmClock::new(),
             next_bridge_id: 1,
             obj_handles: Rc::new(RefCell::new(BTreeMap::new())),
             obj_ids: HashMap::new(),
@@ -1063,12 +1070,14 @@ impl RunidbgBridge {
     fn read_frame(&mut self, timeout: Duration) -> std::result::Result<JsonValue, String> {
         let raw = self.read_fifo_timeout(timeout)?;
         rpc_debug_log("<<", &raw);
-        JsonValue::parse_compact(raw.trim())
-            .map_err(|e| format!("malformed JSON from runidbg bridge: {e}"))
+        let frame = JsonValue::parse_compact(raw.trim())
+            .map_err(|e| format!("malformed JSON from runidbg bridge: {e}"))?;
+        take_clock(&frame, &self.clock);
+        Ok(frame)
     }
 
     fn send_frame(&mut self, msg: &JsonValue) -> std::result::Result<(), String> {
-        let json = msg.to_json();
+        let json = with_clock(msg, &self.clock);
         rpc_debug_log(">>", &json);
         self.write_fifo_timeout(json, RPC_TIMEOUT)
     }
@@ -1159,6 +1168,11 @@ impl RunidbgBridge {
 
     /// Returns a shared handle to the `bridge_id -> WireValue` map so `ScriptHookHost` can
     /// resolve live heap objects returned by JS `dex.hook` callbacks without borrowing the bridge.
+    /// The clock shared with every session [`RunidbgHost::attach`] binds.
+    pub(crate) fn clock(&self) -> VmClock {
+        self.clock.clone()
+    }
+
     pub(crate) fn obj_handles_ref(&self) -> Rc<RefCell<BTreeMap<u32, WireValue>>> {
         Rc::clone(&self.obj_handles)
     }
@@ -1197,9 +1211,11 @@ impl RunidbgBridge {
     pub(crate) fn raw_fifo_roundtrip(
         req_fifo: &Path,
         resp_fifo: &Path,
-        payload: String,
+        request: &JsonValue,
+        clock: &VmClock,
         timeout: Duration,
     ) -> std::result::Result<JsonValue, String> {
+        let payload = with_clock(request, clock);
         rpc_debug_log(">>", &payload);
         let req_p = req_fifo.to_path_buf();
         let (wtx, wrx) = mpsc::sync_channel::<std::io::Result<()>>(1);
@@ -1262,8 +1278,10 @@ impl RunidbgBridge {
             Err(_) => return Err("dex.hook FIFO read timed out".to_owned()),
         };
         rpc_debug_log("<<", &raw);
-        JsonValue::parse_compact(raw.trim())
-            .map_err(|e| format!("malformed JSON in dex.hook reply: {e}"))
+        let reply = JsonValue::parse_compact(raw.trim())
+            .map_err(|e| format!("malformed JSON in dex.hook reply: {e}"))?;
+        take_clock(&reply, clock);
+        Ok(reply)
     }
 
     /// Returns the shared `0700` `tmpfs` rootfs directory mounted by both `dexrs-vm` and `runidbg`.
@@ -2154,7 +2172,7 @@ impl RunidbgBridge {
     }
 
     fn send_vfs_op(&mut self, req: &JsonValue, path: &str, op_name: &str) -> Result<(), Refusal> {
-        if let Err(err) = self.write_fifo_timeout(req.to_json(), RPC_TIMEOUT) {
+        if let Err(err) = self.send_frame(req) {
             self.bridge_diagnostics.push(MissingEnv {
                 kind: MissingEnvKind::NativeMethod,
                 class: "runidbg:vfs".to_owned(),
@@ -2487,13 +2505,15 @@ impl RunidbgHost {
         Self(Rc::new(RefCell::new(bridge)))
     }
 
-    /// Attaches the bridge to `session`, marking the guest paths it mounted.
+    /// Attaches the bridge to `session`: marks the guest paths it mounted, and lets the session
+    /// run on the bridge's clock.
     #[must_use]
     pub fn attach<'a, 'p>(&'a self, mut session: SandboxSession<'a, 'p>) -> SandboxSession<'a, 'p> {
         for path in self.0.borrow().mounted_paths() {
             session.mark_vfs_mounted(path);
         }
-        session.with_jni_bridge(self)
+        let clock = self.0.borrow().clock();
+        session.with_clock(clock).with_jni_bridge(self)
     }
 
     /// Shared rootfs directory of the bridge.
@@ -3587,15 +3607,23 @@ fn read_and_unlink_dex_dump(
     (buf.len() <= MAX_GUEST_DEX_SINGLE_BYTES).then_some(buf)
 }
 
-/// Serializes a `dexrs-vm` [`DeviceProfile`] into a `runidbg` `DeviceProfileConfig` JSON object
-/// so native (`__system_property_get`, `/proc/*`, `uname`, `sysconf`, JNI `Build.*`) and Java
-/// (`android.os.Build`, `SystemProperties`, `Settings.Secure.ANDROID_ID`) stay 100% consistent
-/// across every device preset (`pixel8pro`, `pixel5`, `s24ultra`, `xiaomi14`).
+/// The phone and the app process `package_name` as the object `emu.vfs.setDevice` takes, so that
+/// native code (properties, `/proc`, `uname`, `sysconf`, ids, clocks) sees what Java sees.
+///
+/// An empty value in `properties` stands for a property the app cannot read.
 #[cfg(unix)]
-pub(crate) fn device_profile_to_json(device: DeviceProfile) -> JsonValue {
+pub(crate) fn device_profile_to_json(device: DeviceProfile, package_name: &str) -> JsonValue {
     let abis = device.supported_abis();
     let abi_primary = abis.first().copied().unwrap_or("arm64-v8a");
     let abi_list = abis.join(",");
+    let install = AppInstallPaths::new(package_name, device.sdk_int());
+    let (width, height, dpi) = device.screen();
+    let (carrier, mcc_mnc, _) = device.carrier();
+    let int = |n: i32| JsonValue::int(i64::from(n));
+    let px = |n: u16| JsonValue::int(i64::from(n));
+    let table = |rows: Vec<(&'static str, String)>| {
+        JsonValue::object(rows.iter().map(|(k, v)| (*k, JsonValue::str(v))))
+    };
     JsonValue::object([
         ("preset", JsonValue::str(device.as_str())),
         ("brand", JsonValue::str(device.brand())),
@@ -3613,6 +3641,37 @@ pub(crate) fn device_profile_to_json(device: DeviceProfile) -> JsonValue {
         ("abi", JsonValue::str(abi_primary)),
         ("abiList", JsonValue::str(&abi_list)),
         ("androidId", JsonValue::str(device.android_id())),
+        ("socPlatform", JsonValue::str(device.platform())),
+        ("incremental", JsonValue::str(device.incremental())),
+        ("securityPatch", JsonValue::str(device.security_patch())),
+        ("cpuCores", int(device.cores())),
+        ("ramTotalKb", JsonValue::int(device.ram_kb())),
+        ("kernelRelease", JsonValue::str(device.kernel_release())),
+        ("kernelVersion", JsonValue::str(device.kernel_version())),
+        ("screenWidth", px(width)),
+        ("screenHeight", px(height)),
+        ("screenDpi", px(dpi)),
+        ("locale", JsonValue::str(device.locale())),
+        ("timezone", JsonValue::str(device.timezone())),
+        ("carrierName", JsonValue::str(carrier)),
+        ("carrierMccMnc", JsonValue::str(mcc_mnc)),
+        ("serialNo", JsonValue::str(device.serial())),
+        ("bootloader", JsonValue::str(device.bootloader())),
+        ("radio", JsonValue::str(device.radio())),
+        ("buildTimeMs", JsonValue::int(device.build_time_ms())),
+        ("buildHost", JsonValue::str(device.build_host())),
+        ("buildUser", JsonValue::str(device.build_user())),
+        ("bootId", JsonValue::str(device.boot_id())),
+        ("pid", int(APP_PID)),
+        ("ppid", int(APP_PPID)),
+        ("uid", int(APP_UID)),
+        ("timeMs", JsonValue::int(START_WALL_MS)),
+        ("uptimeMs", JsonValue::int(START_UPTIME_MS)),
+        ("processName", JsonValue::str(package_name)),
+        ("nativeLibDir", JsonValue::str(&install.native_lib_dir())),
+        ("apkPath", JsonValue::str(&install.base_apk())),
+        ("environment", table(app_environment(package_name))),
+        ("properties", table(device.native_properties())),
     ])
 }
 
@@ -3694,7 +3753,10 @@ fn build_bridge_js(
         ("scriptDir", script_dir_json),
         ("packageName", JsonValue::str(package_name)),
         ("device", JsonValue::str(device.as_str())),
-        ("deviceProfile", device_profile_to_json(device)),
+        (
+            "deviceProfile",
+            device_profile_to_json(device, package_name),
+        ),
         ("sdkInt", JsonValue::int(i64::from(device.sdk_int()))),
         ("apkHostPath", apk_host_json),
         ("apkMountPaths", apk_mount_json),
@@ -3759,6 +3821,28 @@ const BRIDGE_JS_CORE: &str = include_str!("runidbg_bridge.js");
 
 #[cfg(unix)]
 const SCRIPT_TAIL_JS: &str = include_str!("runidbg_script_tail.js");
+
+/// `msg` with the time of the sending side, which the receiving side moves its clock forward to.
+#[cfg(unix)]
+fn with_clock(msg: &JsonValue, clock: &VmClock) -> String {
+    use std::fmt::Write as _;
+    let mut json = msg.to_json();
+    if json.pop() != Some('}') {
+        return msg.to_json();
+    }
+    let (wall, up) = (clock.wall_ms(), clock.uptime_ms());
+    let _ = write!(json, r#","clock":{{"wallMs":{wall},"upMs":{up}}}}}"#);
+    json
+}
+
+/// Moves `clock` forward to the time `frame` carries.
+#[cfg(unix)]
+fn take_clock(frame: &JsonValue, clock: &VmClock) {
+    let at = |key: &str| frame.get("clock")?.get(key)?.as_i64();
+    if let (Some(wall), Some(up)) = (at("wallMs"), at("upMs")) {
+        clock.catch_up(wall, up);
+    }
+}
 
 /// Appends one bridge RPC message to `$DEXRS_RUNIDBG_LOG` (debugging aid; off when unset).
 fn rpc_debug_log(dir: &str, msg: &str) {
@@ -4049,6 +4133,7 @@ mod tests {
             synced_whiteouts: BTreeSet::new(),
             synced_fds: BTreeMap::new(),
             alive: false,
+            clock: VmClock::new(),
             next_bridge_id: 1,
             obj_handles: Rc::new(RefCell::new(BTreeMap::new())),
             obj_ids: HashMap::new(),
@@ -4288,6 +4373,7 @@ mod tests {
             synced_whiteouts: BTreeSet::new(),
             synced_fds: BTreeMap::new(),
             alive: true,
+            clock: VmClock::new(),
             next_bridge_id: 1,
             obj_handles: Rc::new(RefCell::new(BTreeMap::new())),
             obj_ids: HashMap::new(),
@@ -4689,7 +4775,7 @@ mod tests {
                     expected.as_str()
                 );
             }
-            let obj = device_profile_to_json(expected);
+            let obj = device_profile_to_json(expected, "com.example.app");
             assert_eq!(
                 obj.get("preset").and_then(JsonValue::as_string),
                 Some(expected.as_str().to_owned())
@@ -4714,6 +4800,47 @@ mod tests {
                 obj.get("androidId").and_then(JsonValue::as_string),
                 Some(expected.android_id().to_owned())
             );
+            for key in [
+                "socPlatform",
+                "incremental",
+                "securityPatch",
+                "cpuCores",
+                "ramTotalKb",
+                "kernelRelease",
+                "kernelVersion",
+                "screenWidth",
+                "screenHeight",
+                "screenDpi",
+                "locale",
+                "timezone",
+                "carrierName",
+                "carrierMccMnc",
+                "serialNo",
+                "bootloader",
+                "radio",
+                "buildTimeMs",
+                "buildHost",
+                "buildUser",
+                "bootId",
+                "pid",
+                "ppid",
+                "uid",
+                "timeMs",
+                "uptimeMs",
+                "processName",
+                "nativeLibDir",
+                "apkPath",
+                "environment",
+            ] {
+                assert!(obj.get(key).is_some(), "{key} is missing for {expected:?}");
+            }
+            let property = |key: &str| obj.get("properties")?.get(key)?.as_string();
+            assert_eq!(
+                property("ro.build.version.incremental").as_deref(),
+                Some(expected.incremental())
+            );
+            // Native code must not read what Java cannot.
+            assert_eq!(property("ro.serialno").as_deref(), Some(""));
             let js = build_bridge_js(
                 Path::new("/tmp/libs"),
                 None,
@@ -4738,6 +4865,26 @@ mod tests {
                 "bridge JS missing fingerprint for {expected:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn frames_carry_the_clock_and_never_turn_it_back() {
+        let clock = VmClock::new();
+        let sent = with_clock(&JsonValue::object([("op", JsonValue::str("load"))]), &clock);
+        assert_eq!(
+            sent,
+            r#"{"op":"load","clock":{"wallMs":1735689600000,"upMs":3600000}}"#
+        );
+        let receive = |text: &str| take_clock(&JsonValue::parse_compact(text).unwrap(), &clock);
+        receive(r#"{"op":"call_result","clock":{"wallMs":1735689602500,"upMs":3602500}}"#);
+        assert_eq!(
+            (clock.wall_ms(), clock.uptime_ms()),
+            (1_735_689_602_500, 3_602_500)
+        );
+        receive(&sent);
+        receive(r#"{"op":"vfs_result"}"#);
+        assert_eq!(clock.uptime_ms(), 3_602_500);
     }
 
     #[cfg(unix)]
@@ -4958,6 +5105,7 @@ mod tests {
             synced_whiteouts: BTreeSet::new(),
             synced_fds: BTreeMap::new(),
             alive: false,
+            clock: VmClock::new(),
             next_bridge_id: 1,
             obj_handles: Rc::new(RefCell::new(BTreeMap::new())),
             obj_ids: HashMap::new(),
