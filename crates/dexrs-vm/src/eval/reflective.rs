@@ -1139,7 +1139,7 @@ impl Evaluator<'_, '_> {
         false
     }
 
-    fn is_abstract_or_interface_framework_class(&self, class: &str) -> bool {
+    pub(crate) fn is_abstract_or_interface_framework_class(&self, class: &str) -> bool {
         if let Some(fw) = self.cx.program.framework() {
             if let Some(sc) = fw.find(class) {
                 let flags = AccessFlags(sc.access());

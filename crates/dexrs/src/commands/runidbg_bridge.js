@@ -1,6 +1,11 @@
 const reqPath = args[0];
 const respPath = args[1];
 
+// The first frame: `RunidbgBridge::handshake` compares it with its own `BRIDGE_API` and stops the
+// run when they differ, so nothing below has to ask whether runidbg has a function.
+fs.writeText(respPath, JSON.stringify({ op: "hello", bridgeApi: Number(Emu.bridgeApi || 0) }));
+if (Emu.bridgeApi !== CONFIG.bridgeApi) throw new Error("bridge version mismatch");
+
 const emu = Emu.create({
   packageName: CONFIG.packageName,
   device: CONFIG.deviceProfile || CONFIG.device,
@@ -9,39 +14,23 @@ const emu = Emu.create({
 });
 // Marks a line of the call log on standard error for `native_log.rs`.
 const CALL_MARK = "\u001e";
-if (emu.calls) {
-  // Also when the user's script starts the log itself.
-  const start = emu.calls.start;
-  emu.calls.start = (opts) =>
-    start({ color: CONFIG.callLogColor, ...opts, prefix: opts && opts.output ? "" : CALL_MARK });
-  // Before any library loads, so that constructors are in it.
-  if (CONFIG.callLog) emu.calls.start(CONFIG.callLog);
-} else if (CONFIG.callLog) {
-  console.error(`${CALL_MARK}no native call log: this runidbg-cli is too old`);
-}
-if (CONFIG.rootfsDir && typeof emu.vfs.mountRoot === "function") {
-  emu.vfs.mountRoot(CONFIG.rootfsDir);
-}
+// Also when the user's script starts the log itself.
+const startCallLog = emu.calls.start;
+emu.calls.start = (opts) =>
+  startCallLog({ color: CONFIG.callLogColor, ...opts, prefix: opts && opts.output ? "" : CALL_MARK });
+// Before any library loads, so that constructors are in it.
+if (CONFIG.callLog) emu.calls.start(CONFIG.callLog);
+if (CONFIG.rootfsDir) emu.vfs.mountRoot(CONFIG.rootfsDir);
 if (CONFIG.assetsDir) {
   emu.vfs.mountOverlay("/assets", CONFIG.assetsDir);
 }
-if (Array.isArray(CONFIG.initialWhiteouts) && typeof emu.vfs.hide === "function") {
-  for (let i = 0; i < CONFIG.initialWhiteouts.length; i++) {
-    emu.vfs.hide(String(CONFIG.initialWhiteouts[i]));
-  }
-}
+for (const path of CONFIG.initialWhiteouts || []) emu.vfs.hide(String(path));
 emu.diag.enable();
 emu.setLimits({ timeoutMs: Number(CONFIG.timeoutMs), maxInstructions: Number(CONFIG.maxInstructions) });
 
-// Packer-compat: some APKs read `ro.arch` / sdk props and mprotect() their sections.
-// Only stub mprotect on legacy runidbg-cli builds that lack native HLE mprotect / emu.mem.protect.
-try { emu.vfs.setProperty("ro.arch", "arm64"); } catch (_) {}
-if (!CONFIG.deviceProfile) {
-  try { emu.vfs.setProperty("ro.build.version.sdk", String(CONFIG.sdkInt || 34)); } catch (_) {}
-}
-if (typeof emu.mem.protect !== "function") {
-  try { emu.hook.importReplace("mprotect", () => 0); } catch (_) {}
-}
+// Packer-compat: some APKs read `ro.arch` / sdk props.
+emu.vfs.setProperty("ro.arch", "arm64");
+if (!CONFIG.deviceProfile) emu.vfs.setProperty("ro.build.version.sdk", String(CONFIG.sdkInt || 34));
 
 if (CONFIG.apkHostPath && Array.isArray(CONFIG.apkMountPaths) && CONFIG.apkMountPaths.length > 0) {
   const apkBytes = fs.readBytes(CONFIG.apkHostPath);
@@ -449,7 +438,7 @@ function encodeJniArgToWire(val, paramSig) {
     if (desc && desc.kind === "class") {
       return { t: "class", ty: slashToDex(desc.className) };
     }
-    if (desc && desc.kind === "directBuffer" && typeof emu.jni.getDirectBuffer === "function") {
+    if (desc && desc.kind === "directBuffer") {
       const db = emu.jni.getDirectBuffer(ref);
       if (db && db.addr && db.capacity >= 0 && db.capacity <= 64 * 1024 * 1024) {
         const raw = db.capacity > 0 ? emu.mem.readBytes(db.addr, db.capacity) : new Uint8Array(0);
@@ -469,10 +458,8 @@ function encodeJniArgToWire(val, paramSig) {
       if (b !== null) return encodeBytesToWire(b);
     }
     if ((desc && desc.kind === "short[]") || paramSig === "[S") {
-      if (typeof emu.jni.getShorts === "function") {
-        const shorts = emu.jni.getShorts(ref);
-        if (shorts !== null) return { t: "shorts", v: Array.from(shorts) };
-      }
+      const shorts = emu.jni.getShorts(ref);
+      if (shorts !== null) return { t: "shorts", v: Array.from(shorts) };
     }
     if ((desc && desc.kind === "int[]") || paramSig === "[I") {
       const ints = emu.jni.getInts(ref);
@@ -487,16 +474,12 @@ function encodeJniArgToWire(val, paramSig) {
       if (longs !== null) return { t: "longs", v: Array.from(longs, (x) => x.toString()) };
     }
     if ((desc && desc.kind === "float[]") || paramSig === "[F") {
-      if (typeof emu.jni.getFloats === "function") {
-        const floats = emu.jni.getFloats(ref);
-        if (floats !== null) return { t: "floats", v: Array.from(floats, f32ToBits) };
-      }
+      const floats = emu.jni.getFloats(ref);
+      if (floats !== null) return { t: "floats", v: Array.from(floats, f32ToBits) };
     }
     if ((desc && desc.kind === "double[]") || paramSig === "[D") {
-      if (typeof emu.jni.getDoubles === "function") {
-        const doubles = emu.jni.getDoubles(ref);
-        if (doubles !== null) return { t: "doubles", v: Array.from(doubles, f64ToBitsStr) };
-      }
+      const doubles = emu.jni.getDoubles(ref);
+      if (doubles !== null) return { t: "doubles", v: Array.from(doubles, f64ToBitsStr) };
     }
     if (paramSig === "[Ljava/lang/String;") {
       const arr = emu.jni.getStringArray(ref);
@@ -591,6 +574,8 @@ function decodeWireToJniValue(w, forNativeArg) {
       const ref = emu.jni.newObject(dexToSlash(w.ty));
       const refKey = typeof ref === "bigint" ? Number(ref) : ref;
       if (w.bridge_id !== undefined) {
+        // Its state is in the Java VM: runidbg must not answer from a model of the class.
+        emu.jni.setHostObject(refKey);
         bridgeIdToJniRef.set(w.bridge_id, refKey);
         jniRefToBridgeId.set(refKey, w.bridge_id);
       }
@@ -631,7 +616,7 @@ function decodeNativeReturn(retVal, retSig, d0BitsStr) {
   if (desc && desc.kind === "class") {
     return { t: "class", ty: slashToDex(desc.className) };
   }
-  if (desc && desc.kind === "directBuffer" && typeof emu.jni.getDirectBuffer === "function") {
+  if (desc && desc.kind === "directBuffer") {
     const db = emu.jni.getDirectBuffer(key);
     if (db && db.addr && db.capacity >= 0 && db.capacity <= 64 * 1024 * 1024) {
       const raw = db.capacity > 0 ? emu.mem.readBytes(db.addr, db.capacity) : new Uint8Array(0);
@@ -651,10 +636,8 @@ function decodeNativeReturn(retVal, retSig, d0BitsStr) {
     return b === null ? { t: "null", ty: retSig } : encodeBytesToWire(b);
   }
   if (retSig === "[S" || (desc && desc.kind === "short[]")) {
-    if (typeof emu.jni.getShorts === "function") {
-      const shorts = emu.jni.getShorts(key);
-      return shorts === null ? { t: "null", ty: retSig } : { t: "shorts", v: Array.from(shorts) };
-    }
+    const shorts = emu.jni.getShorts(key);
+    return shorts === null ? { t: "null", ty: retSig } : { t: "shorts", v: Array.from(shorts) };
   }
   if (retSig === "[I" || (desc && desc.kind === "int[]")) {
     const ints = emu.jni.getInts(key);
@@ -669,16 +652,12 @@ function decodeNativeReturn(retVal, retSig, d0BitsStr) {
     return longs === null ? { t: "null", ty: retSig } : { t: "longs", v: Array.from(longs, (x) => x.toString()) };
   }
   if (retSig === "[F" || (desc && desc.kind === "float[]")) {
-    if (typeof emu.jni.getFloats === "function") {
-      const floats = emu.jni.getFloats(key);
-      return floats === null ? { t: "null", ty: retSig } : { t: "floats", v: Array.from(floats, f32ToBits) };
-    }
+    const floats = emu.jni.getFloats(key);
+    return floats === null ? { t: "null", ty: retSig } : { t: "floats", v: Array.from(floats, f32ToBits) };
   }
   if (retSig === "[D" || (desc && desc.kind === "double[]")) {
-    if (typeof emu.jni.getDoubles === "function") {
-      const doubles = emu.jni.getDoubles(key);
-      return doubles === null ? { t: "null", ty: retSig } : { t: "doubles", v: Array.from(doubles, f64ToBitsStr) };
-    }
+    const doubles = emu.jni.getDoubles(key);
+    return doubles === null ? { t: "null", ty: retSig } : { t: "doubles", v: Array.from(doubles, f64ToBitsStr) };
   }
   if (retSig === "[Ljava/lang/String;") {
     const arr = emu.jni.getStringArray(key);
@@ -863,18 +842,20 @@ emu.jni.onUnhandled((info) => {
     }
   }
   if (!reply || !reply.ok) {
-    if (reply && reply.threw_class && typeof emu.jni.throwNew === "function") {
-      try { emu.jni.throwNew(String(reply.threw_class), String(reply.threw_message || "")); } catch (_) {}
-    }
-    return undefined;
+    // `undefined` leaves the call to runidbg's own model, where it has one. A Java exception is
+    // an answer, so the model must not give another.
+    if (!reply || !reply.threw_class) return undefined;
+    emu.jni.throwNew(String(reply.threw_class), String(reply.threw_message || ""));
+    return null;
   }
   if (reply.bind_bridge_id !== undefined && reply.bind_bridge_id !== null && thisObj !== 0) {
     bridgeIdToJniRef.set(reply.bind_bridge_id, thisObj);
     jniRefToBridgeId.set(thisObj, reply.bind_bridge_id);
+    emu.jni.setHostObject(thisObj);
   }
   handledJniSigs.add(info.className + "." + info.name + info.sig);
   return decodeWireToJniValue(reply.value, false);
-});
+}, { first: true });
 
 function matchLibPattern(pat, libName) {
   if (pat === "*" || pat === null || pat === undefined) return true;
@@ -1115,15 +1096,7 @@ function handleHostOp(msg) {
   if (msg.op === "vfs_unlink") {
     try {
       const p = String(msg.path);
-      if (typeof emu.vfs.unlink === "function") {
-        emu.vfs.unlink(p);
-      } else if (typeof emu.vfs.removeFile === "function") {
-        emu.vfs.removeFile(p);
-      } else if (typeof emu.vfs.deleteFile === "function") {
-        emu.vfs.deleteFile(p);
-      } else {
-        emu.vfs.writeFile(p, new Uint8Array(0));
-      }
+      emu.vfs.unlink(p);
       sendResp({ op: "vfs_result", ok: true });
     } catch (e) {
       sendResp({ op: "vfs_result", ok: false, error: String(e) });
@@ -1134,11 +1107,7 @@ function handleHostOp(msg) {
   if (msg.op === "vfs_hide") {
     try {
       const p = String(msg.path);
-      if (typeof emu.vfs.hide === "function") {
-        emu.vfs.hide(p);
-      } else if (typeof emu.vfs.unlink === "function") {
-        emu.vfs.unlink(p);
-      }
+      emu.vfs.hide(p);
       sendResp({ op: "vfs_result", ok: true });
     } catch (e) {
       sendResp({ op: "vfs_result", ok: false, error: String(e) });
@@ -1238,7 +1207,7 @@ function handleHostOp(msg) {
           const b = emu.jni.getBytes(ref);
           return b ? new Uint8Array(b) : null;
         }
-        if (sig === "[S" && typeof emu.jni.getShorts === "function") {
+        if (sig === "[S") {
           const s = emu.jni.getShorts(ref);
           return s ? new Int16Array(s) : null;
         }
@@ -1254,11 +1223,11 @@ function handleHostOp(msg) {
           const x = emu.jni.getLongs(ref);
           return x ? new BigInt64Array(x) : null;
         }
-        if (sig === "[F" && typeof emu.jni.getFloats === "function") {
+        if (sig === "[F") {
           const x = emu.jni.getFloats(ref);
           return x ? new Float32Array(x) : null;
         }
-        if (sig === "[D" && typeof emu.jni.getDoubles === "function") {
+        if (sig === "[D") {
           const x = emu.jni.getDoubles(ref);
           return x ? new Float64Array(x) : null;
         }
@@ -1299,37 +1268,20 @@ function handleHostOp(msg) {
         }
       }
 
-      const outerExc = typeof emu.jni.getException === "function" ? emu.jni.getException() : null;
-      if (outerExc && typeof emu.jni.clearException === "function") {
-        emu.jni.clearException();
-      }
+      const outerExc = emu.jni.getException();
+      if (outerExc) emu.jni.clearException();
 
       let retX0;
       let retD0Str;
       let nativeExc = null;
       try {
-        if (typeof emu.callAapcs === "function") {
-          const callRes = emu.callAapcs(targetAddr, intArgs, fpArgs, stackArgs);
-          retX0 = BigInt(callRes.x0);
-          retD0Str = callRes.d0;
-        } else {
-          if (fpArgs.length > 0 || parsedSig.ret === "F" || parsedSig.ret === "D") {
-            throw new Error("floating-point native JNI arguments/returns require runidbg-cli with emu.callAapcs");
-          }
-          const rawRet = emu.call(targetAddr, ...intArgs.map(Number));
-          retX0 = typeof rawRet === "bigint" ? rawRet : BigInt(Math.trunc(Number(rawRet) || 0));
-          retD0Str = undefined;
-        }
-        if (typeof emu.jni.getException === "function") {
-          nativeExc = emu.jni.getException();
-          if (nativeExc && typeof emu.jni.clearException === "function") {
-            emu.jni.clearException();
-          }
-        }
+        const callRes = emu.callAapcs(targetAddr, intArgs, fpArgs, stackArgs);
+        retX0 = BigInt(callRes.x0);
+        retD0Str = callRes.d0;
+        nativeExc = emu.jni.getException();
+        if (nativeExc) emu.jni.clearException();
       } finally {
-        if (outerExc && typeof emu.jni.throwNew === "function") {
-          try { emu.jni.throwNew(outerExc.className, outerExc.message || ""); } catch (_) {}
-        }
+        if (outerExc) emu.jni.throwNew(outerExc.className, outerExc.message || "");
       }
 
       const mutatedArgs = [];

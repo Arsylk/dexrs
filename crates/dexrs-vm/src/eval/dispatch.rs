@@ -3254,7 +3254,7 @@ impl Evaluator<'_, '_> {
             let new_obj = EvalValue::Ref(obj_id);
             let mut full_args = Vec::with_capacity(1 + eval_args.len());
             full_args.push(new_obj.clone());
-            full_args.extend(eval_args);
+            full_args.extend(eval_args.iter().cloned());
             let synth_names = MethodNames {
                 class: Rc::from(class_desc.as_str()),
                 name: Rc::from("<init>"),
@@ -3267,6 +3267,29 @@ impl Evaluator<'_, '_> {
             {
                 self.note_mutated_args(args, full_args.get(1..).unwrap_or_default());
                 res?;
+                return Ok(self.export_for_jni(&new_obj, &class_desc));
+            }
+        }
+
+        // Any other modelled class (`StringBuilder`, `Integer`), as `new-instance` and `<init>` run.
+        if jdk::class_api(&class_desc).is_some()
+            && !self.is_abstract_or_interface_framework_class(&class_desc)
+        {
+            let obj_id = self
+                .heap
+                .alloc(Obj::Uninit(Rc::from(class_desc.as_str())))?;
+            let new_obj = EvalValue::Ref(obj_id);
+            let mut full_args = vec![new_obj.clone()];
+            full_args.extend(eval_args);
+            self.sandbox_dispatch_framework(
+                &class_desc,
+                None,
+                "<init>",
+                ctor_descriptor,
+                InvokeKind::Direct,
+                &full_args,
+            )?;
+            if !matches!(self.heap.get(obj_id), Some(Obj::Uninit(_))) {
                 return Ok(self.export_for_jni(&new_obj, &class_desc));
             }
         }

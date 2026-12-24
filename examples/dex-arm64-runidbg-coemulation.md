@@ -4,7 +4,7 @@ When an Android packer or obfuscated SDK delegates key derivation, signature ver
 
 ## Prerequisites
 
-1. Build or install `runidbg-cli` and set `RUNIDBG_CLI=/path/to/runidbg-cli` (or pass `--runidbg-path <path>`).
+1. Build `runidbg-cli` from [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg) at tag `bridge-v1` (`cargo build --release`), and put it on `PATH`, set `RUNIDBG_CLI=/path/to/runidbg-cli`, or pass `--runidbg-path <path>`. Releases of upstream runidbg do not have what the bridge needs, and `dexrs` refuses them.
 2. Target APK/DEX containing `lib/arm64-v8a/*.so` (or a standalone DEX paired with `--native-lib`).
 
 ## Command

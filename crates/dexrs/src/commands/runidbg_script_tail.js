@@ -28,15 +28,13 @@ const vfs = {
   get pkg() { return currentPkg; },
   set pkg(name) {
     currentPkg = String(name);
-    if (typeof emu.vfs.setPackageName === "function") {
-      emu.vfs.setPackageName(currentPkg);
-    }
+    emu.vfs.setPackageName(currentPkg);
     rpcToDex({ op: "dex_set_pkg", pkg: currentPkg });
   },
   preset(name) {
     const r = rpcToDex({ op: "dex_preset", name: String(name) });
     if (!r.ok) throw new Error(r.error || ("unknown preset: " + name));
-    if (Array.isArray(r.whiteouts) && typeof emu.vfs.hide === "function") {
+    if (Array.isArray(r.whiteouts)) {
       for (let i = 0; i < r.whiteouts.length; i++) emu.vfs.hide(String(r.whiteouts[i]));
     }
     if (r.device_profile || r.device) {
@@ -63,21 +61,21 @@ const vfs = {
     try { return decodeURIComponent(escape(s)); } catch (_) { return s; }
   },
   exists(path) {
-    return typeof emu.vfs.exists === "function" ? emu.vfs.exists(String(path)) : (emu.vfs.readFile(String(path)) !== null);
+    return emu.vfs.exists(String(path));
   },
   list(path) {
-    return typeof emu.vfs.listDir === "function" ? emu.vfs.listDir(String(path)) : null;
+    return emu.vfs.listDir(String(path));
   },
   unlink(path) {
-    return typeof emu.vfs.unlink === "function" ? emu.vfs.unlink(String(path)) : false;
+    return emu.vfs.unlink(String(path));
   },
   hide(path) {
     const p = String(path);
-    if (typeof emu.vfs.hide === "function") emu.vfs.hide(p);
+    emu.vfs.hide(p);
     rpcToDex({ op: "dex_vfs_hide", path: p });
   },
   mkdir(path) {
-    return typeof emu.vfs.mkdir === "function" ? emu.vfs.mkdir(String(path)) : false;
+    return emu.vfs.mkdir(String(path));
   },
   setProperty(k, v) { emu.vfs.setProperty(String(k), String(v)); },
   setDevice(d) {

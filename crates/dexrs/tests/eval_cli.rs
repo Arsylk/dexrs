@@ -3313,6 +3313,35 @@ fn find_ndk_aarch64_clang() -> Option<PathBuf> {
 }
 
 #[cfg(all(feature = "vm", unix))]
+/// A runidbg of another bridge version stops the run; it used to go on and find nothing.
+#[test]
+fn a_runidbg_of_another_bridge_version_is_refused() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-eval-bridge-version");
+    let old = scratch.join("runidbg-cli");
+    // The answer of a release without `Emu.bridgeApi`; the last argument is the reply FIFO.
+    let hello = r#"for a; do r=$a; done; echo '{"op":"hello","bridgeApi":0}' > "$r""#;
+    std::fs::write(&old, format!("#!/bin/sh\n{hello}\n")).unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dex = scratch.join("a.dex");
+    std::fs::write(&dex, build_single_int_return_dex(7)).unwrap();
+
+    let run = dexrs([
+        "eval",
+        dex.to_str().unwrap(),
+        "--runidbg-path",
+        old.to_str().unwrap(),
+        "--method",
+        "Lcom/example/ResUser;->getKeyId()I",
+    ]);
+    assert_ne!(run.code, 0);
+    assert!(
+        run.stderr.contains("needs runidbg bridge version"),
+        "{}",
+        run.stderr
+    );
+}
+
 #[test]
 fn eval_cli_runidbg_arm64_dex_bidirectional_jni_coemulation() {
     let Ok(runidbg_cli) = dexrs::commands::runidbg::locate_runidbg_cli(None) else {
@@ -3353,6 +3382,12 @@ public class Demo {
     public static native String nativeMix(String s);
 
     public static native int nativeTwice(int n);
+
+    // Native code built all three, and Java reads them.
+    public static String describe(java.util.List<Object> list, StringBuilder text, Integer n) {
+        text.append('!');
+        return list + "|" + text + "|" + n;
+    }
 
     public static String run(String s) {
         System.loadLibrary("demo");
@@ -3407,6 +3442,35 @@ static int java_state_is_shared(JNIEnv *env, jclass cls) {
     return got[0] == 7 && got[2] == 9 && got[3] == 0 && strcmp(text, "java") == 0;
 }
 
+static jobject make(JNIEnv *env, const char *name, const char *sig, jobject arg) {
+    jclass cls = (*env)->FindClass(env, name);
+    return (*env)->NewObject(env, cls, (*env)->GetMethodID(env, cls, "<init>", sig), arg);
+}
+
+/* There is one Java heap: what native code creates is a real Java object, and a builder Java
+   changed is not answered from a model on this side. */
+static int java_owns_objects(JNIEnv *env, jclass cls) {
+    jobject list = make(env, "java/util/ArrayList", "()V", NULL);
+    jclass list_cls = (*env)->FindClass(env, "java/util/ArrayList");
+    (*env)->CallBooleanMethod(env, list,
+        (*env)->GetMethodID(env, list_cls, "add", "(Ljava/lang/Object;)Z"),
+        (*env)->NewStringUTF(env, "x"));
+    jobject text = make(env, "java/lang/StringBuilder", "(Ljava/lang/String;)V",
+        (*env)->NewStringUTF(env, "sb"));
+    jclass int_cls = (*env)->FindClass(env, "java/lang/Integer");
+    jobject n = (*env)->CallStaticObjectMethod(env, int_cls,
+        (*env)->GetStaticMethodID(env, int_cls, "valueOf", "(I)Ljava/lang/Integer;"), 7);
+    jmethodID describe = (*env)->GetStaticMethodID(env, cls, "describe",
+        "(Ljava/util/List;Ljava/lang/StringBuilder;Ljava/lang/Integer;)Ljava/lang/String;");
+    jstring all = (jstring)(*env)->CallStaticObjectMethod(env, cls, describe, list, text, n);
+    jstring after = (jstring)(*env)->CallObjectMethod(env, text,
+        (*env)->GetMethodID(env, (*env)->FindClass(env, "java/lang/StringBuilder"), "toString",
+            "()Ljava/lang/String;"));
+    return all && after
+        && strcmp((*env)->GetStringUTFChars(env, all, NULL), "[x]|sb!|7") == 0
+        && strcmp((*env)->GetStringUTFChars(env, after, NULL), "sb!") == 0;
+}
+
 static jstring native_mix(JNIEnv *env, jclass cls, jstring input) {
     jclass demo_cls = (*env)->FindClass(env, "pkg/Demo");
     jmethodID mid = (*env)->GetStaticMethodID(env, demo_cls, "dexPrefix", "()Ljava/lang/String;");
@@ -3414,7 +3478,8 @@ static jstring native_mix(JNIEnv *env, jclass cls, jstring input) {
 
     const char *prefix = prefix_j ? (*env)->GetStringUTFChars(env, prefix_j, NULL) : "";
     const char *in_str = input ? (*env)->GetStringUTFChars(env, input, NULL) : "";
-    const char *suffix = java_state_is_shared(env, cls) ? ":FROM_ARM64" : ":NOT_SHARED";
+    const char *suffix = java_state_is_shared(env, cls) && java_owns_objects(env, cls)
+        ? ":FROM_ARM64" : ":NOT_SHARED";
 
     size_t len = strlen(prefix) + strlen(in_str) + strlen(suffix);
     char *buf = (char *)malloc(len + 1);

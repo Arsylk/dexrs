@@ -45,6 +45,15 @@ use std::time::{Duration, Instant};
 /// Fallback path checked when `--runidbg-path`, `RUNIDBG_CLI`, and `PATH` do not yield a binary.
 const DEFAULT_RUNIDBG_PATH: &str = "/opt/github/runidbg/target/release/runidbg-cli";
 
+/// `Emu.bridgeApi` of the runidbg that `runidbg_bridge.js` is written for. runidbg raises it when
+/// something the bridge uses is added, removed or behaves differently; raise both together.
+#[cfg(unix)]
+const BRIDGE_API: u32 = 1;
+
+/// Where the matching runidbg comes from.
+#[cfg(unix)]
+const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (tag bridge-v1)";
+
 /// Maximum captured stderr bytes from the `runidbg-cli` subprocess (32 KiB).
 #[cfg(unix)]
 const MAX_STDERR_BYTES: usize = 32 * 1024;
@@ -953,7 +962,7 @@ impl RunidbgBridge {
             None
         };
 
-        Ok(Self {
+        let mut bridge = Self {
             temp_dir,
             req_fifo,
             resp_fifo,
@@ -978,7 +987,30 @@ impl RunidbgBridge {
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
-        })
+        };
+        bridge.handshake(&cli_path)?;
+        Ok(bridge)
+    }
+
+    /// Reads the `hello` frame `runidbg_bridge.js` sends first, and refuses a `runidbg-cli` of
+    /// another [`BRIDGE_API`]. Without this an older one runs, misses files and calls the bridge
+    /// relies on, and the unpack ends with nothing found instead of an error.
+    fn handshake(&mut self, cli_path: &Path) -> std::result::Result<(), String> {
+        let hello = self.read_frame(RPC_TIMEOUT)?;
+        let got = hello.get("bridgeApi").and_then(JsonValue::as_u64);
+        if got == Some(u64::from(BRIDGE_API)) {
+            return Ok(());
+        }
+        self.kill_child();
+        let has = match got {
+            Some(n) if n > 0 => format!("has version {n}"),
+            _ => "has none".to_owned(),
+        };
+        Err(format!(
+            "`{}` does not fit this dexrs: it needs runidbg bridge version {BRIDGE_API}, and this \
+             runidbg-cli {has}. Build {RUNIDBG_SOURCE}, or name another one with --runidbg-path",
+            cli_path.display()
+        ))
     }
 
     pub(crate) fn req_fifo_path(&self) -> &Path {
@@ -3657,6 +3689,7 @@ fn build_bridge_js(
         ("autoUnpack", auto_unpack_json),
         ("callLog", call_log_json(log)),
         ("callLogColor", JsonValue::Bool(log.color())),
+        ("bridgeApi", JsonValue::int(i64::from(BRIDGE_API))),
         (
             "timeoutMs",
             JsonValue::str(

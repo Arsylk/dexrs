@@ -21,6 +21,8 @@ Sandbox fidelity release: the framework classes packers move data through (strea
   - What Java writes into an array native code passed, such as `InputStream.read(byte[])`, now reaches the native array.
   - `IsSameObject` holds for a Java object that crosses the bridge twice.
   - Native code can open the APK's assets, and a native call may run 2 billion instructions (was 50 million) within its 20 seconds.
+  - There is one Java heap. Native code read a `StringBuilder` or `StringBuffer` from Java as empty, a renamed thread as `main`, the wrong `android_id`, and a field Java had changed since as its old value, because runidbg answered from Java models of its own. `dexrs-vm` now answers first, and objects native code creates (`ArrayList`, `StringBuilder`, `Integer`) are real Java objects when it passes them back.
+  - `dexrs` checks that `runidbg-cli` has the bridge version it needs (`Emu.bridgeApi`) and stops with an error otherwise. An older one used to run, miss most payloads and still exit with 0. The matching runidbg is [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v1`.
 - **Native call log (`docs/VM.md` §9)**: `dexrs unpack --runidbg` shows every libc, JNI and system call of native code as it happens, with arguments, result and caller, and keeps them in `<dir>/native-calls.log`. `eval --trace` prints them too. `trace_include` and `trace_exclude` entries such as `libfoo.so` choose the calling libraries, and both are now scenario keys as well.
 - **App start-up**: `attachBaseContext` gets a real `ContextImpl` instead of the `Application` itself, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance.
 - **Hostile inputs**
@@ -40,7 +42,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 - `TreeMap` iterated in hash order, and `ArrayDeque` and `LinkedList` cost O(n) at the front.
 - `File.renameTo` failed on directories, and created missing parents of its target.
 - A path hidden with `--vfs <path>=missing` stayed hidden from the other process after one of them created it again.
-- `System.load` of a second library with a known file name loaded the first one (needs a runidbg build with content-based library matching).
+- `System.load` of a second library with a known file name loaded the first one (fixed in runidbg).
 - `new Intent(context, Class)` put the class in `getPackage()`.
 - Enums compiled by Kotlin 1.9 or later (`entries`) printed through a fallback with `null` and `0` for their constants' arguments. They print with their real arguments. Constants that still lose theirs say so in a comment.
 - Multi-file Kotlin classes whose parts lie in the facade's unit, such as `kotlinx.coroutines.JobKt`, were missing from a Kotlin export.
@@ -48,7 +50,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
 
 ### Verification
 
-- 3,528 dev, 283 release and 62 of 63 real-APK tests passed in one gate run; plugin neutrality, clippy and rustdoc clean. The other one, a time budget (`apk_server_latency_and_method_budget`), missed its 2,500 ms by 84 ms on a loaded machine and passed three times when run alone.
+- 3,529 dev, 283 release and all 63 real-APK tests passed in one gate run; plugin neutrality, clippy and rustdoc clean.
 
 ### API changes
 
