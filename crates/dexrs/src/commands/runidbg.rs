@@ -68,10 +68,10 @@ const MAX_STDERR_BYTES: usize = 32 * 1024;
 #[cfg(unix)]
 const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
-/// Instructions one native call may run: about as many as fit in its 20 s, which stop a runaway
-/// one, since unpacking a payload of several megabytes takes hundreds of millions.
+/// Instructions one native call may run; 0 is no limit. Its 20 s stop a runaway one. Unicorn counts
+/// with a hook on every instruction, which makes native code 2.4 times slower.
 #[cfg(unix)]
-const MAX_NATIVE_INSTRUCTIONS: u64 = 2_000_000_000;
+const MAX_NATIVE_INSTRUCTIONS: u64 = 0;
 
 /// Most bytes of APK assets extracted for native code (128 MiB).
 #[cfg(unix)]
