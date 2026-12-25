@@ -7,6 +7,8 @@ fs.writeText(respPath, JSON.stringify({ op: "hello", bridgeApi: Number(Emu.bridg
 if (Emu.bridgeApi !== CONFIG.bridgeApi) throw new Error("bridge version mismatch");
 
 const emu = Emu.create({
+  // The JIT; runidbg goes on with Unicorn by itself where a hook, gdb or an instruction needs it.
+  backend: Emu.backends().includes("auto") ? "auto" : "unicorn",
   packageName: CONFIG.packageName,
   device: CONFIG.deviceProfile,
   searchPaths: [CONFIG.libsDir],

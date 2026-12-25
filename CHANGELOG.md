@@ -21,6 +21,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
   - What Java writes into an array native code passed, such as `InputStream.read(byte[])`, now reaches the native array.
   - `IsSameObject` holds for a Java object that crosses the bridge twice.
   - Native code can open the APK's assets, and a native call may run any number of instructions (was 50 million) within its 20 seconds. Not counting them makes native code 2.4 times faster.
+  - Native code runs on a JIT, with the same results as before: up to 11 times as fast in a loop that computes, 2 to 3 times over a whole unpack of a heavy packer. Hooks, traces and gdb work as before: runidbg moves to Unicorn when they need it.
   - There is one Java heap. Native code read a `StringBuilder` or `StringBuffer` from Java as empty, a renamed thread as `main`, the wrong `android_id`, and a field Java had changed since as its old value, because runidbg answered from Java models of its own. `dexrs-vm` now answers first, and objects native code creates (`ArrayList`, `StringBuilder`, `Integer`) are real Java objects when it passes them back.
   - `dexrs` checks that `runidbg-cli` has the bridge version it needs (`Emu.bridgeApi`) and stops with an error otherwise. An older one used to run, miss most payloads and still exit with 0. The matching runidbg is [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v3`.
 - **One phone, one process (`docs/VM.md` §8, §9)**: Java and native code described different devices, and an app that compared them saw it.
