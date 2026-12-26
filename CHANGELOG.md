@@ -2,6 +2,26 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.10.1] - 2026-12-26
+
+Speed release: native code under `--runidbg` runs on a JIT, with the same results as before. It is also the first download with everything in [0.10.0](https://github.com/Arsylk/dexrs/blob/master/CHANGELOG.md#0100---2026-12-24), which has a tag but no binaries because its Windows build failed.
+
+### Highlights
+
+- **Native code on a JIT (`docs/VM.md` §9)**: runidbg's `auto` engine, up to 11 times as fast as Unicorn in a loop that computes. A heavily packed sample unpacks in 0.6 s instead of 7.4 s, another in 4.0 s instead of 9.6 s; a tiny app can take up to 0.1 s longer, because the JIT needs time to start.
+  - Hooks, traces and gdb work as before: runidbg moves to Unicorn by itself when they need it, also in the middle of a call.
+  - It needs Linux x86-64 and runidbg from [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v3.1`. Elsewhere, and with tag `bridge-v3`, native code runs on Unicorn.
+- **No instruction limit**: a native call may run any number of instructions (was 2 billion) within its 20 seconds. Counting them made Unicorn 2.4 times slower. `DEXRS_RUNIDBG_MAX_INSNS` still sets a limit for one run.
+
+### Fixes
+
+- dexrs builds on Windows again.
+
+### Verification
+
+- Full `./scripts/check.sh --apk` green: 3,536 dev, 286 release and 63 real-APK tests passed, 0 failed. The Windows build is checked as well.
+- Unicorn and the JIT give identical payloads on six packed samples, and identical logs of every library, JNI and system call on four of them (20,829 lines).
+
 ## [0.10.0] - 2026-12-24
 
 Sandbox fidelity release: the framework classes packers move data through (streams, `java.util.zip`, crypto, collections, NIO buffers, threads, exceptions) are rewritten as faithful pure-Rust models behind one declaration each, and Java and native code can call into each other to any depth. On a batch of 50 recent malware APKs, `dexrs unpack --runidbg --no-jdk-helper` runs 45 to completion, up from 16. This release changes nothing in `EvalMode::PureFold` or in decompiled output.
@@ -20,8 +40,7 @@ Sandbox fidelity release: the framework classes packers move data through (strea
   - Java that a JNI callback runs can call native methods and load libraries itself. Such calls were refused before.
   - What Java writes into an array native code passed, such as `InputStream.read(byte[])`, now reaches the native array.
   - `IsSameObject` holds for a Java object that crosses the bridge twice.
-  - Native code can open the APK's assets, and a native call may run any number of instructions (was 50 million) within its 20 seconds. Not counting them makes native code 2.4 times faster.
-  - Native code runs on a JIT, with the same results as before: up to 11 times as fast in a loop that computes, 2 to 3 times over a whole unpack of a heavy packer. Hooks, traces and gdb work as before: runidbg moves to Unicorn when they need it.
+  - Native code can open the APK's assets, and a native call may run 2 billion instructions (was 50 million) within its 20 seconds.
   - There is one Java heap. Native code read a `StringBuilder` or `StringBuffer` from Java as empty, a renamed thread as `main`, the wrong `android_id`, and a field Java had changed since as its old value, because runidbg answered from Java models of its own. `dexrs-vm` now answers first, and objects native code creates (`ArrayList`, `StringBuilder`, `Integer`) are real Java objects when it passes them back.
   - `dexrs` checks that `runidbg-cli` has the bridge version it needs (`Emu.bridgeApi`) and stops with an error otherwise. An older one used to run, miss most payloads and still exit with 0. The matching runidbg is [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v3`.
 - **One phone, one process (`docs/VM.md` §8, §9)**: Java and native code described different devices, and an app that compared them saw it.
