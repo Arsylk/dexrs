@@ -68,7 +68,7 @@ use dexrs_ir::{Fuel, InvokeTarget};
 use dexrs_model::{AccessFlags, InvokeKind, MethodId, Subtype, TypeId};
 
 use crate::expr::cx::{Cx, rewrite_methods};
-use crate::expr::legalise::catches::declared_throws;
+use crate::expr::legalise::thrown::declared_throws;
 use crate::expr::util::cast;
 use crate::facts::UnitFacts;
 use crate::walk;

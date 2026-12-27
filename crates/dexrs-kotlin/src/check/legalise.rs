@@ -31,11 +31,12 @@ use super::kty::{
 use super::names::{has_accessible_field, java_property_name};
 use super::overload::{CallArgs, CallResolution, OverloadCache, check_call, check_ctor};
 use super::typing::{
-    Cx, MethodView, cast_prints_non_null, kotlin_prim_name, parse_desc_jtype, parse_param_descs,
+    Cx, MethodView, Retypes, cast_prints_non_null, kotlin_prim_name, parse_desc_jtype,
+    parse_param_descs,
 };
 
 /// Maximum recursion depth for legalise rewrites (sized for a 2 MiB debug stack).
-const LEG_DEPTH: usize = dexrs_ast::MAX_DEPTH;
+pub(super) const LEG_DEPTH: usize = dexrs_ast::MAX_DEPTH;
 
 /// The Kotlin legalise pass (`docs/KOTLIN.md` §3.3): [`Pass::name`] is
 /// [`dexrs_idioms::LEGALISE`] and [`Pass::targets`] is `&[IdiomTarget::Kotlin]`.
@@ -58,7 +59,11 @@ impl Pass for KotlinLegalise {
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
         // The non-null parameters of static methods without metadata, which every body below
         // and its callers are typed by.
-        let mut changed = super::param_null::infer(unit, facts, fuel);
+        let inferred = super::param_null::infer(unit, facts, fuel);
+        let mut changed = inferred.changed;
+        if dexrs_idioms::kotlin_prologue(unit, facts, fuel) {
+            changed = true;
+        }
         let lease = super::CacheLease::for_legalise(facts);
         let known = lease.known();
         let overload_cache = lease.overload();
@@ -69,7 +74,7 @@ impl Pass for KotlinLegalise {
             surely_non_null_helpers(unit, fuel),
             static_jvm_methods(unit),
             folded_or_kotlin_methods(unit),
-            jvm_nullable_fields(unit),
+            JvmTypes::of(unit, inferred.checked),
             class_captured_locals(unit, fuel),
             unit_ctor_param_jtypes(unit),
         );
@@ -133,6 +138,11 @@ fn legalise_class(
         })
         .unwrap_or_default();
 
+    let only_method = class
+        .methods()
+        .filter(|m| m.hidden.is_none() && m.kind == MethodKind::Instance)
+        .count()
+        == 1;
     for member in &mut class.members {
         if fuel.remaining() == 0 {
             break;
@@ -142,15 +152,32 @@ fn legalise_class(
                 if m.hidden.is_some() {
                     continue;
                 }
-                if legalise_method(
-                    class_ty,
-                    m,
-                    known,
-                    overload_cache,
-                    &prop_fun_tys,
-                    facts,
-                    fuel,
-                ) {
+                let mut param_types = BTreeMap::new();
+                for _ in 0..2 {
+                    if legalise_method(
+                        class_ty,
+                        m,
+                        known,
+                        overload_cache,
+                        &prop_fun_tys,
+                        facts,
+                        &mut param_types,
+                        fuel,
+                    ) {
+                        changed = true;
+                    }
+                    if param_types.is_empty()
+                        || class.kotlin.is_some()
+                        || !super::generic_read::type_raw_override(
+                            &mut class.interfaces,
+                            only_method,
+                            m,
+                            &std::mem::take(&mut param_types),
+                            facts,
+                        )
+                    {
+                        break;
+                    }
                     changed = true;
                 }
             }
@@ -164,6 +191,7 @@ fn legalise_class(
                     known,
                     overload_cache,
                     &scope,
+                    &mut BTreeMap::new(),
                     fuel,
                 ) {
                     changed = true;
@@ -318,6 +346,7 @@ fn legalise_class(
                     known,
                     overload_cache,
                     &init_scope,
+                    &mut BTreeMap::new(),
                     fuel,
                 ) {
                     changed = true;
@@ -387,7 +416,16 @@ fn legalise_class(
                     let is_static = method_is_static(facts, class_ty, g);
                     gscope = gscope.with_method(g, is_static);
                 }
-                if legalise_body(gb, prop.getter, None, known, overload_cache, &gscope, fuel) {
+                if legalise_body(
+                    gb,
+                    prop.getter,
+                    None,
+                    known,
+                    overload_cache,
+                    &gscope,
+                    &mut BTreeMap::new(),
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
@@ -397,7 +435,16 @@ fn legalise_class(
                     let is_static = method_is_static(facts, class_ty, s);
                     sscope = sscope.with_method(s, is_static);
                 }
-                if legalise_body(sb, prop.setter, None, known, overload_cache, &sscope, fuel) {
+                if legalise_body(
+                    sb,
+                    prop.setter,
+                    None,
+                    known,
+                    overload_cache,
+                    &sscope,
+                    &mut BTreeMap::new(),
+                    fuel,
+                ) {
                     changed = true;
                 }
             }
@@ -449,6 +496,10 @@ fn enum_ctor_param_types(class: &ClassAst, known: &Known) -> Option<Vec<KTy>> {
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state one legalise of a method reads"
+)]
 fn legalise_method(
     class_ty: dexrs_model::TypeId,
     m: &mut MethodAst,
@@ -456,6 +507,7 @@ fn legalise_method(
     overload_cache: &RefCell<OverloadCache>,
     prop_fun_tys: &BTreeMap<dexrs_ast::PropertyId, KType>,
     facts: &UnitFacts<'_>,
+    param_types: &mut BTreeMap<LocalId, JType>,
     fuel: &mut Fuel,
 ) -> bool {
     let mut changed = false;
@@ -478,6 +530,7 @@ fn legalise_method(
         params: &m.params,
         kotlin: m.kotlin.as_deref(),
         hidden: m.hidden.is_some(),
+        ret_non_null: m.kotlin_ret_non_null,
     };
     if legalise_body(
         &mut m.body,
@@ -486,6 +539,7 @@ fn legalise_method(
         known,
         overload_cache,
         &scope,
+        param_types,
         fuel,
     ) {
         changed = true;
@@ -715,6 +769,10 @@ impl BodyShape {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state one legalise of a body reads"
+)]
 fn legalise_body(
     body: &mut Body,
     method: Option<MethodId>,
@@ -722,6 +780,7 @@ fn legalise_body(
     known: &Known,
     overload_cache: &RefCell<OverloadCache>,
     scope: &Scope<'_>,
+    param_types: &mut BTreeMap<LocalId, JType>,
     fuel: &mut Fuel,
 ) -> bool {
     if fuel.consume(1).is_err() {
@@ -742,6 +801,12 @@ fn legalise_body(
     //     original DEX and are only interpolated in string templates (`var x: Any? = call()`),
     //     avoiding spurious `kotlinc` erasure `checkcast` / unboxing instructions.
     if widen_uncasted_erased_locals(body, method, scope, fuel) {
+        changed = true;
+    }
+
+    // 1c. `var x = T(..)` that is assigned `null` later is a `var x: T?`: declared before any step
+    //     types a use of it by the initialiser.
+    if declare_reset_vars(body, fuel) {
         changed = true;
     }
 
@@ -862,7 +927,22 @@ fn legalise_body(
             fuel.consume(1).is_ok()
         });
     }
-    if shape.has(BodyShape::FIELD_OR_PROP) && hoist_nullable_field_derefs(body, scope, fuel) {
+    let nullable_params: BTreeSet<LocalId> = match view {
+        Some(v) if v.kotlin.is_none() && !v.hidden => v
+            .params
+            .iter()
+            .map(|p| p.local)
+            .filter(|l| {
+                body.locals
+                    .get(l.index())
+                    .is_some_and(|d| d.kotlin.is_none() && !d.ty.is_primitive())
+            })
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+    if (shape.has(BodyShape::FIELD_OR_PROP) || !nullable_params.is_empty())
+        && hoist_nullable_field_derefs(body, &nullable_params, scope, fuel)
+    {
         changed = true;
         let _ = fill_locals(body, method, scope, fuel);
         stability = collect_body_stability(&body.stmts, body.locals.len(), &mut || {
@@ -874,13 +954,132 @@ fn legalise_body(
         return changed;
     }
 
+    // Steps 3–9, again after a round that found a local whose own type has to change.
+    for _ in 0..TYPED_ROUNDS {
+        let (c, retypes) = run_typed_steps(
+            body,
+            &mut shape,
+            &stability,
+            view,
+            known,
+            overload_cache,
+            scope,
+            fuel,
+        );
+        changed |= c;
+        let mut own = BTreeMap::new();
+        if retypes.is_empty()
+            || !super::generic_read::retype_locals(
+                body, &retypes, &stability, scope, &mut own, fuel,
+            )
+        {
+            param_types.extend(own);
+            break;
+        }
+        param_types.extend(own);
+        changed = true;
+    }
+    if shape.has(BodyShape::CALL)
+        && crate::pass::stdlib::rewrite_deprecated_case_calls(body, scope, fuel)
+    {
+        changed = true;
+    }
+    if shape.has(BodyShape::CALL)
+        && crate::pass::stdlib::rewrite_jvm_name_facade_calls(body, scope, fuel)
+    {
+        changed = true;
+    }
+
+    changed
+}
+
+/// Declares the locals whose initialiser is surely non-null and that are assigned `null`, or a
+/// cast that lets it through, with a nullable type. Whether there was any.
+fn declare_reset_vars(body: &mut Body, fuel: &mut Fuel) -> bool {
+    if fuel.consume(body.stmts.len() as u64).is_err() {
+        return false;
+    }
+    let mut reset: BTreeSet<LocalId> = BTreeSet::new();
+    let exprs = dexrs_idioms::walk::for_each_expr(&body.stmts, &mut |e| {
+        if let ExprKind::Assign {
+            target,
+            op: None,
+            value,
+        } = &e.kind
+        {
+            let nullable = match &value.kind {
+                ExprKind::Lit(Literal::Null) => true,
+                ExprKind::Cast { ty, e } => !ty.is_primitive() && !cast_prints_non_null(e),
+                _ => false,
+            };
+            if let (true, ExprKind::Local(l)) = (nullable, &target.kind) {
+                reset.insert(*l);
+            }
+        }
+    });
+    if reset.is_empty() || exprs.truncated {
+        return false;
+    }
+    let mut non_null: BTreeSet<LocalId> = BTreeSet::new();
+    dexrs_idioms::walk::for_each_stmt(&body.stmts, &mut |s| {
+        if let Stmt::Declare {
+            local,
+            init: Some(init),
+        } = s
+        {
+            if reset.contains(local) && surely_non_null_value(init, 0) {
+                non_null.insert(*local);
+            }
+        }
+    });
+    let mut changed = false;
+    for l in non_null {
+        if let Some(k) = body.local_mut(l).and_then(|d| d.kotlin.as_mut()) {
+            changed |= declare_nullable(k);
+        }
+    }
+    changed
+}
+
+/// Makes a local printed without a type a `T?`. Whether it was one.
+pub(super) fn declare_nullable(k: &mut KLocal) -> bool {
+    if k.explicit_type || matches!(k.ty.ty, JType::Prim(_)) {
+        return false;
+    }
+    k.ty.nullable = true;
+    k.ty.flexible = false;
+    k.null = KNull::Nullable;
+    k.explicit_type = true;
+    true
+}
+
+/// The rounds [`run_typed_steps`] runs in one legalise at most.
+const TYPED_ROUNDS: usize = 3;
+
+/// Steps 3 to 9 of [`legalise_body`]. Returns whether they changed the body, and the locals whose
+/// own type has to change before their uses fit.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parts of `legalise_body`'s state the steps read"
+)]
+fn run_typed_steps(
+    body: &mut Body,
+    shape: &mut BodyShape,
+    stability: &super::flow::BodyStability,
+    view: Option<MethodView<'_>>,
+    known: &Known,
+    overload_cache: &RefCell<OverloadCache>,
+    scope: &Scope<'_>,
+    fuel: &mut Fuel,
+) -> (bool, Retypes) {
+    let mut changed = false;
     // Steps 3–9: share a single `Cx` (and warm expression-type `memo`) across all 7 passes,
     // clearing `memo` only when a pass actually mutates the body.
     let body_scope = scope.with_locals(&body.locals);
     let cx = Cx::with_stability_method_and_cache(
         &body_scope,
         &body.locals,
-        &stability,
+        stability,
         view,
         *known,
         overload_cache,
@@ -913,23 +1112,25 @@ fn legalise_body(
             changed = true;
             cx.clear_memo();
             if refresh_shape {
-                shape = BodyShape::of(&body.stmts);
+                *shape = BodyShape::of(&body.stmts);
             }
         }
     }
+    // 6b. The generic reads that initialise the `val`s step 6 found needed as `T`.
+    if cx.retain_non_null_wanted(|l| !cx.is_mutated_anywhere(l)) {
+        if let Some(tested) = super::generic_read::null_tested(&body.stmts) {
+            if cx.retain_non_null_wanted(|l| !tested.contains(&l))
+                && run_step_on_cx(&cx, &mut body.stmts, super::generic_read::rewrite_stmts)
+            {
+                changed = true;
+                cx.clear_memo();
+                run_step_on_cx(&cx, &mut body.stmts, rewrite_deref_not_null_stmts);
+            }
+        }
+    }
+    let retypes = cx.take_retypes();
     let _ = cx.charge_to(fuel);
-    if shape.has(BodyShape::CALL)
-        && crate::pass::stdlib::rewrite_deprecated_case_calls(body, scope, fuel)
-    {
-        changed = true;
-    }
-    if shape.has(BodyShape::CALL)
-        && crate::pass::stdlib::rewrite_jvm_name_facade_calls(body, scope, fuel)
-    {
-        changed = true;
-    }
-
-    changed
+    (changed, retypes)
 }
 
 fn run_step_on_cx(cx: &Cx<'_, '_>, stmts: &mut [Stmt], f: StmtFn) -> bool {
@@ -1539,7 +1740,7 @@ fn scan_expr_blocks_for_decls(
 
 /// Context carried down expression traversals.
 #[derive(Clone, Copy)]
-enum ExprCtx<'a> {
+pub(super) enum ExprCtx<'a> {
     None,
     Boxing(BoxingSlot),
     SafeRecv(&'a KTy),
@@ -1570,7 +1771,7 @@ impl<'a> ExprCtx<'a> {
 
 /// What slot surrounds an expression during boxing/unboxing legalisation (`docs/KOTLIN.md` §3.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BoxingSlot {
+pub(super) enum BoxingSlot {
     /// Position where neither `Box.valueOf(x)` nor `x.primValue()` may be stripped
     /// (receiver of a member access such as `.getClass()`, `==`/`!=`, `is`, reference `as`,
     /// untyped `val`/`var` initialiser, `synchronized`).
@@ -2255,9 +2456,19 @@ fn rewrite_kotlin_calls_expr(
         ExprKind::Call {
             target: InvokeTarget::Method(m),
             args,
+            type_args,
             ..
+        } => {
+            let elem = type_args
+                .is_empty()
+                .then(|| vararg_type_arg(cx, *m, args.last(), env))
+                .flatten();
+            if splice_vararg_literal(cx, *m, args) {
+                type_args.extend(elem);
+                changed = true;
+            }
         }
-        | ExprKind::New {
+        ExprKind::New {
             ctor: Some(m),
             args,
             ..
@@ -2644,6 +2855,7 @@ fn rewrite_kotlin_calls_expr(
                 matches!(
                     meta.metadata,
                     crate::metadata::KotlinMetadata::FileFacade(_)
+                        | crate::metadata::KotlinMetadata::MultiFileClassFacade(_)
                         | crate::metadata::KotlinMetadata::MultiFileClassPart { .. }
                 )
             }) && cx
@@ -3645,7 +3857,14 @@ fn rewrite_conversions_stmt(
                 .get(local.index())
                 .and_then(|d| d.kotlin.as_ref())
                 .is_some_and(|kl| kl.explicit_type);
-            let slot = cx.local_type(*local);
+            // `var i = 0.toByte()` for an `int` variable would make it a `Byte`, and every later
+            // `i = i + n` a truncation.
+            let own = cx
+                .locals
+                .get(local.index())
+                .filter(|_| cx.is_mutated_anywhere(*local))
+                .and_then(|d| d.ty.prim());
+            let slot = own.map_or_else(|| cx.local_type(*local), KTy::prim);
             if convert_for_slot(cx, init, &slot, env, allow_lit_adapt) {
                 changed = true;
                 // Refresh declared type for inferred locals after conversion.
@@ -4126,7 +4345,7 @@ fn rewrite_equality_expr(
     changed
 }
 
-fn wrap_not_null(cx: &Cx<'_, '_>, e: &mut Expr) {
+pub(super) fn wrap_not_null(cx: &Cx<'_, '_>, e: &mut Expr) {
     if matches!(e.kind, ExprKind::NotNull(_)) {
         return;
     }
@@ -4205,8 +4424,12 @@ std::thread_local! {
         const { std::cell::RefCell::new(BTreeSet::new()) };
     static STATIC_JVM_METHODS: std::cell::RefCell<BTreeSet<MethodId>> =
         const { std::cell::RefCell::new(BTreeSet::new()) };
-    static JVM_NULLABLE_FIELDS: std::cell::RefCell<BTreeSet<FieldId>> =
-        const { std::cell::RefCell::new(BTreeSet::new()) };
+    static JVM_TYPES: std::cell::RefCell<JvmTypes> = const { std::cell::RefCell::new(JvmTypes {
+        fields: BTreeMap::new(),
+        params: BTreeSet::new(),
+        returns: BTreeSet::new(),
+        checked: BTreeSet::new(),
+    }) };
     static FOLDED_OR_KOTLIN_METHODS: std::cell::RefCell<BTreeSet<MethodId>> =
         const { std::cell::RefCell::new(BTreeSet::new()) };
     static CLASS_CAPTURED_LOCALS: std::cell::RefCell<Option<BTreeMap<ClassId, BTreeSet<LocalId>>>> =
@@ -4249,8 +4472,26 @@ pub(super) fn is_folded_or_kotlin_method(m: MethodId) -> bool {
     FOLDED_OR_KOTLIN_METHODS.with(|s| s.borrow().contains(&m))
 }
 
+/// The nullability a field without a Kotlin declaration prints with, while its unit is
+/// legalised.
+pub(super) fn jvm_field_null(f: FieldId) -> Option<Null> {
+    JVM_TYPES.with(|s| s.borrow().fields.get(&f).copied())
+}
+
+/// Whether `param_null` gave parameter `i` of `m`, which has no Kotlin declaration, a non-null
+/// type, while the unit is legalised.
+pub(super) fn is_jvm_non_null_param(m: MethodId, i: usize) -> bool {
+    JVM_TYPES.with(|s| s.borrow().params.contains(&(m, i)))
+}
+
+/// Whether `param_null` found that `m`, which has no Kotlin declaration, never returns `null`,
+/// while the unit is legalised.
+pub(super) fn is_jvm_non_null_return(m: MethodId) -> bool {
+    JVM_TYPES.with(|s| s.borrow().returns.contains(&m))
+}
+
 pub(super) fn is_jvm_nullable_field(f: FieldId) -> bool {
-    JVM_NULLABLE_FIELDS.with(|s| s.borrow().contains(&f))
+    jvm_field_null(f) == Some(Null::Nullable)
 }
 
 /// The current unit's surely-non-null helpers, static JVM-only methods, hidden/Kotlin-declared
@@ -4260,7 +4501,7 @@ struct NonNullHelpers {
     helpers: BTreeSet<MethodId>,
     static_jvm: BTreeSet<MethodId>,
     folded_or_kotlin: BTreeSet<MethodId>,
-    nullable_fields: BTreeSet<FieldId>,
+    jvm_types: JvmTypes,
     captured: Option<BTreeMap<ClassId, BTreeSet<LocalId>>>,
     ctor_params: BTreeMap<MethodId, Vec<JType>>,
 }
@@ -4270,7 +4511,7 @@ impl NonNullHelpers {
         helpers: BTreeSet<MethodId>,
         static_jvm: BTreeSet<MethodId>,
         folded_or_kotlin: BTreeSet<MethodId>,
-        nullable_fields: BTreeSet<FieldId>,
+        jvm_types: JvmTypes,
         captured: Option<BTreeMap<ClassId, BTreeSet<LocalId>>>,
         ctor_params: BTreeMap<MethodId, Vec<JType>>,
     ) -> Self {
@@ -4279,8 +4520,7 @@ impl NonNullHelpers {
             STATIC_JVM_METHODS.with(|s| std::mem::replace(&mut *s.borrow_mut(), static_jvm));
         let folded_or_kotlin = FOLDED_OR_KOTLIN_METHODS
             .with(|m| std::mem::replace(&mut *m.borrow_mut(), folded_or_kotlin));
-        let nullable_fields =
-            JVM_NULLABLE_FIELDS.with(|f| std::mem::replace(&mut *f.borrow_mut(), nullable_fields));
+        let jvm_types = JVM_TYPES.with(|f| std::mem::replace(&mut *f.borrow_mut(), jvm_types));
         let captured =
             CLASS_CAPTURED_LOCALS.with(|c| std::mem::replace(&mut *c.borrow_mut(), captured));
         let ctor_params =
@@ -4289,7 +4529,7 @@ impl NonNullHelpers {
             helpers,
             static_jvm,
             folded_or_kotlin,
-            nullable_fields,
+            jvm_types,
             captured,
             ctor_params,
         }
@@ -4301,13 +4541,13 @@ impl Drop for NonNullHelpers {
         let helpers = std::mem::take(&mut self.helpers);
         let static_jvm = std::mem::take(&mut self.static_jvm);
         let folded_or_kotlin = std::mem::take(&mut self.folded_or_kotlin);
-        let nullable_fields = std::mem::take(&mut self.nullable_fields);
+        let jvm_types = std::mem::take(&mut self.jvm_types);
         let captured = self.captured.take();
         let ctor_params = std::mem::take(&mut self.ctor_params);
         NON_NULL_HELPERS.with(|h| *h.borrow_mut() = helpers);
         STATIC_JVM_METHODS.with(|s| *s.borrow_mut() = static_jvm);
         FOLDED_OR_KOTLIN_METHODS.with(|m| *m.borrow_mut() = folded_or_kotlin);
-        JVM_NULLABLE_FIELDS.with(|f| *f.borrow_mut() = nullable_fields);
+        JVM_TYPES.with(|f| *f.borrow_mut() = jvm_types);
         CLASS_CAPTURED_LOCALS.with(|c| *c.borrow_mut() = captured);
         CTOR_PARAM_JTYPES.with(|c| *c.borrow_mut() = ctor_params);
     }
@@ -4546,23 +4786,59 @@ fn static_jvm_methods(unit: &UnitAst) -> BTreeSet<MethodId> {
         .collect()
 }
 
-/// The visible non-`const` JVM-only reference fields of `unit` (printed as `: T?` by
-/// `decl.rs:kt_field_decl`, regardless of whether `UnitSignatures::kotlin_field` has metadata).
-fn jvm_nullable_fields(unit: &UnitAst) -> BTreeSet<FieldId> {
-    unit.classes
-        .iter()
-        .flat_map(|c| c.members.iter())
-        .filter_map(|mem| match mem {
-            MemberAst::Field(f)
-                if f.hidden.is_none()
-                    && !f.ty.is_primitive()
-                    && !(f.access.is_public() && f.access.is_static() && f.access.is_final()) =>
-            {
-                Some(f.id)
+/// The types members of a unit without a Kotlin declaration print with.
+#[derive(Default)]
+struct JvmTypes {
+    /// The visible non-`const` reference fields, printed by `decl.rs:kt_field_decl` as `: T?`, or
+    /// `: T` when `param_null` found them non-null, regardless of whether
+    /// `UnitSignatures::kotlin_field` has metadata.
+    fields: BTreeMap<FieldId, Null>,
+    /// The parameters `param_null` gave a type `T`.
+    params: BTreeSet<(MethodId, usize)>,
+    /// The methods whose return type it gave one.
+    returns: BTreeSet<MethodId>,
+    /// Those of `params` their method dereferences before anything else.
+    checked: BTreeSet<(MethodId, usize)>,
+}
+
+impl JvmTypes {
+    fn of(unit: &UnitAst, checked: BTreeSet<(MethodId, usize)>) -> Self {
+        let mut out = Self {
+            checked,
+            ..Self::default()
+        };
+        for mem in unit.classes.iter().flat_map(|c| &c.members) {
+            match mem {
+                MemberAst::Field(f)
+                    if f.hidden.is_none()
+                        && !f.ty.is_primitive()
+                        && !(f.access.is_public()
+                            && f.access.is_static()
+                            && f.access.is_final()) =>
+                {
+                    let null = if f.kotlin_non_null {
+                        Null::NotNull
+                    } else {
+                        Null::Nullable
+                    };
+                    out.fields.insert(f.id, null);
+                }
+                MemberAst::Method(m) => {
+                    if m.kotlin.is_none() && m.kotlin_ret_non_null {
+                        out.returns.insert(m.id);
+                    }
+                    for (i, p) in m.params.iter().enumerate() {
+                        let kotlin = m.body.local(p.local).and_then(|d| d.kotlin.as_ref());
+                        if kotlin.is_some_and(|k| k.null == KNull::NotNull) {
+                            out.params.insert((m.id, i));
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => None,
-        })
-        .collect()
+        }
+        out
+    }
 }
 
 /// The JVM-only methods of `unit` every `return` of which yields a value that is never `null`
@@ -5474,10 +5750,74 @@ fn maybe_not_null_in_slot(
     }
     if expr_proven_non_null(cx, e, site_prov, slot, is_return) {
         wrap_not_null(cx, e);
-        true
-    } else {
-        false
+        return true;
     }
+    if super::generic_read::type_read(cx, e, env) {
+        return true;
+    }
+    match &e.kind {
+        ExprKind::Local(l) => cx.want_non_null(*l),
+        ExprKind::Cast { ty, e: x } => {
+            if let ExprKind::Local(l) = x.kind {
+                cx.want_type(l, ty);
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+/// Whether JVM parameter `i` of `m` is a primitive: an argument of a box type is unboxed there.
+fn is_jvm_prim_param(cx: &Cx<'_, '_>, m: MethodId, i: usize) -> bool {
+    let s = cx.program().symbols();
+    s.get_method(m)
+        .and_then(|x| s.get_proto(x.proto))
+        .and_then(|p| p.params.get(i))
+        .is_some_and(|&t| s.prim(t).is_some())
+}
+
+/// Gives the box `e`, unboxed where it stands, the `!!` Kotlin needs for it: both throw a
+/// `NullPointerException` there.
+fn unbox(cx: &Cx<'_, '_>, e: &mut Expr, env: &Env) -> bool {
+    let k = cx.ty(e, env);
+    if k.null != Null::Nullable || k.prim_kind().is_none() || matches!(e.kind, ExprKind::Lit(_)) {
+        return false;
+    }
+    wrap_not_null(cx, e);
+    true
+}
+
+/// Whether static method `m` of this unit throws for `null` in parameter `i`, which it prints
+/// with a non-null type, before anything else can be seen: it dereferences it first, and no
+/// static initialiser runs before the call.
+fn callee_checks_arg(cx: &Cx<'_, '_>, m: MethodId, i: usize) -> bool {
+    let program = cx.program();
+    let owner = program.symbols().method(m).class;
+    JVM_TYPES.with(|s| s.borrow().checked.contains(&(m, i)))
+        && cx.scope.sigs().kotlin_method(m).is_none()
+        && (owner == cx.scope.class()
+            || crate::pass::objects::class_and_supers_have_no_clinit(program, owner, false))
+}
+
+/// Gives argument `a`, which its callee checks, a check of its own: `x as T` for `x as T?`,
+/// `x!!` for the rest.
+fn check_arg(cx: &Cx<'_, '_>, a: &mut Expr, env: &Env) -> bool {
+    if cx.ty(a, env).null != Null::Nullable
+        || matches!(a.kind, ExprKind::Lit(_) | ExprKind::Spread(_))
+    {
+        return false;
+    }
+    if matches!(&a.kind, ExprKind::Cast { ty, .. } if !ty.is_primitive()) {
+        if let ExprKind::Cast { ty, e } =
+            std::mem::replace(&mut a.kind, ExprKind::Lit(Literal::Null))
+        {
+            a.kind = ExprKind::NotNullCast { ty, e };
+        }
+        cx.clear_memo();
+    } else {
+        wrap_not_null(cx, a);
+    }
+    true
 }
 
 /// Whether an array expression of type `arg_ty` can be spread (`*arr`) into a `vararg` parameter
@@ -5535,7 +5875,7 @@ fn maybe_not_null(cx: &Cx<'_, '_>, e: &mut Expr, env: &Env) -> bool {
 /// Whether expression `e` is pure and cannot throw or mutate state (so throwing NPE on a
 /// receiver `r!!` before evaluating `e` has identical observable behavior to Dalvik
 /// evaluating `e` before throwing NPE on `r`).
-fn is_pure_sibling_arg(e: &Expr) -> bool {
+pub(super) fn is_pure_sibling_arg(e: &Expr) -> bool {
     matches!(
         e.kind,
         ExprKind::Lit(_)
@@ -5623,6 +5963,11 @@ fn rewrite_deref_not_null_stmts(
             can_complete = false;
         }
         match s {
+            // `throw null` throws a `NullPointerException`; Kotlin takes no nullable value there.
+            Stmt::Throw(e) if matches!(e.kind, ExprKind::Lit(Literal::Null)) => {
+                wrap_not_null(cx, e);
+                changed = true;
+            }
             Stmt::Throw(e)
             | Stmt::Synchronized { lock: e, .. }
             | Stmt::ForEach { iter: e, .. }
@@ -5645,20 +5990,26 @@ fn rewrite_deref_not_null_stmts(
                 let printed_ret_non_null = match cx.method {
                     Some(m) if m.kotlin.is_none() && !m.hidden => {
                         let s = cx.program().symbols();
-                        !m.kind.is_static()
-                            && !m.is_private
-                            && m.params.is_empty()
-                            && s.get_string(s.method(m.id).name) == Some("toString")
-                            && ret.as_ref().is_some_and(|r| {
-                                r.ty.class_id()
-                                    .is_some_and(|tid| s.type_desc(tid) == "Ljava/lang/String;")
-                            })
+                        m.ret_non_null
+                            || ret.as_ref().is_some_and(KTy::is_plain_prim)
+                            || !m.kind.is_static()
+                                && !m.is_private
+                                && m.params.is_empty()
+                                && s.get_string(s.method(m.id).name) == Some("toString")
+                                && ret.as_ref().is_some_and(|r| {
+                                    r.ty.class_id()
+                                        .is_some_and(|tid| s.type_desc(tid) == "Ljava/lang/String;")
+                                })
                     }
                     _ => ret.as_ref().is_some_and(|r| {
                         r.null == Null::NotNull && !matches!(r.ty, JType::TypeVar { .. })
                     }),
                 };
-                if printed_ret_non_null && maybe_not_null_in_slot(cx, e, env, e.prov, None, true) {
+                let unboxes = cx.scope.ret().is_some_and(JType::is_primitive);
+                if printed_ret_non_null
+                    && (maybe_not_null_in_slot(cx, e, env, e.prov, None, true)
+                        || (unboxes && unbox(cx, e, env)))
+                {
                     changed = true;
                 } else if let Some(JType::TypeVar { .. }) = ret.as_ref().map(|r| &r.ty) {
                     // Into a type-parameter return, a nullable value takes the unchecked cast
@@ -5713,10 +6064,14 @@ fn rewrite_deref_not_null_stmts(
                         ExprKind::Local(l) => cx.local_type(l),
                         _ => cx.ty(target, env),
                     };
-                    if slot.null == Null::NotNull
-                        && maybe_not_null_in_slot(cx, value, env, expr_prov, None, false)
-                    {
-                        changed = true;
+                    if slot.null == Null::NotNull {
+                        if maybe_not_null_in_slot(cx, value, env, expr_prov, None, false) {
+                            changed = true;
+                        } else if let ExprKind::Local(l) = target.kind {
+                            if cx.ty(value, env).null == Null::Nullable {
+                                cx.want_nullable(l);
+                            }
+                        }
                     }
                 }
             }
@@ -5787,10 +6142,18 @@ fn rewrite_deref_not_null_expr(
                 }
                 if let Some(params) = cx.params_of(*m, *kind) {
                     if params.len() == args.len() {
+                        // The last argument that is more than a local or constant: one
+                        // before it cannot take a check of its own.
+                        let effect = args.iter().rposition(|a| !is_pure_sibling_arg(a));
                         for (idx, (a, slot)) in args.iter_mut().zip(&params).enumerate() {
                             let use_slot = u32::try_from(idx + usize::from(has_recv)).ok();
                             if slot.null == Null::NotNull
-                                && maybe_not_null_in_slot(cx, a, env, expr_prov, use_slot, false)
+                                && (maybe_not_null_in_slot(cx, a, env, expr_prov, use_slot, false)
+                                    || (is_jvm_prim_param(cx, *m, idx) && unbox(cx, a, env))
+                                    || (effect.is_none_or(|e| e <= idx)
+                                        && *kind == InvokeKind::Static
+                                        && callee_checks_arg(cx, *m, idx)
+                                        && check_arg(cx, a, env)))
                             {
                                 changed = true;
                             }
@@ -5855,7 +6218,8 @@ fn rewrite_deref_not_null_expr(
                         for (idx, (a, slot)) in args.iter_mut().zip(&params).enumerate() {
                             let use_slot = u32::try_from(idx + 1).ok();
                             if slot.null == Null::NotNull
-                                && maybe_not_null_in_slot(cx, a, env, expr_prov, use_slot, false)
+                                && (maybe_not_null_in_slot(cx, a, env, expr_prov, use_slot, false)
+                                    || (is_jvm_prim_param(cx, *m, idx) && unbox(cx, a, env)))
                             {
                                 changed = true;
                             }
@@ -5904,15 +6268,17 @@ fn rewrite_deref_not_null_expr(
                 for a in &mut kc.args {
                     if let Some(slot) = params.get(a.param as usize) {
                         let use_slot = u32::try_from(param_offset + a.param as usize).ok();
+                        let jvm = usize::from(ext_dropped) + a.param as usize;
                         if slot.null == Null::NotNull
-                            && maybe_not_null_in_slot(
+                            && (maybe_not_null_in_slot(
                                 cx,
                                 &mut a.value,
                                 env,
                                 expr_prov,
                                 use_slot,
                                 false,
-                            )
+                            ) || (is_jvm_prim_param(cx, kc.target, jvm)
+                                && unbox(cx, &mut a.value, env)))
                         {
                             changed = true;
                         }
@@ -5953,14 +6319,15 @@ fn rewrite_deref_not_null_expr(
                     if let Some(slot) = params.get(p_idx) {
                         let use_slot = u32::try_from(1 + p_idx).ok();
                         if slot.null == Null::NotNull
-                            && maybe_not_null_in_slot(
+                            && (maybe_not_null_in_slot(
                                 cx,
                                 &mut a.value,
                                 env,
                                 expr_prov,
                                 use_slot,
                                 false,
-                            )
+                            ) || (is_jvm_prim_param(cx, n.ctor, p_idx)
+                                && unbox(cx, &mut a.value, env)))
                         {
                             changed = true;
                         }
@@ -6649,8 +7016,10 @@ fn insert_overload_cast(
 // Shared mutable AST traversal with smart-cast flow tracking
 // ============================================================================================
 
-type ExprFn = fn(&Cx<'_, '_>, &mut Expr, &mut Env, ExprCtx<'_>, &mut Vec<LocalId>, usize) -> bool;
-type StmtFn = fn(&Cx<'_, '_>, &mut [Stmt], &mut Env, &mut Vec<LocalId>, usize) -> (bool, bool);
+pub(super) type ExprFn =
+    fn(&Cx<'_, '_>, &mut Expr, &mut Env, ExprCtx<'_>, &mut Vec<LocalId>, usize) -> bool;
+pub(super) type StmtFn =
+    fn(&Cx<'_, '_>, &mut [Stmt], &mut Env, &mut Vec<LocalId>, usize) -> (bool, bool);
 
 fn declare_in_cx(cx: &Cx<'_, '_>, local: LocalId, init: &Expr, env: &Env) {
     if let Some(d) = cx.locals.get(local.index()) {
@@ -6696,7 +7065,7 @@ fn rewrite_kblock(
 
 /// Visits `s` with `fe`/`fs`, returning `(changed, can_complete_normally)` and appending any
 /// mutated locals to `mutated` (avoiding O(D * N) re-walks on `If`, `Switch`, and `Try`).
-fn rewrite_stmt_exprs(
+pub(super) fn rewrite_stmt_exprs(
     cx: &Cx<'_, '_>,
     s: &mut Stmt,
     env: &mut Env,
@@ -6711,7 +7080,7 @@ fn rewrite_stmt_exprs(
     let mut changed = false;
     match s {
         Stmt::Expr(e) => {
-            if let ExprKind::Assign { target, value, .. } = &mut e.kind {
+            if let ExprKind::Assign { target, value, op } = &mut e.kind {
                 let target_ctx = if assign_value_is_pure(cx, target, value) {
                     ExprCtx::None
                 } else {
@@ -6724,8 +7093,12 @@ fn rewrite_stmt_exprs(
                     changed = true;
                 }
                 if let ExprKind::Local(l) = target.kind {
+                    let non_null = cx.assigns_non_null(l, *op, value, env);
                     mutated.push(l);
                     env.kill(l, cx);
+                    if non_null {
+                        env.add(l, Fact::NotNull, cx);
+                    }
                 }
                 (changed, true)
             } else {
@@ -6743,6 +7116,9 @@ fn rewrite_stmt_exprs(
                 changed = true;
             }
             declare_in_cx(cx, *local, init, env);
+            if cx.declares_non_null(*local, init, env) {
+                env.add(*local, Fact::NotNull, cx);
+            }
             (changed, true)
         }
         Stmt::Declare { local, init: None } => {
@@ -6800,6 +7176,7 @@ fn rewrite_stmt_exprs(
                         env.add(l, f, cx);
                     }
                 }
+                env.keep_non_null(&em, &[&else_env], cx);
             } else if !else_.is_empty() && !else_norm && then_norm {
                 let tm: BTreeSet<LocalId> = mutated
                     .get(before_then..before_else)
@@ -6813,8 +7190,11 @@ fn rewrite_stmt_exprs(
                         env.add(l, f, cx);
                     }
                 }
+                env.keep_non_null(&tm, &[&then_env], cx);
             } else {
                 kill_logged(cx, mutated, before_then, env);
+                let m = mutated.get(before_then..).unwrap_or(&[]).iter();
+                env.keep_non_null(&m.copied().collect(), &[&then_env, &else_env], cx);
             }
             (changed, then_norm || else_norm)
         }
@@ -7003,7 +7383,7 @@ fn rewrite_stmt_exprs(
     }
 }
 
-fn visit_expr_mut(
+pub(super) fn visit_expr_mut(
     cx: &Cx<'_, '_>,
     e: &mut Expr,
     env: &mut Env,
@@ -8034,6 +8414,63 @@ fn is_empty_null_vararg(symbols: &dexrs_model::Symbols, method: MethodId, arg: &
             &symbols.proto_descriptor(m.proto),
         )
     })
+}
+
+/// The type argument a call of `method`, a Kotlin function whose one type parameter is its
+/// `vararg` element's, needs once the elements of the array literal `lit` are its arguments:
+/// kotlinc allocates an array of the type it infers for `T`, which is not the literal's when
+/// the elements' own types differ from it (`listOf<Any>(1, 0.5f)`, two subclasses of one
+/// sealed class). `None` when every element has the literal's element type, or when the type
+/// cannot be written so (a generic class, a nullable element).
+fn vararg_type_arg(
+    cx: &Cx<'_, '_>,
+    method: MethodId,
+    lit: Option<&Expr>,
+    env: &mut Env,
+) -> Option<JType> {
+    let mut lit = lit?;
+    while let ExprKind::Cast { e, .. } = &lit.kind {
+        lit = e;
+    }
+    let (
+        JType::Array(elem),
+        ExprKind::ArrayLit(elems)
+        | ExprKind::NewArray {
+            init: Some(elems), ..
+        },
+    ) = (&lit.ty, &lit.kind)
+    else {
+        return None;
+    };
+    let class = elem.class_id()?;
+    let program = cx.program();
+    let f = cx.km_function(method)?;
+    let own = matches!(f.type_parameters.as_slice(), [t] if f
+        .value_parameters
+        .last()
+        .and_then(|p| p.vararg_element_type.as_ref())
+        .is_some_and(|v| matches!(v.classifier, crate::km::KmClassifier::TypeParameter(i) if i == t.id)));
+    let planned = crate::pass::metadata::km_ast::planned_of(cx.scope.facts())?;
+    let km = program
+        .class_id(class)
+        .and_then(|c| planned.program.metadata(c));
+    let generic = program
+        .class_decl(class)
+        .is_none_or(|d| d.signature.as_deref().is_some_and(|s| s.starts_with('<')))
+        || matches!(km.map(|m| &m.metadata), Some(crate::metadata::KotlinMetadata::Class(c)) if !c.type_parameters.is_empty());
+    if !own || generic {
+        return None;
+    }
+    let mut same = true;
+    for x in elems {
+        let k = cx.ty(x, env);
+        if k.null != Null::NotNull {
+            return None;
+        }
+        let boxed = k.ty.prim().and_then(|p| cx.known.boxed(p));
+        same &= boxed.or(k.ty.class_id()) == Some(class);
+    }
+    (!same).then(|| JType::class(class))
 }
 
 /// Splices a fresh array literal passed to the `vararg` slot of method `m` (Java or Kotlin,
@@ -9722,7 +10159,7 @@ const SPLIT_REMAP_DEPTH: usize = 128;
 /// Whether `cid` may capture `target` according to `CLASS_CAPTURED_LOCALS`.
 /// Fails closed (`true`) when `CLASS_CAPTURED_LOCALS` is uninstalled/truncated (`None`) or
 /// `cid` is absent from the map.
-fn class_captures_local(cid: ClassId, target: LocalId) -> bool {
+pub(super) fn class_captures_local(cid: ClassId, target: LocalId) -> bool {
     CLASS_CAPTURED_LOCALS.with(|m| {
         m.borrow()
             .as_ref()
@@ -11772,17 +12209,28 @@ fn coerce_local_delegates(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel) -
 
 /// Hoists the receiver and impure sibling arguments of a direct statement-level dereference of a
 /// JVM-nullable field (`this.label.toUpperCase(Locale.ROOT)` or `this.$out.element = box(...)`)
+/// or of a call on one of `nullable_params`, the method's parameters printed `T?`,
 /// into temporaries evaluated in original Dalvik order (`var r = this.label; var a0 = Locale.ROOT;
 /// r!!.toUpperCase(a0)`) so Step 6 can attach `!!` right at the dereference with 100% exact V2
 /// bytecode equivalence.
-fn hoist_nullable_field_derefs(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fuel) -> bool {
+fn hoist_nullable_field_derefs(
+    body: &mut Body,
+    nullable_params: &BTreeSet<LocalId>,
+    scope: &Scope<'_>,
+    fuel: &mut Fuel,
+) -> bool {
     if fuel.consume(1).is_err() {
         return false;
     }
-    let has_any = JVM_NULLABLE_FIELDS.with(|f| !f.borrow().is_empty());
-    if !has_any {
+    let has_any = JVM_TYPES.with(|f| f.borrow().fields.values().any(|n| *n == Null::Nullable));
+    if !has_any && nullable_params.is_empty() {
         return false;
     }
+    let is_nullable_recv = |r: &Expr| match r.kind {
+        ExprKind::Field { field, .. } => is_jvm_nullable_field(field),
+        ExprKind::Local(l) => nullable_params.contains(&l),
+        _ => false,
+    };
     let locals = &mut body.locals;
     let mut changed = false;
     let _ = dexrs_idioms::walk::rewrite_stmt_lists(&mut body.stmts, |list| {
@@ -11890,29 +12338,25 @@ fn hoist_nullable_field_derefs(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fu
                         recv: Some(r),
                         args,
                         ..
-                    } if matches!(r.kind, ExprKind::Field { field, .. } if is_jvm_nullable_field(field)) => {
-                        args.iter()
-                            .rposition(|a| !is_pure_sibling_arg(a))
-                            .filter(|&last_impure| {
-                                args.get(..=last_impure)
-                                    .is_some_and(|prefix| !prefix.iter().any(is_unhoistable_karg))
-                            })
-                            .map(|last_impure| {
-                                let arg_slots = args.get(..=last_impure).map_or(0, |prefix| {
-                                    prefix.iter().filter(|a| !is_const_arg(a)).count()
-                                });
-                                (last_impure, 1 + arg_slots)
-                            })
-                    }
-                    ExprKind::KCall(kc)
-                        if kc.recv.as_ref().is_some_and(|r| {
-                            matches!(r.kind, ExprKind::Field { field, .. } if is_jvm_nullable_field(field))
-                        }) =>
-                    {
+                    } if is_nullable_recv(r) => args
+                        .iter()
+                        .rposition(|a| !is_pure_sibling_arg(a))
+                        .filter(|&last_impure| {
+                            args.get(..=last_impure)
+                                .is_some_and(|prefix| !prefix.iter().any(is_unhoistable_karg))
+                        })
+                        .map(|last_impure| {
+                            let arg_slots = args.get(..=last_impure).map_or(0, |prefix| {
+                                prefix.iter().filter(|a| !is_const_arg(a)).count()
+                            });
+                            (last_impure, 1 + arg_slots)
+                        }),
+                    ExprKind::KCall(kc) if kc.recv.as_ref().is_some_and(is_nullable_recv) => {
                         let km_decl = scope.sigs().kotlin_method(kc.target);
                         let has_ext = km_decl.is_some_and(|d| d.receiver.is_some());
-                        let is_instance =
-                            super::typing::is_instance_method_of(scope, kc.target, kc.kind, has_ext);
+                        let is_instance = super::typing::is_instance_method_of(
+                            scope, kc.target, kc.kind, has_ext,
+                        );
                         let dispatch_recv_member_ext =
                             is_instance && has_ext && kc.args.iter().any(|a| a.param == 0);
                         let nullable_ext_recv = !dispatch_recv_member_ext
@@ -11965,23 +12409,11 @@ fn hoist_nullable_field_derefs(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fu
                                 args,
                                 ..
                             } => {
-                                if let Some(r_id) = LocalId::from_index(locals.len()) {
-                                    let r_ty = r.ty.clone();
-                                    let r_orig = std::mem::replace(
-                                        &mut **r,
-                                        Expr::synth(ExprKind::Local(r_id), r_ty.clone()),
-                                    );
-                                    let mut r_decl = LocalDecl::var(r_ty);
-                                    r_decl.kotlin = Some(KLocal {
-                                        ty: KType::nullable(r_decl.ty.clone()),
-                                        null: KNull::Nullable,
-                                        explicit_type: false,
-                                    });
-                                    locals.push(r_decl);
-                                    hoisted.push(Stmt::Declare {
-                                        local: r_id,
-                                        init: Some(r_orig),
-                                    });
+                                {
+                                    // A parameter is never assigned, so it can be read later.
+                                    if !matches!(r.kind, ExprKind::Local(_)) {
+                                        hoisted.extend(hoist_receiver(r, locals));
+                                    }
                                     // Hoist ALL arguments in `0..=last_impure` (except compile-time
                                     // `Lit`/`ClassLit`/`This`/`OuterThis`) in exact left-to-right
                                     // order so earlier local reads never shift past later impure args.
@@ -12010,25 +12442,10 @@ fn hoist_nullable_field_derefs(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fu
                                 }
                             }
                             ExprKind::KCall(kc) => {
-                                if let (Some(r), Some(r_id)) =
-                                    (&mut kc.recv, LocalId::from_index(locals.len()))
-                                {
-                                    let r_ty = r.ty.clone();
-                                    let r_orig = std::mem::replace(
-                                        r,
-                                        Expr::synth(ExprKind::Local(r_id), r_ty.clone()),
-                                    );
-                                    let mut r_decl = LocalDecl::var(r_ty);
-                                    r_decl.kotlin = Some(KLocal {
-                                        ty: KType::nullable(r_decl.ty.clone()),
-                                        null: KNull::Nullable,
-                                        explicit_type: false,
-                                    });
-                                    locals.push(r_decl);
-                                    hoisted.push(Stmt::Declare {
-                                        local: r_id,
-                                        init: Some(r_orig),
-                                    });
+                                if let Some(r) = &mut kc.recv {
+                                    if !matches!(r.kind, ExprKind::Local(_)) {
+                                        hoisted.extend(hoist_receiver(r, locals));
+                                    }
                                     if let Some(prefix) = kc.args.get_mut(..=last_impure) {
                                         for karg in prefix {
                                             if is_const_arg(&karg.value) {
@@ -12073,6 +12490,24 @@ fn hoist_nullable_field_derefs(body: &mut Body, scope: &Scope<'_>, fuel: &mut Fu
         list_changed
     });
     changed
+}
+
+/// Reads receiver `r`, printed `T?`, into a `val` that takes its place.
+fn hoist_receiver(r: &mut Expr, locals: &mut Vec<LocalDecl>) -> Option<Stmt> {
+    let local = LocalId::from_index(locals.len())?;
+    let ty = r.ty.clone();
+    let init = std::mem::replace(r, Expr::synth(ExprKind::Local(local), ty.clone()));
+    let mut decl = LocalDecl::var(ty);
+    decl.kotlin = Some(KLocal {
+        ty: KType::nullable(decl.ty.clone()),
+        null: KNull::Nullable,
+        explicit_type: false,
+    });
+    locals.push(decl);
+    Some(Stmt::Declare {
+        local,
+        init: Some(init),
+    })
 }
 
 /// Inserts unchecked casts (`as (P...) -> R`) on RHS of assignments to function-typed Kotlin
@@ -13948,7 +14383,7 @@ mod tests {
                 BTreeSet::new(),
                 BTreeSet::new(),
                 BTreeSet::new(),
-                BTreeSet::new(),
+                JvmTypes::default(),
                 None,
                 BTreeMap::new(),
             );
@@ -13965,7 +14400,7 @@ mod tests {
                 BTreeSet::new(),
                 BTreeSet::new(),
                 BTreeSet::new(),
-                BTreeSet::new(),
+                JvmTypes::default(),
                 Some(BTreeMap::new()),
                 BTreeMap::new(),
             );
@@ -13983,7 +14418,7 @@ mod tests {
                     BTreeSet::new(),
                     BTreeSet::new(),
                     BTreeSet::new(),
-                    BTreeSet::new(),
+                    JvmTypes::default(),
                     Some(map),
                     BTreeMap::new(),
                 );

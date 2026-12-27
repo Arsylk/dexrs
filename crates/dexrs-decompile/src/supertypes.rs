@@ -283,7 +283,7 @@ fn substitute(
 /// The type a signature spells, its type variables those of class `owner` named `vars`;
 /// `None` for a class the program does not intern, a variable `owner` does not declare, or
 /// a class nested in a parameterized one (whose outer arguments [`Type`] cannot hold).
-fn sig_type(s: &Symbols, t: &SigType, vars: &[&str], owner: TypeId) -> Option<Type> {
+pub(crate) fn sig_type(s: &Symbols, t: &SigType, vars: &[&str], owner: TypeId) -> Option<Type> {
     match t {
         SigType::Base(p) => Some(Type::Prim(*p)),
         SigType::TypeVar(name) => {
@@ -330,7 +330,7 @@ fn sig_type(s: &Symbols, t: &SigType, vars: &[&str], owner: TypeId) -> Option<Ty
 
 /// Whether erased type `new` is `own` or a subtype of it: a subclass, an array of
 /// subtypes of the same dimensions, or any reference type for `java.lang.Object`.
-fn narrower(program: &Program<'_>, new: &Type, own: &Type) -> bool {
+pub(crate) fn narrower(program: &Program<'_>, new: &Type, own: &Type) -> bool {
     match (new, own) {
         (Type::Class { .. } | Type::Array(_), Type::Class { ty: b, .. })
             if *b == program.object_type() =>
@@ -370,7 +370,7 @@ fn declares(
 }
 
 /// Whether `t` is a type variable or an array of one.
-fn is_type_var(t: &Type) -> bool {
+pub(crate) fn is_type_var(t: &Type) -> bool {
     match t {
         Type::TypeVar(_) => true,
         Type::Array(e) => is_type_var(e),
@@ -387,6 +387,17 @@ const MAX_INHERITED_WALK: usize = 4096;
 /// constructor and whose parameters erase to `params`: a method taking the substituted form
 /// would override it.
 pub(crate) fn inherits(program: &Program<'_>, ty: TypeId, name: &str, params: &[Type]) -> bool {
+    inherits_except(program, ty, name, params, &BTreeSet::new())
+}
+
+/// [`inherits`], the methods of `renamed` not counted: they print under another name.
+pub(crate) fn inherits_except(
+    program: &Program<'_>,
+    ty: TypeId,
+    name: &str,
+    params: &[Type],
+    renamed: &BTreeSet<MethodId>,
+) -> bool {
     let s = program.symbols();
     let mut queue: Vec<TypeId> = Vec::new();
     let mut seen: BTreeSet<TypeId> = BTreeSet::from([ty]);
@@ -411,6 +422,7 @@ pub(crate) fn inherits(program: &Program<'_>, ty: TypeId, name: &str, params: &[
                 !m.access.is_static()
                     && !m.access.is_private()
                     && !m.access.is_constructor()
+                    && !renamed.contains(&m.id)
                     && s.get_method(m.id).is_some_and(|x| {
                         s.get_string(x.name) == Some(name)
                             && s.get_proto(x.proto).is_some_and(|p| {

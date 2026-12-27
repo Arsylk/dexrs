@@ -20,6 +20,35 @@ cd "$(dirname "$0")/.."
 # Keep CI/check runs immune to any personal ~/.config/dexrs/default.toml on the host.
 export DEXRS_NO_DEFAULTS=1
 
+# Prevent leaked shell profile overrides from invalidating warm target/ caches or weakening
+# dev stack-overflow tests (docs/TESTING.md, "Profiles").
+for _v in CARGO_PROFILE_DEV_OPT_LEVEL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_TEST_OPT_LEVEL CARGO_PROFILE_RELEASE_TEST_LTO; do
+    if [ -n "${!_v:-}" ]; then
+        echo "check.sh: ignoring $_v=${!_v} (Cargo.toml profiles are authoritative)" >&2
+        unset "$_v"
+    fi
+done
+if [ "${CARGO_INCREMENTAL:-}" = 0 ]; then
+    unset CARGO_INCREMENTAL
+fi
+
+# Auto-cap CARGO_BUILD_JOBS when unset so Cargo never spawns 16 concurrent rustc jobs on a
+# memory-constrained host.
+if [ -z "${CARGO_BUILD_JOBS:-}" ] && [ -r /proc/meminfo ]; then
+    _mem_gib="$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)"
+    _half_cpu=$(($(nproc) / 2))
+    _cap=$((_mem_gib / 5))
+    if [ "$_cap" -gt "$_half_cpu" ]; then _cap=$_half_cpu; fi
+    if [ "$_cap" -gt 6 ]; then _cap=6; fi
+    if [ "$_cap" -lt 2 ]; then _cap=2; fi
+    export CARGO_BUILD_JOBS="$_cap"
+fi
+
+# Fall back to target-shared/gradle when GRADLE_CACHE is unset and ~/.gradle lacks the archives.
+if [ -z "${GRADLE_CACHE:-}" ] && [ ! -d "${HOME:-}/.gradle/caches/modules-2/files-2.1/androidx.compose.runtime" ] && [ -d "$PWD/target-shared/gradle" ]; then
+    export GRADLE_CACHE="$PWD/target-shared/gradle"
+fi
+
 APK=0
 PREFLIGHT_ONLY=0
 NEUTRALITY_ONLY=0
@@ -67,7 +96,7 @@ SAMPLES="${DEXRS_DEOBF_SAMPLES:-}"
 
 # Heavy whole-corpus integration oracle, fuzz, and scale binaries that spend minutes running
 # the full decompiler, verifier, smali, or JVM oracle pipeline. They run in the `release-test`
-# step (`opt-level = 3`) instead of `dev` (`opt-level = 0`), while all unit tests, stack-depth
+# step (`opt-level = 2`) instead of `dev` (`opt-level = 0`), while all unit tests, stack-depth
 # overflow tests (`dexrs-deobf::budget`, `dexrs-ast`, `dexrs-idioms::tidy*`, etc.), and
 # non-oracle `dexrs-deobf` tests run in `dev`. The evaluator's binaries (DEOBF_ARITH below)
 # also run in `release-test`. This list is the only place the split is
@@ -162,29 +191,32 @@ tree_hash() {
 # docs/PLUGINS.md §7: the default build (every plugin crate compiled in, none enabled) and a
 # build of the binary without the plugin features export every fixture, each Phase 3 fixture
 # and variant among them, byte-identically. Only the binary target is built without the
-# features, since feature unification turns them back on in any test build. report.json is
-# compared without its timings, the one part that varies from run to run; the exit status of
-# every export is compared too. Feature gating is a cfg property, so the pair is built with
-# the release-test profile (the release profile without LTO, which the test steps build
-# anyway); CI builds the shipped `--release` binary.
+# features, since feature unification turns them back on in any test build. Both binaries are
+# built in the same `$TARGET/release-test` directory (no-plugins first, copied aside, then
+# default features) so all 17 core crates are compiled once and `$TARGET/release-test/dexrs`
+# stays on default features for the following test steps. report.json is compared without its
+# timings, the one part that varies from run to run; the exit status of every export is
+# compared too. CI builds the shipped `--release` binary.
 neutrality() {
     echo "== neutrality"
     local target="$TARGET"
-    cargo build --profile release-test -p dexrs --bin dexrs
-    cargo build --profile release-test -p dexrs --bin dexrs --no-default-features \
-        --target-dir "$target/no-plugins"
     local out="$target/neutrality"
     rm -rf "$out"
     mkdir -p "$out/plugins/kotlin" "$out/no-plugins/kotlin"
+    cargo build --profile release-test -p dexrs --bin dexrs --no-default-features
+    local bin_no_plugins="$out/dexrs-no-plugins"
+    cp -f "$target/release-test/dexrs" "$bin_no_plugins"
+    cargo build --profile release-test -p dexrs --bin dexrs
+    local bin_plugins="$target/release-test/dexrs"
     local count=0 f name build bin status
     for f in fixtures/dex/*.dex fixtures/dex/*.apk; do
         [ -e "$f" ] || continue
         name="$(basename "$f")"
         for build in plugins no-plugins; do
             if [ "$build" = plugins ]; then
-                bin="$target/release-test/dexrs"
+                bin="$bin_plugins"
             else
-                bin="$target/no-plugins/release-test/dexrs"
+                bin="$bin_no_plugins"
             fi
             status=0
             "$bin" export "$f" -o "$out/$build/$name" >/dev/null 2>&1 || status=$?
@@ -198,9 +230,9 @@ neutrality() {
             kotlin-*.dex)
                 for build in plugins no-plugins; do
                     if [ "$build" = plugins ]; then
-                        bin="$target/release-test/dexrs"
+                        bin="$bin_plugins"
                     else
-                        bin="$target/no-plugins/release-test/dexrs"
+                        bin="$bin_no_plugins"
                     fi
                     status=0
                     "$bin" export --target kotlin "$f" -o "$out/$build/kotlin/$name" >/dev/null 2>&1 || status=$?
@@ -212,6 +244,7 @@ neutrality() {
                 ;;
         esac
     done
+    rm -f "$bin_no_plugins"
     if [ "$count" = 0 ]; then
         echo "neutrality: no fixture under fixtures/dex" >&2
         exit 1
@@ -294,7 +327,7 @@ RESULTS=()
 # recorded pass for the same binary hash, inputs hash and test selection, runs the others,
 # and records the binaries whose selected tests all passed (nextest's JUnit report).
 run_tests() {
-    local step="" profile=dev nprofile=default rayon_default=2 threads="" filter="" doc_str="" budget=0
+    local step="" profile=dev nprofile=default rayon_default=2 threads="" filter="" doc_str="" budget=0 prune_profile=""
     local -a require=()
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
         case "$1" in
@@ -306,6 +339,7 @@ run_tests() {
             --filter) filter=$2 ;;
             --doc) doc_str=$2 ;;
             --budget) budget=$2 ;;
+            --prune-profile) prune_profile=$2 ;;
             --require) require+=(--require-binary "$2") ;;
             *)
                 echo "run_tests: unknown option $1" >&2
@@ -351,10 +385,14 @@ run_tests() {
         exit "$rc"
     fi
 
+    local -a prune_args=()
+    if [ -n "$prune_profile" ]; then
+        prune_args=(--prune-profile "$prune_profile")
+    fi
     local action
     action="$("${HELPER[@]}" plan --step "$step" --list "$list" --cache-dir "$CACHE_DIR" \
         --filter "$filter" --setting "cargo_profile=$profile" --setting "nextest_profile=$nprofile" \
-        --setting "RAYON_NUM_THREADS=$step_rayon" "${require[@]}" \
+        --setting "RAYON_NUM_THREADS=$step_rayon" "${require[@]}" "${prune_args[@]}" \
         --out-plan "$plan" --out-filter "$expr_file")" || rc=$?
     if [ "$rc" != 0 ]; then
         line="== result ($step): no tests run (check.sh could not plan the step, above); $runner, exit $rc"
@@ -411,9 +449,9 @@ neutrality
 
 echo "== test (dev)"
 run_tests --step "test (dev)" --rayon 2 --threads "$(dev_test_threads)" \
-    --filter "not ($HEAVY_ORACLES)" --doc "--workspace" \
+    --filter "not ($HEAVY_ORACLES)" --doc "--workspace" --prune-profile debug \
     --budget "${DEXRS_DEV_TEST_BUDGET_S:-300}" -- --workspace
-# Heavy whole-corpus oracles run at opt-level 3 without LTO (Cargo.toml, profile
+# Heavy whole-corpus oracles run at opt-level 2 without LTO (Cargo.toml, profile
 # release-test), with the evaluator's binaries (DEOBF_ARITH) so its arithmetic is also
 # checked optimised (P2: LLVM folded away a NaN canonicalisation that only a release build
 # lost).

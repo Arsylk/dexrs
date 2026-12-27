@@ -230,6 +230,7 @@ impl Checker<'_, '_, '_> {
                             env.add(l, f, self.cx);
                         }
                     }
+                    env.keep_non_null(&else_mut, &[&else_env], self.cx);
                 } else if !else_.is_empty() && !else_norm && then_norm {
                     let then_mut: BTreeSet<LocalId> = self
                         .mutated
@@ -244,8 +245,11 @@ impl Checker<'_, '_, '_> {
                             env.add(l, f, self.cx);
                         }
                     }
+                    env.keep_non_null(&then_mut, &[&then_env], self.cx);
                 } else {
                     self.kill_logged(before_then, env);
+                    let m = self.mutated.get(before_then..).unwrap_or(&[]).iter();
+                    env.keep_non_null(&m.copied().collect(), &[&then_env, &else_env], self.cx);
                 }
                 Ok(then_norm || else_norm)
             }
@@ -499,6 +503,9 @@ impl Checker<'_, '_, '_> {
                     let slot = klocal_declared_type(&self.cx.known, kl);
                     self.check_fit(e, &slot, env, e.prov, KotlinTypeErrorKind::Assignment)?;
                     self.cx.declare(local, slot);
+                    if self.cx.declares_non_null(local, e, env) {
+                        env.add(local, Fact::NotNull, self.cx);
+                    }
                 } else {
                     let init_ty = self.cx.ty(e, env);
                     self.cx.declare(local, init_ty);
@@ -555,8 +562,12 @@ impl Checker<'_, '_, '_> {
         }
 
         if let ExprKind::Local(l) = target.kind {
+            let non_null = self.cx.assigns_non_null(l, op, value, env);
             self.mutated.push(l);
             env.kill(l, self.cx);
+            if non_null {
+                env.add(l, Fact::NotNull, self.cx);
+            }
         }
         Ok(())
     }

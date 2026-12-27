@@ -11,6 +11,7 @@ use super::{Frame, Printer};
 use crate::alias::ClassNesting;
 use crate::nav::{NavKind, NavTarget};
 use crate::ty::{JType, JTypeArg};
+use crate::unit::JClassKind;
 
 /// How a type prints.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +104,7 @@ impl Printer<'_> {
             }
         }
         let steps = self.obscured_imports(referenced, field_obscured, &chosen, &locked, own);
+        self.release_roots(referenced, field_obscured);
         let mut import_targets: Vec<(String, Option<NavTarget>)> = Vec::new();
         for entry in referenced {
             if !self.simple_types.contains(entry) {
@@ -234,6 +236,52 @@ impl Printer<'_> {
         steps
     }
 
+    /// After [`Printer::obscured_imports`]: a type that needs its simple name and cannot have
+    /// it, because a class of the unit or another type holds it, still prints qualified when
+    /// all that obscures its package is the simple name of an imported type which can print
+    /// qualified itself: that type gives its simple name up. Names only leave the scope
+    /// here, so what printed qualified before still does.
+    fn release_roots(
+        &mut self,
+        referenced: &BTreeSet<(String, String)>,
+        field_obscured: &BTreeSet<(String, String)>,
+    ) {
+        // The type printing by each simple name.
+        let holders: BTreeMap<&str, &(String, String)> = referenced
+            .iter()
+            .filter(|t| self.simple_types.contains(*t))
+            .map(|t| (t.1.as_str(), t))
+            .collect();
+        for ty in referenced {
+            let Some(root) = root_of(&ty.0) else {
+                continue;
+            };
+            if !self.simple_names.contains(root)
+                || self.simple_types.contains(ty)
+                || field_obscured.contains(ty)
+            {
+                continue;
+            }
+            let Some(&held) = holders.get(root) else {
+                continue;
+            };
+            // Only an imported type leaves the scope: one of the unit's package or of
+            // `java.lang` is in it whatever prints.
+            if held.0 == self.pkg
+                || field_obscured.contains(held)
+                || root_of(&held.0).is_none_or(|r| self.type_named(r))
+            {
+                continue;
+            }
+            self.simple_names.remove(root);
+            if self.type_named(root) {
+                self.simple_names.insert(root.into());
+            } else {
+                self.simple_types.remove(held);
+            }
+        }
+    }
+
     /// Whether a type named `name` is in scope somewhere in the unit, so that a qualified
     /// name starting with `name` means that type, not a package (JLS §6.4.2, §6.5.4.1): a
     /// class declared in the unit, a member type of one of its classes or their supertypes,
@@ -309,6 +357,7 @@ impl Printer<'_> {
                         self.ident_path(i);
                     }
                     self.out.w(";");
+                    self.import_original(i);
                     self.out.nl();
                 }
                 self.import_targets = entries;
@@ -318,11 +367,21 @@ impl Printer<'_> {
                     self.out.w("import ");
                     self.ident_path(i);
                     self.out.w(";");
+                    self.import_original(i);
                     self.out.nl();
                 }
                 self.imports = imports;
             }
             self.out.nl();
+        }
+    }
+
+    /// Writes after the import of `path` the original name of a class the program does not
+    /// define and Java cannot name.
+    fn import_original(&mut self, path: &str) {
+        if let Some(original) = self.external.get(path) {
+            let text = crate::literal::escape_comment(&format!("renamed from: {original}"));
+            self.out.w(&format!(" /* {text} */"));
         }
     }
 
@@ -501,6 +560,19 @@ impl Printer<'_> {
             .map_or_else(|| self.env.is_interface(ty), |c| c.kind.is_interface())
     }
 
+    /// How class `ty` prints, whose alias says `nesting`: a local or anonymous class the unit
+    /// lists as a member class is one, and prints `Outer.Name` where it is not in scope.
+    fn nesting(&self, nesting: ClassNesting, ty: TypeId) -> ClassNesting {
+        match nesting {
+            ClassNesting::Local | ClassNesting::Anonymous
+                if !self.kt && self.member_classes.contains(&ty) =>
+            {
+                ClassNesting::Member
+            }
+            n => n,
+        }
+    }
+
     /// The name of class `ty` as a diagnostic shows it: `pkg.Outer.Inner`, a local or
     /// anonymous class by its simple name.
     fn display_name(&self, ty: TypeId) -> String {
@@ -509,7 +581,7 @@ impl Printer<'_> {
         for _ in 0..MAX_NESTING {
             let name = self.aliases.class_name(self.symbols, at);
             parts.push(name.simple.into_owned());
-            match (name.nesting, name.outer) {
+            match (self.nesting(name.nesting, at), name.outer) {
                 (ClassNesting::Member, Some(outer)) => at = outer,
                 (ClassNesting::TopLevel, _) => {
                     if !name.package.is_empty() {
@@ -534,7 +606,7 @@ impl Printer<'_> {
     fn expr_name_resolves(&mut self, ty: TypeId, level: usize) -> bool {
         let name = self.aliases.class_name(self.symbols, ty);
         let simple = name.simple.into_owned();
-        match (name.nesting, name.outer) {
+        match (self.nesting(name.nesting, ty), name.outer) {
             (ClassNesting::Local | ClassNesting::Anonymous, _) => !self.obscured(&simple),
             (ClassNesting::Member, Some(outer)) if level < MAX_NESTING => {
                 (self.member_visible(outer, &simple) && !self.obscured(&simple))
@@ -590,7 +662,7 @@ impl Printer<'_> {
     ) {
         let name = self.aliases.class_name(self.symbols, ty);
         let simple = name.simple.clone().into_owned();
-        match (name.nesting, name.outer) {
+        match (self.nesting(name.nesting, ty), name.outer) {
             (ClassNesting::Local | ClassNesting::Anonymous, _) => {
                 self.heads.insert(simple.as_str().into());
                 if expr_ctx && self.obscured(&simple) {
@@ -605,8 +677,12 @@ impl Printer<'_> {
                 // Where an expression name may stand, a variable of the same name obscures
                 // the type (JLS §6.4.2): qualify through the enclosing class instead,
                 // unless that class has a field of the name, which `Outer.Inner` would
-                // then mean.
-                if self.member_visible(outer, &simple) && !(expr_ctx && self.obscured(&simple)) {
+                // then mean. In a static context an inner class of a generic class has no
+                // simple name either (it would mean `Outer<T>.Inner`, JLS §4.8, §8.1.3).
+                if self.member_visible(outer, &simple)
+                    && !(expr_ctx && self.obscured(&simple))
+                    && !self.needs_generic_outer(ty, outer)
+                {
                     self.heads.insert(simple.as_str().into());
                     self.ident_nav(&simple, kind, target);
                 } else if expr_ctx && self.is_field_of(outer, &simple) {
@@ -626,6 +702,18 @@ impl Printer<'_> {
             }
             _ => {
                 let pkg = name.package.into_owned();
+                if let Some(original) = self.aliases.external_class(ty) {
+                    if !self.emit() {
+                        self.external
+                            .insert(format!("{pkg}.{simple}"), original.into());
+                    } else if pkg.is_empty()
+                        || pkg == self.pkg
+                        || !self.prints_simple(&pkg, &simple)
+                    {
+                        // An import gives it otherwise.
+                        self.original_name(Some(original));
+                    }
+                }
                 self.top_level_nav(
                     &pkg,
                     &simple,
@@ -634,6 +722,62 @@ impl Printer<'_> {
                 );
             }
         }
+    }
+
+    /// Whether the simple name of `ty`, a member of the enclosing class `outer`, would name a
+    /// type of an instance the place it prints in does not have: `ty` is an inner class, a
+    /// class it is nested in is generic, and the place is in a static context of `outer` (a
+    /// static member, or a static class between). javac rejects the name there, while the
+    /// raw `Outer.Inner` means the same class.
+    fn needs_generic_outer(&self, ty: TypeId, outer: TypeId) -> bool {
+        let inner = |t: TypeId| {
+            self.by_type
+                .get(&t)
+                .is_some_and(|c| c.kind == JClassKind::Class && !c.access.is_static())
+        };
+        if self.kt || !inner(ty) {
+            return false;
+        }
+        // `outer` or a class it is an inner class of has type parameters.
+        let mut at = outer;
+        let mut generic = false;
+        for _ in 0..MAX_NESTING {
+            let Some(c) = self.by_type.get(&at) else {
+                break;
+            };
+            if c.kind.is_interface() {
+                // A member class of an interface is static.
+                break;
+            }
+            generic |= !c.type_params.is_empty();
+            let name = self.aliases.class_name(self.symbols, at);
+            match (name.nesting, name.outer) {
+                (ClassNesting::Member, Some(o)) if !generic && inner(at) => at = o,
+                _ => break,
+            }
+        }
+        if !generic {
+            return false;
+        }
+        if self.member_is_static() {
+            return true;
+        }
+        for f in self.frames.iter().rev() {
+            match f {
+                Frame::Class(c) if c.ty == outer => return false,
+                Frame::Class(c) => {
+                    if c.kind != JClassKind::Class || c.access.is_static() {
+                        return true;
+                    }
+                }
+                Frame::Code(c) => {
+                    if c.is_static {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Whether a member type `simple` of `outer` is in scope by its simple name: `outer` is

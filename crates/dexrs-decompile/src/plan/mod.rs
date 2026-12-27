@@ -6,13 +6,17 @@
 //! methods; results are merged in id order, so the plan does not depend on the thread
 //! count.
 
+pub(crate) mod access;
 pub(crate) mod aliases;
 pub(crate) mod bridges;
 pub(crate) mod env;
+pub(crate) mod headers;
 pub(crate) mod inner;
+pub(crate) mod legal;
 pub(crate) mod obscured;
 pub(crate) mod passed;
 pub(crate) mod refs;
+pub(crate) mod shadowed;
 pub(crate) mod throws;
 pub(crate) mod units;
 
@@ -139,7 +143,13 @@ fn plan_inner(
         return None;
     }
     let memberships = units::memberships(program, &decl_refs, kotlin_program.as_ref());
-    let bridges = bridges::Bridges::compute(program, &opts.erase_class);
+    // How the hierarchies print; Kotlin's own rules decide a `--target kotlin` run's.
+    let hierarchy = (opts.target == OutputTarget::Java)
+        .then(|| Arc::new(headers::compute(program, &opts.erase_class)));
+    let bridges = hierarchy.as_deref().map_or_else(
+        || bridges::Bridges::compute(program, &opts.erase_class),
+        bridges::Bridges::of,
+    );
     if is_cancelled() {
         return None;
     }
@@ -153,6 +163,7 @@ fn plan_inner(
             rename_short: opts.rename_short,
             names: hooks.names,
             kotlin: kotlin_program.as_ref(),
+            hierarchy: hierarchy.as_deref(),
             user_renames: opts.user_renames.as_deref(),
         },
         &irs,
@@ -161,7 +172,7 @@ fn plan_inner(
         return None;
     }
     let env = env::compute(program, &aliases);
-    let throws = throws::compute(program, &opts.budgets, &irs, cancel)?;
+    let throws = throws::compute(program, &opts.budgets, &irs, &bridges, cancel)?;
     if is_cancelled() {
         return None;
     }
@@ -189,6 +200,9 @@ fn plan_inner(
         Err(_) => Plan::new(program, singletons(program)).unwrap_or_else(|_| empty_plan(program)),
     }
     .with_passed_ctors(program.symbols(), passed);
+    if let Some(h) = hierarchy {
+        plan = plan.with_hierarchy(h);
+    }
     // Kotlin plan call 2 (`docs/KOTLIN.md` §2.1): after step 5 has formed the units,
     // computing unit languages with the fallback repetition, file groups, candidate units
     // and census.
@@ -235,7 +249,16 @@ fn plan_inner(
     // The constructors `docs/DECOMPILE.md` §9 synthesises read the units and the throws
     // table, so they are decided once the plan holds both.
     let synthesised = crate::stubs::synthesised_table(program, &plan);
-    Some(plan.with_inner(table).with_synthesised_ctors(synthesised))
+    let access = if opts.target == OutputTarget::Kotlin {
+        std::collections::BTreeMap::new()
+    } else {
+        access::table(program, &plan)
+    };
+    Some(
+        plan.with_inner(table)
+            .with_synthesised_ctors(synthesised)
+            .with_class_access(access),
+    )
 }
 
 /// Recomputes only the [`AliasTable`](dexrs_ast::AliasTable) and [`NameEnv`](dexrs_ast::NameEnv)
@@ -261,7 +284,11 @@ pub fn replan_aliases(
     let irs = StageIrs::new(run, opts, hooks);
     let kotlin_program = crate::kotlin_plan::of(base_plan).map(|kp| &kp.program);
     let memberships = units::memberships(program, decl_refs, kotlin_program);
-    let bridges = bridges::Bridges::compute(program, &opts.erase_class);
+    let hierarchy = base_plan.hierarchy();
+    let bridges = hierarchy.map_or_else(
+        || bridges::Bridges::compute(program, &opts.erase_class),
+        bridges::Bridges::of,
+    );
     let mut aliases = aliases::compute(
         program,
         &memberships,
@@ -272,6 +299,7 @@ pub fn replan_aliases(
             rename_short: opts.rename_short,
             names: hooks.names,
             kotlin: kotlin_program,
+            hierarchy,
             user_renames: opts.user_renames.as_deref(),
         },
         &irs,

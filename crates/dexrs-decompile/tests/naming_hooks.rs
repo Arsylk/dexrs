@@ -1239,7 +1239,13 @@ mod tests {
                 "fo/K",
                 ".class public Lfo/K;\n.super Ljava/lang/Object;\n\n\
                  .field public static final PREFIX:Ljava/lang/String;\n\
-                 .field public static final P:Ljava/util/function/Function;\n\n\
+                 .field public static final P:Ljava/util/function/Function;\n\
+                 \x20   .annotation system Ldalvik/annotation/Signature;\n\
+                 \x20       value = {\n\
+                 \x20           \"Ljava/util/function/Function<\",\n\
+                 \x20           \"Ljava/lang/String;Ljava/lang/Boolean;>;\"\n\
+                 \x20       }\n\
+                 \x20   .end annotation\n.end field\n\n\
                  .method static constructor <clinit>()V\n    .registers 2\n\
                  \x20   invoke-static {}, Lfo/K;->make()Ljava/lang/String;\n\
                  \x20   move-result-object v0\n\
@@ -1305,14 +1311,14 @@ mod tests {
                     .unwrap();
                 if k == 0 {
                     assert!(
-                        text.contains("public static final Function P = str -> "),
+                        text.contains("public static final Function<String, Boolean> P = str -> "),
                         "{text}"
                     );
                     return;
                 }
                 assert!(
                     text.contains(
-                        "public static final Function P = zz -> K.PREFIX.startsWith(zz);"
+                        "public static final Function<String, Boolean> P = zz -> K.PREFIX.startsWith(zz);"
                     ),
                     "{text}"
                 );

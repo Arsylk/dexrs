@@ -48,10 +48,18 @@ pub(crate) fn kotlin_unit_meta(
         Some(KotlinMetadata::MultiFileClassPart {
             facade_class_name, ..
         }) => {
-            let facade_simple = facade_class_name
-                .rsplit('/')
-                .next()
-                .unwrap_or(facade_class_name.as_str());
+            // The name the facade prints under where the program holds it (R8 renames the class
+            // and leaves its name in the parts), else the one the metadata gives.
+            let printed = kp
+                .index()
+                .facade_of_part(top)
+                .map(|f| aliases.class_name(program.symbols(), f).simple.into_owned());
+            let facade_simple = printed.as_deref().unwrap_or_else(|| {
+                facade_class_name
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(facade_class_name.as_str())
+            });
             Some(FacadeDecl {
                 class: top,
                 kind: FacadeKind::MultifilePart {

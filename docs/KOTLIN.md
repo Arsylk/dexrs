@@ -140,8 +140,12 @@ each under its package path, with a `.kt.map` or `.java.map` beside it.
   a facade that would join a group with another facade is its own group.
 - **Multi-file classes (k = 4, k = 5).** Each part (k = 5) prints as one file holding its
   top-level declarations with `@file:JvmName("<facade>")` and `@file:JvmMultifileClass`, where
-  `<facade>` is the facade's binary simple name, which the part's metadata names
-  (`KotlinHeader::extra_string`, the `xs` element). The facade class (k = 4), whose methods only
+  `<facade>` is the facade's printed simple name, or, when the program does not hold it, the
+  one the part's metadata names (`KotlinHeader::extra_string`, the `xs` element; R8 renames the
+  facade and leaves the old name there, so a part is also found through the facade that lists
+  it, `MetadataIndex::facade_of_part`). A call that names a function through a facade which
+  only inherits it (`-Xmultifile-parts-inherit`, the standard library) has the part's
+  declaration, and calls through a facade print as calls of the top-level function. The facade class (k = 4), whose methods only
   forward to the parts, is hidden when every method of it is such a forwarder (one static
   call of the part method with the same name and descriptor, parameters in order, and a
   return of its result); otherwise the facade unit prints as Java and its parts as Kotlin. The
@@ -579,7 +583,9 @@ needs:
   dereference positions are exactly: a call, property or field receiver, an array index or
   `.size`/length access, `throw`, `synchronized`, and the iterable of a `for`-in loop (an
   outer-instance argument of a constructor call and the receiver of a callable reference are
-  not dereferences). Exact: the `!!` check stands directly before the dereference with nothing
+  not dereferences). `throw null` prints `throw null!!`. A call on a parameter printed `T?`
+  whose arguments have effects reads them into `val`s first (`hoist_nullable_field_derefs`, as
+  for a nullable field), so the check stays next to the call. Exact: the `!!` check stands directly before the dereference with nothing
   between, so both throw `NullPointerException` at the same point; the messages differ (ART's
   dereference NPE has one, `checkNotNull`'s has none), and exception messages of
   `NullPointerException` are not part of the compared behaviour (the oracle runs with
@@ -594,8 +600,31 @@ needs:
   surely non-null value, or an expression whose IR value `dexrs-types`'s nullness dataflow
   proves `Nullability::NotNull` at that use site (e.g. past `checkNotNullParameter`,
   `checkParameterIsNotNull`, `checkNotNullExpressionValue`, or an `instanceof` guard), where
-  it never throws. Every other use of a nullable value in a non-null argument, store, cast or
-  return slot drops the method a tier (§5.3).
+  it never throws, and where the original throws at the same point: on a box used where the JVM
+  takes a primitive (it is unboxed there), and on the last argument with an effect of a call to
+  a static method of the unit that dereferences that parameter before anything else, when no
+  static initialiser runs in between (`callee_checks_arg`; `x as T?` becomes `x as T`). Every
+  other use of a nullable value in a non-null argument, store, cast or return slot drops the
+  method a tier (§5.3).
+- **Casts of erased reads** (`check/generic_read.rs`). A `check-cast B` of a value the source
+  read through a type parameter lets `null` through, so it prints `x as B?`, which does not fit
+  a slot of type `B`; `x as B` would add a check. Where such a slot needs it, the declaration
+  gets its type instead, for which kotlinc writes the cast without a check, and the cast goes:
+  a member declared with a type parameter of its class is read as it is when the receiver's own
+  type fixes the parameter (`class LoadCards : UseCase<Id, Cards>`), else from
+  `(r as Ok<B>).value`; so are `next`, `get`, `key` and `value` of the mapped collection types;
+  a lambda parameter typed `Any?` or `B?` that is only read as a `B` is typed `B` (unless the
+  function type it is passed as is known to take `null`), and so is a `for` variable, over
+  `iterable as Iterable<B>`; the one parameter of an override in a class without metadata names
+  the type argument of its raw interface (`object : FlowCollector<B> { .. emit(value: B) }`,
+  which the inliner had erased). A box, a local compared with `null` and an assigned one keep
+  their types.
+- **Smart casts of assigned locals.** As in kotlinc, a local assigned a non-null value is
+  smart-cast from there on, and both branches of an `if` that leave it non-null leave it so
+  after the `if` (`if (x == null) { x = T() }`). A `var` that its initialiser makes non-null and
+  that is assigned a nullable value later is declared `T?`, and the initialiser of a primitive
+  one that is assigned later is converted to the variable's own type (`var i = 0.toByte()` of an
+  `int` would truncate every later `i = i + n`).
 - **Varargs.** An array passed to a vararg parameter prints with the spread operator
   (`*arr`, `ExprKind::Spread`) when it is non-null, or proven non-null by the rule above
   (`maybe_spread_vararg_arg`). Spreading `null` would throw where the original passes it on,
@@ -609,13 +638,22 @@ needs:
   Java or Kotlin `vararg` method's vararg slot prints as separate arguments when no method of
   the class with the same name (from the program or the framework class set) could take the
   spliced argument list (`splice_vararg_literal`); a single spliced element is checked
-  against the element type. Inside a `vararg` function's body, the parameter is typed by its
+  against the element type. kotlinc allocates an array of the type it infers for a type
+  parameter `T`, so a call `f(vararg xs: T)` whose elements are not all of the literal's
+  element type gets that type as its type argument (`listOf<Any>(1, 0.5f)`,
+  `vararg_type_arg`). Inside a `vararg` function's body, the parameter is typed by its
   JVM array type (`IntArray`, `Array<out T>`), not its element type.
 - **Pure constructor prologues & value-class facades.** In Kotlin legalise, a constructor of
   an un-inlined anonymous or lambda class whose body starts with pure `this.f = param_or_lit`
   stores before `super()` (`Object.<init>()V`, `Lambda.<init>(I)V`, or a framework constructor
   that keeps `this` to itself, `docs/DECOMPILE.md` §8, in a class without a finalizer) reorders `super(..)`
-  before those stores. In `plan/languages.rs`, a value class whose value-class row would
+  before those stores. Every other prologue takes Kotlin's form of the Java constructor-prologue
+  row (`dexrs_idioms::kotlin_prologue`), under that row's conditions: stores and checks move
+  after a call whose superclass chain allows it, and the statements that compute an argument go
+  into `run { .. }` in the argument's place, which kotlinc inlines (`this(run { val sb = ..;
+  sb.toString() })`), where Java needs a `dexrs$arg` helper. A prologue with a `return`, `try`
+  or local class, and a `super(..)` beside a primary constructor, keep the tier drop.
+  In `plan/languages.rs`, a value class whose value-class row would
   refuse (or a non-value-class facade where at least half of non-synthetic methods have
   value-class-mangled names `name-<hash>`) falls back to Java where its bytecode prints at
   tier 1. Synthetic `k = 3` lambda `KmFunction`s named `<anonymous>` use their JVM method name
@@ -1095,6 +1133,7 @@ that output is exact.
 | replace group | `c.startReplaceGroup(KEY)` .. `c.endReplaceGroup()` (or `startReplaceableGroup`/`endReplaceableGroup`) paired on each path through a conditional region; the 2.4.21 plugin brackets each branch of an `if` that holds a composable call so, an empty branch included (checked) | every start has one end on each path from it, in the same branch, with only the region between | both removed | a start without its end on some path |
 | movable group (`key`) | `c.startMovableGroup(KEY, o)` .. `c.endMovableGroup()`, which `key(k) { .. }` compiles to (checked), `o` being the boxed value directly for 1 key, `c.joinKey(a, b)` for 2 keys, or a left-nested `joinKey` tree with leaves left-to-right and primitives boxed for 3+ keys (settled in K3, §9) | `KEY` is a constant; the start has one end on every path from it, in the same branch, with only the block's region between, and no `return`, `break` or `continue` leaves the region; the `joinKey` results are used only by the tree and the start; the block's value is unused | `key(k_1, ..) { body }` (`Stmt::ComposeKey`, §8, decided §11, D12), the keys the tree's leaves in order; the start, the end and the `joinKey` calls removed | an early `return` inside `key` (emits `endMovableGroup()` before returning) or other exit from inside the region, a used value, a start without its end on some path: the unit is Java (`compose: key: <what>`) |
 | composable lambda | `rememberComposableLambda(KEY, tracked, block, c)` / `composableLambda(c, KEY, tracked, block)` / `composableLambdaInstance(KEY, tracked, block)`, `block` the creation at that one site of a lambda class of §4.3; or a getter call of a singleton holder (the next row) | `KEY` and `tracked` are constants (they have no source meaning, prior art §15.4); the creation has no other use | the block as a `@Composable` lambda (`KLambda::composable`, its `origin` the block's class), folded by §4.3's `fold_at_site`; the wrapper call removed | none |
+| composable lambda (bare) | `C.INSTANCE` or `new C(captures)`, `C` a lambda class whose bridge boxes its typed method's result into a value class (`@Composable () -> Color`: `invoke-<hash>` returns the `long`), with no factory call around it | `C` is created at one site of its unit and holds nothing but the captures | the typed method's body as a `@Composable` lambda, each result boxed by the bridge's `box-impl` (`origin` `KotlinClass`: the verifier lowers its creation as any lambda's) | none; a class that does not fold prints its typed method with the `Composer` parameter when that calls no composable |
 | singleton holder | the plugin's `ComposableSingletons$<File>Kt` (prior art §15.1), by shape: a `k = 3` (`SyntheticClass`, not `k = 1` `object`) class in its own `UnitId` in the same package and `.kt` `SourceFile`, whose fields other than `INSTANCE` are each set once in its `<clinit>`, after `INSTANCE`, by `composableLambdaInstance(KEY, tracked, new C())` followed by `Op::CheckCast` to `FunctionN` before `sput-object` with `C` a lambda class of §4.3 that captures nothing, and whose methods other than `<clinit>` and its constructor each only return one of those fields (the *getters*) (settled in K3, §9) | every getter is called at exactly one site (`xrefs`, with `StagePlan::added_refs`), on `INSTANCE`, in a method of a unit of the holder's file group (§1.3) that the plan makes Kotlin; nothing else names the holder or its fields | each getter call prints as the composable lambda of its block class `C` (the previous row); the holder is hidden (`KotlinHide::ComposeSingletons`) and prints nothing, since the plugin writes it again from the printed lambdas, under the same name, for the same file; a unit holding only the holder prints no text | a getter called at no site or at several, a site in a Java unit or in another file group: the holder's unit and every unit naming it are Java (`compose: singletons`), since a printed holder would clash with the one the plugin writes |
 | composable call | a call whose last arguments are `c`, the `$changed` mask expressions and, for a callee with defaults, its `$default` masks; or `invoke` of a `Function` family interface on a value whose Kotlin type is a function type the metadata annotates `@Composable` (`KmType::annotations` holds `androidx/compose/runtime/Composable`), with `c` and the boxed mask (`Integer.valueOf`) as its last arguments (`content()` for `content: @Composable () -> Unit` compiles so, checked) | the callee is a composable (by metadata, a program method in a unit the plan makes Kotlin or a `--kotlin-lib` declaration), or the value's type is such a function type; each `$default` mask is a constant (indexing value parameters only, skipping context parameters and extension receiver), and each omitted defaulted argument passes the zero value of its JVM type (settled in K3, §9) | the call without the Composer and masks and without the arguments whose `$default` bit is set (`KCall::composable`, its `args` the others; for a function value, the invocation `content()`, whose `KFunType::composable` is set) | a callee that is not a composable by metadata, or lies in a Java unit; a `$default` mask that is not a constant: the unit is Java |
 | stability field | a `public static final int $stable` field, in a class with metadata, that the metadata does not name, never written or written once in `<clinit>` by a constant (or with that constant as its DEX static value); the plugin adds it to every public class of a module it compiles, composable or not (`class Model(val name: String)` gets `$stable` never written, `class Unstable(var x: Int)` gets `$stable = 8` in `<clinit>`, checked) | under elision (the default): the unit is compiled with the plugin, which writes the field again with the stability it infers | under elision: hidden (`KotlinHide::ComposeStability`), listed in the report as a Compose regeneration; the class's methods are not marked, since the field is not code. Under `--compose-plain` (no plugin): printed as `` const val `$stable`: Int = v `` in the class's companion object (one added when the class has none, an addition §5.2 allows), which kotlinc compiles to a `public static final int $stable` field of the class with that constant (checked) | under `--compose-plain`, a `$stable` written by anything but one constant: the unit is Java (reason `compose`) |
@@ -1200,7 +1239,7 @@ Volume: 75,269 properties in mobywatel's metadata, 282 lateinit, 1,693 const. Pr
 | pass | shape | exact when | rewrite | refused |
 |---|---|---|---|---|
 | property | a `KmProperty` with its backing field and accessors resolved (§2.1), or, without a property in the metadata, a field with a getter `return this.f` (`return C.f` for static) and optionally a setter `[check;] this.f = p; return` | the accessors have the default shape (getter only reads, setter only stores, the parameter check of §4.8 allowed); the field is written only by the setter, the constructors and initialisers (and the class's own code when the property is private); in the class's own code every read and write uses the form kotlinc uses for the printed property (field access for a private property with default accessors, the accessor otherwise) | `val x: T` / `var x: T`; accessors and field hidden into the property; accessor calls print as property reads and writes (`o.x`, `o.x = v`); `private set` when the setter is private | a getter with any other code (it is a custom accessor, row below) |
-| custom accessor | a `KmProperty` whose getter or setter has another body | the metadata marks the accessor non-default | `val x: T get() = ..` / `set(v) { .. }`, `field` for the backing field (`ExprKind::BackingField`, §8, valid only inside the property's own accessors) | a backing field that a constructor or initialiser also stores directly, where the printed store would run the custom setter (`backing field stored by a constructor`; checked by `verify_kotlin` as `BackingFieldAssignedInInit`); the remaining `custom getter references backing field` and `custom setter references backing field` refusals (14 and 44 on mobywatel) |
+| custom accessor | a `KmProperty` whose getter or setter has another body | the metadata marks the accessor non-default | `val x: T get() = ..` / `set(v) { .. }`, `field` for the backing field (`ExprKind::BackingField`, §8, valid only inside the property's own accessors) | a backing field that a constructor or initialiser also stores directly, where the printed store would run the custom setter (`backing field stored by a constructor`; checked by `verify_kotlin` as `BackingFieldAssignedInInit`); the remaining `custom getter references backing field` and `custom setter references backing field` refusals (14 and 44 on mobywatel); an accessor whose JVM name Kotlin cannot give (R8 renamed it and it is open or overrides), also where the class's own metadata omits the property |
 | lateinit | a getter `if (this.f == null) throwUninitializedPropertyAccessException("x"); return this.f` (with R8's dead `return null` after the throw or not), or, where R8 inlined the role (§2.2), `if (f != null) return f; throw new X("lateinit property x has not been initialized")` with the message folded into one constant and `X` the role's inlined exception class, and a public field (kotlinc makes it so, prior art §3.2) | the metadata marks it lateinit, or the shape and the string `"x"` equal the property's name | `lateinit var x: T`; `this::x.isInitialized` (`::x.isInitialized` at top level; `ExprKind::IsInitialized`, §8) for a bare null test of the field in the class's own code outside its accessors | none |
 | `const` | a static final field with a DEX static value and a `KmProperty` marked const | always | `const val X = v` in the object, companion or file; uses already inlined | none |
 | `@JvmField` | a public field with no accessors and a `KmProperty` whose JVM flags mark it | always | `@JvmField val x` | none |
@@ -1461,7 +1500,12 @@ star projections `List<*>` (legalise casts where a raw use needs more, §3.3), w
 
 Nullability (§2.3) prints as follows.
 
-- **Declarations from metadata** print the metadata's types exactly, `?` included.
+- **Declarations from metadata** print the metadata's types exactly, `?` included. The
+  exception is a value class: a parameter, result, receiver or property whose JVM type is the
+  class's underlying type prints that type (`position: Long`), since the JVM code around it
+  holds the value unboxed with no trace of the class, and a declaration typed by the class
+  would get a mangled JVM name. A slot of the class itself (`Color?`, a type argument) prints
+  the class.
 - **Locals.** A `val`/`var` with an initialiser prints without a type when the
   initialiser's Kotlin type is the variable's (this keeps platform types, which Kotlin has
   no syntax for). A variable that needs an explicit type (declared before its first
@@ -1488,19 +1532,41 @@ Nullability (§2.3) prints as follows.
   form (an override whose `Object`-erased type-parameter parameters cannot be typed exactly,
   such as the `ObservableProperty` objects regenerated from `Delegates.observable`, then
   fails kotlinc with `NOTHING_TO_OVERRIDE`).
-- **Parameters of a static method without metadata** (`check/param_null.rs`) print `T` instead
-  of `T?` when `null` cannot get past the start of the body: every run dereferences the
-  parameter (a call or field receiver, `!!`, an array length) or passes it to a parameter
-  declared non-null, reading its IR in order up to the first call, creation, store, cast,
-  branch, handler or static read of another class and no further. A call of a static method or
-  constructor counts only when no static initialiser can run before the callee sees its
-  arguments. No other Kotlin unit calls the method, no method handle names it, and every call
-  in the unit passes a value the type tables know non-null (§2.3); one that may pass `null`
-  keeps the parameter `T?`, and with it those that relied on it. The rule reads the IR and the
-  declarations, never the AST, so every round of `finish` gives the same answer. Raw `FunctionN` parameters are
-  left to `refine_private_r8_helpers`. The descriptor is unchanged; kotlinc adds a parameter
-  check to a non-private function, which the verifier counts as `param-check-added`
-  (`docs/VERIFY.md` §3.10).
+- **Members without metadata known never to hold `null`** (`check/param_null.rs`) print `T`
+  instead of `T?`:
+  - a parameter of a static method, a constructor, a private method or a method of a `final`
+    class that overrides nothing, when only this unit's code calls the method and each call
+    passes a value known to be non-null;
+  - such a parameter when `null` cannot get past the start of the body: every run dereferences
+    it (a call or field receiver, `!!`, an array length) or passes it to a parameter declared
+    non-null, reading the IR in order up to the first call, creation, store, branch, handler or
+    static read of another class and no further. A call of a static method or constructor counts
+    only when no static initialiser can run before the callee sees its arguments, and a cast of
+    another parameter ends the search, since it could throw first. No other Kotlin unit calls
+    the method, no method handle names it, and every call in the unit passes a value known to be
+    non-null or one that can take a check of its own (§3.3);
+  - a `final` instance field whose every store, all in this unit, stores such a value, and which
+    every constructor stores before it uses `this` otherwise; a `final` static field its class's
+    `<clinit>` stores such a value in (a read of it proves nothing: an initialisation cycle can
+    see it unset);
+  - what a static method returns, when every `return` gives such a value.
+
+  A value is known to be non-null by the type tables (§2.3), or because it comes from another of
+  these. The parameter of a method printed without a Kotlin declaration counts only when it
+  prints `T`, whatever a lambda class's metadata says, and a value the metadata declares with a
+  type parameter never does: `fun <T> f(x: T)` takes `null` for a nullable `T`. All are assumed and those with a call,
+  store or `return` that may give `null` are dropped until none is left to drop. The rule reads
+  the IR and the declarations, never a body's AST, so every round of `finish` gives the same
+  answer. Raw `FunctionN` types are left to `refine_private_r8_helpers`. The descriptor is
+  unchanged; kotlinc adds a parameter check to a non-private function, which the verifier counts
+  as `param-check-added` (`docs/VERIFY.md` §3.10).
+- **Overrides without metadata**, such as the `Object`-erased bridge to a method R8 gave another
+  name, take the nullability of the Kotlin function they override (`check/super_null.rs`: found
+  by its JVM signature in the metadata of a supertype, or as a `FunctionN`'s function, with the
+  class's type arguments put in): a parameter prints `T` when `null` cannot get past the start of
+  the body by the rule above, a return type when every `return` is known to be non-null. When a
+  non-null parameter has no such proof the override stays as it was. A Java supertype leaves
+  both open.
 - **Mapped collections in casts and type tests** print read-only (`as List<*>`,
   `is Collection<*>`), by §3.3's cast rule.
 
@@ -1961,6 +2027,8 @@ Stmt += ForIn { var: LocalId, range: Expr, body: Body, label: Option<Label> }  /
         // `val`/`var` is !LocalDecl::is_final; `!is` is Unary { Not, InstanceOf } printed `x !is T`
       | ComposeKey { keys: [Expr], body: Body }          // key(k_1, ..) { body } (§4.4, §11 D12)
 LocalDecl += kotlin: Option<(KType, KNull, bool /* explicit type: §4.8's checked position, §5.3 */)>
+FieldAst  += kotlin_non_null: bool                   // prints `T` without metadata (§5.3)
+MethodAst += kotlin_ret_non_null: bool               // returns `T` without metadata (§5.3)
 NameHint  += Metadata(Box<str>) | DebugMetadata(Box<str>) | Intrinsic(Box<str>) | ToString(Box<str>)
                                                         // §2.4 sources 2, 4, 5, 6
 

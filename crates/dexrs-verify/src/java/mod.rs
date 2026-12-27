@@ -236,11 +236,8 @@ impl<'a> JavaUnitCx<'a> {
                     }
                     JavaFold::EnumArray { field } => {
                         // A copy stands for the array only when all code just reads it.
-                        if crate::canon::kept_field_is_readonly(
-                            *field,
-                            &canon_ctx(c.ty),
-                            unit_fuel,
-                        ) == Some(true)
+                        if crate::canon::kept_field_is_readonly(*field, &canon_ctx(c.ty), unit_fuel)
+                            == Some(true)
                         {
                             enum_arrays.insert(c.id, *field);
                         }

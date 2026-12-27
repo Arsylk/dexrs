@@ -426,6 +426,12 @@ impl<'a> Printer<'a> {
                 };
                 self.expr_paren_in(x, signed || self.prec_of(x) < P_UNARY, ctx);
             }
+            ExprKind::InstanceOf { e: x, ty } if self.unreifiable(ty) => {
+                self.ty_nav(ty, TyMode::Raw, NavKind::InstanceOf);
+                self.out.w(".class.isInstance(");
+                self.expr(x, 0);
+                self.out.w(")");
+            }
             ExprKind::InstanceOf { e: x, ty } => {
                 self.expr(x, P_RELATIONAL);
                 self.out.w(" instanceof ");
@@ -496,6 +502,7 @@ impl<'a> Printer<'a> {
                         if name == "<init>" {
                             self.out.w_nav("new", NavKind::New, NavTarget::Method(*m));
                         } else {
+                            self.original_name(self.aliases.external_method(*m));
                             self.ident_nav(name, NavKind::Call, NavTarget::Method(*m));
                         }
                     }
@@ -621,6 +628,7 @@ impl<'a> Printer<'a> {
                 }
             }
         }
+        self.original_name(self.aliases.external_field(field));
         self.ident_nav(name, nav_kind, NavTarget::Field(field));
     }
 
@@ -675,12 +683,13 @@ impl<'a> Printer<'a> {
             }))
             && type_args.is_empty()
             && !restricted;
-        self.call_qualifier(recv, class, own);
+        self.call_qualifier(recv, class, method, own);
         if !type_args.is_empty() {
             self.ty_list(type_args);
         }
         if let Some(m) = method {
             let name = self.aliases.method_name(self.symbols, m);
+            self.original_name(self.aliases.external_method(m));
             self.ident_nav(name, NavKind::Call, NavTarget::Method(m));
         } else {
             if let InvokeTarget::CallSite(site) = target {
@@ -705,7 +714,7 @@ impl<'a> Printer<'a> {
         let own = (self.is_current(class) || self.this_call_unqualified(recv, name))
             && type_args.is_empty()
             && name != "yield";
-        self.call_qualifier(recv, Some(class), own);
+        self.call_qualifier(recv, Some(class), None, own);
         if !type_args.is_empty() {
             self.ty_list(type_args);
         }
@@ -773,8 +782,15 @@ impl<'a> Printer<'a> {
     /// What precedes a called method's name: `super.` or `Iface.super.` for a `super`
     /// receiver, nothing for a call on `this` of the class being printed (`own`), the
     /// receiver and `.` otherwise, and for a static call outside the class being printed
-    /// the qualifier of class `class`.
-    fn call_qualifier(&mut self, recv: Option<&'a Expr>, class: Option<TypeId>, own: bool) {
+    /// the qualifier of class `class`. Where `Iface.super` cannot name `method`, the
+    /// supertype the environment recorded for it stands there.
+    fn call_qualifier(
+        &mut self,
+        recv: Option<&'a Expr>,
+        class: Option<TypeId>,
+        method: Option<dexrs_model::MethodId>,
+        own: bool,
+    ) {
         match recv {
             Some(r) if matches!(r.kind, ExprKind::Super) => {
                 let start = self.out.start();
@@ -782,7 +798,11 @@ impl<'a> Printer<'a> {
                     self.current_class()
                         .is_some_and(|k| k.interfaces.iter().any(|i| i.class_id() == Some(*c)))
                 });
-                if let Some(i) = iface {
+                let via = self
+                    .current_class()
+                    .zip(method)
+                    .and_then(|(k, m)| self.env.super_via(k.ty, m));
+                if let Some(i) = iface.and_then(|i| via.unwrap_or(Some(i))) {
                     self.class_ref(i, false);
                     self.out.w(".");
                 }

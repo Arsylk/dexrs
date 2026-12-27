@@ -3,11 +3,14 @@
 
 use std::collections::BTreeMap;
 
+use dexrs_ir::InvokeKind;
 use dexrs_model::{ClassDef, ClassId, FieldId, MethodId, Program, TypeId};
 use rayon::prelude::*;
 
 use crate::error::Error;
-use crate::km::{JvmFieldSignature, JvmMethodSignature, KmClassKind, KmFunction, KmProperty};
+use crate::km::{
+    JvmFieldSignature, JvmMethodSignature, KmClassKind, KmFunction, KmProperty, KmType,
+};
 use crate::metadata::{KotlinClassMetadata, KotlinMetadata};
 
 /// What one class's `kotlin.Metadata` gave.
@@ -64,9 +67,25 @@ pub struct MetadataIndex {
     /// `FileFacade` / `MultiFileClassPart` classes, keyed by descriptor package prefix
     /// (`type_desc.rsplit_once('/').map_or("", |(p, _)| p)`).
     facade_ext_props_by_pkg: BTreeMap<Box<str>, Vec<Box<str>>>,
+    /// The facade class of each multi-file part whose facade the program holds.
+    part_facades: BTreeMap<ClassId, TypeId>,
+    /// The underlying type of each value class, as its metadata gives it.
+    value_classes: BTreeMap<TypeId, KmType>,
 }
 
 impl MetadataIndex {
+    /// The facade class (k = 4) of multi-file part `part`, when the program holds it.
+    #[must_use]
+    pub fn facade_of_part(&self, part: ClassId) -> Option<TypeId> {
+        self.part_facades.get(&part).copied()
+    }
+
+    /// The program's value classes with their underlying types.
+    #[must_use]
+    pub(crate) const fn value_classes(&self) -> &BTreeMap<TypeId, KmType> {
+        &self.value_classes
+    }
+
     /// The decoded metadata of `class`, `None` when it has none or it failed to decode.
     #[must_use]
     pub fn metadata(&self, class: ClassId) -> Option<&KotlinClassMetadata> {
@@ -232,6 +251,24 @@ fn own_method(program: &Program<'_>, class: TypeId, sig: &JvmMethodSignature) ->
     (def.ty == class).then_some(m)
 }
 
+/// The method the program calls as `facade`'s, a multi-file facade, for the declaration of
+/// part `part` with signature `sig`: the facade's own forwarder or, where the facade extends its
+/// parts (`-Xmultifile-parts-inherit`, as kotlinc compiles the standard library), the reference
+/// that finds the part's method through the superclass chain.
+fn facade_method(
+    program: &Program<'_>,
+    facade: TypeId,
+    part: ClassId,
+    sig: &JvmMethodSignature,
+) -> Option<MethodId> {
+    own_method(program, facade, sig).or_else(|| {
+        let s = program.symbols();
+        let m = s.lookup_method(facade, &sig.name, s.lookup_proto_desc(&sig.descriptor)?)?;
+        let (found, _) = program.resolve_method_def(m, InvokeKind::Static)?;
+        (found == part).then_some(m)
+    })
+}
+
 /// The field of `class` (its own definition) with JVM signature `sig`.
 fn own_field(program: &Program<'_>, class: TypeId, sig: &JvmFieldSignature) -> Option<FieldId> {
     let s = program.symbols();
@@ -292,6 +329,14 @@ pub(crate) fn build(program: &Program<'_>) -> MetadataIndex {
     for (c, m) in read {
         if let ClassMeta::Failed(e) = &m {
             *index.errors.entry(error_kind(e)).or_insert(0) += 1;
+        }
+        if let ClassMeta::Decoded(d) = &m {
+            if let (KotlinMetadata::Class(k), Some(def)) = (&d.metadata, program.get_class_by_id(c))
+            {
+                if let (true, Some(under)) = (k.flags.is_value(), &k.inline_class_underlying_type) {
+                    index.value_classes.insert(def.ty, under.clone());
+                }
+            }
         }
         index.classes.insert(c, m);
     }
@@ -355,6 +400,46 @@ pub(crate) fn build(program: &Program<'_>) -> MetadataIndex {
         }
     }
 
+    // R8 renames the part names a facade lists and leaves the facade name of the parts, so a
+    // part whose named facade is not found belongs to the one facade of its package listing it.
+    let mut listed: BTreeMap<ClassId, Option<TypeId>> = BTreeMap::new();
+    for (&c, m) in &index.classes {
+        let ClassMeta::Decoded(m) = m else { continue };
+        let KotlinMetadata::MultiFileClassFacade(parts) = &m.metadata else {
+            continue;
+        };
+        let Some(def) = program.get_class_by_id(c) else {
+            continue;
+        };
+        let pkg = desc_package(program.symbols().type_desc(def.ty));
+        for part in parts {
+            let desc = crate::class_descriptor(part);
+            let part = program
+                .symbols()
+                .lookup_type(&desc)
+                .and_then(|t| program.class_id(t))
+                .filter(|p| {
+                    desc_package(&desc) == pkg
+                        && matches!(
+                            index.metadata(*p).map(|pm| &pm.metadata),
+                            Some(KotlinMetadata::MultiFileClassPart { .. })
+                        )
+                });
+            if let Some(p) = part {
+                listed
+                    .entry(p)
+                    .and_modify(|f| *f = None)
+                    .or_insert(Some(def.ty));
+            }
+        }
+    }
+    for (part, facade) in listed {
+        if let Some(f) = facade {
+            part_facade.entry(part).or_insert(f);
+        }
+    }
+
+    index.part_facades = part_facade;
     let per_class: Vec<Collector> = index
         .classes
         .par_iter()
@@ -368,7 +453,7 @@ pub(crate) fn build(program: &Program<'_>) -> MetadataIndex {
             if let Some(outer) = companion_outer.get(c) {
                 own_fields.push(*outer);
             }
-            let facade = part_facade.get(c).copied();
+            let facade = index.part_facades.get(c).copied();
             Some(collect(
                 program,
                 *c,
@@ -476,7 +561,7 @@ fn collect(
         let d = decl(MemberDeclKind::Function(i as u32));
         col.method(program, own_methods, d, f.signature.as_ref());
         if let (Some(fty), Some(sig)) = (facade, f.signature.as_ref()) {
-            if let Some(fm) = own_method(program, fty, sig) {
+            if let Some(fm) = facade_method(program, fty, class, sig) {
                 col.methods.push((fm, d));
             }
         }
@@ -508,7 +593,7 @@ fn collect(
             let d = decl(kind);
             col.method(program, own_methods, d, sig);
             if let (Some(fty), Some(sig)) = (facade, sig) {
-                if let Some(fm) = own_method(program, fty, sig) {
+                if let Some(fm) = facade_method(program, fty, class, sig) {
                     col.methods.push((fm, d));
                 }
             }

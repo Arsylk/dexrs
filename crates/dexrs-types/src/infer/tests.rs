@@ -1086,6 +1086,62 @@ fn returns_and_narrow_returns() {
 // ---- §3: phis and repair 4 ----
 
 #[test]
+fn a_phi_of_zeros_becomes_a_constant_typed_at_each_use() {
+    let p = program("java-types.dex");
+    let ids = Ids { p: &p };
+    let m = own(&ids);
+    let mut b = Build::new(m);
+    let z = b.param(TypeHint::Exact(ids.ty("Z")));
+    let (e, l, r, j) = diamond(&mut b);
+    branch(&mut b, e, z, l, r);
+    let zeros = [b.i32(l, 0), b.i32(r, 0)];
+    let one = b.i32(r, 1);
+    b.goto(l, j);
+    b.goto(r, j);
+    let (all, alli) = b.phi(j, TypeHint::Int32);
+    let (some, somei) = b.phi(j, TypeHint::Int32);
+    b.b.set_phi_args(alli, &zeros);
+    b.b.set_phi_args(somei, &[zeros[0], one]);
+    // Read as an int and as a reference: one value has no such type.
+    let sum = b.op(j, TypeHint::Prim(Prim::Int), |dst| Op::Binary {
+        dst,
+        op: BinOp::Add,
+        kind: NumKind::Int,
+        lhs: all,
+        rhs: some,
+    });
+    let _ = sum;
+    b.term(j, Terminator::Return(Some(all)));
+    let mut ir = b.finish();
+    assert_eq!(crate::fold_zero_phis(&mut ir), 1);
+    dexrs_ir::verify(&ir).unwrap();
+    assert!(matches!(ir.inst(alli).unwrap().op, Op::Const { dst, .. } if dst == all));
+    assert!(ir.inst(somei).unwrap().op.is_phi());
+    assert_eq!(crate::fold_zero_phis(&mut ir), 0);
+    let decl = declared(
+        m,
+        vec![prim(Prim::Boolean)],
+        ids.class("Ljava/lang/String;"),
+    );
+    let t = infer(&p, &ir, &decl);
+    let add = ir.value(sum).unwrap().def.inst().unwrap();
+    assert_eq!(
+        t.const_use(UseSite {
+            at: UseAt::Inst(add),
+            slot: 0
+        }),
+        Some(&prim(Prim::Int))
+    );
+    assert_eq!(
+        t.const_use(UseSite {
+            at: UseAt::Term(j),
+            slot: 0
+        }),
+        Some(&Type::Null)
+    );
+}
+
+#[test]
 fn phis_join_their_operands() {
     let p = program("java-types.dex");
     let ids = Ids { p: &p };

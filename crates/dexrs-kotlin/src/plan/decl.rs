@@ -41,6 +41,9 @@ pub(crate) fn kotlin_decl(
     // Determine whether `m` is static (`this` occupies `params[0]` for instance methods).
     let is_static = if let Some((class, idx)) = program.method_def(m) {
         class.methods.get(idx).is_some_and(|d| d.access.is_static())
+    } else if index.method(m).is_some() {
+        // A multi-file facade's reference to its superclass part's function.
+        true
     } else if let Some(st) = library.method_is_static(symbols, m) {
         st
     } else {

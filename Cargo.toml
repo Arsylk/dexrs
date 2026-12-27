@@ -106,12 +106,14 @@ debug = 1
 inherits = "release"
 
 # The release test steps of scripts/check.sh (the heavy whole-corpus oracles, dexrs-deobf's
-# tests and the apk tests) build with `cargo test --profile release-test`: the release profile
-# (opt-level 3, debug assertions and overflow checks off) without LTO and with more codegen
-# units, which builds about 3.5 times faster. `cargo build --release`, the shipped binary that
-# the neutrality check runs, keeps `release` (docs/TESTING.md, "Profiles").
+# tests and the apk tests) build with `cargo test --profile release-test`: optimised
+# (opt-level 2, debug assertions and overflow checks off) without LTO, with incremental
+# compilation and more codegen units for fast iteration. `cargo build --release`, the shipped
+# binary built for releases and CI, keeps `release` (docs/TESTING.md, "Profiles").
 [profile.release-test]
 inherits = "release"
+opt-level = 2
 lto = false
-codegen-units = 16
+codegen-units = 64
+incremental = true
 debug = "line-tables-only"

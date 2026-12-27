@@ -162,6 +162,27 @@ impl Env {
         }
     }
 
+    /// Keeps, of the locals `assigned` in the branches of an `if`, those not `null` at the end
+    /// of every branch that completes (`ends`): kotlinc merges the branches' smart casts, so
+    /// `if (x == null) { x = T() }; f(x)` compiles.
+    pub(crate) fn keep_non_null(
+        &mut self,
+        assigned: &BTreeSet<LocalId>,
+        ends: &[&Self],
+        cx: &Cx<'_, '_>,
+    ) {
+        for &l in assigned {
+            let non_null = ends.iter().all(|e| match e.fact(l) {
+                Some(Fact::NotNull) => true,
+                Some(Fact::Narrow(k)) => k.null == Null::NotNull,
+                None => false,
+            });
+            if non_null {
+                self.add(l, Fact::NotNull, cx);
+            }
+        }
+    }
+
     /// Drops smart-cast facts for any local mutated anywhere in the enclosing body (used when
     /// entering a non-inline lambda body, matching kotlinc's capturing-closure rule).
     pub(crate) fn without_mutated(&self, cx: &Cx<'_, '_>) -> Self {

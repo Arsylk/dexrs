@@ -2336,7 +2336,10 @@ fn lower_call<'a>(
                             }
                             match lca {
                                 Some(s) if s != obj_ty => common_elem_ty = Some(s),
-                                _ => same_elem_ty = false,
+                                _ => match common_interface(low.cx.program, prev, et) {
+                                    Some(i) => common_elem_ty = Some(i),
+                                    None => same_elem_ty = false,
+                                },
                             }
                         }
                     }
@@ -2346,13 +2349,20 @@ fn lower_call<'a>(
             }
             elem_vals.push(ev);
         }
-        let alloc_arr_tid = if comp_desc == "Ljava/lang/Object;" && same_elem_ty {
-            common_elem_ty
-                .and_then(|et| symbols.lookup_type(&format!("[{}", symbols.type_desc(et))))
-                .unwrap_or(arr_param_tid)
-        } else {
-            arr_param_tid
+        // An explicit type argument is `T`, and kotlinc allocates its array: `listOf<Any>(1, f)`.
+        let explicit = match call_type_args {
+            [t] if comp_desc == "Ljava/lang/Object;" => t.class_id(),
+            _ => None,
         };
+        let alloc_arr_tid =
+            if comp_desc == "Ljava/lang/Object;" && (same_elem_ty || explicit.is_some()) {
+                explicit
+                    .or(common_elem_ty)
+                    .and_then(|et| symbols.lookup_type(&format!("[{}", symbols.type_desc(et))))
+                    .unwrap_or(arr_param_tid)
+            } else {
+                arr_param_tid
+            };
         let len_v = low
             .ssa
             .emit_const(
@@ -4469,6 +4479,14 @@ fn lower_cast<'a>(
     } else {
         lower_expr(low, inner, true, fuel)?
     };
+    // `(int) obj` of a lambda's parameter: the implementation method it is lowered into takes
+    // the `int`, which the lambda class or the metafactory unboxed before the call.
+    if let (JType::Prim(p), true) = (target_ty, inner.ty.is_reference()) {
+        let have = low.ssa.val_type(val);
+        if have.is_some_and(|t| low.cx.symbols().prim(t) == Some(*p)) {
+            return Ok(val);
+        }
+    }
     match (&inner.ty, target_ty) {
         (JType::Prim(_), _) | (_, JType::Prim(_)) => {
             convert_value(low, val, &inner.ty, target_ty, prov, fuel)
@@ -5543,6 +5561,8 @@ fn collect_lambda_captures(
     enclosing_locals: &[dexrs_ast::LocalDecl],
     fuel: &mut Fuel,
 ) -> Result<Vec<LocalId>, Unverified> {
+    // What the body declares, the lambdas nested in it included (a local has one id in the
+    // whole method), is no capture.
     let mut declared = std::collections::BTreeSet::new();
     for &p in params {
         declared.insert(p);
@@ -5553,7 +5573,7 @@ fn collect_lambda_captures(
         LambdaBody::Expr(e) => {
             collect_locals_iter(
                 vec![LocalWalk::Expr(e)],
-                &declared,
+                &mut declared,
                 &mut seen,
                 &mut used,
                 fuel,
@@ -5563,7 +5583,7 @@ fn collect_lambda_captures(
             collect_stmt_decls_iter(stmts, &mut declared, fuel)?;
             collect_locals_iter(
                 vec![LocalWalk::Stmts(stmts)],
-                &declared,
+                &mut declared,
                 &mut seen,
                 &mut used,
                 fuel,
@@ -5618,7 +5638,7 @@ fn collect_stmt_decls_iter(
 /// Iterative, fuel-bounded pre-order traversal collecting free locals in deterministic source order.
 fn collect_locals_iter<'a>(
     mut stack: Vec<LocalWalk<'a>>,
-    declared: &std::collections::BTreeSet<LocalId>,
+    declared: &mut std::collections::BTreeSet<LocalId>,
     seen: &mut std::collections::BTreeSet<LocalId>,
     out: &mut Vec<LocalId>,
     fuel: &mut Fuel,
@@ -5656,12 +5676,12 @@ fn collect_locals_iter<'a>(
                 for ch in expr_buf.drain(..) {
                     children.push(LocalWalk::Expr(ch));
                 }
-                if let ExprKind::Lambda {
-                    body: LambdaBody::Block(stmts),
-                    ..
-                } = &e.kind
-                {
-                    children.push(LocalWalk::Stmts(stmts));
+                if let ExprKind::Lambda { params, body, .. } = &e.kind {
+                    declared.extend(params.iter().copied());
+                    if let LambdaBody::Block(stmts) = body {
+                        collect_stmt_decls_iter(stmts, declared, fuel)?;
+                        children.push(LocalWalk::Stmts(stmts));
+                    }
                 }
                 for ch in children.into_iter().rev() {
                     stack.push(ch);
@@ -5804,6 +5824,44 @@ fn elem_kind_of_desc(desc: &str) -> ElemKind {
         "J" | "D" => ElemKind::Wide,
         _ => ElemKind::Object,
     }
+}
+
+/// The one interface both `a` and `b` are, themselves or through their supertypes: the type
+/// kotlinc infers for the elements of `listOf(Loading, Content(..))` whose classes share only a
+/// sealed interface. `None` when there is none, or several of which none extends the others.
+fn common_interface(program: &dexrs_model::Program<'_>, a: TypeId, b: TypeId) -> Option<TypeId> {
+    const MAX_SUPERS: usize = 64;
+    let supers = |t: TypeId| {
+        let mut seen = std::collections::BTreeSet::from([t]);
+        let mut open = vec![t];
+        while let Some(cur) = open.pop() {
+            let Some(decl) = program.class_decl(cur) else {
+                continue;
+            };
+            for sup in decl
+                .superclass
+                .into_iter()
+                .chain(decl.interfaces.iter().copied())
+            {
+                if seen.len() < MAX_SUPERS && seen.insert(sup) {
+                    open.push(sup);
+                }
+            }
+        }
+        seen
+    };
+    let (of_a, of_b) = (supers(a), supers(b));
+    let shared: Vec<TypeId> = of_a
+        .intersection(&of_b)
+        .copied()
+        .filter(|&t| t != program.object_type())
+        .collect();
+    let mut lowest = shared
+        .iter()
+        .copied()
+        .filter(|&t| !shared.iter().any(|&u| u != t && supers(u).contains(&t)));
+    let first = lowest.next()?;
+    lowest.next().is_none().then_some(first)
 }
 
 #[cfg(test)]

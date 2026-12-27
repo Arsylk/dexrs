@@ -18,6 +18,8 @@
 //!   [`resolve_framework_method`] (`docs/DEOBF.md` §2.2).
 //! - [`DeclaredTypes`]: what a method declares about itself (its prototype taken
 //!   generically, its local bindings with their declared types, Kotlin facts).
+//! - [`fold_zero_phis`]: the IR step before inference that turns a phi of zeros into a
+//!   constant, which has a type per use.
 //! - [`infer`]: the constraints of `docs/TYPES.md` §3 solved by a worklist under a
 //!   [`Fuel`](dexrs_ir::Fuel) budget, repairs before conflicts, defaults and marks, into a
 //!   [`TypeTable`].
@@ -64,6 +66,7 @@ pub mod lattice;
 pub mod signature;
 mod sigs;
 mod table;
+mod zero;
 
 pub use declared::{DeclaredTypes, KotlinDecl, KotlinSlot};
 pub use error::{Error, Result};
@@ -78,9 +81,11 @@ pub use signature::{
 };
 pub use sigs::{
     ClassGeneric, ExternGeneric, FieldGeneric, GenericScope, IgnoreReason, IgnoredSignature,
-    MethodGeneric, SignaturesBuilder, SignedMember, TypeParam, UnitSignatures, erased_subtype,
+    MethodGeneric, PrintedDecls, SignaturesBuilder, SignedMember, TypeParam, UnitSignatures,
+    erased_subtype,
 };
 pub use table::{
     Conversion, ErasureCast, LocalCopy, Marks, Repair, RepairKind, TypeCounts, TypeTable, UseAt,
     UseSite,
 };
+pub use zero::fold_zero_phis;

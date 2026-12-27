@@ -1298,6 +1298,16 @@ pub(crate) fn expr_is_kotlin_non_null(
             let Some(fs) = symbols.get_field(*field) else {
                 return false;
             };
+            // Printed `T` without a declaration of its own (`docs/KOTLIN.md` §5.3).
+            let printed = low.cx.class_by_ty.get(&fs.class).is_some_and(|c| {
+                c.members.iter().any(|m| {
+                    matches!(m, dexrs_ast::MemberAst::Field(f)
+                        if f.id == *field && f.kotlin_non_null)
+                })
+            });
+            if printed {
+                return true;
+            }
             let Some(cls) = low.cx.program.class(fs.class) else {
                 return false;
             };
@@ -1369,6 +1379,10 @@ pub(crate) fn expr_is_kotlin_non_null(
             target: InvokeTarget::Method(mid),
             ..
         } => {
+            let printed = low.cx.method_by_id.get(mid);
+            if printed.is_some_and(|(_, m)| m.kotlin.is_none() && m.kotlin_ret_non_null) {
+                return true;
+            }
             if let Some(ms) = symbols.get_method(*mid) {
                 let cdesc = symbols.type_desc(ms.class);
                 if is_function_family_type(symbols, Some(kp), ms.class) {
@@ -1689,6 +1703,25 @@ fn lower_struct_eq<'a>(
 // StringTemplate
 // ---------------------------------------------------------------------------
 
+/// Whether evaluating `e` branches (a walk too deep counts as branching).
+fn has_branch(e: &Expr, depth: usize) -> bool {
+    if depth > dexrs_ast::MAX_DEPTH
+        || matches!(
+            e.kind,
+            ExprKind::Cond { .. }
+                | ExprKind::IfExpr { .. }
+                | ExprKind::When(_)
+                | ExprKind::Elvis { .. }
+                | ExprKind::SafeCall { .. }
+        )
+    {
+        return true;
+    }
+    let mut hit = false;
+    e.for_each_child(|c| hit = hit || has_branch(c, depth + 1));
+    hit
+}
+
 fn lower_string_template<'a>(
     low: &mut MethodLowerer<'a, '_>,
     parts: &'a [TemplatePart],
@@ -1721,7 +1754,17 @@ fn lower_string_template<'a>(
     // `new StringBuilder()` (important for exception edges!). Outside a `try` region,
     // `canon.rs` floats `new StringBuilder()` while preserving left-to-right `String.valueOf`
     // side-effect order (e.g. `outer[...] ${Tag(size)} ${sumOfInt(xs)}`).
-    let hoist_before_sb = low.ssa.in_catch_region();
+    //
+    // Compiled to `invokedynamic`, which d8 expands into the chain, every template evaluates its
+    // expressions first: a part that branches keeps the chain behind it, where no float reaches.
+    let indy = low
+        .cx
+        .unit
+        .kotlin
+        .as_ref()
+        .is_some_and(|k| k.concat == dexrs_ast::ConcatMode::Indy);
+    let branches = |p: &TemplatePart| matches!(p, TemplatePart::Expr(e) if has_branch(e, 0));
+    let hoist_before_sb = low.ssa.in_catch_region() || (indy && parts.iter().any(branches));
     let emit_sb_new =
         |low: &mut MethodLowerer<'a, '_>, fuel: &mut Fuel| -> Result<DraftVal, Unverified> {
             let sb = low
@@ -3502,6 +3545,27 @@ fn lower_kcall_with_recv<'a>(
             }
         }
     }
+    // An extension call whose declared result is a type parameter (`xs.getOrNull(1)`) returns its
+    // erasure, and kotlinc casts it to the argument, as for the same function called statically.
+    if !kc.suspend && !kc.composable && kc.default.is_none() && need_value && res_ty.is_reference()
+    {
+        let returns_param = kp
+            .decl_of_method(kc.target)
+            .and_then(|d| kp.index().function(d))
+            .is_some_and(|f| {
+                matches!(
+                    f.return_type.classifier,
+                    dexrs_kotlin::km::KmClassifier::TypeParameter(_)
+                )
+            });
+        if returns_param {
+            let raw = symbols
+                .get_method(target_mid)
+                .and_then(|ms| symbols.get_proto(ms.proto))
+                .map(|p| p.ret);
+            return maybe_erasure_cast(low, res, raw, res_ty, prov, fuel);
+        }
+    }
     // A `suspend` call returning a non-`Unit` reference type has JVM return type
     // `Ljava/lang/Object;`; kotlinc emits `check-cast` to the erased Kotlin return type at the
     // call site (except in a direct tail-call `return f()`). Derive the callee's declared Kotlin
@@ -4273,11 +4337,11 @@ fn lower_klambda<'a>(
     fuel: &mut Fuel,
 ) -> Result<DraftVal, Unverified> {
     let symbols = low.cx.symbols();
-    if lam.composable {
+    // A composable lambda of a plain lambda class is created as any other: no factory call.
+    if lam.composable && !matches!(lam.origin, LambdaOrigin::KotlinClass(_)) {
         let block_cid = match &lam.origin {
             LambdaOrigin::D8Class { class, .. }
             | LambdaOrigin::R8Group { class, .. }
-            | LambdaOrigin::KotlinClass(class)
             | LambdaOrigin::SuspendClass(class) => *class,
             _ => return Err(Unverified::NoLowering("composable lambda origin".into())),
         };

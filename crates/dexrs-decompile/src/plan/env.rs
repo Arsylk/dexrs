@@ -121,6 +121,9 @@ pub(crate) fn compute(program: &Program<'_>, aliases: &AliasTable) -> NameEnv {
             }
         }
     }
+    for (class, m, via) in super::headers::default_supers(program) {
+        env.add_super_via(class, m, via);
+    }
     env
 }
 
@@ -601,6 +604,7 @@ pub(crate) fn add_kotlin_facts(
                 matches!(
                     m.metadata,
                     dexrs_kotlin::KotlinMetadata::FileFacade(_)
+                        | dexrs_kotlin::KotlinMetadata::MultiFileClassFacade(_)
                         | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { .. }
                 )
             });

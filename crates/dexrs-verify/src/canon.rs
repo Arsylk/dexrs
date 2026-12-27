@@ -4307,7 +4307,6 @@ fn enum_entries_keeps_array(
     if let Some(&hit) = cache.enum_entries_keeps_array.borrow().get(&callee) {
         return Some(hit);
     }
-    if zz('B') { return zz_old_keeps(callee, ctx, cache, fuel); }
     let symbols = ctx.program.symbols();
     let is_ctor = is_ctor_method(symbols, callee);
     let mut kept_fields: BTreeSet<FieldId> = BTreeSet::new();
@@ -4449,7 +4448,11 @@ fn param_keeps_array(
 /// neither changes, returns nor leaks it ([`values_are_readonly_non_escaping`]): every
 /// method of its class when it is private, every method of the program that names it
 /// otherwise. A copy of the array in the field cannot then be told from it.
-pub(crate) fn kept_field_is_readonly(f: FieldId, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+pub(crate) fn kept_field_is_readonly(
+    f: FieldId,
+    ctx: &CanonCtx<'_>,
+    fuel: &mut Fuel,
+) -> Option<bool> {
     let program = ctx.program;
     let Some((cd, fi)) = program.field_def(f) else {
         return Some(false);
@@ -4870,8 +4873,7 @@ fn values_field_is_unshared(
         let own_init = symbols.get_method(site.method).is_some_and(|ms| {
             ms.class == enum_ty && symbols.get_string(ms.name) == Some("<clinit>")
         });
-        if !own_init
-            && !is_enum_values_clone_method(site.method, enum_ty, arr_ty, fid, ctx, fuel)?
+        if !own_init && !is_enum_values_clone_method(site.method, enum_ty, arr_ty, fid, ctx, fuel)?
         {
             return Some(false);
         }
@@ -5069,7 +5071,7 @@ fn canonicalise_enum_entries_values_copy(
                     args,
                     ..
                 } if *kind == CanonInvokeKind::Static && args.len() == 1
-                    || !zz('C') && *kind == CanonInvokeKind::Direct
+                    || *kind == CanonInvokeKind::Direct
                         && args.len() == 2
                         && is_ctor_method(symbols, *s_mid) =>
                 {
@@ -12803,6 +12805,54 @@ impl NonNullOut {
     }
 }
 
+/// The blocks ending in `if (x == 0)` whose branches both lead straight to one block, each of
+/// whose phis takes the same value from both, or `0` from the branch where `x` is `0` and `x`
+/// from the other: `x` itself both times, so the branch decides nothing.
+fn null_select_ifs(c: &CanonIr, fuel: &mut Fuel) -> Option<BTreeSet<usize>> {
+    let mut out = BTreeSet::new();
+    for (bi, blk) in c.blocks.iter().enumerate() {
+        fuel.consume(1).ok()?;
+        let CanonTerm::If {
+            pred: CanonPred::Int(Cond::Eq),
+            lhs: x @ CanonOperand::Val(_),
+            rhs: zero @ CanonOperand::Const(CanonConst::I32(0)),
+            then_,
+            else_,
+        } = &blk.term
+        else {
+            continue;
+        };
+        let Some(target) = c.blocks.get(then_.index()).filter(|_| then_ == else_) else {
+            continue;
+        };
+        fuel.consume((target.preds.len() + target.phis.len()) as u64)
+            .ok()?;
+        // The `then` edge comes first.
+        let edges: Vec<usize> = (0..target.preds.len())
+            .filter(|&i| {
+                target
+                    .preds
+                    .get(i)
+                    .is_some_and(|p| p.block.index() == bi && !p.is_catch)
+            })
+            .collect();
+        let [null_edge, other] = edges.as_slice() else {
+            continue;
+        };
+        let decides_nothing =
+            target.phis.iter().all(
+                |phi| match (phi.args.get(*null_edge), phi.args.get(*other)) {
+                    (Some(a), Some(b)) => a == b || (a == zero && b == x),
+                    _ => false,
+                },
+            );
+        if decides_nothing {
+            out.insert(bi);
+        }
+    }
+    Some(out)
+}
+
 /// §3.2: Fuse `Compare` into `If`, fold constant `If`s, put constants on the right, and choose
 /// canonical polarity (never negating float predicates into complementary relations).
 fn canonicalise_conditions(
@@ -13130,6 +13180,8 @@ fn canonicalise_conditions(
     let has_phis: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
     let mut swapped_self_ifs: Vec<(CanonBlockId, CanonBlockId)> = Vec::new();
     let mut const_folded_ifs: Vec<(CanonBlockId, bool, CanonBlockId, CanonBlockId)> = Vec::new();
+    c.ensure_indices(indices_clean, fuel)?;
+    let null_selects = null_select_ifs(c, fuel)?;
 
     for (bi, blk) in c.blocks.iter_mut().enumerate() {
         fuel.consume(1).ok()?;
@@ -13251,6 +13303,12 @@ fn canonicalise_conditions(
                     const_folded_ifs.push((CanonBlockId(bi as u32), false, *then_, *else_));
                     continue;
                 }
+            }
+
+            // 4b'. `x == null ? null : x` is `x`.
+            if null_selects.contains(&bi) && *pred == CanonPred::Int(Cond::Eq) {
+                const_folded_ifs.push((CanonBlockId(bi as u32), false, *then_, *else_));
+                continue;
             }
 
             // 4c. A `boolean` compared with `1`.
@@ -14839,7 +14897,7 @@ fn canonicalise_field_accesses(
             };
             ctx.program
                 .field_def(*fid)
-                .filter(|(cls, _)| !ctx.is_clinit || !zz('E') && Some(cls.ty) != ctx.calling_class)
+                .filter(|(cls, _)| !ctx.is_clinit || Some(cls.ty) != ctx.calling_class)
                 .and_then(|(cls, idx)| cls.fields.get(idx))
                 .is_some_and(|fd| fd.access.is_static() && fd.access.is_final())
         };
@@ -15423,14 +15481,8 @@ fn canonicalise_field_accesses(
                         "<init>",
                         Some("()V"),
                     );
-                    let super_is_pure =
-                        super_is_object || is_pure_super_ctor(
-                            ctx,
-                            cache,
-                            &super_target,
-                            PURE_CTOR_DEPTH,
-                            fuel,
-                        );
+                    let super_is_pure = super_is_object
+                        || is_pure_super_ctor(ctx, cache, &super_target, PURE_CTOR_DEPTH, fuel);
                     let no_fin = class_has_no_finalizer(ctx, cls_ty, fuel);
                     let super_keeps_this = super_is_pure
                         || (no_fin && super_ctor_keeps_this(ctx, cache, &super_target, 6, fuel));
@@ -15440,9 +15492,10 @@ fn canonicalise_field_accesses(
                         && no_fin
                         && c.blocks.iter().enumerate().all(|(bi, b)| {
                             !matches!(b.term, CanonTerm::Return(_))
-                                && b.insts.iter().enumerate().all(|(ii, i)| {
-                                    (bi, ii) == (eb, sp) || !op_uses_val(&i.op, tv)
-                                })
+                                && b.insts
+                                    .iter()
+                                    .enumerate()
+                                    .all(|(ii, i)| (bi, ii) == (eb, sp) || !op_uses_val(&i.op, tv))
                         });
                     if throws_only {
                         if let Some(eblk) = c.blocks.get_mut(eb) {
@@ -23139,223 +23192,63 @@ mod tests {
         );
         assert!(c_cat.blocks[0].insts.is_empty());
     }
-}
 
-pub(crate) fn zz(c: char) -> bool { // ZZTOG
-    static F: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    F.get_or_init(|| std::env::var("W7OFF").unwrap_or_default()).contains(c)
-}
-#[allow(dead_code)]
-fn zz_old_keeps(
-    callee: MethodId,
-    ctx: &CanonCtx<'_>,
-    cache: &CanonCache,
-    fuel: &mut Fuel,
-) -> Option<bool> {
-    if let Some(&hit) = cache.enum_entries_keeps_array.borrow().get(&callee) {
-        return Some(hit);
-    }
-    let check = (|| -> Option<bool> {
-        let Some(ir) = (ctx.reference)(callee) else {
-            return Some(false);
+    /// `x == null ? null : x` decides nothing; the value from the wrong branch, or another
+    /// value, does.
+    #[test]
+    fn a_branch_selecting_a_value_or_its_own_null_decides_nothing() {
+        let x = CanonOperand::Val(CanonValueId(0));
+        let zero = CanonOperand::Const(CanonConst::I32(0));
+        let block = |phis, term, preds| CanonBlock {
+            phis,
+            exception: None,
+            insts: vec![],
+            term,
+            term_prov: CanonProv::Static("t"),
+            catches: vec![],
+            preds,
         };
-        fuel.consume(ir.insts.len() as u64 + ir.blocks.len() as u64 + 1)
-            .ok()?;
-        let [param] = ir.params.as_slice() else {
-            return Some(false);
+        let edge = || CanonPredEdge {
+            block: CanonBlockId(0),
+            is_catch: false,
         };
-        let symbols = ctx.program.symbols();
-        let collect_casts =
-            |ir: &MethodIr, root: dexrs_ir::ValueId| -> BTreeSet<dexrs_ir::ValueId> {
-                let mut vals = BTreeSet::from([root]);
-                loop {
-                    let mut grew = false;
-                    for b in &ir.blocks {
-                        for id in &b.insts {
-                            if let Some(inst) = ir.inst(*id) {
-                                if let Op::CheckCast { dst, obj, .. } = &inst.op {
-                                    if vals.contains(obj) {
-                                        grew |= vals.insert(*dst);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !grew {
-                        break;
-                    }
-                }
-                vals
+        let select = |args: [&CanonOperand; 2]| {
+            let c = CanonIr {
+                entry: CanonBlockId(0),
+                params: vec![CanonValueId(0), CanonValueId(1)],
+                blocks: vec![
+                    block(
+                        vec![],
+                        CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Eq),
+                            lhs: x.clone(),
+                            rhs: zero.clone(),
+                            then_: CanonBlockId(1),
+                            else_: CanonBlockId(1),
+                        },
+                        vec![],
+                    ),
+                    block(
+                        vec![CanonPhi {
+                            dst: CanonValueId(2),
+                            args: args.into_iter().cloned().collect(),
+                        }],
+                        CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(2)))),
+                        vec![edge(), edge()],
+                    ),
+                ],
+                value_count: 3,
+                def_block: vec![],
+                def_is_entry: vec![],
+                value_types: vec![None, None, None],
             };
-        let p_vals = collect_casts(&ir, *param);
-        for blk in &ir.blocks {
-            if blk.term.uses().iter().flatten().any(|u| p_vals.contains(u)) {
-                return Some(false);
-            }
-        }
-        let mut target: Option<(MethodId, usize)> = None;
-        for blk in &ir.blocks {
-            for &id in &blk.insts {
-                let Some(inst) = ir.inst(id) else {
-                    return Some(false);
-                };
-                if !ir.uses_of(inst).any(|u| p_vals.contains(&u)) {
-                    continue;
-                }
-                if matches!(inst.op, Op::CheckCast { .. }) {
-                    continue;
-                }
-                match &inst.op {
-                    Op::Invoke {
-                        kind: InvokeKind::Direct,
-                        target: InvokeTarget::Method(ctor_mid),
-                        args,
-                        dst: None,
-                    } if target.is_none()
-                        && symbols
-                            .get_method(*ctor_mid)
-                            .and_then(|ms| symbols.get_string(ms.name))
-                            == Some("<init>") =>
-                    {
-                        let op_args = ir.operands_of(*args);
-                        let at: Vec<usize> = (0..op_args.len())
-                            .filter(|idx| op_args.get(*idx).is_some_and(|v| p_vals.contains(v)))
-                            .collect();
-                        let fresh = op_args.first().and_then(|r| ir.value(*r)).is_some_and(|r| {
-                            matches!(
-                                r.def,
-                                dexrs_ir::Def::Inst(def_id)
-                                    if matches!(ir.inst(def_id).map(|x| &x.op), Some(Op::NewInstance { .. }))
-                            )
-                        });
-                        match at.as_slice() {
-                            [arg_idx] if *arg_idx > 0 && fresh => {
-                                target = Some((*ctor_mid, *arg_idx));
-                            }
-                            _ => return Some(false),
-                        }
-                    }
-                    _ => return Some(false),
-                }
-            }
-        }
-        let Some((ctor, arg_idx)) = target else {
-            return Some(false);
+            !null_select_ifs(&c, &mut Fuel::new(1000))
+                .unwrap()
+                .is_empty()
         };
-        let Some(class_ty) = symbols.get_method(ctor).map(|ms| ms.class) else {
-            return Some(false);
-        };
-        let Some(cls_def) = ctx.program.class(class_ty) else {
-            return Some(false);
-        };
-        let Some(cir) = (ctx.reference)(ctor) else {
-            return Some(false);
-        };
-        fuel.consume(cir.insts.len() as u64 + cir.blocks.len() as u64 + 1)
-            .ok()?;
-        let Some(&this) = cir.params.first() else {
-            return Some(false);
-        };
-        let Some(&ctor_param) = cir.params.get(arg_idx) else {
-            return Some(false);
-        };
-        let q_vals = collect_casts(&cir, ctor_param);
-        for blk in &cir.blocks {
-            if blk.term.uses().iter().flatten().any(|u| q_vals.contains(u)) {
-                return Some(false);
-            }
-        }
-        let mut kept_fields: BTreeSet<FieldId> = BTreeSet::new();
-        let mut ctor_init_puts: BTreeSet<dexrs_ir::InstId> = BTreeSet::new();
-        for blk in &cir.blocks {
-            for &id in &blk.insts {
-                let Some(inst) = cir.inst(id) else {
-                    return Some(false);
-                };
-                if !cir.uses_of(inst).any(|u| q_vals.contains(&u)) {
-                    continue;
-                }
-                if matches!(inst.op, Op::CheckCast { .. }) {
-                    continue;
-                }
-                match &inst.op {
-                    Op::InstancePut {
-                        obj, field, value, ..
-                    } if *obj == this && q_vals.contains(value) && !q_vals.contains(obj) => {
-                        let own = symbols.get_field(*field).map(|fs| fs.class) == Some(class_ty);
-                        let kept = ctx
-                            .program
-                            .field_def(*field)
-                            .and_then(|(cls_def, fi)| cls_def.fields.get(fi))
-                            .is_some_and(|fd| {
-                                !fd.is_static && fd.access.is_private() && fd.access.is_final()
-                            });
-                        if !(own && kept) {
-                            return Some(false);
-                        }
-                        kept_fields.insert(*field);
-                        ctor_init_puts.insert(id);
-                    }
-                    _ => return Some(false),
-                }
-            }
-        }
-        if kept_fields.is_empty() {
-            return Some(false);
-        }
-
-        // Inspect ALL methods of `class_ty`, verifying that NO method mutates elements
-        // (`ArrayPut` / `FillArrayData`), overwrites (`InstancePut`), returns (`Return`), or
-        // leaks any of `kept_fields` (only `ArrayGet` / `ArrayLength` / `CheckCast` / `Phi` /
-        // `IfNull` / dead null-check reads, or bounded static read-only helpers such as
-        // Kotlin's `ArraysKt.getOrNull`, are allowed).
-        for md in &cls_def.methods {
-            if md.access.is_native() {
-                return Some(false);
-            }
-            if md.code.is_none() {
-                continue;
-            }
-            let mir_owned;
-            let mir: &MethodIr = if md.id == ctor {
-                &cir
-            } else {
-                let Some(m) = (ctx.reference)(md.id) else {
-                    return Some(false);
-                };
-                fuel.consume(m.insts.len() as u64 + m.blocks.len() as u64 + 1)
-                    .ok()?;
-                mir_owned = m;
-                &mir_owned
-            };
-            let mut loaded: BTreeSet<dexrs_ir::ValueId> = BTreeSet::new();
-            for blk in &mir.blocks {
-                for &id in &blk.insts {
-                    let Some(inst) = mir.inst(id) else {
-                        return Some(false);
-                    };
-                    match &inst.op {
-                        Op::InstancePut { field, .. } if kept_fields.contains(field) => {
-                            if !(md.id == ctor && ctor_init_puts.contains(&id)) {
-                                return Some(false);
-                            }
-                        }
-                        Op::InstanceGet { dst, field, .. } if kept_fields.contains(field) => {
-                            loaded.insert(*dst);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if !values_are_readonly_non_escaping(mir, loaded, ctx, fuel, 2)? {
-                return Some(false);
-            }
-        }
-        Some(true)
-    })()?;
-    let mut map = cache.enum_entries_keeps_array.borrow_mut();
-    if map.len() < MAX_CACHE_ENTRIES {
-        map.insert(callee, check);
+        let other = CanonOperand::Val(CanonValueId(1));
+        assert!(select([&zero, &x]));
+        assert!(!select([&x, &zero]));
+        assert!(!select([&zero, &other]));
     }
-    Some(check)
 }

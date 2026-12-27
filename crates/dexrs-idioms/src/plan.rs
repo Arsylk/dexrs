@@ -26,6 +26,7 @@ fn next_plan_id() -> u64 {
 use dexrs_ast::{AliasTable, GroupId, NameEnv};
 use dexrs_ir::MethodIr;
 use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
+use dexrs_types::{PrintedDecls, Type};
 
 use crate::class::framework_ctors::ThisKeepingCtors;
 use crate::error::{Error, Result};
@@ -418,6 +419,83 @@ pub struct PlanParts {
     pub decl_refs: DeclRefs,
 }
 
+/// The access a class prints with because code of another unit names it
+/// ([`Plan::class_access`]), when its declared flags allow less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClassAccess {
+    /// Another unit of its package names it: not `private`.
+    Package,
+    /// A class of another package names it: `public`.
+    Public,
+}
+
+/// The types a method takes in place of its descriptor's, those a generic supertype
+/// requires of it (`docs/DECOMPILE.md` §9), in the type variables of its class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NarrowedMethod {
+    /// The parameter types.
+    pub params: Box<[Type]>,
+    /// The return type, when it differs from the descriptor's.
+    pub ret: Option<Type>,
+}
+
+/// A bridge or duplicate that does not print: javac writes it again, or every call of it in
+/// the printed source reaches the method it stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenBridge {
+    /// The method it stands for: its declaration when the program defines it.
+    pub target: MethodId,
+    /// Whether the class inherits the target instead of declaring it.
+    pub inherited: bool,
+}
+
+/// What names a method a class lacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MissingName {
+    /// The abstract method of the program, under its printed name.
+    Method(MethodId),
+    /// An abstract method of the framework.
+    Framework(Box<str>),
+}
+
+/// An abstract method of a supertype that a concrete class does not implement (R8 removes an
+/// implementation it proves uncalled): calling it throws `AbstractMethodError`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingMethod {
+    /// Its name.
+    pub name: MissingName,
+    /// Its access modifier.
+    pub access: AccessFlags,
+    /// The parameter types as the class sees them.
+    pub params: Box<[Type]>,
+    /// The return type, `Prim(Void)` for `void`.
+    pub ret: Type,
+}
+
+/// How the class headers, overrides and bridges of the program print, decided per hierarchy
+/// (`docs/DECOMPILE.md` §9, "Headers and overrides").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HierarchyPlan {
+    /// The classes and methods that print otherwise than their `Signature` says.
+    pub decls: PrintedDecls,
+    /// The methods that print with the types a generic supertype requires.
+    pub narrowed: BTreeMap<MethodId, NarrowedMethod>,
+    /// The methods that print with a wider access modifier than their own, that of a method
+    /// they override.
+    pub access: BTreeMap<MethodId, AccessFlags>,
+    /// The bridges and duplicates that do not print.
+    pub hidden: BTreeMap<MethodId, HiddenBridge>,
+    /// The methods that cannot keep their name beside another method Java would confuse
+    /// them with (a `void invoke(T)` next to the bridge implementing `R invoke(T)`): each is
+    /// renamed with its override group.
+    pub renamed: BTreeSet<MethodId>,
+    /// Pairs of unrelated methods of a class and a supertype that Java would take for one
+    /// overriding or hiding the other: one of the two is renamed.
+    pub confused: Vec<(MethodId, MethodId)>,
+    /// The abstract methods each concrete class lacks.
+    pub missing: BTreeMap<ClassId, Vec<MissingMethod>>,
+}
+
 /// The program-wide plan (`docs/DECOMPILE.md` §2). Immutable once built, `Send + Sync`,
 /// shared by every unit.
 #[derive(Clone, Debug)]
@@ -444,6 +522,10 @@ pub struct Plan {
     passed_ctors: Arc<BTreeMap<ClassId, Box<[PassedCtor]>>>,
     /// The classes declaring a constructor some class prints one for.
     passed_from: Arc<BTreeSet<TypeId>>,
+    /// The classes other units need wider than declared ([`class_access`](Self::class_access)).
+    class_access: Arc<BTreeMap<ClassId, ClassAccess>>,
+    /// How the hierarchies print, `None` when nothing decided it.
+    hierarchy: Option<Arc<HierarchyPlan>>,
     /// The program's root packages ([`root_packages`](Self::root_packages)), computed on
     /// first use and shared by the plan's clones.
     roots: Arc<OnceLock<BTreeSet<Box<str>>>>,
@@ -548,6 +630,8 @@ impl Plan {
             synthesised_ctors: None,
             passed_ctors: Arc::default(),
             passed_from: Arc::default(),
+            class_access: Arc::default(),
+            hierarchy: None,
             roots: Arc::default(),
         })
     }
@@ -681,6 +765,22 @@ impl Plan {
         self
     }
 
+    /// The plan with `table` as the way the program's class headers, overrides and bridges
+    /// print. Without it (the default, and under `--target kotlin`) each class prints as its
+    /// signatures say.
+    #[must_use]
+    pub fn with_hierarchy(mut self, table: Arc<HierarchyPlan>) -> Self {
+        self.instance_id = next_plan_id();
+        self.hierarchy = Some(table);
+        self
+    }
+
+    /// How the program's hierarchies print, `None` when nothing decided it.
+    #[must_use]
+    pub fn hierarchy(&self) -> Option<&HierarchyPlan> {
+        self.hierarchy.as_deref()
+    }
+
     /// Whether the plan holds the table of [`with_synthesised_ctors`](Self::with_synthesised_ctors).
     #[must_use]
     pub const fn has_synthesised_ctors(&self) -> bool {
@@ -729,6 +829,21 @@ impl Plan {
     #[must_use]
     pub fn passes_ctors_of(&self, ty: TypeId) -> bool {
         self.passed_from.contains(&ty)
+    }
+
+    /// The plan with `table` as the classes other units need wider than declared; without it
+    /// (the default) every class prints with its own flags.
+    #[must_use]
+    pub fn with_class_access(mut self, table: BTreeMap<ClassId, ClassAccess>) -> Self {
+        self.class_access = Arc::new(table);
+        self
+    }
+
+    /// The access `class` must at least print with because another unit names it
+    /// (`docs/DECOMPILE.md` §9, "Modifiers"), `None` when its declared flags do.
+    #[must_use]
+    pub fn class_access(&self, class: ClassId) -> Option<ClassAccess> {
+        self.class_access.get(&class).copied()
     }
 
     /// The plan's decision that `class` is inner, `None` when the plan holds no table or

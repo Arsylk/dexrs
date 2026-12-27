@@ -73,7 +73,7 @@ pub use check::{
 pub use class::framework_ctors::{
     ATTACH_INTERFACE, FRAMEWORK_CTORS, QUIET_CREATIONS, ThisKeepingCtor, ThisKeepingCtors,
 };
-pub use class::prologue::seen_super_ctor_params;
+pub use class::prologue::{kotlin_prologue, seen_super_ctor_params};
 pub use driver::{
     COMMON_ORDER, FixpointReport, IdiomTarget, JAVA_ORDER, LEGALISE, MAX_ROUNDS, Pass, PassRun,
     common_passes, legalise_pass, pass_list, run_fixpoint, run_fixpoint_and_legalise, run_idioms,
@@ -84,8 +84,9 @@ pub use facts::{MethodFacts, UnitFacts};
 pub use index::UnitIndex;
 pub use inner_table::inner_table;
 pub use plan::{
-    DeclRefs, FrameworkInfo, InnerDecision, InnerTable, KnownTypes, KotlinPlan, MethodThrows,
-    PassedCtor, Plan, PlanParts, RefKey, StagePlan, UnitId, UnitParts, UnitPlan,
+    ClassAccess, DeclRefs, FrameworkInfo, HiddenBridge, HierarchyPlan, InnerDecision, InnerTable,
+    KnownTypes, KotlinPlan, MethodThrows, MissingMethod, MissingName, NarrowedMethod, PassedCtor,
+    Plan, PlanParts, RefKey, StagePlan, UnitId, UnitParts, UnitPlan,
 };
 pub use refs::{
     PlacementIndex, PrintedRefs, printed_classes, printed_refs, printed_refs_without,

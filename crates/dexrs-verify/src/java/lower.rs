@@ -3175,6 +3175,20 @@ pub(crate) fn lower_method_kotlin<'a>(
                 bound_count += 1;
             }
         }
+        // An override whose class names the type argument of a parameter erased to `Object`
+        // (`object : FlowCollector<Foo> { override fun emit(value: Foo) }`): kotlinc's bridge
+        // casts it on entry.
+        let named_arg = |tp: TypeId| {
+            kd.modifiers.flags.contains(dexrs_ast::KFlags::OVERRIDE)
+                && class.kotlin.is_none()
+                && class.interfaces.iter().any(|i| {
+                    matches!(i, JType::Class { args, .. } if args.iter().any(|a| {
+                        matches!(a, dexrs_ast::JTypeArg::Type(t)
+                            if erase_jtype(symbols, t) == Some(tp))
+                    }))
+                })
+        };
+        let mut narrowed_params: Vec<(LocalId, DraftVal, TypeId)> = Vec::new();
         for kp_param in &kd.params {
             let pty = proto_params.get(bound_count).copied().or_else(|| {
                 m.body
@@ -3183,9 +3197,28 @@ pub(crate) fn lower_method_kotlin<'a>(
             });
             let hint = pty.map_or(TypeHint::Unknown, |t| type_hint_of_type_id(symbols, t));
             let pv = ssa.add_param(hint, pty);
-            ssa.write_var_in(entry, VarKey(kp_param.local.0), pv);
             all_param_vals.push(pv);
             bound_count += 1;
+            let printed = erase_jtype(symbols, &kp_param.ty.ty)
+                .filter(|&t| pty == Some(cx.program.object_type()) && pty != Some(t));
+            match printed {
+                Some(tp) if kp_param.ty.ty.is_reference() && named_arg(tp) => {
+                    narrowed_params.push((kp_param.local, pv, tp));
+                }
+                _ => ssa.write_var_in(entry, VarKey(kp_param.local.0), pv),
+            }
+        }
+        for (local, pv, tp) in narrowed_params {
+            let cast_v = ssa
+                .emit_val(TypeHint::Exact(tp), Some(tp), None, fuel, |dst| {
+                    DraftOp::CheckCast {
+                        dst,
+                        obj: pv,
+                        ty: tp,
+                    }
+                })
+                .map_err(ssa_to_unverified)?;
+            ssa.write_var_in(entry, VarKey(local.0), cast_v);
         }
     } else {
         let mut narrowed_params: Vec<(LocalId, DraftVal, TypeId)> = Vec::new();
@@ -4490,10 +4523,16 @@ fn build_captured_map(
             continue;
         }
         let lty = erase_jtype(cx.symbols(), &decl.ty);
-        if let Some((pos, &fid)) = cap_fields.iter().enumerate().find(|&(idx, &fid)| {
-            !used.get(idx).copied().unwrap_or(true)
-                && cx.symbols().get_field(fid).map(|fs| fs.ty) == lty
-        }) {
+        let field_ty = |fid: FieldId| cx.symbols().get_field(fid).map(|fs| fs.ty);
+        let find = |fits: &dyn Fn(TypeId) -> bool| {
+            cap_fields.iter().enumerate().find(|&(idx, &fid)| {
+                !used.get(idx).copied().unwrap_or(true) && field_ty(fid).is_some_and(fits)
+            })
+        };
+        // The variable prints with its own type, which may be a subclass of the field's.
+        let below =
+            |ty| lty.is_some_and(|l| cx.program.is_subtype(l, ty) == dexrs_model::Subtype::Yes);
+        if let Some((pos, &fid)) = find(&|ty| Some(ty) == lty).or_else(|| find(&below)) {
             if let Some(u) = used.get_mut(pos) {
                 *u = true;
             }

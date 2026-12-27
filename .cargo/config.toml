@@ -1,0 +1,7 @@
+[build]
+# dexrs has only 4 small external crates; ~99% of build time is its 23 workspace
+# crates using Cargo's own warm incremental target/. Disabling any global
+# rustc-wrapper (e.g. sccache, which cannot cache incremental/bin/test builds and
+# gets <1% hits across worktrees) avoids IPC overhead while preserving user
+# target linker settings (e.g. clang + mold in ~/.cargo/config.toml).
+rustc-wrapper = ""
