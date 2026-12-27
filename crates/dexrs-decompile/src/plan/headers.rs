@@ -71,6 +71,8 @@ const MAX_ROUNDS: usize = 6;
 const MAX_WALK: usize = 1024;
 /// How often one class's header is changed at most.
 const MAX_HEADER_STEPS: usize = 8;
+/// How many overloads of one name in generic supertypes a method is compared with at most.
+const MAX_SAME_NAME: usize = 64;
 /// How deep the comparison of two types goes.
 const MAX_DEPTH: usize = 32;
 
@@ -468,6 +470,13 @@ impl<'x> Cx<'x, '_> {
                 target: targets.get(&m.id).copied(),
             });
         }
+        let index: HashMap<MethodId, usize> = members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.def.id, i))
+            .collect();
+        let inherited_names = self.generic_methods(&views);
+        let mut renamed: BTreeSet<MethodId> = BTreeSet::new();
         let mut d = Decision::default();
         let mut shapes: Vec<Shape> = members.iter().map(|m| m.own.clone()).collect();
         let mut forms: Vec<Form> = vec![Form::Own; members.len()];
@@ -491,6 +500,7 @@ impl<'x> Cx<'x, '_> {
                 i,
                 target,
                 inherited,
+                index.get(&target).copied(),
                 &mut forms,
                 &mut shapes,
             ) {
@@ -524,16 +534,13 @@ impl<'x> Cx<'x, '_> {
                 continue;
             };
             self.settle(def, sigs, &members, i, &mut forms, &mut shapes, &mut misfit);
-            let clash = members
-                .iter()
-                .position(|t| t.def.id == target)
-                .filter(|&t| {
-                    matches!((shapes.get(i), shapes.get(t)), (Some(a), Some(b))
+            let clash = index.get(&target).copied().filter(|&t| {
+                matches!((shapes.get(i), shapes.get(t)), (Some(a), Some(b))
                     if same_erasure(program, sigs, &a.params, &b.params))
-                });
+            });
             if let Some(t) = clash.and_then(|t| members.get(t)) {
                 if t.renamable {
-                    d.renamed.push(t.def.id);
+                    renamed.insert(t.def.id);
                 } else {
                     d.misfits += 1;
                 }
@@ -541,15 +548,15 @@ impl<'x> Cx<'x, '_> {
         }
         // Methods Java would take for overriding one the DEX file says they do not.
         for (i, m) in members.iter().enumerate() {
-            if hidden.get(i) == Some(&true) || m.target.is_some() || d.renamed.contains(&m.def.id) {
+            if hidden.get(i) == Some(&true) || m.target.is_some() || renamed.contains(&m.def.id) {
                 continue;
             }
             if shapes
                 .get(i)
-                .is_some_and(|shape| self.mistaken(sigs, &views, m, shape))
+                .is_some_and(|shape| self.mistaken(sigs, &views, &inherited_names, m, shape))
             {
                 if m.renamable {
-                    d.renamed.push(m.def.id);
+                    renamed.insert(m.def.id);
                 } else {
                     d.misfits += 1;
                 }
@@ -557,15 +564,22 @@ impl<'x> Cx<'x, '_> {
         }
         // A method may not be less accessible than one it overrides (JLS §8.4.8.3), those its
         // hidden bridges override included.
+        let mut through: HashMap<MethodId, AccessFlags> = HashMap::new();
+        for (bridge, stands) in &d.hidden {
+            let over = index
+                .get(bridge)
+                .and_then(|&b| members.get(b))
+                .map_or(AccessFlags::PRIVATE, |b| b.over_access);
+            let widest = through.entry(stands.target).or_insert(over);
+            if access_rank(over) > access_rank(*widest) {
+                *widest = over;
+            }
+        }
         for m in &members {
-            let widest = members
-                .iter()
-                .filter(|b| {
-                    d.hidden
-                        .iter()
-                        .any(|(h, t)| *h == b.def.id && t.target == m.def.id)
-                })
-                .map(|b| b.over_access)
+            let widest = through
+                .get(&m.def.id)
+                .copied()
+                .into_iter()
                 .chain([m.over_access])
                 .max_by_key(|&a| access_rank(a))
                 .unwrap_or(AccessFlags::PRIVATE);
@@ -591,6 +605,7 @@ impl<'x> Cx<'x, '_> {
                 d.forms.push((m.def.id, form));
             }
         }
+        d.renamed.extend(renamed);
         d
     }
 
@@ -711,7 +726,7 @@ impl<'x> Cx<'x, '_> {
         let fits = |x: &Shape| expected.iter().all(|e| fits(program, sigs, x, e));
         if fits(&m.own) {
             return Some(
-                self.named(def, sigs, m, &expected)
+                self.named(sigs, m, &expected)
                     .unwrap_or_else(|| (Form::Own, m.own.clone())),
             );
         }
@@ -810,9 +825,9 @@ impl<'x> Cx<'x, '_> {
             first.erased.params.clone()
         };
         let rets = [Some(m.erased.ret.clone()), narrowed_ret];
-        for (k, ret) in rets.into_iter().enumerate() {
-            let Some(ret) = ret else { continue };
-            for params in [&params, &first.erased.params] {
+        for params in [&params, &first.erased.params] {
+            for (k, ret) in rets.iter().enumerate() {
+                let Some(ret) = ret else { continue };
                 let shape = Shape {
                     type_params: 0,
                     params: params.clone(),
@@ -831,15 +846,12 @@ impl<'x> Cx<'x, '_> {
     /// `add(E)` implement `List<Integer>`, and an erased `add(Object)` not.
     fn named(
         &self,
-        def: &ClassDef,
         sigs: &UnitSignatures,
         m: &Member<'_>,
         expected: &[&Expected],
     ) -> Option<(Form, Shape)> {
         let program = self.program;
-        if sigs.method(m.def.id).is_some_and(|g| g.from_signature)
-            || program.subclasses(def.ty).is_empty()
-        {
+        if sigs.method(m.def.id).is_some_and(|g| g.from_signature) {
             return None;
         }
         let fits = |x: &Shape| expected.iter().all(|e| fits(program, sigs, x, e));
@@ -878,6 +890,7 @@ impl<'x> Cx<'x, '_> {
         i: usize,
         target: MethodId,
         inherited: bool,
+        at: Option<usize>,
         forms: &mut [Form],
         shapes: &mut [Shape],
     ) -> bool {
@@ -900,7 +913,7 @@ impl<'x> Cx<'x, '_> {
                     .expected(sigs, views, &Overridden::Method(target))
                     .is_some_and(|t| all(&t.shape) || all(&t.erased));
         }
-        let Some(t) = members.iter().position(|m| m.def.id == target) else {
+        let Some(t) = at else {
             return false;
         };
         let (Some(m), Some(shape)) = (members.get(t), shapes.get(t).cloned()) else {
@@ -943,6 +956,27 @@ impl<'x> Cx<'x, '_> {
                     *s = erased;
                 }
                 return true;
+            }
+        }
+        // R8 erased the return type a type variable stood for.
+        if m.own.type_params == 0 {
+            for e in &bridge.expected {
+                let named = Shape {
+                    ret: e.shape.ret.clone(),
+                    ..shape.clone()
+                };
+                let erased = sigs.erasure(program, &named.ret);
+                if is_type_var(&named.ret)
+                    && narrower(program, &erased, &m.erased.ret)
+                    && own(&named)
+                    && all(&named)
+                {
+                    if let (Some(f), Some(s)) = (forms.get_mut(t), shapes.get_mut(t)) {
+                        *f = narrowed(&named, true);
+                        *s = named;
+                    }
+                    return true;
+                }
             }
         }
         widens
@@ -1002,6 +1036,23 @@ impl<'x> Cx<'x, '_> {
         out
     }
 
+    /// The instance methods of the program classes `views` sees parameterised, by name.
+    fn generic_methods(&self, views: &Views) -> HashMap<StringId, Vec<MethodId>> {
+        let s = self.program.symbols();
+        let mut out: HashMap<StringId, Vec<MethodId>> = HashMap::new();
+        for (&t, _) in views.iter().filter(|(_, args)| !args.is_empty()) {
+            for m in self.program.class(t).into_iter().flat_map(|c| &c.methods) {
+                if m.access.is_static() || m.access.is_private() {
+                    continue;
+                }
+                if let Some(sym) = s.get_method(m.id) {
+                    out.entry(sym.name).or_default().push(m.id);
+                }
+            }
+        }
+        out
+    }
+
     /// Whether Java takes `m`, printed as `shape`, for an override of a method of a generic
     /// supertype that the DEX file keeps apart from it, with a return type that cannot stand
     /// for the other's.
@@ -1009,6 +1060,7 @@ impl<'x> Cx<'x, '_> {
         &self,
         sigs: &UnitSignatures,
         views: &Views,
+        generic: &HashMap<StringId, Vec<MethodId>>,
         m: &Member<'_>,
         shape: &Shape,
     ) -> bool {
@@ -1022,42 +1074,47 @@ impl<'x> Cx<'x, '_> {
             .iter()
             .map(|t| sigs.erasure(program, t))
             .collect();
+        let other = |e: Expected| {
+            !e.hidden && e.erased.params == erased && !returns(program, sigs, &shape.ret, &e, true)
+        };
+        let ours = generic
+            .get(&m.name)
+            .into_iter()
+            .flatten()
+            .take(MAX_SAME_NAME);
+        if ours
+            .copied()
+            .filter(|x| {
+                !self.out.renamed.contains(x)
+                    && s.get_method(*x).is_some_and(|y| y.proto != m.proto)
+            })
+            .filter_map(|x| self.expected_method(sigs, views, x))
+            .any(other)
+        {
+            return true;
+        }
         let descriptor = s.proto_descriptor(m.proto);
         views
             .iter()
-            .filter(|(_, args)| !args.is_empty())
+            .filter(|&(&t, args)| !args.is_empty() && program.class(t).is_none())
             .any(|(&t, _)| {
-                let other = |e: Expected| {
-                    !e.hidden
-                        && e.erased.params == erased
-                        && !returns(program, sigs, &shape.ret, &e, true)
-                };
-                if let Some(sup) = program.class(t) {
-                    return sup.methods.iter().any(|x| {
-                        !x.access.is_static()
-                            && !x.access.is_private()
-                            && !self.out.renamed.contains(&x.id)
-                            && s.get_method(x.id)
-                                .is_some_and(|y| y.name == m.name && y.proto != m.proto)
-                            && self.expected_method(sigs, views, x.id).is_some_and(other)
-                    });
-                }
-                program.framework_methods(t, name).into_iter().any(|f| {
-                    !f.decl.access.is_static()
-                        && !f.decl.access.is_private()
-                        && *f.descriptor != *descriptor
-                        && self
-                            .expected(
-                                sigs,
-                                views,
-                                &Overridden::Framework {
-                                    ty: t,
-                                    name: name.into(),
-                                    descriptor: f.descriptor,
-                                },
-                            )
-                            .is_some_and(other)
-                })
+                program
+                    .framework_methods(t, name)
+                    .into_iter()
+                    .filter(|f| {
+                        !f.decl.access.is_static()
+                            && !f.decl.access.is_private()
+                            && *f.descriptor != *descriptor
+                    })
+                    .filter_map(|f| {
+                        let o = Overridden::Framework {
+                            ty: t,
+                            name: name.into(),
+                            descriptor: f.descriptor,
+                        };
+                        self.expected(sigs, views, &o)
+                    })
+                    .any(other)
             })
     }
 
@@ -1293,15 +1350,51 @@ impl<'x> Cx<'x, '_> {
             chain.push(t);
             cur = program.class_decl(t).and_then(|x| x.superclass);
         }
-        let mut open: Vec<(TypeId, Option<MethodId>, String, String, AccessFlags)> = Vec::new();
-        for &t in &above {
-            if settled.contains(&t) {
-                continue;
-            }
-            if let Some(sup) = program.class(t) {
-                if !sup.access.is_abstract() && !sup.access.is_interface() {
+        // What the class chain implements, and the default methods of the interfaces.
+        let interfaces: Vec<TypeId> = above
+            .iter()
+            .copied()
+            .filter(|&t| {
+                program
+                    .class_decl(t)
+                    .is_some_and(|x| x.access.is_interface())
+            })
+            .collect();
+        let sources: Vec<TypeId> = chain.iter().chain(&interfaces).copied().collect();
+        let written: HashSet<(StringId, ProtoId)> = sources
+            .iter()
+            .filter_map(|&t| program.class(t))
+            .flat_map(|k| &k.methods)
+            .filter(|m| !m.access.is_abstract() && !m.access.is_static())
+            .filter_map(|m| s.get_method(m.id).map(|x| (x.name, x.proto)))
+            .collect();
+        // The class of the chain that implements each: an abstract method of a class is
+        // implemented only below it, whatever a class above it had.
+        let mut nearest: HashMap<(StringId, ProtoId), usize> = HashMap::new();
+        for (i, &t) in chain.iter().enumerate() {
+            for m in program.class(t).into_iter().flat_map(|k| &k.methods) {
+                if m.access.is_abstract() || m.access.is_static() {
                     continue;
                 }
+                if let Some(sym) = s.get_method(m.id) {
+                    nearest.entry((sym.name, sym.proto)).or_insert(i);
+                }
+            }
+        }
+        let framework: Vec<TypeId> = sources
+            .into_iter()
+            .filter(|&t| program.class(t).is_none())
+            .collect();
+        let implemented = |ids: Option<(StringId, ProtoId)>, name: &str, desc: &str| {
+            ids.is_some_and(|x| written.contains(&x))
+                || framework
+                    .iter()
+                    .any(|&t| framework_implements(program, t, name, desc))
+        };
+        let mut open: Vec<Open> = Vec::new();
+        for &t in above.iter().filter(|t| !settled.contains(t)) {
+            if let Some(sup) = program.class(t) {
+                let at = chain.iter().position(|&c| c == t);
                 for m in &sup.methods {
                     if !m.access.is_abstract() || m.access.is_static() || m.access.is_private() {
                         continue;
@@ -1309,87 +1402,38 @@ impl<'x> Cx<'x, '_> {
                     let Some(sym) = s.get_method(m.id) else {
                         continue;
                     };
-                    let implemented = chain.iter().any(|&c| {
-                        program.class(c).map_or_else(
-                            || {
-                                s.get_string(sym.name).is_some_and(|name| {
-                                    let desc = s.proto_descriptor(sym.proto);
-                                    framework_implements(program, c, name, &desc)
-                                })
-                            },
-                            |k| {
-                                k.methods.iter().any(|x| {
-                                    !x.access.is_abstract()
-                                        && !x.access.is_static()
-                                        && s.get_method(x.id).is_some_and(|y| {
-                                            y.name == sym.name && y.proto == sym.proto
-                                        })
-                                })
-                            },
-                        )
-                    });
-                    if !implemented {
-                        let name = s.get_string(sym.name).unwrap_or("").to_owned();
-                        open.push((t, Some(m.id), name, s.proto_descriptor(sym.proto), m.access));
+                    let ids = (sym.name, sym.proto);
+                    let below = at.map(|at| nearest.get(&ids).is_some_and(|&i| i < at));
+                    if below.unwrap_or_else(|| written.contains(&ids)) {
+                        continue;
+                    }
+                    let name = s.get_string(sym.name).unwrap_or("");
+                    let desc = s.proto_descriptor(sym.proto);
+                    if at.is_some() || !implemented(None, name, &desc) {
+                        open.push((t, Some(m.id), name.to_owned(), desc, m.access));
                     }
                 }
             } else if let Some(c) = program.framework().and_then(|set| set.find(s.type_desc(t))) {
-                if AccessFlags(c.access()).is_abstract() || AccessFlags(c.access()).is_interface() {
-                    for m in c.methods() {
-                        let a = AccessFlags(m.access());
-                        if !a.is_abstract() || a.is_static() {
-                            continue;
-                        }
-                        let ids = s
-                            .lookup_string(m.name())
-                            .zip(s.lookup_proto_desc(m.descriptor()));
-                        let implemented = chain.iter().any(|&c| {
-                            program.class(c).map_or_else(
-                                || framework_implements(program, c, m.name(), m.descriptor()),
-                                |k| {
-                                    ids.is_some_and(|(name, proto)| {
-                                        k.methods.iter().any(|x| {
-                                            !x.access.is_abstract()
-                                                && !x.access.is_static()
-                                                && s.get_method(x.id).is_some_and(|y| {
-                                                    y.name == name && y.proto == proto
-                                                })
-                                        })
-                                    })
-                                },
-                            )
-                        });
-                        if !implemented {
-                            open.push((t, None, m.name().to_owned(), m.descriptor().to_owned(), a));
-                        }
+                for m in c.methods() {
+                    let access = AccessFlags(m.access());
+                    if !access.is_abstract() || access.is_static() {
+                        continue;
+                    }
+                    let ids = s
+                        .lookup_string(m.name())
+                        .zip(s.lookup_proto_desc(m.descriptor()));
+                    if !implemented(ids, m.name(), m.descriptor()) {
+                        open.push((
+                            t,
+                            None,
+                            m.name().to_owned(),
+                            m.descriptor().to_owned(),
+                            access,
+                        ));
                     }
                 }
             }
         }
-        // A default method of an interface implements it too.
-        open.retain(|(_, _, name, desc, _)| {
-            !above.iter().any(|&t| {
-                program.class(t).map_or_else(
-                    || {
-                        program
-                            .class_decl(t)
-                            .is_some_and(|x| x.access.is_interface())
-                            && framework_implements(program, t, name, desc)
-                    },
-                    |k| {
-                        k.access.is_interface()
-                            && k.methods.iter().any(|x| {
-                                !x.access.is_abstract()
-                                    && !x.access.is_static()
-                                    && s.get_method(x.id).is_some_and(|y| {
-                                        s.get_string(y.name) == Some(name)
-                                            && s.proto_descriptor(y.proto) == *desc
-                                    })
-                            })
-                    },
-                )
-            })
-        });
         if open.is_empty() {
             return Vec::new();
         }
@@ -1406,7 +1450,7 @@ impl<'x> Cx<'x, '_> {
         d: &Decision,
         chain: &[TypeId],
         above: &[TypeId],
-        open: &[(TypeId, Option<MethodId>, String, String, AccessFlags)],
+        open: &[Open],
     ) -> Vec<MissingMethod> {
         let program = self.program;
         let s = program.symbols();
@@ -1453,27 +1497,27 @@ impl<'x> Cx<'x, '_> {
             views.insert(ty, args);
         }
         let forms: BTreeMap<MethodId, &Form> = d.forms.iter().map(|(m, f)| (*m, f)).collect();
-        let printed: Vec<(StringId, Shape)> = candidates
-            .iter()
-            .filter_map(|&m| {
-                let name = s.get_method(m)?.name;
-                let shape = match forms.get(&m) {
-                    Some(Form::Erased(g)) => shape_of(g),
-                    Some(Form::Narrowed(n)) => Shape {
-                        type_params: 0,
-                        params: n.params.to_vec(),
-                        ret: match &n.ret {
-                            Some(r) => r.clone(),
-                            None => descriptor_shape(program, m)?.ret,
-                        },
+        let mut printed: HashMap<StringId, Vec<Shape>> = HashMap::new();
+        for (name, shape) in candidates.iter().filter_map(|&m| {
+            let name = s.get_method(m)?.name;
+            let shape = match forms.get(&m) {
+                Some(Form::Erased(g)) => shape_of(g),
+                Some(Form::Narrowed(n)) => Shape {
+                    type_params: 0,
+                    params: n.params.to_vec(),
+                    ret: match &n.ret {
+                        Some(r) => r.clone(),
+                        None => descriptor_shape(program, m)?.ret,
                     },
-                    _ => self.expected_method(sigs, &views, m)?.shape,
-                };
-                Some((name, shape))
-            })
-            .collect();
+                },
+                _ => self.expected_method(sigs, &views, m)?.shape,
+            };
+            Some((name, shape))
+        }) {
+            printed.entry(name).or_default().push(shape);
+        }
         let mut out: Vec<MissingMethod> = Vec::new();
-        let mut done: Vec<(&str, Vec<Type>, usize)> = Vec::new();
+        let mut done: HashMap<&str, Vec<(Vec<Type>, usize)>> = HashMap::new();
         for (owner, id, name, desc, access) in open {
             let o = match id {
                 Some(id) => {
@@ -1491,14 +1535,19 @@ impl<'x> Cx<'x, '_> {
             let Some(e) = self.expected(sigs, &views, &o) else {
                 continue;
             };
-            let id_name = id.and_then(|m| s.get_method(m)).map(|x| x.name);
-            let known = s.lookup_string(name);
+            let known = id
+                .and_then(|m| s.get_method(m))
+                .map(|x| x.name)
+                .or_else(|| s.lookup_string(name));
             if !id.is_some_and(|m| self.out.renamed.contains(&m))
-                && printed.iter().any(|(n, shape)| {
-                    (Some(*n) == id_name || Some(*n) == known)
-                        && same_erasure(program, sigs, &shape.params, &e.erased.params)
-                        && returns(program, sigs, &shape.ret, &e, true)
-                })
+                && known
+                    .and_then(|n| printed.get(&n))
+                    .into_iter()
+                    .flatten()
+                    .any(|shape| {
+                        same_erasure(program, sigs, &shape.params, &e.erased.params)
+                            && returns(program, sigs, &shape.ret, &e, true)
+                    })
             {
                 continue;
             }
@@ -1518,9 +1567,11 @@ impl<'x> Cx<'x, '_> {
                 &e.shape
             };
             // Two abstract methods one implementation serves: the narrower result stays.
-            if let Some((_, _, at)) = done
-                .iter()
-                .find(|(n, p, _)| *n == name.as_str() && *p == e.erased.params)
+            if let Some((_, at)) = done
+                .get(name.as_str())
+                .into_iter()
+                .flatten()
+                .find(|(p, _)| *p == e.erased.params)
             {
                 if let Some(first) = out.get_mut(*at) {
                     if covariant(program, &e.erased.ret, &sigs.erasure(program, &first.ret)) {
@@ -1532,7 +1583,9 @@ impl<'x> Cx<'x, '_> {
                 }
                 continue;
             }
-            done.push((name, e.erased.params.clone(), out.len()));
+            done.entry(name)
+                .or_default()
+                .push((e.erased.params.clone(), out.len()));
             out.push(MissingMethod {
                 name: id.map_or_else(
                     || MissingName::Framework(name.as_str().into()),
@@ -1584,6 +1637,10 @@ fn access_rank(a: AccessFlags) -> u8 {
         u8::from(!a.is_private())
     }
 }
+
+/// An abstract method without an implementation: the supertype declaring it, its id when it
+/// is the program's, its name, descriptor and access.
+type Open = (TypeId, Option<MethodId>, String, String, AccessFlags);
 
 /// `info` with its supertypes raw; `all` drops its type parameters too.
 fn raw_header(info: &ClassGeneric, all: bool) -> ClassGeneric {
@@ -2223,7 +2280,10 @@ pub(crate) fn default_supers(program: &Program<'_>) -> Vec<(TypeId, MethodId, Op
                     if kind != InvokeKind::Super || !redundant.contains(&sym.class) {
                         continue;
                     }
-                    let Some((declaring, _)) = program.resolve_method_decl(callee, kind) else {
+                    let Some((declaring, _)) = program
+                        .resolve_method_decl(callee, kind)
+                        .or_else(|| program.resolve_method_decl(callee, InvokeKind::Interface))
+                    else {
                         continue;
                     };
                     let Some(params) = s.get_proto(sym.proto).map(|p| &p.params) else {
