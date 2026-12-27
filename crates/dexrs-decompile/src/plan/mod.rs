@@ -9,6 +9,7 @@
 pub(crate) mod aliases;
 pub(crate) mod bridges;
 pub(crate) mod env;
+pub(crate) mod headers;
 pub(crate) mod inner;
 pub(crate) mod obscured;
 pub(crate) mod refs;
@@ -137,7 +138,13 @@ fn plan_inner(
         return None;
     }
     let memberships = units::memberships(program, &decl_refs, kotlin_program.as_ref());
-    let bridges = bridges::Bridges::compute(program, &opts.erase_class);
+    // How the hierarchies print; Kotlin's own rules decide a `--target kotlin` run's.
+    let hierarchy = (opts.target == OutputTarget::Java)
+        .then(|| Arc::new(headers::compute(program, &opts.erase_class)));
+    let bridges = hierarchy.as_deref().map_or_else(
+        || bridges::Bridges::compute(program, &opts.erase_class),
+        bridges::Bridges::of,
+    );
     if is_cancelled() {
         return None;
     }
@@ -151,6 +158,7 @@ fn plan_inner(
             rename_short: opts.rename_short,
             names: hooks.names,
             kotlin: kotlin_program.as_ref(),
+            hierarchy: hierarchy.as_deref(),
             user_renames: opts.user_renames.as_deref(),
         },
         &irs,
@@ -178,6 +186,9 @@ fn plan_inner(
         // hold, every class becomes its own unit rather than the plan failing.
         Err(_) => Plan::new(program, singletons(program)).unwrap_or_else(|_| empty_plan(program)),
     };
+    if let Some(h) = hierarchy {
+        plan = plan.with_hierarchy(h);
+    }
     // Kotlin plan call 2 (`docs/KOTLIN.md` §2.1): after step 5 has formed the units,
     // computing unit languages with the fallback repetition, file groups, candidate units
     // and census.
@@ -250,7 +261,11 @@ pub fn replan_aliases(
     let irs = StageIrs::new(run, opts, hooks);
     let kotlin_program = crate::kotlin_plan::of(base_plan).map(|kp| &kp.program);
     let memberships = units::memberships(program, decl_refs, kotlin_program);
-    let bridges = bridges::Bridges::compute(program, &opts.erase_class);
+    let hierarchy = base_plan.hierarchy();
+    let bridges = hierarchy.map_or_else(
+        || bridges::Bridges::compute(program, &opts.erase_class),
+        bridges::Bridges::of,
+    );
     let aliases = aliases::compute(
         program,
         &memberships,
@@ -261,6 +276,7 @@ pub fn replan_aliases(
             rename_short: opts.rename_short,
             names: hooks.names,
             kotlin: kotlin_program,
+            hierarchy,
             user_renames: opts.user_renames.as_deref(),
         },
         &irs,

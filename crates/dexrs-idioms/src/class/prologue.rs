@@ -981,7 +981,8 @@ fn seen_ctor_params(
     ctor: MethodId,
     fuel: &mut Fuel,
 ) -> Vec<Option<JType>> {
-    seen_super_ctor_params(facts.program, class, ctor, fuel)
+    let printed = facts.plan.hierarchy().map(|h| &h.decls);
+    seen_super_ctor_params(facts.program, printed, class, ctor, fuel)
 }
 
 /// The parameter types of superclass constructor `ctor` as class `class`, a direct subclass
@@ -998,6 +999,9 @@ fn seen_ctor_params(
 /// caller then casts to the descriptor's erasure. The result is empty or has one entry per
 /// parameter.
 ///
+/// `printed` is the plan's table of declarations that print otherwise than their `Signature`
+/// says.
+///
 /// The types are those of `class`'s `Signature`, so they fit only a class that prints its
 /// generic header: the caller must cast to the erasure instead when `class` prints raw (an
 /// `erase_class` class, or one whose header falls back to its erasure), where a seen type
@@ -1007,12 +1011,14 @@ fn seen_ctor_params(
 #[must_use]
 pub fn seen_super_ctor_params(
     program: &dexrs_model::Program<'_>,
+    printed: Option<&dexrs_types::PrintedDecls>,
     class: TypeId,
     ctor: MethodId,
     fuel: &mut Fuel,
 ) -> Vec<Option<JType>> {
-    let mut b =
-        dexrs_types::UnitSignatures::builder(program).with_limit(SEEN_WORK.min(fuel.remaining()));
+    let mut b = dexrs_types::UnitSignatures::builder(program)
+        .with_printed(printed)
+        .with_limit(SEEN_WORK.min(fuel.remaining()));
     b.add_class(class);
     b.add_callee(ctor, InvokeKind::Direct);
     let sigs = b.finish_charged(fuel);

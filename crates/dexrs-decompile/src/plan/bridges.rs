@@ -20,12 +20,17 @@
 //!   `put(String)` in a raw subclass is legal and keeps the dispatch. The skeleton also
 //!   prints it when the class's own generic header falls back to its erasure for a hole.
 //!
+//! This is the rule of the units of a `--target kotlin` run, whose bridges kotlinc writes. A
+//! `--target java` run takes its bridges from the program-wide table of
+//! [`headers`](super::headers) instead, which reads this module's [`forwarded`] only.
+//!
 //! The alias table treats a regenerated bridge and its target as one source method: they
 //! are one override group, renamed or kept together, and neither is renamed for sharing a
 //! parameter list.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use dexrs_idioms::HierarchyPlan;
 use dexrs_model::{
     ClassDef, ClassId, InvokeKind, MethodDef, MethodId, Overridden, Program, Subtype, TypeId,
 };
@@ -57,6 +62,13 @@ impl Bridges {
             .collect();
         Self {
             target: found.into_iter().flatten().collect(),
+        }
+    }
+
+    /// The bridges and duplicates `plan` hides.
+    pub(crate) fn of(plan: &HierarchyPlan) -> Self {
+        Self {
+            target: plan.hidden.iter().map(|(&b, h)| (b, h.target)).collect(),
         }
     }
 
@@ -95,41 +107,9 @@ pub(crate) fn regenerated(
     if !m.access.is_bridge() || m.access.is_static() || m.code.is_none() {
         return None;
     }
+    let (target, inherited) = forwarded(program, class, m)?;
     let s = program.symbols();
-    let sym = s.get_method(m.id)?;
-    let params = &s.get_proto(sym.proto)?.params;
-    let candidates: Vec<MethodId> = class
-        .methods
-        .iter()
-        .filter(|t| {
-            t.id != m.id
-                && !t.access.is_bridge()
-                && !t.access.is_static()
-                && !t.access.is_constructor()
-                && s.get_method(t.id).is_some_and(|ts| {
-                    ts.name == sym.name
-                        && ts.proto != sym.proto
-                        && s.get_proto(ts.proto)
-                            .is_some_and(|p| p.params.len() == params.len())
-                })
-        })
-        .map(|t| t.id)
-        .collect();
-    let own = if candidates.is_empty() {
-        None
-    } else {
-        program
-            .callees(m.id)
-            .find(|(_, callee, _)| candidates.contains(callee))
-            .map(|(_, callee, _)| callee)
-    };
-    let (target, inherited) = match own {
-        Some(t) => (t, false),
-        None => (
-            inherited_target(program, class, m.id, sym, params.len())?,
-            true,
-        ),
-    };
+    let params = &s.get_proto(s.get_method(m.id)?.proto)?.params;
     let over = program.overridden_by(m.id);
     if over.is_empty() {
         return None;
@@ -159,6 +139,49 @@ pub(crate) fn regenerated(
         target,
         needs_generic_header: true,
         inherited,
+    })
+}
+
+/// The method bridge `m` of `class` forwards to and whether the class inherits it.
+pub(crate) fn forwarded(
+    program: &Program<'_>,
+    class: &ClassDef,
+    m: &MethodDef,
+) -> Option<(MethodId, bool)> {
+    let s = program.symbols();
+    let sym = s.get_method(m.id)?;
+    let params = &s.get_proto(sym.proto)?.params;
+    let candidates: Vec<MethodId> = class
+        .methods
+        .iter()
+        .filter(|t| {
+            t.id != m.id
+                && !t.access.is_bridge()
+                && !t.access.is_static()
+                && !t.access.is_constructor()
+                && s.get_method(t.id).is_some_and(|ts| {
+                    ts.name == sym.name
+                        && ts.proto != sym.proto
+                        && s.get_proto(ts.proto)
+                            .is_some_and(|p| p.params.len() == params.len())
+                })
+        })
+        .map(|t| t.id)
+        .collect();
+    let own = if candidates.is_empty() {
+        None
+    } else {
+        program
+            .callees(m.id)
+            .find(|(_, callee, _)| candidates.contains(callee))
+            .map(|(_, callee, _)| callee)
+    };
+    Some(match own {
+        Some(t) => (t, false),
+        None => (
+            inherited_target(program, class, m.id, sym, params.len())?,
+            true,
+        ),
     })
 }
 

@@ -36,7 +36,7 @@ use dexrs_ast::{
     AliasTable, ClassAlias, ClassNesting, RESTRICTED_IDENTIFIERS, is_java_identifier,
     is_reserved_word,
 };
-use dexrs_idioms::{DeclRefs, RefKey, StagePlan, referring_classes};
+use dexrs_idioms::{DeclRefs, HierarchyPlan, RefKey, StagePlan, referring_classes};
 use dexrs_ir::Fuel;
 use dexrs_model::{
     ClassDef, ClassId, Enclosing, FieldDef, FieldId, InvokeKind, MethodId, Overridden, Program,
@@ -71,6 +71,9 @@ pub(crate) struct AliasOptions<'a> {
     /// enables Kotlin unprintable-name renaming (`docs/KOTLIN.md` §5.1) and excludes
     /// `KmProperty` accessors from smart-naming's accessor rule (§7).
     pub kotlin: Option<&'a dexrs_kotlin::KotlinProgram>,
+    /// How the hierarchies print, under `--target java`: the methods whose names Java would
+    /// confuse (`docs/DECOMPILE.md` §9).
+    pub hierarchy: Option<&'a HierarchyPlan>,
     /// Optional user-specified symbol renames (`docs/DAEMON.md` §3.6).
     pub user_renames: Option<&'a UserRenames>,
 }
@@ -206,6 +209,7 @@ pub(crate) fn compute(
     methods(
         program,
         bridges,
+        opts.hierarchy,
         short,
         kotlin,
         accessors.as_mut(),
@@ -1974,6 +1978,7 @@ fn method_name<'s>(program: &'s Program<'_>, m: MethodId) -> &'s str {
 /// Method renames by override group, at the declarations and under every id resolving to
 /// a renamed declaration. With `accessors`, a verified accessor among the renamed methods
 /// is named after its field ([`name_accessors`]) before the ids resolving to it are.
+/// `hierarchy_plan` lists the methods Java would confuse with another.
 #[allow(
     clippy::too_many_arguments,
     reason = "method alias planning with optional smart accessors, user renames, and shared hierarchy"
@@ -1981,6 +1986,7 @@ fn method_name<'s>(program: &'s Program<'_>, m: MethodId) -> &'s str {
 fn methods(
     program: &Program<'_>,
     bridges: &Bridges,
+    hierarchy_plan: Option<&HierarchyPlan>,
     short: Option<&ShortRule<'_>>,
     kotlin: bool,
     accessors: Option<&mut Accessors<'_, '_, '_, '_>>,
@@ -2037,8 +2043,11 @@ fn methods(
                     } else if has_short && ShortRule::is_short(name) {
                         local_short.push(m.id);
                     }
-                    if bridges.target(m.id).is_some() {
-                        // A regenerated bridge and its target are one source method.
+                    if bridges.target(m.id).is_some()
+                        || hierarchy_plan.is_some_and(|h| h.renamed.contains(&m.id))
+                    {
+                        // A regenerated bridge and its target are one source method, and a
+                        // method the hierarchy renames shares its name with none.
                         continue;
                     }
                     entries.push((sym.name, idx, m.id, sym.proto));
@@ -2095,7 +2104,16 @@ fn methods(
         short_seeds.extend(lsh);
         duplicates.extend(ld);
     }
-    if seeds.is_empty() && duplicates.is_empty() && short_seeds.is_empty() && !has_user {
+    let confused: &[(MethodId, MethodId)] = hierarchy_plan.map_or(&[], |h| &h.confused);
+    if let Some(h) = hierarchy_plan {
+        seeds.extend(&h.renamed);
+    }
+    if seeds.is_empty()
+        && duplicates.is_empty()
+        && confused.is_empty()
+        && short_seeds.is_empty()
+        && !has_user
+    {
         return;
     }
     let groups = OverrideGroups::compute(program, bridges, fw_supers);
@@ -2130,6 +2148,21 @@ fn methods(
                 .filter(|&(i, _)| i != keep)
                 .map(|(_, &m)| m),
         );
+    }
+    // Of two methods of a class and a supertype that Java would take for one overriding the
+    // other, the lower one's group is renamed, or the upper one's when a framework method
+    // fixes the lower name; one renamed already has another name than the other.
+    let group_of = |m: MethodId| groups.renamable_group(m).and_then(|g| g.first().copied());
+    let mut decided: BTreeSet<MethodId> = seeds.iter().filter_map(|&m| group_of(m)).collect();
+    for &(lower, upper) in confused {
+        let (a, b) = (group_of(lower), group_of(upper));
+        if [a, b].into_iter().flatten().any(|g| decided.contains(&g)) || (a.is_some() && a == b) {
+            continue;
+        }
+        if let Some(g) = a.or(b) {
+            decided.insert(g);
+            seeds.insert(g);
+        }
     }
     let mut renamed: BTreeSet<MethodId> = BTreeSet::new();
     for seed in seeds {

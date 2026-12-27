@@ -322,15 +322,32 @@ pub(crate) fn no_constructor_throw(cx: &Cx<'_, '_>) -> Stmt {
     ))
 }
 
+/// `throw new AbstractMethodError();`, what calling a method a class lacks does.
+pub(crate) fn abstract_method_throw(cx: &Cx<'_, '_>) -> Stmt {
+    let Some(ty) = cx.known.abstract_method_error else {
+        return throw_stmt(cx, "abstract method not implemented in the input");
+    };
+    Stmt::Throw(Expr::synth(
+        ExprKind::New {
+            outer: None,
+            ty: JType::class(ty),
+            ctor: None,
+            args: Vec::new(),
+            body: None,
+        },
+        JType::class(ty),
+    ))
+}
+
 /// An accessible `super(..)` call of class `info`'s superclass with cast default
 /// arguments: the accessible constructor with the fewest parameters, in id or descriptor
 /// order; `super()` when the superclass has no constructor the program can name. `generic`
 /// says whether the class prints its generic header ([`SuperCtor::call`]).
 fn super_call(cx: &Cx<'_, '_>, info: &ClassInfo<'_>, generic: bool) -> Stmt {
-    View::of(cx).in_unit(info.def).best.map_or_else(
-        || ctor_call(None, &[], &[], 0),
-        |b| b.call(cx.program, generic),
-    )
+    View::of(cx)
+        .in_unit(info.def)
+        .best
+        .map_or_else(|| ctor_call(None, &[], &[], 0), |b| b.call(cx, generic))
 }
 
 /// `super(<defaults>)` of constructor `ctor` with parameters `params` (as the class sees
@@ -375,7 +392,7 @@ pub(crate) fn synthesised_ctor(
         return None;
     }
     let best = synthesised_choice(v.in_unit(info.def))?;
-    Some((vec![best.call(cx.program, generic), exception], best.throws))
+    Some((vec![best.call(cx, generic), exception], best.throws))
 }
 
 /// The superclass constructor the constructor synthesised for a class calls, of the class's
@@ -590,13 +607,14 @@ impl SuperCtor {
     /// erasure) extends the raw superclass, where a seen type can name a type variable the
     /// class no longer declares (`(U) null`) or make the call ambiguous among the erased
     /// constructors, while the erasure selects the one constructor.
-    fn call(&self, program: &Program<'_>, generic: bool) -> Stmt {
+    fn call(&self, cx: &Cx<'_, '_>, generic: bool) -> Stmt {
         let seen = match self.ctor {
             Some(c)
                 if generic && self.rivals > 0 && self.params.iter().any(JType::is_reference) =>
             {
                 dexrs_idioms::seen_super_ctor_params(
-                    program,
+                    cx.program,
+                    cx.plan.hierarchy().map(|h| &h.decls),
                     self.class,
                     c,
                     &mut Fuel::new(SEEN_FUEL),

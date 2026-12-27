@@ -390,6 +390,12 @@ impl<'a> Printer<'a> {
                 };
                 self.expr_paren_in(x, signed || self.prec_of(x) < P_UNARY, ctx);
             }
+            ExprKind::InstanceOf { e: x, ty } if self.unreifiable(ty) => {
+                self.ty_nav(ty, TyMode::Raw, NavKind::InstanceOf);
+                self.out.w(".class.isInstance(");
+                self.expr(x, 0);
+                self.out.w(")");
+            }
             ExprKind::InstanceOf { e: x, ty } => {
                 self.expr(x, P_RELATIONAL);
                 self.out.w(" instanceof ");
