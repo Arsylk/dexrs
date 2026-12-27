@@ -2336,7 +2336,10 @@ fn lower_call<'a>(
                             }
                             match lca {
                                 Some(s) if s != obj_ty => common_elem_ty = Some(s),
-                                _ => same_elem_ty = false,
+                                _ => match common_interface(low.cx.program, prev, et) {
+                                    Some(i) => common_elem_ty = Some(i),
+                                    None => same_elem_ty = false,
+                                },
                             }
                         }
                     }
@@ -5804,6 +5807,44 @@ fn elem_kind_of_desc(desc: &str) -> ElemKind {
         "J" | "D" => ElemKind::Wide,
         _ => ElemKind::Object,
     }
+}
+
+/// The one interface both `a` and `b` are, themselves or through their supertypes: the type
+/// kotlinc infers for the elements of `listOf(Loading, Content(..))` whose classes share only a
+/// sealed interface. `None` when there is none, or several of which none extends the others.
+fn common_interface(program: &dexrs_model::Program<'_>, a: TypeId, b: TypeId) -> Option<TypeId> {
+    const MAX_SUPERS: usize = 64;
+    let supers = |t: TypeId| {
+        let mut seen = std::collections::BTreeSet::from([t]);
+        let mut open = vec![t];
+        while let Some(cur) = open.pop() {
+            let Some(decl) = program.class_decl(cur) else {
+                continue;
+            };
+            for sup in decl
+                .superclass
+                .into_iter()
+                .chain(decl.interfaces.iter().copied())
+            {
+                if seen.len() < MAX_SUPERS && seen.insert(sup) {
+                    open.push(sup);
+                }
+            }
+        }
+        seen
+    };
+    let (of_a, of_b) = (supers(a), supers(b));
+    let shared: Vec<TypeId> = of_a
+        .intersection(&of_b)
+        .copied()
+        .filter(|&t| t != program.object_type())
+        .collect();
+    let mut lowest = shared
+        .iter()
+        .copied()
+        .filter(|&t| !shared.iter().any(|&u| u != t && supers(u).contains(&t)));
+    let first = lowest.next()?;
+    lowest.next().is_none().then_some(first)
 }
 
 #[cfg(test)]

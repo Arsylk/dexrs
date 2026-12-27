@@ -16,7 +16,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasher, Hasher};
 
 use dexrs_ast::{
@@ -138,6 +138,8 @@ pub(crate) struct MethodView<'m> {
     pub(crate) params: &'m [dexrs_ast::JParam],
     pub(crate) kotlin: Option<&'m dexrs_ast::KotlinFunDecl>,
     pub(crate) hidden: bool,
+    /// `MethodAst::kotlin_ret_non_null`.
+    pub(crate) ret_non_null: bool,
 }
 
 impl<'m> MethodView<'m> {
@@ -149,6 +151,7 @@ impl<'m> MethodView<'m> {
             params: &m.params,
             kotlin: m.kotlin.as_deref(),
             hidden: m.hidden.is_some(),
+            ret_non_null: m.kotlin_ret_non_null,
         }
     }
 }
@@ -188,6 +191,25 @@ pub(crate) struct Cx<'s, 'a> {
     memo: RefCell<FxHashMap<(usize, u32, u32), KTy>>,
     /// Shared overload-resolution cache (per class/unit in legalise, per query in checker).
     overload_cache: SharedOverloadCache<'s>,
+    /// What legalise found the locals' own types have to be (`generic_read`).
+    retypes: RefCell<Retypes>,
+}
+
+/// The locals whose uses need another type than the local has.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Retypes {
+    /// Read as `T?` in a slot that needs `T`.
+    pub(crate) non_null: BTreeSet<LocalId>,
+    /// Read as `l as T?` in a slot that needs `T`: the type, `None` when there are several.
+    pub(crate) casts: BTreeMap<LocalId, Option<JType>>,
+    /// Typed `T` by the initialiser and assigned a `T?`.
+    pub(crate) nullable: BTreeSet<LocalId>,
+}
+
+impl Retypes {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.non_null.is_empty() && self.casts.is_empty() && self.nullable.is_empty()
+    }
 }
 
 impl<'s, 'a> Cx<'s, 'a> {
@@ -372,6 +394,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             declared_epoch: Cell::new(0),
             memo: RefCell::new(FxHashMap::default()),
             overload_cache,
+            retypes: RefCell::new(Retypes::default()),
         }
     }
 
@@ -418,7 +441,60 @@ impl<'s, 'a> Cx<'s, 'a> {
             declared_epoch: Cell::new(0),
             memo: RefCell::new(FxHashMap::default()),
             overload_cache,
+            retypes: RefCell::new(Retypes::default()),
         }
+    }
+
+    /// The program's Kotlin facts.
+    pub(crate) fn kotlin_program(&self) -> Option<&'a crate::plan::KotlinProgram> {
+        self.scope
+            .facts()
+            .plan
+            .kotlin()
+            .and_then(|k| k.as_any().downcast_ref::<crate::plan::KotlinPlanned>())
+            .map(|p| &p.program)
+    }
+
+    /// Notes that local `l`, read as `T?`, is needed as `T`.
+    pub(crate) fn want_non_null(&self, l: LocalId) {
+        self.retypes.borrow_mut().non_null.insert(l);
+    }
+
+    /// Notes that local `l`, read as `l as ty?`, is needed as `ty`.
+    pub(crate) fn want_type(&self, l: LocalId, ty: &JType) {
+        self.retypes
+            .borrow_mut()
+            .casts
+            .entry(l)
+            .and_modify(|t| {
+                if t.as_ref() != Some(ty) {
+                    *t = None;
+                }
+            })
+            .or_insert_with(|| Some(ty.clone()));
+    }
+
+    /// Notes that local `l`, whose initialiser gives it a non-null type, is assigned a `T?`.
+    pub(crate) fn want_nullable(&self, l: LocalId) {
+        self.retypes.borrow_mut().nullable.insert(l);
+    }
+
+    /// What was noted.
+    pub(crate) fn take_retypes(&self) -> Retypes {
+        self.retypes.take()
+    }
+
+    /// Whether [`want_non_null`](Self::want_non_null) named `l`.
+    pub(crate) fn is_non_null_wanted(&self, l: LocalId) -> bool {
+        self.retypes.borrow().non_null.contains(&l)
+    }
+
+    /// Drops the locals named by [`want_non_null`](Self::want_non_null) that `keep` refuses;
+    /// whether any is left.
+    pub(crate) fn retain_non_null_wanted(&self, keep: impl Fn(LocalId) -> bool) -> bool {
+        let mut w = self.retypes.borrow_mut();
+        w.non_null.retain(|l| keep(*l));
+        !w.non_null.is_empty()
     }
 
     /// The program.
@@ -471,6 +547,30 @@ impl<'s, 'a> Cx<'s, 'a> {
             .get(l.index())
             .copied()
             .unwrap_or(false)
+    }
+
+    /// Whether `l = value` leaves the variable `l` smart-cast to its non-null type: a plain
+    /// assignment of a value kotlinc knows non-null, before which `env` holds.
+    pub(crate) fn assigns_non_null(
+        &self,
+        l: LocalId,
+        op: Option<JBinOp>,
+        value: &Expr,
+        env: &Env,
+    ) -> bool {
+        op.is_none()
+            && self.is_stable(l)
+            && !value.ty.is_primitive()
+            && self.ty(value, env).null == Null::NotNull
+    }
+
+    /// Whether `var l: T? = init` leaves `l` smart-cast to `T`, as an assignment does.
+    pub(crate) fn declares_non_null(&self, l: LocalId, init: &Expr, env: &Env) -> bool {
+        self.locals
+            .get(l.index())
+            .and_then(|d| d.kotlin.as_ref())
+            .is_some_and(|k| k.explicit_type && k.ty.nullable)
+            && self.assigns_non_null(l, None, init, env)
     }
 
     /// Whether local `l` is reassigned anywhere in the enclosing body (such locals cannot keep
@@ -677,7 +777,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                         .class_id()
                         .is_some_and(|tid| s.type_desc(tid) == "Ljava/lang/String;")
             });
-            if is_tostring_override {
+            if is_tostring_override || self.method.is_some_and(|m| m.ret_non_null) {
                 Null::NotNull
             } else {
                 Null::Nullable
@@ -695,14 +795,12 @@ impl<'s, 'a> Cx<'s, 'a> {
     /// or an unrelated class (e.g. `this`'s class); prefer the field's declared JVM class in that
     /// case.
     pub(crate) fn field_type(&self, f: FieldId, ty: &JType) -> KTy {
-        let null = if is_jvm_nullable_field(self.scope, f) {
-            Null::Nullable
-        } else {
+        let null = jvm_field_null(self.scope, f).unwrap_or_else(|| {
             self.scope
                 .sigs()
                 .kotlin_field(f)
                 .map_or(Null::Platform, Null::of_slot)
-        };
+        });
         let f_ty = self.program().symbols().field(f).ty;
         if f_ty != self.known.object
             && self.program().symbols().type_desc(f_ty).starts_with('L')
@@ -760,6 +858,13 @@ impl<'s, 'a> Cx<'s, 'a> {
                         // return type as nullable `T?` (`decl.rs:kt_fun_from_jvm`), never as a
                         // platform type.
                         if let Some(mid) = m {
+                            if super::legalise::is_jvm_non_null_return(mid)
+                                || find_method(self.scope, mid).is_some_and(|ast_m| {
+                                    ast_m.kotlin.is_none() && ast_m.kotlin_ret_non_null
+                                })
+                            {
+                                return Null::NotNull;
+                            }
                             if super::legalise::is_static_jvm_method(mid)
                                 || find_method(self.scope, mid).is_some_and(|ast_m| {
                                     ast_m.hidden.is_none()
@@ -1603,7 +1708,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         !kc.suspend || kc.default.is_some()
     }
 
-    fn km_function(&self, m: MethodId) -> Option<&crate::km::KmFunction> {
+    pub(crate) fn km_function(&self, m: MethodId) -> Option<&crate::km::KmFunction> {
         let planned = self
             .scope
             .facts()
@@ -1620,7 +1725,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             })
     }
 
-    fn km_constructor(&self, m: MethodId) -> Option<&crate::km::KmConstructor> {
+    pub(crate) fn km_constructor(&self, m: MethodId) -> Option<&crate::km::KmConstructor> {
         let planned = self
             .scope
             .facts()
@@ -1670,20 +1775,18 @@ impl<'s, 'a> Cx<'s, 'a> {
             None
         };
         let km_ext_offset = km_fn.map_or(0, |f| usize::from(f.receiver_parameter_type.is_some()));
-        // A static of this unit without metadata prints a parameter found non-null as `T`
+        // A method of this unit without metadata prints a parameter found non-null as `T`
         // (`param_null::infer`), so its callers here must fit that.
-        let unit_static = (decl.is_none() && kind == InvokeKind::Static)
-            .then(|| find_method(self.scope, m))
-            .flatten();
+        let unit_method = decl.is_none().then(|| find_method(self.scope, m)).flatten();
         let mut out = Vec::with_capacity(proto.params.len());
         for (i, p) in proto.params.iter().enumerate() {
             let ty = desc_jtype(program, *p)?;
-            let non_null = unit_static.is_some_and(|x| {
+            let non_null = unit_method.is_some_and(|x| {
                 x.params
                     .get(i)
                     .and_then(|p| x.body.local(p.local)?.kotlin.as_ref())
                     .is_some_and(|k| k.null == KNull::NotNull)
-            });
+            }) || (decl.is_none() && super::legalise::is_jvm_non_null_param(m, i));
             let null = if non_null {
                 Null::NotNull
             } else {
@@ -1838,25 +1941,34 @@ pub(crate) fn find_method<'a>(scope: &Scope<'a>, m: MethodId) -> Option<&'a Meth
         .find(|x| x.id == m)
 }
 
-/// Whether `f` is printed in its JVM-faithful form as `: T?` by `dexrs-ast`'s `kt_field_decl`
-/// (a visible non-`const` `MemberAst::Field` in the current Kotlin unit).
-fn is_jvm_nullable_field(scope: &Scope<'_>, f: FieldId) -> bool {
-    if super::legalise::is_jvm_nullable_field(f) {
-        return true;
+/// The nullability `f` prints with when `dexrs-ast`'s `kt_field_decl` prints it in its
+/// JVM-faithful form (a visible non-`const` `MemberAst::Field` in the current Kotlin unit):
+/// `T?`, or `T` where `param_null` found it non-null.
+fn jvm_field_null(scope: &Scope<'_>, f: FieldId) -> Option<Null> {
+    if let Some(null) = super::legalise::jvm_field_null(f) {
+        return Some(null);
     }
-    let find_in = |classes: &[dexrs_ast::ClassAst]| -> bool {
+    let find_in = |classes: &[dexrs_ast::ClassAst]| -> Option<Null> {
         for c in classes {
             for mem in &c.members {
                 if let dexrs_ast::MemberAst::Field(fa) = mem {
                     if fa.id == f {
                         let a = fa.access;
                         let is_const_candidate = a.is_public() && a.is_static() && a.is_final();
-                        return fa.hidden.is_none() && !fa.ty.is_primitive() && !is_const_candidate;
+                        let null = if fa.kotlin_non_null {
+                            Null::NotNull
+                        } else {
+                            Null::Nullable
+                        };
+                        return (fa.hidden.is_none()
+                            && !fa.ty.is_primitive()
+                            && !is_const_candidate)
+                            .then_some(null);
                     }
                 }
             }
         }
-        false
+        None
     };
     if let Some(unit) = scope.unit() {
         return find_in(&unit.classes);
@@ -1868,7 +1980,7 @@ fn is_jvm_nullable_field(scope: &Scope<'_>, f: FieldId) -> bool {
             }
         }
     }
-    false
+    None
 }
 
 /// Whether `m` is an unfolded Kotlin property getter in a program Kotlin unit (still invoked via
@@ -2240,6 +2352,7 @@ mod tests {
             params: &[],
             kotlin: None,
             hidden: false,
+            ret_non_null: false,
         };
         let mut cx_pub = Cx::new(&scope, &[], &[], 10_000);
         cx_pub.method = Some(public_view);

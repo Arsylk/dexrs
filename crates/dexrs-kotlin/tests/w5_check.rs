@@ -259,6 +259,7 @@ fn unfolded_getter_and_jvm_nullable_field_derefs_get_not_null() {
             locals: Vec::new(),
             comments: Vec::new(),
             hidden: None,
+            kotlin_non_null: false,
         }));
         let mut get_label_m = MethodAst::new(
             get_label,
@@ -1307,6 +1308,7 @@ fn hoist_nullable_field_deref_hoists_all_args_up_to_last_impure() {
             locals: Vec::new(),
             comments: Vec::new(),
             hidden: None,
+            kotlin_non_null: false,
         }));
         let mut m = MethodAst::new(
             get_label,

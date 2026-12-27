@@ -908,6 +908,19 @@ fn is_known_equivalent_mutant(op: MutationOp, method_desc: &str, site_idx: usize
             "Lfx/kotlin/control/ControlKt;->collections(Ljava/util/List;[ILjava/util/Map;)I",
             0 | 1
         )
+        // `if (x !is String) x = null; x as String?`: the value is a `String` or `null` on
+        // both ways to the cast, which can do nothing.
+        | (
+            MutationOp::DropNarrowingCast,
+            "Lfx/kotlin/runtime/RuntimeKt;->reified()Ljava/lang/String;",
+            0
+        )
+        // `counter.bump(); counter.bump()`: the two statements are the same.
+        | (
+            MutationOp::SwapEffectStmts,
+            "Lfx/kotlin/objects/ObjectsKt;->useAll()Ljava/lang/String;",
+            0
+        )
     )
 }
 

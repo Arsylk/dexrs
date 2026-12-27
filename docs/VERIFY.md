@@ -115,6 +115,9 @@ back:
   `vararg` parameter whatever its element type), `checkNotNullExpressionValue` after a platform-typed expression in a checked
   position (the explicit `val x: T = e`, an argument, a return) with kotlinc's message,
   `checkNotNull` for `!!`;
+- the cast kotlinc's bridge makes of a parameter erased to `Object`, for an override in a class
+  without metadata whose interface names the parameter's type as its type argument
+  (`object : FlowCollector<B> { override suspend fun emit(value: B) }`), on entry;
 - a call whose declared return type is a type variable (or an array of one), where the AST types
   the call as what its use needs, as the call and the `CheckCast` to that type (the return,
   argument, variable, `?:` or `?.` type); the operand of an `as` as its erased value alone, so
