@@ -52,10 +52,10 @@ use dexrs_ast::{
     verify_kotlin_method, verify_method,
 };
 use dexrs_idioms::{
-    COMMON_ORDER, FixpointReport, IdiomTarget, Pass, Scope, UnitFacts, UnitIndex, check_expr,
-    check_synth, check_types_with_fuel, common_passes, hide, printed_classes, printed_refs,
-    printed_refs_without, run_fixpoint_and_legalise, run_legalise, run_legalise_with,
-    target_passes, walk,
+    COMMON_ORDER, FixpointReport, IdiomTarget, Pass, RefKey, Scope, UnitFacts, UnitIndex,
+    check_expr, check_synth, check_types_with_fuel, common_passes, hide, printed_classes,
+    printed_refs, printed_refs_without, referring_classes, run_fixpoint_and_legalise, run_legalise,
+    run_legalise_with, target_passes, walk,
 };
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, MethodIr};
 use dexrs_kotlin::{KotlinTypeErrorKind, check_kotlin_expr, check_kotlin_with_fuel};
@@ -282,6 +282,9 @@ pub(crate) fn run(
     // that still has a body (tier 2).
     let mut missing_call: BTreeSet<MethodId> = BTreeSet::new();
     let mut budget_drop = false;
+    // The classes whose captures a round dropped without finding them a place that has the
+    // captured variables in scope: they keep them.
+    let mut explicit: BTreeSet<ClassId> = BTreeSet::new();
     let mut round = 0;
     loop {
         round += 1;
@@ -353,7 +356,15 @@ pub(crate) fn run(
             (ast, report)
         } else {
             rounds.whole = rounds.whole.saturating_add(1);
-            let (ast, report) = whole(cx, &facts, states, &sets, budgets_hit, &mut failures);
+            let (ast, report) = whole(
+                cx,
+                &facts,
+                states,
+                &sets,
+                &explicit,
+                budgets_hit,
+                &mut failures,
+            );
             base = (!report.budget_exhausted).then(|| Base {
                 ast: ast.clone(),
                 report: report.clone(),
@@ -367,8 +378,31 @@ pub(crate) fn run(
                 .into_iter()
                 .map(|(method, reason)| Failure::new(method, reason, true)),
         );
+        if cx.target == IdiomTarget::Java {
+            keep_values_fields(cx, &mut ast, None);
+        }
         derive_hiding(cx, &mut ast, &mut failures);
-        let placed_local = place(cx, &mut ast);
+        let (mut placed_local, moved) = place(cx, &mut ast);
+        if moved {
+            // The code of the classes just placed prints too: what it names must as well, and
+            // a class that prints for it needs a place in turn.
+            if derive_hiding(cx, &mut ast, &mut failures) {
+                placed_local |= place(cx, &mut ast).0;
+            }
+        }
+        if cx.target == IdiomTarget::Java && !last {
+            let known = explicit.len();
+            explicit.extend(captures_out_of_scope(&ast));
+            if explicit.len() > known && round <= MAX_ROUNDS {
+                // Another whole round, in which those classes keep their captures.
+                base = None;
+                dropped.clear();
+                missing_call.clear();
+                budget_drop = false;
+                account(states, &ast, round_start.elapsed(), &own);
+                continue;
+            }
+        }
         let erased_vars = cx.target == IdiomTarget::Java && erase_out_of_scope_vars(cx, &mut ast);
         // Legalise ran before `place()` inside `whole()`/`rebuild()`, so classes that
         // `place()` inserted into method bodies (`Stmt::LocalClass`) were not yet in lexical
@@ -420,7 +454,7 @@ pub(crate) fn run(
         if last {
             // Whatever still fails stays as it is: every method that could drop did.
             let verify = crate::verifier::settle(cx, &mut ast, &report.changed, None);
-            propose_locals(cx, &mut ast);
+            before_print(cx, &mut ast);
             let output = print(cx, &ast);
             account(states, &ast, round_start.elapsed(), &own);
             return Finished {
@@ -445,7 +479,7 @@ pub(crate) fn run(
         let mut printed: Option<PrintedOutput> = None;
         if failures.is_empty() {
             let verify = crate::verifier::settle(cx, &mut ast, &report.changed, enforced.take());
-            propose_locals(cx, &mut ast);
+            before_print(cx, &mut ast);
             let output = print(cx, &ast);
             let deep: Vec<MethodId> = output
                 .too_deep
@@ -517,7 +551,7 @@ pub(crate) fn run(
                 (output, enforced)
             } else {
                 let verify = crate::verifier::settle(cx, &mut ast, &report.changed, None);
-                propose_locals(cx, &mut ast);
+                before_print(cx, &mut ast);
                 (print(cx, &ast), verify)
             };
             account(states, &ast, round_start.elapsed(), &own);
@@ -539,16 +573,24 @@ pub(crate) fn run(
 /// methods it was rewriting one tier (every body of the unit when it changed none yet; only
 /// the largest when it holds more than half of their code, so the others may fit next round);
 /// a legalise run that does drops every body at tier 1 or 2, since which ones it reached
-/// is not known.
+/// is not known. The classes of `explicit` keep their captures.
 fn whole(
     cx: &Cx<'_, '_>,
     facts: &UnitFacts<'_>,
     states: &[MethodState],
     sets: &PassSets,
+    explicit: &BTreeSet<ClassId>,
     budgets_hit: &mut BTreeSet<&'static str>,
     failures: &mut Vec<Failure>,
 ) -> (UnitAst, FixpointReport) {
     let mut ast = crate::skeleton::build(cx, states);
+    if !explicit.is_empty() {
+        for c in &mut ast.classes {
+            if explicit.contains(&c.id) {
+                dexrs_idioms::class::keep_captures(c);
+            }
+        }
+    }
     let budget = idiom_budget(cx, &ast, sets.whole.len());
     let (mut report, legal) = run_fixpoint_and_legalise(
         &mut ast,
@@ -2171,7 +2213,9 @@ fn desc_package(desc: &str) -> &str {
 /// enclosing class, which becomes a member here), and placing it again would declare it
 /// twice. A class placed only in code that stays unreachable after the moves (dead classes
 /// creating each other) is moved too, one at a time, until the top-level class reaches it.
-fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
+///
+/// Returns whether it put a class into a method, and whether it placed any.
+fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> (bool, bool) {
     let anywhere = placed_anywhere(ast);
     let mut placed: HashSet<ClassId> = printed_classes(ast).into_iter().collect();
     placed.extend(anywhere.iter().copied());
@@ -2345,6 +2389,11 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
         // after the loop so `method_loc` stays valid and placing N classes stays O(N).
         let mut pending_locals: HashMap<MethodId, Vec<ClassId>> = HashMap::new();
         let mut removed_members: HashSet<ClassId> = HashSet::new();
+        let through = if cx.target == IdiomTarget::Java {
+            named_through(ast, cx.program.symbols(), &parents, &locals)
+        } else {
+            HashSet::new()
+        };
         for (id, m) in locals {
             let Some(&id_ci) = by_id.get(&id) else {
                 continue;
@@ -2352,9 +2401,27 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
             let Some(ty) = ast.classes.get(id_ci).map(|c| c.ty) else {
                 continue;
             };
+            if through.contains(&id)
+                || (cx.target == IdiomTarget::Java
+                    && ast
+                        .classes
+                        .get(id_ci)
+                        .is_some_and(creates_itself_statically))
+            {
+                continue;
+            }
             let Some(&(m_ci, m_mi)) = method_loc.get(&m) else {
                 continue;
             };
+            // A local class is declared inside the body, after its constructor call.
+            let named_before = ast
+                .classes
+                .get(m_ci)
+                .and_then(|c| c.members.get(m_mi))
+                .is_some_and(|x| matches!(x, MemberAst::Method(x) if names_before_body(x, ty)));
+            if named_before && cx.target == IdiomTarget::Java {
+                continue;
+            }
             let only_here = if let Some((pi, scratch)) = pindex.as_mut() {
                 let method_ok = ast
                     .classes
@@ -2443,7 +2510,118 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
     for c in &mut ast.classes {
         dexrs_idioms::class::strip_anonymous_notes(c);
     }
-    placed_local
+    (placed_local, !moved.is_empty())
+}
+
+/// The classes of `ast`, once placed, whose code reads a variable they captured where it is
+/// not in scope: a member class, or a local class before the variable's declaration or
+/// outside its block. The inner-classes pass drops an anonymous class's captures before it
+/// knows whether the anonymous-classes pass can put the class at its creation, and a pass
+/// may move the code around a class it placed.
+fn captures_out_of_scope(ast: &UnitAst) -> Vec<ClassId> {
+    // The variables of the enclosing method each class reads.
+    let mut reads: HashMap<ClassId, BTreeSet<LocalId>> = HashMap::new();
+    for c in ast.classes.iter().filter(|c| c.hidden.is_none()) {
+        let mut mine: BTreeSet<LocalId> = BTreeSet::new();
+        for m in c.methods() {
+            if !m
+                .body
+                .locals
+                .iter()
+                .any(|d| matches!(d.role, LocalRole::Captured(_)))
+            {
+                continue;
+            }
+            walk::for_each_expr(&m.body.stmts, &mut |e| {
+                if let ExprKind::Local(l) = &e.kind {
+                    if let Some(LocalRole::Captured(o)) = m.body.local(*l).map(|d| d.role) {
+                        mine.insert(o);
+                    }
+                }
+            });
+        }
+        if !mine.is_empty() {
+            reads.insert(c.id, mine);
+        }
+    }
+    if reads.is_empty() {
+        return Vec::new();
+    }
+    let mut out: BTreeSet<ClassId> = BTreeSet::new();
+    for c in ast.classes.iter().filter(|c| c.hidden.is_none()) {
+        for m in &c.members {
+            match m {
+                MemberAst::Class(k) if reads.contains_key(k) => {
+                    out.insert(*k);
+                }
+                MemberAst::Method(m) if m.hidden.is_none() => {
+                    let mut scope: Vec<LocalId> = m.params.iter().map(|p| p.local).collect();
+                    scope_misses(&m.body, &m.body.stmts, &mut scope, &reads, &mut out, 0);
+                }
+                _ => {}
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Adds to `out` the classes that `stmts` declares where a variable they read (`reads`) is
+/// not in `scope`, the variables declared so far around the statements; the variables of
+/// `body` that are parameters or captures of the method itself are always in scope. Bodies
+/// nested past the walk's bound are left unread.
+fn scope_misses(
+    body: &dexrs_ast::Body,
+    stmts: &[Stmt],
+    scope: &mut Vec<LocalId>,
+    reads: &HashMap<ClassId, BTreeSet<LocalId>>,
+    out: &mut BTreeSet<ClassId>,
+    depth: usize,
+) {
+    if depth > walk::WALK_DEPTH {
+        return;
+    }
+    let mark = scope.len();
+    for s in stmts {
+        let mut s = s;
+        while let Stmt::Labeled { stmt, .. } = s {
+            s = stmt;
+        }
+        match s {
+            Stmt::LocalClass(c) => {
+                let missing = reads.get(c).is_some_and(|r| {
+                    r.iter().any(|l| {
+                        !scope.contains(l)
+                            && matches!(body.local(*l).map(|d| d.role), None | Some(LocalRole::Var))
+                    })
+                });
+                if missing {
+                    out.insert(*c);
+                }
+            }
+            Stmt::Declare { local, .. } => scope.push(*local),
+            _ => {}
+        }
+        let inner = scope.len();
+        match s {
+            Stmt::ForEach { var, .. } => scope.push(*var),
+            Stmt::For { init, .. } => scope.extend(init.iter().filter_map(|x| match x {
+                Stmt::Declare { local, .. } => Some(*local),
+                _ => None,
+            })),
+            Stmt::Try {
+                resources, catches, ..
+            } => {
+                scope.extend(resources.iter().map(|r| r.local));
+                scope.extend(catches.iter().map(|c| c.param));
+            }
+            _ => {}
+        }
+        for list in s.child_lists() {
+            scope_misses(body, list, scope, reads, out, depth + 1);
+        }
+        scope.truncate(inner);
+    }
+    scope.truncate(mark);
 }
 
 /// Erases any type in a placed class of `ast` (Java units) that references a type variable
@@ -3049,6 +3227,127 @@ fn outer_instances_read(c: &ClassAst, out: &mut Vec<TypeId>) {
             MemberAst::Class(_) => {}
         }
     }
+}
+
+/// Whether method `m` names class `ty` where a local class of its body is not in scope: its
+/// return type, parameters and `throws` clause, or the arguments of its constructor call.
+fn names_before_body(m: &MethodAst, ty: TypeId) -> bool {
+    let tys = BTreeSet::from([ty]);
+    let params = m.params.iter().filter_map(|p| m.body.local(p.local));
+    if names_type(&m.ret, &tys)
+        || m.throws.iter().any(|t| names_type(t, &tys))
+        || params.into_iter().any(|d| names_type(&d.ty, &tys))
+    {
+        return true;
+    }
+    let Some(call) = m
+        .body
+        .stmts
+        .iter()
+        .position(|s| matches!(s, Stmt::CtorCall { .. }))
+    else {
+        return false;
+    };
+    let mut hit = false;
+    let before = m.body.stmts.get(..=call).unwrap_or(&[]);
+    let w = walk::for_each_expr(before, &mut |e| {
+        hit |= names_type(&e.ty, &tys)
+            || match &e.kind {
+                ExprKind::New { ty: t, .. }
+                | ExprKind::Cast { ty: t, .. }
+                | ExprKind::ClassLit(t) => names_type(t, &tys),
+                _ => false,
+            };
+    });
+    hit || w.truncated
+}
+
+/// Whether a static member of class `c` creates an instance of `c` (kotlinc's `INSTANCE` of
+/// a lambda class without captures): a local class has no static context that may (JLS
+/// §15.9.2), so it stays a member class.
+fn creates_itself_statically(c: &ClassAst) -> bool {
+    let news = |e: &Expr| matches!(&e.kind, ExprKind::New { ty, body: None, .. } if ty.class_id() == Some(c.ty));
+    c.members.iter().any(|m| {
+        let mut hit = false;
+        let mut note = |e: &Expr| hit |= news(e);
+        let walked = match m {
+            MemberAst::Field(f) if f.hidden.is_none() && f.access.is_static() => match &f.init {
+                Some(init) => walk::for_each_expr_in(init, &mut note),
+                None => return false,
+            },
+            MemberAst::Method(m) if m.hidden.is_none() && m.kind.is_static() => {
+                walk::for_each_expr(&m.body.stmts, &mut note)
+            }
+            _ => return false,
+        };
+        hit || walked.truncated
+    })
+}
+
+/// The classes of `locals` (each with the method it would go into as a local class) that a
+/// name written outside that method goes through: a class nested in one of them is named
+/// there, `Local.Nested`, which only a member class allows. `parents` gives the class each
+/// class of the unit is nested in.
+fn named_through(
+    ast: &UnitAst,
+    symbols: &Symbols,
+    parents: &HashMap<TypeId, TypeId>,
+    locals: &[(ClassId, MethodId)],
+) -> HashSet<ClassId> {
+    let mut out = HashSet::new();
+    let method_of: HashMap<ClassId, MethodId> = locals.iter().copied().collect();
+    let into: HashMap<TypeId, (ClassId, MethodId)> = ast
+        .classes
+        .iter()
+        .filter_map(|c| Some((c.ty, (c.id, *method_of.get(&c.id)?))))
+        .collect();
+    // The enclosing classes of each class, itself first.
+    let chain = |ty: TypeId| {
+        let mut v = vec![ty];
+        let mut at = ty;
+        while let Some(&o) = parents.get(&at) {
+            if v.len() >= 64 || v.contains(&o) {
+                break;
+            }
+            v.push(o);
+            at = o;
+        }
+        v
+    };
+    let chains: Vec<Vec<TypeId>> = ast.classes.iter().map(|c| chain(c.ty)).collect();
+    let nested: Vec<(ClassId, TypeId, &Vec<TypeId>)> = ast
+        .classes
+        .iter()
+        .zip(&chains)
+        .filter(|(c, v)| c.hidden.is_none() && v.iter().skip(1).any(|o| into.contains_key(o)))
+        .map(|(c, v)| (c.id, c.ty, v))
+        .collect();
+    if nested.is_empty() {
+        return out;
+    }
+    let ids: Vec<ClassId> = nested.iter().map(|(id, _, _)| *id).collect();
+    let index = FastPlacementIndex::build(ast, symbols, &ids);
+    for (_, ty, v) in nested {
+        let Some(sites) = index.type_referrers.get(&ty) else {
+            continue;
+        };
+        for o in v.iter().skip(1) {
+            let Some(&(id, m)) = into.get(o) else {
+                continue;
+            };
+            let outside = sites.iter().any(|site| {
+                let (ci, own) = match *site {
+                    RefSite::ClassBase(ci) => (ci, false),
+                    RefSite::Method(ci, x) => (ci, x == m),
+                };
+                !own && chains.get(ci).is_none_or(|w| !w.contains(o))
+            });
+            if outside {
+                out.insert(id);
+            }
+        }
+    }
+    out
 }
 
 /// Whether method `m` prints with a body and is the only printed code naming class `id`
@@ -4084,10 +4383,178 @@ impl HiddenIndex {
     }
 }
 
+/// The last changes to a unit every check has passed, right before it prints.
+fn before_print(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
+    propose_locals(cx, ast);
+    if cx.target == IdiomTarget::Java {
+        name_enum_bodies(cx, ast);
+    }
+}
+
+/// Prints the hidden `$VALUES` field of each enum of the unit that code of another unit
+/// reads, or that is one of `read`, the hidden fields printed code of the unit reads (R8
+/// leaves a read of it where it removed a `values()` call whose array nothing
+/// used, for the class initialisation it causes, and reads its elements directly): the
+/// field prints first among the enum's members, initialised with `values()`, whose array
+/// has the same elements.
+fn keep_values_fields(cx: &Cx<'_, '_>, ast: &mut UnitAst, read: Option<&BTreeSet<FieldId>>) {
+    let s = cx.program.symbols();
+    let needed = |f: FieldId| match read {
+        Some(read) => read.contains(&f),
+        None => referring_classes(cx.program, cx.plan.decl_refs(), RefKey::Field(f))
+            .iter()
+            .any(|r| cx.plan.unit_of(*r) != Some(cx.unit)),
+    };
+    for c in &mut ast.classes {
+        if c.kind != JClassKind::Enum || c.hidden.is_some() {
+            continue;
+        }
+        let own = JType::array_of(JType::class(c.ty));
+        let Some(at) = c.members.iter().position(|m| {
+            matches!(m, MemberAst::Field(f)
+                if f.access.is_static()
+                    && !f.access.is_enum()
+                    && f.ty == own
+                    && f.hidden.as_ref().is_some_and(|h| h.why == HideKind::EnumSupport)
+                    && needed(f.id))
+        }) else {
+            continue;
+        };
+        let values = c.methods().map(|m| m.id).find(|&m| {
+            s.get_method(m).is_some_and(|x| {
+                s.get_string(x.name) == Some("values")
+                    && s.get_proto(x.proto).is_some_and(|p| p.params.is_empty())
+            })
+        });
+        let kind = match values {
+            Some(m) => ExprKind::Call {
+                recv: None,
+                target: InvokeTarget::Method(m),
+                kind: InvokeKind::Static,
+                type_args: Vec::new(),
+                args: Vec::new(),
+            },
+            // R8 removed the method; javac writes one for every enum.
+            None => ExprKind::ExternCall {
+                class: c.ty,
+                name: "values".into(),
+                descriptor: format!("()[{}", s.type_desc(c.ty)).into(),
+                kind: InvokeKind::Static,
+                recv: None,
+                type_args: Vec::new(),
+                args: Vec::new(),
+            },
+        };
+        let mut member = c.members.remove(at);
+        if let MemberAst::Field(f) = &mut member {
+            f.hidden = None;
+            f.init = Some(Expr::synth(kind, own));
+        }
+        c.members.insert(0, member);
+    }
+}
+
+/// Names every enum constant's body class by its enum, in every type the unit prints: the
+/// class has no name in Java (JLS §8.9.1), and R8 gives fields, parameters and variables
+/// that hold the constant its body's type. Every unit names it so, declarations and uses
+/// alike, so the printed types agree.
+fn name_enum_bodies(cx: &Cx<'_, '_>, ast: &mut UnitAst) {
+    let program = cx.program;
+    let mut known: HashMap<TypeId, Option<TypeId>> = HashMap::new();
+    let mut enum_of = |ty: TypeId| -> Option<TypeId> {
+        *known.entry(ty).or_insert_with(|| {
+            let def = program.class(ty)?;
+            let sup = program.class(def.superclass?)?;
+            (sup.access.is_enum() && cx.plan.unit_of(def.id) == cx.plan.unit_of(sup.id))
+                .then_some(sup.ty)
+        })
+    };
+    let mut fix = |t: &mut JType| name_enum_body(&mut enum_of, t, 0);
+    for c in &mut ast.classes {
+        for t in c.superclass.iter_mut().chain(&mut c.interfaces) {
+            fix(t);
+        }
+        for r in &mut c.record_components {
+            fix(&mut r.ty);
+        }
+        let code = |x: &mut Expr, fix: &mut dyn FnMut(&mut JType)| {
+            fix(&mut x.ty);
+            match &mut x.kind {
+                ExprKind::Cast { ty, .. } | ExprKind::NewArray { ty, .. } => fix(ty),
+                ExprKind::Call { type_args, .. }
+                | ExprKind::ExternCall { type_args, .. }
+                | ExprKind::MethodRef { type_args, .. } => type_args.iter_mut().for_each(fix),
+                _ => {}
+            }
+            false
+        };
+        for member in &mut c.members {
+            match member {
+                MemberAst::Field(f) => {
+                    fix(&mut f.ty);
+                    if let Some(init) = &mut f.init {
+                        walk::rewrite_expr_tree(init, |x| code(x, &mut fix));
+                    }
+                }
+                MemberAst::Method(m) => {
+                    fix(&mut m.ret);
+                    for l in &mut m.body.locals {
+                        fix(&mut l.ty);
+                    }
+                    walk::rewrite_exprs(&mut m.body.stmts, |x| code(x, &mut fix));
+                }
+                MemberAst::Synth(m) => {
+                    fix(&mut m.ret);
+                    for l in &mut m.body.locals {
+                        fix(&mut l.ty);
+                    }
+                    walk::rewrite_exprs(&mut m.body.stmts, |x| code(x, &mut fix));
+                }
+                MemberAst::Class(_) => {}
+            }
+        }
+        for k in &mut c.enum_constants {
+            for a in &mut k.args {
+                walk::rewrite_expr_tree(a, |x| code(x, &mut fix));
+            }
+        }
+    }
+}
+
+/// Replaces in `t` every class `enum_of` gives an enum for by that enum.
+fn name_enum_body(enum_of: &mut impl FnMut(TypeId) -> Option<TypeId>, t: &mut JType, depth: usize) {
+    if depth > dexrs_ast::MAX_TYPE_DEPTH {
+        return;
+    }
+    match t {
+        JType::Class { ty, args, outer } => {
+            if let Some(e) = enum_of(*ty) {
+                *t = JType::class(e);
+                return;
+            }
+            for a in args {
+                if let JTypeArg::Type(x) | JTypeArg::Extends(x) | JTypeArg::Super(x) = a {
+                    name_enum_body(enum_of, x, depth + 1);
+                }
+            }
+            if let Some(o) = outer {
+                name_enum_body(enum_of, o, depth + 1);
+            }
+        }
+        JType::Array(c) => name_enum_body(enum_of, c, depth + 1),
+        JType::Intersection(parts) => {
+            for p in parts {
+                name_enum_body(enum_of, p, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Derived hiding (`docs/DECOMPILE.md` §10, step 2): a hidden member or class that a printed
 /// body still refers to prints after all, except a field whose stores a pass removed:
-/// the bodies reading it drop to the bytecode tier.
-fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>) {
+/// the bodies reading it drop to the bytecode tier. Returns whether something prints again.
+fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>) -> bool {
     let s = cx.program.symbols();
     let refs = printed_refs(ast, s);
     let ix = HiddenIndex::of(ast);
@@ -4152,6 +4619,11 @@ fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>
             ));
         }
     }
+    let read = removed.len();
+    if read > 0 && cx.target == IdiomTarget::Java {
+        keep_values_fields(cx, ast, Some(&removed));
+        removed.retain(|f| ast.field(*f).is_none_or(|(_, f)| f.hidden.is_some()));
+    }
     if !removed.is_empty() {
         for m in bodies_reading(ast, &removed) {
             failures.push(Failure::new(
@@ -4161,7 +4633,10 @@ fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>
             ));
         }
     }
-    if !unhide_classes.is_empty() || !unhide_fields.is_empty() || !unhide_methods.is_empty() {
+    let again =
+        !unhide_classes.is_empty() || !unhide_fields.is_empty() || !unhide_methods.is_empty();
+    let kept = read > removed.len();
+    if again {
         for c in &mut ast.classes {
             if unhide_classes.remove(&c.id) {
                 c.hidden = None;
@@ -4181,6 +4656,7 @@ fn derive_hiding(cx: &Cx<'_, '_>, ast: &mut UnitAst, failures: &mut Vec<Failure>
             }
         }
     }
+    again || kept
 }
 
 /// Whether type `t` names one of the classes `tys`, or is an array of one.

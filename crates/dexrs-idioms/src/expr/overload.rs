@@ -7,7 +7,8 @@
 //! of the receiver's static type, or the class the unqualified call is in), which may be a
 //! subclass declaring more overloads: their own methods (and, for a method, those of their
 //! superclasses and superinterfaces, private ones of supertypes excluded), DEX-defined or
-//! from the class set, synthetic and bridge methods excluded, one per descriptor. A method
+//! from the class set, bridge methods, the synthetic methods of the class set and those of
+//! the unit that a pass hid excluded, one per descriptor. A method
 //! of the unit counts with the parameters it prints. A method with the descriptor of a
 //! bridge a subclass declares is the bridge's target's overridden method (a generic override
 //! whose erasure differs), not another overload. Parameter types are erasures
@@ -488,13 +489,24 @@ fn walk_candidates(
                     continue;
                 };
                 cx.charge(1);
-                if md.access.is_bridge() {
+                // An accessor javac marks `bridge` is static and overrides nothing.
+                if md.access.is_bridge() && !md.access.is_static() {
                     if let Some(descs) = method_params(cx, md.id) {
                         bridges.push(descs.concat().into());
                     }
                     continue;
                 }
-                if !usable(md.access, own) {
+                // A synthetic method of the program prints like any other, unless a pass hid
+                // it (kotlinc's constructors with default arguments).
+                if md.access.is_synthetic()
+                    && cx
+                        .index
+                        .method(md.id)
+                        .is_some_and(|(_, ast)| ast.hidden.is_some())
+                {
+                    continue;
+                }
+                if !own && md.access.is_private() {
                     continue;
                 }
                 let descs = method_params(cx, md.id)?;
@@ -568,8 +580,8 @@ fn walk_candidates(
     Some((out, complete))
 }
 
-/// Whether a method with these flags takes part in overload resolution: not synthetic,
-/// not a bridge, and not private unless it is declared by the class the search starts in.
+/// Whether a framework method with these flags takes part in overload resolution: not
+/// synthetic, not a bridge, and not private unless it is declared by the class the search starts in.
 const fn usable(access: AccessFlags, own: bool) -> bool {
     !access.is_synthetic() && !access.is_bridge() && (own || !access.is_private())
 }

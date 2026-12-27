@@ -337,6 +337,9 @@ fn plan(
     if !facts.all_refs_in_unit(RefKey::Class(c.ty)) {
         return Err("named by another unit");
     }
+    if uses.named_through(c.ty) {
+        return Err("a class nested in it is named elsewhere");
+    }
     let ctors: Vec<_> = util::ctors(c).collect();
     let [x] = ctors.as_slice() else {
         return Err("not one constructor");

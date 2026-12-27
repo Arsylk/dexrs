@@ -2911,3 +2911,94 @@ fn compact_constructors_keep_parameter_annotations_their_components_lack() {
     );
     assert!(t.contains("        public Range {\n"), "{t}");
 }
+
+#[test]
+fn an_imported_type_that_obscures_a_package_gives_up_its_simple_name() {
+    // hink's TabLayout: member class `f`, field types `i0.f` (whose simple name the member
+    // class takes) and `j0.i0`, which imported makes `i0` a type. `j0.i0` prints qualified.
+    let mut w = World::new();
+    let f = "Lcom/t/T$f;";
+    w.nest(f, CLS, "f");
+    let mut c = w.class(CLS, PUB);
+    let fc = w.class(f, STATIC);
+    for (name, ty) in [("x", "Li0/f;"), ("y", "Lj0/i0;")] {
+        let id = w.f(CLS, name, ty);
+        let t = w.j(ty);
+        c.members.push(field(id, AccessFlags::NONE, t, None));
+    }
+    c.members.push(MemberAst::Class(fc.id));
+    let out = w.print(&UnitAst {
+        top: c.id,
+        classes: vec![c, fc],
+        kotlin: None,
+    });
+    let t = &out.text;
+    assert!(t.contains("    i0.f x;"), "{t}");
+    assert!(t.contains("    j0.i0 y;"), "{t}");
+    assert!(out.obscured.is_empty(), "{:?}", out.obscured);
+}
+
+#[test]
+fn an_inner_class_of_a_generic_class_prints_qualified_in_a_static_context() {
+    // `In` alone would mean `T<X>.In`, whose `X` a static member does not have.
+    let mut w = World::new();
+    let inner = "Lcom/t/T$In;";
+    w.nest(inner, CLS, "In");
+    let mut c = w.class(CLS, PUB);
+    c.type_params = vec![dexrs_ast::JTypeParam {
+        name: "X".into(),
+        bounds: Vec::new(),
+    }];
+    let ic = w.class(inner, AccessFlags::NONE);
+    let t = w.j(inner);
+    for (name, access) in [("s", STATIC), ("i", AccessFlags::NONE)] {
+        let id = w.f(CLS, name, inner);
+        c.members.push(field(id, access, t.clone(), None));
+    }
+    c.members.push(MemberAst::Class(ic.id));
+    let text = w
+        .print(&UnitAst {
+            top: c.id,
+            classes: vec![c, ic],
+            kotlin: None,
+        })
+        .text;
+    assert!(text.contains("    static T.In s;"), "{text}");
+    assert!(text.contains("    In i;"), "{text}");
+}
+
+#[test]
+fn an_anonymous_class_placed_as_a_member_prints_qualified_out_of_scope() {
+    // `T$A` holds the anonymous class `T$A$1`, placed as a member class; `T$B` names it.
+    let mut w = World::new();
+    let (a, b, c1) = ("Lcom/t/T$A;", "Lcom/t/T$B;", "Lcom/t/T$A$1;");
+    w.nest(a, CLS, "A");
+    w.nest(b, CLS, "B");
+    w.nest(c1, a, "C1");
+    let ty = w.t(c1);
+    let mut alias = w.aliases.class(ty).unwrap().clone();
+    alias.nesting = ClassNesting::Anonymous;
+    w.aliases.set_class(ty, alias);
+    let mut c = w.class(CLS, PUB);
+    let mut ac = w.class(a, STATIC);
+    let mut bc = w.class(b, STATIC);
+    let cc = w.class(c1, STATIC);
+    let t = w.j(c1);
+    for (owner, k) in [(a, &mut ac), (b, &mut bc)] {
+        let f = w.f(owner, "x", c1);
+        k.members.push(field(f, AccessFlags::NONE, t.clone(), None));
+    }
+    ac.members.push(MemberAst::Class(cc.id));
+    for k in [&ac, &bc] {
+        c.members.push(MemberAst::Class(k.id));
+    }
+    let text = w
+        .print(&UnitAst {
+            top: c.id,
+            classes: vec![c, ac, bc, cc],
+            kotlin: None,
+        })
+        .text;
+    assert!(text.contains("        C1 x;"), "{text}");
+    assert!(text.contains("        A.C1 x;"), "{text}");
+}

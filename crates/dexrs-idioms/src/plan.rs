@@ -418,6 +418,16 @@ pub struct PlanParts {
     pub decl_refs: DeclRefs,
 }
 
+/// The access a class prints with because code of another unit names it
+/// ([`Plan::class_access`]), when its declared flags allow less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClassAccess {
+    /// Another unit of its package names it: not `private`.
+    Package,
+    /// A class of another package names it: `public`.
+    Public,
+}
+
 /// The program-wide plan (`docs/DECOMPILE.md` §2). Immutable once built, `Send + Sync`,
 /// shared by every unit.
 #[derive(Clone, Debug)]
@@ -444,6 +454,8 @@ pub struct Plan {
     passed_ctors: Arc<BTreeMap<ClassId, Box<[PassedCtor]>>>,
     /// The classes declaring a constructor some class prints one for.
     passed_from: Arc<BTreeSet<TypeId>>,
+    /// The classes other units need wider than declared ([`class_access`](Self::class_access)).
+    class_access: Arc<BTreeMap<ClassId, ClassAccess>>,
     /// The program's root packages ([`root_packages`](Self::root_packages)), computed on
     /// first use and shared by the plan's clones.
     roots: Arc<OnceLock<BTreeSet<Box<str>>>>,
@@ -548,6 +560,7 @@ impl Plan {
             synthesised_ctors: None,
             passed_ctors: Arc::default(),
             passed_from: Arc::default(),
+            class_access: Arc::default(),
             roots: Arc::default(),
         })
     }
@@ -729,6 +742,21 @@ impl Plan {
     #[must_use]
     pub fn passes_ctors_of(&self, ty: TypeId) -> bool {
         self.passed_from.contains(&ty)
+    }
+
+    /// The plan with `table` as the classes other units need wider than declared; without it
+    /// (the default) every class prints with its own flags.
+    #[must_use]
+    pub fn with_class_access(mut self, table: BTreeMap<ClassId, ClassAccess>) -> Self {
+        self.class_access = Arc::new(table);
+        self
+    }
+
+    /// The access `class` must at least print with because another unit names it
+    /// (`docs/DECOMPILE.md` §9, "Modifiers"), `None` when its declared flags do.
+    #[must_use]
+    pub fn class_access(&self, class: ClassId) -> Option<ClassAccess> {
+        self.class_access.get(&class).copied()
     }
 
     /// The plan's decision that `class` is inner, `None` when the plan holds no table or
