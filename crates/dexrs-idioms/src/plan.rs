@@ -401,6 +401,16 @@ pub struct PlanParts {
     pub decl_refs: DeclRefs,
 }
 
+/// The access a class prints with because code of another unit names it
+/// ([`Plan::class_access`]), when its declared flags allow less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClassAccess {
+    /// Another unit of its package names it: not `private`.
+    Package,
+    /// A class of another package names it: `public`.
+    Public,
+}
+
 /// The program-wide plan (`docs/DECOMPILE.md` §2). Immutable once built, `Send + Sync`,
 /// shared by every unit.
 #[derive(Clone, Debug)]
@@ -422,6 +432,8 @@ pub struct Plan {
     /// The `throws` clause of the constructor `docs/DECOMPILE.md` §9 synthesises for each
     /// class that gets one, `None` when the plan holds no such table.
     synthesised_ctors: Option<Arc<BTreeMap<ClassId, Box<[TypeId]>>>>,
+    /// The classes other units need wider than declared ([`class_access`](Self::class_access)).
+    class_access: Arc<BTreeMap<ClassId, ClassAccess>>,
     /// The program's root packages ([`root_packages`](Self::root_packages)), computed on
     /// first use and shared by the plan's clones.
     roots: Arc<OnceLock<BTreeSet<Box<str>>>>,
@@ -524,6 +536,7 @@ impl Plan {
             stage: None,
             kotlin: None,
             synthesised_ctors: None,
+            class_access: Arc::default(),
             roots: Arc::default(),
         })
     }
@@ -668,6 +681,21 @@ impl Plan {
     #[must_use]
     pub fn synthesised_ctor(&self, class: ClassId) -> Option<&[TypeId]> {
         self.synthesised_ctors.as_deref()?.get(&class).map(|t| &**t)
+    }
+
+    /// The plan with `table` as the classes other units need wider than declared; without it
+    /// (the default) every class prints with its own flags.
+    #[must_use]
+    pub fn with_class_access(mut self, table: BTreeMap<ClassId, ClassAccess>) -> Self {
+        self.class_access = Arc::new(table);
+        self
+    }
+
+    /// The access `class` must at least print with because another unit names it
+    /// (`docs/DECOMPILE.md` §9, "Modifiers"), `None` when its declared flags do.
+    #[must_use]
+    pub fn class_access(&self, class: ClassId) -> Option<ClassAccess> {
+        self.class_access.get(&class).copied()
     }
 
     /// The plan's decision that `class` is inner, `None` when the plan holds no table or

@@ -102,6 +102,18 @@ pub const ANONYMOUS_NOTE: &str = "dex-rs: not inlined at its creation: ";
 /// pass gives that reason for the class, since it is why its constructor still stores them.
 pub(crate) const CAPTURES_NOTE: &str = "dex-rs: captures kept: ";
 
+/// The mark finish leaves on a local or anonymous class ([`keep_captures`]) whose captures
+/// the inner-classes pass must leave explicit.
+pub(crate) const KEEP_CAPTURES: &str = "dex-rs: explicit captures";
+
+/// Marks `c`, before the passes run, as a class whose captures stay constructor parameters
+/// and fields: a round that dropped them left it where the variables it captured are not in
+/// scope (`docs/DECOMPILE.md` §10, step 3).
+pub fn keep_captures(c: &mut dexrs_ast::ClassAst) {
+    set_note(c, KEEP_CAPTURES, "");
+    set_note(c, CAPTURES_NOTE, "no place has them all in scope");
+}
+
 /// The comment of an anonymous class placed as a local class (by the inner-classes pass, or
 /// by finish).
 pub const ANONYMOUS_AS_LOCAL: &str = inner::ANONYMOUS_AS_LOCAL;
@@ -145,11 +157,9 @@ pub fn anonymous_comment(c: &dexrs_ast::ClassAst, base: &str) -> String {
 /// Finishes the notes of `c`: a placement comment of an anonymous class (one starting with
 /// `anonymous class placed as`) without a reason gains the note's reason, and the notes go.
 pub fn strip_anonymous_notes(c: &mut dexrs_ast::ClassAst) {
-    if !c
-        .comments
-        .iter()
-        .any(|t| t.starts_with(ANONYMOUS_NOTE) || t.starts_with(CAPTURES_NOTE))
-    {
+    if !c.comments.iter().any(|t| {
+        t.starts_with(ANONYMOUS_NOTE) || t.starts_with(CAPTURES_NOTE) || **t == *KEEP_CAPTURES
+    }) {
         return;
     }
     let with = anonymous_comment(c, "");
@@ -162,8 +172,9 @@ pub fn strip_anonymous_notes(c: &mut dexrs_ast::ClassAst) {
             *t = format!("{t}: {why}").into();
         }
     }
-    c.comments
-        .retain(|t| !t.starts_with(ANONYMOUS_NOTE) && !t.starts_with(CAPTURES_NOTE));
+    c.comments.retain(|t| {
+        !t.starts_with(ANONYMOUS_NOTE) && !t.starts_with(CAPTURES_NOTE) && **t != *KEEP_CAPTURES
+    });
 }
 
 /// One decision of a class pass about one candidate.

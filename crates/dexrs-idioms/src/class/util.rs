@@ -699,6 +699,9 @@ pub(crate) struct TypeUses {
     decls: BTreeMap<TypeId, Vec<usize>>,
     /// The declarations naming each class: class position and where in that class.
     decl_at: BTreeMap<TypeId, Vec<(usize, DeclAt)>>,
+    /// The classes some class nested in which is named by code or a declaration outside
+    /// them ([`TypeUses::named_through`]).
+    through: BTreeSet<TypeId>,
     /// Whether every walk was complete.
     pub(crate) complete: bool,
     /// Whether every declared type was shallow enough to list the classes it names (at most
@@ -713,6 +716,67 @@ pub(crate) enum DeclAt {
     Supertypes,
     /// The member at this position: a field's type, a method's return type or local table.
     Member(usize),
+}
+
+/// The classes `ty` is nested in, innermost first (at most 64).
+fn outer_chain(facts: &UnitFacts<'_>, ty: TypeId) -> Vec<TypeId> {
+    let mut out: Vec<TypeId> = Vec::new();
+    let mut at = outer_class(facts, ty);
+    while let Some(t) = at {
+        if out.len() >= 64 || t == ty || out.contains(&t) {
+            break;
+        }
+        out.push(t);
+        at = outer_class(facts, t);
+    }
+    out
+}
+
+/// The classes of `unit` nested in another through which something outside names a class
+/// nested in them, from the uses by code and by declarations ([`TypeUses`]).
+fn named_through(
+    unit: &UnitAst,
+    facts: &UnitFacts<'_>,
+    exprs: &BTreeMap<TypeId, Vec<(usize, Owner)>>,
+    decls: &BTreeMap<TypeId, Vec<usize>>,
+) -> BTreeSet<TypeId> {
+    let mut out = BTreeSet::new();
+    let mut chains: BTreeMap<usize, Vec<TypeId>> = BTreeMap::new();
+    for (ty, sites) in exprs
+        .iter()
+        .map(|(t, v)| (*t, v.iter().map(|(ci, _)| *ci).collect::<BTreeSet<usize>>()))
+        .chain(
+            decls
+                .iter()
+                .map(|(t, v)| (*t, v.iter().copied().collect::<BTreeSet<usize>>())),
+        )
+    {
+        if !facts.type_in_unit(ty) {
+            continue;
+        }
+        // The top-level class encloses every site.
+        let mut outers = outer_chain(facts, ty);
+        outers.retain(|o| outer_class(facts, *o).is_some() && !out.contains(o));
+        if outers.is_empty() {
+            continue;
+        }
+        for ci in sites {
+            let within = chains.entry(ci).or_insert_with(|| {
+                let Some(c) = unit.classes.get(ci) else {
+                    return Vec::new();
+                };
+                let mut v = outer_chain(facts, c.ty);
+                v.push(c.ty);
+                v
+            });
+            for o in &outers {
+                if !within.contains(o) {
+                    out.insert(*o);
+                }
+            }
+        }
+    }
+    out
 }
 
 impl TypeUses {
@@ -771,7 +835,15 @@ impl TypeUses {
                 u.decls.entry(*t).or_default().push(ci);
             }
         }
+        u.through = named_through(unit, facts, &u.exprs, &u.decls);
         u
+    }
+
+    /// Whether code or a declaration outside class `ty` names a class nested in it, so that
+    /// the name, `Outer.Inner`, goes through `ty`: a local or anonymous class has no name
+    /// there.
+    pub(crate) fn named_through(&self, ty: TypeId) -> bool {
+        self.through.contains(&ty)
     }
 
     /// The declarations naming `ty`: class position and where in it, in unit order.

@@ -1,6 +1,7 @@
 //! Access constructors (`docs/DECOMPILE.md` §8): a synthetic constructor whose extra last
 //! parameter has the type of an empty synthetic tag class (d8's `Outer-IA`, javac 8's
-//! `Outer$1`), or is a primitive nothing reads (R8 replaces the tag class by a trailing
+//! `Outer$1`) or of an anonymous class of the unit (javac 8 takes the outer class's first
+//! one instead of making a tag class), or is a primitive nothing reads (R8 replaces the tag class by a trailing
 //! `int`), and whose body only delegates to another constructor of its class with the other
 //! parameters in order.
 //!
@@ -34,12 +35,22 @@ pub(crate) struct AccessCtors;
 /// The registered value.
 pub(crate) static ACCESS: AccessCtors = AccessCtors;
 
-/// An access constructor: its delegate and its tag class (`None` for R8's trailing
-/// primitive).
+/// An access constructor: its delegate and its tag.
 #[derive(Clone, Copy, Debug)]
 struct AccessCtor {
     delegate: MethodId,
-    tag: Option<TypeId>,
+    tag: Tag,
+}
+
+/// The type of the extra parameter.
+#[derive(Clone, Copy, Debug)]
+enum Tag {
+    /// An empty synthetic class, which goes with the constructor.
+    Class(TypeId),
+    /// An anonymous class that has its own use.
+    Anonymous,
+    /// R8's primitive.
+    Prim,
 }
 
 impl AccessCtor {
@@ -47,8 +58,8 @@ impl AccessCtor {
     /// position: `null` for a tag class, a constant for a primitive.
     fn drops(&self, last: &dexrs_ast::Expr) -> bool {
         match self.tag {
-            Some(_) => util::is_null(last),
-            None => matches!(
+            Tag::Class(_) | Tag::Anonymous => util::is_null(last),
+            Tag::Prim => matches!(
                 util::strip_repairs(last).kind,
                 ExprKind::Lit(
                     Literal::Int(_)
@@ -155,7 +166,7 @@ impl ClassPass for AccessCtors {
         let mut tags: Vec<TypeId> = Vec::new();
         for (m, a) in &found {
             let key = MemberKey::Method(*m);
-            if let Some(tag) = a.tag {
+            if let Tag::Class(tag) = a.tag {
                 if !tags.contains(&tag) {
                     tags.push(tag);
                 }
@@ -214,11 +225,14 @@ fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> BTreeMap<Method
                 continue;
             };
             let tag = if is_tag_class(facts, last) {
-                Some(last)
+                Tag::Class(last)
+            } else if facts.type_in_unit(last) && util::is_anonymous(facts, last) {
+                // No source names an anonymous class as a parameter type.
+                Tag::Anonymous
             } else if is_primitive(facts, last) {
                 // R8's variant: a trailing primitive, which delegating with the other
                 // parameters leaves unread.
-                None
+                Tag::Prim
             } else {
                 continue;
             };

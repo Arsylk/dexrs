@@ -98,6 +98,9 @@ use crate::walk;
 /// removes it with the declaration when it moves the class to its creation site.
 pub(crate) const ANONYMOUS_AS_LOCAL: &str = "anonymous class placed as a local class by dex-rs";
 
+/// The refusal of a class with captures that code outside the method creating it names.
+const NAMED_ELSEWHERE: &str = "local class named outside its method";
+
 /// The inner-classes pass.
 pub(crate) struct Inner;
 
@@ -691,6 +694,10 @@ fn candidate(facts: &UnitFacts<'_>, c: &dexrs_ast::ClassAst) -> Option<Nesting> 
     if c.kind != dexrs_ast::JClassKind::Class || c.hidden.is_some() {
         return None;
     }
+    // Finish found no place where the class's captures are in scope.
+    if super::note(c, super::KEEP_CAPTURES).is_some() {
+        return None;
+    }
     let decl = facts.program.class_decl(c.ty)?;
     if !decl.nested && !util::is_anonymous(facts, c.ty) {
         return None;
@@ -1281,19 +1288,25 @@ fn plan(
             // Any reference outside that method (other than in its own code) keeps it
             // unplaced.
             // The code of a class nested in this one moves with it.
-            let elsewhere = index.uses.exprs(c.ty).iter().any(|(oc, owner)| {
-                *oc != ci && *owner != Owner::Method(sm) && !nested_in(unit, facts, *oc, c.ty)
-            });
+            let elsewhere = index.uses.named_through(c.ty)
+                || index.uses.exprs(c.ty).iter().any(|(oc, owner)| {
+                    *oc != ci && *owner != Owner::Method(sm) && !nested_in(unit, facts, *oc, c.ty)
+                });
             if elsewhere {
-                return Err("local class named outside its method");
+                return Err(NAMED_ELSEWHERE);
             }
             Ok(sm)
         })();
         match placed {
             Ok(sm) => p.site_method = Some(sm),
             // An anonymous class created at its one site may still go there (the
-            // anonymous-classes pass); one that creates itself never can.
-            Err(why) if nesting == Nesting::Local || sites.len() > outside => return Err(why),
+            // anonymous-classes pass, or finish asks for the captures back); one that
+            // creates itself, or that something else names, never can.
+            Err(why)
+                if nesting == Nesting::Local || sites.len() > outside || why == NAMED_ELSEWHERE =>
+            {
+                return Err(why);
+            }
             Err(_) => {}
         }
     }
@@ -1706,9 +1719,9 @@ fn list_at_mut<'a>(stmts: &'a mut Vec<Stmt>, path: &[(usize, usize)]) -> Option<
 
 /// The statement lists a declaration may be inserted into, nested directly in `s`: `if`
 /// arms, loop bodies (not a `for` initialiser), case groups, `try` parts, `synchronized`
-/// and blocks. A labeled statement is not entered.
+/// and blocks. A labeled statement has those of the statement it labels.
 fn child_lists(s: &Stmt) -> Vec<&[Stmt]> {
-    match s {
+    match unlabeled(s) {
         Stmt::If { then, else_, .. } => vec![then, else_],
         Stmt::While { body, .. }
         | Stmt::DoWhile { body, .. }
@@ -1734,8 +1747,19 @@ fn child_lists(s: &Stmt) -> Vec<&[Stmt]> {
     }
 }
 
+/// The statement `s` is without its labels.
+fn unlabeled(mut s: &Stmt) -> &Stmt {
+    while let Stmt::Labeled { stmt, .. } = s {
+        s = stmt;
+    }
+    s
+}
+
 /// [`child_lists`]' list number `k` of `s`, mutably.
-fn child_list_mut(s: &mut Stmt, k: usize) -> Option<&mut Vec<Stmt>> {
+fn child_list_mut(mut s: &mut Stmt, k: usize) -> Option<&mut Vec<Stmt>> {
+    while let Stmt::Labeled { stmt, .. } = s {
+        s = stmt;
+    }
     match s {
         Stmt::If { then, else_, .. } => match k {
             0 => Some(then),
@@ -1795,6 +1819,8 @@ fn scan_paths(
     let mut named: Vec<TypeId> = Vec::new();
     let mut buf: Vec<TypeId> = Vec::new();
     for (i, s) in stmts.iter().enumerate() {
+        // A label adds nothing: the statement it labels stands at this position.
+        let s = unlabeled(s);
         named.clear();
         // The statement's own expressions and declared variables.
         let local_type = |l: LocalId, named: &mut Vec<TypeId>, buf: &mut Vec<TypeId>| {
@@ -1846,12 +1872,21 @@ fn scan_paths(
                     decls.insert(c.param, (list, None));
                 }
             }
-            Stmt::LocalClass(_) | Stmt::Labeled { .. } | Stmt::For { .. } => {
-                // A labeled statement or a for initialiser is one position: search inside.
-                let w = walk::for_each_expr(std::slice::from_ref(s), &mut |x| {
+            Stmt::For { init, .. } => {
+                // A `for` initialiser is one position, that of the loop; what it declares
+                // is in scope in the body.
+                let w = walk::for_each_expr(init, &mut |x| {
                     note_expr(facts, x, tys, &mut named, &mut buf);
                 });
                 complete &= !w.truncated;
+                let mut list = path.clone();
+                list.push((i, 0));
+                for x in init {
+                    if let Stmt::Declare { local, .. } = x {
+                        local_type(*local, &mut named, &mut buf);
+                        decls.insert(*local, (list.clone(), None));
+                    }
+                }
             }
             _ => {}
         }
@@ -1864,12 +1899,10 @@ fn scan_paths(
                 refs.entry(*t).or_default().push(here.clone());
             }
         }
-        if !matches!(s, Stmt::Labeled { .. }) {
-            for (k, list) in child_lists(s).into_iter().enumerate() {
-                path.push((i, k));
-                complete &= scan_paths(facts, body, list, tys, path, refs, decls, depth + 1);
-                path.pop();
-            }
+        for (k, list) in child_lists(s).into_iter().enumerate() {
+            path.push((i, k));
+            complete &= scan_paths(facts, body, list, tys, path, refs, decls, depth + 1);
+            path.pop();
         }
     }
     complete
