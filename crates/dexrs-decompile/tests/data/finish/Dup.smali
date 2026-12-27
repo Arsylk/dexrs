@@ -1,9 +1,9 @@
-# Dup: a constructor that computes a field's value before super() over a superclass whose
-# constructor calls an overridable method and stores the final field twice (no Java 25
-# flexible body either: a final is assigned once); no pass can move the stores, so it fails verify
-# at the expression tier and again at the statement tier, and lists `verify` once. The
-# rounds after the first rebuild it alone: `label`, which the string-concatenation pass
-# rewrote in the first round, keeps that form.
+# Dup: a constructor that stores a field before super() on one path and after it on the
+# other, over a superclass whose constructor calls an overridable method: there is no one
+# constructor call to put first, nor one a Java 25 flexible body could have, and no pass can
+# move the stores, so it fails verify at the expression tier and again at the statement
+# tier, and lists `verify` once. The rounds after the first rebuild it alone: `label`, which
+# the string-concatenation pass rewrote in the first round, keeps that form.
 .class public Lt/Dup;
 .super Lt/DupBase;
 
@@ -13,9 +13,15 @@
     .registers 3
     invoke-static {p1}, Lt/Dup;->twice(I)I
     move-result v0
-    iput v0, p0, Lt/Dup;->x:I
+    if-eqz p1, :after
     iput v0, p0, Lt/Dup;->x:I
     invoke-direct {p0}, Lt/DupBase;-><init>()V
+    goto :end
+    :after
+    invoke-direct {p0}, Lt/DupBase;-><init>()V
+    iput v0, p0, Lt/Dup;->x:I
+    :end
+    invoke-virtual {p0}, Lt/Dup;->init()V
     return-void
 .end method
 

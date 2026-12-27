@@ -45,6 +45,7 @@
 
 mod annotations;
 mod classlevel;
+mod definite;
 mod driver;
 mod enum_order;
 mod error;

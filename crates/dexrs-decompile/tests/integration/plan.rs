@@ -298,6 +298,16 @@ mod tests {
                 "Runnable.run declares nothing: {run:?}"
             );
             assert_eq!(&*run.undeclarable, &[io]);
+            // An override through a bridge (`String get()` of a `Supplier`) and a method a
+            // subclass implements an interface with are held to that interface, annotated or
+            // not; what they call prints nothing in turn.
+            for m in ["Lt/Ov;->get()Ljava/lang/String;", "Lt/Ov;->run()V"] {
+                let x = t(m);
+                assert!(x.printed.is_empty(), "{m}: {x:?}");
+                assert_eq!(&*x.undeclarable, &[io], "{m}");
+            }
+            let bridge = t("Lt/Ov;->get()Ljava/lang/Object;");
+            assert!(bridge.raised.is_empty(), "{bridge:?}");
             // `throw null` raises NullPointerException: nothing checked, here or in callers;
             // an array's clone() declares nothing, even called as Object.clone().
             for m in [

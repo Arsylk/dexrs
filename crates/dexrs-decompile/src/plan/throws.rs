@@ -21,13 +21,22 @@
 //!   callee of the program without `Throws`, the clause the plan prints for it;
 //! - minus what an enclosing handler catches.
 //!
-//! A method with a `Throws` annotation prints exactly that list; any other prints its
-//! computed set without what it may not declare, reduced to its maximal elements. What a
-//! method may not declare (`undeclarable`) is what a method it overrides does not declare
-//! (an overridden method of the program without `Throws` declares nothing), for a method
-//! with `Throws` what the annotation does not cover, and for a static initialiser, which
-//! can declare nothing (JLS §11.2.3), everything it raises. Legalise rethrows those
-//! through `dexrs$sneaky`.
+//! A method with a `Throws` annotation prints that list without the checked exceptions it
+//! may not declare; any other prints its computed set without them, reduced to its maximal
+//! elements. What a method may not declare (`undeclarable`) is what a method it overrides
+//! does not declare (an overridden method of the program without `Throws` declares nothing),
+//! for a method with `Throws` what the annotation does not cover, and for a static
+//! initialiser, which can declare nothing (JLS §11.2.3), everything it raises. Legalise
+//! rethrows those through `dexrs$sneaky`.
+//!
+//! The methods a method overrides are those javac sees (JLS §8.4.8.3), which the DEX shows
+//! in three ways ([`Overrides`]): the declarations of its own name and descriptor in its
+//! supertypes; those a bridge that forwards to it overrides (a generic or covariant
+//! override: `a(InputStream)` implements `a(T)` through the bridge `a(Object)`); and those
+//! of an interface a subclass implements with the method it inherits. When the inherited
+//! method is a framework one, whose clause is fixed, it is the interface that gives way: its
+//! method, whose `Throws` a shrinker removed, prints what the framework method declares
+//! (`DateParser.parseObject` for a `FastDateFormat extends Format`).
 //!
 //! A type is checked when it is provably a subtype of `Throwable` and provably not one of
 //! `RuntimeException` or `Error`; a type whose hierarchy is unknown counts as unchecked.
@@ -46,10 +55,11 @@ use dexrs_ir::{
 };
 use dexrs_model::{
     ClassDef, CodeUnit, InvokeKind, MethodDef, MethodId, Opcode, Overridden, Prim, Program,
-    RefKind, Subtype, Symbols, TypeId, TypeKind,
+    ProtoId, RefKind, StringId, Subtype, Symbols, TypeId, TypeKind,
 };
 use rayon::prelude::*;
 
+use super::bridges::Bridges;
 use crate::options::Budgets;
 use crate::stage::{StageIr, StageIrs};
 
@@ -85,9 +95,9 @@ enum Raise {
     /// A `throw` of the exception value of handler `k` (an index into the method's
     /// handlers).
     Rethrow(u32),
-    /// A call: the target's declared exceptions (checked ones only).
+    /// A call of a framework method: its declared exceptions (checked ones only).
     Declared(Box<[TypeId]>),
-    /// A call of a method of the program without `Throws`: what the plan prints for it.
+    /// A call of a method of the program: what the plan prints for it.
     Computed(MethodId),
 }
 
@@ -121,28 +131,257 @@ struct Summary {
 struct Decl {
     /// The `Throws` list, when the method has one.
     annotation: Option<Box<[TypeId]>>,
-    /// The declared lists of the methods it overrides; `None` when it overrides nothing.
-    overridden: Option<Vec<Box<[TypeId]>>>,
+    /// The declared lists of the methods it overrides; empty when it overrides nothing.
+    overridden: Vec<Box<[TypeId]>>,
+    /// What it must declare whatever it raises: an abstract interface method that a class
+    /// implements with a framework method it inherits.
+    required: Box<[TypeId]>,
     /// Whether it can declare nothing at all: a static initialiser (JLS §11.2.3).
     declares_nothing: bool,
 }
 
-/// Computes the throws table of every method of `program`; a method the IR stage cleaned is
+/// How many methods the walk over what one method overrides visits at most.
+const MAX_OVERRIDDEN: usize = 256;
+
+/// The overriding relations the DEX spreads over other members and classes, by overriding
+/// method.
+#[derive(Debug, Default)]
+struct Overrides {
+    /// The bridges that forward to a method: it overrides what they override.
+    bridges: BTreeMap<MethodId, Vec<MethodId>>,
+}
+
+impl Overrides {
+    fn new(bridges: &Bridges) -> Self {
+        let mut out = Self::default();
+        for (bridge, target) in bridges.pairs() {
+            out.bridges.entry(target).or_default().push(bridge);
+        }
+        out
+    }
+
+    /// The declared lists of every method `m` overrides, directly or through a bridge, and
+    /// of those the overridden methods override through a bridge of their own.
+    fn declared(&self, program: &Program<'_>, m: MethodId) -> Vec<Box<[TypeId]>> {
+        let mut out: Vec<Box<[TypeId]>> = Vec::new();
+        let mut seen: BTreeSet<MethodId> = BTreeSet::from([m]);
+        let mut work = vec![m];
+        while let Some(x) = work.pop() {
+            if seen.len() > MAX_OVERRIDDEN {
+                break;
+            }
+            let bridges = self.bridges.get(&x).map_or(&[][..], Vec::as_slice);
+            for &from in std::iter::once(&x).chain(bridges) {
+                for o in program.overridden_by(from) {
+                    let list = match &o {
+                        Overridden::Method(id) => {
+                            if !seen.insert(*id) {
+                                continue;
+                            }
+                            // `overridden_by` is transitive for one descriptor: only a
+                            // bridge leads further.
+                            if self.bridges.contains_key(id) {
+                                work.push(*id);
+                            }
+                            program.method_decl(*id).map(|d| d.throws)
+                        }
+                        Overridden::Framework {
+                            ty,
+                            name,
+                            descriptor,
+                        } => framework_throws(program, *ty, name, descriptor),
+                    }
+                    .unwrap_or_default();
+                    if !out.contains(&list) {
+                        out.push(list);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The exceptions the method `name` with `descriptor` of framework class `ty` declares.
+fn framework_throws(
+    program: &Program<'_>,
+    ty: TypeId,
+    name: &str,
+    descriptor: &str,
+) -> Option<Box<[TypeId]>> {
+    program
+        .framework_methods(ty, name)
+        .into_iter()
+        .find(|f| *f.descriptor == *descriptor)
+        .map(|f| f.decl.throws)
+}
+
+/// `direct` and every interface they extend, each once, nearest first.
+fn all_interfaces(program: &Program<'_>, direct: &[TypeId]) -> Vec<TypeId> {
+    let mut out = direct.to_vec();
+    let mut i = 0;
+    while let Some(&t) = out.get(i) {
+        i += 1;
+        for &sup in program
+            .class_decl(t)
+            .iter()
+            .flat_map(|d| d.interfaces.iter())
+        {
+            if out.len() < MAX_OVERRIDDEN && !out.contains(&sup) {
+                out.push(sup);
+            }
+        }
+    }
+    out
+}
+
+/// The abstract program methods without `Throws` that class `c` implements with a method
+/// it inherits from a framework class, each with what that method declares.
+fn framework_implementations(
+    program: &Program<'_>,
+    c: &ClassDef,
+) -> Vec<(MethodId, Box<[TypeId]>)> {
+    let mut out = Vec::new();
+    let Some(decl) = program.class_decl(c.ty) else {
+        return out;
+    };
+    if c.is_interface() || decl.interfaces.is_empty() {
+        return out;
+    }
+    let s = program.symbols();
+    let mut own: Vec<&ClassDef> = vec![c];
+    let mut base = None;
+    for t in program.superclass_chain(c.ty).take(MAX_JOIN_CHAIN) {
+        if let Some(def) = program.class(t) {
+            own.push(def);
+        } else {
+            base = Some(t);
+            break;
+        }
+    }
+    let Some(base) = base.filter(|&t| t != program.object_type()) else {
+        return out;
+    };
+    let declared = |def: &ClassDef, name: StringId, proto: ProtoId| {
+        def.methods.iter().any(|m| {
+            s.get_method(m.id)
+                .is_some_and(|x| x.name == name && x.proto == proto)
+        })
+    };
+    for def in all_interfaces(program, &decl.interfaces)
+        .into_iter()
+        .filter_map(|t| program.class(t))
+    {
+        for m in def.methods.iter().filter(|m| m.access.is_abstract()) {
+            let Some(sym) = s.get_method(m.id) else {
+                continue;
+            };
+            let Some(name) = s.get_string(sym.name) else {
+                continue;
+            };
+            if own.iter().any(|d| declared(d, sym.name, sym.proto)) {
+                continue;
+            }
+            let descriptor = s.proto_descriptor(sym.proto);
+            let throws = dexrs_types::resolve_framework_method(program, base, name, &descriptor)
+                .filter(|(_, d)| d.access.is_public() && !d.access.is_static())
+                .map(|(_, d)| d.throws)
+                .unwrap_or_default();
+            if throws.is_empty() {
+                continue;
+            }
+            // The interface methods it overrides must allow it as well.
+            let over = program.overridden_by(m.id);
+            for id in std::iter::once(m.id).chain(over.iter().filter_map(Overridden::method)) {
+                if program.method_decl(id).is_some_and(|d| d.throws.is_empty())
+                    && program.method_def(id).is_some()
+                {
+                    out.push((id, throws.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The methods of `wanted` that class `c` inherits from a superclass and that implement a
+/// method of an interface `c` names, each with that method's declared list: javac checks
+/// the inherited clause against the interface at `c` (JLS §8.4.8.3).
+fn inherited_implementations(
+    program: &Program<'_>,
+    c: &ClassDef,
+    wanted: &impl Fn(MethodId) -> bool,
+) -> Vec<(MethodId, Box<[TypeId]>)> {
+    let mut out = Vec::new();
+    let Some(decl) = program.class_decl(c.ty) else {
+        return out;
+    };
+    if c.is_interface() || decl.interfaces.is_empty() {
+        return out;
+    }
+    let s = program.symbols();
+    let interfaces = all_interfaces(program, &decl.interfaces);
+    // The nearest declaration of a name and descriptor is the one inherited.
+    let mut taken: BTreeSet<(StringId, ProtoId)> = c
+        .methods
+        .iter()
+        .filter_map(|m| s.get_method(m.id).map(|x| (x.name, x.proto)))
+        .collect();
+    for def in program
+        .superclass_chain(c.ty)
+        .take(MAX_JOIN_CHAIN)
+        .map_while(|t| program.class(t))
+    {
+        for m in &def.methods {
+            let Some(sym) = s.get_method(m.id) else {
+                continue;
+            };
+            if !taken.insert((sym.name, sym.proto))
+                || m.access.is_static()
+                || !m.access.is_public()
+                || m.access.is_constructor()
+                || !wanted(m.id)
+            {
+                continue;
+            }
+            let descriptor = s.proto_descriptor(sym.proto);
+            for &t in &interfaces {
+                let throws = if program.class(t).is_some() {
+                    s.find_method(t, sym.name, sym.proto)
+                        .and_then(|x| program.method_decl(x))
+                        .map(|d| d.throws)
+                } else {
+                    s.get_string(sym.name)
+                        .and_then(|n| framework_throws(program, t, n, &descriptor))
+                };
+                if let Some(throws) = throws {
+                    out.push((m.id, throws));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Computes the throws table of every method of `program`, whose regenerated bridges are
+/// `bridges`; a method the IR stage cleaned is
 /// summarised from its cleaned IR (`docs/DEOBF.md` §1.2), read from `irs`. Returns `None` if
 /// `cancel` is triggered mid-pass.
 pub(crate) fn compute(
     program: &Program<'_>,
     budgets: &Budgets,
     irs: &StageIrs<'_>,
+    bridges: &Bridges,
     cancel: Option<&AtomicBool>,
 ) -> Option<BTreeMap<MethodId, MethodThrows>> {
-    compute_with(program, budgets, irs, true, cancel)
+    compute_with(program, budgets, irs, bridges, true, cancel)
 }
 
 fn compute_with(
     program: &Program<'_>,
     budgets: &Budgets,
     irs: &StageIrs<'_>,
+    bridges: &Bridges,
     use_fast: bool,
     cancel: Option<&AtomicBool>,
 ) -> Option<BTreeMap<MethodId, MethodThrows>> {
@@ -173,6 +412,7 @@ fn compute_with(
     }
     let total_methods = methods.len();
     let fuel_per_method = budgets.throws;
+    let overrides = Overrides::new(bridges);
     let summaries: Vec<Option<(MethodId, Option<Summary>, Decl)>> = methods
         .par_iter()
         .map(|&(c, i)| {
@@ -180,7 +420,10 @@ fn compute_with(
                 return None;
             }
             let m = c.methods.get(i)?;
-            let decl = declaration(program, m.id);
+            let annotation = program
+                .method_decl(m.id)
+                .map(|d| d.throws)
+                .filter(|t| !t.is_empty());
             let summary = m.code.and_then(|off| {
                 // One budget for the lift and the summary: a method whose fuel runs out is
                 // treated like one whose lift failed.
@@ -202,9 +445,15 @@ fn compute_with(
             });
             // Methods with no throwing/calling sites and no `@Throws` annotation can never raise
             // or declare anything, nor wake any caller during the fixpoint.
-            if decl.annotation.is_none() && summary.as_ref().is_none_or(|s| s.sites.is_empty()) {
+            if annotation.is_none() && summary.as_ref().is_none_or(|s| s.sites.is_empty()) {
                 return None;
             }
+            let decl = Decl {
+                annotation,
+                overridden: overrides.declared(program, m.id),
+                required: Box::default(),
+                declares_nothing: is_static_init(program, m.id),
+            };
             Some((m.id, summary, decl))
         })
         .collect();
@@ -214,6 +463,26 @@ fn compute_with(
     let mut table: BTreeMap<MethodId, (Option<Summary>, Decl)> = BTreeMap::new();
     for (m, s, d) in summaries.into_iter().flatten() {
         table.insert(m, (s, d));
+    }
+    let inherited: Vec<Vec<(MethodId, Box<[TypeId]>)>> = classes
+        .par_iter()
+        .map(|c| inherited_implementations(program, c, &|m| table.contains_key(&m)))
+        .collect();
+    for (m, list) in inherited.into_iter().flatten() {
+        if let Some((_, d)) = table.get_mut(&m) {
+            if !d.overridden.contains(&list) {
+                d.overridden.push(list);
+            }
+        }
+    }
+    let required: Vec<Vec<(MethodId, Box<[TypeId]>)>> = classes
+        .par_iter()
+        .map(|c| framework_implementations(program, c))
+        .collect();
+    for (m, list) in required.into_iter().flatten() {
+        let (_, d) = table.entry(m).or_default();
+        let all: BTreeSet<TypeId> = d.required.iter().chain(&list).copied().collect();
+        d.required = all.into_iter().collect();
     }
     // Every type the summaries and declarations name is classified once.
     for (s, d) in table.values() {
@@ -1342,43 +1611,12 @@ fn try_fast_summarise_with_tier(
     Some((out, FastTier::TierB))
 }
 
-/// The `Throws` annotation of `m` and the declared lists of what it overrides.
-fn declaration(program: &Program<'_>, m: MethodId) -> Decl {
+/// Whether `m` is a static initialiser.
+fn is_static_init(program: &Program<'_>, m: MethodId) -> bool {
     let s = program.symbols();
-    let annotation = program
-        .method_decl(m)
-        .map(|d| d.throws)
-        .filter(|t| !t.is_empty());
-    let over = program.overridden_by(m);
-    let overridden = (!over.is_empty()).then(|| {
-        over.iter()
-            .map(|o| match o {
-                Overridden::Method(id) => program
-                    .method_decl(*id)
-                    .map(|d| d.throws)
-                    .unwrap_or_default(),
-                Overridden::Framework {
-                    ty,
-                    name,
-                    descriptor,
-                } => program
-                    .framework_methods(*ty, name)
-                    .into_iter()
-                    .find(|f| f.descriptor == *descriptor)
-                    .map(|f| f.decl.throws)
-                    .unwrap_or_default(),
-            })
-            .collect()
-    });
-    let declares_nothing = s
-        .get_method(m)
+    s.get_method(m)
         .and_then(|x| s.get_string(x.name))
-        .is_some_and(|n| n == "<clinit>");
-    Decl {
-        annotation,
-        overridden,
-        declares_nothing,
-    }
+        .is_some_and(|n| n == "<clinit>")
 }
 
 /// The summary of one lifted method, charged to `fuel`.
@@ -1521,20 +1759,33 @@ fn callee(program: &Program<'_>, m: MethodId, kind: InvokeKind) -> Option<Raise>
         return None;
     }
     if let Some((c, i)) = program.resolve_method_def(m, kind) {
-        let id = program.get_class_by_id(c)?.methods.get(i)?.id;
-        let throws = program
-            .method_decl(id)
-            .map(|d| d.throws)
-            .unwrap_or_default();
-        return Some(if throws.is_empty() {
-            Raise::Computed(id)
-        } else {
-            Raise::Declared(throws)
-        });
+        return Some(Raise::Computed(
+            program.get_class_by_id(c)?.methods.get(i)?.id,
+        ));
     }
-    let throws = program
-        .resolve_method_decl(m, kind)
-        .map(|(_, d)| d.throws)
+    let resolved = program.resolve_method_decl(m, kind);
+    // javac calls the method a framework bridge stands for, which may declare less
+    // (`StringBuilder.append(char)` returning `Appendable`).
+    let bridged = resolved
+        .as_ref()
+        .filter(|(_, d)| d.access.is_bridge() && !d.throws.is_empty())
+        .and_then(|(ty, _)| {
+            let sym = s.get_method(m)?;
+            let descriptor = s.proto_descriptor(sym.proto);
+            let (params, _) = descriptor.rsplit_once(')')?;
+            program
+                .framework_methods(*ty, s.get_string(sym.name)?)
+                .into_iter()
+                .find(|f| {
+                    !f.decl.access.is_bridge()
+                        && f.descriptor
+                            .rsplit_once(')')
+                            .is_some_and(|(p, _)| p == params)
+                })
+                .map(|f| f.decl.throws)
+        });
+    let throws = bridged
+        .or_else(|| resolved.map(|(_, d)| d.throws))
         .or_else(|| program.method_decl(m).map(|d| d.throws))?;
     (!throws.is_empty()).then_some(Raise::Declared(throws))
 }
@@ -1769,10 +2020,7 @@ fn allowed(cx: &Checked<'_, '_>, d: &Decl, e: TypeId) -> bool {
     if d.declares_nothing {
         return false;
     }
-    match &d.overridden {
-        None => true,
-        Some(lists) => lists.iter().all(|l| l.iter().any(|&t| cx.sub(e, t))),
-    }
+    d.overridden.iter().all(|l| l.iter().any(|&t| cx.sub(e, t)))
 }
 
 /// The checked exceptions body `s` raises uncaught, given what each callee prints, charged
@@ -1859,6 +2107,23 @@ fn fixpoint(
     let mut callers: BTreeMap<MethodId, BTreeSet<MethodId>> = BTreeMap::new();
     let mut queue: VecDeque<MethodId> = VecDeque::new();
     let mut queued: BTreeSet<MethodId> = BTreeSet::new();
+    // What each method prints. A `Throws` annotation is fixed: the list without the checked
+    // exceptions the method may not declare (R8 merges classes and interfaces, and an
+    // annotation may then name what an overridden method does not declare).
+    let mut printed: BTreeMap<MethodId, Box<[TypeId]>> = BTreeMap::new();
+    for (&m, (_, d)) in table {
+        if let Some(a) = &d.annotation {
+            let list: Box<[TypeId]> = a
+                .iter()
+                .copied()
+                .filter(|&t| !cx.is_checked(t) || allowed(cx, d, t))
+                .collect();
+            printed.insert(m, list);
+        } else if !d.required.is_empty() {
+            let list = d.required.iter().copied().collect();
+            printed.insert(m, maximal(cx, &list));
+        }
+    }
     for (&m, (s, _)) in table {
         let Some(s) = s else {
             continue;
@@ -1868,6 +2133,7 @@ fn fixpoint(
             match &site.raise {
                 Raise::Computed(c) => {
                     callers.entry(*c).or_default().insert(m);
+                    has_direct |= printed.contains_key(c);
                 }
                 Raise::Types(_) | Raise::Declared(_) => {
                     has_direct = true;
@@ -1879,7 +2145,6 @@ fn fixpoint(
             queue.push_back(m);
         }
     }
-    let mut printed: BTreeMap<MethodId, Box<[TypeId]>> = BTreeMap::new();
     let mut raised_of: BTreeMap<MethodId, BTreeSet<TypeId>> = BTreeMap::new();
     let mut budget = total_methods.saturating_mul(ROUNDS_PER_METHOD);
     while let Some(m) = queue.pop_front() {
@@ -1919,21 +2184,24 @@ fn fixpoint(
     let mut out = BTreeMap::new();
     for (&m, (_, d)) in table {
         let r = raised_of.remove(&m).unwrap_or_default();
-        let (printed_list, from_annotation, undeclarable) = if let Some(a) = &d.annotation {
-            let checked: Vec<TypeId> = a.iter().copied().filter(|&t| cx.is_checked(t)).collect();
+        let (printed_list, from_annotation, undeclarable) = if d.annotation.is_some() {
+            let p = printed.get(&m).cloned().unwrap_or_default();
+            let checked: Vec<TypeId> = p.iter().copied().filter(|&t| cx.is_checked(t)).collect();
             let not_covered: Box<[TypeId]> = r
                 .iter()
                 .copied()
-                .filter(|&e| !checked.iter().any(|&t| cx.sub(e, t)) || !allowed(cx, d, e))
+                .filter(|&e| !checked.iter().any(|&t| cx.sub(e, t)))
                 .collect();
-            (a.clone(), true, not_covered)
+            (p, true, not_covered)
         } else {
             let p = printed.get(&m).cloned().unwrap_or_default();
             let undeclarable: Box<[TypeId]> =
                 r.iter().copied().filter(|&e| !allowed(cx, d, e)).collect();
             (p, false, undeclarable)
         };
-        if printed_list.is_empty() && r.is_empty() && undeclarable.is_empty() {
+        // A method with an annotation keeps its entry even when no type of it is left: readers
+        // take the declaration, annotation included, for a method without one.
+        if !from_annotation && printed_list.is_empty() && r.is_empty() && undeclarable.is_empty() {
             continue;
         }
         out.insert(
@@ -2061,8 +2329,10 @@ mod tests {
                 }
             }
 
-            let fast = compute_with(&program, &budgets, &irs, true, None).unwrap();
-            let slow = compute_with(&program, &budgets, &irs, false, None).unwrap();
+            let fast =
+                compute_with(&program, &budgets, &irs, &Bridges::default(), true, None).unwrap();
+            let slow =
+                compute_with(&program, &budgets, &irs, &Bridges::default(), false, None).unwrap();
             assert_eq!(fast, slow, "throws mismatch on fixture {name}");
             fixtures_checked += 1;
         }
@@ -2096,8 +2366,8 @@ mod tests {
             throws: 1,
             ..Budgets::DEFAULT
         };
-        let fast = compute_with(&program, &tiny, &irs, true, None).unwrap();
-        let slow = compute_with(&program, &tiny, &irs, false, None).unwrap();
+        let fast = compute_with(&program, &tiny, &irs, &Bridges::default(), true, None).unwrap();
+        let slow = compute_with(&program, &tiny, &irs, &Bridges::default(), false, None).unwrap();
         assert_eq!(fast, slow);
     }
 

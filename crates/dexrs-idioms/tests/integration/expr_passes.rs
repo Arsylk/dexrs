@@ -2027,6 +2027,61 @@ fn legalise_rethrows_undeclarable_exceptions_through_the_helper() {
     });
 }
 
+#[test]
+fn legalise_rethrows_what_a_lambda_may_not_declare() {
+    // `Runnable r = () -> res.close();`: run() declares nothing, so the lambda's body, not
+    // the method's, takes the wrapper, whatever the plan says of the method. A handler for
+    // Exception around the lambda does not cover its body.
+    expr_common::with_fixture("java-trycatch", "expr_passes", |program| {
+        let m = program
+            .symbols()
+            .lookup_method_desc("Lfx/java/trycatch/TryCatch;->simple(Ljava/lang/String;)I")
+            .unwrap();
+        let h = Hand::new(program, "Lfx/java/trycatch/TryCatch;", BTreeMap::new());
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let runnable = h.class("Ljava/lang/Runnable;");
+        let res = h.class("Lfx/java/trycatch/TryCatch$Res;");
+        let close = call(
+            h.m("Lfx/java/trycatch/TryCatch$Res;->close()V"),
+            InvokeKind::Virtual,
+            Some(local(0, res.clone())),
+            vec![],
+            JType::VOID,
+        );
+        let lambda = Expr::synth(
+            ExprKind::Lambda {
+                params: vec![],
+                typed_params: false,
+                body: dexrs_ast::LambdaBody::Expr(Box::new(close)),
+                origin: dexrs_ast::LambdaOrigin::Impl(m),
+            },
+            runnable.clone(),
+        );
+        let stmts = vec![
+            Stmt::Declare {
+                local: LocalId(1),
+                init: Some(lambda),
+            },
+            Stmt::Return(Some(int(0))),
+        ];
+        let mut unit = h.unit(
+            m,
+            MethodKind::Static,
+            JType::INT,
+            vec![res],
+            vec![runnable],
+            stmts,
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("() -> {\n            try {"), "{java}");
+        assert!(java.contains("} catch (IOException "), "{java}");
+        assert_eq!(java.matches("throw dexrs$sneaky(").count(), 1, "{java}");
+        assert!(!run(LEGALISE, &mut unit, &facts), "wrapped once");
+    });
+}
+
 // ---------------------------------------------------------------------------------------
 // Shapes no fixture has: tests/data/expr_shapes.dex (sources in tests/data/expr_shapes/)
 
