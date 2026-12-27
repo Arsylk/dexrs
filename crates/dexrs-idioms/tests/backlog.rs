@@ -351,6 +351,9 @@ fn an_invoke_super_through_a_parameter_prints_through_a_helper() {
         assert!(helper.contains("return super.greet("), "{helper}");
         let call = member_text(clash, "public static String callGreet(");
         assert!(call.contains(".dexrs$super$greet$2("), "{call}");
+        // An instance method calling super on another instance shares it.
+        let other = member_text(clash, "public String greetOther(");
+        assert!(other.contains(".dexrs$super$greet$2("), "{other}");
         assert!(
             !e.low.iter().any(|(m, _, _)| m.starts_with("Lbl/SubClash;")),
             "{:?}",

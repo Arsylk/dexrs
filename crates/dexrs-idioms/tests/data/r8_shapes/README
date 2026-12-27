@@ -63,6 +63,12 @@ Classes (package r8), used by tests/r8_shapes.rs:
   call's result discarded (N6); EE and EL stand for kotlin.enums.EnumEntriesKt and
   EnumEntriesList (R8's wq.b and wq.c), EK and EKL, which N4 uses, for the same as kotlinc
   compiles them: both check the array with Intrinsics.checkNotNullParameter first.
+- N7, N8, NC, EW: enums after R8's access modification: N7's $ENTRIES list is created in
+  place (EW, its array in a public field behind the renamed null check NC.a), its constructor
+  takes the ordinal first and a call computes an argument before each constant; N8's array is
+  read by NC, another class.
+- Mg, MgBase: a merged constructor whose branches pass their own arguments to one superclass
+  constructor, after a store.
 - KE, KE$a, KE$b: a Kotlin enum whose constants have bodies in kotlinc's named entry
   classes (no ACC_ENUM; mobywatel a60.a).
 - PO, PO$In, PMaker, PSub: an inner class created (PMaker) and extended (PSub) from other
@@ -133,6 +139,12 @@ Classes (package r8), used by tests/r8_shapes.rs:
 - Hoist, HoistB: Redex's merged constructor with one super() per switch branch (before a store
   in one, after it in the other); Hoist's superclass is Object (pure chain: one super() first),
   HoistB's is Base, whose constructor calls init() on this (left alone).
+- VmChk, VmImpl, VmBase, VmC, VmLoud, VmLoudBase, VmD: a view model that checks its parameter
+  before super(), whose superclass constructor only fills its fields with new objects
+  (creating them has no effect: the check follows the call); VmLoud has a static initialiser
+  (left alone).
+- BStub, BImpl, BOver: an AIDL stub whose constructor attaches the object to itself; BOver
+  overrides attachInterface() and reads the stored field there (left alone).
 
 tests/data/long_prologue.dex (fix round 4) is not built from this directory: its smali is
 written by tests/data/long_prologue/gen.py (constructors whose prologue holds 6000 statements,

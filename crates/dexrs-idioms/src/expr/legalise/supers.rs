@@ -1,8 +1,9 @@
 //! Legalise's invoke-super clause, the last rule of the accessors row of
-//! `docs/DECOMPILE.md` §8: an `invoke-super` whose receiver is a parameter of a static
-//! method of the class (R8 staticizes methods; kotlinc compiles `$suspendImpl` as static
-//! methods taking `$this`) has no Java form, so it prints through a synthesised private
-//! instance helper of that class,
+//! `docs/DECOMPILE.md` §8: an `invoke-super` whose receiver is another object than `this`
+//! (a parameter of a static method: R8 staticizes methods, kotlinc compiles `$suspendImpl`
+//! as static methods taking `$this`; or any value of the class, once R8 inlined a method
+//! into another) has no Java form, so it prints through a synthesised private instance
+//! helper of that class,
 //!
 //! ```text
 //! private R dexrs$super$m(P1 a, ..) { return super.m(a, ..); }
@@ -15,12 +16,13 @@
 //!
 //! Legalise applies the rule after the fixpoint, so that the accessors pass first folds every
 //! accessor call it can into `super.m(..)` at its call sites (it recognises the raw form);
-//! what is left, in an accessor still called or in any other static method, takes the
-//! helper. Conditions: the method is static and printed, of a class that is no interface;
-//! the receiver is one of its parameters, whose type is the class or a subclass of it (a
-//! subclass-typed receiver is cast to the class, since a private method is no member of the
-//! subclass); the call names a method of a proper superclass or of an interface the class
-//! implements directly, without explicit type arguments.
+//! what is left, in an accessor still called or in any other method, takes the helper.
+//! Conditions: the method is printed; the receiver's type is the class or a subclass of it
+//! (a subclass-typed receiver is cast to the class, since a private method is no member of
+//! the subclass); the call names a method of a proper superclass or of an interface the
+//! class implements directly, without explicit type arguments. An interface takes a helper
+//! too (kotlinc's `access$m$jd(I)`), for a method of an interface it extends directly; one
+//! that calls its own default method has no Java form and is left alone.
 //!
 //! The helper's parameters take the called method's parameter types seen through the
 //! class's supertype, or their descriptor's erasures where those name a type variable or
@@ -60,8 +62,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    Expr, ExprKind, JParam, JType, LocalDecl, MemberAst, MemberKey, MethodKind, Stmt,
-    SynthMethodAst, UnitAst,
+    Expr, ExprKind, JParam, JType, LocalDecl, MemberAst, MemberKey, Stmt, SynthMethodAst, UnitAst,
 };
 use dexrs_ir::{Fuel, InvokeTarget};
 use dexrs_model::{AccessFlags, InvokeKind, MethodId, Subtype, TypeId};
@@ -314,6 +315,9 @@ fn searched_super(cx: &Cx<'_>, owner: TypeId) -> Option<JType> {
         return None;
     }
     let is_interface = cx.with_typer(|t| t.is_interface(owner))?;
+    if !is_interface && cx.class.kind.is_interface() {
+        return None;
+    }
     if is_interface {
         let direct = match program.class(class) {
             Some(def) => def.interfaces.contains(&owner),
@@ -547,8 +551,15 @@ fn find_or_plan(
     Some(name)
 }
 
-/// Rewrites `e` when it is an `invoke-super` through a parameter of the static method `cx`
-/// describes.
+/// Whether `r`, the receiver of an `invoke-super`, is another object than `this`.
+const fn other_object(r: &Expr) -> bool {
+    !matches!(
+        r.kind,
+        ExprKind::Super | ExprKind::OuterSuper(_) | ExprKind::This | ExprKind::OuterThis(_)
+    )
+}
+
+/// Rewrites `e` when it is an `invoke-super` on another object than `this`.
 fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr, helpers: &mut Helpers) -> bool {
     let ExprKind::Call {
         recv: Some(r),
@@ -560,17 +571,7 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr, helpers: &mut Helpers) -> bool {
     else {
         return false;
     };
-    let Some(method) = cx.method() else {
-        return false;
-    };
-    let Some(l) = walk::as_local(r) else {
-        return false;
-    };
-    if method.kind != MethodKind::Static
-        || !type_args.is_empty()
-        || !method.params.iter().any(|p| p.local == l)
-        || cx.class.kind.is_interface()
-    {
+    if cx.method().is_none() || !type_args.is_empty() || !other_object(r) {
         return false;
     }
     let class = cx.class.ty;
@@ -632,19 +633,19 @@ fn has_raw_super(m: &dexrs_ast::MethodAst) -> bool {
                 kind: InvokeKind::Super,
                 recv: Some(r),
                 ..
-            } if walk::as_local(r).is_some()
+            } if other_object(r)
         )
     })
 }
 
-/// Runs the clause over every static method of `unit`.
+/// Runs the clause over every method of `unit`.
 pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
     let mut helpers = Helpers::default();
     let changed = rewrite_methods(
         unit,
         facts,
         fuel,
-        |m| m.kind == MethodKind::Static && m.hidden.is_none() && has_raw_super(m),
+        |m| m.hidden.is_none() && has_raw_super(m),
         |cx, stmts| {
             let cx: &Cx<'_> = cx;
             walk::rewrite_exprs(stmts, |e| rewrite_expr(cx, e, &mut helpers)).changed

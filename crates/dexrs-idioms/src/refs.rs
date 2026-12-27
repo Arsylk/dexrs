@@ -187,11 +187,11 @@ fn printed_classes_with(
                 MemberAst::Method(_) | MemberAst::Field(_) => {}
             }
         }
-        for k in &c.enum_constants {
-            if let Some(b) = k.body {
+        for k in c.enum_constants_in_order() {
+            if let Some(b) = k.body() {
                 queue.push(b);
             }
-            for a in &k.args {
+            for a in k.args() {
                 placed_in_expr(a, &mut queue);
             }
         }
@@ -426,11 +426,11 @@ impl PlacementIndex {
                     MemberAst::Method(_) | MemberAst::Field(_) => {}
                 }
             }
-            for k in &c.enum_constants {
-                if let Some(b) = k.body {
+            for k in c.enum_constants_in_order() {
+                if let Some(b) = k.body() {
                     node.other_edges.push(b);
                 }
-                for a in &k.args {
+                for a in k.args() {
                     placed_in_expr(a, &mut node.other_edges);
                 }
             }
@@ -635,17 +635,17 @@ impl Collector<'_> {
             }
         }
         self.annotations(&c.annotations);
-        for k in &c.enum_constants {
-            self.out.fields.insert(k.field);
-            if let Some(b) = k.body {
+        for k in c.enum_constants_in_order() {
+            self.out.fields.extend(k.field());
+            if let Some(b) = k.body() {
                 if self.shown(MemberKey::Class(b)) {
                     self.out.placed.insert(b);
                 }
             }
-            for a in &k.args {
+            for a in k.args() {
                 self.expr(a);
             }
-            self.annotations(&k.annotations);
+            self.annotations(k.annotations());
         }
         for rc in &c.record_components {
             self.out.fields.insert(rc.field);

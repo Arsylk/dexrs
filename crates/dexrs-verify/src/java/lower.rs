@@ -2844,7 +2844,33 @@ pub(crate) fn lower_method<'a>(
             .get(1)
             .is_some_and(|&p1| symbols.prim(p1) == Some(Prim::Int));
 
-    if has_enum_hidden_prefix {
+    if let Some(&(name, ordinal)) = cx.enum_ctors.get(&m.id) {
+        // R8 moved or removed the name and ordinal: the kept `Enum(String, int)` call reads
+        // them through its own arguments, whose variables the dropped parameters define.
+        let passed = m.body.stmts.iter().find_map(|s| match s {
+            Stmt::CtorCall { args, .. } => Some(args.as_slice()),
+            _ => None,
+        });
+        let var = |k: usize| match passed.and_then(|a| a.get(k)).map(|e| &e.kind) {
+            Some(ExprKind::Local(l)) => Some(*l),
+            _ => None,
+        };
+        let mut ast_iter = m.params.iter();
+        for (jvm_i, &pty) in proto_params.iter().enumerate() {
+            let pv = ssa.add_param(type_hint_of_type_id(symbols, pty), Some(pty));
+            let at = u32::try_from(jvm_i).ok();
+            let local = if at.is_some() && at == name {
+                var(0)
+            } else if at.is_some() && at == ordinal {
+                var(1)
+            } else {
+                ast_iter.next().map(|jp| jp.local)
+            };
+            if let Some(l) = local {
+                ssa.write_var_in(entry, VarKey(l.0), pv);
+            }
+        }
+    } else if has_enum_hidden_prefix {
         if let (Some(&p0), Some(&p1)) = (proto_params.first(), proto_params.get(1)) {
             let p_name = ssa.add_param(type_hint_of_type_id(symbols, p0), Some(p0));
             let p_ord = ssa.add_param(type_hint_of_type_id(symbols, p1), Some(p1));
@@ -2999,7 +3025,8 @@ pub(crate) fn lower_method<'a>(
         }
     }
 
-    lowerer.lower_stmts(&m.body.stmts, fuel)?;
+    let stmts = cx.branched_calls.get(&m.id).unwrap_or(&m.body.stmts);
+    lowerer.lower_stmts(stmts, fuel)?;
 
     // Compact record constructor appends `this.c = c;` for each component before returning.
     if lowerer.ssa.current_block().is_some() && !lowerer.compact_record_stores.is_empty() {
@@ -3807,6 +3834,8 @@ pub(crate) fn lower_clinit_from_class<'a>(
         lower_enum_clinit_prefix(&mut lowerer, class, fuel)?;
     }
 
+    let kept_array = cx.enum_arrays.get(&class.id).copied();
+
     // 2. Folded static field initialisers in declaration order (`field_inits_for`, plus any
     //    hidden `$assertionsDisabled` field with an initialiser).
     let folded_fields: Vec<FieldId> = cx.field_inits_for.get(&m.id).cloned().unwrap_or_default();
@@ -3820,6 +3849,10 @@ pub(crate) fn lower_clinit_from_class<'a>(
             continue;
         }
         let Some(init_e) = &f.init else { continue };
+        // The array of an enum's constants: the prefix stored it.
+        if kept_array == Some(f.id) && calls_values(init_e) {
+            continue;
+        }
         let fty = symbols.get_field(f.id).map(|fs| fs.ty);
         let val = if let Some(t) = fty {
             super::expr::lower_expr_to_type_id(&mut lowerer, init_e, t, fuel)?
@@ -3843,7 +3876,21 @@ pub(crate) fn lower_clinit_from_class<'a>(
 
     // 3. Remaining statements in `<clinit>` body (only when `<clinit>` is printed!).
     if include_body_stmts {
-        lowerer.lower_stmts(&m.body.stmts, fuel)?;
+        let stores_array = |s: &Stmt| match s {
+            Stmt::Expr(Expr {
+                kind: ExprKind::Assign { target, value, .. },
+                ..
+            }) => {
+                matches!(target.kind, ExprKind::Field { obj: None, field } if Some(field) == kept_array)
+                    && calls_values(value)
+            }
+            _ => false,
+        };
+        let stmts = match m.body.stmts.split_first() {
+            Some((first, rest)) if stores_array(first) => rest,
+            _ => &m.body.stmts,
+        };
+        lowerer.lower_stmts(stmts, fuel)?;
     }
 
     if lowerer.ssa.current_block().is_some() {
@@ -3853,6 +3900,12 @@ pub(crate) fn lower_clinit_from_class<'a>(
             .map_err(ssa_to_unverified)?;
     }
     lowerer.ssa.finish(fuel).map_err(ssa_to_unverified)
+}
+
+/// Whether `e` calls the `values()` javac declares in an enum.
+fn calls_values(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::SynthCall { name, args, recv: None, .. }
+        if &**name == "values" && args.is_empty())
 }
 
 fn stmts_build_array(stmts: &[Stmt]) -> bool {
@@ -3876,6 +3929,62 @@ fn stmts_build_array(stmts: &[Stmt]) -> bool {
         super::push_expr_children(e, &mut exprs);
     }
     false
+}
+
+/// Checks that the literal name and ordinal constructor `ctor`, or the one it delegates to,
+/// passes to `Enum(String, int)` in place of its parameters are those of the constant `name`
+/// at `ordinal`, which the printed constant has.
+fn check_fixed_name_and_ordinal(
+    cx: &JavaUnitCx<'_>,
+    ctor: MethodId,
+    name: &str,
+    ordinal: usize,
+) -> Result<(), Unverified> {
+    let other = || Unverified::NoLowering("enum constructor of another constant".into());
+    let mut at = ctor;
+    for _ in 0..8 {
+        let Some((_, m)) = cx.method_by_id.get(&at) else {
+            return Ok(());
+        };
+        let call = m.body.stmts.iter().find_map(|s| match s {
+            Stmt::CtorCall {
+                kind, ctor, args, ..
+            } => Some((*kind, *ctor, args)),
+            _ => None,
+        });
+        match call {
+            Some((CtorKind::This, Some(next), _)) => at = next,
+            Some((CtorKind::Super, _, args)) if cx.enum_ctors.contains_key(&at) => {
+                let mut passed = args.iter().map(|a| {
+                    let mut a = a;
+                    while let ExprKind::Cast { e, .. } = &a.kind {
+                        a = e;
+                    }
+                    &a.kind
+                });
+                let named = match passed.next() {
+                    Some(ExprKind::Lit(Literal::Str(n))) => n.to_string_lossy() == name,
+                    Some(ExprKind::Local(_)) => true,
+                    _ => false,
+                };
+                let at = match passed.next() {
+                    Some(ExprKind::Lit(Literal::Int(n))) => i64::from(*n),
+                    Some(ExprKind::Lit(Literal::Short(n))) => i64::from(*n),
+                    Some(ExprKind::Lit(Literal::Byte(n))) => i64::from(*n),
+                    Some(ExprKind::Lit(Literal::Char(n))) => i64::from(*n),
+                    Some(ExprKind::Local(_)) => ordinal as i64,
+                    _ => return Err(other()),
+                };
+                return if named && at == ordinal as i64 {
+                    Ok(())
+                } else {
+                    Err(other())
+                };
+            }
+            _ => return Ok(()),
+        }
+    }
+    Err(other())
 }
 
 fn lower_enum_clinit_prefix<'a>(
@@ -3950,18 +4059,37 @@ fn lower_enum_clinit_prefix<'a>(
             )
             .map_err(ssa_to_unverified)?;
 
-        let mut call_args = vec![obj, name_v, ord_v];
+        let mut call_args = vec![obj];
         let ctor_params: Vec<TypeId> = ctor_opt
             .and_then(|mid| symbols.get_method(mid))
             .and_then(|ms| symbols.get_proto(ms.proto))
             .map(|pr| pr.params.to_vec())
             .unwrap_or_default();
-        for (i, a) in ec.args().iter().enumerate() {
-            let v = if let Some(&pt) = ctor_params.get(i + 2) {
+        // The name and ordinal go where the constructor takes them (`JavaFold::EnumCtor`).
+        let (name_at, ord_at) = ctor_opt
+            .and_then(|mid| lowerer.cx.enum_ctors.get(&mid))
+            .copied()
+            .unwrap_or((Some(0), Some(1)));
+        if let Some(mid) = ctor_opt {
+            check_fixed_name_and_ordinal(lowerer.cx, mid, &name_str, ord)?;
+        }
+        let implicit = |i: usize| match u32::try_from(i).ok() {
+            at @ Some(_) if at == name_at => Some(name_v),
+            at @ Some(_) if at == ord_at => Some(ord_v),
+            _ => None,
+        };
+        for a in ec.args() {
+            while let Some(v) = implicit(call_args.len() - 1) {
+                call_args.push(v);
+            }
+            let v = if let Some(&pt) = ctor_params.get(call_args.len() - 1) {
                 super::expr::lower_expr_to_type_id(lowerer, a, pt, fuel)?
             } else {
                 lower_expr(lowerer, a, true, fuel)?
             };
+            call_args.push(v);
+        }
+        while let Some(v) = implicit(call_args.len() - 1) {
             call_args.push(v);
         }
         let is_callable = |mid: MethodId| -> bool {
@@ -4077,10 +4205,12 @@ fn lower_enum_clinit_prefix<'a>(
 
     // Store `$VALUES` array (either via `$values()` hidden method or direct array creation).
     let arr_ty = symbols.array_of(class.ty);
+    let kept = lowerer.cx.enum_arrays.get(&class.id);
     let values_field = class.fields().find(|f| {
-        f.hidden
-            .as_ref()
-            .is_some_and(|h| matches!(h.why, HideKind::EnumSupport))
+        (kept == Some(&f.id)
+            || f.hidden
+                .as_ref()
+                .is_some_and(|h| matches!(h.why, HideKind::EnumSupport)))
             && symbols
                 .get_field(f.id)
                 .is_some_and(|fs| Some(fs.ty) == arr_ty)

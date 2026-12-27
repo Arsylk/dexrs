@@ -235,7 +235,7 @@ impl ClassPass for Anonymous {
                         Some(MemberKey::Field(f))
                     }
                     (None, Owner::Method(m)) => Some(MemberKey::Method(m)),
-                    (None, Owner::Synth(..)) => None,
+                    (None, Owner::NamedConstants(_) | Owner::Synth(..)) => None,
                 };
                 let reason = |by: Option<MemberKey>| match by {
                     Some(k) => HiddenReason::absorbed(HideKind::Anonymous, k),
@@ -825,12 +825,14 @@ fn retypes(unit: &UnitAst, facts: &UnitFacts<'_>, cands: &[&Uses]) -> BTreeMap<T
             }
         }
         // An enum constant's arguments naming it: its creation alone is allowed there.
-        for e in &c.enum_constants {
-            let owner = Owner::Constant(e.field);
+        for e in c.enum_constants_in_order() {
+            let owner = e
+                .field()
+                .map_or(Owner::NamedConstants(c.id), Owner::Constant);
             let mut bad: BTreeSet<TypeId> = BTreeSet::new();
             let none = BTreeSet::new();
             let mut truncated = false;
-            for a in &e.args {
+            for a in e.args() {
                 let w = walk::for_each_expr_in(a, &mut |x| {
                     buf.clear();
                     util::expr_classes(facts, x, &mut buf);

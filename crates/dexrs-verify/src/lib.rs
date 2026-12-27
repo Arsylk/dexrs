@@ -363,14 +363,6 @@ fn verify_java_method(
         kotlin: None,
         unit_cache: Some(unit_cache),
     };
-    let canon_l = match canon::canonicalise(&low.ir, &low_ctx, &mut fuel) {
-        Ok(c) => c,
-        Err(canon::CanonError::Budget) => return Verdict::Unverified(Unverified::Budget),
-        Err(canon::CanonError::InvalidIr(msg)) => {
-            return Verdict::Unverified(Unverified::NoLowering(msg.into()));
-        }
-    };
-
     let ref_ctx = canon::CanonCtx {
         program: input.program,
         calling_class,
@@ -383,19 +375,41 @@ fn verify_java_method(
         kotlin: None,
         unit_cache: Some(unit_cache),
     };
-    let canon_r = match canon::canonicalise(&ref_ir, &ref_ctx, &mut fuel) {
-        Ok(c) => c,
-        Err(canon::CanonError::Budget) => return Verdict::Unverified(Unverified::Budget),
-        Err(canon::CanonError::InvalidIr(msg)) => {
-            return Verdict::Unverified(Unverified::NoLowering(msg.into()));
+    let mut attempt = || {
+        let mut canon = |ir: &MethodIr, ctx: &canon::CanonCtx<'_>| {
+            canon::canonicalise(ir, ctx, &mut fuel).map_err(|e| match e {
+                canon::CanonError::Budget => Unverified::Budget,
+                canon::CanonError::InvalidIr(msg) => Unverified::NoLowering(msg.into()),
+            })
+        };
+        let canon_l = match canon(&low.ir, &low_ctx) {
+            Ok(c) => c,
+            Err(u) => return Verdict::Unverified(u),
+        };
+        let canon_r = match canon(&ref_ir, &ref_ctx) {
+            Ok(c) => c,
+            Err(u) => return Verdict::Unverified(u),
+        };
+        match sim::compare(&canon_l, &canon_r, &mut fuel) {
+            sim::SimResult::Accepted => Verdict::Accepted,
+            sim::SimResult::Rejected(rej) => Verdict::Rejected(rej),
+            sim::SimResult::Budget => Verdict::Unverified(Unverified::Budget),
         }
     };
-
-    match sim::compare(&canon_l, &canon_r, &mut fuel) {
-        sim::SimResult::Accepted => Verdict::Accepted,
-        sim::SimResult::Rejected(rej) => Verdict::Rejected(rej),
-        sim::SimResult::Budget => Verdict::Unverified(Unverified::Budget),
+    let first = attempt();
+    // R8 leaves the accesses of objects it knows are not null out of its ranges and javac
+    // covers them (§3.13): both forms are exact, and dropping those handlers can only help
+    // a method that has some.
+    let handlers = |ir: &MethodIr| ir.blocks.iter().any(|b| !b.catches.is_empty());
+    if matches!(first, Verdict::Rejected(_)) && (handlers(&low.ir) || handlers(&ref_ir)) {
+        unit_cache.non_null.set(true);
+        let second = attempt();
+        unit_cache.non_null.set(false);
+        if second == Verdict::Accepted {
+            return second;
+        }
     }
+    first
 }
 
 /// How a hidden member counts (`docs/VERIFY.md` §5.2): absorbed when printed code absorbed

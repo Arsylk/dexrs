@@ -5,6 +5,7 @@
 //! `ExprKind::Lambda::origin`, field initialisers, enum constants, record members, inner/anonymous
 //! dropped constructor parameters, and legalise helpers).
 
+mod branch_call;
 pub(crate) mod expr;
 pub(crate) mod lower;
 
@@ -67,6 +68,15 @@ pub(crate) struct JavaUnitCx<'a> {
     pub(crate) synth_by_key: BTreeMap<(TypeId, Box<str>), &'a SynthMethodAst>,
     /// Folded constructor parameters: `ctor_id -> (dropped_jvm_param_indices, fields_stored)`.
     pub(crate) ctor_folds: BTreeMap<MethodId, (Vec<u32>, Vec<FieldId>)>,
+    /// Enum constructors whose name and ordinal are not their first two parameters, passed
+    /// on: the parameter indices of both (`JavaFold::EnumCtor`).
+    pub(crate) enum_ctors: BTreeMap<MethodId, (Option<u32>, Option<u32>)>,
+    /// The printed field that keeps the array of an enum's constants, assigned `values()`
+    /// (`JavaFold::EnumArray`).
+    pub(crate) enum_arrays: BTreeMap<ClassId, FieldId>,
+    /// The bodies of the constructors whose first call stands for one in each branch of
+    /// the statements after it (`JavaFold::BranchedCall`), with the call back there.
+    pub(crate) branched_calls: BTreeMap<MethodId, Vec<Stmt>>,
     /// Folded field initialisers per target method (`<clinit>` or `<init>`), in class declaration
     /// order.
     pub(crate) field_inits_for: BTreeMap<MethodId, Vec<FieldId>>,
@@ -124,12 +134,27 @@ impl<'a> JavaUnitCx<'a> {
         inversions: Option<&'a BTreeMap<MethodId, dexrs_kotlin::Inversion>>,
         unit_fuel: &mut Fuel,
     ) -> Self {
+        let canon_ctx = |class: TypeId| crate::canon::CanonCtx {
+            program,
+            calling_class: Some(class),
+            is_instance_method: false,
+            is_clinit: false,
+            reference,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
         let mut class_by_id = HashMap::with_capacity_and_hasher(unit.classes.len(), FxBuildHasher);
         let mut class_by_ty = HashMap::with_capacity_and_hasher(unit.classes.len(), FxBuildHasher);
         let mut method_by_id = HashMap::with_hasher(FxBuildHasher);
         let mut field_by_id = HashMap::with_hasher(FxBuildHasher);
         let mut synth_by_key = BTreeMap::new();
         let mut ctor_folds: BTreeMap<MethodId, (Vec<u32>, Vec<FieldId>)> = BTreeMap::new();
+        let mut enum_arrays: BTreeMap<ClassId, FieldId> = BTreeMap::new();
+        let mut branched_calls: BTreeMap<MethodId, Vec<Stmt>> = BTreeMap::new();
+        let mut enum_ctors: BTreeMap<MethodId, (Option<u32>, Option<u32>)> = BTreeMap::new();
         let mut field_inits_for: BTreeMap<MethodId, Vec<FieldId>> = BTreeMap::new();
         let mut enum_folds: BTreeMap<ClassId, Vec<(FieldId, MethodId)>> = BTreeMap::new();
         let mut enclosing_class: BTreeMap<ClassId, ClassId> = BTreeMap::new();
@@ -183,6 +208,46 @@ impl<'a> JavaUnitCx<'a> {
                     }
                     JavaFold::EnumConstant { field, ctor } => {
                         enum_folds.entry(c.id).or_default().push((*field, *ctor));
+                    }
+                    JavaFold::BranchedCall { ctor, stored } => {
+                        let body = c.methods().find(|m| m.id == *ctor);
+                        let called = body.and_then(|m| {
+                            m.body.stmts.iter().find_map(|s| match s {
+                                Stmt::CtorCall { ctor, .. } => *ctor,
+                                _ => None,
+                            })
+                        });
+                        // Only stores proved to cross the call move back before it.
+                        let cross = stored.is_empty()
+                            || called.is_some_and(|t| {
+                                crate::canon::stores_cross_super_call(
+                                    &canon_ctx(c.ty),
+                                    t,
+                                    stored,
+                                    unit_fuel,
+                                )
+                            });
+                        let stored = if cross { stored.as_slice() } else { &[] };
+                        if let Some(stmts) =
+                            body.and_then(|m| branch_call::branch_call(&m.body.stmts, stored))
+                        {
+                            branched_calls.insert(*ctor, stmts);
+                        }
+                    }
+                    JavaFold::EnumArray { field } => {
+                        // A copy stands for the array only when all code just reads it.
+                        if crate::canon::kept_field_is_readonly(*field, &canon_ctx(c.ty), unit_fuel)
+                            == Some(true)
+                        {
+                            enum_arrays.insert(c.id, *field);
+                        }
+                    }
+                    JavaFold::EnumCtor {
+                        ctor,
+                        name,
+                        ordinal,
+                    } => {
+                        enum_ctors.insert(*ctor, (*name, *ordinal));
                     }
                 }
             }
@@ -392,6 +457,9 @@ impl<'a> JavaUnitCx<'a> {
             field_by_id,
             synth_by_key,
             ctor_folds,
+            enum_ctors,
+            enum_arrays,
+            branched_calls,
             field_inits_for,
             enum_folds,
             outer_field,
@@ -1611,10 +1679,12 @@ fn lower_enum_support<'a>(
         let Some(at) = arr_ty else {
             return Err(Unverified::NoLowering("hidden: enum array type".into()));
         };
+        let kept = cx.enum_arrays.get(&class.id);
         let Some(vf) = class.fields().find(|f| {
-            f.hidden
-                .as_ref()
-                .is_some_and(|h| matches!(h.why, HideKind::EnumSupport))
+            (kept == Some(&f.id)
+                || f.hidden
+                    .as_ref()
+                    .is_some_and(|h| matches!(h.why, HideKind::EnumSupport)))
                 && symbols
                     .get_field(f.id)
                     .is_some_and(|fs| Some(fs.ty) == arr_ty)

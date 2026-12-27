@@ -301,9 +301,10 @@ fn sites(ast: &UnitAst) -> Vec<Site> {
                 | MemberAst::Class(_) => {}
             }
         }
-        for k in &c.enum_constants {
-            for a in &k.args {
-                sites_in_expr(a, MemberKey::Field(k.field), None, &mut out);
+        for k in c.enum_constants_in_order() {
+            let owner = k.field().map_or(MemberKey::Class(c.id), MemberKey::Field);
+            for a in k.args() {
+                sites_in_expr(a, owner, None, &mut out);
             }
         }
     }

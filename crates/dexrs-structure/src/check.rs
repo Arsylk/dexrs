@@ -298,13 +298,17 @@ fn const_uses(
                 // phis at the start of a `finally` copy, assigned on the exits of the `try`
                 // that run it), and the ledger counts them as for any block.
                 let absorbed = flags.handler_block(b);
+                // A block covered by several entries with this one handler (`catch (A | B
+                // e)`) makes the copies once.
+                let mut covering: BTreeSet<dexrs_ir::BlockId> = BTreeSet::new();
                 for (k, &a) in ir.operands_of(args).iter().enumerate() {
-                    if a == dst || !is_const(a) {
-                        continue;
-                    }
                     let Some(p) = block.preds.get(k) else {
                         continue;
                     };
+                    let repeated = p.edge.is_catch() && !covering.insert(p.block);
+                    if repeated || a == dst || !is_const(a) {
+                        continue;
+                    }
                     let count = if let EdgeKind::Catch(_) = p.edge {
                         if absorbed {
                             continue;

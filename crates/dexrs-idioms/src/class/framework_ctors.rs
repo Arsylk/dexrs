@@ -20,8 +20,11 @@
 //! certain stays out: `RuntimeException(String)` and every `Throwable` constructor
 //! (`fillInStackTrace()` is overridable and called on `this`), `AsyncTask()` (its callables
 //! capture `this`), `View` and its subclasses such as `LinearLayout(Context)` (calls on
-//! `this`), `Thread()` (registers `this`), `Handler()` and `Binder()` (`getClass()` on
-//! `this`, `Binder` registers it), `Writer()` and `Reader()` (store `this` into a field).
+//! `this`), `Thread()` (registers `this`), `Handler()` (`getClass()` on `this`), `Writer()`
+//! and `Reader()` (store `this` into a field). `Binder()` asks the object for its class,
+//! which no class overrides, and registers it for the release of its native part, which
+//! holds it only weakly and runs no code of the program: no code reaches the object
+//! through either, so it is listed.
 //!
 //! The table is data: [`ThisKeepingCtors::builtin`] holds [`FRAMEWORK_CTORS`], and a plugin
 //! crate extends it with its own entries ([`ThisKeepingCtors::extend`]) and hands it to the
@@ -86,6 +89,30 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
         source: "android/database/DataSetObserver.java (default constructor, no fields) -> Object()",
     },
     ThisKeepingCtor {
+        class: "Landroid/graphics/drawable/Drawable$ConstantState;",
+        proto: "()V",
+        pure: true,
+        source: "android/graphics/drawable/Drawable.java ConstantState (default constructor, no fields) -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;",
+        proto: "()V",
+        pure: true,
+        source: "android/hardware/camera2/CameraCaptureSession.java CaptureCallback (default constructor, no instance fields) -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Landroid/hardware/camera2/CameraCaptureSession$StateCallback;",
+        proto: "()V",
+        pure: true,
+        source: "android/hardware/camera2/CameraCaptureSession.java StateCallback (default constructor, no fields) -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Landroid/hardware/camera2/CameraDevice$StateCallback;",
+        proto: "()V",
+        pure: true,
+        source: "android/hardware/camera2/CameraDevice.java StateCallback (default constructor, no instance fields) -> Object()",
+    },
+    ThisKeepingCtor {
         class: "Landroid/hardware/camera2/CameraManager$AvailabilityCallback;",
         proto: "()V",
         pure: true,
@@ -110,6 +137,18 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
         proto: "(I)V",
         pure: false,
         source: "android/net/ConnectivityManager.java NetworkCallback(int) (flag check, stores mFlags, mConstructorWasCalled) -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Landroid/os/Binder;",
+        proto: "()V",
+        pure: false,
+        source: "android/os/Binder.java Binder() -> this(null) -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Landroid/os/Binder;",
+        proto: "(Ljava/lang/String;)V",
+        pure: false,
+        source: "android/os/Binder.java (mObject; registerNativeAllocation(this, ..) keeps a phantom reference; getClass() to warn; mDescriptor = descriptor) -> Object()",
     },
     ThisKeepingCtor {
         class: "Landroid/os/ResultReceiver;",
@@ -152,6 +191,18 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
         proto: "(Landroid/view/inputmethod/InputConnection;Z)V",
         pure: true,
         source: "android/view/inputmethod/InputConnectionWrapper.java (mMutable = mutable; mTarget = target) -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Landroid/webkit/WebChromeClient;",
+        proto: "()V",
+        pure: true,
+        source: "android/webkit/WebChromeClient.java (default constructor, no fields) -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Landroid/webkit/WebViewClient;",
+        proto: "()V",
+        pure: true,
+        source: "android/webkit/WebViewClient.java (default constructor, no fields) -> Object()",
     },
     // Every public constructor delegates to the private one, which stores its fields and
     // calls the static LayoutInflater.from(context) (not passing `this`); field initialisers
@@ -199,6 +250,14 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
         proto: "()V",
         pure: false,
         source: "android/widget/BaseAdapter.java (mDataSetObservable = new DataSetObservable(), whose Observable() only creates its list) -> Object()",
+    },
+    // Its field initialisers only create collections (`QUIET_CREATIONS`), or an object
+    // holding them.
+    ThisKeepingCtor {
+        class: "Landroidx/lifecycle/ViewModel;",
+        proto: "()V",
+        pure: true,
+        source: "androidx.lifecycle ViewModel, the DEX code of an app that holds it: new HashMap(), new LinkedHashSet() -> Object()",
     },
     ThisKeepingCtor {
         class: "Ljava/io/FilterInputStream;",
@@ -280,6 +339,38 @@ pub const FRAMEWORK_CTORS: &[ThisKeepingCtor] = &[
         pure: false,
         source: "java/util/TimerTask.java (lock = new Object(); state = VIRGIN; period = 0) -> Object()",
     },
+    // The runtime libraries below count when the program extends their classes without
+    // holding them (one DEX of an app); a class the program defines is read like any other.
+    ThisKeepingCtor {
+        class: "Lkotlin/coroutines/jvm/internal/ContinuationImpl;",
+        proto: "(Lkotlin/coroutines/Continuation;)V",
+        pure: false,
+        source: "kotlin-stdlib, the DEX code of an app that holds it: asks the continuation for its context -> ContinuationImpl(Continuation, CoroutineContext)",
+    },
+    ThisKeepingCtor {
+        class: "Lkotlin/coroutines/jvm/internal/ContinuationImpl;",
+        proto: "(Lkotlin/coroutines/Continuation;Lkotlin/coroutines/CoroutineContext;)V",
+        pure: false,
+        source: "kotlin-stdlib, the DEX code of an app that holds it: stores _context -> BaseContinuationImpl(Continuation), which stores completion -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Lkotlin/coroutines/jvm/internal/RestrictedSuspendLambda;",
+        proto: "(ILkotlin/coroutines/Continuation;)V",
+        pure: false,
+        source: "kotlin-stdlib, the DEX code of an app that holds it: stores arity -> RestrictedContinuationImpl(Continuation), which checks the context -> BaseContinuationImpl(Continuation) -> Object()",
+    },
+    ThisKeepingCtor {
+        class: "Lkotlin/coroutines/jvm/internal/SuspendLambda;",
+        proto: "(ILkotlin/coroutines/Continuation;)V",
+        pure: false,
+        source: "kotlin-stdlib, the DEX code of an app that holds it: stores arity -> ContinuationImpl(Continuation)",
+    },
+    ThisKeepingCtor {
+        class: "Lkotlin/jvm/internal/Lambda;",
+        proto: "(I)V",
+        pure: true,
+        source: "kotlin-stdlib, the DEX code of an app that holds it: stores arity -> Object()",
+    },
 ];
 
 /// The table the constructor-prologue pass reads: the framework constructors, by class
@@ -296,6 +387,43 @@ impl Default for ThisKeepingCtors {
         Self::builtin()
     }
 }
+
+/// `android.os.Binder.attachInterface(IInterface, String)`, by name and prototype
+/// descriptor: it only stores its arguments into fields of the binder it is called on, so
+/// the constructor of an AIDL stub that attaches the object to itself keeps `this` to
+/// itself, unless a class of the program overrides the method.
+pub const ATTACH_INTERFACE: (&str, &str) = (
+    "attachInterface",
+    "(Landroid/os/IInterface;Ljava/lang/String;)V",
+);
+
+/// Framework constructors without parameters that only fill the object they create with
+/// constants and with objects only it holds: creating one has no effect any code can see
+/// until something keeps the object. Read in the same sources as [`FRAMEWORK_CTORS`], along
+/// the whole chain (`HashMap() -> AbstractMap() -> Object()`), with no `finalize()` on it.
+/// Class descriptors, sorted.
+pub const QUIET_CREATIONS: &[&str] = &[
+    "Ljava/lang/Object;",
+    "Ljava/util/ArrayDeque;",
+    "Ljava/util/ArrayList;",
+    "Ljava/util/HashMap;",
+    "Ljava/util/HashSet;",
+    "Ljava/util/LinkedHashMap;",
+    "Ljava/util/LinkedHashSet;",
+    "Ljava/util/LinkedList;",
+    "Ljava/util/TreeMap;",
+    "Ljava/util/TreeSet;",
+    "Ljava/util/concurrent/ConcurrentHashMap;",
+    "Ljava/util/concurrent/ConcurrentLinkedDeque;",
+    "Ljava/util/concurrent/ConcurrentLinkedQueue;",
+    "Ljava/util/concurrent/CopyOnWriteArrayList;",
+    "Ljava/util/concurrent/CopyOnWriteArraySet;",
+    "Ljava/util/concurrent/atomic/AtomicBoolean;",
+    "Ljava/util/concurrent/atomic/AtomicInteger;",
+    "Ljava/util/concurrent/atomic/AtomicLong;",
+    "Ljava/util/concurrent/atomic/AtomicReference;",
+    "Ljava/util/concurrent/locks/ReentrantLock;",
+];
 
 impl ThisKeepingCtors {
     /// A table without entries: every framework constructor is unknown.
@@ -374,6 +502,7 @@ mod tests {
 
     #[test]
     fn the_builtin_table_is_sorted_unique_and_well_formed() {
+        assert!(QUIET_CREATIONS.is_sorted_by(|a, b| a < b));
         let keys: Vec<(&str, &str)> = FRAMEWORK_CTORS.iter().map(|e| (e.class, e.proto)).collect();
         let mut sorted = keys.clone();
         sorted.sort_unstable();

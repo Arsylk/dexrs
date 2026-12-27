@@ -10,7 +10,10 @@
 //!   constant whose field `<clinit>` assigns an instance of a subclass prints that subclass
 //!   as its body, without its constructors; a subclass of the enum never prints as a class.
 //!   javac's constant bodies are `ACC_ENUM` anonymous classes, kotlinc's enum entry classes
-//!   named member classes without the flag; Java can declare either only as a body. The constructors only throw (bytecode tier). `<clinit>` is read
+//!   named member classes without the flag; Java can declare either only as a body. A constructor that only
+//!   passes the name and ordinal on prints as the pass would print it, and a constant whose
+//!   creation was read passes its own arguments ([`EnumParts`]); the other constructors only
+//!   throw (bytecode tier). `<clinit>` is read
 //!   from its IR, lifted on demand when it was forced to the bytecode tier; when it has
 //!   none, the enum's abstract methods become throwing stubs, so constants without bodies
 //!   stay legal. A printed `<clinit>` loses what builds the constants and their array,
@@ -29,11 +32,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{
-    CtorKind, Expr, ExprKind, HiddenReason, HideKind, JClassKind, JEnumConstant, JRecordComponent,
-    JType, JTypeParam, JTypeVarOwner, LocalId, MemberAst, MemberKey, MethodKind, Stmt,
-    SynthMethodAst, Tier, UnitAst,
+    CtorKind, Expr, ExprKind, HiddenReason, HideKind, JClassKind, JEnumConstant,
+    JEnumConstantNamed, JRecordComponent, JType, JTypeParam, JTypeVarOwner, LocalId, MemberAst,
+    MemberKey, MethodKind, Stmt, SynthMethodAst, Tier, UnitAst,
 };
-use dexrs_idioms::walk;
+use dexrs_idioms::class::EnumParts;
+use dexrs_idioms::{UnitFacts, walk};
+use dexrs_ir::Fuel;
 use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, TypeId};
 
 use crate::driver::{Cx, MethodState};
@@ -48,7 +53,7 @@ const ARGS_DROPPED: &str = "dex-rs: constructor arguments not recovered";
 pub(crate) const CLINIT_FAILED: &str = "dexrs$clinitFailed";
 
 /// A class printed through a class-level fallback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ClassFallback {
     /// The construct (`enum`, `record`).
     pub kind: &'static str,
@@ -57,17 +62,32 @@ pub(crate) struct ClassFallback {
     ///
     /// [`RecordShape::order`]: crate::driver::RecordShape::order
     pub order: &'static str,
+    /// Why the enums pass left the enum alone the first time (its constructors dropped to
+    /// the bytecode tier are a later round's reason, not the cause).
+    pub why: Option<String>,
 }
+
+/// A method a class-level fallback drops to the bytecode tier: the reason, and the detail
+/// for the report.
+pub(crate) type Forced = (MethodId, String, Option<String>);
 
 /// Applies the class-level fallbacks to the classes of `ast` the passes left; returns the
 /// methods that must drop to the bytecode tier, with the reason.
 pub(crate) fn apply(
     cx: &Cx<'_, '_>,
+    facts: &UnitFacts<'_>,
+    fuel: &mut Fuel,
     ast: &mut UnitAst,
     states: &mut [MethodState],
     fallbacks: &mut BTreeMap<ClassId, ClassFallback>,
-) -> Vec<(MethodId, String)> {
+    refusals: &mut BTreeMap<ClassId, String>,
+) -> Vec<Forced> {
     let mut forced = Vec::new();
+    for c in &mut ast.classes {
+        if let Some(why) = dexrs_idioms::class::take_enum_refusal(c) {
+            refusals.entry(c.id).or_insert(why);
+        }
+    }
     // The classes are visited by position: only the few that need a fallback are looked up
     // by id.
     for i in 0..ast.classes.len() {
@@ -80,12 +100,15 @@ pub(crate) fn apply(
             && c.hidden.is_none()
             && !enum_pass_applied(c)
         {
-            let order = enum_fallback(cx, ast, id, states, &mut forced);
+            let why = refusals.get(&id).cloned();
+            let parts = dexrs_idioms::class::recover_parts(ast, facts, id, fuel);
+            let order = enum_fallback(cx, ast, id, states, &mut forced, why.as_deref(), parts);
             fallbacks.insert(
                 id,
                 ClassFallback {
                     kind: "enum",
                     order: order.as_str(),
+                    why,
                 },
             );
         }
@@ -102,6 +125,7 @@ pub(crate) fn apply(
                     ClassFallback {
                         kind: "record",
                         order: r.order,
+                        why: None,
                     },
                 );
             }
@@ -153,7 +177,9 @@ fn enum_fallback(
     ast: &mut UnitAst,
     id: ClassId,
     states: &[MethodState],
-    forced: &mut Vec<(MethodId, String)>,
+    forced: &mut Vec<Forced>,
+    why: Option<&str>,
+    mut parts: EnumParts,
 ) -> ConstantOrder {
     let s = cx.program.symbols();
     let Some(c) = ast.class(id) else {
@@ -258,7 +284,8 @@ fn enum_fallback(
     let mut takes_args = false;
     for &m in &ctors {
         if let Some(ma) = ast.method_mut(m) {
-            let drop_two = ma.params.len() >= 2 && {
+            let kept = parts.ctors.contains(&m);
+            let drop_two = !kept && ma.params.len() >= 2 && {
                 let t0 = ma
                     .params
                     .first()
@@ -285,11 +312,16 @@ fn enum_fallback(
                 );
             }
         }
-        if states
-            .iter()
-            .any(|st| st.id == m && st.tier < Tier::Bytecode && st.has_code)
+        if !parts.ctors.contains(&m)
+            && states
+                .iter()
+                .any(|st| st.id == m && st.tier < Tier::Bytecode && st.has_code)
         {
-            forced.push((m, "class-level fallback: enum".to_owned()));
+            forced.push((
+                m,
+                "class-level fallback: enum".to_owned(),
+                why.map(|w| format!("enum constants not recovered: {w}")),
+            ));
         }
     }
     let args: Vec<Expr> = ctor_params
@@ -313,20 +345,42 @@ fn enum_fallback(
         if let Some(b) = body {
             matched.insert(b);
         }
+        let part = parts.constants.remove(&f);
         let annotations = ast
             .field(f)
             .map(|(_, fa)| fa.annotations.clone())
             .unwrap_or_default();
         enum_constants.push(JEnumConstant {
             field: f,
-            args: args.clone(),
+            args: part
+                .as_ref()
+                .map_or_else(|| args.clone(), |p| p.args.clone()),
             body,
             locals: Vec::new(),
             annotations,
-            comments: comments.clone(),
+            comments: part.map_or_else(|| comments.clone(), |p| p.comments),
         });
         hide_keys.push(MemberKey::Field(f));
     }
+    // The constants whose fields R8 removed, at their ordinals.
+    let named_enum_constants: Vec<(usize, JEnumConstantNamed)> = parts
+        .named
+        .into_iter()
+        .map(|(at, name, p)| {
+            matched.extend(p.body);
+            (
+                at,
+                JEnumConstantNamed {
+                    name,
+                    args: p.args,
+                    body: p.body,
+                    locals: Vec::new(),
+                    annotations: Vec::new(),
+                    comments: p.comments,
+                },
+            )
+        })
+        .collect();
     for key in hide_keys {
         dexrs_idioms::hide::hide(ast, key, HiddenReason::new(HideKind::EnumSupport));
     }
@@ -361,6 +415,7 @@ fn enum_fallback(
     }
     if let Some(c) = ast.class_mut(id) {
         c.enum_constants = enum_constants;
+        c.named_enum_constants = named_enum_constants;
     }
     // <clinit>: drop the statements that build the constants and their array.
     if let Some(m) = clinit {
@@ -393,8 +448,22 @@ fn enum_fallback(
         };
         if let Some(ma) = ast.method_mut(m) {
             if ma.tier <= Tier::Statement {
-                if let Err(why) = shape.rewrite(cx, &mut ma.body.stmts) {
-                    forced.push((m, format!("class-level fallback: enum: {why}")));
+                // Without its listing nothing would show that a constant is missing.
+                let rewritten = if parts.missing {
+                    Err("a constant without a field is missing".to_owned())
+                } else {
+                    shape.rewrite(cx, &mut ma.body.stmts)
+                };
+                if rewritten.is_ok() && ma.body.stmts.is_empty() {
+                    ma.hidden
+                        .get_or_insert(HiddenReason::new(HideKind::EnumSupport));
+                }
+                if let Err(left) = rewritten {
+                    forced.push((
+                        m,
+                        format!("class-level fallback: enum: {left}"),
+                        why.map(|w| format!("enum constants not recovered: {w}")),
+                    ));
                 }
             }
         }
@@ -731,7 +800,7 @@ fn record_fallback(
     ast: &mut UnitAst,
     id: ClassId,
     r: &crate::driver::RecordShape,
-    forced: &mut Vec<(MethodId, String)>,
+    forced: &mut Vec<Forced>,
     cx: &Cx<'_, '_>,
 ) {
     let s = cx.program.symbols();
@@ -805,7 +874,7 @@ fn record_fallback(
                 }
             }
         } else if tier <= Tier::Statement && calls_super {
-            forced.push((m, "class-level fallback: record".to_owned()));
+            forced.push((m, "class-level fallback: record".to_owned(), None));
         }
     }
     let Some(c) = ast.class_mut(id) else { return };

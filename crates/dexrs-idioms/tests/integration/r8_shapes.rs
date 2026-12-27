@@ -1272,6 +1272,50 @@ fn kotlin_enum_entries_keep_a_static_block_reading_values() {
 }
 
 #[test]
+fn enums_r8_made_accessible_are_recovered() {
+    class_common::with_fixture(&data(), "accessible_enums", |program| {
+        let r = run_planned(program, false, Some("Lr8/N"));
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        let java = r.java("Lr8/N7;");
+        assert!(
+            r.fired(ENUMS, "Lr8/N7;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/N7;")
+        );
+        // The call runs where it ran, the shared value is read by both constants.
+        assert!(java.contains("First(NC.v(5), NC.K),"), "{java}");
+        assert!(java.contains("Second(NC.v(6), NC.K);"), "{java}");
+        assert!(java.contains("m = new EW(values());"), "{java}");
+        // The array another class reads stays, holding a copy.
+        let java = r.java("Lr8/N8;");
+        assert!(java.contains("l = values();"), "{java}");
+        assert!(java.contains("B;"), "{java}");
+    });
+}
+
+#[test]
+fn branched_calls_with_their_own_arguments_become_one() {
+    with_class_passes("merged_call", |r| {
+        let m = "Lr8/Mg;-><init>(I)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "branched calls became one with conditional arguments"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        let java = r.java("Lr8/Mg;");
+        assert!(
+            java.contains("super(i == 1 ? \"one\" : NC.v(9), 6);\n        this.g = i;"),
+            "{java}"
+        );
+    });
+}
+
+#[test]
 fn units_creating_or_extending_an_inner_class_apply_the_plans_decision() {
     class_common::with_fixture(&data(), "inner_across_units", |program| {
         let r = run_planned(program, true, None);
@@ -1398,18 +1442,14 @@ fn d8_hoisted_enum_arguments_print_in_the_constants() {
             r.left(
                 ENUMS,
                 "Lr8/FT2;",
-                "a hoisted constant argument would initialise its class elsewhere"
+                "a constant's argument would be evaluated in another order than in the static initialiser"
             ),
             "{:?}",
             r.verdicts_of(ENUMS, "Lr8/FT2;")
         );
-        // JT2 stores its hoisted Integer.TYPE again after the constants: refused.
+        // JT2 stores its hoisted Integer.TYPE again after the constants: read there too.
         assert!(
-            r.left(
-                ENUMS,
-                "Lr8/JT2;",
-                "a hoisted constant argument is read after the constants"
-            ),
+            r.fired(ENUMS, "Lr8/JT2;", "enum constants recovered"),
             "{:?}",
             r.verdicts_of(ENUMS, "Lr8/JT2;")
         );
@@ -1675,5 +1715,45 @@ fn a_helper_takes_no_name_a_declared_method_prints_under() {
             "{java}"
         );
         assert!(r.healthy(m), "{}", r.failure(m));
+    });
+}
+
+#[test]
+fn a_check_crosses_a_superclass_constructor_that_only_creates_quiet_objects() {
+    with_class_passes("prologue_quiet", |r| {
+        let m = "Lr8/VmC;-><init>(Ljava/lang/String;)V";
+        assert!(r.healthy(m), "{}", r.failure(m));
+        let java = r.java("Lr8/VmC;");
+        assert!(
+            java.contains("(String str) {\n        VmChk.i(str);\n        this.f = str;\n    }"),
+            "{java}"
+        );
+        // Creating VmLoud runs its static initialiser, which the check may prevent.
+        let m = "Lr8/VmD;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.left(PROLOGUE, m, "a checked parameter the call does not pass"),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+    });
+}
+
+#[test]
+fn stores_cross_the_constructor_of_an_aidl_stub() {
+    with_class_passes("prologue_binder", |r| {
+        let m = "Lr8/BImpl;-><init>(Ljava/lang/Object;)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "stores moved after the call (listed framework constructor keeps this to itself)"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // BOver's own attachInterface() reads the field.
+        let m = "Lr8/BOver;-><init>(Ljava/lang/Object;)V";
+        assert!(!r.healthy(m), "{}", r.java("Lr8/BOver;"));
     });
 }

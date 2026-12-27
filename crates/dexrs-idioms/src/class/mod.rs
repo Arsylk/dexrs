@@ -62,6 +62,7 @@ mod access;
 mod accessors;
 mod anonymous;
 mod ctors;
+mod enum_args;
 mod enums;
 mod field_init;
 pub mod framework_ctors;
@@ -105,6 +106,19 @@ pub const ANONYMOUS_NOTE: &str = "dex-rs: not inlined at its creation: ";
 /// instance and captures it could not drop, followed by the reason: the anonymous-classes
 /// pass gives that reason for the class, since it is why its constructor still stores them.
 pub(crate) const CAPTURES_NOTE: &str = "dex-rs: captures kept: ";
+
+/// The start of the note the enums pass leaves on an enum it did not rewrite, followed by
+/// the reason, for the class-level fallback's report ([`take_enum_refusal`]).
+pub(crate) const ENUM_NOTE: &str = "dex-rs: enum constants not recovered: ";
+
+pub use enums::{EnumPart, EnumParts, recover_parts};
+
+/// Why the enums pass left enum `c` alone; the note that said so goes.
+pub fn take_enum_refusal(c: &mut dexrs_ast::ClassAst) -> Option<String> {
+    let why = note(c, ENUM_NOTE)?.to_owned();
+    clear_note(c, ENUM_NOTE);
+    Some(why)
+}
 
 /// The mark finish leaves on a local or anonymous class ([`keep_captures`]) whose captures
 /// the inner-classes pass must leave explicit.

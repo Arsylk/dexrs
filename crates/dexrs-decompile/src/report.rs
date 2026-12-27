@@ -197,6 +197,8 @@ pub struct ClassReport {
     /// canonical constructor's stores of its parameters), `toString` (the component names
     /// its generated `toString` passes) or `fields` (none of them: the DEX field order).
     pub fallback_order: Option<&'static str>,
+    /// Why the enums pass left an enum to its class-level fallback, when it said.
+    pub fallback_reason: Option<String>,
     /// Why it is not printed, when a pass hid it.
     pub hidden: Option<String>,
     /// Whether it prints a constructor dex-rs synthesised, the input having none
@@ -224,6 +226,7 @@ impl ClassReport {
             name: class_name(cx.program, id),
             fallback: fallback.map(|f| f.kind),
             fallback_order: fallback.map(|f| f.order),
+            fallback_reason: fallback.and_then(|f| f.why.clone()),
             hidden: printed.classes.get(&id).cloned().flatten(),
             synthesised_constructor: printed.synth_ctors.contains(&id),
             ignored_signatures,

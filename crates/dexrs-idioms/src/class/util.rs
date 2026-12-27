@@ -430,6 +430,8 @@ pub(crate) enum Owner {
     Field(FieldId),
     /// The arguments of an enum constant.
     Constant(FieldId),
+    /// The arguments of the constants of this enum that no field names.
+    NamedConstants(dexrs_model::ClassId),
     /// The body of a synthesised method: class position, member position, and the member
     /// it was synthesised for.
     Synth(usize, usize, MemberKey),
@@ -442,6 +444,7 @@ impl Owner {
         match self {
             Self::Method(m) => MemberKey::Method(m),
             Self::Field(f) | Self::Constant(f) => MemberKey::Field(f),
+            Self::NamedConstants(c) => MemberKey::Class(c),
             Self::Synth(_, _, cause) => cause,
         }
     }
@@ -470,6 +473,10 @@ pub(crate) fn for_each_code<'a>(
         for k in &c.enum_constants {
             let args: Vec<&Expr> = k.args.iter().collect();
             f(ci, Owner::Constant(k.field), &[], &args);
+        }
+        for (_, k) in &c.named_enum_constants {
+            let args: Vec<&Expr> = k.args.iter().collect();
+            f(ci, Owner::NamedConstants(c.id), &[], &args);
         }
     }
 }
@@ -553,6 +560,10 @@ pub(crate) fn for_each_code_mut(
         }
         for k in &mut c.enum_constants {
             f(ci, ty, Owner::Constant(k.field), CodeMut::Args(&mut k.args));
+        }
+        let owner = Owner::NamedConstants(c.id);
+        for (_, k) in &mut c.named_enum_constants {
+            f(ci, ty, owner, CodeMut::Args(&mut k.args));
         }
     }
 }
