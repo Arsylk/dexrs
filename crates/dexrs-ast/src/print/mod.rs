@@ -176,10 +176,12 @@ pub fn print_java(unit: &UnitAst, ctx: &PrintContext<'_>) -> JavaOutput {
     let field_obscured = std::mem::take(&mut dry.field_obscured);
     let mut heads = std::mem::take(&mut dry.heads);
     let top_targets = std::mem::take(&mut dry.top_targets);
+    let external = std::mem::take(&mut dry.external);
     drop(dry);
 
     let mut p = Printer::new(unit, ctx, true);
     p.top_targets = top_targets;
+    p.external = external;
     let _ = p.decide_imports(&referenced, &field_obscured);
     heads.extend(p.unit_names.iter().cloned());
     heads.extend(p.type_params.iter().cloned());
@@ -269,6 +271,8 @@ struct CodeFrame<'a> {
     consts: ConstLocals,
     /// The declaring method for this code frame, when it belongs to a method.
     method: Option<MethodId>,
+    /// The member whose code this is.
+    member: Option<MemberKey>,
     /// Local navigation metadata; `None` (zero allocation) unless `local_nav` is enabled.
     local_nav: Option<Box<LocalNavMeta>>,
 }
@@ -309,6 +313,9 @@ struct Printer<'a> {
     imports: Vec<String>,
     /// Dry run (only when `nav_enabled`): resolved targets for referenced top-level names.
     top_targets: HashMap<(String, String), NavTarget>,
+    /// Dry run: the original names of the renamed classes the program does not define that
+    /// the unit names, by their printed qualified names.
+    external: HashMap<String, Box<str>>,
     /// Emit run (only when `nav_enabled`): Java imports paired with their resolved target,
     /// in the same sorted order as `imports`.
     import_targets: Vec<(String, Option<NavTarget>)>,
@@ -332,6 +339,9 @@ struct Printer<'a> {
     /// The simple names of the unit's local classes; a local class in scope shadows a member
     /// type of that name (JLS §6.4.1), so such member types always print qualified.
     local_names: HashSet<Box<str>>,
+    /// The static fields and methods of the unit's classes, whose code has no enclosing
+    /// instance.
+    static_members: HashSet<MemberKey>,
     /// The simple name of the unit's top-level class, in scope in the whole file.
     top_simple: Option<Box<str>>,
     /// The simple names of the unit's member classes, by enclosing class.
@@ -384,6 +394,7 @@ impl<'a> Printer<'a> {
         let mut type_params = HashSet::new();
         let mut member_types = HashSet::new();
         let mut local_names = HashSet::new();
+        let mut static_members = HashSet::new();
         let mut unit_members: HashMap<TypeId, HashSet<Box<str>>> = HashMap::new();
         for c in &unit.classes {
             let name = ctx.aliases.class_name(ctx.symbols, c.ty);
@@ -420,6 +431,17 @@ impl<'a> Printer<'a> {
                     type_params.insert(tp.name.clone());
                 }
             }
+            for m in &c.members {
+                match m {
+                    crate::unit::MemberAst::Field(f) if f.access.is_static() => {
+                        static_members.insert(MemberKey::Field(f.id));
+                    }
+                    crate::unit::MemberAst::Method(m) if m.kind.is_static() => {
+                        static_members.insert(MemberKey::Method(m.id));
+                    }
+                    _ => {}
+                }
+            }
             for n in ctx.env.member_types(c.ty) {
                 member_types.insert(n.into());
             }
@@ -444,6 +466,7 @@ impl<'a> Printer<'a> {
             simple_names: HashSet::new(),
             imports: Vec::new(),
             top_targets: HashMap::new(),
+            external: HashMap::new(),
             import_targets: Vec::new(),
             referenced: BTreeSet::new(),
             heads: HashSet::new(),
@@ -454,6 +477,7 @@ impl<'a> Printer<'a> {
             type_params,
             member_types,
             local_names,
+            static_members,
             top_simple,
             unit_members,
             frames: Vec::new(),
@@ -682,6 +706,14 @@ impl<'a> Printer<'a> {
         self.out
             .w(&crate::literal::escape_comment(&text.replace('\n', " ")));
         self.out.w(" */ ");
+    }
+
+    /// Writes the comment that gives the original name of something renamed that no
+    /// declaration of the program names, right before its new name.
+    fn original_name(&mut self, original: Option<&str>) {
+        if let Some(o) = original {
+            self.comment_inline(&format!("renamed from: {o}"));
+        }
     }
 
     /// Writes an identifier, replacing characters that would break the text.

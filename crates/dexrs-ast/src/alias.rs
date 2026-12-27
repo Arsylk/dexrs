@@ -31,6 +31,9 @@ pub struct AliasTable {
     methods: BTreeMap<MethodId, MemberAlias>,
     user_fields: BTreeSet<FieldId>,
     user_methods: BTreeSet<MethodId>,
+    external_classes: BTreeSet<TypeId>,
+    external_fields: BTreeSet<FieldId>,
+    external_methods: BTreeSet<MethodId>,
 }
 
 /// The printed identity of a class.
@@ -128,7 +131,51 @@ impl AliasTable {
             methods: BTreeMap::new(),
             user_fields: BTreeSet::new(),
             user_methods: BTreeSet::new(),
+            external_classes: BTreeSet::new(),
+            external_fields: BTreeSet::new(),
+            external_methods: BTreeSet::new(),
         }
+    }
+
+    /// Marks class `ty`, which the program does not define, as renamed: no declaration
+    /// prints its original name, so its uses do.
+    pub fn mark_external_class(&mut self, ty: TypeId) {
+        self.external_classes.insert(ty);
+    }
+
+    /// [`mark_external_class`](Self::mark_external_class) for field `id`.
+    pub fn mark_external_field(&mut self, id: FieldId) {
+        self.external_fields.insert(id);
+    }
+
+    /// [`mark_external_class`](Self::mark_external_class) for method `id`.
+    pub fn mark_external_method(&mut self, id: MethodId) {
+        self.external_methods.insert(id);
+    }
+
+    /// The original binary name, dotted, of class `ty` when it is renamed and the program
+    /// does not define it.
+    #[must_use]
+    pub fn external_class(&self, ty: TypeId) -> Option<&str> {
+        self.external_classes
+            .contains(&ty)
+            .then(|| self.class_rename(ty).map(|(_, original)| original))?
+    }
+
+    /// The original name of field `id` when it is renamed and the program does not define it.
+    #[must_use]
+    pub fn external_field(&self, id: FieldId) -> Option<&str> {
+        self.external_fields
+            .contains(&id)
+            .then(|| self.field_rename(id).map(|(_, original)| original))?
+    }
+
+    /// The original name of method `id` when it is renamed and the program does not define it.
+    #[must_use]
+    pub fn external_method(&self, id: MethodId) -> Option<&str> {
+        self.external_methods
+            .contains(&id)
+            .then(|| self.method_rename(id).map(|(_, original)| original))?
     }
 
     /// Sets the printed identity of class `ty`.

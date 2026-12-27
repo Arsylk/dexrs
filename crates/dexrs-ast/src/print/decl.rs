@@ -315,6 +315,7 @@ impl<'a> Printer<'a> {
             None
         };
         self.frames.push(Frame::Code(CodeFrame {
+            member: self.member,
             names,
             locals,
             init_ctx,

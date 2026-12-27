@@ -460,6 +460,7 @@ impl<'a> Printer<'a> {
                         if name == "<init>" {
                             self.out.w_nav("new", NavKind::New, NavTarget::Method(*m));
                         } else {
+                            self.original_name(self.aliases.external_method(*m));
                             self.ident_nav(name, NavKind::Call, NavTarget::Method(*m));
                         }
                     }
@@ -585,6 +586,7 @@ impl<'a> Printer<'a> {
                 }
             }
         }
+        self.original_name(self.aliases.external_field(field));
         self.ident_nav(name, nav_kind, NavTarget::Field(field));
     }
 
@@ -645,6 +647,7 @@ impl<'a> Printer<'a> {
         }
         if let Some(m) = method {
             let name = self.aliases.method_name(self.symbols, m);
+            self.original_name(self.aliases.external_method(m));
             self.ident_nav(name, NavKind::Call, NavTarget::Method(m));
         } else {
             if let InvokeTarget::CallSite(site) = target {
