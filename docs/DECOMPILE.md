@@ -98,7 +98,8 @@ it records all of these (`docs/PLUGINS.md` §3.2).
   that are not Java identifiers or are keywords (JLS §3.8, §3.9); two fields
   of one class with one name; two methods of one class with one parameter
   list, unless one is a bridge of the other that javac regenerates (§9), in
-  which case the pair is one source method; a nested class named like an
+  which case the pair is one source method; methods Java would confuse with an
+  inherited one or with the bridge that calls them (§9, headers and overrides); a nested class named like an
   enclosing class; the unnamed package (mapped to `defpackage` when classes
   in named packages refer to it); fields named like a root package used in
   the same scope (a field is renamed when any class of its scope, the
@@ -401,7 +402,12 @@ the alignment for printing after the passes, also removing the parameters a
 pass hid (enum name and ordinal, outer instance, captures). If the counts
 still differ, or a parsed type's erasure differs from the descriptor type,
 the signature is ignored for that member and the report says so. Field and class signatures
-are validated the same way.
+are validated the same way, a class signature part by part: its type parameters stand on
+their own, a supertype that does not match the declaration prints raw by itself, and one
+naming a class the program does not have prints raw too. Type arguments on a class that
+does not declare as many type parameters (R8 drops a class's signature and keeps those
+naming it) are dropped. What the hierarchy table (§9, headers and overrides) decides goes
+before a signature.
 
 ## 6. The AST
 
@@ -475,6 +481,10 @@ method carries `hidden: Option<HiddenReason>`.
   packages, below). Such a type is still imported, and the unit's own
   top-level class prints by its simple name. The oracle uses it to retry a
   unit whose imports fail.
+- **`instanceof`.** A class without type parameters that is inner to a generic
+  class, or local in an instance method of one, has no raw name where its
+  simple name is in scope (`Outer<T>.C`, JLS §4.7), and javac rejects the
+  test as unchecked: `C.class.isInstance(x)` prints, the same test.
 - **Obscured packages (JLS §6.4.2).** A qualified name whose first segment is
   the simple name of a variable or a type in scope where it prints resolves to
   that variable or type, so it is never printed: such a type is imported
@@ -828,25 +838,56 @@ and the structured bodies.
   Every other synthetic member prints with a `/* synthetic */` comment unless
   a pass hid it.
 
-**Supertypes R8 left unimplemented.** R8 merges a bridge into its target and
-keeps only the erased form (`compareTo(Object)`, `Object next()`), while the
-class's `Signature` still names the generic supertype (`implements
-Comparable<g>`). When a printed generic supertype requires a method whose
-substituted erasure the class does not declare while the class declares the
-erased form, and while neither the class nor a supertype declares another
-method of that name with the substituted erased parameter types (the narrowed
-method would override an inherited one), that implementation prints with the
-substituted parameter and return types (`public int compareTo(g o)`, its
-leading cast becoming a no-op), so that javac regenerates the bridge; when
-that is not possible the supertype prints raw and the signature is reported
-ignored. The return type prints substituted whenever it differs from the
-descriptor's, a type variable included (an unchecked cast); a value returned
-that is not of a narrowed class return type is cast to it, which can throw
-only where the original held a value of another class under the type argument
-(heap pollution). An abstract method of a supertype that a concrete class
-lacks (R8 removes an implementation it proves uncalled) gets an
-implementation that throws `new AbstractMethodError()`, marked in the report,
-which is what calling it on the original does.
+**Headers and overrides.** A DEX file overrides by name and descriptor, Java by name and
+generic signature through the type arguments of the class's supertypes. kotlinc, R8 and
+obfuscators leave hierarchies on which the two disagree, whose declarations are right one
+by one and which javac rejects together. A `--target java` plan therefore decides for the
+whole program, supertypes first and each class against its supertypes as they print, how
+headers, overrides and bridges print (`Plan::hierarchy`); type inference and every unit
+read the same table.
+
+- *Header.* A class sees each generic supertype with one parameterisation, or raw, on
+  every path (JLS §8.1.5). Where its paths disagree, a direct supertype it names raw takes
+  the arguments the other path fixes, and `Object` for a parameter without bounds that
+  nothing fixes (`extends SuspendLambda implements Function2<Object, Object, Object>`,
+  `extends Lambda<Unit> implements Function0<Unit>`); else its direct supertypes naming
+  the other parameterisation print raw; else the program class above that fixes it prints
+  its own supertypes raw and the table is decided again, up to 6 times. A class keeps its
+  type parameters in every case.
+- *Overrides.* Each method must fit what it overrides as the class sees it: the same
+  parameter types or their erasures (JLS §8.4.2) and a return type that may stand for the
+  overridden one (JLS §8.4.5). One that does not prints its parameters erased, its return
+  type too when that must be. A method whose descriptor is wider than what the supertype
+  requires (R8 merges a bridge into its target and keeps only the erased form,
+  `compareTo(Object)`, `Object next()`) prints with the required types
+  (`public int compareTo(g o)`, its leading cast becoming a no-op), so that javac
+  regenerates the bridge, unless the class or a supertype declares another method of that
+  name with those parameter types (the narrowed method would override it). A returned value
+  that is not of a narrowed class return type is cast to it, which can throw only where the
+  original held a value of another class under the type argument (heap pollution); a type
+  variable takes an unchecked cast. When some method fits neither way, the class is tried
+  with raw supertypes and the header that leaves fewer misfits is kept. What fits nowhere
+  prints as declared: javac then rejects it, where another form would dispatch elsewhere.
+- *Bridges.* A bridge is hidden when its target fits everything the bridge overrides, or
+  when it only widens the return type of a method of its class. Any other bridge prints,
+  and a target that then has the bridge's parameter types is renamed with its override
+  group: `Object invoke()` calling `void invoke()`, which kotlinc writes for a function
+  returning `Unit`, prints beside `void m123()`. Methods of one name and one parameter list
+  with the same instructions and no exception handler, which R8 leaves of covariant bridges,
+  print once, with the narrowest return type, unless a subclass could override one alone.
+- *Confused methods.* A method that overrides nothing in the DEX file, but would override
+  or hide a method of a supertype in Java (another return type, `static` against instance,
+  private against inherited), is renamed with its override group, or the other's group is
+  when a framework method fixes its name.
+- *Missing methods.* An abstract method of a supertype that a concrete class neither
+  declares nor inherits (R8 removes an implementation it proves uncalled) gets an
+  implementation that throws `new AbstractMethodError()`, with a comment, which is what
+  calling it on the original does. A class with an unknown supertype gets none, nor does a
+  package-private method of another package.
+
+A declared signature that does not print for one of these reasons is reported ignored. A
+`--target kotlin` run has no such table: kotlinc writes the bridges of its units, and its
+Java units judge each bridge and erased form by the class's own signature.
 
 **Classes R8 left without a constructor.** R8 removes every constructor of a
 class it proves never instantiated. When the superclass has no constructor

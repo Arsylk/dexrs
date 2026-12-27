@@ -30,7 +30,8 @@
 //! ([`SignaturesBuilder::null_checks`]), in `dexrs-types` vocabulary (`docs/KOTLIN.md`
 //! §2.3); inference reads them for the nullability of a Kotlin method.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 use dexrs_ir::{
@@ -64,6 +65,8 @@ pub(crate) const SUBST_WORK: u64 = 4 * MAX_TYPE_NODES as u64;
 /// How many nodes one walk up a hierarchy ([`UnitSignatures::as_super`]) may visit and
 /// build, its substitutions included.
 pub(crate) const WALK_WORK: u64 = 16 * MAX_TYPE_NODES as u64;
+/// How many interfaces a class signature may list for one out of its place to be looked up.
+const MAX_REORDERED: usize = 64;
 /// The work a builder does at most unless [`SignaturesBuilder::with_limit`] says otherwise.
 const BUILD_LIMIT: u64 = 1 << 24;
 
@@ -203,6 +206,9 @@ pub enum IgnoreReason {
     /// A type nests more deeply than [`MAX_TYPE_DEPTH`] levels, array dimensions
     /// included (each type argument may wrap its type in 255 dimensions).
     TooDeep,
+    /// It is valid by itself, but javac rejects it beside the declarations of the class's
+    /// supertypes ([`PrintedDecls`]).
+    Hierarchy,
 }
 
 /// One ignored signature and why.
@@ -212,6 +218,18 @@ pub struct IgnoredSignature {
     pub member: SignedMember,
     /// The reason.
     pub reason: IgnoreReason,
+}
+
+/// The declarations that print otherwise than their `Signature` says, decided once for the
+/// whole program so that a class, its subclasses and every unit that names them agree
+/// (`docs/DECOMPILE.md` §9, "Headers and overrides"). A builder that is given them
+/// ([`SignaturesBuilder::with_printed`]) describes these classes and methods as listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrintedDecls {
+    /// The classes whose header prints otherwise, by type.
+    pub classes: BTreeMap<TypeId, ClassGeneric>,
+    /// The methods that print otherwise, by the id of their definition.
+    pub methods: BTreeMap<MethodId, MethodGeneric>,
 }
 
 /// The generic declarations one unit needs: its own classes and methods, the callees and
@@ -372,6 +390,8 @@ impl UnitSignatures {
             work: 0,
             kotlin_work: 0,
             limit: BUILD_LIMIT,
+            printed: None,
+            arities: RefCell::new(HashMap::new()),
         }
     }
 
@@ -419,6 +439,19 @@ impl UnitSignatures {
     /// The classes described, in `TypeId` order.
     pub fn classes(&self) -> impl Iterator<Item = &ClassGeneric> {
         self.classes.values()
+    }
+
+    /// `java.lang.Object` of the program the set was built over, `None` for an empty set.
+    #[must_use]
+    pub const fn object(&self) -> Option<TypeId> {
+        self.object
+    }
+
+    /// Describes class `info.ty` as `info` from now on: the plan tries the headers a class
+    /// can print with on one set.
+    pub fn replace_class(&mut self, info: ClassGeneric) {
+        self.classes.insert(info.ty, info);
+        self.starts = OnceLock::new();
     }
 
     /// The methods described, in `MethodId` order.
@@ -779,6 +812,7 @@ impl UnitSignatures {
             sigs: self,
             levels: scope_levels(self, start),
             own: None,
+            arities: None,
         };
         let s = signature::parse_field(text).map_err(IgnoreReason::Malformed)?;
         r.checked(&s, desc).map(Some)
@@ -1222,6 +1256,36 @@ struct Resolver<'r, 'a> {
     /// The type parameters of the declaration being resolved, which `sigs` does not
     /// hold yet, with their owner.
     own: Option<(TypeVarOwner, &'r [TypeParam])>,
+    /// How many type parameters each class declares, as far as the builder has asked.
+    arities: Option<&'r Arities<'r>>,
+}
+
+/// The number of type parameters of the classes signatures name, and the declarations that
+/// print otherwise.
+struct Arities<'r> {
+    printed: Option<&'r PrintedDecls>,
+    known: &'r RefCell<HashMap<TypeId, Option<usize>>>,
+}
+
+impl Arities<'_> {
+    /// How many type parameters class `ty` prints with; `None` for a class nothing
+    /// declares.
+    fn of(&self, program: &Program<'_>, ty: TypeId) -> Option<usize> {
+        if let Some(c) = self.printed.and_then(|p| p.classes.get(&ty)) {
+            return Some(c.type_params.len());
+        }
+        if let Some(&n) = self.known.borrow().get(&ty) {
+            return n;
+        }
+        let n = program.class_decl(ty).map(|d| {
+            d.signature
+                .as_deref()
+                .and_then(|text| signature::parse_class(text).ok())
+                .map_or(0, |sig| sig.type_params.len())
+        });
+        self.known.borrow_mut().insert(ty, n);
+        n
+    }
 }
 
 impl Resolver<'_, '_> {
@@ -1303,6 +1367,19 @@ impl Resolver<'_, '_> {
             };
             depth = depth.max(d);
             args.push(arg);
+        }
+        // Type arguments on a class that does not declare as many parameters (R8 drops a
+        // class's `Signature` and keeps those naming it) leave the raw type, which is all
+        // Java can write.
+        if !args.is_empty() {
+            let declared = self
+                .arities
+                .and_then(|a| a.of(self.program, ty))
+                .unwrap_or(args.len());
+            if declared != args.len() {
+                args.clear();
+                depth = 0;
+            }
         }
         let depth = depth + 1;
         if depth > MAX_TYPE_DEPTH {
@@ -1453,9 +1530,21 @@ pub struct SignaturesBuilder<'p, 'a> {
     /// that they never change what the declarations' budget decides.
     kotlin_work: u64,
     limit: u64,
+    /// The declarations that print otherwise than their signatures say.
+    printed: Option<&'p PrintedDecls>,
+    /// The type parameter counts already read ([`Arities`]).
+    arities: RefCell<HashMap<TypeId, Option<usize>>>,
 }
 
-impl SignaturesBuilder<'_, '_> {
+impl<'p> SignaturesBuilder<'p, '_> {
+    /// Describes the classes and methods `printed` lists as it says, not as their
+    /// signatures do. Call it before anything is added.
+    #[must_use]
+    pub fn with_printed(mut self, printed: Option<&'p PrintedDecls>) -> Self {
+        self.printed = printed;
+        self
+    }
+
     /// Limits the work of the builder to `units` work units.
     #[must_use]
     pub fn with_limit(mut self, units: u64) -> Self {
@@ -1593,6 +1682,10 @@ impl SignaturesBuilder<'_, '_> {
                 sigs: &self.out,
                 levels: scope_levels(&self.out, Some(GenericScope::Class(declaring))),
                 own: None,
+                arities: Some(&Arities {
+                    printed: self.printed,
+                    known: &self.arities,
+                }),
             };
             let resolved = signature::parse_field(text)
                 .map_err(IgnoreReason::Malformed)
@@ -1906,7 +1999,18 @@ impl SignaturesBuilder<'_, '_> {
             _ => None,
         };
         self.in_progress.pop();
-        let info = self.class_from_decl(ty, &decl, outer);
+        let info = match self.printed.and_then(|p| p.classes.get(&ty)) {
+            Some(info) => {
+                if decl.signature.is_some() {
+                    self.ignore(SignedMember::Class(ty), IgnoreReason::Hierarchy);
+                }
+                ClassGeneric {
+                    outer,
+                    ..info.clone()
+                }
+            }
+            None => self.class_from_decl(ty, &decl, outer),
+        };
         self.out.classes.insert(ty, info);
         true
     }
@@ -1942,49 +2046,75 @@ impl SignaturesBuilder<'_, '_> {
             names: sig.type_params.iter().map(|p| p.name.clone()).collect(),
         }];
         levels.extend(scope_levels(&self.out, outer));
-        let resolved = {
-            let names_only = Resolver {
-                program: self.program,
-                sigs: &self.out,
-                levels,
-                own: None,
-            };
-            names_only.params(&sig.type_params).and_then(|params| {
-                let r = Resolver {
-                    own: Some((TypeVarOwner::Class(ty), params.as_slice())),
-                    ..names_only
-                };
-                let sup = SigType::Class(sig.superclass.clone());
-                let sup_desc = decl.superclass.map_or("", |t| symbols.type_desc(t));
-                let e = r.erasure(&sup)?;
-                if e != sup_desc {
-                    return Err(IgnoreReason::Erasure {
-                        signature: e.into(),
-                        descriptor: sup_desc.into(),
-                    });
-                }
-                if sig.interfaces.len() != decl.interfaces.len() {
-                    return Err(IgnoreReason::ParamCount {
-                        signature: sig.interfaces.len(),
-                        descriptor: decl.interfaces.len(),
-                    });
-                }
-                let mut ifaces = Vec::with_capacity(sig.interfaces.len());
-                for (s, &d) in sig.interfaces.iter().zip(decl.interfaces.iter()) {
-                    ifaces.push(r.checked(&SigType::Class(s.clone()), d)?);
-                }
-                let sup = r.resolve(&sup)?;
-                Ok((params, sup, ifaces))
-            })
+        let arities = Arities {
+            printed: self.printed,
+            known: &self.arities,
         };
-        match resolved {
-            Ok((params, sup, ifaces)) => {
-                info.type_params = params.into();
-                info.superclass = Some(sup);
-                info.interfaces = ifaces.into();
-                info.from_signature = true;
+        let names_only = Resolver {
+            program: self.program,
+            sigs: &self.out,
+            levels,
+            own: None,
+            arities: Some(&arities),
+        };
+        let params = match names_only.params(&sig.type_params) {
+            Ok(params) => params,
+            Err(reason) => {
+                self.ignore(SignedMember::Class(ty), reason);
+                return info;
             }
-            Err(reason) => self.ignore(SignedMember::Class(ty), reason),
+        };
+        let r = Resolver {
+            own: Some((TypeVarOwner::Class(ty), params.as_slice())),
+            ..names_only
+        };
+        // The type parameters stand on their own: a class keeps them, and each supertype
+        // that does not match the declaration (R8 moved the class or dropped an interface)
+        // prints raw by itself, so that the types naming the class stay valid.
+        let mut wrong: Option<IgnoreReason> = None;
+        let sup = SigType::Class(sig.superclass);
+        match decl.superclass {
+            Some(d) => match r.checked(&sup, d) {
+                Ok(t) => info.superclass = Some(named(t)),
+                Err(reason) => wrong = Some(reason),
+            },
+            None => {
+                wrong = Some(IgnoreReason::Erasure {
+                    signature: r.erasure(&sup).unwrap_or_default().into(),
+                    descriptor: "".into(),
+                });
+            }
+        }
+        let listed: Vec<SigType> = sig.interfaces.into_iter().map(SigType::Class).collect();
+        if listed.len() != decl.interfaces.len() {
+            wrong = wrong.or(Some(IgnoreReason::ParamCount {
+                signature: listed.len(),
+                descriptor: decl.interfaces.len(),
+            }));
+        }
+        let mut ifaces = Vec::with_capacity(decl.interfaces.len());
+        for (i, &d) in decl.interfaces.iter().enumerate() {
+            let Some(erased) = raw(d) else { continue };
+            // Its own place in the list, else wherever the signature names it.
+            let own = listed.get(i).map(|t| r.checked(t, d));
+            let found = match own {
+                Some(Ok(t)) => Some(t),
+                other => {
+                    if let Some(Err(reason)) = other {
+                        wrong = wrong.or(Some(reason));
+                    }
+                    (listed.len() <= MAX_REORDERED)
+                        .then(|| listed.iter().find_map(|t| r.checked(t, d).ok()))
+                        .flatten()
+                }
+            };
+            ifaces.push(found.map_or(erased, named));
+        }
+        info.interfaces = ifaces.into();
+        info.type_params = params.into();
+        info.from_signature = true;
+        if let Some(reason) = wrong {
+            self.ignore(SignedMember::Class(ty), reason);
         }
         info
     }
@@ -2047,6 +2177,32 @@ impl SignaturesBuilder<'_, '_> {
         // The declaring class carries the scope beyond the method (for the local and
         // anonymous classes inside it too), signature or not.
         self.ensure_class(declaring, depth + 1);
+        // A reference may name the method through a subclass: the table lists definitions.
+        let printed = self
+            .printed
+            .filter(|p| !p.methods.is_empty())
+            .and_then(|p| {
+                let def = if sym.class == declaring {
+                    Some(m)
+                } else {
+                    symbols.lookup_method(declaring, symbols.get_string(sym.name)?, sym.proto)
+                };
+                p.methods.get(&def?)
+            });
+        if let Some(g) = printed {
+            if decl.signature.is_some() {
+                self.ignore(SignedMember::Method(m), IgnoreReason::Hierarchy);
+            }
+            self.out.methods.insert(
+                m,
+                MethodGeneric {
+                    method: m,
+                    declaring,
+                    ..g.clone()
+                },
+            );
+            return;
+        }
         if let Some(text) = decl.signature.as_deref() {
             let resolved = signature::parse_method(text)
                 .map_err(IgnoreReason::Malformed)
@@ -2106,11 +2262,16 @@ impl SignaturesBuilder<'_, '_> {
                 Some(GenericScope::Class(declaring)),
             ));
         }
+        let arities = Arities {
+            printed: self.printed,
+            known: &self.arities,
+        };
         let names_only = Resolver {
             program: self.program,
             sigs: &self.out,
             levels,
             own: None,
+            arities: Some(&arities),
         };
         let type_params = match m {
             Some(_) => names_only.params(&sig.type_params)?,
@@ -2143,6 +2304,25 @@ impl SignaturesBuilder<'_, '_> {
             .filter_map(|t| r.resolve(t).ok())
             .collect();
         Ok((type_params, aligned, ret, throws))
+    }
+}
+
+/// Supertype `t` as a header can write it: raw when an argument names a class the program
+/// does not have.
+fn named(t: Type) -> Type {
+    if holds_hole(&t) { t.raw() } else { t }
+}
+
+/// Whether `t`, a type a signature gave (so of bounded depth), names an unknown class.
+fn holds_hole(t: &Type) -> bool {
+    match t {
+        Type::Hole(_) => true,
+        Type::Array(c) => holds_hole(c),
+        Type::Class { args, .. } => args.iter().any(|a| match a {
+            TypeArg::Type(x) | TypeArg::Wildcard(Some((_, x))) => holds_hole(x),
+            TypeArg::Wildcard(None) => false,
+        }),
+        _ => false,
     }
 }
 
@@ -2641,6 +2821,7 @@ mod tests {
                 sigs: &sigs,
                 levels: Vec::new(),
                 own: None,
+                arities: None,
             };
             let parsed = signature::parse_field(&text).unwrap();
             let deep = r.resolve(&parsed).err();

@@ -128,6 +128,9 @@ pub(crate) struct Known {
     pub assertion_error: Option<TypeId>,
     /// Its `(Object)` constructor, when interned.
     pub assertion_error_ctor: Option<MethodId>,
+    /// `java.lang.AbstractMethodError`, which the implementation of an abstract method a
+    /// class lacks throws (`docs/DECOMPILE.md` §9).
+    pub abstract_method_error: Option<TypeId>,
 }
 
 /// A record class, as the class-level fallback and the stubs see it.
@@ -714,7 +717,8 @@ fn unit_output_as(
     // Signatures from the IRs and every declaration of the unit.
     let sigs_start = Instant::now();
     let mut budgets_hit = BTreeSet::new();
-    let mut builder = UnitSignatures::builder(program);
+    let mut builder =
+        UnitSignatures::builder(program).with_printed(plan.hierarchy().map(|h| &h.decls));
     for info in &classes {
         builder.add_class(info.def.ty);
         for f in &info.def.fields {
@@ -1228,6 +1232,7 @@ fn ignore_reason(r: &IgnoreReason) -> String {
             descriptor,
         } => format!("erases to {signature}, not {descriptor}"),
         IgnoreReason::TooDeep => "nested too deeply".to_owned(),
+        IgnoreReason::Hierarchy => "does not fit the supertypes as they print".to_owned(),
     }
 }
 
@@ -1257,6 +1262,7 @@ fn known_types(program: &Program<'_>) -> Known {
         enum_: s.lookup_type("Ljava/lang/Enum;"),
         assertion_error,
         assertion_error_ctor,
+        abstract_method_error: s.lookup_type("Ljava/lang/AbstractMethodError;"),
     }
 }
 

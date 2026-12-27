@@ -62,9 +62,9 @@ use dexrs_ast::{
     Body, ClassAst, ClassNesting, FieldAst, HiddenReason, HideKind, JParam, JType, JTypeParam,
     LocalDecl, LocalId, MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst, Tier, UnitAst,
 };
-use dexrs_idioms::{ClassAccess, RefKey, referring_classes, type_to_jtype};
+use dexrs_idioms::{ClassAccess, MissingName, RefKey, referring_classes, type_to_jtype};
 use dexrs_ir::Op;
-use dexrs_model::{AccessFlags, ClassDef, FieldId, MethodId, Program, Resolution, TypeId};
+use dexrs_model::{AccessFlags, ClassDef, FieldId, MethodId, Prim, Program, Resolution, TypeId};
 use dexrs_types::{Type, TypeParam};
 
 use crate::annotations::{self, Val};
@@ -190,6 +190,12 @@ fn class_ast(
     let s = p.symbols();
     let def = info.def;
     let mut access = info.decl.as_ref().map_or(def.access, |d| d.access);
+    if def.access.is_abstract() && !access.is_interface() && !access.is_enum() {
+        // R8 makes a class abstract without telling its `InnerClass` flags.
+        access = access
+            .with(AccessFlags::ABSTRACT)
+            .without(AccessFlags::FINAL);
+    }
     if access.is_enum() && !extends_an_enum(cx, def) {
         // R8's enum unboxing leaves the holder of an ordinal switch map (or the unboxed
         // enum's int constants) with the `InnerClass` enum flag and `java.lang.Object` as
@@ -296,7 +302,45 @@ fn class_ast(
         )));
     }
     c.members.extend(methods);
+    c.members
+        .extend(missing_methods(cx, def).into_iter().map(MemberAst::Synth));
     c
+}
+
+/// The implementations of the abstract methods class `def` lacks (`docs/DECOMPILE.md` §9:
+/// R8 removes one it proves uncalled): each throws `new AbstractMethodError()`, as calling it
+/// on the original does.
+fn missing_methods(cx: &Cx<'_, '_>, def: &ClassDef) -> Vec<SynthMethodAst> {
+    let s = cx.program.symbols();
+    let missing = cx
+        .plan
+        .hierarchy()
+        .and_then(|h| h.missing.get(&def.id))
+        .map_or(&[][..], Vec::as_slice);
+    missing
+        .iter()
+        .filter_map(|m| {
+            let name = match &m.name {
+                MissingName::Method(id) => cx.plan.aliases().method_name(s, *id).into(),
+                MissingName::Framework(name) => name.clone(),
+            };
+            let ret = match m.ret {
+                Type::Prim(Prim::Void) => JType::VOID,
+                ref t => source_type(cx, t)?,
+            };
+            let mut out = SynthMethodAst::new(name, MemberKey::Class(def.id), m.access, ret);
+            for t in &m.params {
+                let local = out.body.add_local(LocalDecl::param(source_type(cx, t)?))?;
+                out.params.push(JParam {
+                    local,
+                    annotations: Vec::new(),
+                });
+            }
+            out.body.stmts = vec![stubs::abstract_method_throw(cx)];
+            out.comments = vec!["not implemented in the input".into()];
+            Some(out)
+        })
+        .collect()
 }
 
 /// The constructor synthesised for class `info` when the input has none
@@ -344,7 +388,7 @@ fn synthesised_ctor(
 /// The generic header of class `info` (type parameters, superclass, interfaces) from its
 /// signature, when the class is not erased and every part of it is printable.
 #[allow(clippy::type_complexity, reason = "the three parts of one header")]
-fn header(
+pub(crate) fn header(
     cx: &Cx<'_, '_>,
     info: &ClassInfo<'_>,
 ) -> Option<(Vec<JTypeParam>, Option<JType>, Vec<JType>)> {
@@ -650,7 +694,13 @@ fn method_ast(
         return MethodAst::new(st.id, st.kind, AccessFlags::NONE, JType::VOID);
     };
     let decl = p.method_decl(st.id);
-    let access = decl.as_ref().map_or(mdef.access, |d| d.access);
+    let mut access = decl.as_ref().map_or(mdef.access, |d| d.access);
+    if let Some(&wider) = cx.plan.hierarchy().and_then(|h| h.access.get(&st.id)) {
+        access = access
+            .without(AccessFlags::PRIVATE)
+            .without(AccessFlags::PROTECTED)
+            .with(wider);
+    }
     let erased_ret = s
         .get_method(st.id)
         .and_then(|sym| s.get_proto(sym.proto))
@@ -662,14 +712,33 @@ fn method_ast(
     };
     // The erased form R8 left of a method a generic supertype requires prints with the
     // supertype's substituted types (`docs/DECOMPILE.md` §9).
-    let substituted = crate::supertypes::substituted(
-        p,
-        &cx.sigs,
-        def,
-        mdef,
-        generic_header,
-        &cx.opts.erase_class,
-    );
+    let substituted = match cx.plan.hierarchy() {
+        Some(h) => h
+            .narrowed
+            .get(&st.id)
+            .filter(|_| generic_header || !header_dropped(cx, info))
+            .and_then(|n| {
+                Some(crate::supertypes::Substituted {
+                    params: n
+                        .params
+                        .iter()
+                        .map(|t| source_type(cx, t))
+                        .collect::<Option<_>>()?,
+                    ret: match &n.ret {
+                        Some(t) => Some(source_type(cx, t)?),
+                        None => None,
+                    },
+                })
+            }),
+        None => crate::supertypes::substituted(
+            p,
+            &cx.sigs,
+            def,
+            mdef,
+            generic_header,
+            &cx.opts.erase_class,
+        ),
+    };
     let ret = substituted
         .as_ref()
         .and_then(|x| x.ret.clone())
@@ -814,19 +883,44 @@ fn method_ast(
             }
         }
     }
-    if let Some(r) = crate::plan::bridges::regenerated(p, def, mdef, &cx.opts.erase_class) {
-        // A bridge javac regenerates only through the generic header prints when the
-        // header fell back to its erasure.
-        if generic_header || !r.needs_generic_header {
-            // javac writes it beside its target, or, for a target the class inherits, in
-            // the class itself.
-            let by = if r.inherited {
-                MemberKey::Class(def.id)
-            } else {
-                MemberKey::Method(r.target)
-            };
-            m.hidden = Some(HiddenReason::absorbed(HideKind::Bridge, by));
-        }
+    // A bridge javac regenerates only through the generic header prints when the header fell
+    // back to its erasure.
+    let hidden = match cx.plan.hierarchy() {
+        Some(h) => h
+            .hidden
+            .get(&st.id)
+            .filter(|b| {
+                generic_header || !header_dropped(cx, info) || same_params(p, st.id, b.target)
+            })
+            .map(|b| (b.target, b.inherited)),
+        None => crate::plan::bridges::regenerated(p, def, mdef, &cx.opts.erase_class)
+            .filter(|r| generic_header || !r.needs_generic_header)
+            .map(|r| (r.target, r.inherited)),
+    };
+    if let Some((target, inherited)) = hidden {
+        // javac writes it beside its target, or, for a target the class inherits, in the
+        // class itself.
+        let by = if inherited {
+            MemberKey::Class(def.id)
+        } else {
+            MemberKey::Method(target)
+        };
+        m.hidden = Some(HiddenReason::absorbed(HideKind::Bridge, by));
     }
     m
+}
+
+/// Whether class `info` has a generic header that could not print, so that its erased
+/// supertypes print instead of those the plan judged its methods against.
+fn header_dropped(cx: &Cx<'_, '_>, info: &ClassInfo<'_>) -> bool {
+    !info.erased
+        && cx.sigs.class(info.def.ty).is_some_and(|g| g.from_signature)
+        && header(cx, info).is_none()
+}
+
+/// Whether methods `a` and `b` have the same parameter types.
+pub(crate) fn same_params(p: &Program<'_>, a: MethodId, b: MethodId) -> bool {
+    let s = p.symbols();
+    let params = |m: MethodId| s.get_proto(s.get_method(m)?.proto).map(|x| &x.params);
+    params(a) == params(b)
 }

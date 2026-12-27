@@ -20,14 +20,20 @@
 //!   `put(String)` in a raw subclass is legal and keeps the dispatch. The skeleton also
 //!   prints it when the class's own generic header falls back to its erasure for a hole.
 //!
+//! This is the rule of the units of a `--target kotlin` run, whose bridges kotlinc writes. A
+//! `--target java` run takes its bridges from the program-wide table of
+//! [`headers`](super::headers) instead, which reads this module's [`forwarded`] only.
+//!
 //! The alias table treats a regenerated bridge and its target as one source method: they
 //! are one override group, renamed or kept together, and neither is renamed for sharing a
 //! parameter list.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use dexrs_idioms::HierarchyPlan;
 use dexrs_model::{
-    ClassDef, ClassId, InvokeKind, MethodDef, MethodId, Overridden, Program, Subtype, TypeId,
+    AccessFlags, ClassDef, ClassId, InvokeKind, MethodDef, MethodId, Overridden, Program, Subtype,
+    TypeId,
 };
 use rayon::prelude::*;
 
@@ -57,6 +63,13 @@ impl Bridges {
             .collect();
         Self {
             target: found.into_iter().flatten().collect(),
+        }
+    }
+
+    /// The bridges and duplicates `plan` hides.
+    pub(crate) fn of(plan: &HierarchyPlan) -> Self {
+        Self {
+            target: plan.hidden.iter().map(|(&b, h)| (b, h.target)).collect(),
         }
     }
 
@@ -95,41 +108,9 @@ pub(crate) fn regenerated(
     if !m.access.is_bridge() || m.access.is_static() || m.code.is_none() {
         return None;
     }
+    let (target, inherited) = forwarded(program, class, m, false)?;
     let s = program.symbols();
-    let sym = s.get_method(m.id)?;
-    let params = &s.get_proto(sym.proto)?.params;
-    let candidates: Vec<MethodId> = class
-        .methods
-        .iter()
-        .filter(|t| {
-            t.id != m.id
-                && !t.access.is_bridge()
-                && !t.access.is_static()
-                && !t.access.is_constructor()
-                && s.get_method(t.id).is_some_and(|ts| {
-                    ts.name == sym.name
-                        && ts.proto != sym.proto
-                        && s.get_proto(ts.proto)
-                            .is_some_and(|p| p.params.len() == params.len())
-                })
-        })
-        .map(|t| t.id)
-        .collect();
-    let own = if candidates.is_empty() {
-        None
-    } else {
-        program
-            .callees(m.id)
-            .find(|(_, callee, _)| candidates.contains(callee))
-            .map(|(_, callee, _)| callee)
-    };
-    let (target, inherited) = match own {
-        Some(t) => (t, false),
-        None => (
-            inherited_target(program, class, m.id, sym, params.len())?,
-            true,
-        ),
-    };
+    let params = &s.get_proto(s.get_method(m.id)?.proto)?.params;
     let over = program.overridden_by(m.id);
     if over.is_empty() {
         return None;
@@ -162,6 +143,69 @@ pub(crate) fn regenerated(
     })
 }
 
+/// The method bridge `m` of `class` forwards to and whether the class inherits it. With
+/// `java` (the table of [`headers`](super::headers)), an inherited one with the bridge's
+/// parameter types may be abstract, and a method with the bridge flag alone, which kotlinc
+/// gives the forwarders to an interface's `DefaultImpls`, counts as source.
+pub(crate) fn forwarded(
+    program: &Program<'_>,
+    class: &ClassDef,
+    m: &MethodDef,
+    java: bool,
+) -> Option<(MethodId, bool)> {
+    let s = program.symbols();
+    let sym = s.get_method(m.id)?;
+    let params = &s.get_proto(sym.proto)?.params;
+    let forwarder = |a: AccessFlags| a.is_bridge() && (!java || a.is_synthetic());
+    let candidates: Vec<MethodId> = class
+        .methods
+        .iter()
+        .filter(|t| {
+            t.id != m.id
+                && !forwarder(t.access)
+                && !t.access.is_static()
+                && !t.access.is_constructor()
+                && s.get_method(t.id).is_some_and(|ts| {
+                    ts.name == sym.name
+                        && ts.proto != sym.proto
+                        && s.get_proto(ts.proto)
+                            .is_some_and(|p| p.params.len() == params.len())
+                })
+        })
+        .map(|t| t.id)
+        .collect();
+    let own = if candidates.is_empty() {
+        None
+    } else {
+        program.callees(m.id).find_map(|(_, callee, kind)| {
+            if candidates.contains(&callee) {
+                return Some(callee);
+            }
+            // Called through a supertype of the class, on the same instance (kotlinc
+            // names the interface that narrowed the return type).
+            let cs = s.get_method(callee)?;
+            (java
+                && matches!(kind, InvokeKind::Virtual | InvokeKind::Interface)
+                && cs.name == sym.name
+                && program.is_subtype(class.ty, cs.class) == Subtype::Yes)
+                .then(|| {
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|&t| s.get_method(t).is_some_and(|x| x.proto == cs.proto))
+                })
+                .flatten()
+        })
+    };
+    Some(match own {
+        Some(t) => (t, false),
+        None => (
+            inherited_target(program, class, m.id, sym, params.len(), java)?,
+            true,
+        ),
+    })
+}
+
 /// The method bridge `bridge` of class `class` (symbol `sym`, `arity` parameters) forwards
 /// to when its class does not declare it: the first method it calls through `invoke-virtual`
 /// or `invoke-super` with the bridge's name and arity and another descriptor that resolves
@@ -174,13 +218,20 @@ fn inherited_target(
     bridge: MethodId,
     sym: &dexrs_model::MethodSym,
     arity: usize,
+    java: bool,
 ) -> Option<MethodId> {
     let s = program.symbols();
+    let forwarder = |a: AccessFlags| a.is_bridge() && (!java || a.is_synthetic());
     program.callees(bridge).find_map(|(_, callee, kind)| {
-        if !matches!(kind, InvokeKind::Virtual | InvokeKind::Super) {
+        let cs = s.get_method(callee)?;
+        // A bridge that only widens the return type may call an abstract method too, one of
+        // an interface the abstract class implements included (kotlinc).
+        let widened = java && s.get_proto(cs.proto)?.params == s.get_proto(sym.proto)?.params;
+        if !(matches!(kind, InvokeKind::Virtual | InvokeKind::Super)
+            || (widened && kind == InvokeKind::Interface))
+        {
             return None;
         }
-        let cs = s.get_method(callee)?;
         if cs.name != sym.name
             || cs.proto == sym.proto
             || s.get_proto(cs.proto)?.params.len() != arity
@@ -192,12 +243,12 @@ fn inherited_target(
         if declaring == class.ty
             || a.is_static()
             || a.is_private()
-            || a.is_abstract()
-            || a.is_bridge()
+            || (a.is_abstract() && !widened)
+            || forwarder(a)
             || a.is_constructor()
             || program
                 .class_decl(declaring)
-                .is_none_or(|d| d.access.is_interface())
+                .is_none_or(|d| d.access.is_interface() && !widened)
             || program.is_subtype(class.ty, declaring) != Subtype::Yes
         {
             return None;

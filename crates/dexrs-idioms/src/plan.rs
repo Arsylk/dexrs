@@ -26,6 +26,10 @@ fn next_plan_id() -> u64 {
 use dexrs_ast::{AliasTable, GroupId, NameEnv};
 use dexrs_ir::MethodIr;
 use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
+<<<<<<< HEAD
+=======
+use dexrs_types::{PrintedDecls, Type};
+>>>>>>> t3/generic-hierarchy-bridges
 
 use crate::class::framework_ctors::ThisKeepingCtors;
 use crate::error::{Error, Result};
@@ -428,6 +432,73 @@ pub enum ClassAccess {
     Public,
 }
 
+/// The types a method takes in place of its descriptor's, those a generic supertype
+/// requires of it (`docs/DECOMPILE.md` §9), in the type variables of its class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NarrowedMethod {
+    /// The parameter types.
+    pub params: Box<[Type]>,
+    /// The return type, when it differs from the descriptor's.
+    pub ret: Option<Type>,
+}
+
+/// A bridge or duplicate that does not print: javac writes it again, or every call of it in
+/// the printed source reaches the method it stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenBridge {
+    /// The method it stands for: its declaration when the program defines it.
+    pub target: MethodId,
+    /// Whether the class inherits the target instead of declaring it.
+    pub inherited: bool,
+}
+
+/// What names a method a class lacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MissingName {
+    /// The abstract method of the program, under its printed name.
+    Method(MethodId),
+    /// An abstract method of the framework.
+    Framework(Box<str>),
+}
+
+/// An abstract method of a supertype that a concrete class does not implement (R8 removes an
+/// implementation it proves uncalled): calling it throws `AbstractMethodError`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingMethod {
+    /// Its name.
+    pub name: MissingName,
+    /// Its access modifier.
+    pub access: AccessFlags,
+    /// The parameter types as the class sees them.
+    pub params: Box<[Type]>,
+    /// The return type, `Prim(Void)` for `void`.
+    pub ret: Type,
+}
+
+/// How the class headers, overrides and bridges of the program print, decided per hierarchy
+/// (`docs/DECOMPILE.md` §9, "Headers and overrides").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HierarchyPlan {
+    /// The classes and methods that print otherwise than their `Signature` says.
+    pub decls: PrintedDecls,
+    /// The methods that print with the types a generic supertype requires.
+    pub narrowed: BTreeMap<MethodId, NarrowedMethod>,
+    /// The methods that print with a wider access modifier than their own, that of a method
+    /// they override.
+    pub access: BTreeMap<MethodId, AccessFlags>,
+    /// The bridges and duplicates that do not print.
+    pub hidden: BTreeMap<MethodId, HiddenBridge>,
+    /// The methods that cannot keep their name beside another method Java would confuse
+    /// them with (a `void invoke(T)` next to the bridge implementing `R invoke(T)`): each is
+    /// renamed with its override group.
+    pub renamed: BTreeSet<MethodId>,
+    /// Pairs of unrelated methods of a class and a supertype that Java would take for one
+    /// overriding or hiding the other: one of the two is renamed.
+    pub confused: Vec<(MethodId, MethodId)>,
+    /// The abstract methods each concrete class lacks.
+    pub missing: BTreeMap<ClassId, Vec<MissingMethod>>,
+}
+
 /// The program-wide plan (`docs/DECOMPILE.md` §2). Immutable once built, `Send + Sync`,
 /// shared by every unit.
 #[derive(Clone, Debug)]
@@ -456,6 +527,8 @@ pub struct Plan {
     passed_from: Arc<BTreeSet<TypeId>>,
     /// The classes other units need wider than declared ([`class_access`](Self::class_access)).
     class_access: Arc<BTreeMap<ClassId, ClassAccess>>,
+    /// How the hierarchies print, `None` when nothing decided it.
+    hierarchy: Option<Arc<HierarchyPlan>>,
     /// The program's root packages ([`root_packages`](Self::root_packages)), computed on
     /// first use and shared by the plan's clones.
     roots: Arc<OnceLock<BTreeSet<Box<str>>>>,
@@ -561,6 +634,7 @@ impl Plan {
             passed_ctors: Arc::default(),
             passed_from: Arc::default(),
             class_access: Arc::default(),
+            hierarchy: None,
             roots: Arc::default(),
         })
     }
@@ -692,6 +766,22 @@ impl Plan {
     pub fn with_synthesised_ctors(mut self, table: BTreeMap<ClassId, Box<[TypeId]>>) -> Self {
         self.synthesised_ctors = Some(Arc::new(table));
         self
+    }
+
+    /// The plan with `table` as the way the program's class headers, overrides and bridges
+    /// print. Without it (the default, and under `--target kotlin`) each class prints as its
+    /// signatures say.
+    #[must_use]
+    pub fn with_hierarchy(mut self, table: Arc<HierarchyPlan>) -> Self {
+        self.instance_id = next_plan_id();
+        self.hierarchy = Some(table);
+        self
+    }
+
+    /// How the program's hierarchies print, `None` when nothing decided it.
+    #[must_use]
+    pub fn hierarchy(&self) -> Option<&HierarchyPlan> {
+        self.hierarchy.as_deref()
     }
 
     /// Whether the plan holds the table of [`with_synthesised_ctors`](Self::with_synthesised_ctors).

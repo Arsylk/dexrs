@@ -349,6 +349,8 @@ struct Printer<'a> {
     top_simple: Option<Box<str>>,
     /// The simple names of the unit's member classes, by enclosing class.
     unit_members: HashMap<TypeId, HashSet<Box<str>>>,
+    /// The class each member class of the unit prints in.
+    enclosing: HashMap<ClassId, &'a ClassAst>,
     frames: Vec<Frame<'a>>,
     /// Classes being printed, against a class printed inside itself.
     printing: HashSet<ClassId>,
@@ -408,7 +410,13 @@ impl<'a> Printer<'a> {
         let mut local_names = HashSet::new();
         let mut static_members = HashSet::new();
         let mut unit_members: HashMap<TypeId, HashSet<Box<str>>> = HashMap::new();
+        let mut enclosing: HashMap<ClassId, &ClassAst> = HashMap::new();
         for c in &unit.classes {
+            for m in &c.members {
+                if let crate::unit::MemberAst::Class(k) = m {
+                    enclosing.insert(*k, c);
+                }
+            }
             let name = ctx.aliases.class_name(ctx.symbols, c.ty);
             if name.nesting == ClassNesting::Local && !member_classes.contains(&c.ty) {
                 local_names.insert(name.simple.as_ref().into());
@@ -493,6 +501,7 @@ impl<'a> Printer<'a> {
             static_members,
             top_simple,
             unit_members,
+            enclosing,
             frames: Vec::new(),
             printing: HashSet::new(),
             pending_labels: Vec::new(),
@@ -565,6 +574,64 @@ impl<'a> Printer<'a> {
             Frame::Class(c) => Some(*c),
             Frame::Code(_) => None,
         })
+    }
+
+    /// Whether `x instanceof ty` does not compile in Java for want of a raw name for `ty`: a
+    /// class of the unit without type parameters of its own, inner to (or local in an
+    /// instance method of) a generic class, is `Outer<T>.C` where its simple name is in scope
+    /// (JLS §4.7, §15.20.2). `C.class.isInstance(x)` is the same test: the same class, and
+    /// `false` for `null`.
+    fn unreifiable(&self, ty: &crate::JType) -> bool {
+        let Some(c) = ty.class_id().and_then(|t| self.by_type.get(&t)).copied() else {
+            return false;
+        };
+        if !c.type_params.is_empty() {
+            return false;
+        }
+        let fixed = |c: &ClassAst| {
+            c.access.is_static() || !matches!(c.kind, crate::unit::JClassKind::Class)
+        };
+        let mut at = c;
+        for _ in 0..self.classes.len() {
+            if fixed(at) {
+                return false;
+            }
+            match self.enclosing.get(&at.id) {
+                Some(outer) if !outer.type_params.is_empty() => return true,
+                Some(outer) => at = outer,
+                None => break,
+            }
+        }
+        if at.id == self.unit.top {
+            return false;
+        }
+        // A local class is named only in the code that declares it, so the classes enclosing
+        // that code are among those being printed; one in a static method has no enclosing
+        // instance, so no generic outer type.
+        let mut code = None;
+        for f in self.frames.iter().rev() {
+            let k = match f {
+                Frame::Code(c) => {
+                    code = c.method;
+                    continue;
+                }
+                Frame::Class(k) => k,
+            };
+            let from_static = code
+                .take()
+                .and_then(|m| k.methods().find(|x| x.id == m))
+                .is_some_and(|m| m.access.is_static());
+            if from_static {
+                return false;
+            }
+            if !k.type_params.is_empty() && k.id != at.id {
+                return true;
+            }
+            if fixed(k) {
+                return false;
+            }
+        }
+        false
     }
 
     /// The innermost code frame, when it belongs to the innermost class.

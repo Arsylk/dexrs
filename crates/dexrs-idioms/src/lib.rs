@@ -82,8 +82,9 @@ pub use facts::{MethodFacts, UnitFacts};
 pub use index::UnitIndex;
 pub use inner_table::inner_table;
 pub use plan::{
-    ClassAccess, DeclRefs, FrameworkInfo, InnerDecision, InnerTable, KnownTypes, KotlinPlan,
-    MethodThrows, PassedCtor, Plan, PlanParts, RefKey, StagePlan, UnitId, UnitParts, UnitPlan,
+    ClassAccess, DeclRefs, FrameworkInfo, HiddenBridge, HierarchyPlan, InnerDecision, InnerTable,
+    KnownTypes, KotlinPlan, MethodThrows, MissingMethod, MissingName, NarrowedMethod, PassedCtor,
+    Plan, PlanParts, RefKey, StagePlan, UnitId, UnitParts, UnitPlan,
 };
 pub use refs::{
     PlacementIndex, PrintedRefs, printed_classes, printed_refs, printed_refs_without,

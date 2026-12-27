@@ -116,6 +116,7 @@ fn infer_class(program: &Program<'_>, class: &ClassDef, out: &mut Totals) {
             dexrs_types::IgnoreReason::ParamCount { .. } => "parameter count",
             dexrs_types::IgnoreReason::Erasure { .. } => "erasure",
             dexrs_types::IgnoreReason::TooDeep => "too deep",
+            dexrs_types::IgnoreReason::Hierarchy => "hierarchy",
         };
         let seen = out.ignored_by_reason.get(kind).copied().unwrap_or(0);
         *out.ignored_by_reason.entry(kind).or_default() += 1;

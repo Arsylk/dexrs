@@ -2482,6 +2482,14 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> (bool, bool) {
                     .and_then(|c| c.members.get_mut(m_mi))
                 {
                     let stmts = &mut method.body.stmts;
+                    // A pass may have declared one here already, in code nothing reached
+                    // when it was moved: the declaration stays the only one.
+                    let mut ids = ids;
+                    walk::for_each_stmt(stmts, &mut |s| {
+                        if let Stmt::LocalClass(c) = s {
+                            ids.retain(|id| id != c);
+                        }
+                    });
                     let mut at = stmts
                         .iter()
                         .take_while(|s| matches!(s, Stmt::Comment(_)))
@@ -2697,6 +2705,174 @@ fn erase_out_of_scope_vars(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> bool {
             }
         }
     }
+    for i in 0..ast.classes.len() {
+        changed |= follow_raw_header(cx, ast, i);
+    }
+    changed
+}
+
+/// Brings the members of class `at` of `ast` in line with its header where a supertype that
+/// names an out-of-scope type variable now prints raw: the plan judged them against the
+/// generic one (`docs/DECOMPILE.md` §9, headers and overrides). A raw supertype's methods
+/// are erased (JLS §4.8), so what overrides something prints its descriptor's types, and a
+/// bridge javac wrote through the generic supertype prints. Returns whether anything changed.
+fn follow_raw_header(cx: &Cx<'_, '_>, ast: &mut UnitAst, at: usize) -> bool {
+    let Some(hierarchy) = cx.plan.hierarchy() else {
+        return false;
+    };
+    let s = cx.program.symbols();
+    let Some(c) = ast.classes.get_mut(at) else {
+        return false;
+    };
+    let Some(info) = cx.info(c.id).filter(|i| i.outer.is_some() && !i.erased) else {
+        return false;
+    };
+    if c.hidden.is_some() {
+        return false;
+    }
+    let printed: Vec<&JType> = c.superclass.iter().chain(&c.interfaces).collect();
+    let raw = |t: &JType| matches!(t, JType::Class { args, .. } if args.is_empty());
+    let dropped = printed.iter().any(|t| raw(t))
+        && crate::skeleton::header(cx, info).is_some_and(|(_, sup, ifs)| {
+            let planned: Vec<&JType> = sup.iter().chain(&ifs).collect();
+            planned.len() == printed.len()
+                && planned.iter().zip(&printed).any(|(p, t)| raw(t) && !raw(p))
+        });
+    if !dropped {
+        return false;
+    }
+    let mut changed = false;
+    // The raw supertypes beside the generic ones left: seen one way again, where the class
+    // can write that.
+    if let Some(g) = cx.sigs.class(c.ty) {
+        let keep = |t: &dexrs_types::Type, p: Option<&JType>| {
+            if p.is_some_and(raw) {
+                t.raw()
+            } else {
+                t.clone()
+            }
+        };
+        let left = dexrs_types::ClassGeneric {
+            superclass: g
+                .superclass
+                .as_ref()
+                .map(|t| keep(t, c.superclass.as_ref())),
+            interfaces: g
+                .interfaces
+                .iter()
+                .enumerate()
+                .map(|(i, t)| keep(t, c.interfaces.get(i)))
+                .collect(),
+            ..g.clone()
+        };
+        let mut sigs = cx.sigs.clone();
+        sigs.replace_class(left.clone());
+        if let Ok(g) = crate::plan::headers::reconcile(cx.program, &mut sigs, left) {
+            let one = |t: &dexrs_types::Type| crate::skeleton::source_type(cx, t);
+            let sup = g.superclass.as_ref().and_then(one);
+            let ifs: Option<Vec<JType>> = g.interfaces.iter().map(one).collect();
+            if let (Some(sup), Some(ifs)) = (sup, ifs) {
+                if c.superclass.as_ref() != Some(&sup) || c.interfaces != ifs {
+                    c.superclass = Some(sup);
+                    c.interfaces = ifs;
+                    changed = true;
+                }
+            }
+        }
+    }
+    for member in &mut c.members {
+        let MemberAst::Method(m) = member else {
+            continue;
+        };
+        if m.kind != MethodKind::Instance
+            || m.access.is_private()
+            || !m.type_params.is_empty()
+            || cx.program.overridden_by(m.id).is_empty()
+        {
+            continue;
+        }
+        let Some(proto) = s.get_method(m.id).and_then(|x| s.get_proto(x.proto)) else {
+            continue;
+        };
+        if m.hidden.as_ref().is_some_and(|h| h.why == HideKind::Bridge)
+            && hierarchy
+                .hidden
+                .get(&m.id)
+                .is_some_and(|h| !crate::skeleton::same_params(cx.program, m.id, h.target))
+        {
+            m.hidden = None;
+            changed = true;
+        }
+        if m.hidden.is_some() || m.params.len() != proto.params.len() {
+            continue;
+        }
+        let mut set = |t: &mut JType, erased: JType| {
+            if *t != erased {
+                *t = erased;
+                changed = true;
+            }
+        };
+        set(&mut m.ret, crate::names::jtype_of(s, proto.ret));
+        // The parameters the plan gave the supertype's narrower types: the body took them
+        // for casts already made, which its reads make again.
+        let narrowed = hierarchy.narrowed.contains_key(&m.id);
+        let assigned: HashSet<LocalId> = if narrowed {
+            walk::find_exprs(&m.body.stmts, |e| matches!(e.kind, ExprKind::Assign { .. }))
+                .items
+                .into_iter()
+                .filter_map(|e| match &e.kind {
+                    ExprKind::Assign { target, .. } => match target.kind {
+                        ExprKind::Local(l) => Some(l),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut casts: HashMap<LocalId, JType> = HashMap::new();
+        for (p, &t) in m.params.iter().zip(&proto.params) {
+            if assigned.contains(&p.local) {
+                continue;
+            }
+            if let Some(l) = m.body.local_mut(p.local) {
+                let erased = crate::names::jtype_of(s, t);
+                if narrowed && l.ty != erased {
+                    casts.insert(p.local, l.ty.clone());
+                }
+                set(&mut l.ty, erased);
+            }
+        }
+        if !casts.is_empty() {
+            let types: HashMap<LocalId, JType> = m
+                .params
+                .iter()
+                .filter_map(|p| Some((p.local, m.body.local(p.local)?.ty.clone())))
+                .collect();
+            walk::rewrite_exprs(&mut m.body.stmts, |e| {
+                let ExprKind::Local(l) = e.kind else {
+                    return false;
+                };
+                let (Some(to), Some(from)) = (casts.get(&l), types.get(&l)) else {
+                    return false;
+                };
+                let read = Expr {
+                    ty: from.clone(),
+                    ..e.clone()
+                };
+                *e = Expr::new(
+                    ExprKind::Cast {
+                        ty: to.clone(),
+                        e: Box::new(read),
+                    },
+                    to.clone(),
+                    None,
+                );
+                true
+            });
+        }
+    }
     changed
 }
 
@@ -2711,8 +2887,10 @@ fn lexical_class_scopes(ast: &UnitAst) -> BTreeMap<ClassId, Vec<JTypeVarOwner>> 
         .map(|(i, c)| (c.id, i))
         .collect();
     let mut out: BTreeMap<ClassId, Vec<JTypeVarOwner>> = BTreeMap::new();
-    let mut stack: Vec<(ClassId, Vec<JTypeVarOwner>)> = vec![(ast.top, Vec::new())];
-    while let Some((id, enclosing)) = stack.pop() {
+    // Whether the class is a member too: only a member class can be `static`, whatever flags
+    // kotlinc gives a local or anonymous one.
+    let mut stack: Vec<(ClassId, Vec<JTypeVarOwner>, bool)> = vec![(ast.top, Vec::new(), true)];
+    while let Some((id, enclosing, member)) = stack.pop() {
         if out.contains_key(&id) {
             continue;
         }
@@ -2724,13 +2902,13 @@ fn lexical_class_scopes(ast: &UnitAst) -> BTreeMap<ClassId, Vec<JTypeVarOwner>> 
         }
         let mut class_scope = Vec::with_capacity(enclosing.len() + 1);
         class_scope.push(JTypeVarOwner::Class(c.ty));
-        if !c.access.is_static() && c.kind == JClassKind::Class {
+        if !(member && c.access.is_static()) && c.kind == JClassKind::Class {
             class_scope.extend_from_slice(&enclosing);
         }
-        for member in &c.members {
-            match member {
+        for m in &c.members {
+            match m {
                 MemberAst::Class(child) => {
-                    stack.push((*child, class_scope.clone()));
+                    stack.push((*child, class_scope.clone(), true));
                 }
                 MemberAst::Method(m) => {
                     let mut method_scope = Vec::with_capacity(class_scope.len() + 1);
@@ -2742,7 +2920,7 @@ fn lexical_class_scopes(ast: &UnitAst) -> BTreeMap<ClassId, Vec<JTypeVarOwner>> 
                         walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::LocalClass(_))).items
                     {
                         if let Stmt::LocalClass(child) = s {
-                            stack.push((*child, method_scope.clone()));
+                            stack.push((*child, method_scope.clone(), false));
                         }
                     }
                     for e in walk::find_exprs(&m.body.stmts, |e| {
@@ -2754,7 +2932,7 @@ fn lexical_class_scopes(ast: &UnitAst) -> BTreeMap<ClassId, Vec<JTypeVarOwner>> 
                             body: Some(child), ..
                         } = e.kind
                         {
-                            stack.push((child, method_scope.clone()));
+                            stack.push((child, method_scope.clone(), false));
                         }
                     }
                 }
@@ -2770,7 +2948,7 @@ fn lexical_class_scopes(ast: &UnitAst) -> BTreeMap<ClassId, Vec<JTypeVarOwner>> 
                                 body: Some(child), ..
                             } = e.kind
                             {
-                                stack.push((child, field_scope.clone()));
+                                stack.push((child, field_scope.clone(), false));
                             }
                         });
                     }
@@ -2780,7 +2958,7 @@ fn lexical_class_scopes(ast: &UnitAst) -> BTreeMap<ClassId, Vec<JTypeVarOwner>> 
         }
         for ec in &c.enum_constants {
             if let Some(child) = ec.body {
-                stack.push((child, Vec::new()));
+                stack.push((child, Vec::new(), false));
             }
         }
         out.insert(id, class_scope);

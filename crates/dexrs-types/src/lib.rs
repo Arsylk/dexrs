@@ -78,7 +78,8 @@ pub use signature::{
 };
 pub use sigs::{
     ClassGeneric, ExternGeneric, FieldGeneric, GenericScope, IgnoreReason, IgnoredSignature,
-    MethodGeneric, SignaturesBuilder, SignedMember, TypeParam, UnitSignatures, erased_subtype,
+    MethodGeneric, PrintedDecls, SignaturesBuilder, SignedMember, TypeParam, UnitSignatures,
+    erased_subtype,
 };
 pub use table::{
     Conversion, ErasureCast, LocalCopy, Marks, Repair, RepairKind, TypeCounts, TypeTable, UseAt,
