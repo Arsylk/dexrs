@@ -3,11 +3,18 @@
 Correctness is the first goal, so tests are part of every phase, not a later
 phase. Four kinds exist and all four are required for a crate to be done.
 
-## 1. Unit tests
+## 1. Unit and consolidated integration tests
 
 Next to the code, `#[cfg(test)] mod tests`. Hand-built byte sequences for
 every structure (good, truncated, out of range, bad LEB128, bad MUTF-8), every
 opcode format, every encoded value type, every debug-info opcode.
+
+Fast non-oracle integration suites are grouped per crate under a single
+`tests/integration/main.rs` harness (`tests/integration/*.rs`) so Cargo links one
+binary per crate instead of dozens; binaries referenced individually by
+`scripts/check.sh` (`HEAVY_ORACLES`, `DEOBF_ARITH`, `NOT_CACHED`),
+`.config/nextest.toml` (`jvm`, `priority`, `perf_budgets`), `tests/apk.rs`, and
+custom harnesses (`jdkhelper_client`) stay standalone.
 
 ## 2. Fixture tests
 
@@ -290,7 +297,7 @@ The test steps:
 - `test (release: oracles & deobf)` runs `cargo nextest run --cargo-profile release-test
   -p dexrs -p dexrs-deobf ... -E "($HEAVY_ORACLES) | $DEOBF_ARITH"` (the 11 packages
   holding those binaries). Heavy whole-corpus integration oracle, fuzz, and scale binaries
-  (`HEAVY_ORACLES` in `scripts/check.sh`) run once at `opt-level = 3`. `DEOBF_ARITH` is
+  (`HEAVY_ORACLES` in `scripts/check.sh`) run once at `opt-level = 2`. `DEOBF_ARITH` is
   `dexrs-deobf`'s evaluator: its unit tests and `eval`, `fuel_memo`, `ranges` and
   `jdk_diff`, which run in both steps (overflow checks in `dev`, the optimiser in
   `release-test`: P2's NaN canonicalisation). Every other `dexrs-deobf` binary runs once.
@@ -496,16 +503,15 @@ bound, and its equivalence test runs every request in both modes.
 - `cargo test --release` uses the `release` profile (thin LTO, codegen-units
   4, `debug = 1`), not `bench`. `check.sh`'s release test steps (the heavy whole-corpus
   oracles + `dexrs-deobf` and the apk tests) use `--profile release-test` instead
-  (`[profile.release-test]` in `Cargo.toml`: `inherits = "release"`, `lto =
-  false`, `codegen-units = 16`, `debug = "line-tables-only"`; output in
-  `target/release-test/`). Opt-level 3
-  stays, with debug assertions and overflow checks off, so tests still tell a
-  release build by `cfg!(debug_assertions)` and the evaluator's arithmetic is
+  (`[profile.release-test]` in `Cargo.toml`: `inherits = "release"`, `opt-level = 2`,
+  `lto = false`, `codegen-units = 64`, `incremental = true`, `debug = "line-tables-only"`;
+  output in `target/release-test/`). Debug assertions and overflow checks stay off, so tests
+  still tell a release build by `cfg!(debug_assertions)` and the evaluator's arithmetic is
   still checked optimised (P2's NaN canonicalisation); the check no longer
   covers what LTO alone changes. A clean `cargo test -p dexrs-deobf --no-run`
   at 2 jobs takes 18 min (1,894 s of CPU) in `release` and 5.4 min (525 s) in
-  `release-test`. The neutrality check builds its two binaries with
-  `release-test` too: feature gating is a cfg property, which LTO does not
+  `release-test` (measured before `opt-level = 2` and `incremental = true`). The neutrality check builds both binaries in
+  `target/release-test` (reusing all 17 core crates): feature gating is a cfg property, which LTO does not
   change; CI builds the shipped `--release` binary. The release-only budgets (the embedded
   class set's 50 ms, `apk_model_budgets`) run on code built without LTO,
   which can only make them stricter.

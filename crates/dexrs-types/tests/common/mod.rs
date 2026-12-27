@@ -202,7 +202,7 @@ fn record(cf: &ClassFile<'_>) -> Option<ClassRecord> {
 /// The lifted methods of one class, with the ones that fail to lift counted.
 pub fn lift_class(program: &Program<'_>, class: &ClassDef, failed: &mut u64) -> Vec<MethodIr> {
     let mut out = Vec::new();
-    for m in class.methods.iter() {
+    for m in &class.methods {
         if m.code.is_none() {
             continue;
         }

@@ -1048,9 +1048,15 @@ pub fn resolve_kotlin_coord(coord: &str) -> Result<PathBuf, String> {
     );
     let gradle_cache = std::env::var_os("GRADLE_CACHE").map_or_else(
         || {
-            std::env::var_os("HOME")
+            let home_cache = std::env::var_os("HOME")
                 .map_or_else(PathBuf::new, PathBuf::from)
-                .join(".gradle/caches/modules-2/files-2.1")
+                .join(".gradle/caches/modules-2/files-2.1");
+            let shared_cache = workspace_root().join("target-shared").join("gradle");
+            if home_cache.join("androidx.compose.runtime").is_dir() || !shared_cache.is_dir() {
+                home_cache
+            } else {
+                shared_cache
+            }
         },
         PathBuf::from,
     );

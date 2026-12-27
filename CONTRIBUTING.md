@@ -31,8 +31,8 @@ cargo test -p dexrs-types
 scripts/check.sh --preflight
 
 # Full quality gate (preflight, fmt, clippy -D warnings, rustdoc, plugin neutrality, tests;
-# needs cargo-nextest and python3; a test binary whose hash and inputs match a recorded
-# pass is not run again, --no-cache runs everything)
+# needs cargo-nextest and python3; test binaries whose hash and inputs match a recorded
+# pass are reused automatically; add --skip-if-unchanged to reuse a passing tree receipt)
 scripts/check.sh
 
 # Full gate including real-APK tests

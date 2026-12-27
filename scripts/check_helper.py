@@ -197,7 +197,14 @@ class Env:
         e = os.environ
         self.jadx_lib = Path(e.get("JADX_LIB") or DEFAULT_JADX_LIB)
         home = e.get("HOME", "")
-        self.gradle_cache = Path(e.get("GRADLE_CACHE") or os.path.join(home, ".gradle/caches/modules-2/files-2.1"))
+        default_gradle = Path(os.path.join(home, ".gradle/caches/modules-2/files-2.1"))
+        shared_gradle = ROOT / "target-shared" / "gradle"
+        if e.get("GRADLE_CACHE"):
+            self.gradle_cache = Path(e["GRADLE_CACHE"])
+        elif (default_gradle / COMPOSE_RUNTIME[0]).is_dir() or not shared_gradle.is_dir():
+            self.gradle_cache = default_gradle
+        else:
+            self.gradle_cache = shared_gradle
         self.kotlin_stdlib = Path(e["KOTLIN_STDLIB"]) if e.get("KOTLIN_STDLIB") else None
         self.lib_dir = ROOT / "fixtures" / "build" / "lib"
 
@@ -691,6 +698,53 @@ def selected_tests(suite: dict) -> list[str]:
     return sorted(n for n, c in suite.get("testcases", {}).items() if c.get("filter-match", {}).get("status") == "matches")
 
 
+HASHED_BIN_RE = re.compile(r"^[A-Za-z0-9_.-]+-[0-9a-f]{16}$")
+
+
+def prune_stale_bins(target_dir: Path, profile_dir: str, live_paths: set[str], min_age_s: float = 3600.0) -> None:
+    """Remove unreferenced old hashed test/bin executables from <target_dir>/<profile>/deps.
+
+    Only called on --workspace listings where `live_paths` covers every current workspace
+    binary. Leaves `.rlib`/`.rmeta`/`.so`/`.a`, hardlinked binaries (`st_nlink > 1`),
+    any live binary, and anything touched within `min_age_s` untouched.
+    """
+    deps = target_dir / profile_dir / "deps"
+    if not deps.is_dir():
+        return
+    now = time.time()
+    live_real = {os.path.realpath(p) for p in live_paths}
+    removed, freed = 0, 0
+    try:
+        entries = list(deps.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        name = entry.name
+        if not HASHED_BIN_RE.match(name):
+            continue
+        try:
+            st = entry.lstat()
+        except OSError:
+            continue
+        if not (st.st_mode & 0o111) or entry.is_dir() or entry.is_symlink():
+            continue
+        if st.st_nlink > 1 or (now - st.st_mtime) < min_age_s:
+            continue
+        if os.path.realpath(str(entry)) in live_real:
+            continue
+        try:
+            entry.unlink()
+            removed += 1
+            freed += st.st_size
+            dep = entry.with_suffix(".d")
+            if dep.is_file():
+                dep.unlink()
+        except OSError:
+            pass
+    if removed:
+        eprint(f"== pruned {removed} stale binaries ({freed / 1e9:.2f} GB) from {deps}")
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     started = time.monotonic()
     cache_dir = Path(args.cache_dir)
@@ -725,6 +779,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if total_selected == 0:
         eprint("check.sh: the step selects no test (nextest would exit 4)")
         return 4
+    if args.prune_profile:
+        live_paths = {s["binary-path"] for s in suites.values() if s.get("binary-path")}
+        for bins in meta.get("non-test-binaries", {}).values():
+            for b in bins:
+                live_paths.add(str(target_dir / b["path"]))
+        prune_stale_bins(target_dir, args.prune_profile, live_paths)
+
     digests = memo.many([suites[b]["binary-path"] for b in run_bins])
     memo.save()
 
@@ -975,6 +1036,7 @@ def main() -> int:
     p.add_argument("--require-binary", action="append", default=[])
     p.add_argument("--out-plan", required=True)
     p.add_argument("--out-filter", required=True)
+    p.add_argument("--prune-profile")
     p.set_defaults(func=cmd_plan)
 
     p = sub.add_parser("record")

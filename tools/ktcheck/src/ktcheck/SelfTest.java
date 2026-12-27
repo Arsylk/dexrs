@@ -351,7 +351,11 @@ final class SelfTest {
         // Check Gradle cache for androidx.compose.runtime:runtime-android:1.7.6@aar.
         String cache = System.getenv("GRADLE_CACHE");
         if (cache == null || cache.isEmpty()) {
-            cache = System.getProperty("user.home") + "/.gradle/caches/modules-2/files-2.1";
+            Path homeCache = Paths.get(System.getProperty("user.home"), ".gradle/caches/modules-2/files-2.1");
+            Path sharedCache = Paths.get("target-shared/gradle");
+            cache = (Files.isDirectory(homeCache.resolve("androidx.compose.runtime")) || !Files.isDirectory(sharedCache))
+                    ? homeCache.toString()
+                    : sharedCache.toString();
         }
         Path dir = Paths.get(cache, "androidx.compose.runtime", "runtime-android", "1.7.6");
         if (Files.isDirectory(dir)) {
