@@ -63,6 +63,12 @@ Classes (package r8), used by tests/r8_shapes.rs:
   call's result discarded (N6); EE and EL stand for kotlin.enums.EnumEntriesKt and
   EnumEntriesList (R8's wq.b and wq.c), EK and EKL, which N4 uses, for the same as kotlinc
   compiles them: both check the array with Intrinsics.checkNotNullParameter first.
+- N7, N8, NC, EW: enums after R8's access modification: N7's $ENTRIES list is created in
+  place (EW, its array in a public field behind the renamed null check NC.a), its constructor
+  takes the ordinal first and a call computes an argument before each constant; N8's array is
+  read by NC, another class.
+- Mg, MgBase: a merged constructor whose branches pass their own arguments to one superclass
+  constructor, after a store.
 - KE, KE$a, KE$b: a Kotlin enum whose constants have bodies in kotlinc's named entry
   classes (no ACC_ENUM; mobywatel a60.a).
 - PO, PO$In, PMaker, PSub: an inner class created (PMaker) and extended (PSub) from other

@@ -4913,6 +4913,165 @@ fn a_merged_monitor_handler_whose_rethrow_one_of_its_handlers_covers_is_synchron
     }
 }
 
+#[test]
+fn uncovered_code_that_cannot_throw_stays_in_the_locked_code() {
+    // R8 leaves a division by a constant out of the handler's range (an obfuscator's
+    // `if (n % 2 == 0)` before an early exit): it cannot throw.
+    let p = program("java-trycatch.dex");
+    let (mut b, o, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let [e, b1, b2, b3, b4, h] = std::array::from_fn(|_| b.block());
+    b.stmt(e, Op::MonitorEnter { obj: o });
+    b.goto(e, b1);
+    let v = b
+        .call(b1, parse, &[s], Some(TypeHint::Prim(Prim::Int)))
+        .unwrap();
+    b.goto(b1, b2);
+    let two = b.i32(b2, 2);
+    let odd = b.op(b2, TypeHint::Int32, |dst| Op::Binary {
+        dst,
+        op: BinOp::Rem,
+        kind: NumKind::Int,
+        lhs: v,
+        rhs: two,
+    });
+    b.branch(b2, Cond::Eq, odd, None, b3, b4);
+    b.stmt(b3, Op::MonitorExit { obj: o });
+    b.ret(b3, Some(v));
+    b.stmt(b4, Op::MonitorExit { obj: o });
+    b.ret(b4, Some(two));
+    r8_monitor_handler(&mut b, h, o, thr);
+    b.b.add_catch(b1, None, h);
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert_eq!(text.matches("synchronized (obj) {").count(), 1, "{text}");
+    assert!(!text.contains("monitor"), "{text}");
+}
+
+#[test]
+fn a_constant_kept_into_a_multi_catch_is_copied_once_per_block() {
+    // `r = 0; try { r = parse(s); parse(s); } catch (A | B e) { } return r;`: one block,
+    // two catch edges into one handler, one copy.
+    let p = program("java-trycatch.dex");
+    let (mut b, _, s, decl, _) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let (a, c) = (
+        ty(&p, "Ljava/lang/NumberFormatException;"),
+        ty(&p, "Ljava/lang/IllegalStateException;"),
+    );
+    let [e, b1, b2, h, j] = std::array::from_fn(|_| b.block());
+    let zero = b.i32(e, 0);
+    b.goto(e, b1);
+    let v = b.call(b1, parse, &[s], int).unwrap();
+    b.goto(b1, b2);
+    b.call(b2, parse, &[s], int);
+    b.goto(b2, j);
+    let (held, held_phi) = b.phi(h, TypeHint::Int32);
+    b.op(h, TypeHint::Ref, |dst| Op::Exception { dst });
+    b.goto(h, j);
+    let (r, r_phi) = b.phi(j, TypeHint::Int32);
+    b.ret(j, Some(r));
+    for blk in [b1, b2] {
+        b.b.add_catch(blk, Some(a), h);
+        b.b.add_catch(blk, Some(c), h);
+    }
+    b.phi_args(h, held_phi, &[(b1, zero), (b2, v)]);
+    b.phi_args(j, r_phi, &[(b2, v), (h, held)]);
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(text.contains(" | "), "{text}");
+}
+
+#[test]
+fn a_handler_only_an_allocation_reached_goes() {
+    // R8 splits a range between `new-instance` and `<init>`, each part with a handler of its
+    // own into one block: the allocation prints at the `<init>`, under its handler.
+    let p = program("java-trycatch.dex");
+    let (mut b, _, s, decl, _) = locked_method(&p);
+    let init = method(
+        &p,
+        "Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V",
+    );
+    let ise = ty(&p, "Ljava/lang/IllegalStateException;");
+    let exc = ty(&p, "Ljava/lang/Exception;");
+    let [e, b1, b2, h1, h2, j] = std::array::from_fn(|_| b.block());
+    b.goto(e, b1);
+    let x = b.op(b1, TypeHint::Exact(ise), |dst| Op::NewInstance {
+        dst,
+        ty: ise,
+    });
+    b.goto(b1, b2);
+    let args = b.args(&[x, s]);
+    b.stmt(
+        b2,
+        Op::Invoke {
+            dst: None,
+            kind: InvokeKind::Direct,
+            target: InvokeTarget::Method(init),
+            args,
+        },
+    );
+    let zero = b.i32(b2, 0);
+    b.ret(b2, Some(zero));
+    let e1 = exception(&mut b, h1, exc);
+    b.goto(h1, j);
+    let e2 = exception(&mut b, h2, exc);
+    b.goto(h2, j);
+    let (ex, phi) = b.phi(j, TypeHint::Exact(exc));
+    b.term(j, Terminator::Throw(ex));
+    b.b.add_catch(b1, Some(exc), h1);
+    b.b.add_catch(b2, Some(exc), h2);
+    b.phi_args(j, phi, &[(h1, e1), (h2, e2)]);
+    let ir = b.finish();
+    let (st, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert_eq!(text.matches("catch (Exception").count(), 1, "{text}");
+    assert!(st.ledger.handler_blocks.contains(&h1), "{text}");
+}
+
+#[test]
+fn a_clause_ending_in_a_copy_of_an_outer_finally_nests_in_it() {
+    // `try { try { v = parse(s); } catch (E e) { parse(s); return 0; } } finally { f(); }`
+    // beside a clause that rethrows: the copy of the `finally` body before the `return` is
+    // not covered, though only the clause reaches it.
+    let p = program("java-trycatch.dex");
+    let (mut b, _, s, decl, thr) = locked_method(&p);
+    let parse = method(&p, PARSE);
+    let int = Some(TypeHint::Prim(Prim::Int));
+    let (a, c) = (
+        ty(&p, "Ljava/lang/NumberFormatException;"),
+        ty(&p, "Ljava/lang/Exception;"),
+    );
+    let [e, b1, b2, ha, ta, hc, bc, rc, hall] = std::array::from_fn(|_| b.block());
+    b.goto(e, b1);
+    let v = b.call(b1, parse, &[s], int).unwrap();
+    b.goto(b1, b2);
+    b.call(b2, parse, &[s], int);
+    b.ret(b2, Some(v));
+    let ea = exception(&mut b, ha, a);
+    b.goto(ha, ta);
+    b.term(ta, Terminator::Throw(ea));
+    exception(&mut b, hc, c);
+    b.goto(hc, bc);
+    b.call(bc, parse, &[s], int);
+    b.goto(bc, rc);
+    let zero = b.i32(rc, 0);
+    b.call(rc, parse, &[s], int);
+    b.ret(rc, Some(zero));
+    let any = exception(&mut b, hall, thr);
+    b.call(hall, parse, &[s], int);
+    b.term(hall, Terminator::Throw(any));
+    b.b.add_catch(b1, Some(a), ha);
+    b.b.add_catch(b1, Some(c), hc);
+    b.b.add_catch(b1, None, hall);
+    b.b.add_catch(ta, None, hall);
+    b.b.add_catch(bc, None, hall);
+    let ir = b.finish();
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    assert!(text.contains("catch (NumberFormatException"), "{text}");
+    assert!(text.contains("catch (Exception"), "{text}");
+}
+
 // ---- declared types of variables without a debug type ----
 
 /// Records34.intervalLength without its local variable table (d8 `--release`): `v = new

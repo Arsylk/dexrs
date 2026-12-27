@@ -1272,6 +1272,50 @@ fn kotlin_enum_entries_keep_a_static_block_reading_values() {
 }
 
 #[test]
+fn enums_r8_made_accessible_are_recovered() {
+    class_common::with_fixture(&data(), "accessible_enums", |program| {
+        let r = run_planned(program, false, Some("Lr8/N"));
+        assert!(r.regressions.is_empty(), "regressions: {:?}", r.regressions);
+        let java = r.java("Lr8/N7;");
+        assert!(
+            r.fired(ENUMS, "Lr8/N7;", "enum constants recovered"),
+            "{:?}",
+            r.verdicts_of(ENUMS, "Lr8/N7;")
+        );
+        // The call runs where it ran, the shared value is read by both constants.
+        assert!(java.contains("First(NC.v(5), NC.K),"), "{java}");
+        assert!(java.contains("Second(NC.v(6), NC.K);"), "{java}");
+        assert!(java.contains("m = new EW(values());"), "{java}");
+        // The array another class reads stays, holding a copy.
+        let java = r.java("Lr8/N8;");
+        assert!(java.contains("l = values();"), "{java}");
+        assert!(java.contains("B;"), "{java}");
+    });
+}
+
+#[test]
+fn branched_calls_with_their_own_arguments_become_one() {
+    with_class_passes("merged_call", |r| {
+        let m = "Lr8/Mg;-><init>(I)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "branched calls became one with conditional arguments"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        let java = r.java("Lr8/Mg;");
+        assert!(
+            java.contains("super(i == 1 ? \"one\" : NC.v(9), 6);\n        this.g = i;"),
+            "{java}"
+        );
+    });
+}
+
+#[test]
 fn units_creating_or_extending_an_inner_class_apply_the_plans_decision() {
     class_common::with_fixture(&data(), "inner_across_units", |program| {
         let r = run_planned(program, true, None);

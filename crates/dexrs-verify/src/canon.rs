@@ -4188,26 +4188,6 @@ fn values_are_readonly_non_escaping(
     depth: u8,
 ) -> Option<bool> {
     let symbols = ctx.program.symbols();
-    let is_dead_null_check = |kind: InvokeKind, mid: MethodId, arg_count: usize| -> bool {
-        let Some(ms) = symbols.get_method(mid) else {
-            return false;
-        };
-        let cdesc = symbols.type_desc(ms.class);
-        let Some(mname) = symbols.get_string(ms.name) else {
-            return false;
-        };
-        match kind {
-            InvokeKind::Virtual => {
-                arg_count == 1 && cdesc == "Ljava/lang/Object;" && mname == "getClass"
-            }
-            InvokeKind::Static => {
-                (cdesc == "Ljava/util/Objects;" && mname == "requireNonNull")
-                    || (cdesc == "Lkotlin/jvm/internal/Intrinsics;"
-                        && mname.starts_with("checkNotNull"))
-            }
-            _ => false,
-        }
-    };
     let mut loaded = seeds;
     if loaded.is_empty() {
         return Some(true);
@@ -4262,7 +4242,7 @@ fn values_are_readonly_non_escaping(
                     let op_args = mir.operands_of(*args);
                     op_args.first().is_some_and(|v| loaded.contains(v))
                         && op_args.iter().skip(1).all(|v| !loaded.contains(v))
-                        && is_dead_null_check(*kind, *mid, op_args.len())
+                        && is_framework_null_check(symbols, *kind, *mid, op_args.len(), false)
                 } => {}
                 Op::Invoke {
                     kind: InvokeKind::Static,
@@ -4308,11 +4288,13 @@ fn values_are_readonly_non_escaping(
     Some(true)
 }
 
-/// Returns `true` iff static method `s` (`EnumEntriesKt.enumEntries(E[])`, renamed or not) only
-/// forwards its single array parameter to a constructor on a fresh `NewInstance` that stores it
-/// solely into `private final` field(s) of `class_ty`, AND every method of `class_ty` treats
-/// those field(s) as strictly read-only and non-escaping (matching Kotlin's read-only
-/// `EnumEntriesList`).
+/// How many calls deep [`param_keeps_array`] follows the array of the constants.
+const ENUM_ENTRIES_DEPTH: u8 = 4;
+
+/// Returns `true` iff `callee`, a static method (`EnumEntriesKt.enumEntries(E[])`, renamed or
+/// not) or the constructor of a fresh wrapper R8 inlined it to, only keeps the array it is
+/// given in fields whose every use is strictly read-only and non-escaping (matching Kotlin's
+/// read-only `EnumEntriesList`), so that a copy of the array cannot be told from it.
 fn enum_entries_keeps_array(
     callee: MethodId,
     ctx: &CanonCtx<'_>,
@@ -4322,209 +4304,233 @@ fn enum_entries_keeps_array(
     if let Some(&hit) = cache.enum_entries_keeps_array.borrow().get(&callee) {
         return Some(hit);
     }
-    let check = (|| -> Option<bool> {
-        let Some(ir) = (ctx.reference)(callee) else {
-            return Some(false);
-        };
-        fuel.consume(ir.insts.len() as u64 + ir.blocks.len() as u64 + 1)
-            .ok()?;
-        let [param] = ir.params.as_slice() else {
-            return Some(false);
-        };
-        let symbols = ctx.program.symbols();
-        let collect_casts =
-            |ir: &MethodIr, root: dexrs_ir::ValueId| -> BTreeSet<dexrs_ir::ValueId> {
-                let mut vals = BTreeSet::from([root]);
-                loop {
-                    let mut grew = false;
-                    for b in &ir.blocks {
-                        for id in &b.insts {
-                            if let Some(inst) = ir.inst(*id) {
-                                if let Op::CheckCast { dst, obj, .. } = &inst.op {
-                                    if vals.contains(obj) {
-                                        grew |= vals.insert(*dst);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !grew {
-                        break;
-                    }
-                }
-                vals
-            };
-        let p_vals = collect_casts(&ir, *param);
-        for blk in &ir.blocks {
-            if blk.term.uses().iter().flatten().any(|u| p_vals.contains(u)) {
-                return Some(false);
-            }
-        }
-        let mut target: Option<(MethodId, usize)> = None;
-        for blk in &ir.blocks {
-            for &id in &blk.insts {
-                let Some(inst) = ir.inst(id) else {
-                    return Some(false);
-                };
-                if !ir.uses_of(inst).any(|u| p_vals.contains(&u)) {
-                    continue;
-                }
-                if matches!(inst.op, Op::CheckCast { .. }) {
-                    continue;
-                }
-                match &inst.op {
-                    Op::Invoke {
-                        kind: InvokeKind::Direct,
-                        target: InvokeTarget::Method(ctor_mid),
-                        args,
-                        dst: None,
-                    } if target.is_none()
-                        && symbols
-                            .get_method(*ctor_mid)
-                            .and_then(|ms| symbols.get_string(ms.name))
-                            == Some("<init>") =>
-                    {
-                        let op_args = ir.operands_of(*args);
-                        let at: Vec<usize> = (0..op_args.len())
-                            .filter(|idx| op_args.get(*idx).is_some_and(|v| p_vals.contains(v)))
-                            .collect();
-                        let fresh = op_args.first().and_then(|r| ir.value(*r)).is_some_and(|r| {
-                            matches!(
-                                r.def,
-                                dexrs_ir::Def::Inst(def_id)
-                                    if matches!(ir.inst(def_id).map(|x| &x.op), Some(Op::NewInstance { .. }))
-                            )
-                        });
-                        match at.as_slice() {
-                            [arg_idx] if *arg_idx > 0 && fresh => {
-                                target = Some((*ctor_mid, *arg_idx));
-                            }
-                            _ => return Some(false),
-                        }
-                    }
-                    _ => return Some(false),
-                }
-            }
-        }
-        let Some((ctor, arg_idx)) = target else {
-            return Some(false);
-        };
-        let Some(class_ty) = symbols.get_method(ctor).map(|ms| ms.class) else {
-            return Some(false);
-        };
-        let Some(cls_def) = ctx.program.class(class_ty) else {
-            return Some(false);
-        };
-        let Some(cir) = (ctx.reference)(ctor) else {
-            return Some(false);
-        };
-        fuel.consume(cir.insts.len() as u64 + cir.blocks.len() as u64 + 1)
-            .ok()?;
-        let Some(&this) = cir.params.first() else {
-            return Some(false);
-        };
-        let Some(&ctor_param) = cir.params.get(arg_idx) else {
-            return Some(false);
-        };
-        let q_vals = collect_casts(&cir, ctor_param);
-        for blk in &cir.blocks {
-            if blk.term.uses().iter().flatten().any(|u| q_vals.contains(u)) {
-                return Some(false);
-            }
-        }
-        let mut kept_fields: BTreeSet<FieldId> = BTreeSet::new();
-        let mut ctor_init_puts: BTreeSet<dexrs_ir::InstId> = BTreeSet::new();
-        for blk in &cir.blocks {
-            for &id in &blk.insts {
-                let Some(inst) = cir.inst(id) else {
-                    return Some(false);
-                };
-                if !cir.uses_of(inst).any(|u| q_vals.contains(&u)) {
-                    continue;
-                }
-                if matches!(inst.op, Op::CheckCast { .. }) {
-                    continue;
-                }
-                match &inst.op {
-                    Op::InstancePut {
-                        obj, field, value, ..
-                    } if *obj == this && q_vals.contains(value) && !q_vals.contains(obj) => {
-                        let own = symbols.get_field(*field).map(|fs| fs.class) == Some(class_ty);
-                        let kept = ctx
-                            .program
-                            .field_def(*field)
-                            .and_then(|(cls_def, fi)| cls_def.fields.get(fi))
-                            .is_some_and(|fd| {
-                                !fd.is_static && fd.access.is_private() && fd.access.is_final()
-                            });
-                        if !(own && kept) {
-                            return Some(false);
-                        }
-                        kept_fields.insert(*field);
-                        ctor_init_puts.insert(id);
-                    }
-                    _ => return Some(false),
-                }
-            }
-        }
-        if kept_fields.is_empty() {
-            return Some(false);
-        }
-
-        // Inspect ALL methods of `class_ty`, verifying that NO method mutates elements
-        // (`ArrayPut` / `FillArrayData`), overwrites (`InstancePut`), returns (`Return`), or
-        // leaks any of `kept_fields` (only `ArrayGet` / `ArrayLength` / `CheckCast` / `Phi` /
-        // `IfNull` / dead null-check reads, or bounded static read-only helpers such as
-        // Kotlin's `ArraysKt.getOrNull`, are allowed).
-        for md in &cls_def.methods {
-            if md.access.is_native() {
-                return Some(false);
-            }
-            if md.code.is_none() {
-                continue;
-            }
-            let mir_owned;
-            let mir: &MethodIr = if md.id == ctor {
-                &cir
-            } else {
-                let Some(m) = (ctx.reference)(md.id) else {
-                    return Some(false);
-                };
-                fuel.consume(m.insts.len() as u64 + m.blocks.len() as u64 + 1)
-                    .ok()?;
-                mir_owned = m;
-                &mir_owned
-            };
-            let mut loaded: BTreeSet<dexrs_ir::ValueId> = BTreeSet::new();
-            for blk in &mir.blocks {
-                for &id in &blk.insts {
-                    let Some(inst) = mir.inst(id) else {
-                        return Some(false);
-                    };
-                    match &inst.op {
-                        Op::InstancePut { field, .. } if kept_fields.contains(field) => {
-                            if !(md.id == ctor && ctor_init_puts.contains(&id)) {
-                                return Some(false);
-                            }
-                        }
-                        Op::InstanceGet { dst, field, .. } if kept_fields.contains(field) => {
-                            loaded.insert(*dst);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if !values_are_readonly_non_escaping(mir, loaded, ctx, fuel, 2)? {
-                return Some(false);
-            }
-        }
-        Some(true)
-    })()?;
+    let symbols = ctx.program.symbols();
+    let is_ctor = is_ctor_method(symbols, callee);
+    let mut kept_fields: BTreeSet<FieldId> = BTreeSet::new();
+    let check = param_keeps_array(
+        callee,
+        usize::from(is_ctor),
+        ctx,
+        fuel,
+        ENUM_ENTRIES_DEPTH,
+        &mut kept_fields,
+    )? && !kept_fields.is_empty()
+        && kept_fields.iter().try_fold(true, |ok, f| {
+            Some(ok && kept_field_is_readonly(*f, ctx, fuel)?)
+        })?;
     let mut map = cache.enum_entries_keeps_array.borrow_mut();
     if map.len() < MAX_CACHE_ENTRIES {
         map.insert(callee, check);
     }
     Some(check)
+}
+
+/// Whether `m` is a constructor.
+fn is_ctor_method(symbols: &dexrs_model::Symbols, m: MethodId) -> bool {
+    symbols
+        .get_method(m)
+        .and_then(|ms| symbols.get_string(ms.name))
+        == Some("<init>")
+}
+
+/// Returns `true` iff method `m` uses its IR parameter `k` only to test it for null, to read
+/// its length and elements, to store it (in a constructor) into a final field of its own
+/// instance, which joins `fields`, and to pass it to a static method, or to a constructor on
+/// a fresh instance or its own, that does no more. Returns `None` on fuel exhaustion.
+fn param_keeps_array(
+    m: MethodId,
+    k: usize,
+    ctx: &CanonCtx<'_>,
+    fuel: &mut Fuel,
+    depth: u8,
+    fields: &mut BTreeSet<FieldId>,
+) -> Option<bool> {
+    let symbols = ctx.program.symbols();
+    let Some(ir) = (ctx.reference)(m) else {
+        return Some(false);
+    };
+    fuel.consume(ir.insts.len() as u64 + ir.blocks.len() as u64 + 1)
+        .ok()?;
+    let Some(&param) = ir.params.get(k) else {
+        return Some(false);
+    };
+    let this = ir
+        .params
+        .first()
+        .copied()
+        .filter(|_| is_ctor_method(symbols, m));
+    let mut vals = BTreeSet::from([param]);
+    loop {
+        let mut grew = false;
+        for inst in ir
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|i| ir.inst(*i))
+        {
+            if let Op::CheckCast { dst, obj, .. } = &inst.op {
+                if vals.contains(obj) {
+                    grew |= vals.insert(*dst);
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for blk in &ir.blocks {
+        if blk.term.uses().iter().flatten().any(|u| vals.contains(u))
+            && !matches!(blk.term, Terminator::If { rhs: None, .. })
+        {
+            return Some(false);
+        }
+        for &id in &blk.insts {
+            let Some(inst) = ir.inst(id) else {
+                return Some(false);
+            };
+            if !ir.uses_of(inst).any(|u| vals.contains(&u)) {
+                continue;
+            }
+            match &inst.op {
+                Op::CheckCast { .. } | Op::ArrayLength { .. } | Op::ArrayGet { .. } => {}
+                Op::InstancePut {
+                    obj, field, value, ..
+                } if this == Some(*obj) && vals.contains(value) => {
+                    fields.insert(*field);
+                }
+                Op::Invoke {
+                    kind,
+                    target: InvokeTarget::Method(t),
+                    args,
+                    dst,
+                } => {
+                    let op_args = ir.operands_of(*args);
+                    if op_args.first().is_some_and(|v| vals.contains(v))
+                        && op_args.iter().skip(1).all(|v| !vals.contains(v))
+                        && is_framework_null_check(symbols, *kind, *t, op_args.len(), dst.is_some())
+                    {
+                        continue;
+                    }
+                    let fresh_ctor = *kind == InvokeKind::Direct
+                        && is_ctor_method(symbols, *t)
+                        && op_args.first().is_some_and(|r| {
+                            !vals.contains(r)
+                                && (this == Some(*r)
+                                    || ir.value(*r).is_some_and(|r| {
+                                        matches!(r.def, dexrs_ir::Def::Inst(d)
+                                            if matches!(ir.inst(d).map(|x| &x.op),
+                                                Some(Op::NewInstance { .. })))
+                                    }))
+                        });
+                    if depth == 0 || !(fresh_ctor || *kind == InvokeKind::Static) {
+                        return Some(false);
+                    }
+                    for (pos, v) in op_args.iter().enumerate() {
+                        if vals.contains(v)
+                            && !param_keeps_array(*t, pos, ctx, fuel, depth - 1, fields)?
+                        {
+                            return Some(false);
+                        }
+                    }
+                }
+                _ => return Some(false),
+            }
+        }
+    }
+    Some(true)
+}
+
+/// Returns `true` iff final instance field `f`, which constructors store the array of an
+/// enum's constants into, is read only by code that neither changes, returns nor leaks it
+/// ([`values_are_readonly_non_escaping`]): every method of its class when it is private,
+/// every method of the program that names it otherwise.
+fn kept_field_is_readonly(f: FieldId, ctx: &CanonCtx<'_>, fuel: &mut Fuel) -> Option<bool> {
+    let program = ctx.program;
+    let Some((cd, fi)) = program.field_def(f) else {
+        return Some(false);
+    };
+    let Some(fd) = cd.fields.get(fi) else {
+        return Some(false);
+    };
+    if fd.is_static || !fd.access.is_final() || cd.methods.iter().any(|m| m.access.is_native()) {
+        return Some(false);
+    }
+    let mut readers: BTreeSet<MethodId> = cd
+        .methods
+        .iter()
+        .filter(|m| m.code.is_some())
+        .map(|m| m.id)
+        .collect();
+    if !fd.access.is_private() {
+        if !program.has_xrefs()
+            || program.xref_stats().is_some_and(|s| s.truncated)
+            || !program.handle_refs_to_field(f).is_empty()
+        {
+            return Some(false);
+        }
+        readers.extend(program.xrefs_to_field(f).iter().map(|x| x.method));
+    }
+    let symbols = program.symbols();
+    for m in readers {
+        let Some(ir) = (ctx.reference)(m) else {
+            return Some(false);
+        };
+        fuel.consume(ir.insts.len() as u64 + ir.blocks.len() as u64 + 1)
+            .ok()?;
+        let own_ctor =
+            is_ctor_method(symbols, m) && symbols.get_method(m).is_some_and(|ms| ms.class == cd.ty);
+        let mut loaded: BTreeSet<dexrs_ir::ValueId> = BTreeSet::new();
+        for inst in ir
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|i| ir.inst(*i))
+        {
+            match &inst.op {
+                Op::InstancePut { field, .. } if *field == f && !own_ctor => return Some(false),
+                Op::InstanceGet { dst, field, .. } if *field == f => {
+                    loaded.insert(*dst);
+                }
+                _ => {}
+            }
+        }
+        if !values_are_readonly_non_escaping(&ir, loaded, ctx, fuel, 2)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// Whether a call of `mid` with `arg_count` arguments only checks its first argument for
+/// null: `Object.getClass()` and the framework's and Kotlin's checks, the result unused.
+fn is_framework_null_check(
+    symbols: &dexrs_model::Symbols,
+    kind: InvokeKind,
+    mid: MethodId,
+    arg_count: usize,
+    result_used: bool,
+) -> bool {
+    let Some(ms) = symbols.get_method(mid) else {
+        return false;
+    };
+    let cdesc = symbols.type_desc(ms.class);
+    let Some(mname) = symbols.get_string(ms.name) else {
+        return false;
+    };
+    if result_used {
+        return false;
+    }
+    match kind {
+        InvokeKind::Virtual => {
+            arg_count == 1 && cdesc == "Ljava/lang/Object;" && mname == "getClass"
+        }
+        InvokeKind::Static => {
+            (cdesc == "Ljava/util/Objects;" && mname == "requireNonNull")
+                || (cdesc == "Lkotlin/jvm/internal/Intrinsics;"
+                    && mname.starts_with("checkNotNull"))
+        }
+        _ => false,
+    }
 }
 
 /// Returns `true` iff `m_val` is `enum_ty.values()` returning `(E[]) values_fid.clone()`.
@@ -4915,7 +4921,17 @@ fn canonicalise_enum_entries_values_copy(
                                 .program
                                 .field_def(*fid)
                                 .and_then(|(cd, fi)| cd.fields.get(fi))
-                                .is_some_and(|fd| fd.is_static && fd.access.is_private());
+                                .is_some_and(|fd| {
+                                    fd.is_static
+                                        && (fd.access.is_private()
+                                            || fd.access.is_final()
+                                                && ctx.program.has_xrefs()
+                                                && ctx.program.field_writes(*fid).all(|x| {
+                                                    symbols
+                                                        .get_method(x.method)
+                                                        .is_some_and(|ms| ms.class == enum_ty)
+                                                }))
+                                });
                         if is_private_static
                             && arr_val_is_fresh_nonnull_and_unmutated(
                                 c, bi, idx, *arr_v, enum_ty, arr_ty, ctx, fuel,
@@ -5003,13 +5019,17 @@ fn canonicalise_enum_entries_values_copy(
                     }
                 }
                 CanonOp::Invoke {
-                    kind: CanonInvokeKind::Static,
+                    kind,
                     target: CanonMethod::Defined(s_mid),
                     args,
                     ..
-                } if args.len() == 1 => {
+                } if *kind == CanonInvokeKind::Static && args.len() == 1
+                    || *kind == CanonInvokeKind::Direct
+                        && args.len() == 2
+                        && is_ctor_method(symbols, *s_mid) =>
+                {
                     if let (Some((vf, _)), Some(CanonOperand::Val(av))) =
-                        (values_store, args.first())
+                        (values_store, args.last())
                     {
                         if let Some((arr_v, to_drop)) = copy_defs.get(av).cloned() {
                             let no_other_static_get =
@@ -5060,7 +5080,7 @@ fn canonicalise_enum_entries_values_copy(
                         ..
                     }) = blk.insts.get_mut(call_idx)
                     {
-                        if let Some(slot) = args.first_mut() {
+                        if let Some(slot) = args.last_mut() {
                             *slot = CanonOperand::Val(arr_v);
                             for di in to_drop {
                                 drop_indices.insert(di);

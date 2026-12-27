@@ -101,6 +101,9 @@ fn dump() {
                     );
                     match r {
                         Ok(s) => {
+                            for (h, why) in &s.ledger.monitor_catch_alls {
+                                println!("monitor handler {h} is a catch-all: {why}");
+                            }
                             println!("{}", common::java_of(&program, ir, &s));
                             let kind = common::method_kind(&program, ir);
                             if let Err(e) = dexrs_ast::verify(&s.body, kind) {

@@ -157,6 +157,7 @@ use dexrs_ast::{
 use dexrs_ir::{Fuel, InvokeKind, InvokeTarget, Op, Terminator, ValueId};
 use dexrs_model::{AccessFlags, FieldId, MethodId, Overridden, TypeId};
 
+use super::enum_args::Decls;
 use super::util::{self, Where, strip_repairs};
 use super::{ClassPass, Log};
 use crate::facts::UnitFacts;
@@ -182,6 +183,12 @@ const BOUND: usize = 4096;
 
 /// The most helpers (`dexrs$pre` and `dexrs$arg` together) one class gets.
 const MAX_HELPERS: usize = 64;
+
+/// What the verdict of a constructor whose equal branched calls went first says.
+const HOISTED: &str = "branched calls of a pure superclass chain hoisted first";
+
+/// What the verdict of a constructor whose branched calls became one says.
+const MERGED: &str = "branched calls became one with conditional arguments";
 
 /// Why condition (ii) fails when a method overrides a supertype's.
 const OVERRIDES: &str = "the class or a subclass overrides a supertype's method";
@@ -211,6 +218,9 @@ struct Plan {
     /// A declaration whose value, which reads an enclosing instance, goes in its one use,
     /// an argument of the call: (statement index, argument index).
     inline: Option<(usize, usize)>,
+    /// The call's arguments with the value of every declaration before it in its place
+    /// ([`inline_all`]): the whole prologue goes.
+    whole: Option<Vec<Expr>>,
     /// Declarations of a value that reads the same anywhere (a literal, a static final
     /// field) that only arguments read: their value goes into those arguments, by statement
     /// index.
@@ -350,8 +360,8 @@ impl ClassPass for Prologue {
             }
         }
         let mut plans: Vec<Plan> = Vec::new();
-        let mut hoists: Vec<(MethodId, Stmt)> = Vec::new();
-        for (_, id) in branched {
+        let mut hoists: Vec<(MethodId, Stmt, &'static str)> = Vec::new();
+        for (ci, id) in branched {
             let Some(m) = w.method(id).and_then(|pos| util::method_at(unit, pos)) else {
                 continue;
             };
@@ -361,8 +371,14 @@ impl ClassPass for Prologue {
             {
                 return false;
             }
-            match hoist(facts, m, &mut chains, fuel) {
-                Ok(call) => hoists.push((id, call)),
+            let hoisted = hoist(facts, m, &mut chains, fuel)
+                .map(|c| (c, HOISTED))
+                .or_else(|_| {
+                    let c = unit.classes.get(ci).ok_or("no class")?;
+                    merged_call(facts, unit, c, m, &mut chains, fuel).map(|c| (c, MERGED))
+                });
+            match hoisted {
+                Ok((call, what)) => hoists.push((id, call, what)),
                 Err(why) => log.skipped(Self::NAME, MemberKey::Method(id), why),
             }
             if fuel.is_exhausted() {
@@ -387,9 +403,14 @@ impl ClassPass for Prologue {
                 Err(_)
                     if c.kind == dexrs_ast::JClassKind::Class && branched_calls(&m.body.stmts) =>
                 {
-                    match hoist(facts, m, &mut chains, fuel) {
-                        Ok(call) => {
-                            hoists.push((id, call));
+                    let hoisted = hoist(facts, m, &mut chains, fuel)
+                        .map(|c| (c, HOISTED))
+                        .or_else(|_| {
+                            merged_call(facts, unit, c, m, &mut chains, fuel).map(|c| (c, MERGED))
+                        });
+                    match hoisted {
+                        Ok((call, what)) => {
+                            hoists.push((id, call, what));
                             continue;
                         }
                         Err(why) => Err(why),
@@ -415,7 +436,7 @@ impl ClassPass for Prologue {
             done.clear();
             supered.clear();
             hoisted.clear();
-            for (id, call) in &hoists {
+            for (id, call, _) in &hoists {
                 if exclude.contains(&MemberKey::Method(*id)) {
                     continue;
                 }
@@ -475,14 +496,10 @@ impl ClassPass for Prologue {
             supered.clear();
             hoisted.clear();
         }
-        for (id, _) in &hoists {
+        for (id, _, what) in &hoists {
             let key = MemberKey::Method(*id);
             if hoisted.contains(id) {
-                log.fired(
-                    Self::NAME,
-                    key,
-                    "branched calls of a pure superclass chain hoisted first",
-                );
+                log.fired(Self::NAME, key, what);
             } else {
                 log.skipped(
                     Self::NAME,
@@ -602,6 +619,311 @@ fn hoist(
         Some(1) | None => Ok(first.clone()),
         Some(_) => Err("a path completes without a constructor call"),
     }
+}
+
+/// The most `case` labels and branches [`merged_call`] turns into conditional expressions.
+const MAX_BRANCHES: usize = 64;
+
+/// The one call that constructor `m` of class `c`, whose calls of one constructor sit in
+/// the branches of tests of its parameters, gets first instead of them (R8's merged
+/// classes): `switch (k) { case 1: super("a", 6); ..; default: super("b", 6); .. }` is
+/// `super(k == 1 ? "a" : "b", 6); switch (k) { case 1: ..; default: .. }`
+/// (`docs/DECOMPILE.md` §8, constructor-prologue row, branched calls).
+///
+/// Every path that ends normally or throws makes exactly one of the calls; what a path does
+/// before its call is tests of parameters nothing writes, which have no effect, and stores
+/// the plan above may move after the call. The conditional arguments then evaluate, on each
+/// path, exactly the arguments its call had, in their order; an argument may name no
+/// variable of the body and may not use `this`.
+fn merged_call(
+    facts: &UnitFacts<'_>,
+    unit: &UnitAst,
+    c: &ClassAst,
+    m: &MethodAst,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<Stmt, &'static str> {
+    let written = written_locals(&m.body.stmts).ok_or("code too deep to search")?;
+    let mut merge = MergeCalls {
+        facts,
+        class: c.ty,
+        m,
+        written,
+        before: Vec::new(),
+        ctor: None,
+        branches: 0,
+    };
+    let args = merge.list(&m.body.stmts, 0)?;
+    let (kind, ctor) = merge.ctor.ok_or("no constructor call")?;
+    let before = std::mem::take(&mut merge.before);
+    let call = Stmt::CtorCall {
+        kind,
+        outer: None,
+        ctor: Some(ctor),
+        args,
+        implicit: false,
+    };
+    // The stores move as they would before a single call.
+    let mut probe = m.clone();
+    probe.body.stmts = before;
+    let moves = !probe.body.stmts.is_empty();
+    probe.body.stmts.push(call.clone());
+    if moves {
+        let p = plan(facts, unit, c, &probe, chains, fuel)?;
+        if p.pre.is_some()
+            || !p.args.is_empty()
+            || p.inline.is_some()
+            || p.whole.is_some()
+            || !p.shared.is_empty()
+        {
+            return Err("branched calls after a statement that is no store");
+        }
+    }
+    Ok(call)
+}
+
+/// The walk of [`merged_call`].
+struct MergeCalls<'a> {
+    facts: &'a UnitFacts<'a>,
+    class: TypeId,
+    m: &'a MethodAst,
+    /// The variables the body declares or assigns.
+    written: BTreeSet<LocalId>,
+    /// The stores the paths make before their calls.
+    before: Vec<Stmt>,
+    /// The constructor every call calls.
+    ctor: Option<(CtorKind, MethodId)>,
+    branches: usize,
+}
+
+impl MergeCalls<'_> {
+    /// The arguments of the call every path through `stmts` makes, conditional on the
+    /// tests that choose the path.
+    fn list(&mut self, stmts: &[Stmt], depth: usize) -> Result<Vec<Expr>, &'static str> {
+        const NONE: &str = "a path completes without a constructor call";
+        if depth > MAX_BRANCHES {
+            return Err("code too deep to search");
+        }
+        let calls = |b: &[Stmt]| {
+            !walk::find_stmts(b, |s| matches!(s, Stmt::CtorCall { .. }))
+                .items
+                .is_empty()
+        };
+        for (i, s) in stmts.iter().enumerate() {
+            if matches!(s, Stmt::Comment(_)) {
+                continue;
+            }
+            let rest = stmts.get(i + 1..).unwrap_or_default();
+            match s {
+                Stmt::CtorCall {
+                    kind,
+                    outer: None,
+                    ctor: Some(ctor),
+                    args,
+                    ..
+                } => {
+                    if calls(rest) {
+                        return Err("a path makes two constructor calls");
+                    }
+                    if *self.ctor.get_or_insert((*kind, *ctor)) != (*kind, *ctor) {
+                        return Err("branched calls of different constructors");
+                    }
+                    if !args.iter().all(|a| self.movable(a)) {
+                        return Err("a branched call reads a variable or this");
+                    }
+                    return Ok(args.clone());
+                }
+                Stmt::Nested(b) if calls(b) => {
+                    if calls(rest) {
+                        return Err("a path makes two constructor calls");
+                    }
+                    return self.list(b, depth + 1);
+                }
+                Stmt::If { cond, then, else_ } if calls(then) || calls(else_) => {
+                    self.test(cond)?;
+                    let a = self.list(then, depth + 1)?;
+                    let b = if calls(else_) {
+                        if calls(rest) {
+                            return Err("a path makes two constructor calls");
+                        }
+                        self.list(else_, depth + 1)?
+                    } else if else_.is_empty() && !dexrs_ast::can_complete_normally(then) {
+                        self.list(rest, depth + 1)?
+                    } else {
+                        return Err(NONE);
+                    };
+                    return self.choose(cond, a, b);
+                }
+                Stmt::Switch { subject, cases } if calls(std::slice::from_ref(s)) => {
+                    self.test(subject)?;
+                    let mut groups: Vec<(Vec<Expr>, Vec<Expr>)> = Vec::new();
+                    let mut other: Option<Vec<Expr>> = None;
+                    let mut labels: Vec<Expr> = Vec::new();
+                    let mut default = false;
+                    for case in cases {
+                        for l in &case.labels {
+                            let dexrs_ast::CaseLabel::Lit(l) = l else {
+                                return Err("branched calls in a switch on an enum");
+                            };
+                            if matches!(l, dexrs_ast::Literal::Str(_)) {
+                                return Err("branched calls in a switch on a string");
+                            }
+                            labels.push(Expr::lit(l.clone(), subject.ty.clone()));
+                        }
+                        default |= case.is_default;
+                        if case.body.is_empty() {
+                            continue;
+                        }
+                        let args = self.list(&case.body, depth + 1)?;
+                        // A body that falls through would call twice.
+                        if falls_through(&case.body) {
+                            return Err("a path makes two constructor calls");
+                        }
+                        if std::mem::take(&mut default) {
+                            labels.clear();
+                            other = Some(args);
+                        } else {
+                            groups.push((std::mem::take(&mut labels), args));
+                        }
+                    }
+                    let mut out = match other {
+                        Some(o) => {
+                            if calls(rest) {
+                                return Err("a path makes two constructor calls");
+                            }
+                            o
+                        }
+                        // Without a default the other values go on after the switch.
+                        None if !dexrs_ast::can_complete_normally(std::slice::from_ref(s))
+                            || cases.iter().all(|c| {
+                                !dexrs_ast::can_complete_normally(&c.body) && !breaks_out(&c.body)
+                            }) =>
+                        {
+                            self.list(rest, depth + 1)?
+                        }
+                        None => return Err(NONE),
+                    };
+                    for (labels, args) in groups.into_iter().rev() {
+                        let test = labels
+                            .into_iter()
+                            .map(|l| {
+                                Expr::synth(
+                                    ExprKind::Binary {
+                                        op: dexrs_ast::JBinOp::Eq,
+                                        l: Box::new(subject.clone()),
+                                        r: Box::new(l),
+                                    },
+                                    JType::BOOLEAN,
+                                )
+                            })
+                            .reduce(|a, b| {
+                                Expr::synth(
+                                    ExprKind::Binary {
+                                        op: dexrs_ast::JBinOp::CondOr,
+                                        l: Box::new(a),
+                                        r: Box::new(b),
+                                    },
+                                    JType::BOOLEAN,
+                                )
+                            })
+                            .ok_or(NONE)?;
+                        out = self.choose(&test, args, out)?;
+                    }
+                    return Ok(out);
+                }
+                _ if own_store(self.facts, self.class, self.m, s).is_some() => {
+                    self.before.push(s.clone());
+                }
+                _ => return Err("branched calls after a statement that is no store"),
+            }
+        }
+        Err(NONE)
+    }
+
+    /// Whether `a`, an argument of a call, reads the same in a call that comes first.
+    fn movable(&self, a: &Expr) -> bool {
+        let mut ok = !util::expr_uses_this(a);
+        let w = walk::for_each_expr_in(a, &mut |x| {
+            ok &= match &x.kind {
+                ExprKind::Local(l) => !self.written.contains(l),
+                ExprKind::Assign { .. } | ExprKind::Lambda { .. } => false,
+                ExprKind::Unary { op, .. } => !op.is_increment(),
+                _ => true,
+            };
+        });
+        ok && !w.truncated
+    }
+
+    /// Accepts `e` as a test that may run again: no effect, on parameters nothing writes.
+    fn test(&mut self, e: &Expr) -> Result<(), &'static str> {
+        self.branches += 1;
+        let pure = util::is_pure_value(self.facts.plan.known(), e) && self.movable(e);
+        if self.branches > MAX_BRANCHES || !pure {
+            return Err("branched calls behind a test with an effect");
+        }
+        Ok(())
+    }
+
+    /// The arguments `a` where `test` holds and `b` elsewhere.
+    fn choose(
+        &mut self,
+        test: &Expr,
+        a: Vec<Expr>,
+        b: Vec<Expr>,
+    ) -> Result<Vec<Expr>, &'static str> {
+        self.branches += 1;
+        if a.len() != b.len() || self.branches > MAX_BRANCHES {
+            return Err("branched calls of different constructors");
+        }
+        let ctor = self.ctor.ok_or("no constructor call")?.1;
+        let params = util::param_types(self.facts, ctor);
+        let known = self.facts.plan.known();
+        let boxes = |t: &JType| matches!(t, JType::Class { ty, .. } if known.unbox(*ty).is_some());
+        a.into_iter()
+            .zip(b)
+            .enumerate()
+            .map(|(i, (x, y))| {
+                if util::same_stmt(&Stmt::Expr(x.clone()), &Stmt::Expr(y.clone())) {
+                    return Ok(x);
+                }
+                let ty = params
+                    .get(i)
+                    .and_then(|t| util::erased_type(self.facts, *t))
+                    .ok_or("a branched call of a constructor of unknown types")?;
+                // Both arms convert to the parameter as they did alone: two values of its
+                // primitive type, or two references nothing unboxes.
+                let fits = if ty.is_primitive() {
+                    x.ty == ty && y.ty == ty
+                } else {
+                    [&x, &y]
+                        .iter()
+                        .all(|e| !e.ty.is_primitive() && !boxes(&e.ty))
+                };
+                if !fits {
+                    return Err("branched calls with arguments of different types");
+                }
+                Ok(Expr::synth(
+                    ExprKind::Cond {
+                        c: Box::new(test.clone()),
+                        t: Box::new(x),
+                        e: Box::new(y),
+                    },
+                    ty,
+                ))
+            })
+            .collect()
+    }
+}
+
+/// Whether `stmts`, the body of a `case`, goes on into the next one: it completes normally
+/// other than by its `break`.
+fn falls_through(stmts: &[Stmt]) -> bool {
+    dexrs_ast::can_complete_normally(stmts)
+}
+
+/// Whether `stmts` holds an unlabeled `break`.
+fn breaks_out(stmts: &[Stmt]) -> bool {
+    !walk::find_stmts(stmts, |s| matches!(s, Stmt::Break(None))).surely_none()
 }
 
 /// Whether constructor calls `a` and `b` call the same constructor the same way, with the
@@ -1254,7 +1576,8 @@ fn plan(
         } else if !util::stmts_use_this(std::slice::from_ref(s)) {
             kinds.push((i, Kind::Free));
         } else {
-            return Err("a statement before the call uses this");
+            return inline_all(facts, unit, m, at, args, outer.as_ref())
+                .ok_or("a statement before the call uses this");
         }
     }
     // A parameter a moved store reads keeps its value up to the new place: nothing between
@@ -1367,6 +1690,7 @@ fn plan(
             pre: None,
             args: Vec::new(),
             inline: None,
+            whole: None,
             shared: BTreeMap::new(),
             what: match (kind, pure_ok) {
                 (CtorKind::This, _) => "stores moved after this(..) (pure delegate chain)",
@@ -1409,6 +1733,7 @@ fn plan(
             pre: None,
             args: Vec::new(),
             inline: None,
+            whole: None,
             shared: BTreeMap::new(),
             what: if *kind == CtorKind::This {
                 "statements moved after this(..) (pure delegate chain)"
@@ -1470,6 +1795,7 @@ fn plan(
             }),
             args: Vec::new(),
             inline: None,
+            whole: None,
             shared: BTreeMap::new(),
             what: "parameter check wrapped in the call",
         });
@@ -1570,9 +1896,163 @@ fn inline_outer(
         pre: None,
         args: Vec::new(),
         inline: Some((i, k)),
+        whole: None,
         shared: BTreeMap::new(),
         what: "an argument reading the enclosing instance computed in the call",
     })
+}
+
+/// The plan of constructor `m` (its call at top-level statement `at`, passing `args`,
+/// without a qualifier `outer`) whose prologue only declares locals the arguments read, one
+/// of them creating an anonymous class: each value goes where it is read, when the
+/// arguments then do the same things in the same order ([`Decls`]). An anonymous class in
+/// the arguments has no enclosing instance (JLS §15.9.2), so its code may not read this
+/// class's, nor a local the rewrite removes; javac compiles `super(C.class, new M(A.class)
+/// { .. })` to these statements.
+fn inline_all(
+    facts: &UnitFacts<'_>,
+    unit: &UnitAst,
+    m: &MethodAst,
+    at: usize,
+    args: &[Expr],
+    outer: Option<&Expr>,
+) -> Option<Plan> {
+    if outer.is_some() {
+        return None;
+    }
+    let class = util::method_class(facts, m.id)?;
+    let prologue = m.body.stmts.get(..at)?;
+    let (uses, seen) = walk::local_uses(&m.body);
+    if seen.truncated {
+        return None;
+    }
+    let mut declared: Vec<(LocalId, &Expr)> = Vec::new();
+    for s in prologue {
+        match s {
+            Stmt::Comment(_) => {}
+            Stmt::Declare {
+                local,
+                init: Some(e),
+            } if util::effectively_final_in(Some(&uses), &m.body, *local) => {
+                declared.push((*local, e));
+            }
+            _ => return None,
+        }
+    }
+    let mut bodies = BTreeSet::new();
+    let w = walk::for_each_expr(&m.body.stmts, &mut |e| {
+        if let ExprKind::New { body: Some(b), .. } = &e.kind {
+            bodies.insert(*b);
+        }
+    });
+    let gone: BTreeSet<LocalId> = declared.iter().map(|(l, _)| *l).collect();
+    if w.truncated || !bodies.iter().all(|b| stands_alone(unit, *b, class, &gone)) {
+        return None;
+    }
+    let mut decls = Decls::new(class).with_bodies(bodies);
+    for (l, e) in declared {
+        decls.declare(facts, l, e).ok()?;
+    }
+    // The arguments as one expression that evaluates them in order.
+    let list = Expr::synth(ExprKind::ArrayLit(args.to_vec()), JType::Null);
+    let ExprKind::ArrayLit(args) = decls.take(facts, &list, true).ok()?.kind else {
+        return None;
+    };
+    // Nothing after the call reads a local that went.
+    let after = m.body.stmts.get(at + 1..).unwrap_or_default();
+    if !util::surely_none(after, |e| {
+        walk::as_local(e).is_some_and(|l| gone.contains(&l))
+    }) || args.iter().any(|a| {
+        let mut named = false;
+        let w = walk::for_each_expr_in(a, &mut |x| {
+            named |= matches!(
+                x.kind,
+                ExprKind::This | ExprKind::Super | ExprKind::OuterSuper(_)
+            ) || matches!(x.kind, ExprKind::OuterThis(t) if t == class);
+        });
+        named || w.truncated
+    }) {
+        return None;
+    }
+    Some(Plan {
+        method: m.id,
+        class,
+        moved: BTreeSet::new(),
+        pre: None,
+        args: Vec::new(),
+        inline: None,
+        whole: Some(args),
+        shared: BTreeMap::new(),
+        what: "arguments creating anonymous classes computed in the call",
+    })
+}
+
+/// Whether the code of anonymous class `body` of `unit`, and of the classes its code
+/// creates, reads neither the instance of `class` around it nor a captured local of `gone`.
+fn stands_alone(
+    unit: &UnitAst,
+    body: dexrs_model::ClassId,
+    class: TypeId,
+    gone: &BTreeSet<LocalId>,
+) -> bool {
+    let mut queue = vec![body];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(c) = unit.class(id) else {
+            return false;
+        };
+        let captures = |locals: &[LocalDecl]| {
+            locals
+                .iter()
+                .any(|l| matches!(l.role, LocalRole::Captured(x) if gone.contains(&x)))
+        };
+        let mut ok = true;
+        let mut created: Vec<dexrs_model::ClassId> = Vec::new();
+        let mut visit = |e: &Expr| match &e.kind {
+            ExprKind::OuterThis(t) | ExprKind::OuterSuper(t) => ok &= *t != class,
+            ExprKind::New { body: Some(b), .. } => created.push(*b),
+            _ => {}
+        };
+        let mut walked = true;
+        for m in &c.members {
+            walked &= match m {
+                MemberAst::Method(x) => {
+                    !captures(&x.body.locals)
+                        && !walk::for_each_expr(&x.body.stmts, &mut visit).truncated
+                }
+                MemberAst::Synth(x) => {
+                    !captures(&x.body.locals)
+                        && !walk::for_each_expr(&x.body.stmts, &mut visit).truncated
+                }
+                MemberAst::Field(f) => {
+                    !captures(&f.locals)
+                        && f.init
+                            .as_ref()
+                            .is_none_or(|e| !walk::for_each_expr_in(e, &mut visit).truncated)
+                }
+                MemberAst::Class(k) => {
+                    queue.push(*k);
+                    true
+                }
+            };
+        }
+        queue.append(&mut created);
+        // Classes its methods declare locally are read with them.
+        for m in c.methods() {
+            for s in walk::find_stmts(&m.body.stmts, |s| matches!(s, Stmt::LocalClass(_))).items {
+                if let Stmt::LocalClass(k) = s {
+                    queue.push(*k);
+                }
+            }
+        }
+        if !ok || !walked {
+            return false;
+        }
+    }
+    true
 }
 
 /// Proves the `dexrs$arg` form of constructor `m` (its call at top-level statement `at`,
@@ -1634,6 +2114,7 @@ fn arg_plan(
             pre: None,
             args: Vec::new(),
             inline: None,
+            whole: None,
             shared,
             what: "values read the same anywhere moved into the arguments",
         });
@@ -1691,6 +2172,7 @@ fn arg_plan(
         pre: None,
         args: helpers,
         inline: None,
+        whole: None,
         shared,
         what: if groups.len() > 1 {
             "arguments computed in helpers"
@@ -3198,11 +3680,16 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
             if let Stmt::Declare { init: Some(e), .. } = s {
                 inlined = Some(e);
             }
+        } else if p.whole.is_some() {
+            // Its value went where the arguments read it.
         } else if p.moved.contains(&i) {
             moved.push(s);
         } else {
             before.push(s);
         }
+    }
+    if let (Some(new), Stmt::CtorCall { args, .. }) = (&p.whole, &mut call) {
+        args.clone_from(new);
     }
     if let (Some((_, k)), Some(e), Stmt::CtorCall { args, .. }) = (p.inline, inlined, &mut call) {
         if let Some(a) = args.get_mut(k) {

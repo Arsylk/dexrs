@@ -67,6 +67,12 @@ pub(crate) struct JavaUnitCx<'a> {
     pub(crate) synth_by_key: BTreeMap<(TypeId, Box<str>), &'a SynthMethodAst>,
     /// Folded constructor parameters: `ctor_id -> (dropped_jvm_param_indices, fields_stored)`.
     pub(crate) ctor_folds: BTreeMap<MethodId, (Vec<u32>, Vec<FieldId>)>,
+    /// Enum constructors whose name and ordinal are not their first two parameters, passed
+    /// on: the parameter indices of both (`JavaFold::EnumCtor`).
+    pub(crate) enum_ctors: BTreeMap<MethodId, (Option<u32>, Option<u32>)>,
+    /// The printed field that keeps the array of an enum's constants, assigned `values()`
+    /// (`JavaFold::EnumArray`).
+    pub(crate) enum_arrays: BTreeMap<ClassId, FieldId>,
     /// Folded field initialisers per target method (`<clinit>` or `<init>`), in class declaration
     /// order.
     pub(crate) field_inits_for: BTreeMap<MethodId, Vec<FieldId>>,
@@ -130,6 +136,8 @@ impl<'a> JavaUnitCx<'a> {
         let mut field_by_id = HashMap::with_hasher(FxBuildHasher);
         let mut synth_by_key = BTreeMap::new();
         let mut ctor_folds: BTreeMap<MethodId, (Vec<u32>, Vec<FieldId>)> = BTreeMap::new();
+        let mut enum_arrays: BTreeMap<ClassId, FieldId> = BTreeMap::new();
+        let mut enum_ctors: BTreeMap<MethodId, (Option<u32>, Option<u32>)> = BTreeMap::new();
         let mut field_inits_for: BTreeMap<MethodId, Vec<FieldId>> = BTreeMap::new();
         let mut enum_folds: BTreeMap<ClassId, Vec<(FieldId, MethodId)>> = BTreeMap::new();
         let mut enclosing_class: BTreeMap<ClassId, ClassId> = BTreeMap::new();
@@ -183,6 +191,16 @@ impl<'a> JavaUnitCx<'a> {
                     }
                     JavaFold::EnumConstant { field, ctor } => {
                         enum_folds.entry(c.id).or_default().push((*field, *ctor));
+                    }
+                    JavaFold::EnumArray { field } => {
+                        enum_arrays.insert(c.id, *field);
+                    }
+                    JavaFold::EnumCtor {
+                        ctor,
+                        name,
+                        ordinal,
+                    } => {
+                        enum_ctors.insert(*ctor, (*name, *ordinal));
                     }
                 }
             }
@@ -392,6 +410,8 @@ impl<'a> JavaUnitCx<'a> {
             field_by_id,
             synth_by_key,
             ctor_folds,
+            enum_ctors,
+            enum_arrays,
             field_inits_for,
             enum_folds,
             outer_field,
@@ -1611,10 +1631,12 @@ fn lower_enum_support<'a>(
         let Some(at) = arr_ty else {
             return Err(Unverified::NoLowering("hidden: enum array type".into()));
         };
+        let kept = cx.enum_arrays.get(&class.id);
         let Some(vf) = class.fields().find(|f| {
-            f.hidden
-                .as_ref()
-                .is_some_and(|h| matches!(h.why, HideKind::EnumSupport))
+            (kept == Some(&f.id)
+                || f.hidden
+                    .as_ref()
+                    .is_some_and(|h| matches!(h.why, HideKind::EnumSupport)))
                 && symbols
                     .get_field(f.id)
                     .is_some_and(|fs| Some(fs.ty) == arr_ty)

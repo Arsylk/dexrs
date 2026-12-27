@@ -14,8 +14,8 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 use dexrs_ast::{
-    ClassAst, Expr, FieldAst, JType, LocalDecl, LocalId, MemberAst, MemberKey, MethodAst, Stmt,
-    SynthMethodAst, Tier, UnitAst,
+    ClassAst, Expr, FieldAst, JEnumConstantMut, JType, LocalDecl, LocalId, MemberAst, MemberKey,
+    MethodAst, Stmt, SynthMethodAst, Tier, UnitAst,
 };
 use dexrs_ir::Fuel;
 use dexrs_model::{MethodId, Prim, Program, Subtype, Symbols, TypeId};
@@ -599,8 +599,8 @@ pub(crate) fn rewrite_inits(
                     break 'classes;
                 }
             }
-            for (ki, k) in class.enum_constants.iter().enumerate() {
-                if k.args.is_empty() {
+            for (ki, k) in class.enum_constants_in_order().enumerate() {
+                if k.args().is_empty() {
                     continue;
                 }
                 // The constructor the constant calls, when the arity names one: its
@@ -608,14 +608,14 @@ pub(crate) fn rewrite_inits(
                 let mut same_arity = class.methods().filter(|m| {
                     m.kind == dexrs_ast::MethodKind::Constructor
                         && m.hidden.is_none()
-                        && m.params.len() == k.args.len()
+                        && m.params.len() == k.args().len()
                 });
                 let ctor = match (same_arity.next(), same_arity.next()) {
                     (Some(m), None) => Some(m),
                     _ => None,
                 };
                 let index_ref = index.get_or_insert_with(|| UnitIndex::new(shared));
-                for (ai, a) in k.args.iter().enumerate() {
+                for (ai, a) in k.args().iter().enumerate() {
                     let target: Option<JType> = ctor.and_then(|m| {
                         let p = m.params.get(ai)?;
                         m.body.local(p.local).map(|d| d.ty.clone())
@@ -626,7 +626,7 @@ pub(crate) fn rewrite_inits(
                         index: index_ref,
                         class,
                         owner: Owner::EnumConstant,
-                        locals: Cow::Borrowed(&k.locals),
+                        locals: Cow::Borrowed(k.locals()),
                         body_depth: walk::expr_nesting_of(a, walk::WALK_DEPTH),
                         overloads,
                         fuel: &fuel_cell,
@@ -673,13 +673,16 @@ pub(crate) fn rewrite_inits(
                 }
             }
             InitSlot::EnumArg { constant, arg } => {
-                if let Some(k) = class.enum_constants.get_mut(constant) {
-                    if let Some(a) = k.args.get_mut(arg) {
-                        *a = e;
-                    }
-                    if let Some(locals) = locals {
-                        k.locals = locals;
-                    }
+                let (args, table) = match class.enum_constants_in_order_mut().nth(constant) {
+                    Some(JEnumConstantMut::Field(k)) => (&mut k.args, &mut k.locals),
+                    Some(JEnumConstantMut::Named(k)) => (&mut k.args, &mut k.locals),
+                    None => continue,
+                };
+                if let Some(a) = args.get_mut(arg) {
+                    *a = e;
+                }
+                if let Some(locals) = locals {
+                    *table = locals;
                 }
             }
         }

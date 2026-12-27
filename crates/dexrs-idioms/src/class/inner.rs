@@ -1251,7 +1251,10 @@ fn plan(
                 .or_else(|| {
                     sites.iter().find_map(|(_, o, _)| match o {
                         Owner::Method(m) => Some((*m, BTreeMap::new())),
-                        Owner::Field(_) | Owner::Constant(_) | Owner::Synth(..) => None,
+                        Owner::Field(_)
+                        | Owner::Constant(_)
+                        | Owner::NamedConstants(_)
+                        | Owner::Synth(..) => None,
                     })
                 })
                 .ok_or("local class never created in a method")?;

@@ -521,6 +521,9 @@ impl ExportReport {
                 w.str(Some("class"), &c.name);
                 w.str(Some("kind"), c.fallback.unwrap_or(""));
                 w.str(Some("order"), c.fallback_order.unwrap_or(""));
+                if let Some(why) = &c.fallback_reason {
+                    w.str(Some("reason"), why);
+                }
                 w.close_object();
             }
         }

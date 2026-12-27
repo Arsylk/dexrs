@@ -276,6 +276,8 @@ pub(crate) fn run(
     let sets = PassSets::new(cx.hooks, cx.opts.tidy, cx.target);
     let mut rounds = FinishRounds::default();
     let mut base: Option<Base> = None;
+    // Why the enums pass left each enum alone, from the first round that said.
+    let mut enum_refusals: BTreeMap<ClassId, String> = BTreeMap::new();
     // The methods the last round dropped, and whether a budget dropped them.
     let mut dropped: BTreeSet<MethodId> = BTreeSet::new();
     // The constructors among them that dropped for a missing constructor call to a tier
@@ -361,12 +363,20 @@ pub(crate) fn run(
             (ast, report)
         };
         let mut class_fallbacks = BTreeMap::new();
-        let forced = classlevel::apply(cx, &mut ast, states, &mut class_fallbacks);
-        failures.extend(
-            forced
-                .into_iter()
-                .map(|(method, reason)| Failure::new(method, reason, true)),
+        let mut fallback_fuel = Fuel::new(idiom_budget(cx, &ast, 1));
+        let forced = classlevel::apply(
+            cx,
+            &facts,
+            &mut fallback_fuel,
+            &mut ast,
+            states,
+            &mut class_fallbacks,
+            &mut enum_refusals,
         );
+        failures.extend(forced.into_iter().map(|(method, reason, detail)| Failure {
+            detail,
+            ..Failure::new(method, reason, true)
+        }));
         derive_hiding(cx, &mut ast, &mut failures);
         let placed_local = place(cx, &mut ast);
         let erased_vars = cx.target == IdiomTarget::Java && erase_out_of_scope_vars(cx, &mut ast);
@@ -857,8 +867,8 @@ fn drop_orphan_synths(ast: &mut UnitAst, rebuilt: &BTreeSet<MethodId>) {
         }
     };
     for c in &ast.classes {
-        for k in &c.enum_constants {
-            for a in &k.args {
+        for k in c.enum_constants_in_order() {
+            for a in k.args() {
                 truncated |= walk::for_each_expr_in(a, &mut note).truncated;
             }
         }
@@ -2591,8 +2601,8 @@ fn lexical_class_scopes(ast: &UnitAst) -> BTreeMap<ClassId, Vec<JTypeVarOwner>> 
                 MemberAst::Synth(_) => {}
             }
         }
-        for ec in &c.enum_constants {
-            if let Some(child) = ec.body {
+        for ec in c.enum_constants_in_order() {
+            if let Some(child) = ec.body() {
                 stack.push((child, Vec::new()));
             }
         }
@@ -2816,13 +2826,13 @@ fn placed_in_bodies(ast: &UnitAst, constants: bool) -> BTreeSet<ClassId> {
                 MemberAst::Method(_) | MemberAst::Field(_) | MemberAst::Class(_) => {}
             }
         }
-        for k in &c.enum_constants {
+        for k in c.enum_constants_in_order() {
             if constants {
-                if let Some(b) = k.body {
+                if let Some(b) = k.body() {
                     out.insert(b);
                 }
             }
-            for a in &k.args {
+            for a in k.args() {
                 in_expr(a, &mut out);
             }
         }
@@ -3116,11 +3126,11 @@ impl ReachGraph {
                     MemberAst::Method(_) | MemberAst::Field(_) => {}
                 }
             }
-            for k in &c.enum_constants {
-                if let Some(b) = k.body {
+            for k in c.enum_constants_in_order() {
+                if let Some(b) = k.body() {
                     add(b);
                 }
-                for a in &k.args {
+                for a in k.args() {
                     collect_placed_expr(a, 0, &mut add);
                 }
             }
@@ -3622,14 +3632,14 @@ impl PlacementRefCollector<'_> {
             }
         }
         self.annotations(&c.annotations);
-        for k in &c.enum_constants {
-            if let Some(b) = k.body {
+        for k in c.enum_constants_in_order() {
+            if let Some(b) = k.body() {
                 self.note_placed(b);
             }
-            for a in &k.args {
+            for a in k.args() {
                 self.walk_expr(a, 0);
             }
-            self.annotations(&k.annotations);
+            self.annotations(k.annotations());
         }
         for rc in &c.record_components {
             self.ty(&rc.ty, 0);

@@ -104,6 +104,8 @@ pub(crate) struct Cx<'a, 'p> {
     /// `synchronized` statements inside one block: each `MonitorEnter` with the
     /// `MonitorExit` that ends it.
     pub inline_sync: HashMap<InstId, InstId>,
+    /// Where values are known not to be null, built when first needed.
+    pub non_null: std::cell::OnceCell<NonNull>,
     /// The readers of every value, built when `finally` recovery first needs them.
     pub users: Option<crate::finally::Users>,
 }
@@ -304,15 +306,33 @@ impl<'a> Cx<'a, '_> {
     }
 
     /// Whether block `b` holds an instruction that can throw other than one d8 proves
-    /// cannot (a field access on `this`, a string constant), or ends in a `throw`.
+    /// cannot (a field access on `this` or on another object that is not null there, the
+    /// length of such an array, a string constant, a division by a constant other than
+    /// zero), or ends in a `throw`.
     pub fn may_throw_unsafe(&self, b: BlockId) -> bool {
         let Some(blk) = self.ir.block(b) else {
             return true;
         };
-        matches!(blk.term, Terminator::Throw(_))
-            || self.ir.insts_of(b).any(|(i, inst)| {
-                op_may_throw(&inst.op) && !self.ledger.is_removed(i) && !self.cannot_throw(&inst.op)
-            })
+        if matches!(blk.term, Terminator::Throw(_)) {
+            return true;
+        }
+        let mut here: Vec<ValueId> = Vec::new();
+        self.ir.insts_of(b).any(|(i, inst)| {
+            let safe = !op_may_throw(&inst.op)
+                || self.ledger.is_removed(i)
+                || self.cannot_throw(&inst.op)
+                || match inst.op {
+                    Op::InstanceGet { obj, .. }
+                    | Op::InstancePut { obj, .. }
+                    | Op::ArrayLength { array: obj, .. } => self
+                        .non_null
+                        .get_or_init(|| NonNull::new(self.ir))
+                        .at(self.ir, &self.dom, obj, b, &here),
+                    _ => false,
+                };
+            here.extend(dereferenced(self.ir, &inst.op).map(|v| uncast(self.ir, v)));
+            !safe
+        })
     }
 
     pub(crate) fn cannot_throw(&self, op: &Op) -> bool {
@@ -327,13 +347,13 @@ impl<'a> Cx<'a, '_> {
             // the program that resolves, initialises nothing and holds nothing that can
             // throw) or is a pure arithmetic method of `java.lang` (`Long.signum`, ...).
             Op::Invoke { .. } => self.pure_static_call(op),
-            _ => false,
+            _ => divides_by_constant(self.ir, op),
         }
     }
 
     /// Whether `op` cannot throw and touches no memory, so it may move across a lock's
-    /// release: a string constant, or a call [`pure_static_call`](Self::pure_static_call)
-    /// accepts. A field access on `this` cannot throw either, but it reads or writes the
+    /// release: a string constant, a division by a constant other than zero, or a call
+    /// [`pure_static_call`](Self::pure_static_call) accepts. A field access on `this` cannot throw either, but it reads or writes the
     /// object the lock may guard.
     pub(crate) fn pure_cannot_throw(&self, op: &Op) -> bool {
         match *op {
@@ -342,7 +362,7 @@ impl<'a> Cx<'a, '_> {
                 ..
             } => true,
             Op::Invoke { .. } => self.pure_static_call(op),
-            _ => false,
+            _ => divides_by_constant(self.ir, op),
         }
     }
 
@@ -516,30 +536,151 @@ pub(crate) const fn op_may_throw(op: &Op) -> bool {
 /// Whether evaluating an operation can have an effect that orders it against other
 /// effects: what can throw, except a division by a constant other than zero.
 pub(crate) fn op_effectful(ir: &MethodIr, op: &Op) -> bool {
-    if let Op::Binary {
+    op_may_throw(op) && !divides_by_constant(ir, op)
+}
+
+/// Whether `op` is a division or remainder by a constant other than zero, which cannot
+/// throw (d8 and R8 leave it out of the ranges of its handlers).
+fn divides_by_constant(ir: &MethodIr, op: &Op) -> bool {
+    let Op::Binary {
         op: dexrs_ir::BinOp::Div | dexrs_ir::BinOp::Rem,
         rhs,
         ..
     } = *op
-    {
-        let nonzero = ir
-            .value(rhs)
-            .and_then(|v| v.def.inst())
-            .and_then(|i| ir.inst(i))
-            .is_some_and(|i| match i.op {
-                Op::Const {
-                    value: ConstValue::I32(x),
-                    ..
-                } => x != 0,
-                Op::Const {
-                    value: ConstValue::I64(x),
-                    ..
-                } => x != 0,
-                _ => false,
-            });
-        return !nonzero;
+    else {
+        return false;
+    };
+    ir.value(rhs)
+        .and_then(|v| v.def.inst())
+        .and_then(|i| ir.inst(i))
+        .is_some_and(|i| {
+            matches!(i.op, Op::Const { value: ConstValue::I32(x), .. } if x != 0)
+                || matches!(i.op, Op::Const { value: ConstValue::I64(x), .. } if x != 0)
+        })
+}
+
+/// The object `op` dereferences: it throws when that object is null.
+fn dereferenced(ir: &MethodIr, op: &Op) -> Option<ValueId> {
+    match *op {
+        Op::InstanceGet { obj, .. }
+        | Op::InstancePut { obj, .. }
+        | Op::MonitorEnter { obj }
+        | Op::MonitorExit { obj } => Some(obj),
+        Op::ArrayLength { array, .. } | Op::ArrayGet { array, .. } | Op::ArrayPut { array, .. } => {
+            Some(array)
+        }
+        Op::Invoke { kind, args, .. }
+            if matches!(
+                kind,
+                dexrs_ir::InvokeKind::Virtual
+                    | dexrs_ir::InvokeKind::Interface
+                    | dexrs_ir::InvokeKind::Direct
+                    | dexrs_ir::InvokeKind::Super
+            ) =>
+        {
+            ir.operands_of(args).first().copied()
+        }
+        _ => None,
     }
-    op_may_throw(op)
+}
+
+/// The value `v` is a cast of, through any casts.
+fn uncast(ir: &MethodIr, v: ValueId) -> ValueId {
+    let mut cur = v;
+    for _ in 0..32 {
+        match ir
+            .value(cur)
+            .and_then(|d| d.def.inst())
+            .and_then(|i| ir.inst(i))
+            .map(|i| i.op)
+        {
+            Some(Op::CheckCast { obj, .. }) => cur = obj,
+            _ => break,
+        }
+    }
+    cur
+}
+
+/// Where the values of a method are known not to be null: R8 leaves an access of such an
+/// object out of the ranges of its handlers.
+#[derive(Debug, Default)]
+pub(crate) struct NonNull {
+    /// Per value (casts aside): the blocks from whose start on it is not null. Each is
+    /// entered only from the test or the access that proves it.
+    from: HashMap<ValueId, Vec<BlockId>>,
+}
+
+impl NonNull {
+    /// The facts of `ir`: after an access of an object, and where a test found it.
+    fn new(ir: &MethodIr) -> Self {
+        let mut out = Self::default();
+        for b in ir.block_ids() {
+            let Some(blk) = ir.block(b) else { continue };
+            // The block an edge of `b` enters, when nothing else does.
+            let alone = |to: BlockId| {
+                ir.block(to)
+                    .is_some_and(|x| x.preds.len() == 1)
+                    .then_some(to)
+            };
+            let used: Vec<ValueId> = blk
+                .insts
+                .iter()
+                .filter_map(|&i| ir.inst(i))
+                .filter_map(|i| dereferenced(ir, &i.op))
+                .collect();
+            if !used.is_empty() {
+                for s in blk.succs.iter().filter(|s| !s.edge.is_catch()) {
+                    if let Some(to) = alone(s.block) {
+                        for &v in &used {
+                            out.from.entry(uncast(ir, v)).or_default().push(to);
+                        }
+                    }
+                }
+            }
+            if let Terminator::If {
+                cond,
+                lhs,
+                rhs: None,
+                then_,
+                else_,
+            } = blk.term
+            {
+                let to = match cond {
+                    dexrs_ir::Cond::Ne => then_,
+                    dexrs_ir::Cond::Eq => else_,
+                    _ => continue,
+                };
+                if let Some(to) = alone(to) {
+                    out.from.entry(uncast(ir, lhs)).or_default().push(to);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `v` is not null in block `b`, once the values `here` were accessed in it.
+    fn at(&self, ir: &MethodIr, dom: &DomTree, v: ValueId, b: BlockId, here: &[ValueId]) -> bool {
+        let v = uncast(ir, v);
+        let created = ir
+            .value(v)
+            .and_then(|d| d.def.inst())
+            .and_then(|i| ir.inst(i))
+            .is_some_and(|i| {
+                matches!(
+                    i.op,
+                    Op::NewInstance { .. }
+                        | Op::NewArray { .. }
+                        | Op::FilledNewArray { .. }
+                        | Op::Exception { .. }
+                )
+            });
+        created
+            || here.contains(&v)
+            || self
+                .from
+                .get(&v)
+                .is_some_and(|f| f.iter().any(|&s| dom.dominates(s, b)))
+    }
 }
 
 /// Facts about the method from the program.

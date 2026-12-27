@@ -435,8 +435,8 @@ fn unit_size(unit: &UnitAst) -> u64 {
                 MemberAst::Class(_) => {}
             }
         }
-        for k in &c.enum_constants {
-            for a in &k.args {
+        for k in c.enum_constants_in_order() {
+            for a in k.args() {
                 add(walk::for_each_expr_in(a, &mut |_| {}).nodes);
             }
         }

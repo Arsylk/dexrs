@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use dexrs_ir::{BlockId, Catch, InstId, Op, Terminator, ValueId};
 use dexrs_model::{Subtype, TypeId};
 
-use crate::cx::{Cx, IrEdge};
+use crate::cx::{Cx, IrEdge, PhiCopy};
 use crate::error::{Error, Result};
 use crate::ledger::Removal;
 
@@ -786,6 +786,7 @@ fn build_with(
         sub_memo: HashMap::new(),
     };
     b.init(locked)?;
+    b.drop_unreached_handlers()?;
     b.find_monitors(plain, locked)?;
     b.real_keys = b.keys.lists.len();
     let plans = b.plan_keys()?;
@@ -855,6 +856,153 @@ impl Builder<'_, '_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Removes the handlers no exception reaches once a `NewInstance` prints as part of the
+    /// `new` expression at its `<init>`: R8 splits a range between the two, so that a block
+    /// may cover nothing but the allocation, and allocating throws only an `Error`. Such a
+    /// handler goes, with the code only it leads to, when it catches subclasses of
+    /// `Exception`, or when the handler that covers the `<init>`, where the allocation
+    /// prints, does the same with the exception ([`Self::same_handler`]).
+    fn drop_unreached_handlers(&mut self) -> Result<()> {
+        for h in self.handlers() {
+            let preds = self.cx.block(h)?.preds.clone();
+            self.cx.charge(preds.len() as u64 + 1)?;
+            let mut reached = false;
+            for p in &preds {
+                let covered = p.block.index();
+                let dexrs_ir::EdgeKind::Catch(ty) = p.edge else {
+                    reached = true;
+                    break;
+                };
+                if self.block_key.get(covered).copied().flatten().is_some()
+                    || !self.unreached_by_allocation(h, ty, p.block)?
+                {
+                    reached = true;
+                    break;
+                }
+            }
+            if reached {
+                continue;
+            }
+            for b in self.dominated_except(h, &|_| false)? {
+                self.cx.ledger.handler_blocks.push(b);
+                let Some(n) = self.entry_node.get(b.index()).copied().flatten() else {
+                    continue;
+                };
+                if let Some(l) = self.live.get_mut(n) {
+                    *l = false;
+                }
+                for e in self.cx.normal_edges(b)? {
+                    let to = self.cx.edge_target(e)?;
+                    if let Some(set) = self.preds.get_mut(to.index()) {
+                        set.remove(&n);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether no exception of the allocations of block `b`, which holds no other code that
+    /// can throw, needs handler `h`, which catches `ty` there.
+    fn unreached_by_allocation(
+        &mut self,
+        h: BlockId,
+        ty: Option<TypeId>,
+        b: BlockId,
+    ) -> Result<bool> {
+        let program = self.cx.program;
+        let exception = program.symbols().lookup_type("Ljava/lang/Exception;");
+        let no_error = |t: Option<TypeId>| {
+            t.zip(exception)
+                .is_some_and(|(t, e)| program.is_subtype(t, e) == Subtype::Yes)
+        };
+        if no_error(ty) {
+            return Ok(true);
+        }
+        let ir = self.cx.ir;
+        for &i in &self.cx.block(b)?.insts {
+            let Op::NewInstance { dst, .. } = self.cx.inst(i)?.op else {
+                continue;
+            };
+            self.cx.charge(ir.insts.len() as u64)?;
+            let mut inits = 0;
+            for q in ir.block_ids() {
+                let block = self.cx.block(q)?;
+                let init = block.insts.iter().any(|&x| {
+                    ir.inst(x)
+                        .and_then(|x| crate::cx::init_receiver(ir, program.symbols(), &x.op))
+                        .is_some_and(|(recv, _)| recv == dst)
+                });
+                if !init {
+                    continue;
+                }
+                inits += 1;
+                let first = block.catches.iter().find(|c| !no_error(c.ty));
+                let same = first.is_some_and(|c| c.ty == ty)
+                    && self.same_handler(h, first.map_or(h, |c| c.handler))?;
+                if !same {
+                    return Ok(false);
+                }
+            }
+            if inits == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether handlers `a` and `b` do the same with their exception: each only goes on to
+    /// one block, whose phis take the exception of each, or one value, from both.
+    fn same_handler(&self, a: BlockId, b: BlockId) -> Result<bool> {
+        if a == b {
+            return Ok(true);
+        }
+        let (x, y) = (self.cx.block(a)?, self.cx.block(b)?);
+        let quiet = |blk: &dexrs_ir::Block| {
+            blk.catches.is_empty()
+                && blk.insts.iter().all(|&i| {
+                    self.cx.ir.inst(i).is_some_and(|i| {
+                        i.op.is_exception()
+                            || matches!(i.op, Op::Const { .. }) && !crate::cx::op_may_throw(&i.op)
+                    })
+                })
+        };
+        let (Terminator::Goto(to), Terminator::Goto(other)) = (x.term, y.term) else {
+            return Ok(false);
+        };
+        if to != other || !quiet(x) || !quiet(y) {
+            return Ok(false);
+        }
+        let mut from: Vec<Vec<PhiCopy>> = Vec::new();
+        for h in [a, b] {
+            let mut copies = Vec::new();
+            for e in self.cx.normal_edges(h)? {
+                copies.extend(self.cx.edge_copies(e)?);
+            }
+            from.push(copies);
+        }
+        let [from_a, from_b] = from.as_slice() else {
+            return Ok(false);
+        };
+        let constant = |v: ValueId| {
+            self.cx
+                .ir
+                .value(v)
+                .and_then(|v| v.def.inst())
+                .and_then(|i| self.cx.ir.inst(i))
+                .and_then(|i| match i.op {
+                    Op::Const { value, .. } => Some(value),
+                    _ => None,
+                })
+        };
+        let (ea, eb) = (self.cx.exception_value(a), self.cx.exception_value(b));
+        Ok(from_a.iter().zip(from_b).all(|(p, q)| {
+            p.src == q.src
+                || Some(p.src) == ea && Some(q.src) == eb
+                || constant(p.src).is_some_and(|c| constant(q.src) == Some(c))
+        }))
     }
 
     /// Whether uncovered block `b` throws nothing but through a `MonitorExit` that
@@ -2384,6 +2532,53 @@ impl Builder<'_, '_, '_> {
         Ok(r)
     }
 
+    /// Clause region `region` of a `try` in chain `parent`, all of whose code throws to that
+    /// chain: `region` itself, or `region` without the code that throws elsewhere and all it
+    /// leads to there, which then follows the statement (the copy of an outer `finally` body
+    /// and the `return` a clause ends with, which only that clause reaches). `None` when that
+    /// code is the clause's entry or leads back into the clause's chain.
+    fn without_exit_tail(&mut self, region: Region, parent: KeyId) -> Result<Option<Region>> {
+        let escape = |b: &Self, n: NodeId| b.nodes.get(n).and_then(|x| x.escape);
+        let mut stack: Vec<NodeId> = region
+            .nodes
+            .iter()
+            .copied()
+            .filter(|&n| escape(self, n).is_some_and(|q| q != parent))
+            .collect();
+        if stack.is_empty() {
+            return Ok(Some(region));
+        }
+        let inside: BTreeSet<NodeId> = region.nodes.iter().copied().collect();
+        let mut tail: BTreeSet<NodeId> = stack.iter().copied().collect();
+        while let Some(n) = stack.pop() {
+            if n == region.entry || escape(self, n) == Some(parent) {
+                return Ok(None);
+            }
+            let succs = self
+                .nodes
+                .get(n)
+                .map(|x| x.succs.clone())
+                .unwrap_or_default();
+            self.cx.charge(succs.len() as u64 + 1)?;
+            for e in succs {
+                let to = self.cx.edge_target(e)?;
+                if let Some(t) = self.live_at(to).filter(|t| inside.contains(t)) {
+                    if tail.insert(t) {
+                        stack.push(t);
+                    }
+                }
+            }
+        }
+        Ok(Some(Region {
+            entry: region.entry,
+            nodes: region
+                .nodes
+                .into_iter()
+                .filter(|n| !tail.contains(n))
+                .collect(),
+        }))
+    }
+
     /// Groups the own entries of a key into catch clauses: consecutive entries with one
     /// handler share a clause when their types are provably unrelated (a multi-catch);
     /// otherwise each gets its own clause.
@@ -2526,17 +2721,12 @@ impl Builder<'_, '_, '_> {
                 // A catch clause lies inside the chain enclosing its try: whatever escapes
                 // its code must propagate with that chain, or the printed nesting would
                 // catch (or let escape) exceptions the bytecode does not.
-                if region.nodes.iter().any(|&n| {
-                    self.nodes
-                        .get(n)
-                        .and_then(|x| x.escape)
-                        .is_some_and(|q| q != plan.parent)
-                }) {
-                    return Err(Error::TryNesting {
+                let region = self
+                    .without_exit_tail(region, plan.parent)?
+                    .ok_or(Error::TryNesting {
                         block: *h,
                         why: "a catch clause holds code that throws to a chain other than the one enclosing its try",
-                    });
-                }
+                    })?;
                 set.extend(region.nodes.iter().copied());
                 clauses.push(ClauseNode {
                     types: types.clone(),
