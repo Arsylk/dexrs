@@ -2795,7 +2795,10 @@ fn is_suspend_function_inner(
         if overrides_suspend_in_supertypes(program, kp, lift, def, m, visited, visits, depth) {
             return true;
         }
-        if !mdef.access.is_bridge() && has_suspend_jvm_signature(program, kp, m) {
+        // kotlinc marks a function that only forwards to its supertype's `bridge` too, but the
+        // bridge proper is synthetic.
+        let is_bridge = mdef.access.is_bridge() && mdef.access.is_synthetic();
+        if !is_bridge && has_suspend_jvm_signature(program, kp, m) {
             let my_arity = shape::signature(program, m).map(|(ps, _)| ps.len());
             for bm in &def.methods {
                 if bm.access.is_bridge()
