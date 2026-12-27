@@ -82,7 +82,8 @@ it records all of these (`docs/PLUGINS.md` §3.2).
   `Outer$N` (synthetic, final, source file `D8$$SyntheticClass`), its
   constructor tag classes `Outer-IA` (referenced only from prototypes) and
   `$$ExternalSyntheticLambdaN` classes *(no fixture)* find their unit. Rule (2) is applied
-  repeatedly in `ClassId` order until no class moves. A class without
+  repeatedly in `ClassId` order until no class moves; a supertype of the unit's
+  top-level class never joins, since no class can extend its own member. A class without
   enclosing annotations whose superclass is an `ACC_ENUM` program class joins
   its superclass's unit when it is `ACC_ENUM` itself or when every call of
   its constructors, other than its own `this(..)`, lies in a method of that

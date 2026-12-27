@@ -10,7 +10,7 @@ use dexrs_format::{
     AccessFlags, CallSiteIdx, ClassDefIdx, ClassDefItem, Dex, EncodedMethod, FieldIdx, MethodIdx,
     Offset, ProtoIdx, StringIdx, TableKind, TypeIdx,
 };
-use dexrs_insn::{CodeUnit, RefKind};
+use dexrs_insn::{CodeUnit, Opcode, RefKind};
 
 use crate::classset::ClassSet;
 use crate::error::{Error, Result};
@@ -214,7 +214,9 @@ impl MethodDef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassDef {
     /// The class. A definition that lost to an earlier one of the same type
-    /// (see [`Program::shadowed`]) carries the winner's id.
+    /// (see [`Program::shadowed`]) carries the winner's id, one that lost to
+    /// the framework class it stands in for (see [`Program::finish`]) an id
+    /// no class has.
     pub id: ClassId,
     /// The class's type.
     pub ty: TypeId,
@@ -1164,12 +1166,20 @@ impl<'a> Program<'a> {
     /// resolution uses. No entry can be added afterwards. Calling it again
     /// does nothing.
     ///
+    /// A class D8 wrote only as a stand-in for a class of the framework set
+    /// loses to the set's class: on Android the boot class path wins too.
+    /// D8 adds one for each class of a newer API level that the program
+    /// extends or implements, so that older devices fail with a
+    /// `NoClassDefFoundError`. No class id names it afterwards, and the ids
+    /// of the classes after it move down.
+    ///
     /// Fails only when a table of the model outgrows its 32-bit ids.
     pub fn finish(&mut self) -> Result<()> {
         if self.finished {
             return Ok(());
         }
         if let Some(set) = self.framework {
+            self.drop_platform_stubs(set);
             self.fw = FwTable::join(&mut self.symbols, &self.classes, set)?;
             // Intern the element class descriptor of every array type (`[LFoo;` -> `LFoo;`)
             // so downstream consumers can always name the element of any interned array type
@@ -1244,6 +1254,111 @@ impl<'a> Program<'a> {
         self.anomalies.extend(anomalies);
         self.finished = true;
         Ok(())
+    }
+
+    /// Takes the class id from every platform stub ([`is_platform_stub`](Self::is_platform_stub))
+    /// of a class of `set`, all of whose definitions are stubs, and closes the gaps.
+    fn drop_platform_stubs(&mut self, set: &ClassSet) {
+        let mut stubs = vec![false; self.classes.winners.len()];
+        for (id, &at) in self.classes.winners.iter().enumerate() {
+            let class = ClassId(id as u32);
+            let stub = self.classes.defs.get(at as usize).is_some_and(|d| {
+                self.is_platform_stub(d)
+                    && self.shadowed(class).all(|s| self.is_platform_stub(s))
+                    && set.find(self.symbols.type_desc(d.ty)).is_some()
+            });
+            if let Some(slot) = stubs.get_mut(id) {
+                *slot = stub;
+            }
+        }
+        if !stubs.contains(&true) {
+            return;
+        }
+        // The new id of every class, `None` for a dropped one.
+        let mut next = 0;
+        let moved: Vec<Option<ClassId>> = stubs
+            .iter()
+            .map(|&stub| {
+                (!stub).then(|| {
+                    next += 1;
+                    ClassId(next - 1)
+                })
+            })
+            .collect();
+        let new_id = |id: ClassId| moved.get(id.index()).copied().flatten();
+        let Classes {
+            defs,
+            winners,
+            by_type,
+            shadows,
+            ..
+        } = &mut self.classes;
+        for d in defs.iter_mut() {
+            d.id = new_id(d.id).unwrap_or(ClassId(u32::MAX));
+        }
+        for tag in by_type.iter_mut().filter(|t| **t != 0) {
+            *tag = new_id(ClassId(*tag - 1)).map_or(0, |c| c.0 + 1);
+        }
+        let mut keep = stubs.iter().map(|stub| !stub);
+        winners.retain(|_| keep.next().unwrap_or(true));
+        shadows.retain_mut(|(class, _)| match new_id(*class) {
+            Some(c) => {
+                *class = c;
+                true
+            }
+            None => false,
+        });
+        self.anomalies.retain_mut(|a| match a {
+            Anomaly::DuplicateClass { class, .. } => match new_id(*class) {
+                Some(c) => {
+                    *class = c;
+                    true
+                }
+                None => false,
+            },
+            _ => true,
+        });
+        // An index built before `finish` counts classes that are gone.
+        if self.xrefs.is_some() {
+            self.build_xrefs();
+        }
+    }
+
+    /// Whether `def` is a class D8 writes as a stand-in for a platform class of a newer API
+    /// level: a synthetic subclass of `Object` without interfaces, whose one member is a
+    /// `<clinit>` that throws a new `NoClassDefFoundError`.
+    fn is_platform_stub(&self, def: &ClassDef) -> bool {
+        const CODE: [Opcode; 3] = [Opcode::NewInstance, Opcode::InvokeDirect, Opcode::Throw];
+        let ([m], [], []) = (&*def.methods, &*def.fields, &*def.interfaces) else {
+            return false;
+        };
+        let clinit = self
+            .symbols
+            .get_method(m.id)
+            .is_some_and(|s| self.symbols.string(s.name) == "<clinit>");
+        if !def.access.is_synthetic() || def.superclass != Some(self.object) || !clinit {
+            return false;
+        }
+        let (Some(dex), Some(map)) = (self.get_dex(def.dex), self.dex_map(def.dex)) else {
+            return false;
+        };
+        let Some(Ok(code)) = m.code.map(|off| dex.code(off)) else {
+            return false;
+        };
+        let mut insns = dexrs_insn::insns(code.insns);
+        let thrown = CODE.iter().all(|&op| {
+            let Some(Ok(insn)) = insns.next() else {
+                return false;
+            };
+            let error = match insn.index() {
+                Some((RefKind::Type, t)) => map.ty(TypeIdx(t)).is_some_and(|t| {
+                    self.symbols.type_desc(t) == "Ljava/lang/NoClassDefFoundError;"
+                }),
+                _ => true,
+            };
+            insn.opcode() == op && error
+        });
+        thrown && insns.next().is_none()
     }
 
     /// Monotonic, process-unique identifier for this [`Program`] instance.

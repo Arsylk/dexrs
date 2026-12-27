@@ -947,4 +947,60 @@ mod tests {
         // The static block stays: the constant would make `f` a constant variable.
         assert!(out.text.contains("static {"), "{}", out.text);
     }
+
+    /// D8 adds a stand-in for a platform class of a newer API level that the program extends.
+    /// The platform's class is meant, and a stand-in for a class no framework set has is no
+    /// member of its subclass, which could not extend it then.
+    #[test]
+    fn a_stand_in_for_a_platform_class_is_no_member_of_its_subclass() {
+        let stub = |name: &str| {
+            format!(
+                ".class public synthetic L{name};\n.super Ljava/lang/Object;\n\
+                 .method static synthetic constructor <clinit>()V\n    .registers 1\n    \
+                 new-instance v0, Ljava/lang/NoClassDefFoundError;\n    invoke-direct {{v0}}, \
+                 Ljava/lang/NoClassDefFoundError;-><init>()V\n    throw v0\n.end method\n"
+            )
+        };
+        let user = |name: &str, sup: &str| {
+            format!(
+                ".class public L{name};\n.super L{sup};\n.method public constructor \
+                 <init>()V\n    .registers 1\n    invoke-direct {{p0}}, L{sup};-><init>()V\n    \
+                 return-void\n.end method\n"
+            )
+        };
+        let known = "android/app/AppComponentFactory";
+        let classes = [
+            ("Known.smali".to_owned(), stub(known)),
+            ("New.smali".to_owned(), stub("android/app/NoSuchClass")),
+            ("A.smali".to_owned(), user("st/A", known)),
+            (
+                "B.smali".to_owned(),
+                user("st/B", "android/app/NoSuchClass"),
+            ),
+        ];
+        let Some((_scratch, dex)) = common::smali::assemble("platform-stubs", &classes) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let ty = |d: &str| program.symbols().lookup_type(d).unwrap();
+        let platform = ty("Landroid/app/AppComponentFactory;");
+        assert!(program.is_framework(platform) && !program.is_defined(platform));
+        assert_eq!(program.class_count(), 3);
+        for c in program.classes() {
+            assert_eq!(program.class_id(c.ty), Some(c.id));
+        }
+        let opts = DecompileOptions::default();
+        let plan = dexrs_decompile::plan(&program, &opts, &dexrs_decompile::Hooks::none());
+        for (class, sup) in [("st/A", "AppComponentFactory"), ("st/B", "NoSuchClass")] {
+            let out = unit_of(&program, &plan, class, &opts);
+            assert!(
+                out.text.contains(&format!("extends {sup} {{")),
+                "{}",
+                out.text
+            );
+            assert!(!out.text.contains(&format!("class {sup}")), "{}", out.text);
+        }
+    }
 }

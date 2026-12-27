@@ -79,6 +79,11 @@ was read from, for the format layer's per-method readers (debug info, local
 variables), so nothing walks the class data again. `FieldDef` has the same
 `index_in_class_data`, which static values and hidden-API flags follow.
 
+`finish` drops the classes D8 wrote as stand-ins for platform classes of a newer API level: a
+synthetic subclass of `Object` whose one member is a `<clinit>` that throws a new
+`NoClassDefFoundError`, when the framework set has the class. On Android the boot class path wins as
+well. The set's class then answers everywhere, and class ids stay dense.
+
 `Program::new()` interns `java.lang.Object` (`object_type()`, the root of every
 hierarchy and the fallback of `join`) and `java.lang.Throwable`
 (`throwable_type()`, the exception type of a catch-all handler) before any

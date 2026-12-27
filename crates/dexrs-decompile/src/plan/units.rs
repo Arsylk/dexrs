@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_idioms::{DeclRefs, RefKey, UnitParts, referring_classes};
 use dexrs_kotlin::{KotlinProgram, RuntimeRole, StrippedKotlinMode};
-use dexrs_model::{ClassId, Enclosing, MethodId, Program, TypeId};
+use dexrs_model::{ClassId, Enclosing, MethodId, Program, Subtype, TypeId};
 use rayon::prelude::*;
 
 /// What a class's unit membership rests on.
@@ -229,6 +229,12 @@ pub(crate) fn memberships(
         let (Some(t), false) = (target, several) else {
             continue;
         };
+        // A class cannot extend or implement its own member (JLS §8.1.4).
+        if program.is_subtype(program.class_by_id(t).ty, program.class_by_id(own).ty)
+            == Subtype::Yes
+        {
+            continue;
+        }
         if let Some(slot) = joined.get_mut(k) {
             *slot = true;
         }
