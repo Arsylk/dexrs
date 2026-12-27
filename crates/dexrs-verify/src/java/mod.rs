@@ -5,6 +5,7 @@
 //! `ExprKind::Lambda::origin`, field initialisers, enum constants, record members, inner/anonymous
 //! dropped constructor parameters, and legalise helpers).
 
+mod branch_call;
 pub(crate) mod expr;
 pub(crate) mod lower;
 
@@ -73,6 +74,9 @@ pub(crate) struct JavaUnitCx<'a> {
     /// The printed field that keeps the array of an enum's constants, assigned `values()`
     /// (`JavaFold::EnumArray`).
     pub(crate) enum_arrays: BTreeMap<ClassId, FieldId>,
+    /// The bodies of the constructors whose first call stands for one in each branch of
+    /// the statements after it (`JavaFold::BranchedCall`), with the call back there.
+    pub(crate) branched_calls: BTreeMap<MethodId, Vec<Stmt>>,
     /// Folded field initialisers per target method (`<clinit>` or `<init>`), in class declaration
     /// order.
     pub(crate) field_inits_for: BTreeMap<MethodId, Vec<FieldId>>,
@@ -137,6 +141,7 @@ impl<'a> JavaUnitCx<'a> {
         let mut synth_by_key = BTreeMap::new();
         let mut ctor_folds: BTreeMap<MethodId, (Vec<u32>, Vec<FieldId>)> = BTreeMap::new();
         let mut enum_arrays: BTreeMap<ClassId, FieldId> = BTreeMap::new();
+        let mut branched_calls: BTreeMap<MethodId, Vec<Stmt>> = BTreeMap::new();
         let mut enum_ctors: BTreeMap<MethodId, (Option<u32>, Option<u32>)> = BTreeMap::new();
         let mut field_inits_for: BTreeMap<MethodId, Vec<FieldId>> = BTreeMap::new();
         let mut enum_folds: BTreeMap<ClassId, Vec<(FieldId, MethodId)>> = BTreeMap::new();
@@ -191,6 +196,14 @@ impl<'a> JavaUnitCx<'a> {
                     }
                     JavaFold::EnumConstant { field, ctor } => {
                         enum_folds.entry(c.id).or_default().push((*field, *ctor));
+                    }
+                    JavaFold::BranchedCall { ctor, stored } => {
+                        let body = c.methods().find(|m| m.id == *ctor);
+                        if let Some(stmts) =
+                            body.and_then(|m| branch_call::branch_call(&m.body.stmts, stored))
+                        {
+                            branched_calls.insert(*ctor, stmts);
+                        }
                     }
                     JavaFold::EnumArray { field } => {
                         enum_arrays.insert(c.id, *field);
@@ -412,6 +425,7 @@ impl<'a> JavaUnitCx<'a> {
             ctor_folds,
             enum_ctors,
             enum_arrays,
+            branched_calls,
             field_inits_for,
             enum_folds,
             outer_field,

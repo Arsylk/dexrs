@@ -88,6 +88,10 @@ re-lowering of a printed fixture method equals that method's d8 IR. In outline:
   inner-classes pass recorded them, a lambda as the creation its fold recorded (`new C(..)`
   of the folded d8 class, or the `invoke-custom` it came from, `ExprKind::Lambda`'s `origin`)
   with its body lowered into the implementation method or the class's interface method. The
+  Java records are `JavaFold`'s: an enum constructor's name and ordinal at the
+  parameters R8 left them (`EnumCtor`), the printed field that keeps an enum's array
+  (`EnumArray`), and one constructor call for those of the branches after it
+  (`BranchedCall`: back in each branch with the arguments its test chooses). The other
   records are `docs/KOTLIN.md` §8's, which K1 adds to the Java nodes and the `COMMON` passes
   fill, Java output unchanged;
 - legalise's helpers by what they do: `throw dexrs$sneaky(e)` as `throw e`, `dexrs$pre(x)` as
@@ -267,7 +271,11 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
     "release `m` and rethrow", and the catch edges into it are compared on the blocks that
     can throw, which is all R8 keeps them on.
 13. **Catch lists.** A block's catch list is compared modulo shadowing, as the structurer
-    compares them (an entry an earlier entry of the list catches entirely is dropped).
+    compares them (an entry an earlier entry of the list catches entirely is dropped). A
+    block that cannot throw has none: nothing in it can, or only accesses of an object that
+    is not null on any path there (`this`; and, in a second attempt at a method the first
+    one rejects, one accessed before or found not null by a test), which R8 leaves out of its
+    ranges and javac covers.
 14. **Kotlin equality and concatenation.** A call of the `areEqual(Object, Object)` role
     whose operands both have one enum type (by each side's own typing) is the reference
     comparison `a == b`, since `Enum.equals` is final and is identity; this is the form

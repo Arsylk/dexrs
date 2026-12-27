@@ -1057,6 +1057,9 @@ type PureSuperCtorKey = (Option<TypeId>, MethodId, u8);
 /// `verify_unit` call (where `input.reference` is one fixed closure).
 #[derive(Default)]
 pub(crate) struct UnitCanonCache {
+    /// Whether accesses of objects surely not null count as code that cannot throw
+    /// (§3.13): the second attempt at a method the first rejects.
+    pub(crate) non_null: std::cell::Cell<bool>,
     accessors: RefCell<HashMap<MethodId, Option<AccessorBody>, FxBuildHasher>>,
     callee_null_check: RefCell<HashMap<(MethodId, usize), bool, FxBuildHasher>>,
     pure_super_ctor: RefCell<HashMap<PureSuperCtorKey, bool, FxBuildHasher>>,
@@ -14767,8 +14770,9 @@ fn extract_str_equals_branch(
 }
 
 /// Exact field-access canonicalisations:
-/// 1. Dominated duplicate reads of a `static final` field outside `<clinit>` reuse the first read
-///    (e.g. d8 release/R8 caching `$assertionsDisabled` across multiple `assert` statements).
+/// 1. Dominated duplicate reads of a `static final` field reuse the first read (e.g. d8
+///    release/R8 caching `$assertionsDisabled` across multiple `assert` statements); inside
+///    `<clinit>`, of a field of another class only (an enum's constants sharing an argument).
 /// 2. Inside `<clinit>`, an immediate `StaticGet(f)` after `StaticPut(f, v)` on the class's own
 ///    field (with no intervening calls or writes) reuses `v`.
 /// 3. Consecutive independent `InstancePut`s onto `this` into distinct fields of `calling_class`
@@ -14784,14 +14788,16 @@ fn canonicalise_field_accesses(
     let mut changed = false;
     let symbols = ctx.program.symbols();
 
-    // 1. Dominated `static final` `StaticGet` CSE (outside `<clinit>`).
-    if !ctx.is_clinit {
+    // 1. Dominated `static final` `StaticGet` CSE: once its class is initialised, or is being
+    //    initialised by a caller of this method, nothing this method runs writes it.
+    {
         let is_static_final = |field: &CanonField| -> bool {
             let CanonField::Defined(fid) = field else {
                 return false;
             };
             ctx.program
                 .field_def(*fid)
+                .filter(|(cls, _)| !ctx.is_clinit || Some(cls.ty) != ctx.calling_class)
                 .and_then(|(cls, idx)| cls.fields.get(idx))
                 .is_some_and(|fd| fd.access.is_static() && fd.access.is_final())
         };
@@ -15937,6 +15943,178 @@ fn trim_handler_phis_for_catches(
     }
 }
 
+/// The field reads, field stores and array lengths, by block and position, of the blocks
+/// with handlers whose object is surely not null there: on every path to them it was
+/// accessed since it was defined, or found not null by a test. Such an access cannot throw,
+/// so R8 leaves it out of the ranges of the handlers around it, while javac covers it
+/// (§3.13). A must-analysis over the blocks, at most 64 objects at a time.
+fn accesses_of_non_null(c: &CanonIr, fuel: &mut Fuel) -> Option<BTreeSet<(usize, usize)>> {
+    let accessed = |op: &CanonOp| match op {
+        CanonOp::InstanceGet {
+            obj: CanonOperand::Val(v),
+            field: CanonField::Defined(_),
+            ..
+        }
+        | CanonOp::InstancePut {
+            obj: CanonOperand::Val(v),
+            field: CanonField::Defined(_),
+            ..
+        }
+        | CanonOp::ArrayLength {
+            array: CanonOperand::Val(v),
+            ..
+        } => Some(*v),
+        _ => None,
+    };
+    let mut wanted: Vec<CanonValueId> = Vec::new();
+    for b in &c.blocks {
+        // Only a block with nothing else that throws can lose its handlers.
+        if b.catches.is_empty() || matches!(b.term, CanonTerm::Throw(_)) {
+            continue;
+        }
+        fuel.consume(b.insts.len() as u64 + 1).ok()?;
+        let objects = b
+            .insts
+            .iter()
+            .filter(|i| i.op.can_throw())
+            .map(|i| accessed(&i.op))
+            .collect::<Option<Vec<_>>>();
+        for v in objects.into_iter().flatten() {
+            if !wanted.contains(&v) && wanted.len() < 64 {
+                wanted.push(v);
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    if wanted.is_empty() {
+        return Some(out);
+    }
+    let bit = |o: &CanonOperand| match o {
+        CanonOperand::Val(v) => wanted
+            .iter()
+            .position(|w| w == v)
+            .map_or(0u64, |k| 1u64 << k),
+        CanonOperand::Const(_) => 0,
+    };
+    // The objects an operation dereferences: after it they are not null.
+    let proves = |op: &CanonOp| match op {
+        CanonOp::InstanceGet { obj, .. }
+        | CanonOp::InstancePut { obj, .. }
+        | CanonOp::MonitorEnter { obj }
+        | CanonOp::MonitorExit { obj }
+        | CanonOp::NullCheck { obj } => bit(obj),
+        CanonOp::ArrayLength { array, .. }
+        | CanonOp::ArrayGet { array, .. }
+        | CanonOp::ArrayPut { array, .. } => bit(array),
+        CanonOp::Invoke { kind, args, .. }
+            if !matches!(
+                kind,
+                CanonInvokeKind::Static | CanonInvokeKind::Custom | CanonInvokeKind::Polymorphic
+            ) =>
+        {
+            args.first().map_or(0, bit)
+        }
+        _ => 0,
+    };
+    // Per block: what it defines, and what it has proved at its end.
+    let mut defined = vec![0u64; c.blocks.len()];
+    let mut proved = vec![0u64; c.blocks.len()];
+    for (bi, b) in c.blocks.iter().enumerate() {
+        fuel.consume(b.insts.len() as u64 + 1).ok()?;
+        let mut d = 0;
+        let mut p = 0;
+        for v in b.phis.iter().map(|x| x.dst).chain(b.exception) {
+            d |= bit(&CanonOperand::Val(v));
+        }
+        for i in &b.insts {
+            if let Some(v) = i.op.dst() {
+                d |= bit(&CanonOperand::Val(v));
+                if matches!(i.op, CanonOp::NewInstance { .. } | CanonOp::NewArray { .. }) {
+                    p |= bit(&CanonOperand::Val(v));
+                }
+            }
+            p |= proves(&i.op);
+        }
+        if let (Some(x), Some(y)) = (defined.get_mut(bi), proved.get_mut(bi)) {
+            *x = d;
+            *y = p;
+        }
+    }
+    let zero = |o: &CanonOperand| matches!(o, CanonOperand::Const(CanonConst::I32(0)));
+    let mut at_start = vec![u64::MAX; c.blocks.len()];
+    if let Some(e) = at_start.get_mut(c.entry.index()) {
+        *e = 0;
+    }
+    loop {
+        let mut grew = false;
+        for (bi, b) in c.blocks.iter().enumerate() {
+            fuel.consume(b.preds.len() as u64 + 1).ok()?;
+            if bi == c.entry.index() {
+                continue;
+            }
+            let mut all = u64::MAX;
+            for p in &b.preds {
+                let pi = p.block.index();
+                let (Some(&i), Some(&d), Some(&g), Some(pb)) = (
+                    at_start.get(pi),
+                    defined.get(pi),
+                    proved.get(pi),
+                    c.blocks.get(pi),
+                ) else {
+                    all = 0;
+                    continue;
+                };
+                let mut on_edge = i & !d;
+                if !p.is_catch {
+                    on_edge |= g;
+                    if let CanonTerm::If {
+                        pred: CanonPred::Int(cond @ (Cond::Eq | Cond::Ne)),
+                        lhs,
+                        rhs,
+                        then_,
+                        else_,
+                    } = &pb.term
+                    {
+                        let side = if *cond == Cond::Ne { then_ } else { else_ };
+                        if then_ != else_ && side.index() == bi {
+                            if zero(rhs) {
+                                on_edge |= bit(lhs);
+                            } else if zero(lhs) {
+                                on_edge |= bit(rhs);
+                            }
+                        }
+                    }
+                }
+                all &= on_edge;
+            }
+            if let Some(x) = at_start.get_mut(bi) {
+                if *x & all != *x {
+                    *x &= all;
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for (bi, b) in c.blocks.iter().enumerate() {
+        if b.catches.is_empty() || b.preds.is_empty() {
+            continue;
+        }
+        let mut now =
+            at_start.get(bi).copied().unwrap_or(0) & !defined.get(bi).copied().unwrap_or(0);
+        for (ii, i) in b.insts.iter().enumerate() {
+            let known = accessed(&i.op).map_or(0, |v| bit(&CanonOperand::Val(v)));
+            if known != 0 && now & known != 0 {
+                out.insert((bi, ii));
+            }
+            now |= proves(&i.op);
+        }
+    }
+    Some(out)
+}
+
 /// §3.12 (monitors) and §3.13 (catch lists modulo shadowing).
 fn canonicalise_catches_and_monitors(
     c: &mut CanonIr,
@@ -16001,11 +16179,20 @@ fn canonicalise_catches_and_monitors(
         }
         true
     };
+    let on_non_null = if ctx.unit_cache.is_some_and(|u| u.non_null.get()) {
+        accesses_of_non_null(c, fuel)?
+    } else {
+        BTreeSet::new()
+    };
     for bi in 0..c.blocks.len() {
         fuel.consume(1).ok()?;
         let bid = CanonBlockId(bi as u32);
         let Some(blk_info) = c.blocks.get(bi).map(|b| {
-            let can_throw = b.insts.iter().any(|i| op_can_throw(&i.op))
+            let can_throw = b
+                .insts
+                .iter()
+                .enumerate()
+                .any(|(ii, i)| op_can_throw(&i.op) && !on_non_null.contains(&(bi, ii)))
                 || matches!(b.term, CanonTerm::Throw(_));
             (can_throw, b.catches.is_empty())
         }) else {

@@ -529,10 +529,8 @@ fn plan(
             if facts.plan.aliases().field_name(facts.symbols(), f) != name.as_str() {
                 return Err("constant name differs from its field");
             }
-        } else {
-            if !declarable_constant_name(facts, c, &name, &constants) {
-                return Err("a constant without a field has a name Java cannot declare");
-            }
+        } else if !declarable_constant_name(facts, c, &name, &constants) {
+            return Err("a constant without a field has a name Java cannot declare");
         }
         if usize::try_from(ordinal).ok() != Some(k) {
             return Err("ordinal out of order");
@@ -2030,8 +2028,24 @@ fn literal_name(facts: &UnitFacts<'_>, e: &Expr) -> Option<String> {
         return None;
     }
     let mut writes = p.field_writes(f);
-    let clinit = writes.next()?.method;
     let class = util::field_class(facts, f);
+    let Some(clinit) = writes.next().map(|x| x.method) else {
+        // Never written: its static value, in a class without a static initialiser.
+        let c = p.class(class?)?;
+        let runs = c
+            .methods
+            .iter()
+            .any(|m| util::method_name(facts, m.id) == Some("<clinit>"));
+        if runs || c.superclass != Some(p.object_type()) {
+            return None;
+        }
+        return match p.field_decl(f)?.constant? {
+            dexrs_model::ProgramValue::String(s) => {
+                facts.symbols().get_string(s).map(str::to_owned)
+            }
+            _ => None,
+        };
+    };
     if writes.next().is_some()
         || util::method_class(facts, clinit) != class
         || util::method_name(facts, clinit) != Some("<clinit>")
@@ -2070,6 +2084,89 @@ fn literal_name(facts: &UnitFacts<'_>, e: &Expr) -> Option<String> {
         }
     }
     found
+}
+
+/// The arguments constructor `m` of an enum passes on when it is given `args`: its
+/// parameters and literals as they are, and a computation over them (Kotlin's `$default`
+/// constructor: `(mask & 1) == 0 ? z : false`, `z` a parameter or a static field) when the
+/// literals among `args` make it a constant choice, which the constant then passes directly.
+/// Passing them must do what evaluating `args` and then the delegation does, in that order.
+fn delegated(
+    facts: &UnitFacts<'_>,
+    m: &MethodAst,
+    args: &[Expr],
+    next_args: &[Expr],
+    decls: &Decls,
+) -> Result<Vec<Expr>, &'static str> {
+    let given: BTreeMap<LocalId, &Expr> = m.params.iter().map(|p| p.local).zip(args).collect();
+    let is_literal = |e: &Expr| matches!(util::strip_repairs(e).kind, ExprKind::Lit(_));
+    let literals: BTreeMap<LocalId, Expr> = given
+        .iter()
+        .filter(|(_, e)| is_literal(e))
+        .map(|(l, e)| (*l, (*e).clone()))
+        .collect();
+    let mut passed: Vec<Expr> = Vec::with_capacity(next_args.len());
+    let mut computes = false;
+    for a in next_args {
+        let mut ok = true;
+        let mut computed = false;
+        walk::for_each_expr_in(a, &mut |x| match &x.kind {
+            ExprKind::Local(l) => ok &= given.contains_key(l),
+            ExprKind::Lit(_) | ExprKind::Cast { .. } => {}
+            ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Cond { .. }
+            | ExprKind::Field { obj: None, .. } => {
+                computed = true;
+            }
+            _ => ok = false,
+        });
+        let mut a = a.clone();
+        if !ok || !util::subst_locals_expr(&mut a, &literals) {
+            return Err(COMPUTES);
+        }
+        if computed {
+            a = fold_choice(&a, 0).ok_or(COMPUTES)?;
+            computes = true;
+        }
+        passed.push(a);
+    }
+    let subst: BTreeMap<LocalId, Expr> = given.iter().map(|(l, e)| (*l, (*e).clone())).collect();
+    let mut mapped = passed.clone();
+    for a in &mut mapped {
+        if !util::subst_locals_expr(a, &subst) {
+            return Err(COMPUTES);
+        }
+    }
+    // Pure arguments may go or come in any order; others go on once each, in their order.
+    let known = facts.plan.known();
+    let pure = |e: &Expr| util::is_pure_value(known, e);
+    let kept: Vec<LocalId> = passed
+        .iter()
+        .filter_map(|a| walk::as_local(walk::strip_casts(a)))
+        .filter(|l| !given.get(l).is_some_and(|e| pure(e)))
+        .collect();
+    let effects: Vec<LocalId> = m
+        .params
+        .iter()
+        .map(|p| p.local)
+        .filter(|l| !given.get(l).is_some_and(|e| pure(e)))
+        .collect();
+    if !computes && kept == effects || args.iter().chain(&mapped).all(pure) {
+        return Ok(mapped);
+    }
+    let mut order = decls.fresh_like();
+    for (p, e) in m.params.iter().zip(args) {
+        order.declare(facts, p.local, e).map_err(|_| COMPUTES)?;
+    }
+    let list = Expr::synth(ExprKind::ArrayLit(passed), JType::Null);
+    match order.take(facts, &list, true) {
+        Ok(Expr {
+            kind: ExprKind::ArrayLit(mapped),
+            ..
+        }) => Ok(mapped),
+        _ => Err(COMPUTES),
+    }
 }
 
 /// The refusal of a constant whose delegating constructor computes what it passes on.
@@ -2251,56 +2348,7 @@ fn chain(
         else {
             return Err("constructor does more than delegate");
         };
-        let subst: BTreeMap<LocalId, Expr> = m
-            .params
-            .iter()
-            .map(|p| p.local)
-            .zip(args.iter().cloned())
-            .collect();
-        let mut mapped = Vec::with_capacity(next_args.len());
-        let mut folded = false;
-        for a in next_args {
-            let mut a = a.clone();
-            // Parameters and literals pass on as they are; a computation over them (Kotlin's
-            // `$default` constructor: `(mask & 1) == 0 ? z : false`) passes on when the
-            // constant's arguments make it a constant choice, which the constant then
-            // passes directly. Every argument of the creation must then be pure: the
-            // folded call evaluates only the ones it keeps.
-            let mut computed = false;
-            let mut ok = true;
-            walk::for_each_expr_in(&a, &mut |x| match &x.kind {
-                ExprKind::Local(l) => ok &= subst.contains_key(l),
-                ExprKind::Lit(_) | ExprKind::Cast { .. } => {}
-                ExprKind::Binary { .. }
-                | ExprKind::Unary { .. }
-                | ExprKind::Cond { .. }
-                | ExprKind::Field { obj: None, .. } => {
-                    computed = true;
-                }
-                _ => ok = false,
-            });
-            if !ok {
-                return Err(COMPUTES);
-            }
-            util::subst_locals_expr(&mut a, &subst);
-            if computed {
-                a = fold_choice(&a, 0).ok_or(COMPUTES)?;
-                folded = true;
-            }
-            mapped.push(a);
-        }
-        // The folded call evaluates only the arguments it keeps, and the static fields the
-        // delegation read where it read them.
-        let known = facts.plan.known();
-        if folded
-            && !(args
-                .iter()
-                .chain(&mapped)
-                .all(|x| util::is_pure_value(known, x))
-                || decls.delegates_in_order(facts, &args, &mapped))
-        {
-            return Err(COMPUTES);
-        }
+        let mapped = delegated(facts, m, &args, next_args, decls)?;
         // A tag argument for an access constructor (d8's null, R8's int) is dropped by the
         // next constructor's own call; keep everything and go on.
         ctor = *next;
@@ -2679,7 +2727,7 @@ pub fn recover_parts(
             continue;
         };
         let scope = crate::Scope::new(facts, ty);
-        let fits = out.ctors.contains(&creation.through)
+        let fits = (out.ctors.contains(&creation.through) || is_enum_ctor(facts, creation.through))
             && !creation.args.iter().any(reads_code_state)
             && creation
                 .args
@@ -2778,6 +2826,16 @@ fn computed_name(facts: &UnitFacts<'_>, e: &Expr) -> String {
             }
         }
     }
+    if let ExprKind::Field { obj: None, field } = &util::strip_repairs(e).kind {
+        if let (Some(class), Some(name)) = (
+            util::field_class(facts, *field),
+            util::field_name(facts, *field),
+        ) {
+            let class = util::desc(facts, class);
+            let class = class.trim_start_matches('L').trim_end_matches(';');
+            return format!("{WHAT}: {}.{name}", class.replace('/', "."));
+        }
+    }
     WHAT.to_owned()
 }
 
@@ -2847,29 +2905,25 @@ fn creations(
         {
             break;
         }
-        let (local, field, v) = match s {
-            Stmt::Declare {
-                local,
-                init: Some(v),
-            } => (Some(*local), None, v),
-            _ => match walk::as_assignment(s) {
-                Some((t, v)) => match walk::as_field(t) {
-                    Some((None, f)) if c.field(f).is_some_and(|d| d.access.is_enum()) => {
-                        (None, Some(f), v)
-                    }
-                    _ if matches!(util::strip_repairs(v).kind, ExprKind::NewArray { .. }) => {
-                        (None, None, v)
-                    }
-                    _ => {
-                        code = true;
-                        continue;
-                    }
-                },
-                None => {
-                    code = true;
-                    continue;
+        let (local, field, v) = if let Stmt::Declare {
+            local,
+            init: Some(v),
+        } = s
+        {
+            (Some(*local), None, v)
+        } else {
+            let stored = walk::as_assignment(s).and_then(|(t, v)| match walk::as_field(t) {
+                Some((None, f)) if c.field(f).is_some_and(|d| d.access.is_enum()) => {
+                    Some((Some(f), v))
                 }
-            },
+                _ => matches!(util::strip_repairs(v).kind, ExprKind::NewArray { .. })
+                    .then_some((None, v)),
+            });
+            let Some((field, v)) = stored else {
+                code = true;
+                continue;
+            };
+            (None, field, v)
         };
         let value = util::strip_repairs(v);
         // A constant through its local: `F = l;`, `T l2 = l;`.
@@ -2896,7 +2950,7 @@ fn creations(
                 .take(facts, value, false)
                 .and_then(|v| chain(unit, facts, w, c.ty, &v, &mut BTreeSet::new(), &mut decls))
                 .ok()
-                .filter(|k| ctors.contains_key(&k.through));
+                .filter(|k| ctors.contains_key(&k.through) || is_enum_ctor(facts, k.through));
             if let Some(l) = local {
                 holds.insert(l, out.list.len());
             }
@@ -2922,7 +2976,7 @@ fn creations(
                     .take(facts, x, false)
                     .and_then(|v| chain(unit, facts, w, c.ty, &v, &mut BTreeSet::new(), &mut decls))
                     .ok()
-                    .filter(|k| ctors.contains_key(&k.through));
+                    .filter(|k| ctors.contains_key(&k.through) || is_enum_ctor(facts, k.through));
                 out.list.push(Made {
                     field: None,
                     creation,

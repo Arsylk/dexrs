@@ -218,30 +218,16 @@ impl Decls {
         Ok(out)
     }
 
-    /// Whether the arguments `mapped` of the constructor a delegating one calls, computed
-    /// from the arguments `args` it is given, do what evaluating `args` and then the
-    /// delegation does: nothing but initialise classes, those of `args` first.
-    pub(super) fn delegates_in_order(
-        &mut self,
-        facts: &UnitFacts<'_>,
-        args: &[Expr],
-        mapped: &[Expr],
-    ) -> bool {
-        let mut inits = |list: &[Expr]| {
-            let mut atoms = Vec::new();
-            for a in list {
-                self.trace(facts, a, 0, &mut 0, false, &mut atoms, 0).ok()?;
-            }
-            let atoms = first_inits(&atoms, &mut self.inited.clone());
-            atoms
-                .iter()
-                .all(|a| matches!(a, Atom::Init(_)))
-                .then_some(atoms)
-        };
-        let (Some(before), Some(after)) = (inits(args), inits(mapped)) else {
-            return false;
-        };
-        after.starts_with(&before)
+    /// No declarations, with the classes these know to be initialised.
+    pub(super) fn fresh_like(&self) -> Self {
+        Self {
+            list: Vec::new(),
+            by_local: BTreeMap::new(),
+            fresh: 0,
+            inited: self.inited.clone(),
+            free: self.free.clone(),
+            bodies: self.bodies.clone(),
+        }
     }
 
     /// Whether no declaration a constant left where it is does anything, so that `<clinit>`

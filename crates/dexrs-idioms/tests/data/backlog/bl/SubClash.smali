@@ -20,3 +20,12 @@
     move-result-object v0
     return-object v0
 .end method
+
+# R8 inlined a method of the class into another: super on another instance, in an instance
+# method.
+.method public greetOther(Lbl/SubClash;I)Ljava/lang/String;
+    .registers 4
+    invoke-super {p1, p2}, Lbl/SupA;->greet(I)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method

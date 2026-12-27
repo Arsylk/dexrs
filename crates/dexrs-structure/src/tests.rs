@@ -1533,8 +1533,8 @@ fn arguments_computed_before_an_allocation_stay_out_of_its_new() {
 #[test]
 fn catch_clause_code_outside_the_enclosing_ranges_is_not_wrapped() {
     // try { a() } catch (ISE) { try { b() } catch (NFE) { c() } catch (IAE) { d() } }
-    //   catch (IAE) { d() }, where c() is covered by no range: no Java nesting gives it
-    //   that, so the method falls back instead of catching c()'s IAE.
+    //   catch (IAE) { d() }, where c() is covered by no range: the clause of ISE ends and
+    //   its code follows the statement, so that nothing catches c()'s IAE.
     let p = program("java-trycatch.dex");
     let (mut b, s, decl, _) = string_method(&p);
     let parse = method(&p, PARSE);
@@ -1568,10 +1568,21 @@ fn catch_clause_code_outside_the_enclosing_ranges_is_not_wrapped() {
     b.call(h2, parse, &[s], None);
     b.goto(h2, join);
     let ir = b.finish();
-    match run(&p, &ir, &decl, Tier::Expression) {
-        Err(e) => assert_eq!(e.reason(), "structure: try nesting", "{e}"),
-        Ok((_, text)) => panic!("printed a nesting the bytecode does not have:\n{text}"),
-    }
+    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
+    let at = |what: &str| {
+        text.find(what)
+            .unwrap_or_else(|| panic!("{what} not in\n{text}"))
+    };
+    // The try of b() and its clauses come after the whole statement of a().
+    let line = |i: usize| text.get(..i).unwrap().rsplit('\n').next().unwrap().len();
+    assert!(
+        at("catch (IllegalStateException") < at("catch (NumberFormatException"),
+        "{text}"
+    );
+    assert!(
+        line(at("catch (NumberFormatException")) < line(at("catch (IllegalStateException")),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2270,14 +2281,16 @@ fn long_catch_lists_are_bounded() {
     });
 }
 
-/// Covers block `x`, which cannot throw, by a handler no key names: every build of the
-/// region tree then fails at its end (`Error::ExceptionCycle`), so all of them run.
+/// Covers block `x` by a handler whose own code it covers: every build of the region tree
+/// then fails once its keys are split (`Error::ExceptionCycle`), so all of them run.
 fn fail_every_build(b: &mut Build, x: BlockId, thr: TypeId) {
     let hx = b.block();
+    let again = b.block();
     b.b.add_catch(x, Some(thr), hx);
-    exception(b, hx, thr);
-    let one = b.i32(hx, 1);
-    b.ret(hx, Some(one));
+    let e = exception(b, hx, thr);
+    b.goto(hx, again);
+    b.term(again, Terminator::Throw(e));
+    b.b.add_catch(again, Some(thr), hx);
 }
 
 #[test]
@@ -4980,7 +4993,8 @@ fn a_constant_kept_into_a_multi_catch_is_copied_once_per_block() {
     b.phi_args(j, r_phi, &[(b2, v), (h, held)]);
     let ir = b.finish();
     let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
-    assert!(text.contains(" | "), "{text}");
+    assert!(text.contains("int i = 0;"), "{text}");
+    assert!(text.contains("return i;"), "{text}");
 }
 
 #[test]
@@ -4994,7 +5008,7 @@ fn a_handler_only_an_allocation_reached_goes() {
         "Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V",
     );
     let ise = ty(&p, "Ljava/lang/IllegalStateException;");
-    let exc = ty(&p, "Ljava/lang/Exception;");
+    let exc = ty(&p, "Ljava/lang/IllegalArgumentException;");
     let [e, b1, b2, h1, h2, j] = std::array::from_fn(|_| b.block());
     b.goto(e, b1);
     let x = b.op(b1, TypeHint::Exact(ise), |dst| Op::NewInstance {
@@ -5025,7 +5039,7 @@ fn a_handler_only_an_allocation_reached_goes() {
     b.phi_args(j, phi, &[(h1, e1), (h2, e2)]);
     let ir = b.finish();
     let (st, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
-    assert_eq!(text.matches("catch (Exception").count(), 1, "{text}");
+    assert_eq!(text.matches("catch (").count(), 1, "{text}");
     assert!(st.ledger.handler_blocks.contains(&h1), "{text}");
 }
 
@@ -5040,7 +5054,7 @@ fn a_clause_ending_in_a_copy_of_an_outer_finally_nests_in_it() {
     let int = Some(TypeHint::Prim(Prim::Int));
     let (a, c) = (
         ty(&p, "Ljava/lang/NumberFormatException;"),
-        ty(&p, "Ljava/lang/Exception;"),
+        ty(&p, "Ljava/lang/IllegalStateException;"),
     );
     let [e, b1, b2, ha, ta, hc, bc, rc, hall] = std::array::from_fn(|_| b.block());
     b.goto(e, b1);
@@ -5069,7 +5083,7 @@ fn a_clause_ending_in_a_copy_of_an_outer_finally_nests_in_it() {
     let ir = b.finish();
     let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
     assert!(text.contains("catch (NumberFormatException"), "{text}");
-    assert!(text.contains("catch (Exception"), "{text}");
+    assert!(text.contains("catch (IllegalStateException"), "{text}");
 }
 
 // ---- declared types of variables without a debug type ----

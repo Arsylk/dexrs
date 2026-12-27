@@ -448,7 +448,12 @@ fn enum_fallback(
         };
         if let Some(ma) = ast.method_mut(m) {
             if ma.tier <= Tier::Statement {
-                if let Err(left) = shape.rewrite(cx, &mut ma.body.stmts) {
+                let rewritten = shape.rewrite(cx, &mut ma.body.stmts);
+                if rewritten.is_ok() && ma.body.stmts.is_empty() {
+                    ma.hidden
+                        .get_or_insert(HiddenReason::new(HideKind::EnumSupport));
+                }
+                if let Err(left) = rewritten {
                     forced.push((
                         m,
                         format!("class-level fallback: enum: {left}"),

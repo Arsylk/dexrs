@@ -951,6 +951,14 @@ pub enum JavaFold {
         /// The constructor called.
         ctor: MethodId,
     },
+    /// A constructor whose calls sat in the branches of tests of its parameters: the one
+    /// call it starts with stands for them, its arguments chosen by the same tests.
+    BranchedCall {
+        /// The constructor.
+        ctor: MethodId,
+        /// The object's own fields stored before the calls.
+        stored: Vec<FieldId>,
+    },
     /// The static field of an enum that keeps the array of its constants, for the code that
     /// reads it, and now holds `values()`.
     EnumArray {

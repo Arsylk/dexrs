@@ -401,6 +401,7 @@ fn context<'a, 'p>(
         vars: coalesce::Vars::default(),
         shared_inits: std::collections::HashMap::new(),
         inline_sync: std::collections::HashMap::new(),
+        second_try: false,
         non_null: std::cell::OnceCell::new(),
         users: None,
     })

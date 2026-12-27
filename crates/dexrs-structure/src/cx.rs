@@ -104,6 +104,10 @@ pub(crate) struct Cx<'a, 'p> {
     /// `synchronized` statements inside one block: each `MonitorEnter` with the
     /// `MonitorExit` that ends it.
     pub inline_sync: HashMap<InstId, InstId>,
+    /// Whether the region tree is built a second time, with the rules for what R8 does to
+    /// ranges and handlers ([`crate::hier::build`]); an uncovered access of an object known
+    /// not to be null then counts as code that cannot throw.
+    pub second_try: bool,
     /// Where values are known not to be null, built when first needed.
     pub non_null: std::cell::OnceCell<NonNull>,
     /// The readers of every value, built when `finally` recovery first needs them.
@@ -324,10 +328,13 @@ impl<'a> Cx<'a, '_> {
                 || match inst.op {
                     Op::InstanceGet { obj, .. }
                     | Op::InstancePut { obj, .. }
-                    | Op::ArrayLength { array: obj, .. } => self
-                        .non_null
-                        .get_or_init(|| NonNull::new(self.ir))
-                        .at(self.ir, &self.dom, obj, b, &here),
+                    | Op::ArrayLength { array: obj, .. } => {
+                        self.second_try
+                            && self
+                                .non_null
+                                .get_or_init(|| NonNull::new(self.ir))
+                                .at(self.ir, &self.dom, obj, b, &here)
+                    }
                     _ => false,
                 };
             here.extend(dereferenced(self.ir, &inst.op).map(|v| uncast(self.ir, v)));
@@ -569,17 +576,15 @@ fn dereferenced(ir: &MethodIr, op: &Op) -> Option<ValueId> {
         Op::ArrayLength { array, .. } | Op::ArrayGet { array, .. } | Op::ArrayPut { array, .. } => {
             Some(array)
         }
-        Op::Invoke { kind, args, .. }
-            if matches!(
-                kind,
+        Op::Invoke {
+            kind:
                 dexrs_ir::InvokeKind::Virtual
-                    | dexrs_ir::InvokeKind::Interface
-                    | dexrs_ir::InvokeKind::Direct
-                    | dexrs_ir::InvokeKind::Super
-            ) =>
-        {
-            ir.operands_of(args).first().copied()
-        }
+                | dexrs_ir::InvokeKind::Interface
+                | dexrs_ir::InvokeKind::Direct
+                | dexrs_ir::InvokeKind::Super,
+            args,
+            ..
+        } => ir.operands_of(args).first().copied(),
         _ => None,
     }
 }

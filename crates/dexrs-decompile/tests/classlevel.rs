@@ -151,7 +151,7 @@ mod tests {
                     "{}",
                     out.text
                 );
-                in_order(&out.text, &["GAMMA(", "ALPHA(", "BETA(", "\"body\""]);
+                in_order(&out.text, &["GAMMA", "ALPHA", "BETA", "\"body\""]);
             }
         });
     }
@@ -328,6 +328,32 @@ mod tests {
                 "{}",
                 out.text
             );
+        });
+    }
+
+    #[test]
+    fn an_enum_with_names_computed_at_run_time_keeps_its_arguments_and_constructor() {
+        with_dex(|program| {
+            let out = unit(program, "t/Nm", BTreeSet::new());
+            let c = common::class_named(program, "t/Nm");
+            let r = out.classes.iter().find(|r| r.class == c).unwrap();
+            assert_eq!(r.fallback, Some("enum"), "{}", out.text);
+            assert_eq!(r.fallback_reason.as_deref(), Some("name is no literal"));
+            in_order(
+                &out.text,
+                &[
+                    "name() is computed at run time: t.NmHelper.s(\"f00d\")",
+                    "LOW(7),",
+                    "s(\"beef\")",
+                    "HIGH(9);",
+                    "Nm(int ",
+                    "this.k = ",
+                ],
+            );
+            for m in ctors(program, "t/Nm") {
+                let r = out.methods.iter().find(|r| r.method == m).unwrap();
+                assert_eq!(r.tier, dexrs_ast::Tier::Expression, "{r:?}");
+            }
         });
     }
 

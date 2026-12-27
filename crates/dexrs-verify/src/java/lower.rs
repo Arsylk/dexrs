@@ -3025,7 +3025,8 @@ pub(crate) fn lower_method<'a>(
         }
     }
 
-    lowerer.lower_stmts(&m.body.stmts, fuel)?;
+    let stmts = cx.branched_calls.get(&m.id).unwrap_or(&m.body.stmts);
+    lowerer.lower_stmts(stmts, fuel)?;
 
     // Compact record constructor appends `this.c = c;` for each component before returning.
     if lowerer.ssa.current_block().is_some() && !lowerer.compact_record_stores.is_empty() {

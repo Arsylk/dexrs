@@ -1442,18 +1442,14 @@ fn d8_hoisted_enum_arguments_print_in_the_constants() {
             r.left(
                 ENUMS,
                 "Lr8/FT2;",
-                "a hoisted constant argument would initialise its class elsewhere"
+                "a constant's argument would be evaluated in another order than in the static initialiser"
             ),
             "{:?}",
             r.verdicts_of(ENUMS, "Lr8/FT2;")
         );
-        // JT2 stores its hoisted Integer.TYPE again after the constants: refused.
+        // JT2 stores its hoisted Integer.TYPE again after the constants: read there too.
         assert!(
-            r.left(
-                ENUMS,
-                "Lr8/JT2;",
-                "a hoisted constant argument is read after the constants"
-            ),
+            r.fired(ENUMS, "Lr8/JT2;", "enum constants recovered"),
             "{:?}",
             r.verdicts_of(ENUMS, "Lr8/JT2;")
         );

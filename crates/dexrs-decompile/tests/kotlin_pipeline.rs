@@ -238,7 +238,10 @@ mod tests {
                         match f {
                             JavaFold::CtorParams { .. } => ctor_folds += 1,
                             JavaFold::FieldInit { .. } => field_folds += 1,
-                            JavaFold::EnumConstant { .. } => {}
+                            JavaFold::EnumConstant { .. }
+                            | JavaFold::EnumCtor { .. }
+                            | JavaFold::EnumArray { .. }
+                            | JavaFold::BranchedCall { .. } => {}
                         }
                     }
                 }

@@ -135,8 +135,13 @@ is the contract for both. Read `docs/IR.md`,
      interfaces have no `<clinit>` but a bare `return-void`; and the
      arithmetic methods of `Integer`, `Long`, `Math`, `Float` and `Double`
      that every API level has, by exact prototype (`Long.signum(J)I`,
-     `Math.min(II)I`, ...). A field access on `this` cannot throw but never
-     crosses a release. A remaining `monitor-enter` whose entire locked region
+     `Math.min(II)I`, ...), and so does a division or remainder by a constant
+     other than zero. A field access on `this` cannot throw but never
+     crosses a release. R8 also leaves out of its ranges the field accesses and
+     array lengths of an object it knows is not null there (accessed before, or
+     found so by a test, on every path): when no tree forms, or one that keeps a
+     raw monitor, the tree is built again with those as code that cannot throw,
+     and stands when it keeps none. A remaining `monitor-enter` whose entire locked region
      has `escape == None` (ProGuard/R8 dropped the rethrow monitor handler
      because an inner `catch (Throwable)` swallows every exception and releases
      the lock) still forms a `synchronized` statement.
@@ -158,6 +163,12 @@ is the contract for both. Read `docs/IR.md`,
      a catch clause with its duplicates, which is correct, only longer.
      `try { try { B } catch .. } finally { F }` prints as `try { B } catch ..
      finally { F }` (JLS §14.20.2).
+   - *Handlers of an allocation.* A `NewInstance` prints in the `new` expression
+     at its `<init>`. A handler that covers nothing but such allocations (R8
+     splits a range between the two) is reached by nothing then: allocating
+     throws only an `Error`. It is removed with the code only it leads to when it
+     catches subclasses of `Exception`, or when the handler of the `<init>` for
+     the same type goes on to the same block with the same values.
    - *try.* Every other try range becomes a try region with its handlers as
      catch clauses, in handler order. A catch clause's parameter is the
      handler's `Exception` value itself and is never copied to another local
@@ -184,7 +195,10 @@ is the contract for both. Read `docs/IR.md`,
      a `try` body throws to exactly its key or not at all, and every block of
      a catch clause throws to exactly the chain enclosing its `try` or not at
      all; otherwise the printed nesting would catch, or let escape, what the
-     bytecode does not. A catch clause may hold `try` statements of its own:
+     bytecode does not. Code a clause ends with that throws elsewhere, with all
+     it leads to (the copy of an outer `finally` body before the clause's
+     `return`), follows the statement instead of ending the clause, unless it
+     leads back into the clause's chain. A catch clause may hold `try` statements of its own:
      when no build without this rule succeeds, the keys of the clause's code
      whose first handler the clause's handler dominates stand for the chain
      those statements lie in (their parents outwards, not past a

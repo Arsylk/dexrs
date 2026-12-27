@@ -360,7 +360,7 @@ impl ClassPass for Prologue {
             }
         }
         let mut plans: Vec<Plan> = Vec::new();
-        let mut hoists: Vec<(MethodId, Stmt, &'static str)> = Vec::new();
+        let mut hoists: Vec<(MethodId, Stmt, Vec<FieldId>, &'static str)> = Vec::new();
         for (ci, id) in branched {
             let Some(m) = w.method(id).and_then(|pos| util::method_at(unit, pos)) else {
                 continue;
@@ -372,13 +372,15 @@ impl ClassPass for Prologue {
                 return false;
             }
             let hoisted = hoist(facts, m, &mut chains, fuel)
-                .map(|c| (c, HOISTED))
-                .or_else(|_| {
+                .map(|c| (c, Vec::new(), HOISTED))
+                .or_else(|why| {
                     let c = unit.classes.get(ci).ok_or("no class")?;
-                    merged_call(facts, unit, c, m, &mut chains, fuel).map(|c| (c, MERGED))
+                    merged_call(facts, unit, c, m, &mut chains, fuel)
+                        .map(|(c, stored)| (c, stored, MERGED))
+                        .map_err(|_| why)
                 });
             match hoisted {
-                Ok((call, what)) => hoists.push((id, call, what)),
+                Ok((call, stored, what)) => hoists.push((id, call, stored, what)),
                 Err(why) => log.skipped(Self::NAME, MemberKey::Method(id), why),
             }
             if fuel.is_exhausted() {
@@ -404,13 +406,15 @@ impl ClassPass for Prologue {
                     if c.kind == dexrs_ast::JClassKind::Class && branched_calls(&m.body.stmts) =>
                 {
                     let hoisted = hoist(facts, m, &mut chains, fuel)
-                        .map(|c| (c, HOISTED))
-                        .or_else(|_| {
-                            merged_call(facts, unit, c, m, &mut chains, fuel).map(|c| (c, MERGED))
+                        .map(|c| (c, Vec::new(), HOISTED))
+                        .or_else(|why| {
+                            merged_call(facts, unit, c, m, &mut chains, fuel)
+                                .map(|(c, stored)| (c, stored, MERGED))
+                                .map_err(|_| why)
                         });
                     match hoisted {
-                        Ok((call, what)) => {
-                            hoists.push((id, call, what));
+                        Ok((call, stored, what)) => {
+                            hoists.push((id, call, stored, what));
                             continue;
                         }
                         Err(why) => Err(why),
@@ -436,7 +440,7 @@ impl ClassPass for Prologue {
             done.clear();
             supered.clear();
             hoisted.clear();
-            for (id, call, _) in &hoists {
+            for (id, call, stored, _) in &hoists {
                 if exclude.contains(&MemberKey::Method(*id)) {
                     continue;
                 }
@@ -455,6 +459,15 @@ impl ClassPass for Prologue {
                 remove_ctor_calls(&mut m.body.stmts);
                 m.body.stmts.insert(0, call.clone());
                 hoisted.insert(*id);
+                if let Some(c) = w.method(*id).and_then(|(ci, _)| unit.classes.get_mut(ci)) {
+                    let fold = dexrs_ast::JavaFold::BranchedCall {
+                        ctor: *id,
+                        stored: stored.clone(),
+                    };
+                    if !c.folds.contains(&fold) {
+                        c.folds.push(fold);
+                    }
+                }
             }
             for (i, p) in plans.iter().enumerate() {
                 if exclude.contains(&MemberKey::Method(p.method)) {
@@ -496,7 +509,7 @@ impl ClassPass for Prologue {
             supered.clear();
             hoisted.clear();
         }
-        for (id, _, what) in &hoists {
+        for (id, _, _, what) in &hoists {
             let key = MemberKey::Method(*id);
             if hoisted.contains(id) {
                 log.fired(Self::NAME, key, what);
@@ -642,7 +655,7 @@ fn merged_call(
     m: &MethodAst,
     chains: &mut Chains,
     fuel: &mut Fuel,
-) -> Result<Stmt, &'static str> {
+) -> Result<(Stmt, Vec<FieldId>), &'static str> {
     let written = written_locals(&m.body.stmts).ok_or("code too deep to search")?;
     let mut merge = MergeCalls {
         facts,
@@ -656,6 +669,10 @@ fn merged_call(
     let args = merge.list(&m.body.stmts, 0)?;
     let (kind, ctor) = merge.ctor.ok_or("no constructor call")?;
     let before = std::mem::take(&mut merge.before);
+    let stored: Vec<FieldId> = before
+        .iter()
+        .filter_map(|s| own_store(facts, c.ty, m, s))
+        .collect();
     let call = Stmt::CtorCall {
         kind,
         outer: None,
@@ -679,7 +696,7 @@ fn merged_call(
             return Err("branched calls after a statement that is no store");
         }
     }
-    Ok(call)
+    Ok((call, stored))
 }
 
 /// The walk of [`merged_call`].
