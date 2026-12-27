@@ -2658,15 +2658,23 @@ pub fn recover_parts(
         let Some(drop) = ctor_drop(m, facts) else {
             continue;
         };
-        let target = m.body.stmts.iter().find_map(|s| match s {
-            Stmt::CtorCall {
+        // Not `Option<Option<MethodId>>`: rustc 1.97 reads its payload uninitialised here in
+        // optimised builds, and an enum lost its constructors.
+        let mut target = None;
+        let mut unknown = false;
+        for s in &m.body.stmts {
+            if let Stmt::CtorCall {
                 kind: dexrs_ast::CtorKind::This,
                 ctor,
                 ..
-            } => Some(*ctor),
-            _ => None,
-        });
-        if target == Some(None) {
+            } = s
+            {
+                target = *ctor;
+                unknown = ctor.is_none();
+                break;
+            }
+        }
+        if unknown {
             continue;
         }
         let positions = drop.drop_positions();
@@ -2676,7 +2684,7 @@ pub fn recover_parts(
             .filter(|(i, _)| !positions.contains(i))
             .map(|(_, t)| *t)
             .collect();
-        ctors.insert(m.id, (drop, target.flatten(), rest));
+        ctors.insert(m.id, (drop, target, rest));
     }
     let made = creations(unit, facts, &w, ci, &ctors, fuel);
     for k in &made.list {
@@ -3188,6 +3196,10 @@ fn rewrite(unit: &mut UnitAst, facts: &UnitFacts<'_>, p: &Plan, w: &Where) {
                 field: p.values_field,
             });
         }
+        // A body with an `InnerClass` name (kotlinc's enum entries) is listed as a member too.
+        let is_body = |x: ClassId| p.constants.iter().any(|k| k.body.is_some_and(|b| b.1 == x));
+        c.members
+            .retain(|m| !matches!(m, MemberAst::Class(x) if is_body(*x)));
         for (ordinal, k) in p.constants.iter().enumerate() {
             let Some(field) = k.field else {
                 c.named_enum_constants.push((

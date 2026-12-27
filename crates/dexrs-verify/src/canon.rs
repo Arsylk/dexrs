@@ -15701,7 +15701,24 @@ fn move_pure_super_call_first(
         hit
     };
     let quiet = |i: &CanonInst| is_own_put(&i.op) || !uses_this(&i.op);
-    let clear = !before.contains(&bi)
+    // Every path that returns makes the call: nothing returns that a walk around it reaches.
+    let mut around: BTreeSet<usize> = BTreeSet::from([entry]);
+    let mut todo = vec![entry];
+    let mut returns = false;
+    while let Some(b) = todo.pop() {
+        fuel.consume(1).ok()?;
+        let Some(b) = c.blocks.get(b) else { continue };
+        returns |= matches!(b.term, CanonTerm::Return(_));
+        let mut next: Vec<usize> = b.catches.iter().map(|k| k.handler.index()).collect();
+        b.term.for_each_target(|t| next.push(t.index()));
+        for s in next {
+            if s != bi && around.insert(s) {
+                todo.push(s);
+            }
+        }
+    }
+    let clear = !returns
+        && !before.contains(&bi)
         && before
             .iter()
             .filter_map(|&b| c.blocks.get(b))

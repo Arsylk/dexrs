@@ -1583,26 +1583,26 @@ fn catch_clause_code_outside_the_enclosing_ranges_is_not_wrapped() {
     // The clause of ISE ends before b(), whose own `try` follows the statement: nothing
     // catches the IAE of c(), and d() runs for that of a() and of b() alike.
     let text = clause_with_uncovered_code(false).unwrap();
-    let body = "        label0: {
+    let body = "    label0: {
+        try {
             try {
-                try {
-                    Integer.parseInt(str);
-                    break label0;
-                } catch (IllegalStateException e) {
-                }
-            } catch (IllegalArgumentException e) {
                 Integer.parseInt(str);
                 break label0;
+            } catch (IllegalStateException e) {
             }
-            try {
-                Integer.parseInt(str);
-            } catch (NumberFormatException e2) {
-                Integer.parseInt(str);
-            } catch (IllegalArgumentException e) {
-                Integer.parseInt(str);
-            }
+        } catch (IllegalArgumentException e) {
+            Integer.parseInt(str);
+            break label0;
         }
-        return 0;
+        try {
+            Integer.parseInt(str);
+        } catch (NumberFormatException e2) {
+            Integer.parseInt(str);
+        } catch (IllegalArgumentException e) {
+            Integer.parseInt(str);
+        }
+    }
+    return 0;
 ";
     assert!(text.contains(body), "{text}");
     // With covered code of the clause after c(), no nesting gives c() its ranges.

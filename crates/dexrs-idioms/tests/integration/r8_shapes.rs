@@ -1731,11 +1731,7 @@ fn a_check_crosses_a_superclass_constructor_that_only_creates_quiet_objects() {
         // Creating VmLoud runs its static initialiser, which the check may prevent.
         let m = "Lr8/VmD;-><init>(Ljava/lang/String;)V";
         assert!(
-            r.left(
-                PROLOGUE,
-                m,
-                "a superclass constructor creates an object with an effect"
-            ),
+            r.left(PROLOGUE, m, "a checked parameter the call does not pass"),
             "{:?}",
             r.verdicts_of(PROLOGUE, m)
         );
