@@ -6,9 +6,10 @@
 //! `Function1<T, R>` for a `Function1<? super T, ? extends R> f`); the printed name binds to
 //! the enclosing variable, whose type javac checks the class's code against. Where the
 //! enclosing variable's declared type (a class or array type) has the erasure of the field's
-//! or is a subclass of it (a `ContinuationImpl` captured as a `Continuation`), the captured
-//! variable and its reads take the declared type, so that the slot clause after this one
-//! casts what javac needs (`l.add((T) o)`), or the body drops a tier at finish.
+//! or is a subclass of it that sees it with other type arguments (a `CancellableImpl<Object>`
+//! captured as a `Continuation<Unit>`), the captured variable and its reads take the declared
+//! type, so that the slot clause after this one casts what javac needs (`l.add((T) o)`), or
+//! the body drops a tier at finish.
 //!
 //! It runs in legalise, not in the inner-classes pass: that pass checks its rewrite on the
 //! code as it is, where the cast does not exist yet, and the class passes leave every body
@@ -28,6 +29,7 @@ use dexrs_ir::Fuel;
 use dexrs_model::{ClassId, Subtype};
 
 use crate::facts::UnitFacts;
+use crate::jtype_to_type;
 use crate::walk;
 
 /// `t` as anonymous class `c` names it: a type variable of the name of one of `c`'s own type
@@ -141,9 +143,18 @@ fn round(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
             }
         }
     }
-    let below = |a: &JType, b: &JType| match (a.class_id(), b.class_id()) {
-        (Some(a), Some(b)) => facts.program.is_subtype(a, b) == Subtype::Yes,
-        _ => false,
+    // Whether `a` is a subclass of `b` that sees it with other type arguments: javac does not
+    // convert the one to the other.
+    let below = |a: &JType, b: &JType| {
+        let (Some(x), JType::Class { ty: y, args, .. }) = (a.class_id(), b) else {
+            return false;
+        };
+        !args.is_empty()
+            && facts.program.is_subtype(x, *y) == Subtype::Yes
+            && jtype_to_type(b).is_some_and(|b| {
+                let view = jtype_to_type(a).and_then(|a| facts.sigs.as_super(&a, *y));
+                !matches!(&b, dexrs_types::Type::Class { args, .. } if view.as_ref() == Some(args))
+            })
     };
     let mut changed = false;
     for (id, types) in &holders {

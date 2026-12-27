@@ -1583,15 +1583,15 @@ impl<'s, 'a> Typer<'s, 'a> {
         else {
             return Vec::new();
         };
-        let r = recv.as_deref().map(|r| self.call_receiver(r, *m));
+        let through = recv.as_deref().map(|x| self.call_receiver(x, *m));
         let fixed = sig.params.len() - usize::from(sig.varargs && !sig.params.is_empty());
         let mut out = Vec::new();
         for (at, (arg, param)) in args.iter().zip(sig.params.iter().take(fixed)).enumerate() {
             if !mentions_method_vars(param, *m) {
                 continue;
             }
-            let (param, sure) = match (&r, sig.is_static) {
-                (Some(r), false) => self.through_receiver(param, sig.declaring, r),
+            let (param, sure) = match (&through, sig.is_static) {
+                (Some(recv), false) => self.through_receiver(param, sig.declaring, recv),
                 _ => (param.clone(), true),
             };
             let Type::Class { ty, args: want } = &param else {
@@ -1602,21 +1602,23 @@ impl<'s, 'a> Typer<'s, 'a> {
                 continue;
             }
             let Some(have) = convert::jtype_to_type(&have.ty)
-                .and_then(|t| self.sigs().as_super(&t, *ty))
-                .filter(|h| h.len() == want.len())
+                .and_then(|x| self.sigs().as_super(&x, *ty))
+                .filter(|x| x.len() == want.len())
             else {
                 continue;
             };
-            let clash = want.iter().zip(have.iter()).any(|(w, h)| {
+            let clash = want.iter().zip(have.iter()).any(|(wanted, seen)| {
                 let free = |a: &TypeArg| match a {
                     TypeArg::Type(t) | TypeArg::Wildcard(Some((_, t))) => {
                         !mentions_method_vars(t, *m)
                     }
                     TypeArg::Wildcard(None) => true,
                 };
-                free(w)
-                    && match (self.arg_to_j(w), self.arg_to_j(h)) {
-                        (Some(w), Some(h)) => self.contains(&w, &h, 0) == Subtype::No,
+                free(wanted)
+                    && match (self.arg_to_j(wanted), self.arg_to_j(seen)) {
+                        (Some(wanted), Some(seen)) => {
+                            self.contains(&wanted, &seen, 0) == Subtype::No
+                        }
                         _ => false,
                     }
             });
