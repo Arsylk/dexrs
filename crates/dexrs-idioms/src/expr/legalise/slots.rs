@@ -37,8 +37,10 @@
 //! has only the erased call) passes the arguments that bind it raw, or is cast to the slot's
 //! type through its raw type ([`infer_unchecked`]).
 //!
-//! A call made raw by either clause keeps the type its readers use by the cast javac
-//! inserts for a generic result, `(String) ((Map) m).get(k)`.
+//! A call made raw by either clause has its erased result (JLS §15.12.2.6). Where a reader
+//! needs the type inference gave it, it takes the cast javac inserted for the generic result,
+//! to what the reader takes: `String s = (String) ((Map) m).get(k)`, and none where the
+//! reader takes an `Object` ([`restored`], [`restore_box`]).
 //!
 //! **Casts the bytecode performs.** A value whose type is a proper supertype of its class
 //! slot's (not parameterised), where the instruction it stands for has its result used once,
@@ -55,9 +57,7 @@
 //! returns, cast to the type its caller needs). `==` and `!=` between two references neither
 //! of which javac casts to the other compare the left one as an `Object`.
 
-use dexrs_ast::{
-    Expr, ExprKind, JBinOp, JType, JTypeArg, JUnOp, LambdaBody, Literal, Stmt, UnitAst,
-};
+use dexrs_ast::{Expr, ExprKind, JBinOp, JType, JTypeArg, JUnOp, Literal, Stmt, UnitAst};
 use dexrs_ir::Fuel;
 use dexrs_model::{InvokeKind, Prim, Subtype};
 
@@ -85,7 +85,7 @@ pub(crate) fn fit(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) ->
     }
     let JType::Prim(t) = target else {
         return unchecked(cx, slot, target, target, assign)
-            || infer_unchecked(cx, slot, Some(target), &mut None)
+            || infer_unchecked(cx, slot, Some(target))
             || cx
                 .sure_type(slot)
                 .is_some_and(|t| restored(cx, slot, &t, target))
@@ -97,6 +97,9 @@ pub(crate) fn fit(cx: &Cx<'_>, slot: &mut Expr, target: &JType, assign: bool) ->
         ExprKind::Lambda { .. } | ExprKind::MethodRef { .. }
     ) {
         return false;
+    }
+    if restore_box(cx, slot) {
+        return true;
     }
     let v = cx.typed(slot);
     if !v.sure {
@@ -215,6 +218,45 @@ fn restored(cx: &Cx<'_>, slot: &mut Expr, have: &JType, target: &JType) -> bool 
     let old = walk::take_expr(slot);
     walk::replace_expr(slot, cast(target.clone(), old));
     true
+}
+
+/// [`restored`] for a value `x` that is unboxed where it stands: its box, which the bytecode
+/// casts it to before it unboxes, when javac gives it a type that does not unbox.
+fn restore_box(cx: &Cx<'_>, x: &mut Expr) -> bool {
+    if cx.unboxed(&x.ty).is_none() || x.ty.is_primitive() {
+        return false;
+    }
+    let ty = x.ty.clone();
+    match standalone(cx, x) {
+        Some(t) if t.is_reference() && cx.unboxed(&t).is_none() => restored(cx, x, &t, &ty),
+        _ => false,
+    }
+}
+
+/// [`restore_box`] for the operands `e` unboxes: those of arithmetic, comparisons and
+/// `==` with a primitive, not of a string concatenation; an array's index; a cast to a
+/// primitive. Conditions and slots are fitted to their types ([`fit`]).
+fn restore_operands(cx: &Cx<'_>, e: &mut Expr) -> bool {
+    let string = matches!(
+        &e.kind,
+        ExprKind::Binary {
+            op: JBinOp::Add,
+            ..
+        }
+    ) && cx.is_string(&e.ty);
+    match &mut e.kind {
+        ExprKind::Binary { op, l, r } if !string => {
+            if matches!(op, JBinOp::Eq | JBinOp::Ne) && !l.ty.is_primitive() && !r.ty.is_primitive()
+            {
+                return false;
+            }
+            restore_box(cx, l) | restore_box(cx, r)
+        }
+        ExprKind::Unary { e: x, .. } => restore_box(cx, x),
+        ExprKind::ArrayIndex { idx, .. } => restore_box(cx, idx),
+        ExprKind::Cast { ty, e: x } if ty.is_primitive() => restore_box(cx, x),
+        _ => false,
+    }
 }
 
 /// [`restored`] for the receiver of a method call or a field access: the class the reference
@@ -601,7 +643,7 @@ fn has_wildcard(t: &JType, depth: usize) -> bool {
 /// other; other.subscribe(observer)` where the parameter is `Observer<? super CAP#1>`):
 /// `((t2) t).j(((t2) t).i(x))`, which javac accepts with an unchecked warning, the raw
 /// receiver erasing the parameters.
-fn raw_receiver(cx: &Cx<'_>, e: &mut Expr, result: &mut Option<JType>) -> bool {
+fn raw_receiver(cx: &Cx<'_>, e: &mut Expr) -> bool {
     let ExprKind::Call {
         recv: Some(r),
         args,
@@ -664,40 +706,11 @@ fn raw_receiver(cx: &Cx<'_>, e: &mut Expr, result: &mut Option<JType>) -> bool {
     if !matches!(raw, JType::Class { .. }) {
         return false;
     }
-    *result = result_type(cx, e);
     if let ExprKind::Call { recv: Some(r), .. } = &mut e.kind {
         let old = walk::take_expr(r);
         walk::replace_expr(r, cast(raw, old));
     }
     true
-}
-
-/// The type call `e` must be cast to once its receiver or an argument is raw, so that what
-/// reads it still finds the type it has now: `None` when the erased result, which javac then
-/// gives it (JLS §15.12.2.6), converts to that type by itself. The cast is the one javac
-/// inserts for a generic result.
-fn result_type(cx: &Cx<'_>, e: &Expr) -> Option<JType> {
-    let ExprKind::Call { target, .. } = &e.kind else {
-        return None;
-    };
-    let symbols = cx.symbols();
-    let ret = symbols
-        .get_proto(symbols.get_method(target.method()?)?.proto)?
-        .ret;
-    let erased = dexrs_types::Type::of_descriptor(symbols, ret)
-        .filter(dexrs_types::Type::is_reference)
-        .and_then(|t| crate::type_to_jtype(&t, cx.facts.sigs))?;
-    let now = cx.typed(e);
-    let now = if now.sure { now.ty } else { e.ty.clone() };
-    let usable = now.is_reference()
-        && !matches!(now, JType::Null)
-        && denotable(&now, 0)
-        && vars_in_scope(cx, &now, 0)
-        && cx.with_typer(|t| {
-            t.subtype_unchecked(&erased, &now) == Subtype::No
-                && t.castable(&erased, &now) != Subtype::No
-        });
-    usable.then_some(now)
 }
 
 /// Casts to their raw types the arguments of generic method call `e` whose type arguments
@@ -706,13 +719,8 @@ fn result_type(cx: &Cx<'_>, e: &Expr) -> Option<JType> {
 /// and a `Function<? super T, ..>`, `(Schema<T>) schemaFor(t.getClass())`, where the source
 /// held a cast the bytecode dropped. An argument passed raw converts unchecked and binds
 /// nothing (JLS §18.2.2). A call that contradicts only `target` is cast to it through its raw
-/// type. `result` takes the type a call made raw must be cast to ([`result_type`]).
-fn infer_unchecked(
-    cx: &Cx<'_>,
-    e: &mut Expr,
-    target: Option<&JType>,
-    result: &mut Option<JType>,
-) -> bool {
+/// type.
+fn infer_unchecked(cx: &Cx<'_>, e: &mut Expr, target: Option<&JType>) -> bool {
     if cx.out_of_fuel() || !matches!(e.kind, ExprKind::Call { .. }) {
         return false;
     }
@@ -739,7 +747,6 @@ fn infer_unchecked(
     if raws.is_empty() {
         return false;
     }
-    *result = result_type(cx, e);
     if let ExprKind::Call { args, .. } = &mut e.kind {
         for (i, raw) in raws {
             if let Some(a) = args.get_mut(i) {
@@ -753,9 +760,8 @@ fn infer_unchecked(
 
 /// Fits the operand slots of expression `e`.
 fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
-    let mut result = None;
-    let mut changed = restore_receiver(cx, e);
-    changed |= raw_receiver(cx, e, &mut result) || infer_unchecked(cx, e, None, &mut result);
+    let mut changed = restore_receiver(cx, e) | restore_operands(cx, e);
+    changed |= raw_receiver(cx, e) || infer_unchecked(cx, e, None);
     let call_params = match &e.kind {
         ExprKind::Call { .. } | ExprKind::New { .. } | ExprKind::ExternCall { .. } => params(cx, e),
         _ => None,
@@ -814,10 +820,6 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
             r,
         } => changed |= comparable(cx, l, r),
         _ => {}
-    }
-    if let Some(t) = result {
-        let old = walk::take_expr(e);
-        walk::replace_expr(e, cast(t, old));
     }
     changed
 }
@@ -883,70 +885,6 @@ fn comparable(cx: &Cx<'_>, l: &mut Expr, r: &Expr) -> bool {
     true
 }
 
-/// Where a call stands whose result nothing reads, or whose reader is not known: which
-/// statements of each list, and which lambdas' expression bodies, are calls, in the order the
-/// walks meet them.
-#[derive(Default)]
-struct Discarded {
-    lists: Vec<Vec<bool>>,
-    lambdas: Vec<bool>,
-}
-
-/// The [`Discarded`] calls of `stmts`.
-fn discarded(stmts: &mut Vec<Stmt>) -> Discarded {
-    let call = |e: &Expr| matches!(e.kind, ExprKind::Call { .. });
-    let mut out = Discarded::default();
-    crate::expr::util::rewrite_lists_in_context(stmts, &mut |list, _| {
-        out.lists.push(
-            list.iter()
-                .map(|s| matches!(s, Stmt::Expr(e) if call(e)))
-                .collect(),
-        );
-        false
-    });
-    walk::rewrite_exprs(stmts, |e| {
-        if let ExprKind::Lambda { body, .. } = &e.kind {
-            out.lambdas
-                .push(matches!(body, LambdaBody::Expr(b) if call(b)));
-        }
-        false
-    });
-    out
-}
-
-/// Takes the cast that keeps a call's result ([`result_type`]) off the calls `was` names: a
-/// cast is no statement, nor the body of a lambda that returns nothing.
-fn drop_discarded(stmts: &mut Vec<Stmt>, was: &Discarded) {
-    let strip = |e: &mut Expr| {
-        if matches!(e.kind, ExprKind::Cast { .. }) {
-            if let ExprKind::Cast { e: x, .. } = walk::take_expr(e).kind {
-                *e = *x;
-            }
-        }
-    };
-    let mut lists = was.lists.iter();
-    crate::expr::util::rewrite_lists_in_context(stmts, &mut |list, _| {
-        let calls: &[bool] = lists.next().map_or(&[], Vec::as_slice);
-        for (s, _) in list.iter_mut().zip(calls).filter(|(_, call)| **call) {
-            if let Stmt::Expr(e) = s {
-                strip(e);
-            }
-        }
-        false
-    });
-    let mut lambdas = was.lambdas.iter();
-    walk::rewrite_exprs(stmts, |e| {
-        if let ExprKind::Lambda { body, .. } = &mut e.kind {
-            if lambdas.next() == Some(&true) {
-                if let LambdaBody::Expr(b) = body {
-                    strip(b);
-                }
-            }
-        }
-        false
-    });
-}
-
 /// Fits the slots statements hold directly.
 fn rewrite_stmts(cx: &Cx<'_>, stmts: &mut Vec<Stmt>) -> bool {
     let ret = cx.ret_type().cloned();
@@ -973,6 +911,7 @@ fn rewrite_stmts(cx: &Cx<'_>, stmts: &mut Vec<Stmt>) -> bool {
                 | Stmt::For {
                     cond: Some(cond), ..
                 } => changed |= boolean(cx, cond),
+                Stmt::Switch { subject, .. } => changed |= restore_box(cx, subject),
                 Stmt::CtorCall {
                     kind,
                     ctor: Some(c),
@@ -1015,11 +954,7 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
         super::rewrites_synth,
         |cx, stmts| {
             let cx: &Cx<'_> = cx;
-            let calls = discarded(stmts);
             let x = walk::rewrite_exprs(stmts, |e| rewrite_expr(cx, e)).changed;
-            if x {
-                drop_discarded(stmts, &calls);
-            }
             let y = rewrite_stmts(cx, stmts);
             x | y
         },
