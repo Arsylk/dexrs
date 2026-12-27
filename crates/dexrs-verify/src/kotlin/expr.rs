@@ -4294,11 +4294,11 @@ fn lower_klambda<'a>(
     fuel: &mut Fuel,
 ) -> Result<DraftVal, Unverified> {
     let symbols = low.cx.symbols();
-    if lam.composable {
+    // A composable lambda of a plain lambda class is created as any other: no factory call.
+    if lam.composable && !matches!(lam.origin, LambdaOrigin::KotlinClass(_)) {
         let block_cid = match &lam.origin {
             LambdaOrigin::D8Class { class, .. }
             | LambdaOrigin::R8Group { class, .. }
-            | LambdaOrigin::KotlinClass(class)
             | LambdaOrigin::SuspendClass(class) => *class,
             _ => return Err(Unverified::NoLowering("composable lambda origin".into())),
         };

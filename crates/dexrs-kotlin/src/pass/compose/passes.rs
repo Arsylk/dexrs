@@ -173,6 +173,7 @@ fn run_composable_signature(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mu
         }
         let class_id = c.id;
         let class_ty = c.ty;
+        let boxed_by = value_class_results(c, facts, kp);
         for member in &mut c.members {
             let MemberAst::Method(m) = member else {
                 continue;
@@ -196,6 +197,10 @@ fn run_composable_signature(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mu
                     continue;
                 }
             };
+            if analyzed.is_lambda_block && analyzed.calls.is_empty() && boxed_by.contains_key(&m.id)
+            {
+                continue;
+            }
             m.compose = Some(Box::new(analyzed.elision.clone()));
             if !analyzed.is_lambda_block {
                 apply_composable_fun_decl(m, class_id, class_ty, &analyzed, facts, kp);
@@ -205,6 +210,52 @@ fn run_composable_signature(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mu
         }
     }
     changed
+}
+
+/// The `invoke` methods of a lambda class whose bridge boxes their result into a value class
+/// (`{ MaterialTheme.colors.primary }` as `@Composable () -> Color`: `invoke-<hash>` returns the
+/// `long`, `invoke(Object, Object)` its box), with the boxing method. The composable-lambda row
+/// folds the class where it is created once. Elsewhere the method prints as a plain function that
+/// takes the `Composer`, unless it calls composables: without the scaffolding it would need a
+/// `@Composable` its bridge cannot call.
+fn value_class_results(
+    c: &dexrs_ast::ClassAst,
+    facts: &UnitFacts<'_>,
+    kp: &KotlinPlanned,
+) -> BTreeMap<MethodId, MethodId> {
+    let s = facts.symbols();
+    let values = kp.program.index().value_classes();
+    let mut out = BTreeMap::new();
+    for bridge in c.methods().filter(|m| m.access.is_bridge()) {
+        let Some(ir) = facts.ir(bridge.id) else {
+            continue;
+        };
+        let calls: Vec<MethodId> = ir
+            .insts
+            .iter()
+            .filter_map(|i| match &i.op {
+                dexrs_ir::Op::Invoke {
+                    target: InvokeTarget::Method(m),
+                    ..
+                } => Some(*m),
+                _ => None,
+            })
+            .collect();
+        // The casts and unboxings of the arguments, the typed method, the box of its result.
+        let [.., typed, boxing] = calls.as_slice() else {
+            continue;
+        };
+        let class = |m: MethodId| s.get_method(m).map(|x| x.class);
+        let boxes = s.get_method(*boxing).is_some_and(|x| {
+            values.contains_key(&x.class)
+                && s.get_proto(x.proto)
+                    .is_some_and(|p| p.ret == x.class && p.params.len() == 1)
+        });
+        if boxes && ir.blocks.len() == 1 && class(*typed) == Some(c.ty) {
+            out.insert(*typed, *boxing);
+        }
+    }
+    out
 }
 
 fn apply_composable_fun_decl(
@@ -463,6 +514,17 @@ fn is_overriding_method(program: &Program<'_>, class_ty: TypeId, m: &MethodAst) 
 /// `(JTypeVarOwner, index, name)`.
 type TypeParamScope = BTreeMap<i32, (JTypeVarOwner, u16, Box<str>)>;
 
+/// `ty`, or the primitive `slot` holds: only a value class passes unboxed as a primitive its
+/// metadata type is not, and the body sees the primitive.
+fn unboxed_slot(ty: KType, slot: Option<&JType>) -> KType {
+    match slot {
+        Some(p @ JType::Prim(x)) if *x != Prim::Void && !ty.ty.is_primitive() => {
+            KType::not_null(p.clone())
+        }
+        _ => ty,
+    }
+}
+
 /// Builds a [`KotlinFunDecl`] for a `@Composable` function from its `KmFunction` metadata
 /// (works both standalone before K2a runs and compatibly when K2a is present).
 fn build_fun_decl_from_km(
@@ -563,7 +625,11 @@ fn build_fun_decl_from_km(
     let receiver = km_fn
         .receiver_parameter_type
         .as_ref()
-        .map(|t| km_type_to_ktype(t, facts.program, &tp_scope));
+        .map(|t| km_type_to_ktype(t, facts.program, &tp_scope))
+        .map(|t| {
+            let slot = m.params.get(ctx_n).and_then(|p| m.body.local(p.local));
+            unboxed_slot(t, slot.map(|d| &d.ty))
+        });
     let receiver_local = if has_ext {
         m.params.get(ctx_n).map(|p| p.local)
     } else {
@@ -580,7 +646,11 @@ fn build_fun_decl_from_km(
         let Some(jp) = m.params.get(ast_idx) else {
             break;
         };
-        let mut kty = km_type_to_ktype(&vp.type_, facts.program, &tp_scope);
+        let slot = m.body.local(jp.local).map(|d| d.ty.clone());
+        let mut kty = unboxed_slot(
+            km_type_to_ktype(&vp.type_, facts.program, &tp_scope),
+            slot.as_ref(),
+        );
         if let Some(jvm_ty) = m.body.local(jp.local).and_then(|d| d.ty.class_id()) {
             upgrade_composable_fun_type(&mut kty, jvm_ty, facts.program, &kp.program);
         }
@@ -593,7 +663,10 @@ fn build_fun_decl_from_km(
         });
     }
 
-    let ret = km_type_to_ktype(&km_fn.return_type, facts.program, &tp_scope);
+    let ret = unboxed_slot(
+        km_type_to_ktype(&km_fn.return_type, facts.program, &tp_scope),
+        Some(&m.ret),
+    );
 
     KotlinFunDecl {
         name: km_fn.name.clone().into_boxed_str(),
@@ -3509,6 +3582,7 @@ fn run_composable_lambda(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
     if kp.program.options().compose_plain {
         return false;
     }
+    let bare_changed = run_bare_composable_lambda(unit, facts, kp, fuel);
     let roles = ComposeRoles::from_runtime(facts.program, kp.program.runtime());
     // Fast bail-out when Compose composable-lambda factories are absent from the program (e.g.
     // non-Compose APKs like `hink`): avoids any AST scanning or cloning!
@@ -3516,7 +3590,7 @@ fn run_composable_lambda(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
         && roles.composable_lambda.is_empty()
         && roles.composable_lambda_instance.is_empty()
     {
-        return false;
+        return bare_changed;
     }
 
     // Pre-scan `unit` read-only to find which block classes / impl methods are actually referenced
@@ -3541,7 +3615,7 @@ fn run_composable_lambda(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
         }
     }
     if referenced_blocks.is_empty() {
-        return false;
+        return bare_changed;
     }
 
     let unit_class_ids: BTreeSet<ClassId> = unit
@@ -3580,6 +3654,7 @@ fn run_composable_lambda(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
         }
     }
 
+    let no_bare = BTreeMap::new();
     let mut folded_any = false;
     let mut to_hide_classes: Vec<ClassId> = Vec::new();
     let mut to_hide_methods: Vec<MethodId> = Vec::new();
@@ -3611,6 +3686,7 @@ fn run_composable_lambda(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
                 methods_snap: &impl_methods_snap,
                 block_field_maps: &block_field_maps,
                 block_inst_fields: &block_inst_fields,
+                bare: &no_bare,
                 facts,
                 kp,
                 fuel,
@@ -3655,7 +3731,188 @@ fn run_composable_lambda(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut F
             );
         }
     }
-    folded_any
+    folded_any || bare_changed
+}
+
+/// Folds the lambda classes of [`value_class_results`] each created at one site of this unit,
+/// `Lambda.INSTANCE` or `new Lambda(captures)`, into the `@Composable` lambda kotlinc compiled
+/// them from: the typed method's body with each result boxed as the bridge boxes it.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the classes that fold, then every place that can create one"
+)]
+fn run_bare_composable_lambda(
+    unit: &mut UnitAst,
+    facts: &UnitFacts<'_>,
+    kp: &KotlinPlanned,
+    fuel: &mut Fuel,
+) -> bool {
+    let mut bare: BTreeMap<ClassId, (MethodId, MethodId)> = BTreeMap::new();
+    let mut snaps: BTreeMap<MethodId, MethodAst> = BTreeMap::new();
+    let mut field_maps: BTreeMap<ClassId, BTreeMap<FieldId, usize>> = BTreeMap::new();
+    let mut inst_fields: BTreeMap<ClassId, Option<FieldId>> = BTreeMap::new();
+    for c in &unit.classes {
+        if c.hidden.is_some()
+            || c.interfaces.len() != 1
+            || c.methods()
+                .any(|m| m.access.is_static() && m.kind != MethodKind::StaticInit)
+            || !facts.all_refs_in_unit(RefKey::Class(c.ty))
+        {
+            continue;
+        }
+        if fuel.consume(1).is_err() {
+            return false;
+        }
+        let results = value_class_results(c, facts, kp);
+        let Some((&typed, &boxing)) = results.first_key_value() else {
+            continue;
+        };
+        let instance = find_instance_field(unit, c.id, facts);
+        let ctors: Vec<MethodId> = c
+            .methods()
+            .filter(|m| m.kind == MethodKind::Constructor)
+            .map(|m| m.id)
+            .collect();
+        // One creation: a second would repeat the lambda's code.
+        let sites = match (instance, ctors.as_slice()) {
+            (Some(f), _) => facts.program.field_reads(f).count(),
+            (None, [ctor]) => facts.program.xrefs_to_method(*ctor).len(),
+            _ => continue,
+        };
+        let usable = c.methods().find(|m| {
+            m.id == typed
+                && !m.has_no_body()
+                && m.tier <= dexrs_ast::Tier::Statement
+                && kp.program.facts().is_composable(m.id)
+        });
+        let (1, Some(m), Some(fields)) = (sites, usable, parse_block_ctor_fields(facts, c.id))
+        else {
+            continue;
+        };
+        if c.fields().filter(|f| !f.access.is_static()).count() != fields.len() {
+            continue;
+        }
+        bare.insert(c.id, (typed, boxing));
+        snaps.insert(typed, m.clone());
+        field_maps.insert(c.id, fields);
+        inst_fields.insert(c.id, instance);
+    }
+    if bare.is_empty() {
+        return false;
+    }
+    let roles = ComposeRoles::from_runtime(facts.program, kp.program.runtime());
+    let unit_class_ids: BTreeSet<ClassId> = unit.classes.iter().map(|c| c.id).collect();
+    let mut to_hide: Vec<ClassId> = Vec::new();
+    let mut hide_methods: Vec<MethodId> = Vec::new();
+    let mut changed = false;
+    for c in &mut unit.classes {
+        if c.hidden.is_some() || bare.contains_key(&c.id) {
+            continue;
+        }
+        let enclosing_class_ty = c.ty;
+        let mut fold = |body: &mut Body, exprs: &mut [Expr], fuel: &mut Fuel| {
+            let mut local_changed = false;
+            let finals = final_locals(body);
+            let mut stmts = std::mem::take(&mut body.stmts);
+            let mut repl = ComposableLambdaReplacer {
+                body,
+                enclosing_class_ty,
+                finals: &finals,
+                roles: &roles,
+                unit_class_ids: &unit_class_ids,
+                methods_snap: &snaps,
+                block_field_maps: &field_maps,
+                block_inst_fields: &inst_fields,
+                bare: &bare,
+                facts,
+                kp,
+                fuel,
+                hide_classes: &mut to_hide,
+                hide_methods: &mut hide_methods,
+                changed: &mut local_changed,
+            };
+            repl.stmts(&mut stmts, 0);
+            for e in exprs {
+                repl.expr(e, 0);
+            }
+            body.stmts = stmts;
+            local_changed
+        };
+        for member in &mut c.members {
+            let MemberAst::Method(m) = member else {
+                continue;
+            };
+            if m.hidden.is_some() || m.has_no_body() {
+                continue;
+            }
+            if fold(&mut m.body, &mut [], fuel) {
+                if m.compose.is_none() {
+                    m.compose = Some(Box::new(ComposeElision::default()));
+                }
+                m.kotlin_log.push(("composable lambda", KLog::Rewrite));
+                changed = true;
+            }
+        }
+        // The arguments of enum constants and the initialisers of properties, over their own
+        // local tables.
+        let mut over = |exprs: &mut [Expr], locals: &mut Vec<dexrs_ast::LocalDecl>| {
+            let mut body = Body {
+                stmts: Vec::new(),
+                locals: std::mem::take(locals),
+            };
+            let folded = fold(&mut body, exprs, fuel);
+            *locals = body.locals;
+            folded
+        };
+        for k in &mut c.enum_constants {
+            changed |= over(&mut k.args, &mut k.locals);
+        }
+        for (_, k) in &mut c.named_enum_constants {
+            changed |= over(&mut k.args, &mut k.locals);
+        }
+        if let Some(k) = c.kotlin.as_deref_mut() {
+            for p in &mut k.properties {
+                if let Some(init) = &mut p.init {
+                    changed |= over(std::slice::from_mut(init), &mut k.locals);
+                }
+            }
+        }
+    }
+    for cid in to_hide {
+        let _ = hide::hide(
+            unit,
+            MemberKey::Class(cid),
+            HiddenReason::new(HideKind::Kotlin(KotlinHide::LambdaClass)),
+        );
+    }
+    changed
+}
+
+/// Boxes the result of every `return` of a lambda's own statements with `boxing`, a value
+/// class's `box-impl` that takes it.
+fn box_returns(stmts: &mut [Stmt], boxing: MethodId, boxed: &JType, depth: usize) {
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    for s in stmts {
+        if let Stmt::Return(Some(e)) = s {
+            let value = dexrs_idioms::walk::take_expr(e);
+            *e = Expr::synth(
+                ExprKind::Call {
+                    recv: None,
+                    target: InvokeTarget::Method(boxing),
+                    kind: dexrs_ir::InvokeKind::Static,
+                    type_args: Vec::new(),
+                    args: vec![value],
+                },
+                boxed.clone(),
+            );
+            continue;
+        }
+        visit_stmt_children_mut(s, &mut |list| {
+            box_returns(list, boxing, boxed, depth + 1);
+        });
+    }
 }
 
 fn scan_composable_lambda_blocks_stmts(
@@ -3764,6 +4021,9 @@ struct ComposableLambdaReplacer<'a, 'p> {
     methods_snap: &'a BTreeMap<MethodId, MethodAst>,
     block_field_maps: &'a BTreeMap<ClassId, BTreeMap<FieldId, usize>>,
     block_inst_fields: &'a BTreeMap<ClassId, Option<FieldId>>,
+    /// The lambda classes folded where they are created, without a factory call around them:
+    /// the typed method and the method boxing its result ([`run_bare_composable_lambda`]).
+    bare: &'a BTreeMap<ClassId, (MethodId, MethodId)>,
     facts: &'a UnitFacts<'p>,
     kp: &'a KotlinPlanned,
     fuel: &'a mut Fuel,
@@ -3785,6 +4045,15 @@ impl ComposableLambdaReplacer<'_, '_> {
 
     fn expr(&mut self, e: &mut Expr, depth: usize) {
         if depth >= MAX_DEPTH {
+            return;
+        }
+        if let Some((kl, ty)) = self.try_fold_bare(e) {
+            *e = Expr {
+                kind: ExprKind::KLambda(Box::new(kl)),
+                ty,
+                prov: e.prov,
+            };
+            *self.changed = true;
             return;
         }
         // Check `(FunctionN) rememberComposableLambda(KEY, tracked, new Block(caps..) | Block.INSTANCE, c, changed)`.
@@ -3832,7 +4101,49 @@ impl ComposableLambdaReplacer<'_, '_> {
         } else {
             2
         };
-        let block_expr = args.get(block_idx)?;
+        let (block_cid, captures) = self.creation(args.get(block_idx)?)?;
+
+        let holder = self
+            .kp
+            .program
+            .facts()
+            .singleton_holders()
+            .iter()
+            .find_map(|(&h, sh)| {
+                sh.getters
+                    .iter()
+                    .any(|g| g.block_class == block_cid)
+                    .then_some(h)
+            });
+        let impl_mid = find_block_impl_method(
+            self.facts.program,
+            &self.kp.program,
+            block_cid,
+            holder,
+            &|m| self.facts.ir(m),
+        )?;
+        self.build(block_cid, impl_mid, &captures, None)
+    }
+
+    /// The lambda of `e`, a creation of one of the [`bare`](Self::bare) classes, and its type,
+    /// the function interface.
+    fn try_fold_bare(&mut self, e: &Expr) -> Option<(KLambda, JType)> {
+        if self.bare.is_empty() {
+            return None;
+        }
+        let (class, captures) = self.creation(e)?;
+        let &(typed, boxing) = self.bare.get(&class)?;
+        let def = self.facts.program.get_class_by_id(class)?;
+        let [iface] = &*def.interfaces else {
+            return None;
+        };
+        let iface = JType::class(*iface);
+        let kl = self.build(class, typed, &captures, Some(boxing))?;
+        Some((kl, iface))
+    }
+
+    /// The lambda class `block_expr` creates and its captures.
+    fn creation(&self, block_expr: &Expr) -> Option<(ClassId, Vec<Expr>)> {
         let (block_cid, captures) = match &block_expr.kind {
             ExprKind::New {
                 ty,
@@ -3856,26 +4167,22 @@ impl ComposableLambdaReplacer<'_, '_> {
         if !captures.iter().all(|c| is_safe_capture(c, self.finals)) {
             return None;
         }
+        Some((block_cid, captures))
+    }
 
-        let holder = self
-            .kp
-            .program
-            .facts()
-            .singleton_holders()
-            .iter()
-            .find_map(|(&h, sh)| {
-                sh.getters
-                    .iter()
-                    .any(|g| g.block_class == block_cid)
-                    .then_some(h)
-            });
-        let impl_mid = find_block_impl_method(
-            self.facts.program,
-            &self.kp.program,
-            block_cid,
-            holder,
-            &|m| self.facts.ir(m),
-        )?;
+    /// The `@Composable` lambda of class `block_cid` whose body is `impl_mid`'s, its results
+    /// boxed by `boxing` when a bridge of the class boxes them.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the elisions of one body and its substitutions, in order"
+    )]
+    fn build(
+        &mut self,
+        block_cid: ClassId,
+        impl_mid: MethodId,
+        captures: &[Expr],
+        boxing: Option<MethodId>,
+    ) -> Option<KLambda> {
         let impl_ast = self.methods_snap.get(&impl_mid)?;
         let analyzed = analyze_in_unit(self.facts, self.kp, impl_mid, self.fuel).ok()?;
         let real_param_count = analyzed.composer_ast_param.unwrap_or(0);
@@ -4003,7 +4310,11 @@ impl ComposableLambdaReplacer<'_, '_> {
             });
         }
 
-        let body = stmts_to_kblock(stmts, self.facts, true, true);
+        if let Some(b) = boxing {
+            let boxed = JType::class(self.facts.symbols().get_method(b)?.class);
+            box_returns(&mut stmts, b, &boxed, 0);
+        }
+        let body = stmts_to_kblock(stmts, self.facts, boxing.is_none(), true);
         self.hide_classes.push(block_cid);
         if self.unit_class_ids.contains(&block_cid) && !impl_on_block_class {
             self.hide_methods.push(impl_mid);
@@ -4016,9 +4327,14 @@ impl ComposableLambdaReplacer<'_, '_> {
             composable: true,
             receiver: None,
             sam_ctor: None,
-            origin: LambdaOrigin::D8Class {
-                class: block_cid,
-                forwarder: Some(impl_mid),
+            // A bare lambda's creation is the class's own, with no factory call.
+            origin: if boxing.is_some() {
+                LambdaOrigin::KotlinClass(block_cid)
+            } else {
+                LambdaOrigin::D8Class {
+                    class: block_cid,
+                    forwarder: Some(impl_mid),
+                }
             },
         })
     }
