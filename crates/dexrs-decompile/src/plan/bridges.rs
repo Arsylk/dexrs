@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dexrs_idioms::HierarchyPlan;
 use dexrs_model::{
-    ClassDef, ClassId, InvokeKind, MethodDef, MethodId, Overridden, Program, Subtype, TypeId,
+    AccessFlags, ClassDef, ClassId, InvokeKind, MethodDef, MethodId, Overridden, Program, Subtype, TypeId,
 };
 use rayon::prelude::*;
 
@@ -155,12 +155,13 @@ pub(crate) fn forwarded(
     let s = program.symbols();
     let sym = s.get_method(m.id)?;
     let params = &s.get_proto(sym.proto)?.params;
+    let forwarder = |a: AccessFlags| a.is_bridge() && (!java || a.is_synthetic());
     let candidates: Vec<MethodId> = class
         .methods
         .iter()
         .filter(|t| {
             t.id != m.id
-                && !(t.access.is_bridge() && !(java && !t.access.is_synthetic()))
+                && !forwarder(t.access)
                 && !t.access.is_static()
                 && !t.access.is_constructor()
                 && s.get_method(t.id).is_some_and(|ts| {
@@ -219,6 +220,7 @@ fn inherited_target(
     java: bool,
 ) -> Option<MethodId> {
     let s = program.symbols();
+    let forwarder = |a: AccessFlags| a.is_bridge() && (!java || a.is_synthetic());
     program.callees(bridge).find_map(|(_, callee, kind)| {
         let cs = s.get_method(callee)?;
         // A bridge that only widens the return type may call an abstract method too, one of
@@ -241,7 +243,7 @@ fn inherited_target(
             || a.is_static()
             || a.is_private()
             || (a.is_abstract() && !widened)
-            || (a.is_bridge() && !(java && !a.is_synthetic()))
+            || forwarder(a)
             || a.is_constructor()
             || program
                 .class_decl(declaring)

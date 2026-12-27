@@ -2615,6 +2615,7 @@ fn follow_raw_header(cx: &Cx<'_, '_>, ast: &mut UnitAst, at: usize) -> bool {
         {
             m.hidden = None;
             changed = true;
+            if std::env::var_os("DEXRS_HDBG").is_some() { eprintln!("UNHIDE {} {:?}", s.method_descriptor(m.id), m.body.stmts); }
         }
         if m.hidden.is_some() || m.params.len() != proto.params.len() {
             continue;

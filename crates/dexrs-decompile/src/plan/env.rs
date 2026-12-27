@@ -121,6 +121,9 @@ pub(crate) fn compute(program: &Program<'_>, aliases: &AliasTable) -> NameEnv {
             }
         }
     }
+    for (class, m, via) in super::headers::default_supers(program) {
+        env.add_super_via(class, m, via);
+    }
     env
 }
 

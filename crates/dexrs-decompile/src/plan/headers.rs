@@ -44,12 +44,17 @@
 //! class keeps its declared form too. Levels of the hierarchy are decided in order and the
 //! classes of a level in parallel, so the table does not depend on the thread count.
 
+#![allow(
+    clippy::many_single_char_names,
+    reason = "type comparisons name the two sides of each pair a, b, then x, y"
+)]
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use dexrs_idioms::{HiddenBridge, HierarchyPlan, MissingMethod, MissingName, NarrowedMethod};
 use dexrs_model::{
-    AccessFlags, ClassDef, ClassId, Enclosing, MethodDef, MethodId, Overridden, Prim, Program,
-    ProtoId, StringId, Subtype, TypeId,
+    AccessFlags, ClassDef, ClassId, Enclosing, InvokeKind, MethodDef, MethodId, Overridden, Prim,
+    Program, ProtoId, StringId, Subtype, TypeId,
 };
 use dexrs_types::signature::parse_method;
 use dexrs_types::{
@@ -277,6 +282,10 @@ impl<'x> Cx<'x, '_> {
             }
             names.insert(sym.name);
             b.add_method(m.id);
+            // What the return type is a subtype of decides whether it fits.
+            if let Some(ret) = s.get_proto(sym.proto).and_then(|p| s.element_type(p.ret)) {
+                b.add_class(ret);
+            }
             let over = program.overridden_by(m.id);
             for o in &over {
                 if let Overridden::Method(id) = o {
@@ -1213,12 +1222,36 @@ impl<'x> Cx<'x, '_> {
             });
         }
         let one = |t: &Type| sigs.substitute_class_args(t, TypeVarOwner::Class(ty), args);
+        // A type parameter of the method erases to its bound as the class sees it: `R extends
+        // T` to `String` in a `Box<String>`.
+        let seen_erasure = |t: &Type| -> Option<Type> {
+            let (dims, element) = elements(t);
+            let bound = match element {
+                Type::TypeVar(v) if v.owner != TypeVarOwner::Class(ty) => {
+                    sigs.type_param(*v).and_then(|p| p.bounds.first())
+                }
+                _ => None,
+            };
+            let mut out = sigs.erasure(self.program, &one(bound.unwrap_or(element))?);
+            for _ in 0..dims {
+                out = Type::Array(Box::new(out));
+            }
+            Some(out)
+        };
+        let erased = Shape {
+            type_params: 0,
+            params: shape
+                .params
+                .iter()
+                .map(seen_erasure)
+                .collect::<Option<_>>()?,
+            ret: seen_erasure(&shape.ret)?,
+        };
         let shape = Shape {
             type_params: shape.type_params,
             params: shape.params.iter().map(one).collect::<Option<_>>()?,
             ret: one(&shape.ret)?,
         };
-        let erased = erase(&shape);
         Some(Expected {
             shape,
             erased,
@@ -1906,6 +1939,16 @@ fn drop_arguments(
     changed.then_some(out)
 }
 
+/// The dimensions of `t` and its element type.
+fn elements(t: &Type) -> (usize, &Type) {
+    let (mut dims, mut cur) = (0, t);
+    while let Type::Array(c) = cur {
+        dims += 1;
+        cur = c;
+    }
+    (dims, cur)
+}
+
 /// The types of declaration `g`.
 fn shape_of(g: &MethodGeneric) -> Shape {
     Shape {
@@ -2145,6 +2188,101 @@ fn same_code(program: &Program<'_>, def: &ClassDef, a: &MethodDef, b: &MethodDef
         }
         _ => false,
     }
+}
+
+/// The calls `super.m()` of a default method of an interface the class lists while another
+/// direct supertype extends that interface, which `I.super.m()` cannot name (JLS §15.12.3):
+/// the class, the method, and the direct supertype to name instead, `None` for the
+/// superclass. Only where that supertype inherits the same method: nothing on its way up
+/// declares another with the same name and parameters.
+pub(crate) fn default_supers(program: &Program<'_>) -> Vec<(TypeId, MethodId, Option<TypeId>)> {
+    let s = program.symbols();
+    let classes: Vec<&ClassDef> = program.classes().collect();
+    let found: Vec<Vec<(TypeId, MethodId, Option<TypeId>)>> = classes
+        .par_iter()
+        .map(|def| {
+            let mut out = Vec::new();
+            let extends = |t: TypeId, i: TypeId| t != i && program.is_subtype(t, i) == Subtype::Yes;
+            let redundant: Vec<TypeId> = def
+                .interfaces
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    def.superclass
+                        .iter()
+                        .chain(def.interfaces.iter())
+                        .any(|&t| extends(t, i))
+                })
+                .collect();
+            if redundant.is_empty() || def.access.is_interface() {
+                return out;
+            }
+            for m in &def.methods {
+                for (_, callee, kind) in program.callees(m.id) {
+                    let Some(sym) = s.get_method(callee).copied() else {
+                        continue;
+                    };
+                    if kind != InvokeKind::Super || !redundant.contains(&sym.class) {
+                        continue;
+                    }
+                    let Some((declaring, _)) = program.resolve_method_decl(callee, kind) else {
+                        continue;
+                    };
+                    let Some(params) = s.get_proto(sym.proto).map(|p| &p.params) else {
+                        continue;
+                    };
+                    // Whether a class or interface above `t`, itself included, declares
+                    // another method of that name and those parameters.
+                    let same = |t: TypeId| {
+                        above_type(program, t).0.into_iter().chain([t]).all(|k| {
+                            k == declaring
+                                || program.is_subtype(declaring, k) == Subtype::Yes
+                                || program.class(k).map_or_else(
+                                    || {
+                                        s.get_string(sym.name).is_some_and(|n| {
+                                            program.framework_methods(k, n).is_empty()
+                                        })
+                                    },
+                                    |c| {
+                                        !c.methods.iter().any(|x| {
+                                            s.get_method(x.id).is_some_and(|y| {
+                                                y.name == sym.name
+                                                    && s.get_proto(y.proto)
+                                                        .is_some_and(|p| p.params == *params)
+                                            })
+                                        })
+                                    },
+                                )
+                        })
+                    };
+                    let via = def
+                        .superclass
+                        .filter(|&t| extends(t, sym.class) && same(t))
+                        .map(|_| None)
+                        .or_else(|| {
+                            def.interfaces
+                                .iter()
+                                .copied()
+                                .filter(|&t| extends(t, sym.class))
+                                .find(|&t| {
+                                    same(t)
+                                        && !def
+                                            .superclass
+                                            .iter()
+                                            .chain(def.interfaces.iter())
+                                            .any(|&o| extends(o, t))
+                                })
+                                .map(Some)
+                        });
+                    if let Some(via) = via {
+                        out.push((def.ty, callee, via));
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    found.into_iter().flatten().collect()
 }
 
 /// One method of a class as the search for confused methods compares them.

@@ -62,6 +62,8 @@ pub struct NameEnv {
     method_members: BTreeMap<TypeId, BTreeSet<Box<str>>>,
     supertypes: BTreeMap<TypeId, Vec<TypeId>>,
     interfaces: BTreeSet<TypeId>,
+    /// The supertype through which a class calls a default method ([`NameEnv::add_super_via`]).
+    super_via: BTreeMap<(TypeId, MethodId), Option<TypeId>>,
     /// Kotlin printer facts ([`NameEnv::add_type_param_count`] and the others).
     kotlin: KotlinEnv,
 }
@@ -99,6 +101,7 @@ impl NameEnv {
             method_members: BTreeMap::new(),
             supertypes: BTreeMap::new(),
             interfaces: BTreeSet::new(),
+            super_via: BTreeMap::new(),
             kotlin: KotlinEnv {
                 type_params: BTreeMap::new(),
                 overrides: BTreeSet::new(),
@@ -295,6 +298,19 @@ impl NameEnv {
     /// Records `ty` as an interface (an annotation type included).
     pub fn add_interface(&mut self, ty: TypeId) {
         self.interfaces.insert(ty);
+    }
+
+    /// Records how class `class` names default method `m` of an interface it lists, which
+    /// `I.super.m()` cannot where another direct supertype extends `I` (JLS §15.12.3):
+    /// through interface `via`, or through its superclass (`None`), both of which inherit it.
+    pub fn add_super_via(&mut self, class: TypeId, m: MethodId, via: Option<TypeId>) {
+        self.super_via.insert((class, m), via);
+    }
+
+    /// The supertype recorded for class `class` and method `m` ([`NameEnv::add_super_via`]).
+    #[must_use]
+    pub fn super_via(&self, class: TypeId, m: MethodId) -> Option<Option<TypeId>> {
+        self.super_via.get(&(class, m)).copied()
     }
 
     /// Whether `ty` was recorded as an interface ([`NameEnv::add_interface`]); false for a
