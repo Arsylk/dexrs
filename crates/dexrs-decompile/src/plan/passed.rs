@@ -63,6 +63,11 @@ pub(crate) fn table(
             needed.entry(def.id).or_default().insert(ctor);
         }
     }
+    let mut lifts = Forwarders {
+        lift_budget,
+        irs,
+        found: BTreeMap::new(),
+    };
     let mut out: BTreeMap<ClassId, Box<[PassedCtor]>> = needed
         .into_iter()
         .filter_map(|(id, ctors)| {
@@ -70,7 +75,7 @@ pub(crate) fn table(
             if stubs::never_synthesised(program, def) {
                 return None;
             }
-            let list = declared(program, def, &ctors, lift_budget, irs);
+            let list = declared(program, def, &ctors, &mut lifts);
             (!list.is_empty()).then(|| (id, list.into_boxed_slice()))
         })
         .collect();
@@ -134,8 +139,7 @@ fn declared(
     program: &Program<'_>,
     def: &ClassDef,
     ctors: &BTreeSet<MethodId>,
-    lift_budget: u64,
-    irs: &StageIrs<'_>,
+    lifts: &mut Forwarders<'_, '_>,
 ) -> Vec<PassedCtor> {
     let s = program.symbols();
     let params_of = |m: MethodId| {
@@ -159,7 +163,7 @@ fn declared(
         let Some(params) = params_of(ctor) else {
             continue;
         };
-        if declares_it(program, def, ctor, &params, lift_budget, irs) {
+        if declares_it(program, def, ctor, &params, lifts) {
             continue;
         }
         let lead = params.iter().take_while(|&&t| Some(t) == void).count();
@@ -191,8 +195,7 @@ fn declares_it(
     def: &ClassDef,
     ctor: MethodId,
     params: &[TypeId],
-    lift_budget: u64,
-    irs: &StageIrs<'_>,
+    lifts: &mut Forwarders<'_, '_>,
 ) -> bool {
     let s = program.symbols();
     let own = |def: &ClassDef| {
@@ -212,10 +215,7 @@ fn declares_it(
         return false;
     }
     for _ in 0..=MAX_BETWEEN {
-        let Some(next) = irs
-            .ir(program, cur, &mut Fuel::new(lift_budget))
-            .and_then(|ir| passes_on(program, &ir, params.len()))
-        else {
+        let Some(next) = lifts.next(program, cur, params.len()) else {
             return false;
         };
         if next == ctor {
@@ -224,6 +224,29 @@ fn declares_it(
         cur = next;
     }
     false
+}
+
+/// What the constructors read for [`declares_it`] pass their parameters on to, each lifted
+/// once however many classes extend its class.
+struct Forwarders<'i, 'h> {
+    lift_budget: u64,
+    irs: &'i StageIrs<'h>,
+    found: BTreeMap<MethodId, Option<MethodId>>,
+}
+
+impl Forwarders<'_, '_> {
+    /// The constructor that constructor `m` with `params` parameters only passes them on to.
+    fn next(&mut self, program: &Program<'_>, m: MethodId, params: usize) -> Option<MethodId> {
+        if let Some(known) = self.found.get(&m) {
+            return *known;
+        }
+        let next = self
+            .irs
+            .ir(program, m, &mut Fuel::new(self.lift_budget))
+            .and_then(|ir| passes_on(program, &ir, params));
+        self.found.insert(m, next);
+        next
+    }
 }
 
 /// The constructor that constructor `ir` with `params` parameters passes all of them to, in
