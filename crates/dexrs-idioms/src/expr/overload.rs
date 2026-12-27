@@ -390,7 +390,8 @@ fn walk_candidates(
                     continue;
                 };
                 cx.charge(1);
-                if md.access.is_bridge() {
+                // An accessor javac marks `bridge` is static and overrides nothing.
+                if md.access.is_bridge() && !md.access.is_static() {
                     if let Some(descs) = method_params(cx, md.id) {
                         bridges.push(descs.concat().into());
                     }

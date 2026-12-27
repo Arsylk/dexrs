@@ -560,6 +560,19 @@ impl Printer<'_> {
             .map_or_else(|| self.env.is_interface(ty), |c| c.kind.is_interface())
     }
 
+    /// How class `ty` prints, whose alias says `nesting`: a local or anonymous class the unit
+    /// lists as a member class is one, and prints `Outer.Name` where it is not in scope.
+    fn nesting(&self, nesting: ClassNesting, ty: TypeId) -> ClassNesting {
+        match nesting {
+            ClassNesting::Local | ClassNesting::Anonymous
+                if !self.kt && self.member_classes.contains(&ty) =>
+            {
+                ClassNesting::Member
+            }
+            n => n,
+        }
+    }
+
     /// The name of class `ty` as a diagnostic shows it: `pkg.Outer.Inner`, a local or
     /// anonymous class by its simple name.
     fn display_name(&self, ty: TypeId) -> String {
@@ -568,7 +581,7 @@ impl Printer<'_> {
         for _ in 0..MAX_NESTING {
             let name = self.aliases.class_name(self.symbols, at);
             parts.push(name.simple.into_owned());
-            match (name.nesting, name.outer) {
+            match (self.nesting(name.nesting, at), name.outer) {
                 (ClassNesting::Member, Some(outer)) => at = outer,
                 (ClassNesting::TopLevel, _) => {
                     if !name.package.is_empty() {
@@ -593,7 +606,7 @@ impl Printer<'_> {
     fn expr_name_resolves(&mut self, ty: TypeId, level: usize) -> bool {
         let name = self.aliases.class_name(self.symbols, ty);
         let simple = name.simple.into_owned();
-        match (name.nesting, name.outer) {
+        match (self.nesting(name.nesting, ty), name.outer) {
             (ClassNesting::Local | ClassNesting::Anonymous, _) => !self.obscured(&simple),
             (ClassNesting::Member, Some(outer)) if level < MAX_NESTING => {
                 (self.member_visible(outer, &simple) && !self.obscured(&simple))
@@ -649,7 +662,7 @@ impl Printer<'_> {
     ) {
         let name = self.aliases.class_name(self.symbols, ty);
         let simple = name.simple.clone().into_owned();
-        match (name.nesting, name.outer) {
+        match (self.nesting(name.nesting, ty), name.outer) {
             (ClassNesting::Local | ClassNesting::Anonymous, _) => {
                 self.heads.insert(simple.as_str().into());
                 if expr_ctx && self.obscured(&simple) {

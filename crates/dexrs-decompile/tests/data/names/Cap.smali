@@ -2,7 +2,8 @@
 #   java -cp "<jadx>/lib/*" com.android.tools.smali.smali.Main a -o ../names.dex *.smali
 # (Cap, Cap$1, CapL: a class with a capture whose static method a lambda class calls, so it
 # has no place in the method creating it. One, One$1: a lambda class
-# without captures and its INSTANCE. Hid, Hid$P, Hid$F, HidUse, HidFar: private member
+# without captures and its INSTANCE. Sup, Sup$1: a class created in the arguments of a
+# constructor call. Hid, Hid$P, Hid$F, HidUse, HidFar: private member
 # classes other units name. Ext: names Java cannot write. Fd, Fd$a, FdL, FdUse: a field named
 # like a member class a method reference names. Col, Col$1, ColUse: an enum constant's body
 # class as a type, and `$VALUES` read by another unit. Amb: synthetic constructors a `null`

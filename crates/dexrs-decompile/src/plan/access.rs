@@ -9,7 +9,7 @@
 //! package-private; one named from another package is public, unless its flags are
 //! `protected` and the code is in a subclass of its enclosing class (JLS §6.6.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_idioms::{ClassAccess, Plan, RefKey, referring_classes};
 use dexrs_model::{AccessFlags, ClassId, Enclosing, Program, Subtype, TypeId};
@@ -48,6 +48,17 @@ pub(crate) fn table(program: &Program<'_>, plan: &Plan) -> BTreeMap<ClassId, Cla
             .copied()
             .unwrap_or((AccessFlags::PUBLIC, None))
     };
+    // The classes whose methods print a class in a `throws` clause, which the plan computes.
+    let mut thrown: BTreeMap<TypeId, BTreeSet<ClassId>> = BTreeMap::new();
+    for c in program.classes() {
+        for m in &c.methods {
+            for &t in plan.throws(m.id).iter().flat_map(|t| &t.printed) {
+                if program.is_defined(t) {
+                    thrown.entry(t).or_default().insert(c.id);
+                }
+            }
+        }
+    }
     let package = |t: TypeId| {
         let d = s.type_desc(t);
         d.rfind('/').and_then(|i| d.get(..i)).unwrap_or("")
@@ -78,7 +89,11 @@ pub(crate) fn table(program: &Program<'_>, plan: &Plan) -> BTreeMap<ClassId, Cla
             }
             let unit = plan.unit_of(def.id);
             let here = package(def.ty);
-            for r in referring_classes(program, plan.decl_refs(), RefKey::Class(def.ty)) {
+            let throwing = thrown.get(&def.ty).into_iter().flatten().copied();
+            for r in referring_classes(program, plan.decl_refs(), RefKey::Class(def.ty))
+                .into_iter()
+                .chain(throwing)
+            {
                 if plan.unit_of(r) == unit {
                     continue;
                 }

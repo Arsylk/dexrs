@@ -581,6 +581,7 @@ fn apply_table(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel, log: 
         let ExprKind::New {
             ctor: Some(x),
             args,
+            ty,
             outer,
             body: None,
             ..
@@ -605,6 +606,7 @@ fn apply_table(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel, log: 
             if let (Some(l), Owner::Method(m)) = (walk::as_local(&o), owner) {
                 qualified.entry(m).or_default().insert(l);
             }
+            let o = lookup_qualifier(facts, o, enclosing, ty);
             *outer = Some(Box::new(qualifier(o, enclosing)));
         }
         if let Owner::Method(m) = owner {
@@ -686,6 +688,46 @@ fn qualifier(o: Expr, enclosing: Option<TypeId>) -> Expr {
         }
         _ => o,
     }
+}
+
+/// The qualifier `o` of a creation of `created`, a member class of `enclosing`, whose simple
+/// name is looked up in the static type of `o` (JLS §15.9.1): cast to `enclosing` when a
+/// subclass between the two declares a member class of that name, or when `created` is
+/// private, which no subclass inherits.
+fn lookup_qualifier(
+    facts: &UnitFacts<'_>,
+    o: Expr,
+    enclosing: Option<TypeId>,
+    created: &JType,
+) -> Expr {
+    let (Some(t), Some(c), Some(from)) = (enclosing, created.class_id(), o.ty.class_id()) else {
+        return o;
+    };
+    if from == t || facts.program.is_subtype(from, t) != Subtype::Yes {
+        return o;
+    }
+    let aliases = facts.plan.aliases();
+    let simple = aliases.class_name(facts.symbols(), c).simple;
+    let private = facts
+        .program
+        .class_decl(c)
+        .is_some_and(|d| d.access.is_private());
+    let hides = std::iter::once(from)
+        .chain(facts.program.superclass_chain(from))
+        .take(64)
+        .take_while(|k| *k != t)
+        .any(|k| facts.plan.env().own_member_types(k).any(|n| n == simple));
+    if !private && !hides {
+        return o;
+    }
+    let ty = JType::class(t);
+    Expr::synth(
+        ExprKind::Cast {
+            ty: ty.clone(),
+            e: Box::new(o),
+        },
+        ty,
+    )
 }
 
 /// How class `c` is nested, when it is a candidate: nested, not static, a plain class with
@@ -2267,6 +2309,7 @@ fn rewrite_sites(
         ExprKind::New {
             ctor: Some(x),
             args,
+            ty,
             outer,
             body: None,
             ..
@@ -2294,7 +2337,9 @@ fn rewrite_sites(
                     if let Some(l) = walk::as_local(&o) {
                         qualified.push((l, owner));
                     }
-                    *outer = Some(Box::new(qualifier(o, found.map(|x| x.1))));
+                    let enclosing = found.map(|x| x.1);
+                    let o = lookup_qualifier(facts, o, enclosing, ty);
+                    *outer = Some(Box::new(qualifier(o, enclosing)));
                 }
             }
             true

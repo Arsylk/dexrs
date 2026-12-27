@@ -913,8 +913,10 @@ names `java.lang.System` and `java.util.Objects`; anything else stays raw.
    constructor whose parameters a pass removed, that body drops to the
    bytecode tier instead.
 3. Local and anonymous classes no pass placed are placed (§9, nesting). One
-   that a static member of its own creates (kotlinc's `INSTANCE`), or through
-   which code outside the method names a class nested in it, is a member class.
+   that a static member of its own creates (kotlinc's `INSTANCE`), that the
+   method's own declaration or the arguments of its constructor call name, or
+   through which code outside the method names a class nested in it, is a
+   member class, and prints `Outer.Name` where its name is not in scope.
    A class whose captures a pass dropped and that ends up where a captured
    variable is not in scope keeps its captures as constructor parameters and
    fields: another whole round runs with that decided. A

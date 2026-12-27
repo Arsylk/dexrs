@@ -2966,3 +2966,40 @@ fn an_inner_class_of_a_generic_class_prints_qualified_in_a_static_context() {
     assert!(text.contains("    static T.In s;"), "{text}");
     assert!(text.contains("    In i;"), "{text}");
 }
+
+#[test]
+fn an_anonymous_class_placed_as_a_member_prints_qualified_out_of_scope() {
+    // `T$A` holds the anonymous class `T$A$1`, placed as a member class; `T$B` names it.
+    let mut w = World::new();
+    let (a, b, c1) = ("Lcom/t/T$A;", "Lcom/t/T$B;", "Lcom/t/T$A$1;");
+    w.nest(a, CLS, "A");
+    w.nest(b, CLS, "B");
+    w.nest(c1, a, "C1");
+    let ty = w.t(c1);
+    let mut alias = w.aliases.class(ty).unwrap().clone();
+    alias.nesting = ClassNesting::Anonymous;
+    w.aliases.set_class(ty, alias);
+    let mut c = w.class(CLS, PUB);
+    let mut ac = w.class(a, STATIC);
+    let mut bc = w.class(b, STATIC);
+    let cc = w.class(c1, STATIC);
+    let t = w.j(c1);
+    for (owner, k) in [(a, &mut ac), (b, &mut bc)] {
+        let f = w.f(owner, "x", c1);
+        k.members
+            .push(field(f, AccessFlags::NONE, t.clone(), None));
+    }
+    ac.members.push(MemberAst::Class(cc.id));
+    for k in [&ac, &bc] {
+        c.members.push(MemberAst::Class(k.id));
+    }
+    let text = w
+        .print(&UnitAst {
+            top: c.id,
+            classes: vec![c, ac, bc, cc],
+            kotlin: None,
+        })
+        .text;
+    assert!(text.contains("        C1 x;"), "{text}");
+    assert!(text.contains("        A.C1 x;"), "{text}");
+}

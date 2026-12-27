@@ -2404,6 +2404,15 @@ fn place(cx: &Cx<'_, '_>, ast: &mut UnitAst) -> (bool, bool) {
             let Some(&(m_ci, m_mi)) = method_loc.get(&m) else {
                 continue;
             };
+            // A local class is declared inside the body, after its constructor call.
+            let named_before = ast
+                .classes
+                .get(m_ci)
+                .and_then(|c| c.members.get(m_mi))
+                .is_some_and(|x| matches!(x, MemberAst::Method(x) if names_before_body(x, ty)));
+            if named_before && cx.target == IdiomTarget::Java {
+                continue;
+            }
             let only_here = if let Some((pi, scratch)) = pindex.as_mut() {
                 let method_ok = ast
                     .classes
@@ -3209,6 +3218,39 @@ fn outer_instances_read(c: &ClassAst, out: &mut Vec<TypeId>) {
             MemberAst::Class(_) => {}
         }
     }
+}
+
+/// Whether method `m` names class `ty` where a local class of its body is not in scope: its
+/// return type, parameters and `throws` clause, or the arguments of its constructor call.
+fn names_before_body(m: &MethodAst, ty: TypeId) -> bool {
+    let tys = BTreeSet::from([ty]);
+    let params = m.params.iter().filter_map(|p| m.body.local(p.local));
+    if names_type(&m.ret, &tys)
+        || m.throws.iter().any(|t| names_type(t, &tys))
+        || params.into_iter().any(|d| names_type(&d.ty, &tys))
+    {
+        return true;
+    }
+    let Some(call) = m
+        .body
+        .stmts
+        .iter()
+        .position(|s| matches!(s, Stmt::CtorCall { .. }))
+    else {
+        return false;
+    };
+    let mut hit = false;
+    let before = m.body.stmts.get(..=call).unwrap_or(&[]);
+    let w = walk::for_each_expr(before, &mut |e| {
+        hit |= names_type(&e.ty, &tys)
+            || match &e.kind {
+                ExprKind::New { ty: t, .. }
+                | ExprKind::Cast { ty: t, .. }
+                | ExprKind::ClassLit(t) => names_type(t, &tys),
+                _ => false,
+            };
+    });
+    hit || w.truncated
 }
 
 /// Whether a static member of class `c` creates an instance of `c` (kotlinc's `INSTANCE` of

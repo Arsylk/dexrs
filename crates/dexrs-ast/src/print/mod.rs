@@ -339,6 +339,9 @@ struct Printer<'a> {
     /// The simple names of the unit's local classes; a local class in scope shadows a member
     /// type of that name (JLS §6.4.1), so such member types always print qualified.
     local_names: HashSet<Box<str>>,
+    /// The classes the unit prints as member classes, local and anonymous ones that finish
+    /// placed so included.
+    member_classes: HashSet<TypeId>,
     /// The static fields and methods of the unit's classes, whose code has no enclosing
     /// instance.
     static_members: HashSet<MemberKey>,
@@ -390,6 +393,15 @@ impl<'a> Printer<'a> {
                 .as_ref()
                 .into()
         });
+        let member_classes: HashSet<TypeId> = unit
+            .classes
+            .iter()
+            .flat_map(|c| &c.members)
+            .filter_map(|m| match m {
+                crate::unit::MemberAst::Class(k) => classes.get(k).map(|c| c.ty),
+                _ => None,
+            })
+            .collect();
         let mut unit_names = HashSet::new();
         let mut type_params = HashSet::new();
         let mut member_types = HashSet::new();
@@ -398,7 +410,7 @@ impl<'a> Printer<'a> {
         let mut unit_members: HashMap<TypeId, HashSet<Box<str>>> = HashMap::new();
         for c in &unit.classes {
             let name = ctx.aliases.class_name(ctx.symbols, c.ty);
-            if name.nesting == ClassNesting::Local {
+            if name.nesting == ClassNesting::Local && !member_classes.contains(&c.ty) {
                 local_names.insert(name.simple.as_ref().into());
             }
             if let (ClassNesting::Member, Some(outer)) = (name.nesting, name.outer) {
@@ -477,6 +489,7 @@ impl<'a> Printer<'a> {
             type_params,
             member_types,
             local_names,
+            member_classes,
             static_members,
             top_simple,
             unit_members,
