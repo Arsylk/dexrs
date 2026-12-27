@@ -2615,7 +2615,6 @@ fn follow_raw_header(cx: &Cx<'_, '_>, ast: &mut UnitAst, at: usize) -> bool {
         {
             m.hidden = None;
             changed = true;
-            if std::env::var_os("DEXRS_HDBG").is_some() { eprintln!("UNHIDE {} {:?}", s.method_descriptor(m.id), m.body.stmts); }
         }
         if m.hidden.is_some() || m.params.len() != proto.params.len() {
             continue;
@@ -2627,10 +2626,64 @@ fn follow_raw_header(cx: &Cx<'_, '_>, ast: &mut UnitAst, at: usize) -> bool {
             }
         };
         set(&mut m.ret, crate::names::jtype_of(s, proto.ret));
+        // The parameters the plan gave the supertype's narrower types: the body took them
+        // for casts already made, which its reads make again.
+        let narrowed = hierarchy.narrowed.contains_key(&m.id);
+        let assigned: HashSet<LocalId> = if narrowed {
+            walk::find_exprs(&m.body.stmts, |e| matches!(e.kind, ExprKind::Assign { .. }))
+                .items
+                .into_iter()
+                .filter_map(|e| match &e.kind {
+                    ExprKind::Assign { target, .. } => match target.kind {
+                        ExprKind::Local(l) => Some(l),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut casts: HashMap<LocalId, JType> = HashMap::new();
         for (p, &t) in m.params.iter().zip(&proto.params) {
-            if let Some(l) = m.body.local_mut(p.local) {
-                set(&mut l.ty, crate::names::jtype_of(s, t));
+            if assigned.contains(&p.local) {
+                continue;
             }
+            if let Some(l) = m.body.local_mut(p.local) {
+                let erased = crate::names::jtype_of(s, t);
+                if narrowed && l.ty != erased {
+                    casts.insert(p.local, l.ty.clone());
+                }
+                set(&mut l.ty, erased);
+            }
+        }
+        if !casts.is_empty() {
+            let types: HashMap<LocalId, JType> = m
+                .params
+                .iter()
+                .filter_map(|p| Some((p.local, m.body.local(p.local)?.ty.clone())))
+                .collect();
+            walk::rewrite_exprs(&mut m.body.stmts, |e| {
+                let ExprKind::Local(l) = e.kind else {
+                    return false;
+                };
+                let (Some(to), Some(from)) = (casts.get(&l), types.get(&l)) else {
+                    return false;
+                };
+                let read = Expr {
+                    ty: from.clone(),
+                    ..e.clone()
+                };
+                *e = Expr::new(
+                    ExprKind::Cast {
+                        ty: to.clone(),
+                        e: Box::new(read),
+                    },
+                    to.clone(),
+                    None,
+                );
+                true
+            });
         }
     }
     changed

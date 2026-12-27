@@ -32,7 +32,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dexrs_idioms::HierarchyPlan;
 use dexrs_model::{
-    AccessFlags, ClassDef, ClassId, InvokeKind, MethodDef, MethodId, Overridden, Program, Subtype, TypeId,
+    AccessFlags, ClassDef, ClassId, InvokeKind, MethodDef, MethodId, Overridden, Program, Subtype,
+    TypeId,
 };
 use rayon::prelude::*;
 

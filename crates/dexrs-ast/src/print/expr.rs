@@ -749,7 +749,7 @@ impl<'a> Printer<'a> {
         &mut self,
         recv: Option<&'a Expr>,
         class: Option<TypeId>,
-        method: Option<MethodId>,
+        method: Option<dexrs_model::MethodId>,
         own: bool,
     ) {
         match recv {

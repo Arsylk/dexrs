@@ -345,17 +345,15 @@ impl<'x> Cx<'x, '_> {
                 break;
             }
         }
-        let mut d = match best {
-            Some(d) => d,
+        let mut d = best.unwrap_or_else(|| {
             // No header fits: the class above that is at fault changes, or else the
             // declared one prints.
-            None => {
-                sigs.replace_class(declared.clone());
-                let mut d = self.methods(def, &sigs, &listed, &targets, false);
-                d.blamed = blamed;
-                d
+            sigs.replace_class(declared.clone());
+            Decision {
+                blamed,
+                ..self.methods(def, &sigs, &listed, &targets, false)
             }
-        };
+        });
         sigs.replace_class(d.header.clone().unwrap_or(declared));
         if d.blamed.is_empty() {
             d.missing = self.missing(def, &sigs, &d);
@@ -587,7 +585,7 @@ impl<'x> Cx<'x, '_> {
             if erase && sigs.method(m.def.id).is_some_and(|g| g.from_signature) {
                 d.forms.push((
                     m.def.id,
-                    Form::Erased(self.generic(def, m, m.erased.clone())),
+                    Form::Erased(Self::generic(def, m, m.erased.clone())),
                 ));
             } else if form != Form::Own {
                 d.forms.push((m.def.id, form));
@@ -650,7 +648,7 @@ impl<'x> Cx<'x, '_> {
     }
 
     /// `shape` as the declaration of method `m`.
-    fn generic(&self, def: &ClassDef, m: &Member<'_>, shape: Shape) -> MethodGeneric {
+    fn generic(def: &ClassDef, m: &Member<'_>, shape: Shape) -> MethodGeneric {
         MethodGeneric {
             method: m.def.id,
             declaring: def.ty,
@@ -754,7 +752,7 @@ impl<'x> Cx<'x, '_> {
                 m.erased.clone(),
             ] {
                 if shape.type_params == 0 && fits(&shape) {
-                    let g = self.generic(def, m, shape.clone());
+                    let g = Self::generic(def, m, shape.clone());
                     return Some((Form::Erased(g), shape));
                 }
             }
