@@ -196,6 +196,11 @@ fn decide(
     }
     for r in readers {
         let class = symbols.get_method(r).map(|s| s.class)?;
+        // A static method (javac's and R8's accessors) has no `this` to read it through.
+        let (owner, i) = program.method_def(r)?;
+        if owner.methods.get(i)?.access.is_static() {
+            return None;
+        }
         let ir = lift(r)?;
         if !reads_through_this(&ir, program, field, class == def.ty, def.ty) {
             return None;

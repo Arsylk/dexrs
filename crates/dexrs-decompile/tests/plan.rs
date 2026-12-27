@@ -469,6 +469,50 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_static_accessor_reading_the_outer_field_keeps_the_class_out_of_the_inner_table() {
+        // `sa/O$In` has javac's outer field, stored before `super()`, and a static method that
+        // reads it from its parameter: Java names that instance through no `Outer.this`.
+        let class = |name: &str, sup: &str, body: &str| {
+            (
+                format!("{}.smali", name.replace('/', "_")),
+                format!(".class public L{name};\n.super L{sup};\n\n{body}"),
+            )
+        };
+        let classes = [
+            class("sa/O", "java/lang/Object", ""),
+            class(
+                "sa/O$In",
+                "java/lang/Object",
+                ".annotation system Ldalvik/annotation/EnclosingClass;\n    value = Lsa/O;\n\
+                 .end annotation\n\n.annotation system Ldalvik/annotation/InnerClass;\n    \
+                 accessFlags = 0x1\n    name = \"In\"\n.end annotation\n\n\
+                 .field final synthetic this$0:Lsa/O;\n\n\
+                 .method public constructor <init>(Lsa/O;)V\n    .registers 2\n    \
+                 iput-object p1, p0, Lsa/O$In;->this$0:Lsa/O;\n    \
+                 invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n\
+                 .end method\n\n.method public static synthetic a(Lsa/O$In;)Lsa/O;\n    \
+                 .registers 1\n    iget-object p0, p0, Lsa/O$In;->this$0:Lsa/O;\n    \
+                 return-object p0\n.end method\n",
+            ),
+        ];
+        let Some((_scratch, dex)) = common::smali::assemble("static-accessor", &classes) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let plan = dexrs_decompile::plan(
+            &program,
+            &DecompileOptions::default(),
+            &dexrs_decompile::Hooks::none(),
+        );
+        assert!(
+            plan.inner(common::class_named(&program, "sa/O$In"))
+                .is_none()
+        );
+    }
+
     /// The plan holds the program's inner-class decisions (`docs/DECOMPILE.md` §8): `t/Io$In`
     /// (R8-renamed outer field `b`, stored from the parameter before `super()`, read through
     /// `this` only) is inner with that field and parameter dropping; `t/Io$Leak`, whose outer
