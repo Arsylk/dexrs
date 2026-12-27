@@ -1558,18 +1558,14 @@ fn find_record_object_methods_callsite(
         let Ok(cs) = cx.program.call_site(cs_id) else {
             continue;
         };
-        let is_obj_methods = cx
-            .program
-            .method_handle(cs.bootstrap)
-            .ok()
-            .is_some_and(|mh| {
-                matches!(mh.target, dexrs_model::HandleTarget::Method(bm) if symbols
-                .get_method(bm)
-                .is_some_and(|ms| {
-                    symbols.type_desc(ms.class) == "Ljava/lang/runtime/ObjectMethods;"
-                        && symbols.get_string(ms.name) == Some("bootstrap")
-                }))
-            });
+        let is_obj_methods = cx.program.method_handle(cs.bootstrap).is_ok_and(|mh| {
+            matches!(mh.target, dexrs_model::HandleTarget::Method(bm) if symbols
+            .get_method(bm)
+            .is_some_and(|ms| {
+                symbols.type_desc(ms.class) == "Ljava/lang/runtime/ObjectMethods;"
+                    && symbols.get_string(ms.name) == Some("bootstrap")
+            }))
+        });
         if !is_obj_methods || symbols.get_string(cs.name) != Some(method_name) {
             continue;
         }

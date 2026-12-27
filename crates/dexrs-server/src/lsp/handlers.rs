@@ -1737,8 +1737,7 @@ fn resolve_workspace_symbol_uri<W: Write + Send>(
         && ctx
             .manager
             .class_outline(&proj.id, cls_desc)
-            .ok()
-            .is_some_and(|o| o.outline.has_kotlin)
+            .is_ok_and(|o| o.outline.has_kotlin)
     {
         "kt"
     } else {
@@ -3303,8 +3302,7 @@ pub(crate) fn handle_code_action<W: Write + Send>(
         let has_existing_comment =
             ctx.manager
                 .get_edits(pid)
-                .ok()
-                .is_some_and(|edits| match comment_kind_str {
+                .is_ok_and(|edits| match comment_kind_str {
                     "class" => edits.comments.classes.contains_key(&target_desc),
                     "field" => edits.comments.fields.contains_key(&target_desc),
                     "method" => edits.comments.methods.contains_key(&target_desc),

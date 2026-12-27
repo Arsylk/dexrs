@@ -630,11 +630,7 @@ pub(crate) struct LazyJdkSession {
 #[cfg(feature = "vm")]
 impl std::fmt::Debug for LazyJdkSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let initialized = self
-            .helper
-            .try_lock()
-            .ok()
-            .is_some_and(|guard| guard.is_some());
+        let initialized = self.helper.try_lock().is_ok_and(|guard| guard.is_some());
         f.debug_struct("LazyJdkSession")
             .field("choice", &self.choice)
             .field("api", &self.api)

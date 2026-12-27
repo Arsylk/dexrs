@@ -93,10 +93,7 @@ fn check_fixture(name: &str, set: &ClassSet) -> FixtureStats {
                     match mv.verdict {
                         Verdict::Accepted | Verdict::AcceptedCanonical => stats.t1_accepted += 1,
                         Verdict::Rejected(r) => {
-                            if std::env::var("VERIFY_DUMP")
-                                .ok()
-                                .is_some_and(|f| mname.contains(&f))
-                            {
+                            if std::env::var("VERIFY_DUMP").is_ok_and(|f| mname.contains(&f)) {
                                 eprintln!("=== JAVA TEXT {mname} ===\n{}", out.text);
                                 if let Some((_, ma)) = out.ast.method(mv.method) {
                                     eprintln!("=== AST {mname} ===\n{:#?}", ma.body.stmts);

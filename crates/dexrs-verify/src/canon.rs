@@ -12147,11 +12147,8 @@ fn eliminate_safe_casts(
                     if let Some(proto) = ctx.program.symbols().get_proto(cs.proto) {
                         guaranteed.push(proto.ret);
                     }
-                    let is_alt_metafactory = ctx
-                        .program
-                        .method_handle(cs.bootstrap)
-                        .ok()
-                        .is_some_and(|mh| {
+                    let is_alt_metafactory =
+                        ctx.program.method_handle(cs.bootstrap).is_ok_and(|mh| {
                             if let dexrs_model::HandleTarget::Method(bm) = mh.target {
                                 ctx.program.symbols().get_method(bm).is_some_and(|ms| {
                                     cache.lambda_metafactory_ty == Some(ms.class)
@@ -12797,8 +12794,7 @@ impl NonNullOut {
                     return false;
                 }
                 vals.binary_search(&v)
-                    .ok()
-                    .is_some_and(|bit| (mask & (1u64 << bit)) != 0)
+                    .is_ok_and(|bit| (mask & (1u64 << bit)) != 0)
             }
             Self::Sets(sets) => sets.get(bi).is_some_and(|s| s.contains(&v)),
         }
