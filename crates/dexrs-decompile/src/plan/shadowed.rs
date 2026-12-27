@@ -189,9 +189,10 @@ fn obscuring(
     found.into_iter().collect()
 }
 
-/// Whether code may name class `ty` where only a name can stand: a method handle, a lambda
-/// class (a synthetic class), directly or through a synthetic method, refers to one of its methods, which may print as a
-/// method reference, or `ty`, a member of class `outer`, is an interface with a static method some code calls.
+/// Whether code may name class `ty`, a member of class `outer`, where only a name can
+/// stand: a method handle or a lambda class (a synthetic class, directly or through a
+/// synthetic method) refers to one of its methods, which may print as a method reference, or
+/// `ty` is an interface with a static method some code calls.
 fn named_by_code(program: &Program<'_>, units: &Units, ty: TypeId, outer: TypeId) -> bool {
     let Some(def) = program.class(ty) else {
         return false;
