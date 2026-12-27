@@ -55,6 +55,15 @@ pub fn inner_table(
     classes.dedup();
     let mut table = InnerTable::new();
     for c in classes {
+        // Neither a class created through a superclass's constructor nor one whose
+        // constructor another class prints for that (`docs/DECOMPILE.md` §9) drops parameters.
+        if !plan.passed_ctors(c).is_empty()
+            || program
+                .get_class_by_id(c)
+                .is_some_and(|d| plan.passes_ctors_of(d.ty))
+        {
+            continue;
+        }
         if let Some(d) = decide(program, c, lift) {
             table.insert(c, d);
         }
@@ -187,6 +196,11 @@ fn decide(
     }
     for r in readers {
         let class = symbols.get_method(r).map(|s| s.class)?;
+        // A static method (javac's and R8's accessors) has no `this` to read it through.
+        let (owner, i) = program.method_def(r)?;
+        if owner.methods.get(i)?.access.is_static() {
+            return None;
+        }
         let ir = lift(r)?;
         if !reads_through_this(&ir, program, field, class == def.ty, def.ty) {
             return None;

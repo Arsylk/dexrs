@@ -245,7 +245,14 @@ impl<'a> Printer<'a> {
                 args,
                 implicit,
             } => {
-                if *implicit {
+                let callee = match kind {
+                    CtorKind::Super => self
+                        .current_class()
+                        .and_then(|c| c.superclass.as_ref())
+                        .and_then(crate::JType::class_id),
+                    CtorKind::This => None,
+                };
+                if *implicit && self.ctor_markers(callee, *ctor) == 0 {
                     self.pending_labels.clear();
                     return Flow::normal();
                 }
@@ -263,7 +270,7 @@ impl<'a> Printer<'a> {
                 } else {
                     self.out.w(kw);
                 }
-                self.args(args);
+                self.ctor_args(callee, *ctor, args);
                 self.out.w(";");
                 Flow::normal()
             }

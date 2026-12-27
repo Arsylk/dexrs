@@ -206,6 +206,11 @@ impl ClassPass for AccessCtors {
 fn find(unit: &UnitAst, facts: &UnitFacts<'_>, log: &mut Log) -> BTreeMap<MethodId, AccessCtor> {
     let mut out = BTreeMap::new();
     for c in &unit.classes {
+        // A class below this one prints a constructor for one of these, called with its
+        // parameters as they are (`docs/DECOMPILE.md` §9, "Constructors R8 removed").
+        if facts.plan.passes_ctors_of(c.ty) {
+            continue;
+        }
         for m in util::ctors(c) {
             if !m.access.is_synthetic() || !util::has_code(m) {
                 continue;

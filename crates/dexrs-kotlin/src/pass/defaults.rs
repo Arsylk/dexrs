@@ -2895,6 +2895,16 @@ impl Pass for DefaultCallPass {
             }
             if let Some(ds) = planned.program.facts().default_stub(stub) {
                 if ds.kind == DefaultStubKind::Constructor {
+                    // A class that prints a constructor for this one keeps its parameters
+                    // (`docs/DECOMPILE.md` §9, "Constructors R8 removed").
+                    if facts
+                        .program
+                        .symbols()
+                        .get_method(stub)
+                        .is_some_and(|m| facts.plan.passes_ctors_of(m.class))
+                    {
+                        continue;
+                    }
                     // Only rewrite constructor calls when target prints defaults (primary ctor
                     // with defaults in this unit, or a foldable cross-unit Kotlin primary ctor).
                     let target_in_unit = unit
@@ -3326,7 +3336,9 @@ impl Pass for MarkerAccessorPass {
         // body is solely `this(params in order)`.
         let mut accessors: BTreeMap<MethodId, MethodId> = BTreeMap::new();
         for class in &unit.classes {
-            if class.hidden.is_some() {
+            // A class that prints a constructor for one of these keeps its parameters
+            // (`docs/DECOMPILE.md` §9, "Constructors R8 removed").
+            if class.hidden.is_some() || facts.plan.passes_ctors_of(class.ty) {
                 continue;
             }
             for m in class.methods() {

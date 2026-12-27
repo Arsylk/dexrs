@@ -203,7 +203,15 @@ fn rewrite_expr(cx: &Cx<'_>, e: &mut Expr) -> bool {
                 return false;
             }
             let r = Typed::sure(ty.clone());
-            needed(cx, *c, InvokeKind::Direct, Some(&r), None, &[], args)
+            needed(
+                cx,
+                *c,
+                InvokeKind::Direct,
+                Some(&r),
+                ty.class_id(),
+                &[],
+                args,
+            )
         }
         // An extern call's overloads are those of the class and name it names, its own
         // key its descriptor's (`docs/DEOBF.md` §2.2).
@@ -275,7 +283,20 @@ fn rewrite_ctor_calls(cx: &Cx<'_>, stmts: &mut [Stmt]) -> bool {
             CtorKind::Super => t.super_type(class).map(Typed::sure),
             CtorKind::This => Some(Typed::sure(t.this_type(class))),
         });
-        if let Some(casts) = needed(cx, *c, InvokeKind::Direct, recv.as_ref(), None, &[], args) {
+        // The class whose constructors the call searches.
+        let searched = match kind {
+            CtorKind::Super => recv.as_ref().and_then(|r| r.ty.class_id()),
+            CtorKind::This => Some(class),
+        };
+        if let Some(casts) = needed(
+            cx,
+            *c,
+            InvokeKind::Direct,
+            recv.as_ref(),
+            searched,
+            &[],
+            args,
+        ) {
             changed |= apply(args, casts);
         }
     }

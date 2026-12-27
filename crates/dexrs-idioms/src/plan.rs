@@ -25,7 +25,7 @@ fn next_plan_id() -> u64 {
 
 use dexrs_ast::{AliasTable, GroupId, NameEnv};
 use dexrs_ir::MethodIr;
-use dexrs_model::{ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
+use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
 
 use crate::class::framework_ctors::ThisKeepingCtors;
 use crate::error::{Error, Result};
@@ -384,6 +384,23 @@ pub trait KotlinPlan: Send + Sync + fmt::Debug {
     fn as_any(&self) -> &dyn Any;
 }
 
+/// A constructor a class prints for a superclass constructor the program runs directly on a
+/// new instance of the class (`docs/DECOMPILE.md` §9, "Constructors R8 removed"):
+/// `C(params) { super(params); }`. Code that creates the class keeps naming
+/// [`ctor`](Self::ctor), the constructor the instruction calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassedCtor {
+    /// The superclass constructor it runs, of any class above the one that prints it.
+    pub ctor: MethodId,
+    /// Its parameter types (that constructor's), without the markers.
+    pub params: Box<[TypeId]>,
+    /// Its access modifier, and `ACC_VARARGS` when that constructor has it.
+    pub access: AccessFlags,
+    /// How many marker parameters it leads with
+    /// ([`AliasTable::ctor_markers`](dexrs_ast::AliasTable::ctor_markers)).
+    pub markers: u8,
+}
+
 /// The parts of a plan, computed by `dexrs-decompile`'s `plan()`.
 #[derive(Clone, Debug, Default)]
 pub struct PlanParts {
@@ -422,6 +439,11 @@ pub struct Plan {
     /// The `throws` clause of the constructor `docs/DECOMPILE.md` §9 synthesises for each
     /// class that gets one, `None` when the plan holds no such table.
     synthesised_ctors: Option<Arc<BTreeMap<ClassId, Box<[TypeId]>>>>,
+    /// The constructors each class prints for the superclass constructors the program runs on
+    /// it directly ([`passed_ctors`](Self::passed_ctors)).
+    passed_ctors: Arc<BTreeMap<ClassId, Box<[PassedCtor]>>>,
+    /// The classes declaring a constructor some class prints one for.
+    passed_from: Arc<BTreeSet<TypeId>>,
     /// The program's root packages ([`root_packages`](Self::root_packages)), computed on
     /// first use and shared by the plan's clones.
     roots: Arc<OnceLock<BTreeSet<Box<str>>>>,
@@ -524,6 +546,8 @@ impl Plan {
             stage: None,
             kotlin: None,
             synthesised_ctors: None,
+            passed_ctors: Arc::default(),
+            passed_from: Arc::default(),
             roots: Arc::default(),
         })
     }
@@ -668,6 +692,43 @@ impl Plan {
     #[must_use]
     pub fn synthesised_ctor(&self, class: ClassId) -> Option<&[TypeId]> {
         self.synthesised_ctors.as_deref()?.get(&class).map(|t| &**t)
+    }
+
+    /// The plan with `table` as the constructors classes print for the superclass
+    /// constructors the program runs on them directly (`docs/DECOMPILE.md` §9), decided once
+    /// for the program so that the class, its subclasses and the code that creates it agree.
+    /// `symbols` are the program's. Without it (the default) no class prints any.
+    #[must_use]
+    pub fn with_passed_ctors(
+        mut self,
+        symbols: &Symbols,
+        table: BTreeMap<ClassId, Box<[PassedCtor]>>,
+    ) -> Self {
+        self.instance_id = next_plan_id();
+        self.passed_from = Arc::new(
+            table
+                .values()
+                .flat_map(|v| v.iter())
+                .filter_map(|p| symbols.get_method(p.ctor).map(|m| m.class))
+                .collect(),
+        );
+        self.passed_ctors = Arc::new(table);
+        self
+    }
+
+    /// The constructors `class` prints for the superclass constructors the program runs on it
+    /// directly, by constructor id; empty for most classes. One that javac's default
+    /// constructor stands for is not listed.
+    #[must_use]
+    pub fn passed_ctors(&self, class: ClassId) -> &[PassedCtor] {
+        self.passed_ctors.get(&class).map_or(&[], |v| &**v)
+    }
+
+    /// Whether some class prints a constructor for one that class `ty` declares: the
+    /// constructors of `ty` must then print with the parameters the input gives them.
+    #[must_use]
+    pub fn passes_ctors_of(&self, ty: TypeId) -> bool {
+        self.passed_from.contains(&ty)
     }
 
     /// The plan's decision that `class` is inner, `None` when the plan holds no table or

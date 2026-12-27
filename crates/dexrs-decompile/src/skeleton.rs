@@ -42,6 +42,10 @@
 //!   constructor in the input")`, declaring what the superclass constructor declares.
 //!   Nothing runs it, since no instance of the class is ever created (it has no constructor
 //!   in the input); the source map marks it and `report.json` lists its class.
+//! - **Constructors R8 removed.** A class the program creates (or extends) through a
+//!   constructor of a class above it gets a synthesised constructor passing its parameters
+//!   to that one for each ([`stubs::passed_ctor`], [`crate::plan`]'s table), and then none of
+//!   the throwing kind above.
 //! - **Stubs.** A record's canonical constructor stubbed at tier 3 or 4 keeps the compact
 //!   form when its `MethodParameters` mark every parameter `MANDATED` (javac's sign of a
 //!   compact constructor), since its throwing body is a valid compact body. A stubbed
@@ -273,6 +277,14 @@ fn class_ast(
     if let Some(ctor) = synthesised_ctor(cx, info, header_done) {
         c.members.push(MemberAst::Synth(ctor));
     }
+    for passed in cx.plan.passed_ctors(def.id) {
+        c.members.push(MemberAst::Synth(stubs::passed_ctor(
+            cx,
+            info,
+            passed,
+            header_done,
+        )));
+    }
     c.members.extend(methods);
     c
 }
@@ -288,7 +300,8 @@ fn class_ast(
 /// extends the class, so that javac's default constructor of a subclass R8 left without
 /// one as well can call it. An interface, an enum, an enum constant's body (which cannot
 /// declare one) and a record (whose canonical constructor Java declares implicitly) get
-/// none. `generic` says whether the class prints its generic header (the `super(..)`
+/// none, and so does a class that prints a constructor for a superclass constructor the
+/// program runs on it ([`stubs::passed_ctor`]). `generic` says whether the class prints its generic header (the `super(..)`
 /// defaults are cast through it only then). The plan decides which classes get one
 /// (`stubs::synthesised_table`), the same conditions read once for the whole program.
 fn synthesised_ctor(
@@ -301,6 +314,7 @@ fn synthesised_ctor(
         || info.record.is_some()
         || extends_an_enum(cx, def)
         || stubs::has_ctor(cx.program, def)
+        || !cx.plan.passed_ctors(def.id).is_empty()
     {
         return None;
     }

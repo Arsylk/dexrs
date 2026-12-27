@@ -11,6 +11,7 @@ pub(crate) mod bridges;
 pub(crate) mod env;
 pub(crate) mod inner;
 pub(crate) mod obscured;
+pub(crate) mod passed;
 pub(crate) mod refs;
 pub(crate) mod throws;
 pub(crate) mod units;
@@ -39,8 +40,9 @@ use crate::stage::{HooksRecord, StageIrs, StageRun};
 /// groups, the name environment, the throws summaries with their call-graph fixpoint, the
 /// framework class set's identity, the inner-class decisions of the member classes
 /// (`docs/DECOMPILE.md` §8, [`Plan::inner`]), made once from each class's own constructors
-/// so that every unit that creates or extends a class applies the same one, and the
-/// constructors synthesised for the classes R8 left without one (§9,
+/// so that every unit that creates or extends a class applies the same one, the
+/// constructors classes print for superclass constructors the program runs on them directly
+/// (§9, [`Plan::passed_ctors`]), and the constructors synthesised for the classes R8 left without one (§9,
 /// [`Plan::synthesised_ctor`]), decided once so that a class and its subclasses in other
 /// units agree.
 ///
@@ -141,7 +143,7 @@ fn plan_inner(
     if is_cancelled() {
         return None;
     }
-    let aliases = aliases::compute(
+    let mut aliases = aliases::compute(
         program,
         &memberships,
         &decl_refs,
@@ -163,6 +165,14 @@ fn plan_inner(
     if is_cancelled() {
         return None;
     }
+    // The constructors classes print for superclass constructors the program runs on them
+    // directly (`docs/DECOMPILE.md` §9): before the inner table, which leaves those classes
+    // out.
+    let passed = passed::table(program, &throws, opts.budgets.lift, &irs);
+    passed::mark(program, &passed, &mut aliases);
+    if is_cancelled() {
+        return None;
+    }
     let framework = framework_info(program);
     let parts = PlanParts {
         units: units::to_parts(&memberships),
@@ -177,7 +187,8 @@ fn plan_inner(
         // The units are a partition of the classes by construction; should that ever not
         // hold, every class becomes its own unit rather than the plan failing.
         Err(_) => Plan::new(program, singletons(program)).unwrap_or_else(|_| empty_plan(program)),
-    };
+    }
+    .with_passed_ctors(program.symbols(), passed);
     // Kotlin plan call 2 (`docs/KOTLIN.md` §2.1): after step 5 has formed the units,
     // computing unit languages with the fallback repetition, file groups, candidate units
     // and census.
@@ -230,7 +241,7 @@ fn plan_inner(
 /// Recomputes only the [`AliasTable`](dexrs_ast::AliasTable) and [`NameEnv`](dexrs_ast::NameEnv)
 /// of `base_plan` under `opts` (typically after a [`UserRenames`](crate::UserRenames) edit),
 /// reusing `base_plan`'s `StageRun`, `KotlinPlanned`, `decl_refs`, `units`, `throws`,
-/// `inner`, and `synthesised_ctors` via `Arc::clone`.
+/// `inner`, `synthesised_ctors` and `passed_ctors` via `Arc::clone`.
 ///
 /// Never re-runs `StageRun::compute` (`IrStage::scan` / `merge`), `dexrs_kotlin::plan`,
 /// `dexrs_kotlin::languages`, or `throws::compute`, and produces aliases and name
@@ -251,7 +262,7 @@ pub fn replan_aliases(
     let kotlin_program = crate::kotlin_plan::of(base_plan).map(|kp| &kp.program);
     let memberships = units::memberships(program, decl_refs, kotlin_program);
     let bridges = bridges::Bridges::compute(program, &opts.erase_class);
-    let aliases = aliases::compute(
+    let mut aliases = aliases::compute(
         program,
         &memberships,
         decl_refs,
@@ -265,6 +276,12 @@ pub fn replan_aliases(
         },
         &irs,
     );
+    // No rename changes a constructor's parameters.
+    for def in program.classes() {
+        for p in base_plan.passed_ctors(def.id) {
+            aliases.set_ctor_markers(def.ty, p.ctor, p.markers);
+        }
+    }
     let env = env::compute(program, &aliases);
     if let (Some(f), Some(run)) = (irs.failure(), run) {
         run.note_fatal(f);

@@ -972,6 +972,11 @@ fn fold_primary_constructor(
         });
         (ctor.tier, ctor.params.len(), !ctor.has_no_body(), others_ok)
     };
+    // A constructor printed for a superclass constructor the program runs on the class
+    // (`docs/DECOMPILE.md` §9) calls `super(..)`, which no secondary constructor may do
+    // beside a primary one.
+    let other_ctors_delegate_to_this =
+        other_ctors_delegate_to_this && facts.plan.passed_ctors(cid).is_empty();
     if ctor_tier >= Tier::Listing || !ctor_has_code || !other_ctors_delegate_to_this {
         return false;
     }

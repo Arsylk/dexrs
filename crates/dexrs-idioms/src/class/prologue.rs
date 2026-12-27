@@ -1421,6 +1421,26 @@ fn choose_stub_super(
                 .is_some_and(|t| declares_checked(facts, &t.printed));
             consider(throws, rank, Some(md.id), params);
         }
+        // Those it prints for superclass constructors the program runs on it
+        // (`docs/DECOMPILE.md` §9, "Constructors R8 removed").
+        for q in facts.plan.passed_ctors(def.id) {
+            let params = q
+                .params
+                .iter()
+                .map(|&t| util::erased_type(facts, t))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(NO_PLAIN_SUPER)?;
+            arities.push(params.len());
+            let throws = match facts.plan.throws(q.ctor) {
+                Some(t) => declares_checked(facts, &t.printed),
+                None => util::method_class(facts, q.ctor).is_some_and(|c| {
+                    p.framework_methods(c, "<init>")
+                        .iter()
+                        .any(|f| f.id == Some(q.ctor) && declares_checked(facts, &f.decl.throws))
+                }),
+            };
+            consider(throws, 0, Some(q.ctor), params);
+        }
     } else {
         for f in p.framework_methods(sup, "<init>") {
             let a = f.decl.access;
