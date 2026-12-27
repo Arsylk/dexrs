@@ -117,6 +117,9 @@ pub(crate) fn compute(
     let kotlin = opts.kotlin.is_some();
     let renamed_classes = classes(program, units, decl_refs, short, kotlin, &mut t);
     framework_classes(program, kotlin, &mut t);
+    if !kotlin {
+        super::legal::classes(program, &mut t);
+    }
     if let Some(p) = opts.names {
         propose_classes(program, units, p, short, kotlin, &renamed_classes, &mut t);
     }
@@ -125,9 +128,23 @@ pub(crate) fn compute(
     }
     let constants = enum_constant_names(program, opts.lift_budget, irs);
     let fw_supers = reachable_fw_supers(program);
-    let kept = fields(
+    let mut kept = fields(
         program, units, decl_refs, &constants, short, kotlin, &fw_supers, &mut t,
     );
+    // The fields that obscure a member class where only its name can stand.
+    if !kotlin {
+        for f in super::shadowed::fields(program, units, decl_refs, &t) {
+            if kept.renamed.insert(f) {
+                let original = program
+                    .symbols()
+                    .get_field(f)
+                    .and_then(|x| program.symbols().get_string(x.name))
+                    .unwrap_or("");
+                t.rename_field(f, &format!("f{}", f.0), original);
+                kept.derived.push(f);
+            }
+        }
+    }
     // The enum constants named like a root package obscure it in their units; the classes
     // under it are renamed instead where that makes them printable.
     let unit_top = |c: ClassId| units.top.get(c.index()).copied().unwrap_or(c);
@@ -203,10 +220,16 @@ pub(crate) fn compute(
             kotlin: opts.kotlin,
         });
     let user_methods = opts.user_renames.map(|u| &u.methods);
+    let legal = if kotlin {
+        super::legal::LegalNames::default()
+    } else {
+        super::legal::LegalNames::of_members(program.symbols())
+    };
     methods(
         program,
         bridges,
         short,
+        &legal,
         kotlin,
         accessors.as_mut(),
         user_methods,
@@ -214,6 +237,7 @@ pub(crate) fn compute(
         &mut hierarchy,
         &mut t,
     );
+    legal.members(program, &mut t);
     t
 }
 
@@ -1972,7 +1996,7 @@ fn method_name<'s>(program: &'s Program<'_>, m: MethodId) -> &'s str {
 }
 
 /// Method renames by override group, at the declarations and under every id resolving to
-/// a renamed declaration. With `accessors`, a verified accessor among the renamed methods
+/// a renamed declaration; `legal` gives the names of methods outside the program. With `accessors`, a verified accessor among the renamed methods
 /// is named after its field ([`name_accessors`]) before the ids resolving to it are.
 #[allow(
     clippy::too_many_arguments,
@@ -1982,6 +2006,7 @@ fn methods(
     program: &Program<'_>,
     bridges: &Bridges,
     short: Option<&ShortRule<'_>>,
+    legal: &super::legal::LegalNames,
     kotlin: bool,
     accessors: Option<&mut Accessors<'_, '_, '_, '_>>,
     user_methods: Option<&BTreeMap<MethodId, Box<str>>>,
@@ -2142,7 +2167,18 @@ fn methods(
         let Some(&rep) = group.first() else {
             continue;
         };
-        let new = format!("m{}", rep.0);
+        // A method that may override one of a class the program does not hold takes the name
+        // the references to that class print.
+        let outside = s
+            .get_method(seed)
+            .and_then(|x| legal.get(x.name))
+            .filter(|_| {
+                group.iter().any(|&m| {
+                    s.get_method(m)
+                        .is_some_and(|x| has_unknown_ancestor(program, x.class))
+                })
+            });
+        let new = outside.map_or_else(|| format!("m{}", rep.0), str::to_owned);
         for &m in group {
             t.rename_method(m, &new, method_name(program, m));
             renamed.insert(m);

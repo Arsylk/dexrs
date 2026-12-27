@@ -67,6 +67,80 @@ mod tests {
         .unwrap()
     }
 
+    /// The Java of every unit of `tests/data/names.dex`, by path.
+    fn names() -> std::collections::BTreeMap<String, String> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/names.dex");
+        let artifact = common::open(&path);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let opts = DecompileOptions::default();
+        let hooks = dexrs_decompile::Hooks::none();
+        let plan = dexrs_decompile::plan(&program, &opts, &hooks);
+        plan.unit_ids()
+            .map(|u| decompile_unit(&program, &plan, u, &opts, &hooks).unwrap())
+            .map(|o| (o.path, o.text))
+            .collect()
+    }
+
+    #[test]
+    fn a_class_prints_where_its_names_and_captures_are_in_scope() {
+        let out = names();
+        // A lambda class calls a static method of `Cap$1`, so it is a member class, which
+        // keeps the variable it captured as a constructor parameter.
+        let cap = &out["n/Cap.java"];
+        assert!(cap.contains("return new C1(str);"), "{cap}");
+        assert!(cap.contains("C1(String str) {"), "{cap}");
+        // A lambda class that creates its own instance in a static field is a member class.
+        let one = &out["n/One.java"];
+        assert!(one.contains("\n    static final class C"), "{one}");
+        assert!(one.contains(".INSTANCE;"), "{one}");
+    }
+
+    #[test]
+    fn names_other_units_use_are_accessible_and_legal() {
+        let out = names();
+        let hid = &out["n/Hid.java"];
+        assert!(hid.contains("\n    static class P {"), "{hid}");
+        assert!(hid.contains("public static class F {"), "{hid}");
+        // A class and methods outside the program keep what Java can write of their names;
+        // an override takes the name its superclass's references have.
+        let ext = &out["n/Ext.java"];
+        for part in [
+            "import x.a_b._Base; /* renamed from: x.a-b.-Base */",
+            "public class Ext extends _Base {",
+            "public int size_impl(int i) {",
+            "_Base./* renamed from: unbox-impl */ unbox_impl(i)",
+        ] {
+            assert!(ext.contains(part), "{part}: {ext}");
+        }
+        // The field `a` of `Fd` would hide the class `Fd.a` in the method reference.
+        assert!(
+            out["n/FdUse.java"].contains("return Fd.a::check;"),
+            "{out:?}"
+        );
+        assert!(
+            out["n/Fd.java"].contains("/* renamed from: a */"),
+            "{out:?}"
+        );
+        // An enum constant's body class has no name; `$VALUES` prints for its reader.
+        let col = &out["n/ColUse.java"];
+        assert!(col.contains("public static Col last;"), "{col}");
+        assert!(col.contains("return Col.V[0];"), "{col}");
+        assert!(
+            out["n/Col.java"].contains("public static final Col[] V = values();"),
+            "{}",
+            out["n/Col.java"]
+        );
+        // A protected field of another package behind a field of the same name.
+        assert!(out["q/Low.java"].contains("return super.f;"), "{out:?}");
+        // Synthetic constructors print, so they take part in overload resolution.
+        assert!(
+            out["n/Amb.java"].contains("new Amb((String) null, 7, (Void) null)"),
+            "{}",
+            out["n/Amb.java"]
+        );
+    }
+
     #[test]
     fn a_fallback_static_initialiser_leaves_its_finals_blank() {
         with_finish_dex(|program| {

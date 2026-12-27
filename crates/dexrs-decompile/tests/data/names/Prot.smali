@@ -1,0 +1,10 @@
+.class public Ln/Prot;
+.super Ljava/lang/Object;
+
+.field protected f:I
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method

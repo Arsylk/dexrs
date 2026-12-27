@@ -6,12 +6,15 @@
 //! methods; results are merged in id order, so the plan does not depend on the thread
 //! count.
 
+pub(crate) mod access;
 pub(crate) mod aliases;
 pub(crate) mod bridges;
 pub(crate) mod env;
 pub(crate) mod inner;
+pub(crate) mod legal;
 pub(crate) mod obscured;
 pub(crate) mod refs;
+pub(crate) mod shadowed;
 pub(crate) mod throws;
 pub(crate) mod units;
 
@@ -224,7 +227,16 @@ fn plan_inner(
     // The constructors `docs/DECOMPILE.md` §9 synthesises read the units and the throws
     // table, so they are decided once the plan holds both.
     let synthesised = crate::stubs::synthesised_table(program, &plan);
-    Some(plan.with_inner(table).with_synthesised_ctors(synthesised))
+    let access = if opts.target == OutputTarget::Kotlin {
+        std::collections::BTreeMap::new()
+    } else {
+        access::table(program, &plan)
+    };
+    Some(
+        plan.with_inner(table)
+            .with_synthesised_ctors(synthesised)
+            .with_class_access(access),
+    )
 }
 
 /// Recomputes only the [`AliasTable`](dexrs_ast::AliasTable) and [`NameEnv`](dexrs_ast::NameEnv)

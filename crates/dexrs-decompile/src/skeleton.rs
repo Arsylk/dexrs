@@ -58,7 +58,7 @@ use dexrs_ast::{
     Body, ClassAst, ClassNesting, FieldAst, HiddenReason, HideKind, JParam, JType, JTypeParam,
     LocalDecl, LocalId, MemberAst, MemberKey, MethodAst, MethodKind, SynthMethodAst, Tier, UnitAst,
 };
-use dexrs_idioms::{RefKey, referring_classes, type_to_jtype};
+use dexrs_idioms::{ClassAccess, RefKey, referring_classes, type_to_jtype};
 use dexrs_ir::Op;
 use dexrs_model::{AccessFlags, ClassDef, FieldId, MethodId, Program, Resolution, TypeId};
 use dexrs_types::{Type, TypeParam};
@@ -203,6 +203,16 @@ fn class_ast(
         && !inner_elsewhere(cx, info)
     {
         access = access.with(AccessFlags::STATIC);
+    }
+    match cx.plan.class_access(def.id) {
+        None => {}
+        Some(ClassAccess::Package) => access = access.without(AccessFlags::PRIVATE),
+        Some(ClassAccess::Public) => {
+            access = access
+                .without(AccessFlags::PRIVATE)
+                .without(AccessFlags::PROTECTED)
+                .with(AccessFlags::PUBLIC);
+        }
     }
     let mut c = ClassAst::new(def.id, def.ty, access);
     let erased = info.erased;
