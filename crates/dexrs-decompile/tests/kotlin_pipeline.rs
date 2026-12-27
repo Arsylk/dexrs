@@ -156,6 +156,14 @@ mod tests {
         let classes = [
             ("Account.smali".to_owned(), smali.to_owned()),
             ("Receiver.smali".to_owned(), receiver.to_owned()),
+            (
+                "Sized.smali".to_owned(),
+                include_str!("data/packed_account_sized.smali").to_owned(),
+            ),
+            (
+                "Base.smali".to_owned(),
+                include_str!("data/packed_account_base.smali").to_owned(),
+            ),
         ];
         let Some((_scratch, dex)) = common::smali::assemble("packed-account", &classes) else {
             return;
@@ -201,7 +209,99 @@ mod tests {
 
         assert!(kt.contains("class Receiver"), "{kt}");
         assert!(kt.contains("this.count = "), "{kt}");
+        // Statements that compute an argument of the constructor call stand in it.
+        assert!(
+            kt.contains("constructor(i: Int, i2: Int) : this(run {"),
+            "{kt}"
+        );
+        assert!(
+            kt.contains("constructor(str: String?) : super(1) {"),
+            "{kt}"
+        );
+        assert!(kt.contains("this.message = str"), "{kt}");
         assert!(!kt.contains("dex-rs: verify"), "{kt}");
+    }
+
+    /// A multi-file facade that extends its parts, renamed by R8: the part's `xs` still names
+    /// the old facade, and a call names the function through the facade, which only inherits
+    /// it. The call prints as the top-level function the part declares, and the part under the
+    /// facade's name.
+    #[test]
+    fn renamed_facade_that_extends_its_part_calls_the_top_level_function() {
+        let functions = r#"
+                d1 = {
+                    "\u0000\u000c\n\u0000\n\u0002\u0010\u000e\n\u0000\n\u0002\u0010\u0002\u001a\u0006\u0010\u0000\u001a\u00020\u0001\u001a\u0006\u0010\u0002\u001a\u00020\u0003"
+                }
+                d2 = { "useAll", "", "main", "" }
+                mv = { 0x2, 0x4, 0x0 }
+                xi = 0x30"#;
+        let class = |name: &str, sup: &str, meta: &str, body: &str| {
+            format!(
+                ".class public {name}\n.super {sup}\n.annotation runtime Lkotlin/Metadata;\n\
+                 {meta}\n.end annotation\n{body}"
+            )
+        };
+        let methods = |call: &str| {
+            format!(
+                ".method public static final useAll()Ljava/lang/String;\n.registers 1\n\
+                 const-string v0, \"x\"\nreturn-object v0\n.end method\n\
+                 .method public static final main()V\n.registers 1\n{call}\nreturn-void\n\
+                 .end method\n"
+            )
+        };
+        let classes = [
+            (
+                "P.smali".to_owned(),
+                class(
+                    "La/P;",
+                    "Ljava/lang/Object;",
+                    &format!("k = 0x5\nxs = \"old/Facade\"{functions}"),
+                    &methods(""),
+                ),
+            ),
+            (
+                "F.smali".to_owned(),
+                class(
+                    "La/F;",
+                    "La/P;",
+                    "k = 0x4\nd1 = { \"a/P\" }\nd2 = {}\nmv = { 0x2, 0x4, 0x0 }\nxi = 0x30",
+                    "",
+                ),
+            ),
+            (
+                "MainKt.smali".to_owned(),
+                class(
+                    "Lb/MainKt;",
+                    "Ljava/lang/Object;",
+                    &format!("k = 0x2{functions}"),
+                    &methods("invoke-static {}, La/F;->useAll()Ljava/lang/String;"),
+                ),
+            ),
+        ];
+        let Some((_scratch, dex)) = common::smali::assemble("facade-extends", &classes) else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let opts = DecompileOptions {
+            target: OutputTarget::Kotlin,
+            threads: 1,
+            ..DecompileOptions::default()
+        };
+        let plan = dexrs_decompile::plan(&program, &opts, &Hooks::none());
+        let print = |class: &str| {
+            let ty = program.symbols().lookup_type(class).unwrap();
+            let unit = plan.unit_of(program.class_id(ty).unwrap()).unwrap();
+            dexrs_decompile::decompile_unit(&program, &plan, unit, &opts, &Hooks::none())
+                .unwrap()
+                .text
+        };
+        let caller = print("Lb/MainKt;");
+        assert!(caller.contains("import a.useAll\n"), "{caller}");
+        assert!(!caller.contains("F.useAll"), "{caller}");
+        let part = print("La/P;");
+        assert!(part.contains("@file:JvmName(\"F\")"), "{part}");
     }
 
     #[test]

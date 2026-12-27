@@ -59,6 +59,9 @@ impl Pass for KotlinLegalise {
         // The non-null parameters of static methods without metadata, which every body below
         // and its callers are typed by.
         let mut changed = super::param_null::infer(unit, facts, fuel);
+        if dexrs_idioms::kotlin_prologue(unit, facts, fuel) {
+            changed = true;
+        }
         let lease = super::CacheLease::for_legalise(facts);
         let known = lease.known();
         let overload_cache = lease.overload();

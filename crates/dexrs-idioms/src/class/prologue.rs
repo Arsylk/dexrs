@@ -228,8 +228,9 @@ struct ArgHelper {
     arg: usize,
     /// The constructor's parameters the helper takes, in order, with their declared types.
     params: Vec<(LocalId, JType)>,
-    /// The helper, named: added to the class unless the class has it.
-    helper: SynthMethodAst,
+    /// The helper, named: added to the class unless the class has it. `None` in Kotlin's form
+    /// ([`Chains::blocks`]), where the statements go into a block in the argument's place.
+    helper: Option<SynthMethodAst>,
 }
 
 /// A check that wraps an argument of the call.
@@ -262,6 +263,9 @@ struct Chains {
     /// Per class: the `super(<cast defaults>)` its `throw null` constructors get
     /// ([`stub_super`]), or why they get none.
     stubs: BTreeMap<TypeId, Result<SuperFirst, &'static str>>,
+    /// Kotlin's form ([`kotlin_prologue`]): an argument's statements go into `run { .. }` in its
+    /// place, never into a helper.
+    blocks: bool,
 }
 
 impl ClassPass for Prologue {
@@ -274,6 +278,32 @@ impl ClassPass for Prologue {
         fuel: &mut Fuel,
         log: &mut Log,
     ) -> bool {
+        self.run(unit, facts, fuel, log, false)
+    }
+}
+
+/// The pass's form for a Kotlin unit (`docs/KOTLIN.md` §3.3), run by Kotlin legalise once the
+/// fixpoint has ended: the same conditions, with the statements that compute an argument in
+/// `run { .. }` in the argument's place, which kotlinc inlines (Kotlin allows no statement
+/// before the call, and needs no helper: an inline lambda may stand in its arguments).
+pub fn kotlin_prologue(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+    PROLOGUE.run(unit, facts, fuel, &mut Log::default(), true)
+}
+
+impl Prologue {
+    /// The pass; `blocks` selects Kotlin's form ([`kotlin_prologue`]).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the pass's three kinds of constructors, found, planned, rewritten and logged"
+    )]
+    fn run(
+        &self,
+        unit: &mut UnitAst,
+        facts: &UnitFacts<'_>,
+        fuel: &mut Fuel,
+        log: &mut Log,
+        blocks: bool,
+    ) -> bool {
         let mut candidates: Vec<(usize, MethodId)> = Vec::new();
         for (ci, c) in unit.classes.iter().enumerate() {
             for m in c.methods() {
@@ -281,6 +311,7 @@ impl ClassPass for Prologue {
                     && m.hidden.is_none()
                     && util::has_code(m)
                     && prologue_len(&m.body.stmts).is_some_and(|n| n > 0)
+                    && !(blocks && past_primary(c, &m.body.stmts))
                 {
                     candidates.push((ci, m.id));
                 }
@@ -326,7 +357,10 @@ impl ClassPass for Prologue {
             return false;
         }
         let w = Where::new(unit);
-        let mut chains = Chains::default();
+        let mut chains = Chains {
+            blocks,
+            ..Chains::default()
+        };
         let mut implicit: Vec<(MethodId, SuperFirst)> = Vec::new();
         for (ci, id) in bare {
             let Some(c) = unit.classes.get(ci) else {
@@ -411,7 +445,7 @@ impl ClassPass for Prologue {
         let mut done: BTreeSet<usize> = BTreeSet::new();
         let mut supered: BTreeSet<MethodId> = BTreeSet::new();
         let mut hoisted: BTreeSet<MethodId> = BTreeSet::new();
-        let guard = util::guarded(unit, facts, fuel, |unit, exclude, _| {
+        let mut apply = |unit: &mut UnitAst, exclude: &BTreeSet<MemberKey>, _: &mut Fuel| {
             done.clear();
             supered.clear();
             hoisted.clear();
@@ -469,7 +503,17 @@ impl ClassPass for Prologue {
                 }
             }
             !done.is_empty() || !supered.is_empty() || !hoisted.is_empty()
-        });
+        };
+        // Kotlin's checker reads the result in every round, whole methods at a time.
+        let guard = if blocks {
+            util::Guarded {
+                changed: apply(unit, &BTreeSet::new(), fuel),
+                gave_up: false,
+                left: BTreeSet::new(),
+            }
+        } else {
+            util::guarded(unit, facts, fuel, apply)
+        };
         if guard.gave_up {
             done.clear();
             supered.clear();
@@ -530,6 +574,15 @@ impl ClassPass for Prologue {
         }
         guard.changed
     }
+}
+
+/// Whether `stmts`, the body of a constructor of Kotlin class `c`, calls the superclass while
+/// the class prints a primary constructor, which every other one must delegate to: moving the
+/// statements would leave code kotlinc rejects all the same.
+fn past_primary(c: &ClassAst, stmts: &[Stmt]) -> bool {
+    let sup = util::ctor_call_at(stmts).and_then(|at| stmts.get(at));
+    c.kotlin.as_deref().is_some_and(|k| k.primary.is_some())
+        && matches!(sup, Some(Stmt::CtorCall { kind, .. }) if *kind == CtorKind::Super)
 }
 
 /// Whether constructor body `stmts` holds a constructor call that is not its first
@@ -1419,6 +1472,9 @@ fn plan(
     }
     // One check of a parameter the call passes: wrapped in exact order.
     let pre_err: Option<&'static str> = 'pre: {
+        if chains.blocks {
+            break 'pre None;
+        }
         let [i] = free.as_slice() else {
             break 'pre None;
         };
@@ -1669,10 +1725,11 @@ fn arg_plan(
     {
         return Err(Some("a value computed before the call is used after it"));
     }
-    if facts
-        .plan
-        .throws(m.id)
-        .is_some_and(|t| !t.undeclarable.is_empty())
+    if !chains.blocks
+        && facts
+            .plan
+            .throws(m.id)
+            .is_some_and(|t| !t.undeclarable.is_empty())
     {
         return Err(Some(
             "the constructor raises an exception it may not declare",
@@ -1680,6 +1737,10 @@ fn arg_plan(
     }
     let mut helpers: Vec<ArgHelper> = Vec::with_capacity(groups.len());
     for (k, idx) in &groups {
+        if chains.blocks {
+            helpers.push(group_block(stmts, *k, idx)?);
+            continue;
+        }
         helpers.push(group_helper(
             facts, unit, c, m, chains, at, args, *k, idx, fuel,
         )?);
@@ -2132,7 +2193,8 @@ fn shared_value(facts: &UnitFacts<'_>, s: &Stmt) -> bool {
         return false;
     };
     match &strip_repairs(e).kind {
-        ExprKind::Lit(_) => true,
+        // A Kotlin object is the static final field that holds it.
+        ExprKind::Lit(_) | ExprKind::ObjectRef(_) => true,
         ExprKind::Field { obj: None, field } => facts
             .program
             .field_decl(*field)
@@ -2393,7 +2455,35 @@ fn group_helper(
         stmts: idx.iter().copied().collect(),
         arg: k,
         params: param_types,
-        helper,
+        helper: Some(helper),
+    })
+}
+
+/// One group in Kotlin's form: the statements `idx` go into a block in argument `k`'s place.
+/// A `return` or a jump would leave the block, and a local class or a `try` before the call
+/// is left alone (kotlinc spills the uninitialised object around a `try` in an argument).
+fn group_block(stmts: &[Stmt], k: usize, idx: &[usize]) -> Result<ArgHelper, Option<&'static str>> {
+    for s in idx.iter().filter_map(|i| stmts.get(*i)) {
+        let bad = walk::find_stmts(std::slice::from_ref(s), |s| {
+            matches!(
+                s,
+                Stmt::Return(_)
+                    | Stmt::LocalClass(_)
+                    | Stmt::Try { .. }
+                    | Stmt::Synchronized { .. }
+            )
+        });
+        if !bad.surely_none() {
+            return Err(Some(
+                "a return, try or local class in the statements before the call",
+            ));
+        }
+    }
+    Ok(ArgHelper {
+        stmts: idx.iter().copied().collect(),
+        arg: k,
+        params: Vec::new(),
+        helper: None,
     })
 }
 
@@ -3189,6 +3279,15 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
     let mut moved: Vec<Stmt> = Vec::new();
     let pre_at = p.pre.as_ref().map(|x| x.stmt);
     let mut inlined: Option<Expr> = None;
+    // Kotlin's form: the statements of each argument's block (a shared value's in several).
+    let mut blocks: Vec<Vec<Stmt>> = p
+        .args
+        .iter()
+        .map(|h| {
+            let own = h.stmts.iter().filter(|_| h.helper.is_none());
+            own.filter_map(|i| stmts.get(*i)).cloned().collect()
+        })
+        .collect();
     for (i, s) in stmts.into_iter().enumerate() {
         if pre_at == Some(i) || p.args.iter().any(|a| a.stmts.contains(&i)) {
             // The check, or the computation, goes into the helper.
@@ -3225,9 +3324,17 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
             );
         }
     }
-    for h in &p.args {
+    let mut declared: BTreeSet<LocalId> = BTreeSet::new();
+    for (h, block) in p.args.iter().zip(&mut blocks) {
         let Stmt::CtorCall { args, .. } = &mut call else {
             break;
+        };
+        let Some(helper) = &h.helper else {
+            if let Some(a) = args.get_mut(h.arg) {
+                let value = walk::take_expr(a);
+                *a = block_value(m, std::mem::take(block), value, &mut declared);
+            }
+            continue;
         };
         if let Some(a) = args.get_mut(h.arg) {
             let call_args = h
@@ -3241,12 +3348,12 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
             let new = Expr::synth(
                 ExprKind::SynthCall {
                     class: p.class,
-                    name: h.helper.name.clone(),
+                    name: helper.name.clone(),
                     recv: None,
                     type_args: Vec::new(),
                     args: call_args,
                 },
-                h.helper.ret.clone(),
+                helper.ret.clone(),
             );
             // The value's own nodes keep their provenance in the helper.
             *a = new;
@@ -3267,7 +3374,7 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
         .as_ref()
         .map(|x| &x.helper)
         .into_iter()
-        .chain(p.args.iter().map(|x| &x.helper));
+        .chain(p.args.iter().filter_map(|x| x.helper.as_ref()));
     if let Some(c) = unit.classes.iter_mut().find(|c| c.ty == p.class) {
         for helper in helpers {
             if c.synth_method(&helper.name).is_none() {
@@ -3276,6 +3383,85 @@ fn rewrite(unit: &mut UnitAst, p: &Plan, w: &Where) -> bool {
         }
     }
     true
+}
+
+/// `run { stmts; value }`, or `value` alone when nothing else is left: Kotlin's form of the
+/// statements computing an argument of the call of constructor `m`. A parameter they assign
+/// becomes a variable of the block that starts as it (Kotlin's parameters are read-only), and
+/// a variable another block (`declared`) declares, a shared value's, one of its own; nothing
+/// outside the block reads what its statements write (the plan's condition).
+fn block_value(
+    m: &mut MethodAst,
+    mut stmts: Vec<Stmt>,
+    value: Expr,
+    declared: &mut BTreeSet<LocalId>,
+) -> Expr {
+    let ty = value.ty.clone();
+    let mut own: BTreeSet<LocalId> = BTreeSet::new();
+    walk::for_each_stmt(&stmts, &mut |s| {
+        if let Stmt::Declare { local, .. } = s {
+            own.insert(*local);
+        }
+    });
+    let written = written_locals(&stmts).unwrap_or_default();
+    let mut map: BTreeMap<LocalId, LocalId> = BTreeMap::new();
+    let mut starts: Vec<Stmt> = Vec::new();
+    for l in written {
+        let param = !own.contains(&l) && util::param_index(m, l).is_some();
+        if !param && !declared.contains(&l) {
+            continue;
+        }
+        let Some(mut d) = m.body.local(l).cloned() else {
+            continue;
+        };
+        d.role = LocalRole::Var;
+        d.is_final = false;
+        d.values.clear();
+        let t = d.ty.clone();
+        let Some(n) = m.body.add_local(d) else {
+            continue;
+        };
+        map.insert(l, n);
+        if param {
+            starts.push(Stmt::Declare {
+                local: n,
+                init: Some(Expr::local(l, t)),
+            });
+        }
+    }
+    declared.extend(own);
+    // The value goes with the statements while they are renumbered.
+    stmts.push(Stmt::Expr(value));
+    if !map.is_empty() {
+        util::renumber(&mut stmts, &map, 0);
+    }
+    let value = match stmts.pop() {
+        Some(Stmt::Expr(v)) => v,
+        _ => walk::null_of(ty.clone()),
+    };
+    starts.append(&mut stmts);
+    // `val x = e; x` is `e`.
+    let last = matches!(
+        starts.last(),
+        Some(Stmt::Declare { local, init: Some(_) }) if walk::as_local(&value) == Some(*local)
+    );
+    let value = match starts.pop() {
+        Some(Stmt::Declare { init: Some(e), .. }) if last => e,
+        s => {
+            starts.extend(s);
+            value
+        }
+    };
+    if starts.iter().all(|s| matches!(s, Stmt::Comment(_))) {
+        return value;
+    }
+    Expr::synth(
+        ExprKind::Run(Box::new(dexrs_ast::KBlock {
+            stmts: starts,
+            value: Some(Box::new(value)),
+        })),
+        ty,
+    )
 }
 
 /// The helper `private static <T> T dexrs$pre(T x) { check; return x; }` for `check` of

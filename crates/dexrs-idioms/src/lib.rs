@@ -71,7 +71,7 @@ pub use check::{
     check_types_with_fuel,
 };
 pub use class::framework_ctors::{FRAMEWORK_CTORS, ThisKeepingCtor, ThisKeepingCtors};
-pub use class::prologue::seen_super_ctor_params;
+pub use class::prologue::{kotlin_prologue, seen_super_ctor_params};
 pub use driver::{
     COMMON_ORDER, FixpointReport, IdiomTarget, JAVA_ORDER, LEGALISE, MAX_ROUNDS, Pass, PassRun,
     common_passes, legalise_pass, pass_list, run_fixpoint, run_fixpoint_and_legalise, run_idioms,
