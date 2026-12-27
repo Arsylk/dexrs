@@ -1627,7 +1627,8 @@ impl<'p> SignaturesBuilder<'p, '_> {
     }
 
     /// Adds the declaration that a call of kind `kind` to `m` reaches through resolution
-    /// (a callee), with the class that declares it and the class the reference names.
+    /// (a callee), with the class that declares it, the class the reference names and the
+    /// class of its result, whose supertypes say what the result converts to.
     pub fn add_callee(&mut self, m: MethodId, kind: InvokeKind) {
         if !self.out.exhausted {
             self.named_methods.insert(m);
@@ -1639,6 +1640,9 @@ impl<'p> SignaturesBuilder<'p, '_> {
             return;
         };
         self.add_class(sym.class);
+        if let Some(ret) = self.program.symbols().get_proto(sym.proto).map(|p| p.ret) {
+            self.add_type(ret);
+        }
         if let Some((declaring, decl)) = self.program.resolve_method_decl(m, kind) {
             self.add_class(declaring);
             self.method_from_decl(m, declaring, &decl, 0);

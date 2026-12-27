@@ -986,6 +986,44 @@ fn lambdas_inline_their_implementation_and_build_method_references() {
 }
 
 #[test]
+fn a_method_reference_at_an_erased_interface_prints_as_a_lambda_with_its_casts() {
+    // `Function unbound() { return String::length; }` with a raw result: `Function.apply` takes
+    // an Object there, which `String::length` does not.
+    with_units("java-invokedynamic", "lambdas_erased", |program, built| {
+        let u = unit_of(program, built, INDY);
+        let lift = |m| class_common::lift_one(program, m);
+        let f = facts(program, built, u, &lift);
+        let mut unit = u.unit.clone();
+        let unbound = method(
+            program,
+            "Lfx/java/invokedynamic/InvokeDynamic;->unbound()Ljava/util/function/Function;",
+        );
+        let m = method_mut(&mut unit, unbound);
+        m.ret = m.ret.raw();
+        assert!(run_one("lambdas", &mut unit, &f));
+        let body = &unit.method(unbound).unwrap().1.body;
+        let [Stmt::Return(Some(e))] = body.stmts.as_slice() else {
+            panic!("{:?}", body.stmts);
+        };
+        let ExprKind::Lambda {
+            params, body: b, ..
+        } = &e.kind
+        else {
+            panic!("{e:?}");
+        };
+        let object = program.object_type();
+        assert_eq!(body.locals[params[0].index()].ty, JType::class(object));
+        let dexrs_ast::LambdaBody::Expr(call) = b else {
+            panic!("{b:?}");
+        };
+        assert!(
+            matches!(&call.kind, ExprKind::Call { recv: Some(r), .. } if matches!(r.kind, ExprKind::Cast { .. })),
+            "{call:?}"
+        );
+    });
+}
+
+#[test]
 fn lambdas_capturing_a_reassigned_variable_or_without_target_type_stay() {
     with_units(
         "java-invokedynamic",

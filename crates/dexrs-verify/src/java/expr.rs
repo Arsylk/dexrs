@@ -4476,6 +4476,14 @@ fn lower_cast<'a>(
     } else {
         lower_expr(low, inner, true, fuel)?
     };
+    // `(int) obj` of a lambda's parameter: the implementation method it is lowered into takes
+    // the `int`, which the lambda class or the metafactory unboxed before the call.
+    if let (JType::Prim(p), true) = (target_ty, inner.ty.is_reference()) {
+        let have = low.ssa.val_type(val);
+        if have.is_some_and(|t| low.cx.symbols().prim(t) == Some(*p)) {
+            return Ok(val);
+        }
+    }
     match (&inner.ty, target_ty) {
         (JType::Prim(_), _) | (_, JType::Prim(_)) => {
             convert_value(low, val, &inner.ty, target_ty, prov, fuel)

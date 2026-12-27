@@ -55,6 +55,15 @@
 //! functional interface), it is cast to the interface, which must then not be generic; a
 //! serializable or marker lambda is always cast to the intersection.
 //!
+//! **Erased interfaces.** Where the interface has no type arguments at the lambda (it is not
+//! generic: R8 dropped its signature; or the slot is raw), javac gives the parameters the
+//! erased types of the interface's method, `Object` for `Function1.invoke`, while the
+//! implementation takes the types the lambda class or the metafactory casts to. Such a
+//! parameter is a fresh variable of the erased type that the body's first statement casts,
+//! `(obj) -> { Throwable th = (Throwable) obj; .. }`, and a method reference whose parameters
+//! do not take the erased types prints as the lambda making the call,
+//! `(obj) -> C.m((Label) obj)`: the same cast at the same place, once per call.
+//!
 //! **Cleaned lambda classes.** An IR stage (`docs/DEOBF.md` §6.2, §7.1) may fold or remove
 //! the one call of a d8 lambda class's method when the implementation does nothing or
 //! returns a constant: `execute(Runnable r) {}`, `a(int i) { return false; }`. A class of the
@@ -90,7 +99,7 @@ use dexrs_ast::{
 use dexrs_ir::{CallSiteId, Fuel, InvokeKind, InvokeTarget};
 use dexrs_model::{
     AccessFlags, ClassId, FieldId, HandleTarget, MethodHandleKind, MethodId, Prim, ProgramValue,
-    TypeId,
+    ProtoId, Subtype, TypeId,
 };
 
 use super::util::{self, Where, strip_repairs};
@@ -159,6 +168,11 @@ struct Spec {
     class: Option<ClassId>,
     /// Static synthetic forwarders the class calls through.
     forwarders: Vec<MethodId>,
+    /// The erased prototype of the interface's method.
+    sam: Option<ProtoId>,
+    /// The type the class or the metafactory casts each parameter of that method to, where it
+    /// does.
+    casts: Vec<Option<TypeId>>,
 }
 
 /// The sites of a unit, by key.
@@ -633,6 +647,18 @@ fn call_site_spec(
         extra,
         class: None,
         forwarders: Vec::new(),
+        sam: match sym.args.first() {
+            Some(ProgramValue::MethodType(p)) => Some(*p),
+            _ => None,
+        },
+        casts: match sym.args.get(2) {
+            Some(ProgramValue::MethodType(p)) => facts
+                .symbols()
+                .get_proto(*p)
+                .map(|p| p.params.iter().map(|t| Some(*t)).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        },
     }))
 }
 
@@ -815,6 +841,19 @@ fn class_spec(
     if field_param.len() != c.fields().count() || field_param.len() != nctor {
         return Err("constructor does not store every parameter");
     }
+    let mut casts: Vec<Option<TypeId>> = vec![None; sam.params.len()];
+    walk::for_each_expr(&sam.body.stmts, &mut |x| {
+        if let ExprKind::Cast {
+            ty: JType::Class { ty, .. },
+            e: v,
+        } = &x.kind
+        {
+            let at = walk::as_local(v).and_then(|l| util::param_index(sam, l));
+            if let Some(c) = at.and_then(|i| casts.get_mut(i)) {
+                *c = Some(*ty);
+            }
+        }
+    });
     let spec = |(target, forwarders): (Target, Vec<MethodId>)| Spec {
         target,
         iface,
@@ -822,6 +861,8 @@ fn class_spec(
         extra: extra.clone(),
         class: Some(c.id),
         forwarders,
+        sam: facts.symbols().get_method(sam.id).map(|m| m.proto),
+        casts: casts.clone(),
     };
     // The method: one call or creation over captures and parameters (a d8 lambda class), or
     // a switch on the class id whose every case is one (an R8 lambda group).
@@ -1479,14 +1520,16 @@ impl Cx<'_, '_> {
         }
         match s {
             Stmt::Return(Some(e)) => {
-                let ret = self.ret.clone();
+                let ret = Slot::declared(self.ret.clone());
                 self.expr(e, Some(&ret), locals, depth + 1);
             }
             Stmt::Declare {
                 local,
                 init: Some(e),
             } => {
-                let t = locals.get(local.index()).map(|d| d.ty.clone());
+                let t = locals
+                    .get(local.index())
+                    .map(|d| Slot::declared(d.ty.clone()));
                 self.expr(e, t.as_ref(), locals, depth + 1);
             }
             Stmt::CtorCall {
@@ -1495,7 +1538,9 @@ impl Cx<'_, '_> {
                 if let Some(o) = outer {
                     self.expr(o, None, locals, depth + 1);
                 }
-                let slots = ctor.map(|c| self.param_slots(c)).unwrap_or_default();
+                let slots = ctor
+                    .map(|c| self.argument_slots(c, None, args))
+                    .unwrap_or_default();
                 for (i, a) in args.iter_mut().enumerate() {
                     self.expr(a, slots.get(i), locals, depth + 1);
                 }
@@ -1523,10 +1568,71 @@ impl Cx<'_, '_> {
             .collect()
     }
 
+    /// The slots of the arguments `args` of a call of `m` on `recv`: the descriptor's types,
+    /// and whether javac sees each with type arguments ([`Slot::generic`]).
+    fn argument_slots(&self, m: MethodId, recv: Option<&Expr>, args: &[Expr]) -> Vec<Slot> {
+        let sig = self.facts.sigs.method(m).filter(|g| g.from_signature);
+        // Whether `t` sees class `declaring` with type arguments.
+        let sees = |t: &JType, declaring: TypeId| {
+            crate::jtype_to_type(t)
+                .and_then(|t| self.facts.sigs.as_super(&t, declaring))
+                .is_some()
+        };
+        self.param_slots(m)
+            .into_iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                let param = sig.and_then(|g| Some((g, g.params.get(i)?)));
+                let generic = param.is_some_and(|(g, p)| {
+                    if !has_args(p) {
+                        return false;
+                    }
+                    // Through a raw receiver every parameter is erased (JLS §4.8).
+                    if let Some(r) = recv {
+                        let class_generic = self
+                            .facts
+                            .sigs
+                            .class(g.declaring)
+                            .is_some_and(|c| !c.type_params.is_empty());
+                        if class_generic
+                            && !matches!(r.kind, ExprKind::This | ExprKind::Super)
+                            && !sees(&r.ty, g.declaring)
+                        {
+                            return false;
+                        }
+                    }
+                    // A variable of the method that only raw arguments could bind is its bound.
+                    let own = dexrs_types::TypeVarOwner::Method(m);
+                    if !mentions(p, own) {
+                        return true;
+                    }
+                    let mut raw = false;
+                    let mut typed = false;
+                    for (j, (q, a)) in g.params.iter().zip(args).enumerate() {
+                        let dexrs_types::Type::Class { ty, args: qa } = q else {
+                            typed |= j != i && mentions(q, own);
+                            continue;
+                        };
+                        if j == i || qa.is_empty() || !mentions(q, own) {
+                            continue;
+                        }
+                        if sees(&a.ty, *ty) || self.site_spec(a).is_some() {
+                            typed = true;
+                        } else {
+                            raw = true;
+                        }
+                    }
+                    typed || !raw
+                });
+                Slot { ty, generic }
+            })
+            .collect()
+    }
+
     fn expr(
         &mut self,
         e: &mut Expr,
-        slot: Option<&JType>,
+        slot: Option<&Slot>,
         locals: &mut Vec<LocalDecl>,
         depth: usize,
     ) {
@@ -1549,9 +1655,15 @@ impl Cx<'_, '_> {
         let call_slots = match &e.kind {
             ExprKind::Call {
                 target: InvokeTarget::Method(m),
+                recv,
+                args,
                 ..
-            }
-            | ExprKind::New { ctor: Some(m), .. } => self.param_slots(*m),
+            } => self.argument_slots(*m, recv.as_deref(), args),
+            ExprKind::New {
+                ctor: Some(m),
+                args,
+                ..
+            } => self.argument_slots(*m, None, args),
             _ => Vec::new(),
         };
         match &mut e.kind {
@@ -1572,12 +1684,19 @@ impl Cx<'_, '_> {
                 }
             }
             ExprKind::Assign { target, value, .. } => {
-                let t = target.ty.clone();
+                let mut t = Slot::declared(target.ty.clone());
+                if let ExprKind::Field { field, .. } = &target.kind {
+                    t.generic |= self
+                        .facts
+                        .sigs
+                        .field(*field)
+                        .is_some_and(|f| has_args(&f.ty));
+                }
                 self.expr(target, None, locals, depth + 1);
                 self.expr(value, Some(&t), locals, depth + 1);
             }
             ExprKind::Cast { ty, e: x } => {
-                let t = ty.clone();
+                let t = Slot::declared(ty.clone());
                 self.expr(x, Some(&t), locals, depth + 1);
             }
             ExprKind::Lambda { body, .. } => match body {
@@ -1647,7 +1766,7 @@ impl Cx<'_, '_> {
         &mut self,
         e: &Expr,
         spec: &Spec,
-        slot: Option<&JType>,
+        slot: Option<&Slot>,
         locals: &mut Vec<LocalDecl>,
     ) -> Option<Expr> {
         let inner = walk::strip_casts(e);
@@ -1662,9 +1781,11 @@ impl Cx<'_, '_> {
             .owner
             .map_or(MemberKey::Class(ClassId(0)), MemberKey::Method);
         // The type the lambda gets, and whether it needs a cast.
-        let slot_ok = slot.is_some_and(|s| s.class_id() == Some(spec.iface));
+        let slot_ok = slot.is_some_and(|s| s.ty.class_id() == Some(spec.iface));
+        // Whether javac sees the interface without type arguments there.
+        let erased_slot = !(slot_ok && slot.is_some_and(|s| s.generic));
         let iface_ty = match (slot, &spec.iface_ty) {
-            (Some(s), _) if slot_ok => s.clone(),
+            (Some(s), _) if slot_ok => s.ty.clone(),
             _ if inner.ty.class_id() == Some(spec.iface) => inner.ty.clone(),
             (_, Some(t)) => t.clone(),
             _ => JType::class(spec.iface),
@@ -1688,6 +1809,12 @@ impl Cx<'_, '_> {
             );
             return None;
         }
+        // The parameter types javac gives the lambda, where they are the erased ones.
+        let erased: Option<Vec<JType>> = spec
+            .sam
+            .filter(|_| raw && erased_slot && !self.kotlin_unit())
+            .and_then(|p| self.erased_params(p));
+        let erased = erased.as_deref();
         let value = |p: usize| -> Option<&Expr> { args.get(p) };
         let captured_ok = |e: &Expr, finals: &[bool]| -> bool {
             match &e.kind {
@@ -1711,18 +1838,27 @@ impl Cx<'_, '_> {
                 // reference prints only over a receiver known not to be null, and the
                 // lambda making the call over any other effectively final variable.
                 let v = value(*p)?;
+                let narrow = erased.is_some_and(|ps| self.narrows(&self.param_slots(*method), ps));
                 match self.receiver(v) {
-                    Receiver::NonNull => {
+                    Receiver::NonNull if !narrow || !matches!(v.kind, ExprKind::This) => {
                         method_ref(JRefQualifier::Expr(Box::new(v.clone())), *method, &iface_ty)
                     }
-                    Receiver::Checked => {
+                    // A variable assigned again later is no capture of a lambda.
+                    Receiver::Checked if !narrow || !captured_ok(v, &self.finals) => {
                         self.absorb = true;
                         method_ref(JRefQualifier::Expr(Box::new(v.clone())), *method, &iface_ty)
                     }
-                    Receiver::Final => {
-                        let Some(l) =
-                            self.call_lambda(v, *method, *kind, &iface_ty, origin, locals)
-                        else {
+                    Receiver::NonNull | Receiver::Checked | Receiver::Final => {
+                        let Some(l) = self.call_lambda(
+                            Callee::Bound(v),
+                            *method,
+                            *kind,
+                            &iface_ty,
+                            origin,
+                            erased,
+                            &spec.casts,
+                            locals,
+                        ) else {
                             self.log.skipped(
                                 Lambdas::NAME,
                                 subject,
@@ -1730,7 +1866,11 @@ impl Cx<'_, '_> {
                             );
                             return None;
                         };
-                        what = "lambda (the bound receiver may be null)";
+                        what = if narrow {
+                            "lambda (the interface's method is erased)"
+                        } else {
+                            "lambda (the bound receiver may be null)"
+                        };
                         l
                     }
                     Receiver::Other => {
@@ -1744,10 +1884,45 @@ impl Cx<'_, '_> {
                 }
             }
             Target::Ref {
-                qualifier: Qual::Type(t) | Qual::New(t),
+                qualifier: qualifier @ (Qual::Type(t) | Qual::New(t)),
                 method,
-                ..
-            } => method_ref(JRefQualifier::Type(JType::class(*t)), *method, &iface_ty),
+                kind,
+            } => {
+                let callee = match qualifier {
+                    Qual::New(_) => Callee::New(*t),
+                    _ if util::method_access(self.facts, *method)
+                        .map_or(*kind == InvokeKind::Static, AccessFlags::is_static) =>
+                    {
+                        Callee::Static
+                    }
+                    _ => Callee::Unbound(*t),
+                };
+                let mut slots = self.param_slots(*method);
+                if let Callee::Unbound(t) = callee {
+                    slots.insert(0, JType::class(t));
+                }
+                let lambda = if erased.is_some_and(|ps| self.narrows(&slots, ps)) {
+                    self.call_lambda(
+                        callee,
+                        *method,
+                        *kind,
+                        &iface_ty,
+                        origin,
+                        erased,
+                        &spec.casts,
+                        locals,
+                    )
+                } else {
+                    None
+                };
+                match lambda {
+                    Some(l) => {
+                        what = "lambda (the interface's method is erased)";
+                        l
+                    }
+                    None => method_ref(JRefQualifier::Type(JType::class(*t)), *method, &iface_ty),
+                }
+            }
             Target::Inline {
                 imp,
                 receiver,
@@ -1777,7 +1952,11 @@ impl Cx<'_, '_> {
                     }
                     vals.push(v.clone());
                 }
-                let (params, body, remap, labels) = import(m, &vals, locals, self.next_label)?;
+                let (mut params, mut body, remap, labels) =
+                    import(m, &vals, locals, self.next_label)?;
+                if let Some(ps) = erased {
+                    self.cast_params(&mut params, &mut body, ps, m.ret.is_void(), locals);
+                }
                 self.next_label = self.next_label.saturating_add(labels);
                 for (cid, map) in remap {
                     self.done.remap.push((cid, map));
@@ -1854,6 +2033,43 @@ impl Cx<'_, '_> {
     }
 }
 
+/// The place a lambda is created for.
+#[derive(Clone, Debug)]
+struct Slot {
+    /// Its type (a parameter's is its erasure).
+    ty: JType,
+    /// Whether javac sees the type with type arguments there, which give the lambda's
+    /// parameters their types.
+    generic: bool,
+}
+
+impl Slot {
+    /// The slot of a declaration that prints type `ty`.
+    fn declared(ty: JType) -> Self {
+        let generic = matches!(&ty, JType::Class { args, .. } if !args.is_empty());
+        Self { ty, generic }
+    }
+}
+
+/// Whether `t` is a class type with type arguments.
+fn has_args(t: &dexrs_types::Type) -> bool {
+    matches!(t, dexrs_types::Type::Class { args, .. } if !args.is_empty())
+}
+
+/// Whether `t` names a type variable of `owner`.
+fn mentions(t: &dexrs_types::Type, owner: dexrs_types::TypeVarOwner) -> bool {
+    use dexrs_types::{Type, TypeArg};
+    match t {
+        Type::TypeVar(v) => v.owner == owner,
+        Type::Array(c) => mentions(c, owner),
+        Type::Class { args, .. } => args.iter().any(|a| match a {
+            TypeArg::Type(x) | TypeArg::Wildcard(Some((_, x))) => mentions(x, owner),
+            TypeArg::Wildcard(None) => false,
+        }),
+        _ => false,
+    }
+}
+
 /// What the receiver of a bound method reference is at the creation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Receiver {
@@ -1892,21 +2108,149 @@ impl Cx<'_, '_> {
         }
     }
 
-    /// The lambda `(a..) -> v.method(a..)` (`method` invoked as `kind`), its parameters
-    /// typed as `method`'s and added to `locals`; `None` when a type is unknown.
+    /// Whether the unit prints as Kotlin, where a lambda's parameters have the types the
+    /// Kotlin passes give them.
+    fn kotlin_unit(&self) -> bool {
+        self.facts
+            .plan
+            .kotlin()
+            .is_some_and(|k| k.is_kotlin_unit(self.facts.unit))
+    }
+
+    /// The parameter types of prototype `p`; `None` when one is unknown.
+    fn erased_params(&self, p: ProtoId) -> Option<Vec<JType>> {
+        let symbols = self.facts.symbols();
+        symbols
+            .get_proto(p)?
+            .params
+            .iter()
+            .map(|t| {
+                dexrs_types::Type::of_descriptor(symbols, *t)
+                    .and_then(|x| crate::type_to_jtype(&x, self.facts.sigs))
+            })
+            .collect()
+    }
+
+    /// The type a value of type `from` (an erased parameter of the interface's method) must be
+    /// cast to for a slot of type `to`: `None` when it converts by itself.
+    fn narrowing(&self, from: &JType, to: &JType) -> Option<JType> {
+        if !from.is_reference() || matches!(to, JType::Null) {
+            return None;
+        }
+        let object = self.facts.program.object_type();
+        match to {
+            // The class or the metafactory casts to the box and unboxes it, as `(int) obj`
+            // does (JLS §5.5).
+            JType::Prim(p) => {
+                let b = JType::class(self.facts.plan.known().box_of(*p)?);
+                (*from != b).then(|| to.clone())
+            }
+            JType::Class { ty, .. } if *ty == object => None,
+            _ if from.raw() == to.raw() => None,
+            JType::Class { ty, .. }
+                if from
+                    .class_id()
+                    .is_some_and(|f| self.facts.program.is_subtype(f, *ty) == Subtype::Yes) =>
+            {
+                None
+            }
+            _ => Some(to.clone()),
+        }
+    }
+
+    /// Whether some slot of `slots` does not take the interface's parameter `erased` gives it.
+    fn narrows(&self, slots: &[JType], erased: &[JType]) -> bool {
+        slots.len() == erased.len()
+            && slots
+                .iter()
+                .zip(erased)
+                .any(|(to, from)| self.narrowing(from, to).is_some())
+    }
+
+    /// Gives each parameter of an inlined lambda the type javac gives it, `erased`, where that
+    /// is wider than the type its body uses: a fresh parameter, which the body's first
+    /// statements cast into the variable the body reads. A parameter the body does not read
+    /// keeps its declaration, which nothing prints.
+    fn cast_params(
+        &self,
+        params: &mut [LocalId],
+        body: &mut LambdaBody,
+        erased: &[JType],
+        void: bool,
+        locals: &mut Vec<LocalDecl>,
+    ) {
+        if params.len() != erased.len() {
+            return;
+        }
+        let mut casts: Vec<Stmt> = Vec::new();
+        for (p, from) in params.iter_mut().zip(erased) {
+            let Some(to) = locals.get(p.index()).map(|d| d.ty.clone()) else {
+                continue;
+            };
+            let Some(cast) = self.narrowing(from, &to) else {
+                continue;
+            };
+            let old = *p;
+            let mut read = false;
+            let mut look = |e: &Expr| read |= walk::as_local(e) == Some(old);
+            match &*body {
+                LambdaBody::Expr(e) => walk::for_each_expr_in(e, &mut look),
+                LambdaBody::Block(s) => walk::for_each_expr(s, &mut look),
+            };
+            let Some(new) = LocalId::from_index(locals.len()).filter(|_| read) else {
+                continue;
+            };
+            locals.push(LocalDecl::var(from.clone()));
+            *p = new;
+            casts.push(Stmt::Declare {
+                local: old,
+                init: Some(Expr::synth(
+                    ExprKind::Cast {
+                        ty: cast.clone(),
+                        e: Box::new(Expr::local(new, from.clone())),
+                    },
+                    cast,
+                )),
+            });
+        }
+        if casts.is_empty() {
+            return;
+        }
+        match std::mem::replace(body, LambdaBody::Block(Vec::new())) {
+            LambdaBody::Expr(e) if void => casts.push(Stmt::Expr(*e)),
+            LambdaBody::Expr(e) => casts.push(Stmt::Return(Some(*e))),
+            LambdaBody::Block(s) => casts.extend(s),
+        }
+        *body = LambdaBody::Block(casts);
+    }
+
+    /// The lambda making the call `callee` and `method` name (`method` invoked as `kind`),
+    /// `(a..) -> v.method(a..)`: its parameters are typed as `method`'s, or as `erased` says
+    /// with a cast where `method` takes less or `casts`, what the lambda class or the
+    /// metafactory checks, names a type, and added to `locals`; `None` when a type is unknown.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of a method reference, known apart at its one use"
+    )]
     fn call_lambda(
         &self,
-        v: &Expr,
+        callee: Callee<'_>,
         method: MethodId,
         kind: InvokeKind,
         iface_ty: &JType,
         origin: LambdaOrigin,
+        erased: Option<&[JType]>,
+        casts: &[Option<TypeId>],
         locals: &mut Vec<LocalDecl>,
     ) -> Option<Expr> {
-        let types = self.param_slots(method);
+        let mut types = self.param_slots(method);
         if types.iter().any(|t| matches!(t, JType::Null)) {
             return None;
         }
+        if let Callee::Unbound(t) = callee {
+            types.insert(0, JType::class(t));
+        }
+        let erased = erased.filter(|e| e.len() == types.len());
         let symbols = self.facts.symbols();
         let ret_id = util::return_type(self.facts, method)?;
         let ret = if symbols.prim(ret_id) == Some(Prim::Void) {
@@ -1917,32 +2261,81 @@ impl Cx<'_, '_> {
         };
         let mut params = Vec::with_capacity(types.len());
         let mut args = Vec::with_capacity(types.len());
-        for t in types {
+        for (i, to) in types.into_iter().enumerate() {
+            let from = erased.and_then(|e| e.get(i)).unwrap_or(&to).clone();
             let id = LocalId::from_index(locals.len())?;
-            locals.push(LocalDecl::var(t.clone()));
+            locals.push(LocalDecl::var(from.clone()));
             params.push(id);
-            args.push(Expr::local(id, t));
+            let read = Expr::local(id, from.clone());
+            let checked = || {
+                let c = erased.and(casts.get(i).copied().flatten())?;
+                let c = dexrs_types::Type::of_descriptor(symbols, c)
+                    .and_then(|t| crate::type_to_jtype(&t, self.facts.sigs))?;
+                self.narrowing(&from, &c).filter(|_| to.is_reference())
+            };
+            args.push(match self.narrowing(&from, &to).or_else(checked) {
+                Some(t) => Expr::synth(
+                    ExprKind::Cast {
+                        ty: t.clone(),
+                        e: Box::new(read),
+                    },
+                    t,
+                ),
+                None => read,
+            });
         }
-        let call = Expr::synth(
-            ExprKind::Call {
-                recv: Some(Box::new(v.clone())),
-                target: InvokeTarget::Method(method),
-                kind,
-                type_args: Vec::new(),
-                args,
-            },
-            ret,
-        );
+        let (kind, ty) = match callee {
+            Callee::New(t) => (
+                ExprKind::New {
+                    outer: None,
+                    ty: JType::class(t),
+                    ctor: Some(method),
+                    args,
+                    body: None,
+                },
+                JType::class(t),
+            ),
+            Callee::Static | Callee::Bound(_) | Callee::Unbound(_) => {
+                let recv = match callee {
+                    Callee::Bound(v) => Some(Box::new(v.clone())),
+                    Callee::Unbound(_) => Some(Box::new(args.remove(0))),
+                    _ => None,
+                };
+                (
+                    ExprKind::Call {
+                        recv,
+                        target: InvokeTarget::Method(method),
+                        kind,
+                        type_args: Vec::new(),
+                        args,
+                    },
+                    ret,
+                )
+            }
+        };
         Some(Expr::synth(
             ExprKind::Lambda {
                 params,
                 typed_params: false,
-                body: LambdaBody::Expr(Box::new(call)),
+                body: LambdaBody::Expr(Box::new(Expr::synth(kind, ty))),
                 origin,
             },
             iface_ty.clone(),
         ))
     }
+}
+
+/// What a method reference printed as a lambda calls its method on.
+#[derive(Clone, Copy, Debug)]
+enum Callee<'e> {
+    /// Nothing: a static method.
+    Static,
+    /// The captured receiver.
+    Bound(&'e Expr),
+    /// The lambda's first parameter, of this class.
+    Unbound(TypeId),
+    /// A constructor of this class.
+    New(TypeId),
 }
 
 /// The fold record of a lambda built for the creation `site` (`docs/KOTLIN.md` §8, read by

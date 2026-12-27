@@ -714,6 +714,11 @@ fn unit_output_as(
             }
         }
     }
+    // A phi of zeros is a constant from here on, typed at each use (`docs/TYPES.md` §3.1).
+    // The verifier's reference is lifted anew and keeps the phi.
+    for ir in method_irs.iter_mut().flatten() {
+        dexrs_types::fold_zero_phis(ir);
+    }
     // Signatures from the IRs and every declaration of the unit.
     let sigs_start = Instant::now();
     let mut budgets_hit = BTreeSet::new();

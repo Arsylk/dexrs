@@ -4360,10 +4360,16 @@ fn build_captured_map(
             continue;
         }
         let lty = erase_jtype(cx.symbols(), &decl.ty);
-        if let Some((pos, &fid)) = cap_fields.iter().enumerate().find(|&(idx, &fid)| {
-            !used.get(idx).copied().unwrap_or(true)
-                && cx.symbols().get_field(fid).map(|fs| fs.ty) == lty
-        }) {
+        let field_ty = |fid: FieldId| cx.symbols().get_field(fid).map(|fs| fs.ty);
+        let find = |fits: &dyn Fn(TypeId) -> bool| {
+            cap_fields.iter().enumerate().find(|&(idx, &fid)| {
+                !used.get(idx).copied().unwrap_or(true) && field_ty(fid).is_some_and(fits)
+            })
+        };
+        // The variable prints with its own type, which may be a subclass of the field's.
+        let below =
+            |ty| lty.is_some_and(|l| cx.program.is_subtype(l, ty) == dexrs_model::Subtype::Yes);
+        if let Some((pos, &fid)) = find(&|ty| Some(ty) == lty).or_else(|| find(&below)) {
             if let Some(u) = used.get_mut(pos) {
                 *u = true;
             }

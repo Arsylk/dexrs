@@ -109,6 +109,12 @@ has its own type variable, which joins that phi; no type variable links two
 phis through a shared constant. The `TypeTable` records the type of each
 constant use.
 
+A phi whose operands are all the constant 0, or such phis, is a constant too:
+`fold_zero_phis` turns it into a `const 0` in place before inference. d8 and R8
+write the 0 on every path into a block and read the register behind the join as
+`null` for several classes, as `false` and as `0`. The verifier's reference IR
+keeps the phi.
+
 ### 3.1a Values bound by several locals
 
 Moves are renamed away, so one value can be bound by several debug locals
