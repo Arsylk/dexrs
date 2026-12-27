@@ -31,6 +31,9 @@ pub struct AliasTable {
     methods: BTreeMap<MethodId, MemberAlias>,
     user_fields: BTreeSet<FieldId>,
     user_methods: BTreeSet<MethodId>,
+    /// How many marker parameters lead the constructor a class prints for a superclass
+    /// constructor ([`ctor_markers`](Self::ctor_markers)); no entry for none.
+    ctor_markers: BTreeMap<(TypeId, MethodId), u8>,
 }
 
 /// The printed identity of a class.
@@ -128,6 +131,27 @@ impl AliasTable {
             methods: BTreeMap::new(),
             user_fields: BTreeSet::new(),
             user_methods: BTreeSet::new(),
+            ctor_markers: BTreeMap::new(),
+        }
+    }
+
+    /// The marker parameters of the constructor class `class` prints for the superclass
+    /// constructor `ctor` the program runs on it directly (`docs/DECOMPILE.md` §9): that
+    /// many leading parameters of type `java.lang.Void`, which tell it from another
+    /// constructor of the class with the same parameters. `new class(..)` and `super(..)`
+    /// calls of it lead with as many `(java.lang.Void) null`. Zero for every other pair.
+    #[must_use]
+    pub fn ctor_markers(&self, class: TypeId, ctor: MethodId) -> u8 {
+        self.ctor_markers.get(&(class, ctor)).copied().unwrap_or(0)
+    }
+
+    /// Sets how many marker parameters ([`ctor_markers`](Self::ctor_markers)) the
+    /// constructor class `class` prints for `ctor` leads with.
+    pub fn set_ctor_markers(&mut self, class: TypeId, ctor: MethodId, n: u8) {
+        if n == 0 {
+            self.ctor_markers.remove(&(class, ctor));
+        } else {
+            self.ctor_markers.insert((class, ctor), n);
         }
     }
 

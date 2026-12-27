@@ -591,6 +591,11 @@ fn instances(
     if c.kind.is_interface() || c.kind == JClassKind::Record || is_record_shaped(facts, c) {
         return false;
     }
+    // A superclass constructor the program runs on the class directly runs none of its
+    // stores; the constructor printed for it would run the initialisers.
+    if !facts.plan.passed_ctors(c.id).is_empty() {
+        return false;
+    }
     let ctors: Vec<&MethodAst> = util::ctors(c).collect();
     if ctors.is_empty()
         || ctors

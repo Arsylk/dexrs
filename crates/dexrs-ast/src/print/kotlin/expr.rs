@@ -241,6 +241,34 @@ impl<'a> Printer<'a> {
         self.out.w(")");
     }
 
+    /// Writes the arguments of a call of constructor `ctor` on class `class`, led by a
+    /// `null as java.lang.Void?` for each of its marker parameters
+    /// ([`AliasTable::ctor_markers`](crate::AliasTable::ctor_markers)).
+    pub(in crate::print) fn kt_ctor_args(
+        &mut self,
+        class: Option<TypeId>,
+        ctor: Option<MethodId>,
+        args: &'a [Expr],
+    ) {
+        let n = self.ctor_markers(class, ctor);
+        if n == 0 {
+            self.kt_args(args);
+            return;
+        }
+        self.out.w("(");
+        for i in 0..n {
+            if i > 0 {
+                self.out.w(", ");
+            }
+            self.out.w("null as java.lang.Void?");
+        }
+        for a in args {
+            self.out.w(", ");
+            self.kt_expr(a, P_NONE);
+        }
+        self.out.w(")");
+    }
+
     /// Writes expression `e`, parenthesised when its Kotlin precedence is below `min_prec`.
     pub(in crate::print) fn kt_expr(&mut self, e: &'a Expr, min_prec: u8) {
         self.kt_expr_hex(e, min_prec, false);
@@ -1635,7 +1663,7 @@ impl<'a> Printer<'a> {
                 self.env.is_interface(t) || super::types::function_arity(self.kt_desc(t)).is_some()
             });
             if !is_iface || !args.is_empty() {
-                self.kt_args(args);
+                self.kt_ctor_args(ty.class_id(), ctor, args);
             }
             if let Some(c) = self.classes.get(&anon_id).copied() {
                 self.out.w(" ");
@@ -1657,11 +1685,11 @@ impl<'a> Printer<'a> {
             } else {
                 self.kt_ty_nav(ty, KtNull::NotNull, NavKind::New);
             }
-            self.kt_args(args);
+            self.kt_ctor_args(ty.class_id(), ctor, args);
             return;
         }
         self.kt_new_type(ty, ctor);
-        self.kt_args(args);
+        self.kt_ctor_args(ty.class_id(), ctor, args);
     }
 
     /// Writes the type in a construction `C<A>(..)` (using `<Any?>` for a raw generic type).

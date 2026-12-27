@@ -326,6 +326,179 @@ mod tests {
         }
     }
 
+    /// Package `pc`, as R8 leaves it when it drops constructors:
+    ///
+    /// - `Base` has `Base(String) throws IOException` and `Base(Object)`; `Mid extends Base`
+    ///   has none, `Leaf extends Mid` calls `Base(String)` past it, and `Use.mid()` creates a
+    ///   `Mid` through `Base(Object)`;
+    /// - `Own()` stores 5 into its field, and `Use.own()` creates an `Own` through `Object()`;
+    /// - `Plain` has none and `Use.plain()` creates one through `Object()`;
+    /// - `Box<T>` has `Box(T)`, `Text extends Box<String>` none, and `Use.text()` creates one.
+    fn removed_ctor_classes() -> Vec<(String, String)> {
+        let create = |name: &str, ty: &str, arg: &str, call: &str| {
+            format!(
+                ".method public static {name}()Lpc/{ty};\n    .registers 2\n    new-instance v0, \
+                 Lpc/{ty};\n    {arg}\n    invoke-direct {call}\n    return-object v0\n\
+                 .end method\n\n"
+            )
+        };
+        vec![
+            smali(
+                "pc/Base",
+                "java/lang/Object",
+                &format!(
+                    "{}{}",
+                    ctor(
+                        "public",
+                        "Ljava/lang/String;",
+                        2,
+                        &throws("Ljava/io/IOException;")
+                    ),
+                    ctor("public", "Ljava/lang/Object;", 2, ""),
+                ),
+            ),
+            smali("pc/Mid", "pc/Base", ""),
+            smali(
+                "pc/Leaf",
+                "pc/Mid",
+                &format!(
+                    ".method public constructor <init>()V\n    .registers 2\n{}    const-string \
+                     v0, \"s\"\n    invoke-direct {{p0, v0}}, \
+                     Lpc/Base;-><init>(Ljava/lang/String;)V\n    return-void\n.end method\n",
+                    throws("Ljava/io/IOException;")
+                ),
+            ),
+            smali(
+                "pc/Own",
+                "java/lang/Object",
+                ".field public x:I\n\n.method public constructor <init>()V\n    .registers 2\n\
+                 \x20   invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    const/4 v0, 0x5\n\
+                 \x20   iput v0, p0, Lpc/Own;->x:I\n    return-void\n.end method\n",
+            ),
+            smali("pc/Plain", "java/lang/Object", ""),
+            smali(
+                "pc/Box",
+                "java/lang/Object",
+                &format!(
+                    "{}\n{}",
+                    signature(
+                        "",
+                        &["<T:", "Ljava/lang/Object;", ">", "Ljava/lang/Object;"]
+                    ),
+                    ctor(
+                        "protected",
+                        "Ljava/lang/Object;",
+                        2,
+                        &signature("    ", &["(TT;)V"])
+                    ),
+                ),
+            ),
+            smali(
+                "pc/Text",
+                "pc/Box",
+                &signature("", &["Lpc/Box<", "Ljava/lang/String;", ">;"]),
+            ),
+            smali(
+                "pc/Use",
+                "java/lang/Object",
+                &[
+                    create(
+                        "mid",
+                        "Mid",
+                        "const/4 v1, 0x0",
+                        "{v0, v1}, Lpc/Base;-><init>(Ljava/lang/Object;)V",
+                    ),
+                    create("own", "Own", "nop", "{v0}, Ljava/lang/Object;-><init>()V"),
+                    create(
+                        "plain",
+                        "Plain",
+                        "nop",
+                        "{v0}, Ljava/lang/Object;-><init>()V",
+                    ),
+                    create(
+                        "text",
+                        "Text",
+                        "const-string v1, \"t\"",
+                        "{v0, v1}, Lpc/Box;-><init>(Ljava/lang/Object;)V",
+                    ),
+                ]
+                .concat(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_class_created_through_a_superclass_constructor_declares_it() {
+        // `docs/DECOMPILE.md` §9, "Constructors R8 removed": each class prints a constructor
+        // for the superclass constructors the program runs on it, and no other code of the
+        // class runs in it. One with the parameters of the class's own leads with a marker.
+        let Some((_scratch, dex)) =
+            common::smali::assemble("removed-ctors", &removed_ctor_classes())
+        else {
+            return;
+        };
+        let artifact = common::open(&dex);
+        let entries = common::entries(&artifact);
+        let program = common::program(&entries, Some(common::embedded()));
+        let opts = DecompileOptions::default();
+        let hooks = dexrs_decompile::Hooks::none();
+        let plan = dexrs_decompile::plan(&program, &opts, &hooks);
+        let mut units: Vec<(String, String)> = Vec::new();
+        for u in plan.unit_ids() {
+            let o = dexrs_decompile::decompile_unit(&program, &plan, u, &opts, &hooks).unwrap();
+            units.push((o.path, o.text));
+        }
+        for (file, wanted) in [
+            (
+                "pc/Mid.java",
+                &[
+                    "public Mid(String str) throws IOException {\n        super(str);\n    }",
+                    "public Mid(Object obj) {\n        super(obj);\n    }",
+                ][..],
+            ),
+            (
+                "pc/Own.java",
+                &[
+                    "public int x;",
+                    "public Own(java.lang.Void dexrs$marker0) {\n    }",
+                    "this.x = 5;",
+                ],
+            ),
+            (
+                "pc/Text.java",
+                &["protected Text(String str) {\n        super(str);\n    }"],
+            ),
+            (
+                "pc/Use.java",
+                &[
+                    "new Mid((Object) null)",
+                    "new Own((java.lang.Void) null)",
+                    "new Plain()",
+                    "new Text(\"t\")",
+                ],
+            ),
+        ] {
+            let text = units
+                .iter()
+                .find(|(p, _)| p == file)
+                .map_or_else(|| panic!("no {file}"), |(_, t)| t.as_str());
+            for w in wanted {
+                assert!(text.contains(w), "{file} has no {w:?}:\n{text}");
+            }
+        }
+        let all: Vec<&str> = units.iter().map(|(_, t)| t.as_str()).collect();
+        let all = all.join("\n");
+        assert!(!all.contains("AssertionError"), "{all}");
+        assert!(!all.contains("Plain() {"), "{all}");
+        let sources: Vec<(&str, &str)> = units
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        if let Some(r) = common::javac("removed-ctors", &sources) {
+            r.unwrap_or_else(|e| panic!("javac rejects:\n{all}\n{e}"));
+        }
+    }
+
     /// A class `Signature` annotation of the concatenated `parts`, indented by `indent`.
     fn signature(indent: &str, parts: &[&str]) -> String {
         let values: Vec<String> = parts

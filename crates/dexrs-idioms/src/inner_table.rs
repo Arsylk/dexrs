@@ -55,6 +55,15 @@ pub fn inner_table(
     classes.dedup();
     let mut table = InnerTable::new();
     for c in classes {
+        // Neither a class created through a superclass's constructor nor one whose
+        // constructor another class prints for that (`docs/DECOMPILE.md` §9) drops parameters.
+        if !plan.passed_ctors(c).is_empty()
+            || program
+                .get_class_by_id(c)
+                .is_some_and(|d| plan.passes_ctors_of(d.ty))
+        {
+            continue;
+        }
         if let Some(d) = decide(program, c, lift) {
             table.insert(c, d);
         }

@@ -1,7 +1,7 @@
 //! Expressions, with Java's precedence and the parentheses it requires.
 
 use dexrs_ir::InvokeTarget;
-use dexrs_model::{FieldId, TypeId};
+use dexrs_model::{FieldId, MethodId, TypeId};
 
 use super::Printer;
 use super::types::TyMode;
@@ -157,6 +157,42 @@ impl<'a> Printer<'a> {
         self.out.w(")");
     }
 
+    /// Writes the arguments of a call of constructor `ctor` on class `class`, led by a
+    /// `(java.lang.Void) null` for each marker parameter the constructor `class` prints for
+    /// it has ([`AliasTable::ctor_markers`](crate::AliasTable::ctor_markers)).
+    pub(super) fn ctor_args(
+        &mut self,
+        class: Option<TypeId>,
+        ctor: Option<MethodId>,
+        args: &'a [Expr],
+    ) {
+        let n = self.ctor_markers(class, ctor);
+        if n == 0 {
+            self.args(args);
+            return;
+        }
+        self.out.w("(");
+        for i in 0..n {
+            if i > 0 {
+                self.out.w(", ");
+            }
+            self.out.w("(java.lang.Void) null");
+        }
+        for a in args {
+            self.out.w(", ");
+            self.expr(a, P_ASSIGN);
+        }
+        self.out.w(")");
+    }
+
+    /// The marker parameters of the constructor `class` prints for `ctor`.
+    pub(super) fn ctor_markers(&self, class: Option<TypeId>, ctor: Option<MethodId>) -> u8 {
+        match (class, ctor) {
+            (Some(class), Some(ctor)) => self.aliases.ctor_markers(class, ctor),
+            _ => 0,
+        }
+    }
+
     /// Writes `{a, b}`, nested initialisers bare: the initialiser of an array of type
     /// `array` (`byte[]` elements print in the tidy switch's `byte` form).
     pub(super) fn array_items(
@@ -279,7 +315,7 @@ impl<'a> Printer<'a> {
                         other => self.ty_nav(other, TyMode::Raw, NavKind::New),
                     }
                 }
-                self.args(args);
+                self.ctor_args(ty.class_id(), *ctor, args);
                 if let Some(anon) = body.and_then(|id| self.class_of(id)) {
                     self.out.w(" ");
                     let saved = std::mem::take(&mut self.pending_labels);

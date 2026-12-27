@@ -23,9 +23,10 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use dexrs_ast::{
-    Body, CtorKind, Expr, ExprKind, JType, Literal, MethodAst, MethodKind, Stmt, Tier,
+    Body, CtorKind, Expr, ExprKind, JParam, JType, Literal, LocalDecl, MethodAst, MethodKind, Stmt,
+    SynthMethodAst, Tier,
 };
-use dexrs_idioms::{IdiomTarget, Plan};
+use dexrs_idioms::{IdiomTarget, PassedCtor, Plan};
 use dexrs_ir::{ConstValue, EdgeKind, Fuel, MethodIr, Op, Terminator};
 use dexrs_model::{ClassDef, ClassId, MethodDef, MethodId, Program, Subtype, TypeId};
 
@@ -378,6 +379,100 @@ pub(crate) fn synthesised_ctor(
     Some((vec![best.call(cx.program, generic), exception], best.throws))
 }
 
+/// The constructor class `info` prints for `passed`, a superclass constructor the program
+/// runs directly on new instances of the class (`docs/DECOMPILE.md` §9, "Constructors R8
+/// removed"): `C(params) { super(params); }`, with that constructor's parameter types as the
+/// class sees them through its generic superclass when it prints its generic header
+/// (`generic`), else their erasures, and its `throws` clause. The instruction runs none of
+/// the class's own code, so a blank final field keeps its default value, which Java makes
+/// the constructor assign.
+pub(crate) fn passed_ctor(
+    cx: &Cx<'_, '_>,
+    info: &ClassInfo<'_>,
+    passed: &PassedCtor,
+    generic: bool,
+) -> SynthMethodAst {
+    let s = cx.program.symbols();
+    let mut out =
+        SynthMethodAst::constructor(dexrs_ast::MemberKey::Class(info.def.id), passed.access);
+    let seen = if generic && passed.params.iter().any(|&t| s.is_reference(t)) {
+        dexrs_idioms::seen_super_ctor_params(
+            cx.program,
+            info.def.ty,
+            passed.ctor,
+            &mut Fuel::new(SEEN_FUEL),
+        )
+    } else {
+        Vec::new()
+    };
+    let mut args = Vec::with_capacity(passed.params.len());
+    for (i, &t) in passed.params.iter().enumerate() {
+        let erased = jtype_of(s, t);
+        let ty = seen
+            .get(i)
+            .and_then(Option::as_ref)
+            .filter(|x| erased.is_reference() && x.is_reference())
+            .cloned()
+            .unwrap_or(erased);
+        let Some(local) = out.body.add_local(LocalDecl::param(ty.clone())) else {
+            break;
+        };
+        out.params.push(JParam {
+            local,
+            annotations: Vec::new(),
+        });
+        args.push(Expr::local(local, ty));
+    }
+    out.body.stmts.push(Stmt::CtorCall {
+        kind: CtorKind::Super,
+        outer: None,
+        ctor: Some(passed.ctor),
+        implicit: args.is_empty() && info.def.superclass == Some(cx.program.object_type()),
+        args,
+    });
+    for f in &info.def.fields {
+        if f.is_static || !f.access.is_final() {
+            continue;
+        }
+        let Some(ty) = s.get_field(f.id).map(|x| jtype_of(s, x.ty)) else {
+            continue;
+        };
+        let target = Expr::synth(
+            ExprKind::Field {
+                obj: Some(Box::new(Expr::synth(
+                    ExprKind::This,
+                    JType::class(info.def.ty),
+                ))),
+                field: f.id,
+            },
+            ty.clone(),
+        );
+        out.body.stmts.push(Stmt::Expr(Expr::synth(
+            ExprKind::Assign {
+                target: Box::new(target),
+                op: None,
+                value: Box::new(blank_value(&ty)),
+            },
+            ty,
+        )));
+    }
+    out.throws = View::of(cx)
+        .ctor_throws(passed.ctor)
+        .into_iter()
+        .map(JType::class)
+        .collect();
+    out
+}
+
+/// The value a field of type `ty` has before anything assigns it.
+fn blank_value(ty: &JType) -> Expr {
+    if ty.is_primitive() {
+        default_value(ty)
+    } else {
+        Expr::lit(Literal::Null, JType::Null)
+    }
+}
+
 /// The superclass constructor the constructor synthesised for a class calls, of the class's
 /// candidates `ctors`: `None` when javac's default constructor compiles or nothing better
 /// can be printed ([`synthesised_ctor`]).
@@ -409,11 +504,7 @@ pub(crate) fn synthesised_table(
     program: &Program<'_>,
     plan: &Plan,
 ) -> BTreeMap<ClassId, Box<[TypeId]>> {
-    let v = View {
-        program,
-        plan,
-        enum_: program.symbols().lookup_type("Ljava/lang/Enum;"),
-    };
+    let v = View { program, plan };
     let mut chains = Chains::default();
     for def in program.classes() {
         chains.resolve(v, def);
@@ -462,7 +553,7 @@ impl<'d> Chains<'d> {
     /// Whether class `def` may get a synthesised constructor: it has none of its own and is
     /// not a class that never gets one.
     fn may_get_one(&self, v: View<'_, '_>, def: &ClassDef) -> bool {
-        if v.never_synthesised(def) {
+        if never_synthesised(v.program, def) || !v.plan.passed_ctors(def.id).is_empty() {
             return false;
         }
         match self.ctors.get(&def.id) {
@@ -533,7 +624,10 @@ impl<'d> Chains<'d> {
 }
 
 /// The constructors class `def` declares, in declaration order.
-fn ctors_of<'d>(program: &Program<'_>, def: &'d ClassDef) -> impl Iterator<Item = &'d MethodDef> {
+pub(crate) fn ctors_of<'d>(
+    program: &Program<'_>,
+    def: &'d ClassDef,
+) -> impl Iterator<Item = &'d MethodDef> {
     let s = program.symbols();
     def.methods
         .iter()
@@ -543,6 +637,18 @@ fn ctors_of<'d>(program: &Program<'_>, def: &'d ClassDef) -> impl Iterator<Item 
 /// Whether class `def` declares a constructor.
 pub(crate) fn has_ctor(program: &Program<'_>, def: &ClassDef) -> bool {
     ctors_of(program, def).next().is_some()
+}
+
+/// Whether class `def` never gets a synthesised constructor, whatever its superclass offers:
+/// an interface, a record, an enum or an enum constant's body.
+pub(crate) fn never_synthesised(program: &Program<'_>, def: &ClassDef) -> bool {
+    def.access.is_interface()
+        || is_record_class(program, def)
+        || crate::skeleton::extends_an_enum_of(
+            program,
+            program.symbols().lookup_type("Ljava/lang/Enum;"),
+            def,
+        )
 }
 
 /// Whether class `def`'s superclass makes it a record (`java.lang.Record`, or R8's
@@ -676,8 +782,6 @@ fn is_ctor(cx: &Cx<'_, '_>, m: Option<MethodId>) -> bool {
 struct View<'p, 'a> {
     program: &'p Program<'a>,
     plan: &'p Plan,
-    /// `java.lang.Enum`.
-    enum_: Option<TypeId>,
 }
 
 impl<'p, 'a> View<'p, 'a> {
@@ -686,16 +790,7 @@ impl<'p, 'a> View<'p, 'a> {
         Self {
             program: cx.program,
             plan: cx.plan,
-            enum_: cx.known.enum_,
         }
-    }
-
-    /// Whether class `def` never gets a synthesised constructor, whatever its superclass
-    /// offers: an interface, a record, an enum or an enum constant's body.
-    fn never_synthesised(self, def: &ClassDef) -> bool {
-        def.access.is_interface()
-            || is_record_class(self.program, def)
-            || crate::skeleton::extends_an_enum_of(self.program, self.enum_, def)
     }
 
     /// Whether `throws` names a checked exception: one that is neither a `RuntimeException`
@@ -709,6 +804,25 @@ impl<'p, 'a> View<'p, 'a> {
                 .flatten()
                 .any(|&u| t == u || self.program.is_subtype(t, u) == Subtype::Yes)
         })
+    }
+
+    /// The `throws` clause of constructor `ctor`: the plan's for a program one, else the
+    /// framework class set's.
+    fn ctor_throws(self, ctor: MethodId) -> Vec<TypeId> {
+        if let Some(t) = self.plan.throws(ctor) {
+            return t.printed.to_vec();
+        }
+        let p = self.program;
+        p.symbols()
+            .get_method(ctor)
+            .filter(|m| p.class(m.class).is_none())
+            .and_then(|m| {
+                p.framework_methods(m.class, "<init>")
+                    .into_iter()
+                    .find(|f| f.id == Some(ctor))
+            })
+            .map(|f| f.decl.throws.to_vec())
+            .unwrap_or_default()
     }
 
     /// [`super_ctors`](Self::super_ctors) of class `def` in a unit: the superclass's
@@ -730,7 +844,9 @@ impl<'p, 'a> View<'p, 'a> {
     /// declares no checked exception. `ctors` are the constructors of a program superclass
     /// (in declaration order); one without any offers the one `docs/DECOMPILE.md` §9
     /// synthesises for it when `synthesised` says it gets one, with its `throws` clause:
-    /// `protected` (`def` extends it), without parameters, called as `super()`.
+    /// `protected` (`def` extends it), without parameters, called as `super()`. The
+    /// constructors it prints for superclass constructors the program runs on it
+    /// ([`Plan::passed_ctors`]) count as its own.
     fn super_ctors(
         self,
         def: &ClassDef,
@@ -749,22 +865,28 @@ impl<'p, 'a> View<'p, 'a> {
         let mut best: Option<SuperCtor> = None;
         let mut arities: Vec<usize> = Vec::new();
         let mut plain = false;
-        let mut consider =
-            |rank: u8, ctor: Option<MethodId>, params: Vec<JType>, throws: &[TypeId]| {
-                arities.push(params.len());
-                plain |= params.is_empty() && rank <= ACCESSIBLE && !self.declares_checked(throws);
-                let key = (rank, params.len());
-                if best.as_ref().is_none_or(|b| key < (b.rank, b.params.len())) {
-                    best = Some(SuperCtor {
-                        ctor,
-                        params,
-                        class: def.ty,
-                        rivals: 0,
-                        rank,
-                        throws: throws.to_vec(),
-                    });
-                }
-            };
+        let mut consider = |rank: u8,
+                            ctor: Option<MethodId>,
+                            params: Vec<JType>,
+                            throws: &[TypeId],
+                            unmarked: bool| {
+            arities.push(params.len());
+            plain |= unmarked
+                && params.is_empty()
+                && rank <= ACCESSIBLE
+                && !self.declares_checked(throws);
+            let key = (rank, params.len());
+            if best.as_ref().is_none_or(|b| key < (b.rank, b.params.len())) {
+                best = Some(SuperCtor {
+                    ctor,
+                    params,
+                    class: def.ty,
+                    rivals: 0,
+                    rank,
+                    throws: throws.to_vec(),
+                });
+            }
+        };
         if let Some(sdef) = p.class(sup) {
             let same_unit = self
                 .plan
@@ -790,11 +912,19 @@ impl<'p, 'a> View<'p, 'a> {
                     .map(|pr| pr.params.iter().map(|&t| jtype_of(s, t)).collect())
                     .unwrap_or_default();
                 let throws = self.plan.throws(m.id).map_or(&[][..], |t| &t.printed);
-                consider(rank, Some(m.id), params, throws);
+                consider(rank, Some(m.id), params, throws, true);
+            }
+            for q in self.plan.passed_ctors(sdef.id) {
+                let params: Vec<JType> = q.params.iter().map(|&t| jtype_of(s, t)).collect();
+                let throws = self.ctor_throws(q.ctor);
+                // One that leads with markers has another arity, and is no default
+                // constructor's `super()`; the printer adds them to a call of it.
+                let rank = if q.markers == 0 { 0 } else { ACCESSIBLE };
+                consider(rank, Some(q.ctor), params, &throws, q.markers == 0);
             }
             if ctors.is_empty() {
                 if let Some(throws) = synthesised(sdef) {
-                    consider(0, None, Vec::new(), &throws);
+                    consider(0, None, Vec::new(), &throws, true);
                 }
             }
         } else {
@@ -806,7 +936,7 @@ impl<'p, 'a> View<'p, 'a> {
                 let Some(params) = descriptor_params(s, &f.descriptor) else {
                     continue;
                 };
-                consider(0, f.id, params, &f.decl.throws);
+                consider(0, f.id, params, &f.decl.throws, true);
             }
         }
         let best = best.map(|b| {
@@ -823,7 +953,7 @@ impl<'p, 'a> View<'p, 'a> {
 }
 
 /// The package part of a class descriptor.
-fn package_of(desc: &str) -> &str {
+pub(crate) fn package_of(desc: &str) -> &str {
     desc.rsplit_once('/').map_or("", |(p, _)| p)
 }
 

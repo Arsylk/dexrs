@@ -201,7 +201,8 @@ pub struct ClassReport {
     pub hidden: Option<String>,
     /// Whether it prints a constructor dex-rs synthesised, the input having none
     /// (`docs/DECOMPILE.md` §9: a private constructor that only calls its superclass's
-    /// and throws, for a class R8 left without one).
+    /// and throws, for a class R8 left without one, or one passing its parameters to a
+    /// superclass constructor the program runs on the class directly).
     pub synthesised_constructor: bool,
     /// The signatures ignored for the class or its fields (`docs/DECOMPILE.md` §5), each
     /// with what it belongs to and why; those parts print erased.
