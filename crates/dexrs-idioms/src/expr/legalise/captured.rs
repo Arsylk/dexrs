@@ -5,10 +5,10 @@
 //! signature, for a `List<T> l`) or another parameterization (kotlinc's `$f` is a
 //! `Function1<T, R>` for a `Function1<? super T, ? extends R> f`); the printed name binds to
 //! the enclosing variable, whose type javac checks the class's code against. Where the
-//! field's type has the erasure of the enclosing variable's declared type (a parameterised
-//! class or array type), the captured variable and its reads take the declared type, so that
-//! the slot clause after this one casts what javac needs (`l.add((T) o)`), or the body drops
-//! a tier at finish.
+//! enclosing variable's declared type (a class or array type) has the erasure of the field's
+//! or is a subclass of it (a `ContinuationImpl` captured as a `Continuation`), the captured
+//! variable and its reads take the declared type, so that the slot clause after this one
+//! casts what javac needs (`l.add((T) o)`), or the body drops a tier at finish.
 //!
 //! It runs in legalise, not in the inner-classes pass: that pass checks its rewrite on the
 //! code as it is, where the cast does not exist yet, and the class passes leave every body
@@ -25,7 +25,7 @@ use dexrs_ast::{
     UnitAst,
 };
 use dexrs_ir::Fuel;
-use dexrs_model::ClassId;
+use dexrs_model::{ClassId, Subtype};
 
 use crate::facts::UnitFacts;
 use crate::walk;
@@ -74,10 +74,10 @@ const NESTED: usize = 8;
 
 /// Runs the clause over `unit`; returns whether it retyped a variable. A class inside a class
 /// captures the variable the outer one captured, so the types move inwards a level a round.
-pub(crate) fn run(unit: &mut UnitAst, _facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
+pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
     let mut changed = false;
     for _ in 0..NESTED {
-        if !round(unit, fuel) {
+        if !round(unit, facts, fuel) {
             break;
         }
         changed = true;
@@ -86,7 +86,7 @@ pub(crate) fn run(unit: &mut UnitAst, _facts: &UnitFacts<'_>, fuel: &mut Fuel) -
 }
 
 /// One round of the clause over `unit`.
-fn round(unit: &mut UnitAst, fuel: &mut Fuel) -> bool {
+fn round(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
     if fuel.consume(crate::class::util::unit_size(unit)).is_err() {
         return false;
     }
@@ -141,6 +141,10 @@ fn round(unit: &mut UnitAst, fuel: &mut Fuel) -> bool {
             }
         }
     }
+    let below = |a: &JType, b: &JType| match (a.class_id(), b.class_id()) {
+        (Some(a), Some(b)) => facts.program.is_subtype(a, b) == Subtype::Yes,
+        _ => false,
+    };
     let mut changed = false;
     for (id, types) in &holders {
         let Some(c) = unit.class_mut(*id) else {
@@ -160,7 +164,7 @@ fn round(unit: &mut UnitAst, fuel: &mut Fuel) -> bool {
                 };
                 if matches!(declared, JType::Class { .. } | JType::Array(_))
                     && *declared != d.ty
-                    && declared.raw() == d.ty.raw()
+                    && (declared.raw() == d.ty.raw() || below(declared, &d.ty))
                 {
                     if let Some(l) = LocalId::from_index(j) {
                         d.ty = declared.clone();
