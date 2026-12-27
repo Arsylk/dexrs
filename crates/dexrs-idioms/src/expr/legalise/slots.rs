@@ -717,7 +717,8 @@ fn raw_receiver(cx: &Cx<'_>, e: &mut Expr) -> bool {
 /// give a type parameter of the method types that contradict each other or, with `target`,
 /// the type the call must convert to: `scalarXMap(obj, (Function) function)` for an `Object`
 /// and a `Function<? super T, ..>`, `(Schema<T>) schemaFor(t.getClass())`, where the source
-/// held a cast the bytecode dropped. An argument passed raw converts unchecked and binds
+/// held a cast the bytecode dropped; and the arguments whose other type arguments do not fit
+/// ([`mismatched_args`](crate::typing::Typer::mismatched_args)). An argument passed raw converts unchecked and binds
 /// nothing (JLS §18.2.2). A call that contradicts only `target` is cast to it through its raw
 /// type.
 fn infer_unchecked(cx: &Cx<'_>, e: &mut Expr, target: Option<&JType>) -> bool {
@@ -725,14 +726,12 @@ fn infer_unchecked(cx: &Cx<'_>, e: &mut Expr, target: Option<&JType>) -> bool {
         return false;
     }
     let vars = cx.with_typer(|t| t.unsolvable_vars(e, target));
-    if vars.is_empty() {
-        return false;
-    }
     if let Some(t) = target {
         // What the arguments give is no contradiction by itself (it would have been cast
         // away before): only the slot is another parameterization.
         let raw = cx.erasure(t);
-        if !generic(t)
+        if vars.is_empty()
+            || !generic(t)
             || !denotable(t, 0)
             || !vars_in_scope(cx, t, 0)
             || cx.compatible(e, &raw, true) == Subtype::No
@@ -743,7 +742,15 @@ fn infer_unchecked(cx: &Cx<'_>, e: &mut Expr, target: Option<&JType>) -> bool {
         walk::replace_expr(e, cast(t.clone(), cast(raw, old)));
         return true;
     }
-    let raws = cx.with_typer(|t| t.args_binding(e, &vars));
+    let raws = cx.with_typer(|t| {
+        let mut raws = t.mismatched_args(e);
+        if !vars.is_empty() {
+            raws.extend(t.args_binding(e, &vars));
+            raws.sort_by_key(|(at, _)| *at);
+            raws.dedup_by_key(|(at, _)| *at);
+        }
+        raws
+    });
     if raws.is_empty() {
         return false;
     }

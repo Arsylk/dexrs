@@ -376,7 +376,7 @@ impl Typer<'_, '_> {
     }
 
     /// Whether type argument `t` contains `s` (JLS §4.5.1).
-    fn contains(&self, t: &JTypeArg, s: &JTypeArg, depth: usize) -> Subtype {
+    pub(crate) fn contains(&self, t: &JTypeArg, s: &JTypeArg, depth: usize) -> Subtype {
         if !self.step() {
             return Subtype::Unknown;
         }

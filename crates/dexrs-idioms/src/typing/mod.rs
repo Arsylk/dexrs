@@ -1562,6 +1562,71 @@ impl<'s, 'a> Typer<'s, 'a> {
             .any(|l| b.upper.iter().any(|u| below(l, u) == Subtype::No))
     }
 
+    /// The arguments of generic method call `e` that surely do not convert to their parameters
+    /// whatever its type parameters are, because of type arguments that name none of them (a
+    /// `Fn<Object, Object>` for a `Fn<? super T, Unit>`), each with the parameter's class,
+    /// which it converts to unchecked.
+    pub(crate) fn mismatched_args(&self, e: &Expr) -> Vec<(usize, JType)> {
+        let ExprKind::Call {
+            recv,
+            target: InvokeTarget::Method(m),
+            kind,
+            type_args,
+            args,
+        } = &e.kind
+        else {
+            return Vec::new();
+        };
+        let Some(sig) = self
+            .method_sig(*m, *kind)
+            .filter(|s| s.sure && s.type_params > 0 && type_args.is_empty())
+        else {
+            return Vec::new();
+        };
+        let r = recv.as_deref().map(|r| self.call_receiver(r, *m));
+        let fixed = sig.params.len() - usize::from(sig.varargs && !sig.params.is_empty());
+        let mut out = Vec::new();
+        for (at, (arg, param)) in args.iter().zip(sig.params.iter().take(fixed)).enumerate() {
+            if !mentions_method_vars(param, *m) {
+                continue;
+            }
+            let (param, sure) = match (&r, sig.is_static) {
+                (Some(r), false) => self.through_receiver(param, sig.declaring, r),
+                _ => (param.clone(), true),
+            };
+            let Type::Class { ty, args: want } = &param else {
+                continue;
+            };
+            let have = self.ty(arg);
+            if !sure || !have.sure {
+                continue;
+            }
+            let Some(have) = convert::jtype_to_type(&have.ty)
+                .and_then(|t| self.sigs().as_super(&t, *ty))
+                .filter(|h| h.len() == want.len())
+            else {
+                continue;
+            };
+            let clash = want.iter().zip(have.iter()).any(|(w, h)| {
+                let free = |a: &TypeArg| match a {
+                    TypeArg::Type(t) | TypeArg::Wildcard(Some((_, t))) => {
+                        !mentions_method_vars(t, *m)
+                    }
+                    TypeArg::Wildcard(None) => true,
+                };
+                free(w)
+                    && match (self.arg_to_j(w), self.arg_to_j(h)) {
+                        (Some(w), Some(h)) => self.contains(&w, &h, 0) == Subtype::No,
+                        _ => false,
+                    }
+            });
+            if clash {
+                out.push((at, JType::class(*ty)));
+            }
+        }
+        out
+    }
+
     /// The arguments of call `e` that give some variable of `vars`, type parameters of the
     /// method it calls, a type through the type arguments they see the parameter's class with,
     /// each with that class, which as a raw type would give it none (JLS §18.2.2, the
