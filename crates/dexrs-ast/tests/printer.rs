@@ -2986,8 +2986,7 @@ fn an_anonymous_class_placed_as_a_member_prints_qualified_out_of_scope() {
     let t = w.j(c1);
     for (owner, k) in [(a, &mut ac), (b, &mut bc)] {
         let f = w.f(owner, "x", c1);
-        k.members
-            .push(field(f, AccessFlags::NONE, t.clone(), None));
+        k.members.push(field(f, AccessFlags::NONE, t.clone(), None));
     }
     ac.members.push(MemberAst::Class(cc.id));
     for k in [&ac, &bc] {

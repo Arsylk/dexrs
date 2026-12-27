@@ -315,7 +315,7 @@ impl<'a> Printer<'a> {
             None
         };
         self.frames.push(Frame::Code(CodeFrame {
-            member: self.member,
+            is_static: self.member_is_static(),
             names,
             locals,
             init_ctx,

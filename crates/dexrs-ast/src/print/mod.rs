@@ -271,8 +271,8 @@ struct CodeFrame<'a> {
     consts: ConstLocals,
     /// The declaring method for this code frame, when it belongs to a method.
     method: Option<MethodId>,
-    /// The member whose code this is.
-    member: Option<MemberKey>,
+    /// Whether the member whose code this is, is static.
+    is_static: bool,
     /// Local navigation metadata; `None` (zero allocation) unless `local_nav` is enabled.
     local_nav: Option<Box<LocalNavMeta>>,
 }
@@ -591,6 +591,12 @@ impl<'a> Printer<'a> {
             Some(Frame::Code(c)) => Some(&c.names),
             _ => None,
         }
+    }
+
+    /// Whether the member being printed is static.
+    fn member_is_static(&self) -> bool {
+        self.member
+            .is_some_and(|k| self.static_members.contains(&k))
     }
 
     /// Whether `ty` is the type of the innermost class.

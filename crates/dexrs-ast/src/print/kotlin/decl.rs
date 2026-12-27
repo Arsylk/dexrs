@@ -605,7 +605,7 @@ impl<'a> Printer<'a> {
         let local_nav =
             self.build_local_nav_meta(method, locals, param_indices_in, &[], blocks, exprs);
         self.frames.push(Frame::Code(CodeFrame {
-            member: self.member,
+            is_static: self.member_is_static(),
             names,
             locals,
             init_ctx: false,
@@ -652,7 +652,7 @@ impl<'a> Printer<'a> {
         let local_nav =
             self.build_local_nav_meta(method, locals, param_indices_in, stmts, &[], exprs);
         self.frames.push(Frame::Code(CodeFrame {
-            member: self.member,
+            is_static: self.member_is_static(),
             names,
             locals,
             init_ctx: false,

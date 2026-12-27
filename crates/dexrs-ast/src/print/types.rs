@@ -759,10 +759,7 @@ impl Printer<'_> {
         if !generic {
             return false;
         }
-        if self
-            .member
-            .is_some_and(|k| self.static_members.contains(&k))
-        {
+        if self.member_is_static() {
             return true;
         }
         for f in self.frames.iter().rev() {
@@ -774,7 +771,7 @@ impl Printer<'_> {
                     }
                 }
                 Frame::Code(c) => {
-                    if c.member.is_some_and(|k| self.static_members.contains(&k)) {
+                    if c.is_static {
                         return true;
                     }
                 }
