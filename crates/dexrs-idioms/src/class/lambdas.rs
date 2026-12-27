@@ -2139,10 +2139,11 @@ impl Cx<'_, '_> {
         }
         let object = self.facts.program.object_type();
         match to {
-            // The box the class or the metafactory casts to before it unboxes.
+            // The class or the metafactory casts to the box and unboxes it, as `(int) obj`
+            // does (JLS §5.5).
             JType::Prim(p) => {
                 let b = JType::class(self.facts.plan.known().box_of(*p)?);
-                (*from != b).then_some(b)
+                (*from != b).then(|| to.clone())
             }
             JType::Class { ty, .. } if *ty == object => None,
             _ if from.raw() == to.raw() => None,
