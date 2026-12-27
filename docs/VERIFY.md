@@ -286,6 +286,9 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
     as no arguments (`dexrs_kotlin::null_vararg_is_empty`), and Kotlin output leaves such an
     argument out (`docs/KOTLIN.md` §3.3). A null check (rule 10) of the result of
     `Arrays.copyOf` or `copyOfRange` is dropped, since both return a new array or throw.
+16. **Null selections.** A branch on `x == null` (or `x == 0`) whose two edges enter one block
+    where every phi takes one value from both, or `null` from the null edge and `x` from the
+    other, is removed: the phi is `x` on both. d8 keeps such a branch from `x?.value`.
 
 ## 4. Isomorphic modulo names
 

@@ -12738,6 +12738,54 @@ impl NonNullOut {
     }
 }
 
+/// The blocks ending in `if (x == 0)` whose branches both lead straight to one block, each of
+/// whose phis takes the same value from both, or `0` from the branch where `x` is `0` and `x`
+/// from the other: `x` itself both times, so the branch decides nothing.
+fn null_select_ifs(c: &CanonIr, fuel: &mut Fuel) -> Option<BTreeSet<usize>> {
+    let mut out = BTreeSet::new();
+    for (bi, blk) in c.blocks.iter().enumerate() {
+        fuel.consume(1).ok()?;
+        let CanonTerm::If {
+            pred: CanonPred::Int(Cond::Eq),
+            lhs: x @ CanonOperand::Val(_),
+            rhs: zero @ CanonOperand::Const(CanonConst::I32(0)),
+            then_,
+            else_,
+        } = &blk.term
+        else {
+            continue;
+        };
+        let Some(target) = c.blocks.get(then_.index()).filter(|_| then_ == else_) else {
+            continue;
+        };
+        fuel.consume((target.preds.len() + target.phis.len()) as u64)
+            .ok()?;
+        // The `then` edge comes first.
+        let edges: Vec<usize> = (0..target.preds.len())
+            .filter(|&i| {
+                target
+                    .preds
+                    .get(i)
+                    .is_some_and(|p| p.block.index() == bi && !p.is_catch)
+            })
+            .collect();
+        let [null_edge, other] = edges.as_slice() else {
+            continue;
+        };
+        let decides_nothing =
+            target.phis.iter().all(
+                |phi| match (phi.args.get(*null_edge), phi.args.get(*other)) {
+                    (Some(a), Some(b)) => a == b || (a == zero && b == x),
+                    _ => false,
+                },
+            );
+        if decides_nothing {
+            out.insert(bi);
+        }
+    }
+    Some(out)
+}
+
 /// §3.2: Fuse `Compare` into `If`, fold constant `If`s, put constants on the right, and choose
 /// canonical polarity (never negating float predicates into complementary relations).
 fn canonicalise_conditions(
@@ -13065,6 +13113,8 @@ fn canonicalise_conditions(
     let has_phis: Vec<bool> = c.blocks.iter().map(|b| !b.phis.is_empty()).collect();
     let mut swapped_self_ifs: Vec<(CanonBlockId, CanonBlockId)> = Vec::new();
     let mut const_folded_ifs: Vec<(CanonBlockId, bool, CanonBlockId, CanonBlockId)> = Vec::new();
+    c.ensure_indices(indices_clean, fuel)?;
+    let null_selects = null_select_ifs(c, fuel)?;
 
     for (bi, blk) in c.blocks.iter_mut().enumerate() {
         fuel.consume(1).ok()?;
@@ -13186,6 +13236,12 @@ fn canonicalise_conditions(
                     const_folded_ifs.push((CanonBlockId(bi as u32), false, *then_, *else_));
                     continue;
                 }
+            }
+
+            // 4b'. `x == null ? null : x` is `x`.
+            if null_selects.contains(&bi) && *pred == CanonPred::Int(Cond::Eq) {
+                const_folded_ifs.push((CanonBlockId(bi as u32), false, *then_, *else_));
+                continue;
             }
 
             // 4c. A `boolean` compared with `1`.
@@ -22553,5 +22609,64 @@ mod tests {
                 .unwrap()
         );
         assert!(c_cat.blocks[0].insts.is_empty());
+    }
+
+    /// `x == null ? null : x` decides nothing; the value from the wrong branch, or another
+    /// value, does.
+    #[test]
+    fn a_branch_selecting_a_value_or_its_own_null_decides_nothing() {
+        let x = CanonOperand::Val(CanonValueId(0));
+        let zero = CanonOperand::Const(CanonConst::I32(0));
+        let block = |phis, term, preds| CanonBlock {
+            phis,
+            exception: None,
+            insts: vec![],
+            term,
+            term_prov: CanonProv::Static("t"),
+            catches: vec![],
+            preds,
+        };
+        let edge = || CanonPredEdge {
+            block: CanonBlockId(0),
+            is_catch: false,
+        };
+        let select = |args: [&CanonOperand; 2]| {
+            let c = CanonIr {
+                entry: CanonBlockId(0),
+                params: vec![CanonValueId(0), CanonValueId(1)],
+                blocks: vec![
+                    block(
+                        vec![],
+                        CanonTerm::If {
+                            pred: CanonPred::Int(Cond::Eq),
+                            lhs: x.clone(),
+                            rhs: zero.clone(),
+                            then_: CanonBlockId(1),
+                            else_: CanonBlockId(1),
+                        },
+                        vec![],
+                    ),
+                    block(
+                        vec![CanonPhi {
+                            dst: CanonValueId(2),
+                            args: args.into_iter().cloned().collect(),
+                        }],
+                        CanonTerm::Return(Some(CanonOperand::Val(CanonValueId(2)))),
+                        vec![edge(), edge()],
+                    ),
+                ],
+                value_count: 3,
+                def_block: vec![],
+                def_is_entry: vec![],
+                value_types: vec![None, None, None],
+            };
+            !null_select_ifs(&c, &mut Fuel::new(1000))
+                .unwrap()
+                .is_empty()
+        };
+        let other = CanonOperand::Val(CanonValueId(1));
+        assert!(select([&zero, &x]));
+        assert!(!select([&x, &zero]));
+        assert!(!select([&zero, &other]));
     }
 }
