@@ -3898,6 +3898,62 @@ fn stmts_build_array(stmts: &[Stmt]) -> bool {
     false
 }
 
+/// Checks that the literal name and ordinal constructor `ctor`, or the one it delegates to,
+/// passes to `Enum(String, int)` in place of its parameters are those of the constant `name`
+/// at `ordinal`, which the printed constant has.
+fn check_fixed_name_and_ordinal(
+    cx: &JavaUnitCx<'_>,
+    ctor: MethodId,
+    name: &str,
+    ordinal: usize,
+) -> Result<(), Unverified> {
+    let other = || Unverified::NoLowering("enum constructor of another constant".into());
+    let mut at = ctor;
+    for _ in 0..8 {
+        let Some((_, m)) = cx.method_by_id.get(&at) else {
+            return Ok(());
+        };
+        let call = m.body.stmts.iter().find_map(|s| match s {
+            Stmt::CtorCall {
+                kind, ctor, args, ..
+            } => Some((*kind, *ctor, args)),
+            _ => None,
+        });
+        match call {
+            Some((CtorKind::This, Some(next), _)) => at = next,
+            Some((CtorKind::Super, _, args)) if cx.enum_ctors.contains_key(&at) => {
+                let mut passed = args.iter().map(|a| {
+                    let mut a = a;
+                    while let ExprKind::Cast { e, .. } = &a.kind {
+                        a = e;
+                    }
+                    &a.kind
+                });
+                let named = match passed.next() {
+                    Some(ExprKind::Lit(Literal::Str(n))) => n.to_string_lossy() == name,
+                    Some(ExprKind::Local(_)) => true,
+                    _ => false,
+                };
+                let at = match passed.next() {
+                    Some(ExprKind::Lit(Literal::Int(n))) => i64::from(*n),
+                    Some(ExprKind::Lit(Literal::Short(n))) => i64::from(*n),
+                    Some(ExprKind::Lit(Literal::Byte(n))) => i64::from(*n),
+                    Some(ExprKind::Lit(Literal::Char(n))) => i64::from(*n),
+                    Some(ExprKind::Local(_)) => ordinal as i64,
+                    _ => return Err(other()),
+                };
+                return if named && at == ordinal as i64 {
+                    Ok(())
+                } else {
+                    Err(other())
+                };
+            }
+            _ => return Ok(()),
+        }
+    }
+    Err(other())
+}
+
 fn lower_enum_clinit_prefix<'a>(
     lowerer: &mut MethodLowerer<'a, '_>,
     class: &'a ClassAst,
@@ -3981,6 +4037,9 @@ fn lower_enum_clinit_prefix<'a>(
             .and_then(|mid| lowerer.cx.enum_ctors.get(&mid))
             .copied()
             .unwrap_or((Some(0), Some(1)));
+        if let Some(mid) = ctor_opt {
+            check_fixed_name_and_ordinal(lowerer.cx, mid, &name_str, ord)?;
+        }
         let implicit = |i: usize| match u32::try_from(i).ok() {
             at @ Some(_) if at == name_at => Some(name_v),
             at @ Some(_) if at == ord_at => Some(ord_v),

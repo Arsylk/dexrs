@@ -360,8 +360,8 @@ impl<'a> Cx<'a, '_> {
 
     /// Whether `op` cannot throw and touches no memory, so it may move across a lock's
     /// release: a string constant, a division by a constant other than zero, or a call
-    /// [`pure_static_call`](Self::pure_static_call) accepts. A field access on `this` cannot throw either, but it reads or writes the
-    /// object the lock may guard.
+    /// [`pure_static_call`](Self::pure_static_call) accepts. A field access on `this` cannot
+    /// throw either, but it reads or writes the object the lock may guard.
     pub(crate) fn pure_cannot_throw(&self, op: &Op) -> bool {
         match *op {
             Op::Const {

@@ -291,6 +291,18 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
     argument out (`docs/KOTLIN.md` §3.3). A null check (rule 10) of the result of
     `Arrays.copyOf` or `copyOfRange` is dropped, since both return a new array or throw.
 
+Java constructors have a rule of their own, since Java writes no statement before `super(..)`:
+the superclass call moves before what precedes it when nothing can tell. Stores into the
+object's own non-volatile fields cross a constructor that keeps the object to itself (up to
+`Object`: its own fields and the next constructor only, a listed framework constructor, or an
+AIDL stub's `attachInterface(this, ..)` that no program class overrides). Everything that does
+not use the object crosses a *pure* constructor, which only stores into its own fields and
+creates objects whose creation has no effect (`dexrs_idioms::QUIET_CREATIONS`, or a pure
+constructor of a class without a static initialiser), also from a later block to the start of
+the method when its arguments are parameters and constants; and a pure call in a constructor
+that then throws on every path without using the object is dropped. Each needs a class
+without `finalize()`: an object whose constructor throws is then never seen.
+
 ## 4. Isomorphic modulo names
 
 Names are everything that does not exist in the IR's semantics: local names, value and block

@@ -669,7 +669,7 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
         Ok(_) => !raw(cx),
         Err(e) => matches!(e, Error::Budget),
     };
-    if done || cx.ir.blocks.iter().all(|b| b.catches.is_empty()) {
+    if done || !second_differs(cx)? {
         return first;
     }
     let ledger = std::mem::replace(&mut cx.ledger, saved);
@@ -682,6 +682,37 @@ pub(crate) fn build(cx: &mut Cx<'_, '_>) -> Result<Hier> {
             first
         }
     }
+}
+
+/// Whether the rules of a second build can apply at all: a handler covers something, and an
+/// uncovered block accesses an object, or two handlers go on to one block.
+fn second_differs(cx: &mut Cx<'_, '_>) -> Result<bool> {
+    cx.charge(cx.ir.blocks.len() as u64 + 1)?;
+    let ir = cx.ir;
+    let handlers: BTreeSet<BlockId> = ir
+        .blocks
+        .iter()
+        .flat_map(|b| b.catches.iter().map(|c| c.handler))
+        .collect();
+    let mut onto: BTreeSet<BlockId> = BTreeSet::new();
+    let shared = handlers.iter().any(|&h| {
+        ir.block(h)
+            .is_some_and(|b| matches!(b.term, Terminator::Goto(to) if !onto.insert(to)))
+    });
+    let accesses = |i: &InstId| {
+        ir.inst(*i).is_some_and(|i| {
+            matches!(
+                i.op,
+                Op::InstanceGet { .. } | Op::InstancePut { .. } | Op::ArrayLength { .. }
+            )
+        })
+    };
+    Ok(!handlers.is_empty()
+        && (shared
+            || ir
+                .blocks
+                .iter()
+                .any(|b| b.catches.is_empty() && b.insts.iter().any(accesses))))
 }
 
 /// Builds the region tree of the method. A monitor handler that does not cover itself

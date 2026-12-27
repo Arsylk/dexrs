@@ -2614,6 +2614,9 @@ pub struct EnumParts {
     /// The constants no field names, by ordinal: only when `<clinit>` creates every constant
     /// where it can be read, so that each ordinal is known.
     pub named: Vec<(usize, Box<str>, EnumPart)>,
+    /// Whether `<clinit>` creates a constant neither of them holds and no field names: the
+    /// printed enum lacks it.
+    pub missing: bool,
 }
 
 /// One constant of [`EnumParts`].
@@ -2721,6 +2724,8 @@ pub fn recover_parts(
                 .as_ref()
                 .is_some_and(|k| usize::try_from(k.ordinal).ok() == Some(n))
         });
+    let unnamed = made.list.iter().filter(|k| k.field.is_none()).count();
+    let unread = made.total.saturating_sub(made.list.len());
     let mut names: BTreeSet<String> = BTreeSet::new();
     for (n, k) in made.list.into_iter().enumerate() {
         let Some(creation) = k.creation else {
@@ -2772,6 +2777,7 @@ pub fn recover_parts(
         }
         gone.extend(k.took);
     }
+    out.missing = unread + unnamed > out.named.len();
     // The values the constants took leave `<clinit>`.
     let clinit = c
         .methods()

@@ -392,7 +392,15 @@ fn verify_java_method(
         };
         match sim::compare(&canon_l, &canon_r, &mut fuel) {
             sim::SimResult::Accepted => Verdict::Accepted,
-            sim::SimResult::Rejected(rej) => Verdict::Rejected(rej),
+            sim::SimResult::Rejected(rej) => {
+                if std::env::var("W7DUMP").is_ok_and(|w| { // ZZTOG
+                    let sy = input.program.symbols();
+                    sy.get_method(method).is_some_and(|m| format!("{}->{}", sy.type_desc(m.class), sy.get_string(m.name).unwrap_or("")) == w)
+                }) {
+                    eprintln!("ZZL {}\nZZR {}\nZZ {rej:?}", canon_l.debug_fmt(), canon_r.debug_fmt());
+                }
+                Verdict::Rejected(rej)
+            }
             sim::SimResult::Budget => Verdict::Unverified(Unverified::Budget),
         }
     };
@@ -401,7 +409,7 @@ fn verify_java_method(
     // covers them (§3.13): both forms are exact, and dropping those handlers can only help
     // a method that has some.
     let handlers = |ir: &MethodIr| ir.blocks.iter().any(|b| !b.catches.is_empty());
-    if matches!(first, Verdict::Rejected(_)) && (handlers(&low.ir) || handlers(&ref_ir)) {
+    if !canon::zz('A') && matches!(first, Verdict::Rejected(_)) && (handlers(&low.ir) || handlers(&ref_ir)) {
         unit_cache.non_null.set(true);
         let second = attempt();
         unit_cache.non_null.set(false);

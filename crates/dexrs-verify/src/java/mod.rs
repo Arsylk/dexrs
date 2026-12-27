@@ -134,6 +134,18 @@ impl<'a> JavaUnitCx<'a> {
         inversions: Option<&'a BTreeMap<MethodId, dexrs_kotlin::Inversion>>,
         unit_fuel: &mut Fuel,
     ) -> Self {
+        let canon_ctx = |class: TypeId| crate::canon::CanonCtx {
+            program,
+            calling_class: Some(class),
+            is_instance_method: false,
+            is_clinit: false,
+            reference,
+            value_types: None,
+            inst_provs: None,
+            term_provs: None,
+            kotlin: None,
+            unit_cache: None,
+        };
         let mut class_by_id = HashMap::with_capacity_and_hasher(unit.classes.len(), FxBuildHasher);
         let mut class_by_ty = HashMap::with_capacity_and_hasher(unit.classes.len(), FxBuildHasher);
         let mut method_by_id = HashMap::with_hasher(FxBuildHasher);
@@ -199,6 +211,23 @@ impl<'a> JavaUnitCx<'a> {
                     }
                     JavaFold::BranchedCall { ctor, stored } => {
                         let body = c.methods().find(|m| m.id == *ctor);
+                        let called = body.and_then(|m| {
+                            m.body.stmts.iter().find_map(|s| match s {
+                                Stmt::CtorCall { ctor, .. } => *ctor,
+                                _ => None,
+                            })
+                        });
+                        // Only stores proved to cross the call move back before it.
+                        let cross = stored.is_empty()
+                            || called.is_some_and(|t| {
+                                crate::canon::stores_cross_super_call(
+                                    &canon_ctx(c.ty),
+                                    t,
+                                    stored,
+                                    unit_fuel,
+                                )
+                            });
+                        let stored = if cross { stored.as_slice() } else { &[] };
                         if let Some(stmts) =
                             body.and_then(|m| branch_call::branch_call(&m.body.stmts, stored))
                         {
@@ -206,7 +235,15 @@ impl<'a> JavaUnitCx<'a> {
                         }
                     }
                     JavaFold::EnumArray { field } => {
-                        enum_arrays.insert(c.id, *field);
+                        // A copy stands for the array only when all code just reads it.
+                        if crate::canon::kept_field_is_readonly(
+                            *field,
+                            &canon_ctx(c.ty),
+                            unit_fuel,
+                        ) == Some(true)
+                        {
+                            enum_arrays.insert(c.id, *field);
+                        }
                     }
                     JavaFold::EnumCtor {
                         ctor,

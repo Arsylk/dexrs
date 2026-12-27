@@ -448,7 +448,12 @@ fn enum_fallback(
         };
         if let Some(ma) = ast.method_mut(m) {
             if ma.tier <= Tier::Statement {
-                let rewritten = shape.rewrite(cx, &mut ma.body.stmts);
+                // Without its listing nothing would show that a constant is missing.
+                let rewritten = if parts.missing {
+                    Err("a constant without a field is missing".to_owned())
+                } else {
+                    shape.rewrite(cx, &mut ma.body.stmts)
+                };
                 if rewritten.is_ok() && ma.body.stmts.is_empty() {
                     ma.hidden
                         .get_or_insert(HiddenReason::new(HideKind::EnumSupport));

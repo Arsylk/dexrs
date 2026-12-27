@@ -1717,3 +1717,47 @@ fn a_helper_takes_no_name_a_declared_method_prints_under() {
         assert!(r.healthy(m), "{}", r.failure(m));
     });
 }
+
+#[test]
+fn a_check_crosses_a_superclass_constructor_that_only_creates_quiet_objects() {
+    with_class_passes("prologue_quiet", |r| {
+        let m = "Lr8/VmC;-><init>(Ljava/lang/String;)V";
+        assert!(r.healthy(m), "{}", r.failure(m));
+        let java = r.java("Lr8/VmC;");
+        assert!(
+            java.contains("(String str) {\n        VmChk.i(str);\n        this.f = str;\n    }"),
+            "{java}"
+        );
+        // Creating VmLoud runs its static initialiser, which the check may prevent.
+        let m = "Lr8/VmD;-><init>(Ljava/lang/String;)V";
+        assert!(
+            r.left(
+                PROLOGUE,
+                m,
+                "a superclass constructor creates an object with an effect"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+    });
+}
+
+#[test]
+fn stores_cross_the_constructor_of_an_aidl_stub() {
+    with_class_passes("prologue_binder", |r| {
+        let m = "Lr8/BImpl;-><init>(Ljava/lang/Object;)V";
+        assert!(
+            r.fired(
+                PROLOGUE,
+                m,
+                "stores moved after the call (listed framework constructor keeps this to itself)"
+            ),
+            "{:?}",
+            r.verdicts_of(PROLOGUE, m)
+        );
+        assert!(r.healthy(m), "{}", r.failure(m));
+        // BOver's own attachInterface() reads the field.
+        let m = "Lr8/BOver;-><init>(Ljava/lang/Object;)V";
+        assert!(!r.healthy(m), "{}", r.java("Lr8/BOver;"));
+    });
+}

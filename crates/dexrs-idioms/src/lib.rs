@@ -70,7 +70,9 @@ pub use check::{
     TypeError, TypeErrorKind, check_expr, check_expr_with_fuel, check_synth, check_types,
     check_types_with_fuel,
 };
-pub use class::framework_ctors::{FRAMEWORK_CTORS, ThisKeepingCtor, ThisKeepingCtors};
+pub use class::framework_ctors::{
+    ATTACH_INTERFACE, FRAMEWORK_CTORS, QUIET_CREATIONS, ThisKeepingCtor, ThisKeepingCtors,
+};
 pub use class::prologue::seen_super_ctor_params;
 pub use driver::{
     COMMON_ORDER, FixpointReport, IdiomTarget, JAVA_ORDER, LEGALISE, MAX_ROUNDS, Pass, PassRun,

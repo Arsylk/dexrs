@@ -13,7 +13,11 @@
 //!   its parameters into its own fields and calls `Object()`) that only stores its parameters or constants into
 //!   fields its own class declares and calls the next constructor (its superclass's, or one
 //!   of its own class through `this(..)`) with its parameters or constants, without
-//!   branching: no other call, no read, no computation, `this` passed nowhere. They are read
+//!   branching: no other call, no read, no computation, `this` passed nowhere. A created
+//!   object counts as a constant when creating it has no effect either: its constructor is
+//!   pure in the same sense or listed ([`crate::QUIET_CREATIONS`]), and its class and
+//!   supertypes run no static initialiser of the program and no `finalize()` (a view model
+//!   filling its own fields with new collections). They are read
 //!   through the lifted IR the facts give (the unit's own, or `lift_other`), charged to the
 //!   fuel; a framework constructor other than `java.lang.Object`'s counts as unknown, even a
 //!   listed one (below).
@@ -42,7 +46,9 @@
 //!   ([`crate::ThisKeepingCtors`], read along their whole chain from their source, with no
 //!   `finalize()` on it: such a constructor counts as a program constructor that uses `this`
 //!   only to store its own fields and call the next constructor, and ends the chain as
-//!   `java.lang.Object`'s does); and no class the object can be an instance of (the class,
+//!   `java.lang.Object`'s does), an AIDL stub's `attachInterface(this, "..")` aside, which
+//!   only stores its arguments into the binder ([`crate::ATTACH_INTERFACE`]; no class the
+//!   object can be an instance of may redeclare it); and no class the object can be an instance of (the class,
 //!   its superclasses and its program subclasses) declares
 //!   `finalize()`. Nothing but the chain's own code can then reach the object until the call
 //!   returns, and if the chain throws the object is never reachable (a finalizer aside), so
@@ -267,6 +273,11 @@ struct Chains {
     /// Per class: whether no class its instances can have (it, its superclasses and its
     /// program subclasses) declares `finalize()`.
     finalizers: BTreeMap<TypeId, Result<(), &'static str>>,
+    /// Per constructor of a created object: whether creating it has no effect
+    /// ([`quiet_creation`]).
+    creations: BTreeMap<MethodId, Result<(), &'static str>>,
+    /// How many creations [`quiet_creation`] is inside.
+    creating: usize,
     /// Per class: the helpers it has or the plans gave it, by name.
     helpers: BTreeMap<TypeId, Vec<SynthMethodAst>>,
     /// Per class: the `super(<cast defaults>)` its `throw null` constructors get
@@ -3113,6 +3124,8 @@ struct Link {
     calls: Vec<(TypeId, MethodId, InvokeKind)>,
     framework: bool,
     listed: bool,
+    /// Whether it attaches the object to itself ([`attaches`]).
+    attaches: bool,
 }
 
 /// What a chain holds: the fields its constructors store, the calls they make on `this`,
@@ -3125,6 +3138,7 @@ struct Walked {
     calls: Vec<(TypeId, MethodId, InvokeKind)>,
     framework_end: bool,
     listed_end: bool,
+    attaches: bool,
 }
 
 /// Whether the chain of constructors that a call of `ctor` runs is pure (condition (i)):
@@ -3168,7 +3182,7 @@ fn chain_read(
         let l = if let Some(r) = chains.links.get(&(cur, strict, listed_pure)) {
             r.clone()
         } else {
-            let r = link(facts, cur, strict, listed_pure, fuel);
+            let r = link(facts, cur, strict, listed_pure, chains, fuel);
             chains.links.insert((cur, strict, listed_pure), r.clone());
             r
         }?;
@@ -3176,12 +3190,119 @@ fn chain_read(
         out.calls.extend(l.calls);
         out.framework_end |= l.framework;
         out.listed_end |= l.listed;
+        out.attaches |= l.attaches;
         match l.next {
             None => return Ok(out),
             Some(n) => cur = n,
         }
     }
     Err("superclass chain too long")
+}
+
+/// Whether `m` names `attachInterface(IInterface, String)` ([`crate::ATTACH_INTERFACE`]).
+fn is_attach_interface(facts: &UnitFacts<'_>, m: MethodId) -> bool {
+    let (name, proto) = crate::ATTACH_INTERFACE;
+    util::method_name(facts, m) == Some(name)
+        && facts
+            .symbols()
+            .get_method(m)
+            .is_some_and(|s| facts.symbols().proto_descriptor(s.proto) == proto)
+}
+
+/// Whether `attachInterface(..)` called on any instance of `class` is `android.os.Binder`'s:
+/// the first superclass outside the program is `Binder`, and no program class between, nor
+/// a subclass, declares the method.
+fn attaches_to_binder(
+    facts: &UnitFacts<'_>,
+    class: TypeId,
+    fuel: &mut Fuel,
+) -> Result<(), &'static str> {
+    const WHY: &str = "a superclass constructor lets this escape";
+    let p = facts.program;
+    let mut set = with_subclasses(facts, class)?;
+    let mut binder = false;
+    for t in p.superclass_chain(class).take(CHAIN_BOUND) {
+        if p.class(t).is_none() {
+            binder = util::desc(facts, t) == "Landroid/os/Binder;";
+            break;
+        }
+        set.insert(t);
+    }
+    for t in &set {
+        for md in p.class(*t).iter().flat_map(|d| &d.methods) {
+            fuel.consume(1).map_err(|_| "budget")?;
+            binder &= !is_attach_interface(facts, md.id);
+        }
+    }
+    if binder { Ok(()) } else { Err(WHY) }
+}
+
+/// The most creations inside one another [`quiet_creation`] reads.
+const MAX_CREATING: usize = 16;
+
+/// Whether creating an object through constructor `ctor` has no effect any other code can
+/// see: the constructor is listed ([`crate::QUIET_CREATIONS`]) or its chain is pure
+/// (condition (i)), and no class or interface the creation may initialise has a static
+/// initialiser of the program or declares `finalize()`. Err is why not.
+fn quiet_creation(
+    facts: &UnitFacts<'_>,
+    ctor: MethodId,
+    chains: &mut Chains,
+    fuel: &mut Fuel,
+) -> Result<(), &'static str> {
+    const WHY: &str = "a superclass constructor creates an object with an effect";
+    if let Some(r) = chains.creations.get(&ctor) {
+        return *r;
+    }
+    let p = facts.program;
+    let class = util::method_class(facts, ctor).ok_or(WHY)?;
+    if p.class(class).is_none() {
+        let sym = facts.symbols();
+        let listed = crate::QUIET_CREATIONS.contains(&sym.type_desc(class))
+            && util::param_types(facts, ctor).is_empty();
+        return if listed { Ok(()) } else { Err(WHY) };
+    }
+    if chains.creating >= MAX_CREATING {
+        return Err(WHY);
+    }
+    // A constructor that creates its own class again never ends.
+    chains.creations.insert(ctor, Err(WHY));
+    chains.creating += 1;
+    let r = (|| {
+        let mut seen: BTreeSet<TypeId> = BTreeSet::new();
+        let mut todo = vec![class];
+        while let Some(t) = todo.pop() {
+            if !seen.insert(t) {
+                continue;
+            }
+            fuel.consume(1).map_err(|_| "budget")?;
+            let Some(def) = p.class(t) else {
+                if t == p.object_type()
+                    || p.is_framework(t)
+                    || crate::QUIET_CREATIONS.contains(&facts.symbols().type_desc(t))
+                {
+                    continue;
+                }
+                return Err(WHY);
+            };
+            let runs = def.methods.iter().any(|m| {
+                facts
+                    .symbols()
+                    .get_method(m.id)
+                    .and_then(|s| facts.symbols().get_string(s.name))
+                    .is_none_or(|n| n == "<clinit>" || n == "finalize")
+            });
+            if runs || seen.len() > BOUND {
+                return Err(WHY);
+            }
+            todo.extend(def.superclass);
+            todo.extend(def.interfaces.iter().copied());
+        }
+        chain_pure_listed(facts, ctor, chains, fuel).map(|_| ())
+    })();
+    chains.creating -= 1;
+    chains.creations.insert(ctor, r);
+    r
 }
 
 /// Reads constructor `ctor` of a chain. Strict (condition (i)): it only stores its
@@ -3192,12 +3313,14 @@ fn chain_read(
 /// receiver of the one next-constructor call, and as the receiver of virtual or private
 /// calls (recorded, for [`contained`] to check), whatever else the code computes; a
 /// framework constructor ends the chain, as one that may run anything unless the plan lists
-/// it as keeping `this` to itself ([`listed`]).
+/// it as keeping `this` to itself ([`listed`]). Read strictly, a new object whose creation
+/// has no effect ([`quiet_creation`]) counts as a constant.
 fn link(
     facts: &UnitFacts<'_>,
     ctor: MethodId,
     strict: bool,
     listed_pure: bool,
+    chains: &mut Chains,
     fuel: &mut Fuel,
 ) -> Result<Link, &'static str> {
     let class = util::method_class(facts, ctor).ok_or("an unknown constructor")?;
@@ -3207,6 +3330,7 @@ fn link(
         calls: Vec::new(),
         framework,
         listed,
+        attaches: false,
     };
     if class == facts.program.object_type() {
         return Ok(end(false, false));
@@ -3230,13 +3354,12 @@ fn link(
         // `java.lang.Object`'s does.
         if strict
             && listed_pure
-            && facts.program.is_framework(class)
             && is_listed_pure(facts, class, ctor)
         {
             return Ok(end(false, false));
         }
-        return if !strict && facts.program.is_framework(class) {
-            let keeps = listed(facts, class, ctor);
+        let keeps = listed(facts, class, ctor);
+        return if !strict && (keeps || facts.program.is_framework(class)) {
             Ok(end(!keeps, keeps))
         } else {
             Err("a framework constructor in the superclass chain")
@@ -3250,6 +3373,9 @@ fn link(
     let this = *ir.params.first().ok_or("a constructor without this")?;
     let params: BTreeSet<ValueId> = ir.params.iter().skip(1).copied().collect();
     let mut consts: BTreeSet<ValueId> = BTreeSet::new();
+    let mut attaches = false;
+    // The objects created whose constructor has not run.
+    let mut created: BTreeSet<ValueId> = BTreeSet::new();
     let mut fields: BTreeSet<FieldId> = BTreeSet::new();
     let mut calls: Vec<(TypeId, MethodId, InvokeKind)> = Vec::new();
     let mut next: Option<MethodId> = None;
@@ -3301,6 +3427,28 @@ fn link(
                     }
                     next = Some(*t);
                 }
+                Op::NewInstance { dst, .. } if strict => {
+                    created.insert(*dst);
+                }
+                Op::Invoke {
+                    kind: InvokeKind::Direct,
+                    target: InvokeTarget::Method(t),
+                    args,
+                    dst: None,
+                } if strict
+                    && util::is_ctor(facts, *t)
+                    && ir
+                        .operands_of(*args)
+                        .first()
+                        .is_some_and(|v| created.contains(v)) =>
+                {
+                    let a = ir.operands_of(*args);
+                    if !a.iter().skip(1).all(|v| plain(v, &consts)) {
+                        return Err("a superclass constructor computes an argument");
+                    }
+                    quiet_creation(facts, *t, chains, fuel)?;
+                    consts.extend(a.first().copied());
+                }
                 op if strict => {
                     return Err(match op {
                         Op::Invoke { args, .. } if ir.operands_of(*args).first() == Some(&this) => {
@@ -3312,6 +3460,17 @@ fn link(
                         }
                         _ => "a superclass constructor computes a value",
                     });
+                }
+                Op::Invoke {
+                    kind: InvokeKind::Virtual,
+                    target: InvokeTarget::Method(t),
+                    args,
+                    ..
+                } if ir.operands_of(*args).first() == Some(&this)
+                    && ir.operands_of(*args).get(2).is_some_and(|v| *v != this)
+                    && is_attach_interface(facts, *t) =>
+                {
+                    attaches = true;
                 }
                 Op::Invoke {
                     kind: k @ (InvokeKind::Virtual | InvokeKind::Direct),
@@ -3341,6 +3500,7 @@ fn link(
         calls,
         framework: false,
         listed: false,
+        attaches,
     })
 }
 
@@ -3384,6 +3544,9 @@ fn contained(
 ) -> Result<(), &'static str> {
     let start = util::method_class(facts, ctor).ok_or("an unknown constructor")?;
     let walked = chain_pure(facts, ctor, false, chains, fuel)?;
+    if walked.attaches {
+        attaches_to_binder(facts, start, fuel)?;
+    }
     for (caller, m, kind) in walked.calls {
         let (callee, declaring) = call_target(facts, start, caller, m, kind)?;
         let r = if let Some(r) = chains.callees.get(&callee) {
@@ -3516,6 +3679,9 @@ fn sealed(
     }
     if w.framework_end {
         return Err("a framework constructor in the superclass chain");
+    }
+    if w.attaches {
+        attaches_to_binder(facts, class, fuel)?;
     }
     no_finalizer(facts, class, chains, fuel)?;
     Ok(w.listed_end)

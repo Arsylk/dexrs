@@ -1530,11 +1530,9 @@ fn arguments_computed_before_an_allocation_stay_out_of_its_new() {
     assert!(new_line.contains("parseInt"), "{text}");
 }
 
-#[test]
-fn catch_clause_code_outside_the_enclosing_ranges_is_not_wrapped() {
+fn clause_with_uncovered_code(back: bool) -> crate::Result<String> {
     // try { a() } catch (ISE) { try { b() } catch (NFE) { c() } catch (IAE) { d() } }
-    //   catch (IAE) { d() }, where c() is covered by no range: the clause of ISE ends and
-    //   its code follows the statement, so that nothing catches c()'s IAE.
+    //   catch (IAE) { d() }, where c() is covered by no range.
     let p = program("java-trycatch.dex");
     let (mut b, s, decl, _) = string_method(&p);
     let parse = method(&p, PARSE);
@@ -1563,26 +1561,55 @@ fn catch_clause_code_outside_the_enclosing_ranges_is_not_wrapped() {
     b.op(h4, TypeHint::Exact(nfe), |dst| Op::Exception { dst });
     b.goto(h4, c);
     b.call(c, parse, &[s], None);
-    b.goto(c, join);
+    if back {
+        // More code of the clause follows c(), covered like b().
+        let again = b.block();
+        b.goto(c, again);
+        b.call(again, parse, &[s], None);
+        b.goto(again, join);
+        b.b.add_catch(again, Some(iae), h2);
+    } else {
+        b.goto(c, join);
+    }
     b.op(h2, TypeHint::Exact(iae), |dst| Op::Exception { dst });
     b.call(h2, parse, &[s], None);
     b.goto(h2, join);
     let ir = b.finish();
-    let (_, text) = run(&p, &ir, &decl, Tier::Expression).unwrap();
-    let at = |what: &str| {
-        text.find(what)
-            .unwrap_or_else(|| panic!("{what} not in\n{text}"))
-    };
-    // The try of b() and its clauses come after the whole statement of a().
-    let line = |i: usize| text.get(..i).unwrap().rsplit('\n').next().unwrap().len();
-    assert!(
-        at("catch (IllegalStateException") < at("catch (NumberFormatException"),
-        "{text}"
-    );
-    assert!(
-        line(at("catch (NumberFormatException")) < line(at("catch (IllegalStateException")),
-        "{text}"
-    );
+    run(&p, &ir, &decl, Tier::Expression).map(|(_, text)| text)
+}
+
+#[test]
+fn catch_clause_code_outside_the_enclosing_ranges_is_not_wrapped() {
+    // The clause of ISE ends before b(), whose own `try` follows the statement: nothing
+    // catches the IAE of c(), and d() runs for that of a() and of b() alike.
+    let text = clause_with_uncovered_code(false).unwrap();
+    let body = "        label0: {
+            try {
+                try {
+                    Integer.parseInt(str);
+                    break label0;
+                } catch (IllegalStateException e) {
+                }
+            } catch (IllegalArgumentException e) {
+                Integer.parseInt(str);
+                break label0;
+            }
+            try {
+                Integer.parseInt(str);
+            } catch (NumberFormatException e2) {
+                Integer.parseInt(str);
+            } catch (IllegalArgumentException e) {
+                Integer.parseInt(str);
+            }
+        }
+        return 0;
+";
+    assert!(text.contains(body), "{text}");
+    // With covered code of the clause after c(), no nesting gives c() its ranges.
+    match clause_with_uncovered_code(true) {
+        Err(e) => assert_eq!(e.reason(), "structure: try nesting", "{e}"),
+        Ok(text) => panic!("printed a nesting the bytecode does not have:\n{text}"),
+    }
 }
 
 #[test]
