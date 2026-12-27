@@ -278,7 +278,7 @@ impl ClassPass for Prologue {
         fuel: &mut Fuel,
         log: &mut Log,
     ) -> bool {
-        self.run(unit, facts, fuel, log, false)
+        Self::run(unit, facts, fuel, log, false)
     }
 }
 
@@ -287,7 +287,7 @@ impl ClassPass for Prologue {
 /// `run { .. }` in the argument's place, which kotlinc inlines (Kotlin allows no statement
 /// before the call, and needs no helper: an inline lambda may stand in its arguments).
 pub fn kotlin_prologue(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
-    PROLOGUE.run(unit, facts, fuel, &mut Log::default(), true)
+    Prologue::run(unit, facts, fuel, &mut Log::default(), true)
 }
 
 impl Prologue {
@@ -297,7 +297,6 @@ impl Prologue {
         reason = "the pass's three kinds of constructors, found, planned, rewritten and logged"
     )]
     fn run(
-        &self,
         unit: &mut UnitAst,
         facts: &UnitFacts<'_>,
         fuel: &mut Fuel,
