@@ -9,6 +9,8 @@
 //!   in or a subclass (JLS §6.6.2.1), which that cast is not. On `this` the access is
 //!   `super.f` when lookup from the superclass finds the field; otherwise it is left as it
 //!   is (the alias table renames what hides it, `docs/DECOMPILE.md` §2).
+//! - A static field that a field of the class the reference names hides is named through
+//!   its declaring class.
 //!
 //! The lookup is followed through the superclass chain while the classes are ones the
 //! program defines (whose fields it knows by name); an access whose chain leaves them
@@ -133,9 +135,29 @@ fn package<'a>(cx: &Cx<'a>, ty: TypeId) -> &'a str {
     d.rfind('/').and_then(|i| d.get(..i)).unwrap_or("")
 }
 
+/// Names static field `field` through the class that declares it when lookup from the class
+/// the reference names would find another field.
+fn name_static(cx: &Cx<'_>, lookups: &mut Lookups, field: &mut FieldId) -> bool {
+    let symbols = cx.symbols();
+    let (Some(sym), Some(decl)) = (symbols.get_field(*field), declaring(cx, *field)) else {
+        return false;
+    };
+    if sym.class == decl || hidden(cx, lookups, *field, sym.class, decl) != Some(true) {
+        return false;
+    }
+    let Some(own) = symbols.find_field(decl, sym.name, sym.ty) else {
+        return false;
+    };
+    *field = own;
+    true
+}
+
 /// Casts the receiver of field access `e`, or makes it `super`, when lookup would find
 /// another field or none.
 fn rewrite_expr(cx: &Cx<'_>, lookups: &mut Lookups, e: &mut Expr) -> bool {
+    if let ExprKind::Field { obj: None, field } = &mut e.kind {
+        return name_static(cx, lookups, field);
+    }
     let ExprKind::Field {
         obj: Some(obj),
         field,
@@ -194,11 +216,7 @@ pub(crate) fn run(unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) ->
         unit,
         facts,
         fuel,
-        |m| {
-            walk::any_expr(&m.body.stmts, |e| {
-                matches!(e.kind, ExprKind::Field { obj: Some(_), .. })
-            })
-        },
+        |m| walk::any_expr(&m.body.stmts, |e| matches!(e.kind, ExprKind::Field { .. })),
         super::rewrites_synth,
         |cx, stmts| {
             let cx: &Cx<'_> = cx;

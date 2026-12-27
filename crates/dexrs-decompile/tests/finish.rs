@@ -136,6 +136,7 @@ mod tests {
         );
         // A protected field of another package behind a field of the same name.
         assert!(out["q/Low.java"].contains("return super.f;"), "{out:?}");
+        assert!(out["n/St.java"].contains("return St0.g;"), "{out:?}");
         // Synthetic constructors print, so they take part in overload resolution.
         assert!(
             out["n/Amb.java"].contains("new Amb((String) null, 7, (Void) null)"),

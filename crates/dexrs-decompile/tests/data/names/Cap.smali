@@ -7,7 +7,8 @@
 # classes other units name. Ext: names Java cannot write. Fd, Fd$a, FdL, FdUse: a field named
 # like a member class a method reference names. Col, Col$1, ColUse: an enum constant's body
 # class as a type, and `$VALUES` read by another unit. Amb: synthetic constructors a `null`
-# cannot tell apart. Prot, Low: a protected field its subclass's own field hides.)
+# cannot tell apart. Prot, Low: a protected field its subclass's own field hides.
+# St0, St: the same for a static field.)
 .class public Ln/Cap;
 .super Ljava/lang/Object;
 
