@@ -583,7 +583,9 @@ needs:
   dereference positions are exactly: a call, property or field receiver, an array index or
   `.size`/length access, `throw`, `synchronized`, and the iterable of a `for`-in loop (an
   outer-instance argument of a constructor call and the receiver of a callable reference are
-  not dereferences). Exact: the `!!` check stands directly before the dereference with nothing
+  not dereferences). `throw null` prints `throw null!!`. A call on a parameter printed `T?`
+  whose arguments have effects reads them into `val`s first (`hoist_nullable_field_derefs`, as
+  for a nullable field), so the check stays next to the call. Exact: the `!!` check stands directly before the dereference with nothing
   between, so both throw `NullPointerException` at the same point; the messages differ (ART's
   dereference NPE has one, `checkNotNull`'s has none), and exception messages of
   `NullPointerException` are not part of the compared behaviour (the oracle runs with
@@ -598,8 +600,31 @@ needs:
   surely non-null value, or an expression whose IR value `dexrs-types`'s nullness dataflow
   proves `Nullability::NotNull` at that use site (e.g. past `checkNotNullParameter`,
   `checkParameterIsNotNull`, `checkNotNullExpressionValue`, or an `instanceof` guard), where
-  it never throws. Every other use of a nullable value in a non-null argument, store, cast or
-  return slot drops the method a tier (§5.3).
+  it never throws, and where the original throws at the same point: on a box used where the JVM
+  takes a primitive (it is unboxed there), and on the last argument with an effect of a call to
+  a static method of the unit that dereferences that parameter before anything else, when no
+  static initialiser runs in between (`callee_checks_arg`; `x as T?` becomes `x as T`). Every
+  other use of a nullable value in a non-null argument, store, cast or return slot drops the
+  method a tier (§5.3).
+- **Casts of erased reads** (`check/generic_read.rs`). A `check-cast B` of a value the source
+  read through a type parameter lets `null` through, so it prints `x as B?`, which does not fit
+  a slot of type `B`; `x as B` would add a check. Where such a slot needs it, the declaration
+  gets its type instead, for which kotlinc writes the cast without a check, and the cast goes:
+  a member declared with a type parameter of its class is read as it is when the receiver's own
+  type fixes the parameter (`class LoadCards : UseCase<Id, Cards>`), else from
+  `(r as Ok<B>).value`; so are `next`, `get`, `key` and `value` of the mapped collection types;
+  a lambda parameter typed `Any?` or `B?` that is only read as a `B` is typed `B` (unless the
+  function type it is passed as is known to take `null`), and so is a `for` variable, over
+  `iterable as Iterable<B>`; the one parameter of an override in a class without metadata names
+  the type argument of its raw interface (`object : FlowCollector<B> { .. emit(value: B) }`,
+  which the inliner had erased). A box, a local compared with `null` and an assigned one keep
+  their types.
+- **Smart casts of assigned locals.** As in kotlinc, a local assigned a non-null value is
+  smart-cast from there on, and both branches of an `if` that leave it non-null leave it so
+  after the `if` (`if (x == null) { x = T() }`). A `var` that its initialiser makes non-null and
+  that is assigned a nullable value later is declared `T?`, and the initialiser of a primitive
+  one that is assigned later is converted to the variable's own type (`var i = 0.toByte()` of an
+  `int` would truncate every later `i = i + n`).
 - **Varargs.** An array passed to a vararg parameter prints with the spread operator
   (`*arr`, `ExprKind::Spread`) when it is non-null, or proven non-null by the rule above
   (`maybe_spread_vararg_arg`). Spreading `null` would throw where the original passes it on,
@@ -1507,19 +1532,41 @@ Nullability (§2.3) prints as follows.
   form (an override whose `Object`-erased type-parameter parameters cannot be typed exactly,
   such as the `ObservableProperty` objects regenerated from `Delegates.observable`, then
   fails kotlinc with `NOTHING_TO_OVERRIDE`).
-- **Parameters of a static method without metadata** (`check/param_null.rs`) print `T` instead
-  of `T?` when `null` cannot get past the start of the body: every run dereferences the
-  parameter (a call or field receiver, `!!`, an array length) or passes it to a parameter
-  declared non-null, reading its IR in order up to the first call, creation, store, cast,
-  branch, handler or static read of another class and no further. A call of a static method or
-  constructor counts only when no static initialiser can run before the callee sees its
-  arguments. No other Kotlin unit calls the method, no method handle names it, and every call
-  in the unit passes a value the type tables know non-null (§2.3); one that may pass `null`
-  keeps the parameter `T?`, and with it those that relied on it. The rule reads the IR and the
-  declarations, never the AST, so every round of `finish` gives the same answer. Raw `FunctionN` parameters are
-  left to `refine_private_r8_helpers`. The descriptor is unchanged; kotlinc adds a parameter
-  check to a non-private function, which the verifier counts as `param-check-added`
-  (`docs/VERIFY.md` §3.10).
+- **Members without metadata known never to hold `null`** (`check/param_null.rs`) print `T`
+  instead of `T?`:
+  - a parameter of a static method, a constructor, a private method or a method of a `final`
+    class that overrides nothing, when only this unit's code calls the method and each call
+    passes a value known to be non-null;
+  - such a parameter when `null` cannot get past the start of the body: every run dereferences
+    it (a call or field receiver, `!!`, an array length) or passes it to a parameter declared
+    non-null, reading the IR in order up to the first call, creation, store, branch, handler or
+    static read of another class and no further. A call of a static method or constructor counts
+    only when no static initialiser can run before the callee sees its arguments, and a cast of
+    another parameter ends the search, since it could throw first. No other Kotlin unit calls
+    the method, no method handle names it, and every call in the unit passes a value known to be
+    non-null or one that can take a check of its own (§3.3);
+  - a `final` instance field whose every store, all in this unit, stores such a value, and which
+    every constructor stores before it uses `this` otherwise; a `final` static field its class's
+    `<clinit>` stores such a value in (a read of it proves nothing: an initialisation cycle can
+    see it unset);
+  - what a static method returns, when every `return` gives such a value.
+
+  A value is known to be non-null by the type tables (§2.3), or because it comes from another of
+  these. The parameter of a method printed without a Kotlin declaration counts only when it
+  prints `T`, whatever a lambda class's metadata says, and a value the metadata declares with a
+  type parameter never does: `fun <T> f(x: T)` takes `null` for a nullable `T`. All are assumed and those with a call,
+  store or `return` that may give `null` are dropped until none is left to drop. The rule reads
+  the IR and the declarations, never a body's AST, so every round of `finish` gives the same
+  answer. Raw `FunctionN` types are left to `refine_private_r8_helpers`. The descriptor is
+  unchanged; kotlinc adds a parameter check to a non-private function, which the verifier counts
+  as `param-check-added` (`docs/VERIFY.md` §3.10).
+- **Overrides without metadata**, such as the `Object`-erased bridge to a method R8 gave another
+  name, take the nullability of the Kotlin function they override (`check/super_null.rs`: found
+  by its JVM signature in the metadata of a supertype, or as a `FunctionN`'s function, with the
+  class's type arguments put in): a parameter prints `T` when `null` cannot get past the start of
+  the body by the rule above, a return type when every `return` is known to be non-null. When a
+  non-null parameter has no such proof the override stays as it was. A Java supertype leaves
+  both open.
 - **Mapped collections in casts and type tests** print read-only (`as List<*>`,
   `is Collection<*>`), by §3.3's cast rule.
 
@@ -1980,6 +2027,8 @@ Stmt += ForIn { var: LocalId, range: Expr, body: Body, label: Option<Label> }  /
         // `val`/`var` is !LocalDecl::is_final; `!is` is Unary { Not, InstanceOf } printed `x !is T`
       | ComposeKey { keys: [Expr], body: Body }          // key(k_1, ..) { body } (§4.4, §11 D12)
 LocalDecl += kotlin: Option<(KType, KNull, bool /* explicit type: §4.8's checked position, §5.3 */)>
+FieldAst  += kotlin_non_null: bool                   // prints `T` without metadata (§5.3)
+MethodAst += kotlin_ret_non_null: bool               // returns `T` without metadata (§5.3)
 NameHint  += Metadata(Box<str>) | DebugMetadata(Box<str>) | Intrinsic(Box<str>) | ToString(Box<str>)
                                                         // §2.4 sources 2, 4, 5, 6
 

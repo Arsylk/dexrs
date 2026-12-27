@@ -2805,3 +2805,107 @@ fn robustness_adversarial_and_budget_fixes() {
         );
     });
 }
+
+#[test]
+fn assignments_smart_cast_and_decide_a_local_s_declared_type() {
+    with_j_program(|p| {
+        let w = World::new(p);
+        let facts = w.facts();
+        let str_ty = w.class("Ljava/lang/String;");
+        let str_len = w.method("Ljava/lang/String;->length()I");
+        let scope_int = Scope::new(&facts, w.ty(J_CLS)).with_return(&JType::INT);
+        let x = || local_e(0, str_ty.clone());
+        let is_null = || bin(JBinOp::Eq, x(), lit_null(), JType::BOOLEAN);
+        let length = || Stmt::Return(Some(virt_call(x(), str_len, vec![], JType::INT)));
+        let set = |v: Expr| Stmt::Expr(assign_e(x(), None, v));
+
+        // `if (x == null) { x = "a" }; return x.length`: kotlinc merges both smart casts.
+        let guarded = |then: Vec<Stmt>| Body {
+            locals: vec![klocal(str_ty.clone(), KNull::Nullable, true)],
+            stmts: vec![
+                Stmt::If {
+                    cond: is_null(),
+                    then,
+                    else_: vec![],
+                },
+                length(),
+            ],
+        };
+        assert_eq!(
+            check_kotlin(&guarded(vec![set(lit_str(&w, "a"))]), &scope_int),
+            Ok(())
+        );
+        assert_eq!(
+            check_kotlin(&guarded(vec![set(lit_null())]), &scope_int)
+                .unwrap_err()
+                .kind,
+            KotlinTypeErrorKind::Nullability
+        );
+
+        // `var x = "a"; if (..) { x = null }; return x.length`: `var x: String? = "a"`, and the
+        // dereference takes a `!!`.
+        let reset = Body {
+            locals: vec![
+                klocal(str_ty.clone(), KNull::Nullable, false),
+                klocal(JType::BOOLEAN, KNull::NotNull, true),
+            ],
+            stmts: vec![
+                Stmt::Declare {
+                    local: LocalId(0),
+                    init: Some(lit_str(&w, "a")),
+                },
+                Stmt::If {
+                    cond: local_e(1, JType::BOOLEAN),
+                    then: vec![set(lit_null())],
+                    else_: vec![],
+                },
+                length(),
+            ],
+        };
+        let fixed = legalise_body_in_unit(&w, JType::INT, reset);
+        let kotlin = fixed.locals[0].kotlin.as_ref().unwrap();
+        assert!(kotlin.explicit_type && kotlin.ty.nullable, "{kotlin:?}");
+        assert_eq!(check_kotlin(&fixed, &scope_int), Ok(()));
+
+        // `var n = 0.toByte()` of an `int` variable that is assigned later is an `Int`.
+        let narrow = Expr::synth(
+            ExprKind::Cast {
+                ty: JType::Prim(Prim::Byte),
+                e: Box::new(lit_int(0)),
+            },
+            JType::Prim(Prim::Byte),
+        );
+        let n = || local_e(0, JType::INT);
+        let sum = Body {
+            locals: vec![klocal(JType::INT, KNull::NotNull, false)],
+            stmts: vec![
+                Stmt::Declare {
+                    local: LocalId(0),
+                    init: Some(narrow),
+                },
+                Stmt::Expr(assign_e(n(), Some(JBinOp::Add), lit_int(1000))),
+                Stmt::Return(Some(n())),
+            ],
+        };
+        let fixed = legalise_body_in_unit(&w, JType::INT, sum);
+        assert!(
+            matches!(&fixed.stmts[0], Stmt::Declare { init: Some(e), .. } if e.ty == JType::INT),
+            "{:?}",
+            fixed.stmts[0]
+        );
+        assert!(
+            !format!("{:?}", fixed.stmts[1]).contains("Prim(Byte)"),
+            "{:?}",
+            fixed.stmts[1]
+        );
+
+        // `throw null` is `throw null!!`.
+        let thrown = Body {
+            locals: vec![],
+            stmts: vec![Stmt::Throw(lit_null())],
+        };
+        assert!(check_kotlin(&thrown, &scope_int).is_err());
+        let fixed = legalise_body_in_unit(&w, JType::INT, thrown);
+        assert_eq!(check_kotlin(&fixed, &scope_int), Ok(()));
+    });
+}

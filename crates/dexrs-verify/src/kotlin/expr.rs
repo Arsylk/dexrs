@@ -1298,6 +1298,16 @@ pub(crate) fn expr_is_kotlin_non_null(
             let Some(fs) = symbols.get_field(*field) else {
                 return false;
             };
+            // Printed `T` without a declaration of its own (`docs/KOTLIN.md` §5.3).
+            let printed = low.cx.class_by_ty.get(&fs.class).is_some_and(|c| {
+                c.members.iter().any(|m| {
+                    matches!(m, dexrs_ast::MemberAst::Field(f)
+                        if f.id == *field && f.kotlin_non_null)
+                })
+            });
+            if printed {
+                return true;
+            }
             let Some(cls) = low.cx.program.class(fs.class) else {
                 return false;
             };
@@ -1369,6 +1379,10 @@ pub(crate) fn expr_is_kotlin_non_null(
             target: InvokeTarget::Method(mid),
             ..
         } => {
+            let printed = low.cx.method_by_id.get(mid);
+            if printed.is_some_and(|(_, m)| m.kotlin.is_none() && m.kotlin_ret_non_null) {
+                return true;
+            }
             if let Some(ms) = symbols.get_method(*mid) {
                 let cdesc = symbols.type_desc(ms.class);
                 if is_function_family_type(symbols, Some(kp), ms.class) {

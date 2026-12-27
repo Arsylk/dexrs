@@ -493,8 +493,7 @@ fn fix_cast_to_mapped_collection_prints_read_only() {
     }
 }
 
-/// Critical #1: `!!` stays at dereferences (positive) and is not added at a return, store
-/// or argument (negative: those methods drop a tier instead).
+/// Critical #1: `!!` stays where the original throws: at a dereference and at an unboxing.
 #[test]
 fn fix_not_null_only_at_dereferences() {
     let kt = printed_kotlin(
@@ -515,7 +514,7 @@ fn fix_not_null_only_at_dereferences() {
     let body = &lam[at..];
     let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
     assert!(
-        !body.contains(")!!\n") && body.contains("dex-rs: types"),
-        "a nullable helper result returned into a non-null slot must not get `!!`:\n{body}"
+        body.contains("(a, b, (obj as Int?)!!)") && !body.contains("dex-rs: "),
+        "a box passed where the JVM takes an `int` is unboxed there, with its `!!`:\n{body}"
     );
 }

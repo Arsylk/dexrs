@@ -1215,7 +1215,31 @@ impl<'a> Printer<'a> {
         self.out.w(": ");
         let leftover = container == Container::Statics
             || (container == Container::Object && c.kotlin.is_none());
-        let nullable = if constant || (leftover && self.kt_static_is_fresh(c, f)) {
+        // Whether a constructor or `init {}` that prints assigns a `final` field.
+        let initialized_elsewhere = if a.is_static() {
+            match container {
+                Container::Object => {
+                    c.methods().any(|m| {
+                        m.kind == MethodKind::StaticInit
+                            && m.hidden.is_none()
+                            && m.tier < Tier::Listing
+                    }) || c.kotlin.as_deref().is_some_and(|d| {
+                        d.init_order
+                            .iter()
+                            .any(|i| matches!(i, KInit::Block(b) if !b.is_empty()))
+                    })
+                }
+                Container::Statics => late != LateInit::Never,
+                Container::Facade | Container::Class => false,
+            }
+        } else {
+            c.methods().any(|m| {
+                m.kind == MethodKind::Constructor && m.hidden.is_none() && m.tier < Tier::Listing
+            }) || c.synth_methods().any(|m| m.constructor)
+        };
+        // `val f: T` needs a store that prints (`FieldAst::kotlin_non_null`).
+        let assigned = f.kotlin_non_null && is_val && (f.init.is_some() || initialized_elsewhere);
+        let nullable = if constant || assigned || (leftover && self.kt_static_is_fresh(c, f)) {
             KtNull::NotNull
         } else {
             KtNull::Nullable
@@ -1229,39 +1253,14 @@ impl<'a> Printer<'a> {
         } else if is_val {
             // A `final` field initialised in a constructor or `init {}` prints without `= default`
             // so `ACC_FINAL` is preserved and no extra store is emitted.
-            let initialized_elsewhere = if a.is_static() {
-                match container {
-                    Container::Object => {
-                        c.methods().any(|m| {
-                            m.kind == MethodKind::StaticInit
-                                && m.hidden.is_none()
-                                && m.tier < Tier::Listing
-                        }) || c.kotlin.as_deref().is_some_and(|d| {
-                            d.init_order
-                                .iter()
-                                .any(|i| matches!(i, KInit::Block(b) if !b.is_empty()))
-                        })
-                    }
-                    Container::Facade => {
-                        if c.methods().any(|m| {
-                            m.kind == MethodKind::StaticInit
-                                && m.hidden.is_none()
-                                && m.tier < Tier::Listing
-                        }) {
-                            self.kt_no_form(None, "uninitialised final top-level field");
-                        }
-                        false
-                    }
-                    Container::Statics => late != LateInit::Never,
-                    Container::Class => false,
-                }
-            } else {
-                c.methods().any(|m| {
-                    m.kind == MethodKind::Constructor
-                        && m.hidden.is_none()
-                        && m.tier < Tier::Listing
-                }) || c.synth_methods().any(|m| m.constructor)
-            };
+            if container == Container::Facade
+                && a.is_static()
+                && c.methods().any(|m| {
+                    m.kind == MethodKind::StaticInit && m.hidden.is_none() && m.tier < Tier::Listing
+                })
+            {
+                self.kt_no_form(None, "uninitialised final top-level field");
+            }
             if !initialized_elsewhere {
                 self.out.w(" = ");
                 self.kt_default_value(&f.ty);
@@ -1890,10 +1889,11 @@ impl<'a> Printer<'a> {
             self.out.w(": ");
             if let Some(kty) = self.env.override_ret(m.id) {
                 self.kt_ktype(kty);
-            } else if overrides
-                && name == "toString"
-                && m.params.is_empty()
-                && self.is_java_lang(Some(&m.ret), "String")
+            } else if m.kotlin_ret_non_null
+                || overrides
+                    && name == "toString"
+                    && m.params.is_empty()
+                    && self.is_java_lang(Some(&m.ret), "String")
             {
                 self.kt_ty(&m.ret, KtNull::NotNull);
             } else {

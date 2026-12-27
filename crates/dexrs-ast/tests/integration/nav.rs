@@ -198,6 +198,7 @@ fn java_nav_covers_every_nav_kind_with_exact_utf16_identifier_slices() {
         annotations: Vec::new(),
         comments: Vec::new(),
         hidden: None,
+        kotlin_non_null: false,
     }));
 
     // Explicit constructor calling `super()` with `ctor: Some(base_ctor)`.
@@ -1012,6 +1013,7 @@ fn java_colliding_import_strings_are_deterministic_and_keep_both_targets() {
         annotations: Vec::new(),
         comments: Vec::new(),
         hidden: None,
+        kotlin_non_null: false,
     }));
     cls.members.push(MemberAst::Field(FieldAst {
         id: f2,
@@ -1022,6 +1024,7 @@ fn java_colliding_import_strings_are_deterministic_and_keep_both_targets() {
         annotations: Vec::new(),
         comments: Vec::new(),
         hidden: None,
+        kotlin_non_null: false,
     }));
     let unit = UnitAst {
         top: cls.id,

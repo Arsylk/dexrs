@@ -433,6 +433,9 @@ pub struct FieldAst {
     pub hidden: Option<HiddenReason>,
     /// Comments printed before the declaration.
     pub comments: Vec<Box<str>>,
+    /// Whether every value it holds is known not to be `null`: in Kotlin it prints as `T`
+    /// where the metadata does not declare it (`docs/KOTLIN.md` §5.3).
+    pub kotlin_non_null: bool,
 }
 
 impl FieldAst {
@@ -448,6 +451,7 @@ impl FieldAst {
             annotations: Vec::new(),
             hidden: None,
             comments: Vec::new(),
+            kotlin_non_null: false,
         }
     }
 }
@@ -597,6 +601,9 @@ pub struct MethodAst {
     /// What the Compose elision deleted, on every method it changed (`docs/KOTLIN.md` §4.4,
     /// `docs/VERIFY.md` §6.3); the Kotlin printer marks such a method.
     pub compose: Option<Box<ComposeElision>>,
+    /// Whether every value it returns is known not to be `null`: a Kotlin override without a
+    /// Kotlin declaration then prints its return type as `T` (`docs/KOTLIN.md` §5.3).
+    pub kotlin_ret_non_null: bool,
 }
 
 impl MethodAst {
@@ -623,6 +630,7 @@ impl MethodAst {
             kotlin: None,
             kotlin_log: Vec::new(),
             compose: None,
+            kotlin_ret_non_null: false,
         }
     }
 

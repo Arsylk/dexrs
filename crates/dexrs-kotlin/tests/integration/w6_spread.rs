@@ -39,8 +39,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dexrs_ast::{
-    Body, ClassAst, Expr, ExprKind, FieldAst, JType, KArg, KCall, KLocal, KNew, KNull, KType,
-    Literal, LocalDecl, LocalId, MemberAst, MethodAst, MethodKind, Provenance, Stmt, Tier, UnitAst,
+    Body, ClassAst, Expr, ExprKind, FieldAst, JParam, JType, JTypeArg, KArg, KCall, KClassKind,
+    KLocal, KNew, KNull, KType, KTypeArg, KotlinClassDecl, Literal, LocalDecl, LocalId, MemberAst,
+    MethodAst, MethodKind, Provenance, Stmt, Tier, UnitAst,
 };
 use dexrs_container::Artifact;
 use dexrs_idioms::{
@@ -2648,5 +2649,340 @@ fn hoist_nullable_field_deref_skips_call_with_spread_or_array_lit_and_static_nul
             "Call with Spread/ArrayLit and static nullable-receiver ext KCall must not hoist temps; got {:#?}",
             out_m.body.stmts
         );
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Types without metadata: `param_null`, `super_null` and `generic_read`
+// ---------------------------------------------------------------------------
+
+/// The AST of `m` with its parameters (types `tys`) and no body.
+fn bare_method(
+    m: MethodId,
+    kind: MethodKind,
+    access: AccessFlags,
+    ret: JType,
+    tys: &[JType],
+) -> MethodAst {
+    let mut out = MethodAst::new(m, kind, access, ret);
+    for ty in tys {
+        let local = out.body.add_local(LocalDecl::param(ty.clone())).unwrap();
+        out.params.push(JParam {
+            local,
+            annotations: Vec::new(),
+        });
+    }
+    out
+}
+
+fn param_null(m: &MethodAst, i: usize) -> Option<KNull> {
+    let d = m.body.local(m.params[i].local)?;
+    d.kotlin.as_ref().map(|k| k.null)
+}
+
+#[test]
+fn values_only_ever_passed_non_null_print_with_non_null_types() {
+    with_fixture_plan("lambdas", "", |program, plan, planned, sigs| {
+        // `fun runnable(name: String): Runnable = Runnable { println(name) }`: the d8 class
+        // `LambdasKt$10` captures `name` and passes it to `runnable$lambda$0`.
+        let top = tid(program, "Lfx/kotlin/lambdas/LambdasKt;");
+        let lambda = tid(program, "Lfx/kotlin/lambdas/LambdasKt$10;");
+        let str_ty = JType::class(tid(program, "Ljava/lang/String;"));
+        let creator = mid(
+            program,
+            "Lfx/kotlin/lambdas/LambdasKt;->runnable(Ljava/lang/String;)Ljava/lang/Runnable;",
+        );
+        let helper = mid(
+            program,
+            "Lfx/kotlin/lambdas/LambdasKt;->runnable$lambda$0(Ljava/lang/String;)V",
+        );
+        let ctor = mid(
+            program,
+            "Lfx/kotlin/lambdas/LambdasKt$10;-><init>(Ljava/lang/String;)V",
+        );
+        let run = mid(program, "Lfx/kotlin/lambdas/LambdasKt$10;->run()V");
+        let field = program.class(lambda).unwrap().fields[0].id;
+        let (top_id, lambda_id) = (
+            program.class_id(top).unwrap(),
+            program.class_id(lambda).unwrap(),
+        );
+
+        let legalised = |known: &[MethodId]| {
+            let mut methods: Vec<MethodFacts> = known
+                .iter()
+                .map(|&m| infer_facts(program, &sigs, &planned, m))
+                .collect();
+            MethodFacts::sort(&mut methods);
+            let mut top_cls = ClassAst::new(top_id, top, AccessFlags::PUBLIC);
+            top_cls.members.push(MemberAst::Method(bare_method(
+                helper,
+                MethodKind::Static,
+                AccessFlags::STATIC,
+                JType::VOID,
+                std::slice::from_ref(&str_ty),
+            )));
+            let mut lambda_cls = ClassAst::new(lambda_id, lambda, AccessFlags::PUBLIC);
+            lambda_cls.members.push(MemberAst::Field(FieldAst::new(
+                field,
+                AccessFlags::PUBLIC | AccessFlags::FINAL,
+                str_ty.clone(),
+            )));
+            lambda_cls.members.push(MemberAst::Method(bare_method(
+                ctor,
+                MethodKind::Constructor,
+                AccessFlags::PUBLIC,
+                JType::VOID,
+                std::slice::from_ref(&str_ty),
+            )));
+            let mut unit = UnitAst::new(top_id, vec![top_cls, lambda_cls]);
+            let facts = UnitFacts {
+                program,
+                plan: &plan,
+                sigs: &sigs,
+                unit: plan.unit_of(top_id).unwrap(),
+                methods: &methods,
+                lift_other: &no_lift,
+            };
+            let mut fuel = Fuel::new(1_000_000);
+            let _ = run_legalise_with(&mut unit, &facts, legalise(), &mut fuel);
+            let non_null = |m| param_null(unit.method(m).unwrap().1, 0) == Some(KNull::NotNull);
+            let MemberAst::Field(f) = &unit.classes[1].members[0] else {
+                panic!("the capture");
+            };
+            (non_null(helper), non_null(ctor), f.kotlin_non_null)
+        };
+        assert_eq!(legalised(&[creator, helper, ctor, run]), (true, true, true));
+        // Without the code that creates the lambda, nothing says what it captures.
+        assert_eq!(legalised(&[helper, ctor, run]), (false, false, false));
+    });
+}
+
+#[test]
+fn a_bridge_without_metadata_takes_the_types_of_the_function_it_overrides() {
+    with_fixture_plan("generics", "", |program, plan, planned, sigs| {
+        // `class IntToString : Converter<Int, String>`: `convert(Object)` unboxes its argument
+        // before anything else, and returns what `convert(Int): String` does.
+        let cls = tid(program, "Lfx/kotlin/generics/IntToString;");
+        let conv = tid(program, "Lfx/kotlin/generics/Converter;");
+        let object = JType::class(program.object_type());
+        let str_ty = JType::class(tid(program, "Ljava/lang/String;"));
+        let bridge = mid(
+            program,
+            "Lfx/kotlin/generics/IntToString;->convert(Ljava/lang/Object;)Ljava/lang/Object;",
+        );
+        let id = program.class_id(cls).unwrap();
+        let methods = vec![infer_facts(program, &sigs, &planned, bridge)];
+        let legalised = |arg: KType| {
+            let mut c = ClassAst::new(id, cls, AccessFlags::PUBLIC);
+            let mut k = KotlinClassDecl::new(KClassKind::Class);
+            let mut sup = KType::not_null(JType::class(conv));
+            sup.args = vec![
+                KTypeArg::Type(arg),
+                KTypeArg::Type(KType::not_null(str_ty.clone())),
+            ];
+            k.supertypes.push(sup);
+            c.kotlin = Some(Box::new(k));
+            c.members.push(MemberAst::Method(bare_method(
+                bridge,
+                MethodKind::Instance,
+                AccessFlags::PUBLIC | AccessFlags::BRIDGE,
+                str_ty.clone(),
+                std::slice::from_ref(&object),
+            )));
+            let mut unit = UnitAst::new(id, vec![c]);
+            let facts = UnitFacts {
+                program,
+                plan: &plan,
+                sigs: &sigs,
+                unit: plan.unit_of(id).unwrap(),
+                methods: &methods,
+                lift_other: &no_lift,
+            };
+            let mut fuel = Fuel::new(1_000_000);
+            let _ = run_legalise_with(&mut unit, &facts, legalise(), &mut fuel);
+            let m = unit.method(bridge).unwrap().1;
+            (param_null(m, 0), m.kotlin_ret_non_null)
+        };
+        assert_eq!(
+            legalised(KType::not_null(JType::INT)),
+            (Some(KNull::NotNull), true)
+        );
+        // `Converter<Int?, String>` hands it `null`: the parameter stays nullable.
+        assert_eq!(legalised(KType::nullable(JType::INT)), (None, true));
+    });
+}
+
+#[test]
+fn casts_of_generic_reads_give_way_to_the_type_the_declaration_names() {
+    with_fixture_plan("generics", "", |program, plan, _planned, sigs| {
+        let facade = tid(program, "Lfx/kotlin/generics/GenericsKt;");
+        let id = program.class_id(facade).unwrap();
+        let list = JType::class(tid(program, "Ljava/util/List;"));
+        let object = JType::class(program.object_type());
+        let host = mid(
+            program,
+            "Lfx/kotlin/generics/GenericsKt;->useAll()Ljava/lang/String;",
+        );
+        // `fun sizeOfAny(xs: List<*>): Int`
+        let size_of = mid(
+            program,
+            "Lfx/kotlin/generics/GenericsKt;->sizeOfAny(Ljava/util/List;)I",
+        );
+        let get = mid(program, "Ljava/util/List;->get(I)Ljava/lang/Object;");
+        let call = |recv: Option<Expr>, m: MethodId, args: Vec<Expr>, ty: &JType| {
+            Expr::synth(
+                ExprKind::Call {
+                    kind: if recv.is_some() {
+                        InvokeKind::Virtual
+                    } else {
+                        InvokeKind::Static
+                    },
+                    recv: recv.map(Box::new),
+                    target: InvokeTarget::Method(m),
+                    type_args: Vec::new(),
+                    args,
+                },
+                ty.clone(),
+            )
+        };
+        let cast = |ty: &JType, e: Expr| {
+            Expr::synth(
+                ExprKind::Cast {
+                    ty: ty.clone(),
+                    e: Box::new(e),
+                },
+                ty.clone(),
+            )
+        };
+        let mut body = Body::new();
+        let mut local = |ty: &JType| {
+            let mut d = LocalDecl::var(ty.clone());
+            d.kotlin = Some(KLocal {
+                ty: KType::not_null(ty.clone()),
+                null: KNull::NotNull,
+                explicit_type: true,
+            });
+            body.add_local(d).unwrap()
+        };
+        let (list_local, item) = (local(&list), local(&object));
+        let sized = |arg: Expr| Stmt::Expr(call(None, size_of, vec![arg], &JType::INT));
+        body.stmts = vec![
+            // `sizeOfAny(xs.get(0) as List?)`
+            sized(cast(
+                &list,
+                call(
+                    Some(Expr::local(list_local, list.clone())),
+                    get,
+                    vec![Expr::lit(Literal::Int(0), JType::INT)],
+                    &object,
+                ),
+            )),
+            // `for (x in xs) sizeOfAny(x as List?)`
+            Stmt::ForEach {
+                var: item,
+                iter: Expr::local(list_local, list.clone()),
+                body: vec![sized(cast(&list, Expr::local(item, object.clone())))],
+                label: None,
+            },
+        ];
+        body.locals[item.index()].kotlin = None;
+        let mut method = MethodAst::new(host, MethodKind::Static, AccessFlags::STATIC, JType::VOID);
+        method.body = body;
+        let mut class = ClassAst::new(id, facade, AccessFlags::PUBLIC);
+        class.members.push(MemberAst::Method(method));
+        let mut unit = UnitAst::new(id, vec![class]);
+        let facts = UnitFacts {
+            program,
+            plan: &plan,
+            sigs: &sigs,
+            unit: plan.unit_of(id).unwrap(),
+            methods: &[],
+            lift_other: &no_lift,
+        };
+        let mut fuel = Fuel::new(1_000_000);
+        let _ = run_legalise_with(&mut unit, &facts, legalise(), &mut fuel);
+        let stmts = &unit.method(host).unwrap().1.body.stmts;
+        let arg = |s: &Stmt| match s {
+            Stmt::Expr(Expr {
+                kind: ExprKind::Call { args, .. },
+                ..
+            }) => args[0].clone(),
+            s => panic!("a call, got {s:?}"),
+        };
+
+        // `sizeOfAny((xs as List<List<*>>).get(0))`
+        let ExprKind::Call { recv: Some(r), .. } = arg(&stmts[0]).kind else {
+            panic!("the read without its cast: {:?}", stmts[0]);
+        };
+        assert!(
+            matches!(&r.kind, ExprKind::NotNullCast { ty: JType::Class { args, .. }, .. }
+                if *args == [JTypeArg::Type(list.clone())]),
+            "{r:?}"
+        );
+        // `for (x in xs as Iterable<List<*>>) sizeOfAny(x)`
+        let Stmt::ForEach { iter, body, .. } = &stmts[1] else {
+            panic!("the loop: {:?}", stmts[1]);
+        };
+        assert!(
+            matches!(iter.kind, ExprKind::NotNullCast { .. }),
+            "{iter:?}"
+        );
+        assert!(matches!(arg(&body[0]).kind, ExprKind::Local(l) if l == item));
+    });
+}
+
+#[test]
+fn a_value_of_a_type_parameter_s_type_may_be_null() {
+    with_fixture_plan("delegation", ".r8", |program, plan, planned, sigs| {
+        // `fun <T> constant(v: T): ReadOnlyProperty<Any?, T>` hands `v` to a class of its own:
+        // the metadata's `T` has no `?`, and `v` can be `null`.
+        let top = tid(program, "Lfx/kotlin/delegation/DelegationKt;");
+        let holder = tid(program, "Lfx/kotlin/delegation/DelegationKt$0;");
+        let (top_id, id) = (
+            program.class_id(top).unwrap(),
+            program.class_id(holder).unwrap(),
+        );
+        let def = program.class(holder).unwrap();
+        let object = JType::class(program.object_type());
+        let ctor = mid(
+            program,
+            "Lfx/kotlin/delegation/DelegationKt$0;-><init>(Ljava/lang/Object;)V",
+        );
+        let creators = program.xrefs_to_method(ctor).iter().map(|s| s.method);
+        let mut methods: Vec<MethodFacts> = creators
+            .chain([ctor])
+            .map(|m| infer_facts(program, &sigs, &planned, m))
+            .collect();
+        MethodFacts::sort(&mut methods);
+        let mut c = ClassAst::new(id, holder, AccessFlags::PUBLIC);
+        c.members.push(MemberAst::Field(FieldAst::new(
+            def.fields[0].id,
+            AccessFlags::PUBLIC | AccessFlags::FINAL,
+            object.clone(),
+        )));
+        c.members.push(MemberAst::Method(bare_method(
+            ctor,
+            MethodKind::Constructor,
+            AccessFlags::PUBLIC,
+            JType::VOID,
+            std::slice::from_ref(&object),
+        )));
+        let top_cls = ClassAst::new(top_id, top, AccessFlags::PUBLIC);
+        let mut unit = UnitAst::new(top_id, vec![top_cls, c]);
+        let facts = UnitFacts {
+            program,
+            plan: &plan,
+            sigs: &sigs,
+            unit: plan.unit_of(top_id).unwrap(),
+            methods: &methods,
+            lift_other: &no_lift,
+        };
+        let mut fuel = Fuel::new(1_000_000);
+        let _ = run_legalise_with(&mut unit, &facts, legalise(), &mut fuel);
+        assert_eq!(param_null(unit.method(ctor).unwrap().1, 0), None);
+        let MemberAst::Field(f) = &unit.classes[1].members[0] else {
+            panic!("the capture");
+        };
+        assert!(!f.kotlin_non_null);
     });
 }
